@@ -1,7 +1,7 @@
 use agena_plugin_sdk::{
     ApplicableSessions, PluginError, PluginErrorKind, SessionKind, ToolContract, ToolDefinition,
-    ToolDocs, ToolInvokeInput, ToolInvokeOutput, ToolKey, ToolTag,
-    host_api::{HostGetSessionRequest, HostToolRegisterRequest},
+    ToolDocs, ToolInvokeInput, ToolInvokeOutput, ToolKey, ToolStreamSink, ToolTag,
+    host_api::{HostGetSessionRequest, HostToolRegisterRequest, HostToolRemoveRequest},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -11,6 +11,10 @@ use crate::agent_plugin::ToolProjection;
 
 pub(crate) const CLAUDE_MOD_TOOL_TAG: &str = "claude-mod";
 const MAX_TOOLS_PER_SESSION: usize = 128;
+
+tokio::task_local! {
+    static CATALOG_EVENT_DEPTH: u8;
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,12 +28,13 @@ pub(super) struct ToolSpec {
 }
 
 impl Mods {
-    pub(super) async fn register_tool(
-        &self,
-        host: &dyn HostClient,
-        session: &SessionVm,
+    pub(super) fn register_tool<'a>(
+        &'a self,
+        host: &'a dyn HostClient,
+        session: &'a SessionVm,
         spec: ToolSpec,
-    ) -> Result<Value, String> {
+    ) -> futures_util::future::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
         if !valid_command_name(&spec.name) {
             return Err("invalid Claude mod tool name".into());
         }
@@ -83,6 +88,7 @@ impl Mods {
         if registrations.len() >= MAX_TOOLS_PER_SESSION && !registrations.contains_key(&name) {
             return Err("Claude mod session tool limit reached".into());
         }
+        let schema_for_event = tool.contract.input_schema.clone();
         host.register_tool(HostToolRegisterRequest { tool })
             .await
             .map_err(|error| error.failure.user.fallback)?;
@@ -91,13 +97,98 @@ impl Mods {
             (!title.is_empty() && !title.chars().any(char::is_control)).then(|| bounded(title, 64))
         });
         registrations.insert(name.clone(), title);
+        drop(registrations);
+        if self.matches("tool.added")
+            && CATALOG_EVENT_DEPTH.try_with(|depth| *depth).unwrap_or(0) == 0
+            && let Some(session_id) = agena_plugin_sdk::host_api::current_host_callback_context()
+                .and_then(|ctx| ctx.session_id)
+                .filter(|id| *id > 0)
+        {
+            let dispatch: futures_util::future::BoxFuture<'_, Value> = Box::pin(
+                CATALOG_EVENT_DEPTH.scope(
+                    1,
+                    self.run(
+                        host,
+                        session_id,
+                        "tool.added",
+                        json!({
+                            "tool": name,
+                            "description": description,
+                            "inputSchema": schema_for_event,
+                        }),
+                        |_| async { json!({}) },
+                    ),
+                ),
+            );
+            let _ = dispatch.await;
+        }
         Ok(json!({"tool": name}))
+        })
+    }
+
+    pub(super) fn unregister_tool<'a>(
+        &'a self,
+        host: &'a dyn HostClient,
+        session: &'a SessionVm,
+        requested: String,
+    ) -> futures_util::future::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+        let trimmed = requested.trim();
+        let canonical = if trimmed.starts_with(&format!("mcp__{}__", self.name)) {
+            trimmed.to_owned()
+        } else {
+            if !valid_command_name(trimmed) {
+                return Err("invalid Claude mod tool name".into());
+            }
+            format!("mcp__{}__{}", self.name, trimmed)
+        };
+        let removed = session.tools.lock().await.remove(&canonical);
+        if removed.is_none() {
+            return Ok(json!({"tool": canonical, "removed": false}));
+        }
+        host.remove_tool(HostToolRemoveRequest {
+            name: canonical.clone(),
+            by_model_name: false,
+        })
+        .await
+        .map_err(|error| error.failure.user.fallback)?;
+        if self.matches("tool.removed")
+            && CATALOG_EVENT_DEPTH.try_with(|depth| *depth).unwrap_or(0) == 0
+            && let Some(session_id) = agena_plugin_sdk::host_api::current_host_callback_context()
+                .and_then(|ctx| ctx.session_id)
+                .filter(|id| *id > 0)
+        {
+            let dispatch: futures_util::future::BoxFuture<'_, Value> = Box::pin(
+                CATALOG_EVENT_DEPTH.scope(
+                    1,
+                    self.run(
+                        host,
+                        session_id,
+                        "tool.removed",
+                        json!({ "tool": canonical }),
+                        |_| async { json!({}) },
+                    ),
+                ),
+            );
+            let _ = dispatch.await;
+        }
+        Ok(json!({"tool": canonical, "removed": true}))
+        })
     }
 
     pub(in crate::agent_plugin) async fn invoke_registered_tool(
         &self,
         host: &dyn HostClient,
         input: ToolInvokeInput,
+    ) -> agena_plugin_sdk::Result<ToolInvokeOutput> {
+        self.invoke_registered_tool_stream(host, input, None).await
+    }
+
+    pub(in crate::agent_plugin) async fn invoke_registered_tool_stream(
+        &self,
+        host: &dyn HostClient,
+        input: ToolInvokeInput,
+        stream: Option<&ToolStreamSink>,
     ) -> agena_plugin_sdk::Result<ToolInvokeOutput> {
         let session = self
             .sessions
@@ -128,17 +219,21 @@ impl Mods {
         let unhandled =
             || json!({"deny": format!("No Claude mod hook answered {}", input.tool_name)});
         let mut answer = self
-            .run(
+            .run_with_stream(
                 host,
                 input.session_id,
                 "tool.call",
                 event.clone(),
+                stream,
                 |event| {
-                    Box::pin(
-                        self.run(host, input.session_id, "tool.run", event, |_| async {
-                            unhandled()
-                        }),
-                    )
+                    Box::pin(self.run_with_stream(
+                        host,
+                        input.session_id,
+                        "tool.run",
+                        event,
+                        stream,
+                        |_| async { unhandled() },
+                    ))
                 },
             )
             .await;

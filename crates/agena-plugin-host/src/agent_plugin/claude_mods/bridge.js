@@ -27,7 +27,7 @@
 
     function validateAnswer(event, value) {
         if (!object(value)) throw new Error(`${event} must answer with an object`);
-        for (const key of ['block', 'stopReason', 'deny', 'ask', 'drop', 'text', 'description', 'summary', 'help', 'searchHint', 'whenToUse', 'reason', 'initialUserMessage', 'sessionTitle', 'permissionDecisionReason']) {
+        for (const key of ['block', 'stopReason', 'deny', 'ask', 'drop', 'text', 'description', 'summary', 'help', 'searchHint', 'whenToUse', 'reason', 'initialUserMessage', 'sessionTitle', 'permissionDecisionReason', 'displayContent', 'markdown']) {
             if (value[key] !== undefined && typeof value[key] !== 'string') throw new Error(`Invalid ${key} on ${event}`);
         }
         for (const key of ['additionalContext', 'context', 'watchPaths']) {
@@ -46,6 +46,10 @@
         if (event === 'tool.check' && (!['allow', 'ask', 'deny'].includes(value.decision)
             || (value.reason !== undefined && typeof value.reason !== 'string'))) {
             throw new Error('tool.check must return an allow, ask, or deny decision');
+        }
+        if (event === 'tool.judge' && (!['allow', 'approve', 'deny', 'ask', 'abstain'].includes(value.decision)
+            || (value.reason !== undefined && typeof value.reason !== 'string'))) {
+            throw new Error('tool.judge must return an allow, approve, deny, ask, or abstain decision');
         }
         if (event === 'prompt.submit' && (typeof value.text === 'string') === (typeof value.drop === 'string')) {
             throw new Error('prompt.submit must return the forwarded text or a drop reason');
@@ -148,6 +152,43 @@
                     }
                     return call('register_tool', { definition });
                 },
+                unregister: async name => {
+                    if (typeof name !== 'string' || !name.trim()) {
+                        throw new Error('tool.unregister requires a tool name');
+                    }
+                    return call('unregister_tool', { name });
+                },
+                emit: chunk => {
+                    if (typeof chunk === 'string') {
+                        enqueue('tool_stream_chunk', { chunk: { text: chunk } }, false);
+                    } else if (object(chunk)) {
+                        enqueue('tool_stream_chunk', { chunk }, false);
+                    } else {
+                        throw new Error('tool.emit requires a string or object chunk');
+                    }
+                },
+            }),
+            fs: Object.freeze({
+                readText: async path => call('fs_op', { op: { op: 'read_text', path: String(path) } }),
+                readBytes: async path => call('fs_op', { op: { op: 'read_bytes', path: String(path) } }),
+                writeText: async (path, content, options) => call('fs_op', {
+                    op: { op: 'write_text', path: String(path), content: String(content), append: Boolean(options?.append) },
+                }),
+                writeBytes: async (path, base64, options) => call('fs_op', {
+                    op: { op: 'write_bytes', path: String(path), base64: String(base64), append: Boolean(options?.append) },
+                }),
+                stat: async (path, options) => call('fs_op', {
+                    op: { op: 'stat', path: String(path), nofollow: Boolean(options?.nofollow) },
+                }),
+                readdir: async path => call('fs_op', { op: { op: 'readdir', path: String(path) } }),
+                exists: async path => call('fs_op', { op: { op: 'exists', path: String(path) } }),
+                mkdir: async (path, options) => call('fs_op', {
+                    op: { op: 'mkdir', path: String(path), recursive: Boolean(options?.recursive) },
+                }),
+                remove: async (path, options) => call('fs_op', {
+                    op: { op: 'remove', path: String(path), recursive: Boolean(options?.recursive), force: Boolean(options?.force) },
+                }),
+                realpath: async path => call('fs_op', { op: { op: 'realpath', path: String(path) } }),
             }),
             prompt: Object.freeze({ media: async (input) => {
                 if (!object(input) || typeof input.id !== 'string' || !input.id
@@ -167,20 +208,55 @@
                 }
                 return call('http_fetch', { url, init });
             } }),
-            process: Object.freeze({ run: async (argv, options) => {
-                if (!strings(argv) || argv.length === 0 || (options !== undefined && !object(options))) {
-                    throw new Error('process.run requires argv and an optional options object');
-                }
-                if ((options?.cwd !== undefined && typeof options.cwd !== 'string')
-                    || (options?.stdin !== undefined && typeof options.stdin !== 'string')
-                    || (options?.env !== undefined && (!object(options.env)
-                        || !Object.values(options.env).every(value => typeof value === 'string')))
-                    || (options?.timeoutMs !== undefined
-                        && (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 0))) {
-                    throw new Error('Invalid process.run options');
-                }
-                return call('process_run', { argv, options });
-            } }),
+            process: Object.freeze({
+                run: async (argv, options) => {
+                    if (!strings(argv) || argv.length === 0 || (options !== undefined && !object(options))) {
+                        throw new Error('process.run requires argv and an optional options object');
+                    }
+                    if ((options?.cwd !== undefined && typeof options.cwd !== 'string')
+                        || (options?.stdin !== undefined && typeof options.stdin !== 'string')
+                        || (options?.env !== undefined && (!object(options.env)
+                            || !Object.values(options.env).every(value => typeof value === 'string')))
+                        || (options?.timeoutMs !== undefined
+                            && (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 0))) {
+                        throw new Error('Invalid process.run options');
+                    }
+                    return call('process_run', { argv, options });
+                },
+                spawn: async (argv, options) => {
+                    if (!strings(argv) || argv.length === 0 || (options !== undefined && !object(options))) {
+                        throw new Error('process.spawn requires argv and an optional options object');
+                    }
+                    if ((options?.cwd !== undefined && typeof options.cwd !== 'string')
+                        || (options?.env !== undefined && (!object(options.env)
+                            || !Object.values(options.env).every(value => typeof value === 'string')))
+                        || (options?.timeoutMs !== undefined
+                            && (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 0))) {
+                        throw new Error('Invalid process.spawn options');
+                    }
+                    const spawned = await call('process_spawn', { argv, options });
+                    const handleId = spawned.id;
+                    return Object.freeze({
+                        id: handleId,
+                        pid: spawned.pid,
+                        read: async opts => call('process_read', {
+                            handle_id: handleId,
+                            max_bytes: opts?.maxBytes,
+                            timeout_ms: opts?.timeoutMs,
+                        }),
+                        write: async data => call('process_write', {
+                            handle_id: handleId,
+                            data: String(data),
+                        }),
+                        closeStdin: async () => call('process_close_stdin', { handle_id: handleId }),
+                        wait: async opts => call('process_wait', {
+                            handle_id: handleId,
+                            timeout_ms: opts?.timeoutMs,
+                        }),
+                        kill: async () => call('process_kill', { handle_id: handleId }),
+                    });
+                },
+            }),
             store: Object.freeze({
                 get: async (key, options) => {
                     const version = parseGetOptions(options);

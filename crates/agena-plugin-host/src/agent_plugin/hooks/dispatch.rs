@@ -1193,6 +1193,28 @@ impl Plugin for AgentPluginAdapter {
         }
     }
 
+    async fn tool_invoke_stream(
+        &self,
+        input: ToolInvokeInput,
+        sink: agena_plugin_sdk::ToolStreamSink,
+    ) -> PluginResult<agena_plugin_sdk::ToolStreamEnd> {
+        let stream_id = sink.stream_id().to_owned();
+        if input.tool_name.starts_with("mcp__")
+            && let Some(mods) = self.hooks.as_ref().and_then(|hooks| hooks.mods())
+        {
+            let output = mods
+                .invoke_registered_tool_stream(self.host()?, input, Some(&sink))
+                .await?;
+            return Ok(agena_plugin_sdk::ToolStreamEnd::from_output(
+                stream_id, output,
+            ));
+        }
+        let output = self.tool_invoke(input).await?;
+        Ok(agena_plugin_sdk::ToolStreamEnd::from_output(
+            stream_id, output,
+        ))
+    }
+
     async fn command_invoke(&self, input: CommandInvokeInput) -> PluginResult<CommandResult> {
         if input.command_id == FORKED_SKILL_COMMAND {
             let session = command_session(&input)?;
@@ -1903,10 +1925,48 @@ impl Plugin for AgentPluginAdapter {
         input: agena_plugin_sdk::ImportedMessageDisplayInput,
     ) -> PluginResult<Option<String>> {
         let session = input.session_id;
-        let mut fields = serde_json::to_value(input)?;
+        let mut fields = serde_json::to_value(&input)?;
         fields["session_id"] = json!(session.to_string());
-        let effects = self.hook(Event::MessageDisplay, session, fields, &[]).await?;
-        Ok(effects.display_content)
+        let effects = self
+            .hook(Event::MessageDisplay, session, fields.clone(), &[])
+            .await?;
+        let mut display = effects.display_content;
+        if let Some(mods) = self.hooks.as_ref().and_then(|hooks| hooks.mods())
+            && mods.matches("ui.render")
+        {
+            let current_text = display
+                .as_deref()
+                .unwrap_or(input.delta.as_str())
+                .to_owned();
+            let answer = mods
+                .run(
+                    self.host()?,
+                    session,
+                    "ui.render",
+                    json!({
+                        "sessionId": session.to_string(),
+                        "turnId": input.turn_id,
+                        "messageId": input.message_id,
+                        "index": input.index,
+                        "final": input.final_batch,
+                        "text": current_text,
+                        "displayContent": display,
+                    }),
+                    |event| async move { json!({ "text": event["text"] }) },
+                )
+                .await;
+            if let Some(rendered) = answer
+                .get("displayContent")
+                .or_else(|| answer.get("markdown"))
+                .or_else(|| answer.get("text"))
+                .and_then(Value::as_str)
+                .filter(|text| text.len() <= 65_536)
+                && rendered != current_text
+            {
+                display = Some(rendered.to_owned());
+            }
+        }
+        Ok(display)
     }
 
     async fn imported_config_change(

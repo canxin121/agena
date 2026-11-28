@@ -1,7 +1,9 @@
 use agena_domain::{PermissionDecision, SessionKind, StructuredObject};
 use agena_plugin_host::{
     current_plugin_call_completion,
-    host::{ImportedPromptScope, ImportedToolCall, ImportedToolDecision},
+    host::{
+        ImportedPromptScope, ImportedToolCall, ImportedToolDecision, ImportedToolJudgeDecision,
+    },
     sdk::{
         ToolTag, current_cancellation_token,
         host_api::{current_host_callback_context, run_in_isolated_host_callback_context},
@@ -79,6 +81,48 @@ impl ToolExecutor {
             && self
                 .plugins
                 .has_imported_tool_check_hooks(|plugin| self.plugin_is_enabled(plugin))
+    }
+
+    pub fn has_imported_tool_judge_hooks(&self) -> bool {
+        !self.is_global()
+            && self.session_kind == SessionKind::Project
+            && self
+                .plugins
+                .has_imported_tool_judge_hooks(|plugin| self.plugin_is_enabled(plugin))
+    }
+
+    pub async fn run_imported_tool_judge(
+        &self,
+        invocation: &ToolInvocation,
+        session_id: i64,
+        call_id: i64,
+        reason: String,
+    ) -> ImportedToolJudgeDecision {
+        if !self.has_imported_tool_judge_hooks() {
+            return ImportedToolJudgeDecision::Abstain;
+        }
+        let executor = self.clone();
+        let invocation = invocation.clone();
+        match run_tool_task(Box::pin(async move {
+            let Some(definition) = executor.invocation_definition(&invocation) else {
+                return ImportedToolJudgeDecision::Abstain;
+            };
+            let workspace = executor.workspace_root.to_string_lossy();
+            let call =
+                executor.imported_tool_call(&definition, &invocation, session_id, call_id, &workspace);
+            executor
+                .plugins
+                .run_imported_tool_judge(call, &reason, |plugin| executor.plugin_is_enabled(plugin))
+                .await
+        }))
+        .await
+        {
+            Ok(decision) => decision,
+            Err(error) => {
+                tracing::warn!(%error, "Claude mod tool.judge hook stopped");
+                ImportedToolJudgeDecision::Abstain
+            }
+        }
     }
 
     pub async fn run_imported_tool_check(

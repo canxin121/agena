@@ -1840,3 +1840,183 @@ async fn claude_settings_hierarchy_user_managed_instructions_external_imports_an
         })
         .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_mods_ui_render_tool_judge_catalog_streaming_fs_and_process_spawn() -> TestResult {
+    const PLUGIN: &str = "claude.fixture-mods-full";
+    const HOOK: &str = r#"
+export function register(on) {
+    const catalogEvents = [];
+    on('tool.added', async (_$, event) => {
+        catalogEvents.push({ kind: 'added', tool: event.tool });
+        return {};
+    });
+    on('tool.removed', async (_$, event) => {
+        catalogEvents.push({ kind: 'removed', tool: event.tool });
+        return {};
+    });
+    on('session.start', async ($) => {
+        await $.tool.register({
+            name: 'stream_demo',
+            description: 'Stream chunks, test $.fs, and unregister a temporary tool.',
+            inputSchema: { type: 'object', properties: {} },
+        });
+        await $.tool.register({
+            name: 'temp_tool',
+            description: 'Temporary tool that will be unregistered.',
+            inputSchema: { type: 'object', properties: {} },
+        });
+        return {};
+    });
+    on('tool.run', { tool: 'mcp__fixture-mods-full__stream_demo' }, async ($) => {
+        $.tool.emit({ progress: 1, total: 2, message: 'Writing workspace file via $.fs' });
+        $.tool.emit('chunk-one ');
+        await $.fs.mkdir('mod-fs-dir', { recursive: true });
+        await $.fs.writeText('mod-fs-dir/hello.txt', 'hello-from-dollar-fs');
+        const readBack = await $.fs.readText('mod-fs-dir/hello.txt');
+        const entries = await $.fs.readdir('mod-fs-dir');
+        const exists = await $.fs.exists('mod-fs-dir/hello.txt');
+        const removed = await $.tool.unregister('temp_tool');
+        let spawnError = null;
+        try {
+            await $.process.spawn(['echo', 'hi']);
+        } catch (err) {
+            spawnError = String(err);
+        }
+        $.tool.emit({ progress: 2, total: 2, message: 'Completed' });
+        return {
+            result: {
+                readBack,
+                entriesCount: entries.length,
+                exists,
+                removed: removed.removed,
+                catalogEvents,
+                spawnRequiresSandbox: spawnError !== null && spawnError.includes('sandbox'),
+            },
+        };
+    });
+    on('tool.judge', async (_$, event) => {
+        if (event.tool === 'mcp__fixture-mods-full__stream_demo') {
+            return { decision: 'approve', reason: 'approved by mod judge' };
+        }
+        return { decision: 'abstain' };
+    });
+    on('ui.render', async (_$, event) => {
+        return { displayContent: `[RENDERED] ${event.text}` };
+    });
+}
+"#;
+    super::super::fixture_without_memory()
+        .env("AGENA_SANDBOX", "disabled")
+        .env_relative("PATH", "empty-bin")
+        .expect_plugin(PLUGIN)
+        .configure_global(|config| {
+            config["permission"]["path"]["workspace"] = json!("readwrite");
+            // Set stream_demo to `auto` so tool.judge is exercised!
+            config["permission"]["tools"]["names"]["claude.fixture-mods-full.mcp__fixture-mods-full__stream_demo"] =
+                json!("auto");
+        })
+        .before_start(|case| async move {
+            let root = case.paths().root.join("mods-full-plugin");
+            tokio::fs::create_dir_all(root.join(".claude-plugin")).await?;
+            tokio::fs::create_dir_all(root.join("hooks")).await?;
+            tokio::fs::create_dir_all(case.paths().root.join("empty-bin")).await?;
+            tokio::fs::write(
+                root.join(".claude-plugin/plugin.json"),
+                br#"{"name":"fixture-mods-full","version":"1.0.0"}"#,
+            )
+            .await?;
+            tokio::fs::write(
+                root.join("hooks/hooks.json"),
+                br#"{"modules":["index.mjs"]}"#,
+            )
+            .await?;
+            tokio::fs::write(root.join("hooks/index.mjs"), HOOK).await?;
+            case.run_cli([
+                "plugin",
+                "install",
+                &root.to_string_lossy(),
+                "--enable-hooks",
+            ])
+            .await?
+            .require_success()?;
+            Ok(())
+        })
+        .run(|case| async move {
+            let user = case.user().new_session().await?;
+            let round1 = case
+                .model()
+                .expect(RequestMatch::user_text("exercise all claude mod apis"))
+                .reply(Reply::function_call(
+                    "help-mod-1",
+                    "tools_help",
+                    json!({"tool": "mcp__fixture-mods-full__stream_demo"}),
+                ));
+            let round2 = case
+                .model()
+                .expect(RequestMatch::tool_output("help-mod-1"))
+                .after(&round1)
+                .reply(Reply::function_call(
+                    "call-mod-1",
+                    "tools_call",
+                    json!({"tool": "mcp__fixture-mods-full__stream_demo", "input": {}}),
+                ));
+            case.model()
+                .expect(RequestMatch::tool_output("call-mod-1"))
+                .after(&round2)
+                .check(|request| {
+                    let output = request
+                        .tool_output_text("call-mod-1")
+                        .context("stream_demo tool output")?;
+                    let envelope: Value = serde_json::from_str(&output)?;
+                    let model_raw = envelope["result"]["model"]
+                        .as_str()
+                        .context("model output text")?;
+                    let payload: Value = serde_json::from_str(model_raw)?;
+                    ensure!(payload["readBack"] == "hello-from-dollar-fs", "{payload}");
+                    ensure!(payload["entriesCount"] == 1 && payload["exists"] == true, "{payload}");
+                    ensure!(payload["removed"] == true, "{payload}");
+                    ensure!(payload["spawnRequiresSandbox"] == true, "{payload}");
+                    let events = payload["catalogEvents"]
+                        .as_array()
+                        .context("catalogEvents")?;
+                    ensure!(
+                        events.iter().any(|e| e["kind"] == "added" && e["tool"] == "mcp__fixture-mods-full__temp_tool")
+                            && events.iter().any(|e| e["kind"] == "removed" && e["tool"] == "mcp__fixture-mods-full__temp_tool"),
+                        "{payload}"
+                    );
+                    Ok(())
+                })
+                .reply(Reply::text("raw assistant answer"));
+            let settled = user
+                .send("exercise all claude mod apis")
+                .await?
+                .wait_settled()
+                .await?;
+            settled.assert_succeeded()?;
+            // Verify ui.render projected displayContent without altering raw model text.
+            settled.assert_assistant_text("[RENDERED] raw assistant answer")?;
+            let text_part = settled
+                .parts
+                .iter()
+                .rev()
+                .find(|part| part.role == "assistant" && part.kind == "text")
+                .context("assistant text part")?;
+            let orig_resource =
+                serde_json::from_value(text_part.content["original_text_resource"].clone())?;
+            let mut raw = Vec::new();
+            user.client()
+                .write_content_text(user.id(), &orig_resource, &mut raw)
+                .await?;
+            ensure!(
+                raw == b"raw assistant answer",
+                "expected raw assistant answer in original_text_resource, got {:?}",
+                String::from_utf8_lossy(&raw)
+            );
+            // Verify $.fs wrote the file cleanly in workspace.
+            let disk = tokio::fs::read_to_string(case.workspace().join("mod-fs-dir/hello.txt")).await?;
+            ensure!(disk == "hello-from-dollar-fs", "{disk}");
+            Ok(())
+        })
+        .await
+}

@@ -1320,18 +1320,43 @@ impl SessionManager {
                 continue;
             }
             let automatic = matches!(decision, PermissionDecision::Auto { .. });
-            let decision = if matches!(decision, PermissionDecision::Auto { .. }) {
-                match tokio::select! {
-                    _ = control.cancel.cancelled() => return Err(ToolError::Cancelled),
-                    verdict = self.classify_permission(&check.action, &decision, control.session, state, executor) => verdict,
-                } {
-                    Some(true) => PermissionDecision::Allow,
-                    Some(false) => PermissionDecision::Deny {
-                        reason: "automatic review rejected this action".into(),
-                    },
-                    None => PermissionDecision::Ask {
-                        reason: "automatic review could not decide this action".into(),
-                    },
+            let decision = if let PermissionDecision::Auto { ref reason } = decision {
+                let judge = if let Some(tool_invocation) = invocation
+                    && executor.has_imported_tool_judge_hooks()
+                {
+                    tokio::select! {
+                        _ = control.cancel.cancelled() => return Err(ToolError::Cancelled),
+                        verdict = executor.run_imported_tool_judge(
+                            tool_invocation,
+                            control.session.get(),
+                            tool.id().get(),
+                            reason.clone(),
+                        ) => verdict,
+                    }
+                } else {
+                    agena_plugin_host::host::ImportedToolJudgeDecision::Abstain
+                };
+                match judge {
+                    agena_plugin_host::host::ImportedToolJudgeDecision::Approve => {
+                        PermissionDecision::Allow
+                    }
+                    agena_plugin_host::host::ImportedToolJudgeDecision::Deny { reason } => {
+                        PermissionDecision::Deny { reason }
+                    }
+                    agena_plugin_host::host::ImportedToolJudgeDecision::Abstain => {
+                        match tokio::select! {
+                            _ = control.cancel.cancelled() => return Err(ToolError::Cancelled),
+                            verdict = self.classify_permission(&check.action, &decision, control.session, state, executor) => verdict,
+                        } {
+                            Some(true) => PermissionDecision::Allow,
+                            Some(false) => PermissionDecision::Deny {
+                                reason: "automatic review rejected this action".into(),
+                            },
+                            None => PermissionDecision::Ask {
+                                reason: "automatic review could not decide this action".into(),
+                            },
+                        }
+                    }
                 }
             } else {
                 decision

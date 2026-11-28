@@ -17,10 +17,14 @@ const NATIVE_EVENTS: &[(&str, HookSubscription)] = &[
     ("command.run", HookSubscription::empty()),
     ("tool.call", HookSubscription::empty()),
     ("tool.check", HookSubscription::empty()),
+    ("tool.judge", HookSubscription::empty()),
     ("tool.run", HookSubscription::empty()),
+    ("tool.added", HookSubscription::empty()),
+    ("tool.removed", HookSubscription::empty()),
     ("tool.describe", HookSubscription::TOOL_DEFINITION),
     ("tool.offer", HookSubscription::TOOL_DEFINITION),
     ("prompt.submit", HookSubscription::USER_PROMPT_SUBMIT),
+    ("ui.render", HookSubscription::IMPORTED_MESSAGE_DISPLAY),
 ];
 
 impl Event {

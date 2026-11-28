@@ -1439,13 +1439,12 @@ pub(in crate::agent_plugin) struct ModProcessOptions {
     timeout_ms: Option<u64>,
 }
 
-pub(in crate::agent_plugin) async fn run_mod_process(
+pub(in crate::agent_plugin) async fn prepare_mod_command(
     host: &dyn HostClient,
     argv: Vec<String>,
     options: ModProcessOptions,
     transcripts: Option<&ImportedHookTranscripts>,
-    cancellation: tokio_util::sync::CancellationToken,
-) -> Result<Value, String> {
+) -> Result<(tokio::process::Command, Instant, String), String> {
     let ModProcessOptions {
         cwd,
         env,
@@ -1497,6 +1496,18 @@ pub(in crate::agent_plugin) async fn run_mod_process(
     let mut environment = sandbox::sanitize_environment(&ambient);
     environment.extend(env);
     let command = wrap_process(program, args, environment, &prepared.cwd, &policy)?;
+    Ok((command, deadline, stdin))
+}
+
+pub(in crate::agent_plugin) async fn run_mod_process(
+    host: &dyn HostClient,
+    argv: Vec<String>,
+    options: ModProcessOptions,
+    transcripts: Option<&ImportedHookTranscripts>,
+    cancellation: tokio_util::sync::CancellationToken,
+) -> Result<Value, String> {
+    let (command, deadline, stdin) =
+        prepare_mod_command(host, argv, options, transcripts).await?;
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
         return Err("Claude mod process timed out before launch".into());

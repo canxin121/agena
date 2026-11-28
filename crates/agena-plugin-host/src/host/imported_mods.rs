@@ -49,11 +49,19 @@ pub enum ImportedToolDecision {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportedToolJudgeDecision {
+    Approve,
+    Deny { reason: String },
+    Abstain,
+}
+
 #[derive(Clone, Copy)]
 enum ToolModHook {
     Call,
     Run,
     Check { read_only: bool },
+    Judge,
 }
 
 impl ToolModHook {
@@ -62,6 +70,7 @@ impl ToolModHook {
             Self::Call => "tool.call",
             Self::Run => "tool.run",
             Self::Check { .. } => "tool.check",
+            Self::Judge => "tool.judge",
         }
     }
 }
@@ -83,6 +92,11 @@ impl PluginHost {
 
     pub fn has_imported_tool_check_hooks(&self, enabled: impl Fn(&PluginKey) -> bool) -> bool {
         self.mod_plugins("tool.check")
+            .any(|(plugin, _)| enabled(&plugin.key()))
+    }
+
+    pub fn has_imported_tool_judge_hooks(&self, enabled: impl Fn(&PluginKey) -> bool) -> bool {
+        self.mod_plugins("tool.judge")
             .any(|(plugin, _)| enabled(&plugin.key()))
     }
 
@@ -251,6 +265,32 @@ impl PluginHost {
             .filter(|decision| decision != baseline)
     }
 
+    pub async fn run_imported_tool_judge(
+        &self,
+        call: ImportedToolCall<'_>,
+        reason: &str,
+        enabled: impl Fn(&PluginKey) -> bool,
+    ) -> ImportedToolJudgeDecision {
+        let answer = self
+            .run_imported_tool_hook(call, ToolModHook::Judge, enabled, |_| async {
+                json!({ "decision": "abstain", "reason": reason })
+            })
+            .await;
+        match answer.get("decision").and_then(Value::as_str) {
+            Some("allow" | "approve") => ImportedToolJudgeDecision::Approve,
+            Some("deny") => ImportedToolJudgeDecision::Deny {
+                reason: answer
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or("Claude mod tool.judge rejected this action")
+                    .to_owned(),
+            },
+            _ => ImportedToolJudgeDecision::Abstain,
+        }
+    }
+
     async fn run_imported_tool_hook<F, Fut>(
         &self,
         mut call: ImportedToolCall<'_>,
@@ -318,6 +358,17 @@ impl PluginHost {
                                 mods.run(host, call.session_id, hook.event(), input, |_| async {
                                     run_in_isolated_host_callback_context(outer.clone(), next(args)).await
                                 }).await
+                            }
+                            ToolModHook::Judge => {
+                                let input = tool.mod_event(
+                                    call.call_id,
+                                    call.subagent.then_some(call.session_id),
+                                    &args,
+                                );
+                                mods.run(host, call.session_id, hook.event(), input, |_| async {
+                                    run_in_isolated_host_callback_context(outer.clone(), next(args)).await
+                                })
+                                .await
                             }
                         }
                     }).await

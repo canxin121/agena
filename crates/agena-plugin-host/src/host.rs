@@ -78,6 +78,7 @@ mod imported_lifecycle;
 mod imported_prompt_scope;
 pub use imported_mods::{
     ImportedPromptMediaReader, ImportedPromptSubmit, ImportedToolCall, ImportedToolDecision,
+    ImportedToolJudgeDecision,
 };
 pub use imported_prompt_scope::ImportedPromptScope;
 

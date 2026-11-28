@@ -22,7 +22,7 @@ use serde_json::Value;
 
 pub(super) use config::discover;
 pub(super) use mods::{diagnose_mod_events, register_mod_events};
-pub(super) use process::{HookRunner, ModProcessOptions, run_mod_process};
+pub(super) use process::{HookRunner, ModProcessOptions, prepare_mod_command, run_mod_process};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum HookScope {

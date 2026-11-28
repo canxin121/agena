@@ -1,7 +1,9 @@
 //! Claude function hooks run in one isolated ES module context per Agena session.
 
-mod http;
+pub(in crate::agent_plugin) mod fs;
+pub(in crate::agent_plugin) mod http;
 mod modules;
+mod process;
 mod tools;
 
 use std::{
@@ -203,6 +205,7 @@ struct SessionVm {
     started: tokio::sync::Mutex<bool>,
     started_fast: std::sync::atomic::AtomicBool,
     tools: tokio::sync::Mutex<BTreeMap<String, Option<String>>>,
+    processes: process::ProcessTable,
     frames: Semaphore,
     closed_frames: Mutex<Vec<String>>,
 }
@@ -214,9 +217,16 @@ impl Default for SessionVm {
             started: tokio::sync::Mutex::default(),
             started_fast: std::sync::atomic::AtomicBool::new(false),
             tools: tokio::sync::Mutex::default(),
+            processes: process::ProcessTable::default(),
             frames: Semaphore::new(MAX_IN_FLIGHT),
             closed_frames: Mutex::default(),
         }
+    }
+}
+
+impl Drop for SessionVm {
+    fn drop(&mut self) {
+        self.processes.close_all_nonblocking();
     }
 }
 
@@ -293,10 +303,14 @@ impl Mods {
     }
 
     pub(super) fn close(&self, session: i64) {
-        self.sessions
+        if let Some(slot) = self
+            .sessions
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
-            .remove(&session);
+            .remove(&session)
+        {
+            slot.processes.close_all_nonblocking();
+        }
     }
 
     pub(crate) async fn start(&self, host: &dyn HostClient, input: &SessionStartInput) {
@@ -384,7 +398,23 @@ impl Mods {
         F: FnOnce(Value) -> Fut + Send,
         Fut: Future<Output = Value> + Send,
     {
-        Box::pin(self.run_inner(host, session, event, input, None, None, terminal)).await
+        Box::pin(self.run_inner(host, session, event, input, None, None, None, terminal)).await
+    }
+
+    pub(crate) async fn run_with_stream<F, Fut>(
+        &self,
+        host: &dyn HostClient,
+        session: i64,
+        event: &str,
+        input: Value,
+        stream: Option<&agena_plugin_sdk::ToolStreamSink>,
+        terminal: F,
+    ) -> Value
+    where
+        F: FnOnce(Value) -> Fut + Send,
+        Fut: Future<Output = Value> + Send,
+    {
+        Box::pin(self.run_inner(host, session, event, input, None, None, stream, terminal)).await
     }
 
     pub(crate) async fn run_with_prompt_media<F, Fut>(
@@ -400,7 +430,7 @@ impl Mods {
         F: FnOnce(Value) -> Fut + Send,
         Fut: Future<Output = Value> + Send,
     {
-        Box::pin(self.run_inner(host, session, event, input, media, None, terminal)).await
+        Box::pin(self.run_inner(host, session, event, input, media, None, None, terminal)).await
     }
 
     pub(super) async fn run_with_transcripts<F, Fut>(
@@ -416,7 +446,8 @@ impl Mods {
         F: FnOnce(Value) -> Fut + Send,
         Fut: Future<Output = Value> + Send,
     {
-        Box::pin(self.run_inner(host, session, event, input, None, transcripts, terminal)).await
+        Box::pin(self.run_inner(host, session, event, input, None, transcripts, None, terminal))
+            .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -428,6 +459,7 @@ impl Mods {
         input: Value,
         media: Option<&crate::host::ImportedPromptMediaReader<'_>>,
         transcripts: Option<&ImportedHookTranscripts>,
+        stream: Option<&agena_plugin_sdk::ToolStreamSink>,
         terminal: F,
     ) -> Value
     where
@@ -562,6 +594,51 @@ impl Mods {
                         self.register_tool(host, &slot, definition).await
                     }
                     Call::RegisterTool { .. } => Err("Claude mod tool registration requires an active project session".into()),
+                    Call::UnregisterTool { name }
+                        if context.session_id == Some(session)
+                            && !matches!(event, "session.end" | "classic.SessionEnd") =>
+                    {
+                        self.unregister_tool(host, &slot, name).await
+                    }
+                    Call::UnregisterTool { .. } => {
+                        Err("Claude mod tool unregistration requires an active project session".into())
+                    }
+                    Call::ToolStreamChunk { chunk } => {
+                        if let Some(sink) = stream {
+                            emit_tool_stream_chunk(sink, &chunk).await;
+                        }
+                        Ok(Value::Null)
+                    }
+                    Call::ProcessSpawn { argv, options } => {
+                        slot.processes
+                            .spawn(host, argv, options, transcripts)
+                            .await
+                    }
+                    Call::ProcessRead {
+                        handle_id,
+                        max_bytes,
+                        timeout_ms,
+                    } => {
+                        slot.processes
+                            .read(&handle_id, max_bytes, timeout_ms, &cancel)
+                            .await
+                    }
+                    Call::ProcessWrite { handle_id, data } => {
+                        slot.processes.write(&handle_id, &data).await
+                    }
+                    Call::ProcessCloseStdin { handle_id } => {
+                        slot.processes.close_stdin(&handle_id).await
+                    }
+                    Call::ProcessWait {
+                        handle_id,
+                        timeout_ms,
+                    } => {
+                        slot.processes
+                            .wait(&handle_id, timeout_ms, &cancel)
+                            .await
+                    }
+                    Call::ProcessKill { handle_id } => slot.processes.kill(&handle_id).await,
+                    Call::FsOp { op } => fs::execute(host, op).await,
                     Call::ToolOperation { hook, request } => {
                         let scope = ImportedPromptScope::current().with_caller(
                             self.key.clone(), session, hook,
@@ -797,8 +874,20 @@ impl Mods {
                 run_mod_process(host, argv, options, transcripts, cancel.clone()).await
             }
             Call::HttpFetch { url, init } => Box::pin(http::fetch(host, url, init, cancel.clone())).await,
-            Call::Next { .. } | Call::PromptMedia { .. } | Call::SubmitPrompt { .. }
-            | Call::RegisterTool { .. } | Call::ToolOperation { .. } => {
+            Call::Next { .. }
+            | Call::PromptMedia { .. }
+            | Call::SubmitPrompt { .. }
+            | Call::RegisterTool { .. }
+            | Call::UnregisterTool { .. }
+            | Call::ToolStreamChunk { .. }
+            | Call::ToolOperation { .. }
+            | Call::ProcessSpawn { .. }
+            | Call::ProcessRead { .. }
+            | Call::ProcessWrite { .. }
+            | Call::ProcessCloseStdin { .. }
+            | Call::ProcessWait { .. }
+            | Call::ProcessKill { .. }
+            | Call::FsOp { .. } => {
                 Err("unexpected event callback".into())
             }
         }
@@ -924,6 +1013,12 @@ enum Call {
     RegisterTool {
         definition: tools::ToolSpec,
     },
+    UnregisterTool {
+        name: String,
+    },
+    ToolStreamChunk {
+        chunk: Value,
+    },
     ToolOperation {
         hook: usize,
         request: agena_plugin_sdk::host_api::ImportedModToolRequest,
@@ -950,11 +1045,81 @@ enum Call {
         #[serde(default)]
         options: ModProcessOptions,
     },
+    ProcessSpawn {
+        argv: Vec<String>,
+        #[serde(default)]
+        options: ModProcessOptions,
+    },
+    ProcessRead {
+        handle_id: String,
+        #[serde(default)]
+        max_bytes: Option<usize>,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
+    ProcessWrite {
+        handle_id: String,
+        data: String,
+    },
+    ProcessCloseStdin {
+        handle_id: String,
+    },
+    ProcessWait {
+        handle_id: String,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
+    ProcessKill {
+        handle_id: String,
+    },
+    FsOp {
+        op: fs::FsOp,
+    },
     HttpFetch {
         url: String,
         #[serde(default)]
         init: http::HttpInit,
     },
+}
+
+async fn emit_tool_stream_chunk(sink: &agena_plugin_sdk::ToolStreamSink, chunk: &Value) {
+    if let Some(progress) = chunk.get("progress").and_then(Value::as_u64) {
+        let phase = chunk
+            .get("message")
+            .or_else(|| chunk.get("phase"))
+            .or_else(|| chunk.get("status"))
+            .and_then(Value::as_str)
+            .unwrap_or("working");
+        let total = chunk.get("total").and_then(Value::as_u64);
+        let unit = chunk
+            .get("unit")
+            .and_then(Value::as_str)
+            .map(|u| bounded(u, 32));
+        let block_id = chunk
+            .get("blockId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_control))
+            .unwrap_or("claude-mod-progress")
+            .to_owned();
+        sink.chunk(agena_plugin_sdk::ToolStreamChunk {
+            stream_id: sink.stream_id().to_owned(),
+            payload: agena_domain::ContentInput::Structured {
+                event: agena_domain::DocumentMutation::Progress {
+                    block_id,
+                    phase: bounded(phase, 256),
+                    completed: progress,
+                    total,
+                    unit,
+                },
+            },
+        })
+        .await;
+    }
+    if let Some(text) = chunk.get("text").and_then(Value::as_str)
+        && !text.is_empty()
+    {
+        sink.text(bounded(text, 16 * 1024)).await;
+    }
 }
 
 #[derive(Deserialize)]

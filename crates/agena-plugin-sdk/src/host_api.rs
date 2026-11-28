@@ -363,6 +363,18 @@ pub trait HostClient: Send + Sync + 'static {
         Err(unavailable())
     }
 
+    /// Open a session-scoped background `HostClient` bound to the current
+    /// project session, plugin generation, and retained module lifetime.
+    ///
+    /// Operations executed through this handle run under `SESSION_SCOPED_CALL_ID`
+    /// (`-1`) and NEVER inherit a foreground tool call's one-time approvals.
+    async fn open_cordis_session_host(
+        &self,
+        _lifetime: tokio_util::sync::CancellationToken,
+    ) -> Result<Arc<dyn HostClient>> {
+        Err(unavailable())
+    }
+
     async fn cordis_workflow_job(
         &self,
         _request: CordisWorkflowJobRequest,

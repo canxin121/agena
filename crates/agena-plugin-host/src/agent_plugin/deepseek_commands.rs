@@ -43,6 +43,7 @@ mod retained;
 mod skills;
 pub(super) mod storage;
 mod subagents;
+mod teams;
 mod tools;
 pub use tools::decode_content_blocks;
 pub(super) mod events;
@@ -56,7 +57,8 @@ const MAX_PACKAGE_TOOLS: usize = 128;
 const MAX_ARGUMENT_BYTES: usize = 16 * 1024;
 const MAX_PROMPT_BYTES: usize = 128 * 1024;
 const MAX_RESULT_CHARS: usize = 8_192;
-const MAX_HOST_OPERATIONS: usize = 32;
+const MAX_HOST_OPERATIONS: usize = 64;
+const MAX_BACKGROUND_OPERATIONS: usize = 16;
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(1);
 static WORKERS: agena_async::BlockingPool = agena_async::BlockingPool::new(8);
 const MCP_MANAGER: &str = include_str!("deepseek_commands/mcp.js");
@@ -75,6 +77,7 @@ pub(super) const SUBAGENT_TOOL: &str = "@deepseek-ai/dsh-tool-subagent";
 pub(super) const SUBAGENT_CONTROL_TOOL: &str = "@deepseek-ai/dsh-tool-subagent-control";
 pub(super) const JOBS_TOOL: &str = "@deepseek-ai/dsh-tool-jobs";
 pub(super) const JOBS_LOCAL: &str = "@deepseek-ai/dsh-jobs-local";
+pub(super) const AGENT_TEAMS: &str = teams::MODULE;
 
 const MESSAGE_HELPERS: &str = r#"
 const randomUUID = globalThis.agenaCordisRandomUuid;
@@ -97,6 +100,7 @@ export const CommandId = id => id;
 
 const NODE_URL: &str = r#"
 const binding = globalThis.agenaCordisNodeUrl;
+globalThis.__agenaCordisFileUrlToPath = binding.fileURLToPath;
 delete globalThis.agenaCordisNodeUrl;
 export const URL = binding.URL;
 export const URLSearchParams = globalThis.URLSearchParams;
@@ -198,25 +202,43 @@ export default Object.freeze({ randomUUID, randomBytes, createHash, timingSafeEq
 "#;
 
 const NODE_FS_PROMISES: &str = r#"
-const readText = globalThis.agenaCordisReadPackageText;
-const readBase64 = globalThis.agenaCordisReadPackageBase64;
-delete globalThis.agenaCordisReadPackageText;
-delete globalThis.agenaCordisReadPackageBase64;
-export async function readFile(file, options) {
-    const encoding = typeof options === 'string' ? options : options?.encoding;
-    options?.signal?.throwIfAborted();
-    if (encoding === undefined || encoding === null) {
-        return Buffer.from(readBase64(String(file)), 'base64');
-    }
-    if (encoding === 'utf8' || encoding === 'utf-8') {
-        return readText(String(file));
-    }
-    if (encoding === 'base64' || encoding === 'base64url' || encoding === 'hex' || encoding === 'latin1' || encoding === 'binary' || encoding === 'ascii') {
-        return Buffer.from(readBase64(String(file)), 'base64').toString(encoding);
-    }
-    throw new TypeError(`Unsupported Cordis readFile encoding: ${encoding}`);
-}
-export default Object.freeze({ readFile });
+const fsp = globalThis.agenaCordisNodeFsPromises;
+export const {
+    readFile, writeFile, appendFile, stat, lstat, readdir, mkdir, rm, unlink, access, realpath,
+} = fsp;
+export default fsp;
+"#;
+
+const NODE_FS: &str = r#"
+const fs = globalThis.agenaCordisNodeFs;
+export const {
+    promises, readFile, writeFile, appendFile, stat, lstat, readdir, mkdir, rm, unlink, access, realpath,
+} = fs;
+export default fs;
+"#;
+
+const NODE_HTTP: &str = r#"
+const http = globalThis.agenaCordisNodeHttp;
+export const { request, get, fetch, Headers, Response } = http;
+export default http;
+"#;
+
+const NODE_HTTPS: &str = r#"
+const https = globalThis.agenaCordisNodeHttps;
+export const { request, get, fetch, Headers, Response } = https;
+export default https;
+"#;
+
+const NODE_CHILD_PROCESS: &str = r#"
+const cp = globalThis.agenaCordisNodeChildProcess;
+export const { execFile, exec, spawn } = cp;
+export default cp;
+"#;
+
+const NODE_PROCESS: &str = r#"
+const proc = globalThis.agenaCordisNodeProcess;
+export const { env, cwd, platform, arch, version, versions, nextTick, hrtime } = proc;
+export default proc;
 "#;
 
 const NODE_EVENTS: &str = r#"
@@ -269,11 +291,17 @@ fn builtin_module(name: &str) -> Option<&'static str> {
         storage::DOMAIN => Some(storage::DOMAIN_MODULE),
         "@deepseek-ai/dsh-skill" => Some(skills::EXPORTS),
         SUBAGENT => Some(subagents::EXPORTS),
+        AGENT_TEAMS => Some(teams::EXPORTS),
         "node:url" | "url" => Some(NODE_URL),
         "node:path" | "path" | "node:path/posix" | "path/posix" => Some(NODE_PATH),
         "node:buffer" | "buffer" => Some(NODE_BUFFER),
         "node:crypto" | "crypto" => Some(NODE_CRYPTO),
         "node:fs/promises" | "fs/promises" => Some(NODE_FS_PROMISES),
+        "node:fs" | "fs" => Some(NODE_FS),
+        "node:http" | "http" => Some(NODE_HTTP),
+        "node:https" | "https" => Some(NODE_HTTPS),
+        "node:child_process" | "child_process" => Some(NODE_CHILD_PROCESS),
+        "node:process" | "process" => Some(NODE_PROCESS),
         "node:events" | "events" => Some(NODE_EVENTS),
         "node:util" | "util" => Some(NODE_UTIL),
         "node:assert" | "assert" | "node:assert/strict" | "assert/strict" => Some(NODE_ASSERT),
@@ -286,7 +314,7 @@ fn builtin_module(name: &str) -> Option<&'static str> {
 }
 
 const MODULE_SERVICES: &str = r#"
-(async (module, config, manager, {prompt, skills, jobs, subagents}, storage, workflow, report) => {
+(async (module, config, manager, {prompt, skills, jobs, subagents, teams}, storage, workflow, report) => {
     const plugin = typeof module.apply === 'function' ? module : module.default;
     const declaration = plugin?.inject ?? module.inject;
     if (!plugin || (typeof plugin !== 'function' && typeof plugin.apply !== 'function')) {
@@ -298,24 +326,111 @@ const MODULE_SERVICES: &str = r#"
     const available = new Set(['commands', 'mcpManager', 'tools', 'systemPrompt', 'skills', 'llm',
         ...(workflow ? ['workflowEngine'] : []),
         ...(subagents ? ['subagents'] : []),
+        ...(teams ? ['agentTeams'] : []),
         ...(jobs ? ['jobs'] : []),
         'storage', 'storageDomain', ...storage.backends.map(name => 'storage.backend.' + name)]);
-    const declared = Array.isArray(declaration)
-        ? declaration.map(name => [name, null]) : Object.entries(declaration ?? {});
-    if (declared.length > 64 || declared.some(([name]) =>
+    const parsedEntries = [];
+    if (Array.isArray(declaration)) {
+        for (const name of declaration) parsedEntries.push([name, { required: true, intercept: null }]);
+    } else if (declaration != null) {
+        const keys = Object.keys(declaration);
+        const isRequiredOptionalShape = keys.length > 0
+            && keys.every(key => key === 'required' || key === 'optional')
+            && keys.every(key => Array.isArray(declaration[key]));
+        if (isRequiredOptionalShape) {
+            for (const name of declaration.required ?? []) {
+                parsedEntries.push([name, { required: true, intercept: null }]);
+            }
+            for (const name of declaration.optional ?? []) {
+                parsedEntries.push([name, { required: false, intercept: null }]);
+            }
+        } else {
+            for (const [name, cfg] of Object.entries(declaration)) {
+                if (cfg === null || cfg === undefined || cfg === true) {
+                    parsedEntries.push([name, { required: true, intercept: null }]);
+                } else if (cfg === false) {
+                    parsedEntries.push([name, { required: false, intercept: null }]);
+                } else if (typeof cfg === 'object' && !Array.isArray(cfg)) {
+                    const required = cfg.optional === true ? false : cfg.required !== false;
+                    const intercept = cfg.intercept !== undefined && cfg.intercept !== null ? cfg.intercept : null;
+                    parsedEntries.push([name, { required, intercept }]);
+                } else {
+                    throw new Error('invalid Cordis service declaration');
+                }
+            }
+        }
+    }
+    if (parsedEntries.length > 64 || parsedEntries.some(([name]) =>
         typeof name !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(name))) {
         throw new Error('invalid Cordis service declaration');
     }
-    const services = Array.from(new Map(declared), ([name, config]) => ({name,
-        status: !available.has(name) ? 'unavailable'
-            : config != null ? 'unsupported_intercept' : 'available',
+    const depMap = new Map(parsedEntries);
+    const services = Array.from(depMap, ([name, meta]) => ({
+        name,
+        status: available.has(name)
+            ? 'available'
+            : meta.required ? 'unavailable' : 'optional_unavailable',
     }));
     report(JSON.stringify(services));
-    const blocked = services.filter(({status}) => status !== 'available');
-    if (blocked.length) throw new Error(`Cordis service dependencies: ${blocked.map(({name, status}) =>
-        status === 'unavailable' ? `${name} is unavailable` : `${name} uses unsupported intercept configuration`
+    const blocked = services.filter(({status}) => status === 'unavailable');
+    if (blocked.length) throw new Error(`Cordis service dependencies: ${blocked.map(({name}) =>
+        `${name} is unavailable`
     ).join(', ')}`);
-    const inject = services.map(({name}) => name);
+    const inject = services.filter(({status}) => status === 'available').map(({name}) => name);
+    const interceptors = new Map();
+    const registerInterceptor = (serviceName, handler) => {
+        if (typeof serviceName !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(serviceName)) {
+            throw new TypeError('Cordis intercept requires a valid service name');
+        }
+        if (handler === null || (typeof handler !== 'object' && typeof handler !== 'function')) {
+            throw new TypeError('Cordis intercept handler must be an object or function');
+        }
+        const list = interceptors.get(serviceName) ?? [];
+        if (list.length >= 32) throw new Error('Cordis service interceptor limit reached');
+        list.push(handler);
+        interceptors.set(serviceName, list);
+        return () => {
+            const idx = list.indexOf(handler);
+            if (idx >= 0) { list.splice(idx, 1); return true; }
+            return false;
+        };
+    };
+    for (const [name, meta] of depMap) {
+        if (available.has(name) && meta.intercept != null
+            && (typeof meta.intercept === 'object' || typeof meta.intercept === 'function')) {
+            registerInterceptor(name, meta.intercept);
+        }
+    }
+    const wrapService = (serviceName, target) => {
+        if (target === null || target === undefined || typeof target !== 'object') return target;
+        const wrapped = {};
+        for (const key of Object.keys(target)) {
+            const desc = Object.getOwnPropertyDescriptor(target, key);
+            if (desc && typeof desc.value === 'function') {
+                const orig = desc.value;
+                wrapped[key] = function(...args) {
+                    const chain = interceptors.get(serviceName);
+                    if (!chain || chain.length === 0) return orig.apply(target, args);
+                    let invoke = (...callArgs) => orig.apply(target, callArgs);
+                    for (let i = chain.length - 1; i >= 0; i--) {
+                        const handler = chain[i];
+                        const prev = invoke;
+                        if (typeof handler === 'function') {
+                            invoke = (...callArgs) => handler(key, prev, ...callArgs);
+                        } else if (typeof handler[key] === 'function') {
+                            invoke = (...callArgs) => handler[key](prev, ...callArgs);
+                        }
+                    }
+                    return invoke(...args);
+                };
+            } else if (desc && (desc.get || desc.set)) {
+                Object.defineProperty(wrapped, key, desc);
+            } else if (desc) {
+                wrapped[key] = desc.value;
+            }
+        }
+        return Object.freeze(wrapped);
+    };
 
     const registered = new Map();
     const register = definition => {
@@ -378,28 +493,29 @@ const MODULE_SERVICES: &str = r#"
         };
     };
     const context = {};
-    if (inject.includes('commands')) context.commands = Object.freeze({ register });
+    if (inject.includes('commands')) context.commands = wrapService('commands', Object.freeze({ register }));
     if (inject.includes('tools')) {
-        context.tools = Object.freeze({
+        context.tools = wrapService('tools', Object.freeze({
             register: registerTool,
             get: name => tools.get(name)?.definition,
             definitions: () => Array.from(tools.values(), tool => tool.definition),
             schemas: () => Array.from(tools.values(), ({name, description, parameters}) => ({name, description, parameters})),
-        });
+        }));
     }
-    if (inject.includes('systemPrompt')) context.systemPrompt = prompt.service;
-    if (inject.includes('skills')) context.skills = skills.service;
-    if (inject.includes('storage')) context.storage = storage.service;
-    if (inject.includes('storageDomain')) context.storageDomain = storage.domain;
+    if (inject.includes('systemPrompt')) context.systemPrompt = wrapService('systemPrompt', prompt.service);
+    if (inject.includes('skills')) context.skills = wrapService('skills', skills.service);
+    if (inject.includes('storage')) context.storage = wrapService('storage', storage.service);
+    if (inject.includes('storageDomain')) context.storageDomain = wrapService('storageDomain', storage.domain);
     for (const name of storage.backends) {
         const service = 'storage.backend.' + name;
-        if (inject.includes(service)) context[service] = storage.service.backend.get(name);
+        if (inject.includes(service)) context[service] = wrapService(service, storage.service.backend.get(name));
     }
-    if (inject.includes('workflowEngine')) context.workflowEngine = workflow.service;
-    if (inject.includes('subagents')) context.subagents = subagents.service;
-    if (inject.includes('jobs')) context.jobs = jobs.service;
+    if (inject.includes('workflowEngine')) context.workflowEngine = wrapService('workflowEngine', workflow.service);
+    if (inject.includes('subagents')) context.subagents = wrapService('subagents', subagents.service);
+    if (inject.includes('agentTeams')) context.agentTeams = wrapService('agentTeams', teams.service);
+    if (inject.includes('jobs')) context.jobs = wrapService('jobs', jobs.service);
     if (inject.includes('mcpManager')) {
-        context.mcpManager = manager.service(registerServer);
+        context.mcpManager = wrapService('mcpManager', manager.service(registerServer));
     }
     if (inject.includes('llm')) {
         const extractMessageText = content => {
@@ -461,12 +577,15 @@ const MODULE_SERVICES: &str = r#"
                 ...(reply.usage && { usage: Object.freeze(reply.usage) }),
             });
         };
-        context.llm = Object.freeze({
+        context.llm = wrapService('llm', Object.freeze({
             complete: callLlm,
             generate: callLlm,
             chat: callLlm,
-        });
+        }));
     }
+    context.intercept = Object.assign(registerInterceptor, {
+        get: name => Object.freeze([...(interceptors.get(name) ?? [])]),
+    });
     context.on = manager.on;
     context.once = manager.once;
     context.events = Object.freeze({ on: context.on, once: context.once });
@@ -548,6 +667,7 @@ const MODULE_SERVICES: &str = r#"
                     }) : undefined;
                 if (context.jobs) jobs.enter(agent.id, invocation.id);
                 if (context.subagents) subagents.enter(agent, scope);
+                if (context.agentTeams) teams.enter(scope);
                 const result = await tool.execute(args, Object.freeze({
                     name: invocation.name, callId: invocation.id, rootCallId: invocation.id,
                     arguments: args, token: Symbol(), signal: manager.signal, agent,
@@ -632,6 +752,7 @@ const MODULE_SERVICES: &str = r#"
                 jobs?.leave();
                 workflow?.leave();
                 subagents?.leave();
+                teams?.leave();
                 manager.deactivate();
             }
         },
@@ -676,6 +797,7 @@ const MODULE_SERVICES: &str = r#"
         const agent = Object.freeze({ followup, id: owner, status: scope?.status });
         if (context.jobs && owner !== undefined) jobs.enter(owner);
         if (context.subagents && owner !== undefined) subagents.enter(agent, scope);
+        if (context.agentTeams) teams.enter(scope);
         const result = await command.handler(Object.freeze({
             commandId: invocation.id,
             rawInput: invocation.args,
@@ -688,6 +810,7 @@ const MODULE_SERVICES: &str = r#"
     } finally {
         jobs?.leave();
         subagents?.leave();
+        teams?.leave();
         manager.deactivate();
     }
         },
@@ -742,6 +865,7 @@ pub(super) struct Program {
     uses_jobs: bool,
     uses_skills: bool,
     uses_subagents: bool,
+    uses_teams: bool,
     uses_llm: bool,
     storage: storage::Config,
     workflow_config: Option<workflow::CordisConfig>,
@@ -752,6 +876,7 @@ pub(super) struct Program {
     observes_session_events: bool,
     tools: Vec<tools::Registration>,
     sessions: retained::Sessions,
+    processes: Arc<super::claude_mods::process::ProcessTable>,
 }
 
 #[derive(Deserialize)]
@@ -904,6 +1029,7 @@ pub(super) fn discover(
                 uses_jobs: false,
                 uses_skills: false,
                 uses_subagents: false,
+                uses_teams: false,
                 uses_llm: false,
                 storage: storage.clone(),
                 workflow_config: workflow_config.clone(),
@@ -914,6 +1040,7 @@ pub(super) fn discover(
                 observes_session_events: false,
                 tools: Vec::new(),
                 sessions: Default::default(),
+                processes: Arc::new(super::claude_mods::process::ProcessTable::default()),
             };
             let mut services = Vec::new();
             let vm = program.load(
@@ -976,6 +1103,7 @@ pub(super) fn discover(
                 .any(|service| service == "workflowEngine");
             program.uses_jobs = catalog.services.iter().any(|service| service == "jobs");
             program.uses_subagents = catalog.services.iter().any(|service| service == "subagents");
+            program.uses_teams = catalog.services.iter().any(|service| service == "agentTeams");
             program.uses_llm = catalog.services.iter().any(|service| service == "llm");
             needs_controller |= program.uses_jobs;
             program.tools = catalog.tools;
@@ -1214,6 +1342,7 @@ impl Program {
             || self.uses_skills
             || self.uses_jobs
             || self.uses_subagents
+            || self.uses_teams
             || self.uses_llm
             || self.observes_session_events
             || !self.tools.is_empty()
@@ -1319,11 +1448,54 @@ impl Program {
             vm.context.with(|ctx| {
                 let error = |error: rquickjs::CaughtError<'_>| error.to_string();
                 deepseek_js::install_module_url(&ctx)?;
-                ctx.eval::<(), _>(NODE_BUILTINS).catch(&ctx).map_err(error)?;
+                let node_platform = match std::env::consts::OS {
+                    "macos" => "darwin",
+                    "windows" => "win32",
+                    other => other,
+                };
+                let node_arch = match std::env::consts::ARCH {
+                    "x86_64" => "x64",
+                    "aarch64" => "arm64",
+                    other => other,
+                };
+                let cwd_str = agena_plugin_sdk::host_api::current_host_callback_context()
+                    .and_then(|c| c.workspace_root)
+                    .filter(|root| !root.is_empty())
+                    .unwrap_or_else(|| self.root.to_string_lossy().into_owned());
+                let mut safe_env = serde_json::Map::new();
+                for var in ["NODE_ENV", "LANG", "LC_ALL", "TZ", "TERM", "CI", "NO_COLOR"] {
+                    if let Ok(val) = std::env::var(var) {
+                        safe_env.insert(var.to_owned(), Value::String(val));
+                    }
+                }
+                ctx.globals()
+                    .set("__agenaCordisPlatform", node_platform)
+                    .catch(&ctx)
+                    .map_err(error)?;
+                ctx.globals()
+                    .set("__agenaCordisArch", node_arch)
+                    .catch(&ctx)
+                    .map_err(error)?;
+                ctx.globals()
+                    .set("__agenaCordisCwd", cwd_str)
+                    .catch(&ctx)
+                    .map_err(error)?;
+                ctx.globals()
+                    .set("__agenaCordisPackageRoot", self.root.to_string_lossy().into_owned())
+                    .catch(&ctx)
+                    .map_err(error)?;
+                let env_js = ctx
+                    .json_parse(Value::Object(safe_env).to_string())
+                    .catch(&ctx)
+                    .map_err(error)?;
+                ctx.globals()
+                    .set("__agenaCordisSafeEnv", env_js)
+                    .catch(&ctx)
+                    .map_err(error)?;
                 let root = self.root.clone();
                 let files = manifests.clone();
                 ctx.globals().set(
-                    "agenaCordisReadPackageText",
+                    "__agenaCordisReadPackageText",
                     Func::from(move |input: String| {
                         let mut files = files.lock().unwrap_or_else(|error| error.into_inner());
                         packages::read_text(&root, &input, &mut files)
@@ -1332,12 +1504,13 @@ impl Program {
                 let root = self.root.clone();
                 let files = manifests.clone();
                 ctx.globals().set(
-                    "agenaCordisReadPackageBase64",
+                    "__agenaCordisReadPackageBase64",
                     Func::from(move |input: String| {
                         let mut files = files.lock().unwrap_or_else(|error| error.into_inner());
                         packages::read_base64(&root, &input, &mut files)
                     }),
                 ).catch(&ctx).map_err(error)?;
+                ctx.eval::<(), _>(NODE_BUILTINS).catch(&ctx).map_err(error)?;
                 ctx.globals()
                     .set(
                         "agenaCordisRandomUuid",
@@ -1433,6 +1606,7 @@ impl Program {
                 registries.set("prompt", prompt).catch(&ctx).map_err(error)?;
                 registries.set("skills", skills).catch(&ctx).map_err(error)?;
                 registries.set("jobs", jobs).catch(&ctx).map_err(error)?;
+                let mut subagents_service: Option<Object> = None;
                 if let Some(config) = &self.workflow_config {
                     let create: Function = ctx.eval(subagents::SERVICE).catch(&ctx).map_err(error)?;
                     let providers = ctx.json_parse(subagents::providers(config).to_string())
@@ -1441,8 +1615,19 @@ impl Program {
                         manager.clone(), Func::from(|| uuid::Uuid::new_v4().to_string()),
                         providers, config.subagent_max_depth, config.subagent_max_active,
                     )).catch(&ctx).map_err(error)?;
-                    registries.set("subagents", service).catch(&ctx).map_err(error)?;
+                    registries.set("subagents", service.clone()).catch(&ctx).map_err(error)?;
+                    subagents_service = Some(service);
                 }
+                let create_teams: Function = ctx.eval(teams::SERVICE).catch(&ctx).map_err(error)?;
+                let teams_service: Object = create_teams
+                    .call((
+                        manager.clone(),
+                        subagents_service,
+                        Func::from(|| uuid::Uuid::new_v4().to_string()),
+                    ))
+                    .catch(&ctx)
+                    .map_err(error)?;
+                registries.set("teams", teams_service).catch(&ctx).map_err(error)?;
                 let open: Function = ctx.eval(storage::MODULE).catch(&ctx).map_err(error)?;
                 let snapshot = ctx
                     .json_parse(initial.storage.to_string())
@@ -1754,17 +1939,90 @@ impl Vm {
         Ok(())
     }
 
+    fn pump_background_requests<'js>(
+        &self,
+        ctx: &Ctx<'js>,
+        manager: &Object<'js>,
+        cancellation: &CancellationToken,
+        exchange: &mut Option<WorkerHostBridge>,
+    ) -> Result<(), String> {
+        let error = |error: rquickjs::CaughtError<'_>| error.to_string();
+        loop {
+            while !self.out_of_time(cancellation) && ctx.execute_pending_job() {}
+            if self.out_of_time(cancellation) {
+                return Err("Cordis background callback timed out or was cancelled".into());
+            }
+            let host_pending: Function = manager
+                .get("hasPendingRequests")
+                .catch(ctx)
+                .map_err(error)?;
+            let pending: bool = host_pending.call(()).catch(ctx).map_err(error)?;
+            if !pending {
+                return Ok(());
+            }
+            let Some(exchange) = exchange.as_mut() else {
+                return Ok(());
+            };
+            let next: Function = manager.get("requests").catch(ctx).map_err(error)?;
+            let requests: Vec<HostOperation> =
+                decode_js(ctx, next.call((false,)).catch(ctx).map_err(error)?)?;
+            let started = Instant::now();
+            if !requests.is_empty() {
+                exchange
+                    .requests
+                    .blocking_send(WorkerBatch {
+                        requests,
+                        jobs: None,
+                        wait_subagents: false,
+                        host_pending: true,
+                    })
+                    .map_err(|_| "Cordis background host callback ended")?;
+            }
+            let reply = exchange
+                .replies
+                .blocking_recv()
+                .ok_or("Cordis background host callback ended")?;
+            if let Some(active) = self
+                .budget
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .as_mut()
+            {
+                active.deadline += started.elapsed();
+            }
+            if let WorkerReply::Response(bytes) = reply {
+                let resume: Function = manager.get("resume").catch(ctx).map_err(error)?;
+                let reply = ctx.json_parse(bytes).catch(ctx).map_err(error)?;
+                resume.call::<_, ()>((reply,)).catch(ctx).map_err(error)?;
+            }
+        }
+    }
+
     fn advance_subagents(
         &self,
         runs: &subagents::Runs,
         cancellation: CancellationToken,
+        mut exchange: Option<WorkerHostBridge>,
     ) -> Result<(), String> {
         self.with_budget(Instant::now() + SCRIPT_TIMEOUT, Some(cancellation.clone()), || {
             self.context.with(|ctx| {
-                let module = ctx.globals().get(MODULE_GLOBAL).catch(&ctx).map_err(|error| error.to_string())?;
-                Self::settle_subagents(&ctx, &module, runs)?;
-                while !self.out_of_time(&cancellation) && ctx.execute_pending_job() {}
-                Ok(())
+                let error = |error: rquickjs::CaughtError<'_>| error.to_string();
+                let manager: Object = ctx.globals().get(MANAGER_GLOBAL).catch(&ctx).map_err(error)?;
+                let module = ctx.globals().get(MODULE_GLOBAL).catch(&ctx).map_err(error)?;
+                if exchange.is_some() {
+                    let enter: Function = manager.get("enterBackground").catch(&ctx).map_err(error)?;
+                    enter.call::<_, ()>(()).catch(&ctx).map_err(error)?;
+                }
+                let result = (|| {
+                    Self::settle_subagents(&ctx, &module, runs)?;
+                    self.pump_background_requests(&ctx, &manager, &cancellation, &mut exchange)
+                })();
+                if exchange.is_some()
+                    && let Ok(leave) = manager.get::<_, Function>("leaveBackground")
+                {
+                    let _ = leave.call::<_, ()>(());
+                }
+                result
             })
         })
     }
@@ -1773,20 +2031,33 @@ impl Vm {
         &self,
         snapshot: &Value,
         cancellation: CancellationToken,
+        mut exchange: Option<WorkerHostBridge>,
     ) -> Result<(), String> {
         self.with_budget(
             Instant::now() + SCRIPT_TIMEOUT,
             Some(cancellation.clone()),
             || {
                 self.context.with(|ctx| {
+                    let error = |error: rquickjs::CaughtError<'_>| error.to_string();
                     let manager: Object = ctx
                         .globals()
                         .get(MANAGER_GLOBAL)
                         .catch(&ctx)
-                        .map_err(|error| error.to_string())?;
-                    Self::update_manager(&ctx, &manager, snapshot)?;
-                    while !self.out_of_time(&cancellation) && ctx.execute_pending_job() {}
-                    Ok(())
+                        .map_err(error)?;
+                    if exchange.is_some() {
+                        let enter: Function = manager.get("enterBackground").catch(&ctx).map_err(error)?;
+                        enter.call::<_, ()>(()).catch(&ctx).map_err(error)?;
+                    }
+                    let result = (|| {
+                        Self::update_manager(&ctx, &manager, snapshot)?;
+                        self.pump_background_requests(&ctx, &manager, &cancellation, &mut exchange)
+                    })();
+                    if exchange.is_some()
+                        && let Ok(leave) = manager.get::<_, Function>("leaveBackground")
+                    {
+                        let _ = leave.call::<_, ()>(());
+                    }
+                    result
                 })
             },
         )
@@ -1796,6 +2067,7 @@ impl Vm {
         &self,
         event: &events::Event,
         cancellation: CancellationToken,
+        mut exchange: Option<WorkerHostBridge>,
     ) -> Result<(), String> {
         self.with_budget(
             Instant::now() + SCRIPT_TIMEOUT,
@@ -1803,9 +2075,20 @@ impl Vm {
             || self.context.with(|ctx| {
                 let error = |error: rquickjs::CaughtError<'_>| error.to_string();
                 let manager: Object = ctx.globals().get(MANAGER_GLOBAL).catch(&ctx).map_err(error)?;
-                Self::emit_session_event(&ctx, &manager, event)?;
-                while !self.out_of_time(&cancellation) && ctx.execute_pending_job() {}
-                Ok(())
+                if exchange.is_some() {
+                    let enter: Function = manager.get("enterBackground").catch(&ctx).map_err(error)?;
+                    enter.call::<_, ()>(()).catch(&ctx).map_err(error)?;
+                }
+                let result = (|| {
+                    Self::emit_session_event(&ctx, &manager, event)?;
+                    self.pump_background_requests(&ctx, &manager, &cancellation, &mut exchange)
+                })();
+                if exchange.is_some()
+                    && let Ok(leave) = manager.get::<_, Function>("leaveBackground")
+                {
+                    let _ = leave.call::<_, ()>(());
+                }
+                result
             }),
         )
     }
@@ -1931,6 +2214,57 @@ enum HostOperation {
 }
 
 #[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum NodeProcessRequest {
+    Run {
+        argv: Vec<String>,
+        #[serde(default)]
+        options: super::hooks::ModProcessOptions,
+    },
+    Spawn {
+        argv: Vec<String>,
+        #[serde(default)]
+        options: super::hooks::ModProcessOptions,
+    },
+    Read {
+        id: String,
+        #[serde(default, rename = "maxBytes")]
+        max_bytes: Option<usize>,
+        #[serde(default, rename = "timeoutMs")]
+        timeout_ms: Option<u64>,
+    },
+    Write {
+        id: String,
+        data: String,
+    },
+    CloseStdin {
+        id: String,
+    },
+    Wait {
+        id: String,
+        #[serde(default, rename = "timeoutMs")]
+        timeout_ms: Option<u64>,
+    },
+    Kill {
+        id: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NodeHttpRequest {
+    url: String,
+    #[serde(default)]
+    init: super::claude_mods::http::HttpInit,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NodeTimerRequest {
+    delay_ms: u64,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "service", content = "request", rename_all = "snake_case")]
 enum HostRequest {
     Mcp(DeepSeekMcpManagerRequest),
@@ -1943,6 +2277,11 @@ enum HostRequest {
     SubagentDispose(subagents::Dispose),
     SubagentControl(subagents::ControlRequest),
     Llm(CordisLlmRequest),
+    TeamTask(super::tasks::TeamTaskOp),
+    NodeFs(super::claude_mods::fs::FsOp),
+    NodeHttp(NodeHttpRequest),
+    NodeProcess(NodeProcessRequest),
+    NodeTimer(NodeTimerRequest),
 }
 
 pub(super) struct WorkflowCaller {
@@ -2086,7 +2425,7 @@ async fn answer_host_request(
         HostRequest::WorkflowJob(request) if program.uses_workflow && program.jobs_config.is_some() && caller.is_some() => {
             host.cordis_workflow_job(request, cancellation).await
         }
-        HostRequest::SubagentStart(request) if program.uses_subagents => {
+        HostRequest::SubagentStart(request) if program.uses_subagents || program.uses_teams => {
             if let (Some(runs), Some(config)) = (subagents, program.workflow_config.as_ref()) {
                 let events = session
                     .or_else(|| {
@@ -2112,13 +2451,13 @@ async fn answer_host_request(
                 Err(subagents::unavailable())
             }
         }
-        HostRequest::SubagentDispose(request) if program.uses_subagents => {
+        HostRequest::SubagentDispose(request) if program.uses_subagents || program.uses_teams => {
             match subagents {
                 Some(runs) => runs.dispose(request.run_id).await,
                 None => Err(subagents::unavailable()),
             }
         }
-        HostRequest::SubagentControl(request) if program.uses_subagents => {
+        HostRequest::SubagentControl(request) if program.uses_subagents || program.uses_teams => {
             let control = request.into_host();
             match control {
                 Ok(control) => {
@@ -2158,6 +2497,75 @@ async fn answer_host_request(
             result.and_then(|response| {
                 serde_json::to_value(response).map_err(|error| PluginError::internal_error(&error))
             })
+        }
+        HostRequest::TeamTask(op) if program.uses_teams => {
+            let sid = session
+                .or_else(|| {
+                    agena_plugin_sdk::host_api::current_host_callback_context()
+                        .and_then(|context| context.session_id)
+                })
+                .unwrap_or(0);
+            super::tasks::execute_team_task_op(host, sid, op).await
+        }
+        HostRequest::NodeFs(op) => super::claude_mods::fs::execute(host, op)
+            .await
+            .map_err(PluginError::invalid_params),
+        HostRequest::NodeHttp(request) => {
+            super::claude_mods::http::fetch(host, request.url, request.init, cancellation)
+                .await
+                .map_err(PluginError::invalid_params)
+        }
+        HostRequest::NodeProcess(request) => match request {
+            NodeProcessRequest::Run { argv, options } => {
+                super::hooks::run_mod_process(host, argv, options, None, cancellation)
+                    .await
+                    .map_err(PluginError::invalid_params)
+            }
+            NodeProcessRequest::Spawn { argv, options } => program
+                .processes
+                .spawn(host, argv, options, None)
+                .await
+                .map_err(PluginError::invalid_params),
+            NodeProcessRequest::Read {
+                id,
+                max_bytes,
+                timeout_ms,
+            } => program
+                .processes
+                .read(&id, max_bytes, timeout_ms, &cancellation)
+                .await
+                .map_err(PluginError::invalid_params),
+            NodeProcessRequest::Write { id, data } => program
+                .processes
+                .write(&id, &data)
+                .await
+                .map_err(PluginError::invalid_params),
+            NodeProcessRequest::CloseStdin { id } => program
+                .processes
+                .close_stdin(&id)
+                .await
+                .map_err(PluginError::invalid_params),
+            NodeProcessRequest::Wait { id, timeout_ms } => program
+                .processes
+                .wait(&id, timeout_ms, &cancellation)
+                .await
+                .map_err(PluginError::invalid_params),
+            NodeProcessRequest::Kill { id } => program
+                .processes
+                .kill(&id)
+                .await
+                .map_err(PluginError::invalid_params),
+        },
+        HostRequest::NodeTimer(request) => {
+            let delay = Duration::from_millis(request.delay_ms.min(60_000));
+            tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => Err(PluginError::from_kind(
+                    PluginErrorKind::Cancelled,
+                    "Cordis timer cancelled",
+                )),
+                _ = tokio::time::sleep(delay) => Ok(json!({ "ok": true })),
+            }
         }
         _ => Err(PluginError::invalid_params(
             "Cordis host service was not injected",
@@ -2218,7 +2626,7 @@ impl Program {
             };
         let plugin_cancel = cancel.clone();
         let program = self.clone();
-        let subagents = retained.as_ref().filter(|_| self.uses_subagents)
+        let subagents = retained.as_ref().filter(|_| self.uses_subagents || self.uses_teams)
             .map(|retained| retained.subagents.clone());
         let (requests, mut receive_requests) = mpsc::channel(1);
         let (start_job, mut admit_jobs) = mpsc::channel(1);
@@ -2236,13 +2644,7 @@ impl Program {
             starts: job_config.is_some().then_some(start_job),
             wake: job_wake.clone(),
         });
-        let uses_host = (self.uses_mcp_manager
-            || self.uses_storage
-            || self.uses_workflow
-            || self.uses_subagents
-            || self.uses_llm
-            || pumps_jobs)
-            && host.is_some();
+        let uses_host = host.is_some();
         let worker_subagents = subagents.clone();
         let worker = async move {
             let exchange = uses_host.then_some(WorkerHostBridge {
@@ -2252,7 +2654,7 @@ impl Program {
                 subagents: worker_subagents,
             });
             let snapshot = async {
-                let subagent_scope = if let Some(host) = host.filter(|_| program.uses_subagents && session.is_some()) {
+                let subagent_scope = if let Some(host) = host.filter(|_| (program.uses_subagents || program.uses_teams) && session.is_some()) {
                     match host.cordis_subagent_control(CordisSubagentControl::Scope, plugin_cancel.child_token()).await {
                         Ok(scope) => scope,
                         Err(error) => json!({"error":error.failure.user.fallback}),

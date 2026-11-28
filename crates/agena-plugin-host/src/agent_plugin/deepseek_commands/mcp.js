@@ -9,6 +9,7 @@
         'workflow/start', 'workflow/phase', 'workflow/log',
         'workflow/agent-start', 'workflow/agent-end', 'workflow/end',
         'subagent/start', 'subagent/end',
+        'team/member-joined', 'team/member-ended', 'team/message', 'team/task-updated',
     ];
     const eventNames = new Set(['mcp-manager/status', 'domain/changed', 'skills/change',
         ...sessionEvents]);
@@ -19,6 +20,7 @@
     };
     let nextId = 0;
     let running = false;
+    let backgroundActive = false;
     let controller;
 
     const signals = new WeakMap();
@@ -125,8 +127,13 @@
             emit('mcp-manager/status', name, copy(status));
         }
     };
+    const isHostActive = () => (running && foregroundEffects()) || backgroundActive;
     const host = (service, request, signal) => {
-        if (!running || !foregroundEffects()) throw new Error('Cordis host operations require a running command or tool');
+        if (!isHostActive()) throw new Error('Cordis host operations require a running command, tool, or active background callback');
+        const isBackground = !(running && foregroundEffects()) && backgroundActive;
+        if (isBackground && (service === 'workflow' || service === 'workflow_background' || service === 'workflow_job')) {
+            throw new Error('Cordis workflow operations require a foreground tool call');
+        }
         if (signal?.aborted && service !== 'workflow') {
             if (service !== 'mcp' || request.operation !== 'probe') return Promise.reject(signal.reason);
             request.options.aborted = true;
@@ -142,7 +149,8 @@
             }
         }
         const id = ++nextId;
-        if (id > 32) throw new Error('Cordis invocation exceeded its host operation limit');
+        const limit = isBackground ? 16 : 64;
+        if (id > limit) throw new Error('Cordis invocation exceeded its host operation limit');
         const deadline = signals.get(signal)?.deadline;
         const cancel_after_ms = deadline === undefined ? undefined : Math.max(0, deadline - Date.now());
         return new Promise((resolve, reject) => {
@@ -167,6 +175,9 @@
             if (signal?.aborted) cancel();
         });
     };
+    globalThis.__agenaCordisHost = host;
+    globalThis.__agenaCordisHostActive = isHostActive;
+    globalThis.__agenaCordisSignal = () => controller?.signal;
     const request = (request, signal) => host('mcp', request, signal);
     const on = (event, listener, options = {}) => {
         if (!eventNames.has(event) || typeof listener !== 'function') {
@@ -199,17 +210,40 @@
     };
 
     return {
-        get active() { return running && foregroundEffects(); },
+        get active() { return isHostActive(); },
         activate() {
             running = true;
             controller = new AbortController();
+            if (typeof globalThis.__agenaCordisFetch === 'function') {
+                globalThis.fetch = globalThis.__agenaCordisFetch;
+            }
         },
         deactivate() {
             running = false;
-            controller.abort();
+            delete globalThis.fetch;
+            controller?.abort();
             for (const { reject, release } of pending.values()) {
                 release();
                 reject(new Error('The Cordis command ended'));
+            }
+            pending.clear();
+            outgoing.length = 0;
+            nextId = 0;
+        },
+        enterBackground() {
+            backgroundActive = true;
+            controller = new AbortController();
+            if (typeof globalThis.__agenaCordisFetch === 'function') {
+                globalThis.fetch = globalThis.__agenaCordisFetch;
+            }
+        },
+        leaveBackground() {
+            backgroundActive = false;
+            if (!running) delete globalThis.fetch;
+            controller?.abort();
+            for (const { reject, release } of pending.values()) {
+                release();
+                reject(new Error('The Cordis background callback ended'));
             }
             pending.clear();
             outgoing.length = 0;

@@ -33,6 +33,7 @@ pub struct CordisService {
 #[serde(rename_all = "snake_case")]
 pub enum CordisServiceStatus {
     Available,
+    OptionalUnavailable,
     Unavailable,
     UnsupportedIntercept,
 }

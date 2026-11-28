@@ -3,7 +3,7 @@
 pub(in crate::agent_plugin) mod fs;
 pub(in crate::agent_plugin) mod http;
 mod modules;
-mod process;
+pub(in crate::agent_plugin) mod process;
 mod tools;
 
 use std::{

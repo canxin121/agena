@@ -16,7 +16,7 @@ const MAX_REDIRECTS: usize = 5;
 
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct HttpInit {
+pub(crate) struct HttpInit {
     method: Option<String>,
     headers: BTreeMap<String, String>,
     body: Option<String>,
@@ -32,7 +32,7 @@ enum Redirect {
     Manual,
 }
 
-pub(super) async fn fetch(
+pub(crate) async fn fetch(
     host: &dyn HostClient,
     raw_url: String,
     init: HttpInit,

@@ -883,6 +883,7 @@ impl HostHandle {
             plugin_id,
             plugin_key,
             effect_scope,
+            background_scope: None,
         })
     }
 

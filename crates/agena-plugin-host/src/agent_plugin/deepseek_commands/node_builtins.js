@@ -770,10 +770,567 @@
 
     const nodeOs = Object.freeze({
         EOL: '\n',
-        platform: () => 'linux',
-        arch: () => 'x64',
+        platform: () => globalThis.__agenaCordisPlatform ?? 'linux',
+        arch: () => globalThis.__agenaCordisArch ?? 'x64',
         endianness: () => 'LE',
         constants: Object.freeze({ errno: Object.freeze({}), signals: Object.freeze({}) }),
+    });
+
+    function callHost(service, request, signal) {
+        const bridge = globalThis.__agenaCordisHost;
+        if (typeof bridge !== 'function') {
+            throw new Error(`Cordis host bridge is unavailable for ${service}`);
+        }
+        const activeSignal = signal ?? globalThis.__agenaCordisSignal?.();
+        return bridge(service, request, activeSignal);
+    }
+
+    // --- Standalone sandboxed timers (outside Cordis JobSpec) ---
+    let standaloneTimerSeq = 0;
+    const standaloneTimers = new Map();
+    function scheduleStandaloneTimer(callback, delay, args, repeat) {
+        if (typeof callback !== 'function') throw new TypeError('Timer callback must be a function');
+        if (standaloneTimers.size >= 32) throw new RangeError('Cordis timer limit reached');
+        let ms = Number(delay);
+        if (!Number.isFinite(ms) || ms < 0) ms = 0;
+        ms = Math.min(Math.trunc(ms), 60_000);
+        const id = `t:${++standaloneTimerSeq}`;
+        const state = { cancelled: false, controller: null };
+        standaloneTimers.set(id, state);
+        const runOnce = () => {
+            if (state.cancelled) return;
+            const hostActive = typeof globalThis.__agenaCordisHostActive === 'function' && globalThis.__agenaCordisHostActive();
+            if (!hostActive) {
+                Promise.resolve().then(() => {
+                    if (state.cancelled) return;
+                    if (!repeat) standaloneTimers.delete(id);
+                    try { callback(...args); } catch {}
+                });
+                return;
+            }
+            const ctrl = new AbortController();
+            state.controller = ctrl;
+            callHost('node_timer', { delayMs: ms }, ctrl.signal).then(() => {
+                if (state.cancelled) return;
+                if (!repeat) standaloneTimers.delete(id);
+                try { callback(...args); } catch {}
+                if (repeat && !state.cancelled) runOnce();
+            }, () => {
+                standaloneTimers.delete(id);
+            });
+        };
+        runOnce();
+        return id;
+    }
+    function clearStandaloneTimer(id) {
+        const state = standaloneTimers.get(id);
+        if (!state) return;
+        state.cancelled = true;
+        standaloneTimers.delete(id);
+        try { state.controller?.abort(); } catch {}
+    }
+    function standaloneDelay(delay = 0, value = undefined, options = {}) {
+        const signal = options?.signal;
+        if (signal?.aborted) return Promise.reject(signal.reason);
+        let ms = Number(delay);
+        if (!Number.isFinite(ms) || ms < 0) ms = 0;
+        ms = Math.min(Math.trunc(ms), 60_000);
+        const hostActive = typeof globalThis.__agenaCordisHostActive === 'function' && globalThis.__agenaCordisHostActive();
+        if (!hostActive && ms === 0) {
+            return Promise.resolve(value);
+        }
+        return callHost('node_timer', { delayMs: ms }, signal).then(() => value);
+    }
+
+    // --- Sandboxed Headers, Response, fetch & node:http / node:https ---
+    class Headers {
+        constructor(init) {
+            this._map = new Map();
+            if (init instanceof Headers) {
+                for (const [k, v] of init._map) this._map.set(k, v);
+            } else if (Array.isArray(init)) {
+                for (const pair of init) {
+                    if (Array.isArray(pair) && pair.length >= 2) this.append(pair[0], pair[1]);
+                }
+            } else if (init && typeof init === 'object') {
+                for (const [k, v] of Object.entries(init)) {
+                    if (v !== undefined) this.set(k, v);
+                }
+            }
+        }
+        get(name) { return this._map.get(String(name).toLowerCase()) ?? null; }
+        has(name) { return this._map.has(String(name).toLowerCase()); }
+        set(name, value) { this._map.set(String(name).toLowerCase(), String(value)); }
+        append(name, value) {
+            const key = String(name).toLowerCase();
+            const prev = this._map.get(key);
+            this._map.set(key, prev === undefined ? String(value) : `${prev}, ${String(value)}`);
+        }
+        delete(name) { this._map.delete(String(name).toLowerCase()); }
+        entries() { return this._map.entries(); }
+        keys() { return this._map.keys(); }
+        values() { return this._map.values(); }
+        forEach(cb, thisArg) { for (const [k, v] of this._map) cb.call(thisArg, v, k, this); }
+        [Symbol.iterator]() { return this.entries(); }
+        toObject() { return Object.fromEntries(this._map.entries()); }
+    }
+
+    class Response {
+        constructor(body = '', init = {}) {
+            this._body = typeof body === 'string' ? body : body == null ? '' : String(body);
+            this.status = Number(init.status ?? 200);
+            this.statusText = String(init.statusText ?? '');
+            this.ok = this.status >= 200 && this.status < 300;
+            this.url = String(init.url ?? '');
+            this.headers = init.headers instanceof Headers ? init.headers : new Headers(init.headers ?? {});
+            this.bodyUsed = false;
+        }
+        async text() {
+            this.bodyUsed = true;
+            return this._body;
+        }
+        async json() {
+            return JSON.parse(await this.text());
+        }
+        async arrayBuffer() {
+            const bytes = encodeUtf8(await this.text());
+            return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        }
+        async bytes() {
+            return encodeUtf8(await this.text());
+        }
+        clone() {
+            return new Response(this._body, { status: this.status, statusText: this.statusText, url: this.url, headers: this.headers });
+        }
+    }
+
+    async function sandboxedFetch(input, init = {}) {
+        const url = typeof input === 'string' ? input : input?.url ? String(input.url) : String(input);
+        const headersObj = init?.headers instanceof Headers
+            ? init.headers.toObject()
+            : init?.headers && typeof init.headers === 'object'
+                ? Object.fromEntries(Object.entries(init.headers).map(([k, v]) => [String(k), String(v)]))
+                : {};
+        let body;
+        if (init?.body !== undefined && init.body !== null) {
+            body = typeof init.body === 'string'
+                ? init.body
+                : ArrayBuffer.isView(init.body)
+                    ? Buffer.from(init.body).toString('utf8')
+                    : String(init.body);
+        }
+        const reply = await callHost('node_http', {
+            url,
+            init: {
+                ...(init?.method ? { method: String(init.method) } : {}),
+                headers: headersObj,
+                ...(body !== undefined ? { body } : {}),
+                ...(init?.timeoutMs !== undefined ? { timeoutMs: init.timeoutMs } : {}),
+                ...(init?.redirect === 'manual' ? { redirect: 'manual' } : {}),
+            },
+        }, init?.signal);
+        return new Response(reply?.text ?? reply?.body ?? '', {
+            status: reply?.status ?? 200,
+            statusText: reply?.statusText ?? '',
+            url: reply?.url ?? url,
+            headers: reply?.headers ?? {},
+        });
+    }
+
+    function makeNodeHttp(defaultScheme) {
+        function normalizeRequestArgs(urlOrOptions, optionsOrCb, maybeCb) {
+            let url = '';
+            let opts = {};
+            let cb;
+            if (typeof urlOrOptions === 'string' || (urlOrOptions && typeof urlOrOptions.href === 'string')) {
+                url = String(urlOrOptions);
+                if (typeof optionsOrCb === 'function') cb = optionsOrCb;
+                else if (optionsOrCb && typeof optionsOrCb === 'object') { opts = optionsOrCb; cb = maybeCb; }
+            } else if (urlOrOptions && typeof urlOrOptions === 'object') {
+                opts = urlOrOptions;
+                cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
+                const proto = opts.protocol ?? `${defaultScheme}:`;
+                const host = opts.hostname ?? opts.host ?? 'localhost';
+                const port = opts.port ? `:${opts.port}` : '';
+                const path = opts.path ?? '/';
+                url = `${proto}//${host}${port}${path}`;
+            } else {
+                throw new TypeError('http.request requires a URL or options object');
+            }
+            return { url, opts, cb };
+        }
+        function request(urlOrOptions, optionsOrCb, maybeCb) {
+            const { url, opts, cb } = normalizeRequestArgs(urlOrOptions, optionsOrCb, maybeCb);
+            const req = new EventEmitter();
+            const chunks = [];
+            const controller = new AbortController();
+            let sent = false;
+            if (typeof cb === 'function') req.once('response', cb);
+            req.write = chunk => {
+                if (chunk !== undefined && chunk !== null) {
+                    chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+                }
+                return true;
+            };
+            req.abort = () => {
+                controller.abort(new Error('HTTP request aborted'));
+                req.emit('abort');
+            };
+            req.destroy = err => {
+                controller.abort(err ?? new Error('HTTP request destroyed'));
+                if (err) req.emit('error', err);
+            };
+            req.end = chunk => {
+                if (sent) return req;
+                sent = true;
+                if (chunk !== undefined && chunk !== null && typeof chunk !== 'function') req.write(chunk);
+                const signal = opts.signal ? AbortSignal.any([opts.signal, controller.signal]) : controller.signal;
+                sandboxedFetch(url, {
+                    method: opts.method ?? 'GET',
+                    headers: opts.headers ?? {},
+                    ...(chunks.length ? { body: chunks.join('') } : {}),
+                    ...(opts.timeout ? { timeoutMs: opts.timeout } : {}),
+                    signal,
+                }).then(async response => {
+                    const text = await response.text();
+                    const res = new EventEmitter();
+                    res.statusCode = response.status;
+                    res.statusMessage = response.statusText;
+                    res.headers = response.headers.toObject();
+                    res.url = response.url;
+                    let encoding = null;
+                    res.setEncoding = enc => { encoding = enc; return res; };
+                    req.emit('response', res);
+                    if (text.length) {
+                        res.emit('data', encoding ? Buffer.from(text, 'utf8').toString(encoding) : Buffer.from(text, 'utf8'));
+                    }
+                    res.emit('end');
+                    req.emit('close');
+                }, error => {
+                    req.emit('error', error);
+                });
+                return req;
+            };
+            return req;
+        }
+        function get(urlOrOptions, optionsOrCb, maybeCb) {
+            const req = request(urlOrOptions, optionsOrCb, maybeCb);
+            req.end();
+            return req;
+        }
+        return Object.freeze({ request, get, fetch: sandboxedFetch, Headers, Response });
+    }
+
+    // --- Sandboxed node:child_process ---
+    function normalizeSpawnOptions(options) {
+        if (!options || typeof options !== 'object') return {};
+        return {
+            ...(typeof options.cwd === 'string' ? { cwd: options.cwd } : {}),
+            ...(options.env && typeof options.env === 'object'
+                ? { env: Object.fromEntries(Object.entries(options.env).map(([k, v]) => [String(k), String(v)])) }
+                : {}),
+            ...(typeof options.timeout === 'number' && Number.isFinite(options.timeout) ? { timeoutMs: Math.max(1, Math.trunc(options.timeout)) } : {}),
+            ...(typeof options.input === 'string' ? { stdin: options.input } : {}),
+        };
+    }
+
+    function makeNodeChildProcess() {
+        function execFile(file, argsOrOpts, optsOrCb, maybeCb) {
+            let args = [];
+            let opts = {};
+            let cb;
+            if (Array.isArray(argsOrOpts)) {
+                args = argsOrOpts.map(String);
+                if (typeof optsOrCb === 'function') cb = optsOrCb;
+                else { opts = optsOrCb ?? {}; cb = maybeCb; }
+            } else if (typeof argsOrOpts === 'function') {
+                cb = argsOrOpts;
+            } else if (argsOrOpts && typeof argsOrOpts === 'object') {
+                opts = argsOrOpts;
+                cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
+            }
+            const promise = callHost('node_process', {
+                op: 'run',
+                argv: [String(file), ...args],
+                options: normalizeSpawnOptions(opts),
+            }, opts?.signal).then(res => {
+                const stdout = res?.stdout ?? '';
+                const stderr = res?.stderr ?? '';
+                const exitCode = Number(res?.exitCode ?? 0);
+                if (exitCode !== 0) {
+                    const err = new Error(stderr || `Command failed with exit code ${exitCode}`);
+                    err.code = exitCode;
+                    err.stdout = stdout;
+                    err.stderr = stderr;
+                    throw err;
+                }
+                return { stdout, stderr };
+            });
+            if (typeof cb === 'function') {
+                promise.then(({ stdout, stderr }) => cb(null, stdout, stderr), err => cb(err, err?.stdout ?? '', err?.stderr ?? ''));
+                return;
+            }
+            return promise;
+        }
+        execFile[util.promisify.custom] = (file, args, opts) => execFile(file, args, opts);
+
+        function exec(command, optsOrCb, maybeCb) {
+            const opts = typeof optsOrCb === 'function' ? {} : (optsOrCb ?? {});
+            const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
+            const shell = typeof opts.shell === 'string' && opts.shell ? opts.shell : '/bin/sh';
+            return execFile(shell, ['-c', String(command)], opts, cb);
+        }
+        exec[util.promisify.custom] = (command, opts) => exec(command, opts);
+
+        function spawn(command, argsOrOpts, maybeOpts) {
+            let args = [];
+            let opts = {};
+            if (Array.isArray(argsOrOpts)) {
+                args = argsOrOpts.map(String);
+                opts = maybeOpts ?? {};
+            } else if (argsOrOpts && typeof argsOrOpts === 'object') {
+                opts = argsOrOpts;
+            }
+            const child = new EventEmitter();
+            child.stdout = new EventEmitter();
+            child.stderr = new EventEmitter();
+            child.pid = undefined;
+            child.killed = false;
+            child.exitCode = null;
+            let handleId;
+            const pendingWrites = [];
+            let closeStdinQueued = false;
+            child.stdin = Object.freeze({
+                write(chunk) {
+                    const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
+                    if (handleId) {
+                        callHost('node_process', { op: 'write', id: handleId, data: text }).catch(err => child.emit('error', err));
+                    } else {
+                        pendingWrites.push(text);
+                    }
+                    return true;
+                },
+                end(chunk) {
+                    if (chunk !== undefined) child.stdin.write(chunk);
+                    if (handleId) {
+                        callHost('node_process', { op: 'close_stdin', id: handleId }).catch(() => {});
+                    } else {
+                        closeStdinQueued = true;
+                    }
+                },
+            });
+            child.kill = () => {
+                child.killed = true;
+                if (handleId) {
+                    callHost('node_process', { op: 'kill', id: handleId }).catch(() => {});
+                }
+                return true;
+            };
+            callHost('node_process', {
+                op: 'spawn',
+                argv: [String(command), ...args],
+                options: normalizeSpawnOptions(opts),
+            }, opts?.signal).then(async spawned => {
+                handleId = spawned?.id;
+                child.pid = spawned?.pid;
+                child.emit('spawn');
+                for (const text of pendingWrites.splice(0)) {
+                    await callHost('node_process', { op: 'write', id: handleId, data: text });
+                }
+                if (closeStdinQueued) {
+                    await callHost('node_process', { op: 'close_stdin', id: handleId });
+                }
+                const settled = await callHost('node_process', {
+                    op: 'wait',
+                    id: handleId,
+                    ...(typeof opts.timeout === 'number' ? { timeoutMs: opts.timeout } : {}),
+                }, opts?.signal);
+                if (settled?.stdout) child.stdout.emit('data', Buffer.from(settled.stdout, 'utf8'));
+                if (settled?.stderr) child.stderr.emit('data', Buffer.from(settled.stderr, 'utf8'));
+                child.stdout.emit('end');
+                child.stderr.emit('end');
+                child.exitCode = Number(settled?.exitCode ?? 0);
+                child.emit('exit', child.exitCode, null);
+                child.emit('close', child.exitCode, null);
+            }, error => {
+                child.emit('error', error);
+            });
+            return child;
+        }
+        return Object.freeze({ execFile, exec, spawn });
+    }
+
+    // --- Sandboxed session-authorized node:fs/promises & node:fs ---
+    function makeStatObject(raw) {
+        return Object.freeze({
+            size: Number(raw?.size ?? 0),
+            mtimeMs: Number(raw?.mtimeMs ?? 0),
+            isFile: () => raw?.isFile === true || raw?.kind === 'file',
+            isDirectory: () => raw?.isDirectory === true || raw?.kind === 'dir' || raw?.kind === 'directory',
+            isSymbolicLink: () => raw?.isSymbolicLink === true || raw?.isSymlink === true || raw?.kind === 'symlink',
+        });
+    }
+
+    function makeNodeFs() {
+        const hostActive = () => typeof globalThis.__agenaCordisHostActive === 'function' && globalThis.__agenaCordisHostActive();
+        const normalizeFsTarget = file => {
+            const raw = String(file);
+            if (raw.startsWith('file://')) {
+                const convert = globalThis.__agenaCordisFileUrlToPath ?? globalThis.agenaCordisNodeUrl?.fileURLToPath;
+                if (typeof convert === 'function') return convert(raw);
+            }
+            return raw;
+        };
+        const isInsidePackageRoot = target => {
+            const root = globalThis.__agenaCordisPackageRoot;
+            if (typeof root !== 'string' || !root) return false;
+            const cleanRoot = root.endsWith('/') ? root.slice(0, -1) : root;
+            return target === cleanRoot || target.startsWith(`${cleanRoot}/`);
+        };
+        const promises = Object.freeze({
+            async readFile(file, options) {
+                const encoding = typeof options === 'string' ? options : options?.encoding;
+                options?.signal?.throwIfAborted();
+                const rawTarget = String(file);
+                const target = normalizeFsTarget(file);
+                if (!hostActive() || isInsidePackageRoot(target)) {
+                    const readText = globalThis.__agenaCordisReadPackageText;
+                    const readBase64 = globalThis.__agenaCordisReadPackageBase64;
+                    if (encoding === undefined || encoding === null) return Buffer.from(readBase64(rawTarget), 'base64');
+                    if (encoding === 'utf8' || encoding === 'utf-8') return readText(rawTarget);
+                    if (encoding === 'base64' || encoding === 'base64url' || encoding === 'hex' || encoding === 'latin1' || encoding === 'binary' || encoding === 'ascii') {
+                        return Buffer.from(readBase64(rawTarget), 'base64').toString(encoding);
+                    }
+                    throw new TypeError(`Unsupported Cordis readFile encoding: ${encoding}`);
+                }
+                if (encoding === 'utf8' || encoding === 'utf-8') {
+                    const res = await callHost('node_fs', { op: 'read_text', path: target }, options?.signal);
+                    return typeof res === 'string' ? res : (res?.content ?? '');
+                }
+                const res = await callHost('node_fs', { op: 'read_bytes', path: target }, options?.signal);
+                const buf = Buffer.from(res?.base64 ?? '', 'base64');
+                return encoding === undefined || encoding === null ? buf : buf.toString(encoding);
+            },
+            async writeFile(file, data, options) {
+                options?.signal?.throwIfAborted();
+                const target = normalizeFsTarget(file);
+                if (ArrayBuffer.isView(data)) {
+                    await callHost('node_fs', { op: 'write_bytes', path: target, base64: Buffer.from(data).toString('base64'), append: false }, options?.signal);
+                    return;
+                }
+                await callHost('node_fs', { op: 'write_text', path: target, content: String(data), append: false }, options?.signal);
+            },
+            async appendFile(file, data, options) {
+                options?.signal?.throwIfAborted();
+                const target = normalizeFsTarget(file);
+                if (ArrayBuffer.isView(data)) {
+                    await callHost('node_fs', { op: 'write_bytes', path: target, base64: Buffer.from(data).toString('base64'), append: true }, options?.signal);
+                    return;
+                }
+                await callHost('node_fs', { op: 'write_text', path: target, content: String(data), append: true }, options?.signal);
+            },
+            async stat(file, options) {
+                const resolved = normalizeFsTarget(file);
+                const res = await callHost('node_fs', { op: 'stat', path: resolved, nofollow: false }, options?.signal);
+                if (res && res.exists === false) {
+                    const err = new Error(`ENOENT: no such file or directory, stat '${resolved}'`);
+                    err.code = 'ENOENT';
+                    throw err;
+                }
+                return makeStatObject(res);
+            },
+            async lstat(file, options) {
+                const resolved = normalizeFsTarget(file);
+                const res = await callHost('node_fs', { op: 'stat', path: resolved, nofollow: true }, options?.signal);
+                if (res && res.exists === false) {
+                    const err = new Error(`ENOENT: no such file or directory, lstat '${resolved}'`);
+                    err.code = 'ENOENT';
+                    throw err;
+                }
+                return makeStatObject(res);
+            },
+            async readdir(dir, options) {
+                const res = await callHost('node_fs', { op: 'readdir', path: normalizeFsTarget(dir) }, options?.signal);
+                const entries = Array.isArray(res) ? res : (Array.isArray(res?.entries) ? res.entries : []);
+                if (options?.withFileTypes) {
+                    return entries.map(entry => Object.freeze({
+                        name: entry.name,
+                        isFile: () => entry.isFile === true || entry.kind === 'file',
+                        isDirectory: () => entry.isDirectory === true || entry.kind === 'dir' || entry.kind === 'directory',
+                        isSymbolicLink: () => entry.isSymbolicLink === true || entry.kind === 'symlink',
+                    }));
+                }
+                return entries.map(entry => typeof entry === 'string' ? entry : entry.name);
+            },
+            async mkdir(dir, options) {
+                const recursive = typeof options === 'object' ? Boolean(options?.recursive) : false;
+                await callHost('node_fs', { op: 'mkdir', path: normalizeFsTarget(dir), recursive }, options?.signal);
+            },
+            async rm(target, options) {
+                await callHost('node_fs', {
+                    op: 'remove',
+                    path: normalizeFsTarget(target),
+                    recursive: Boolean(options?.recursive),
+                    force: Boolean(options?.force),
+                }, options?.signal);
+            },
+            async unlink(target) {
+                await callHost('node_fs', { op: 'remove', path: normalizeFsTarget(target), recursive: false, force: false });
+            },
+            async access(target) {
+                const resolved = normalizeFsTarget(target);
+                const res = await callHost('node_fs', { op: 'exists', path: resolved });
+                const exists = typeof res === 'boolean' ? res : Boolean(res?.exists);
+                if (!exists) {
+                    const err = new Error(`ENOENT: no such file or directory, access '${resolved}'`);
+                    err.code = 'ENOENT';
+                    throw err;
+                }
+            },
+            async realpath(target) {
+                const resolved = normalizeFsTarget(target);
+                const res = await callHost('node_fs', { op: 'realpath', path: resolved });
+                return typeof res === 'string' ? res : (res?.path ?? resolved);
+            },
+        });
+        function callbackify(fn) {
+            return (...args) => {
+                const cb = typeof args[args.length - 1] === 'function' ? args.pop() : null;
+                const p = fn(...args);
+                if (cb) { p.then(v => cb(null, v), e => cb(e)); return; }
+                return p;
+            };
+        }
+        const fsApi = Object.freeze({
+            promises,
+            readFile: callbackify(promises.readFile),
+            writeFile: callbackify(promises.writeFile),
+            appendFile: callbackify(promises.appendFile),
+            stat: callbackify(promises.stat),
+            lstat: callbackify(promises.lstat),
+            readdir: callbackify(promises.readdir),
+            mkdir: callbackify(promises.mkdir),
+            rm: callbackify(promises.rm),
+            unlink: callbackify(promises.unlink),
+            access: callbackify(promises.access),
+            realpath: callbackify(promises.realpath),
+        });
+        return { fsApi, promises };
+    }
+
+    const nodeHttp = makeNodeHttp('http');
+    const nodeHttps = makeNodeHttp('https');
+    const nodeChildProcess = makeNodeChildProcess();
+    const { fsApi: nodeFs, promises: nodeFsPromises } = makeNodeFs();
+    const nodeProcess = Object.freeze({
+        get env() { return globalThis.__agenaCordisSafeEnv ?? Object.freeze({}); },
+        cwd: () => globalThis.__agenaCordisCwd ?? '.',
+        platform: globalThis.__agenaCordisPlatform ?? 'linux',
+        arch: globalThis.__agenaCordisArch ?? 'x64',
+        version: 'v22.0.0',
+        versions: Object.freeze({ node: '22.0.0', agena: '1.0.0' }),
+        nextTick: (fn, ...args) => Promise.resolve().then(() => fn(...args)),
+        hrtime: Object.freeze({ bigint: () => BigInt(Date.now()) * 1000000n }),
     });
 
     function structuredCloneImpl(value, seen = new WeakMap()) {
@@ -819,6 +1376,17 @@
     globalThis.TextDecoder = TextDecoder;
     globalThis.Buffer = Buffer;
     globalThis.URLSearchParams = URLSearchParams;
+    globalThis.Headers = Headers;
+    globalThis.Response = Response;
+    globalThis.__agenaCordisFetch = sandboxedFetch;
+    globalThis.setTimeout = (cb, delay, ...args) => scheduleStandaloneTimer(cb, delay, args, false);
+    globalThis.clearTimeout = clearStandaloneTimer;
+    globalThis.setInterval = (cb, delay, ...args) => scheduleStandaloneTimer(cb, delay, args, true);
+    globalThis.clearInterval = clearStandaloneTimer;
+    globalThis.setImmediate = (cb, ...args) => scheduleStandaloneTimer(cb, 0, args, false);
+    globalThis.clearImmediate = clearStandaloneTimer;
+    globalThis.agenaCordisStandaloneDelay = standaloneDelay;
+    globalThis.agenaCordisJobDelay = standaloneDelay;
     globalThis.btoa = str => encodeBase64(encodeLatin1(str), false);
     globalThis.atob = b64 => decodeLatin1(decodeBase64(b64));
     globalThis.structuredClone = value => structuredCloneImpl(value);
@@ -828,4 +1396,10 @@
     globalThis.agenaCordisNodeAssert = assertApi;
     globalThis.agenaCordisNodeQuerystring = querystring;
     globalThis.agenaCordisNodeOs = nodeOs;
+    globalThis.agenaCordisNodeHttp = nodeHttp;
+    globalThis.agenaCordisNodeHttps = nodeHttps;
+    globalThis.agenaCordisNodeChildProcess = nodeChildProcess;
+    globalThis.agenaCordisNodeFs = nodeFs;
+    globalThis.agenaCordisNodeFsPromises = nodeFsPromises;
+    globalThis.agenaCordisNodeProcess = nodeProcess;
 })();

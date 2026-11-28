@@ -4,21 +4,23 @@ use std::{
     collections::BTreeMap,
     path::Path,
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
 
 use agena_plugin_sdk::host_api::CordisJobEvent;
-use agena_plugin_sdk::{HostClient, PluginError, Result};
+use agena_plugin_sdk::{HostClient, PluginError, PluginErrorKind, Result};
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde_json::Value;
-use tokio::sync::{Mutex as AsyncMutex, broadcast, watch};
+use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    Program, RuntimeSnapshot, SCRIPT_TIMEOUT, Vm, WORKERS, WorkerHostBridge, jobs::VmJobs, skills, subagents,
-    events::Event,
+    HostOperation, MAX_BACKGROUND_OPERATIONS, Program, RuntimeSnapshot, SCRIPT_TIMEOUT, Vm,
+    WORKERS, WorkerHostBridge, WorkerReply, answer_host_request, events::Event, jobs::VmJobs,
+    skills, subagents,
 };
 
 const MAX_SESSIONS: usize = 128;
@@ -33,6 +35,9 @@ pub(in crate::agent_plugin) struct RetainedModule {
     observing_events: AtomicBool,
     tool_visibility: Mutex<BTreeMap<String, bool>>,
     pub(super) subagents: Arc<subagents::Runs>,
+    session_id: OnceLock<i64>,
+    program: OnceLock<Weak<Program>>,
+    background_host: Mutex<Option<Arc<dyn HostClient>>>,
 }
 
 impl Default for RetainedModule {
@@ -46,6 +51,9 @@ impl Default for RetainedModule {
             observing_mcp: AtomicBool::new(false),
             observing_events: AtomicBool::new(false),
             tool_visibility: Mutex::new(BTreeMap::new()),
+            session_id: OnceLock::new(),
+            program: OnceLock::new(),
+            background_host: Mutex::new(None),
         }
     }
 }
@@ -53,6 +61,9 @@ impl Default for RetainedModule {
 impl Drop for RetainedModule {
     fn drop(&mut self) {
         self.lifecycle.cancel();
+        if let Some(program) = self.program.get().and_then(Weak::upgrade) {
+            program.processes.close_all_nonblocking();
+        }
     }
 }
 
@@ -76,6 +87,22 @@ impl Program {
         let serial = slot.serial.lock().await;
         if slot.lifecycle.is_cancelled() {
             return Err(PluginError::internal("Cordis module session ended"));
+        }
+        let _ = slot.session_id.set(session);
+        let _ = slot.program.set(Arc::downgrade(self));
+        if slot
+            .background_host
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_none()
+            && let Ok(bg_host) = host
+                .open_cordis_session_host(slot.lifecycle.child_token())
+                .await
+        {
+            *slot
+                .background_host
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = Some(bg_host);
         }
         let needs_vm = slot
             .vm
@@ -136,7 +163,7 @@ impl Program {
                     jobs,
                 ));
             }
-            if self.uses_subagents {
+            if self.uses_subagents || self.uses_teams {
                 tokio::spawn(observe_subagents(Arc::downgrade(&slot), slot.subagents.clone(), slot.lifecycle.clone()));
             }
         } else if snapshots.is_some() {
@@ -323,22 +350,157 @@ impl Program {
 }
 
 impl RetainedModule {
+    fn background_context(&self) -> Option<(Arc<Program>, Arc<dyn HostClient>, Option<i64>)> {
+        let program = self.program.get()?.upgrade()?;
+        let host = self
+            .background_host
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()?;
+        Some((program, host, self.session_id.get().copied()))
+    }
+
+    async fn pump_background<F>(
+        self: &Arc<Self>,
+        cancellation: CancellationToken,
+        work: F,
+    ) -> Result<()>
+    where
+        F: FnOnce(&Vm, CancellationToken, Option<WorkerHostBridge>) -> std::result::Result<(), String>
+            + Send
+            + 'static,
+    {
+        let bg = self.background_context();
+        let Some((program, host, session)) = bg else {
+            let slot = Arc::clone(self);
+            return WORKERS
+                .run(move || {
+                    let vm = slot.vm.lock().unwrap_or_else(|error| error.into_inner());
+                    let module = vm
+                        .as_ref()
+                        .ok_or_else(|| "Cordis module session ended".to_owned())?;
+                    work(module, cancellation, None)
+                })
+                .await
+                .map_err(|error| PluginError::internal_error(&error))?
+                .map_err(PluginError::internal);
+        };
+
+        let cancel = cancellation.child_token();
+        let _stop = cancel.clone().drop_guard();
+        let (requests, mut receive_requests) = mpsc::channel(1);
+        let (send_replies, replies) = mpsc::channel(MAX_BACKGROUND_OPERATIONS + 2);
+        let exchange = WorkerHostBridge {
+            requests,
+            replies,
+            job_foreground: None,
+            subagents: Some(Arc::clone(&self.subagents)),
+        };
+        let slot = Arc::clone(self);
+        let worker_cancel = cancel.clone();
+        let worker = WORKERS.run(move || {
+            let vm = slot.vm.lock().unwrap_or_else(|error| error.into_inner());
+            let module = vm
+                .as_ref()
+                .ok_or_else(|| "Cordis module session ended".to_owned())?;
+            work(module, worker_cancel, Some(exchange))
+        });
+        tokio::pin!(worker);
+
+        let mut operations = FuturesUnordered::new();
+        let mut tokens: BTreeMap<u32, CancellationToken> = BTreeMap::new();
+        let mut started = 0usize;
+        let deadline = tokio::time::sleep(Duration::from_secs(15));
+        tokio::pin!(deadline);
+
+        let outcome = loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    break Err(PluginError::from_kind(PluginErrorKind::Cancelled, "Cordis background callback cancelled"));
+                }
+                _ = &mut deadline => {
+                    break Err(PluginError::from_kind(PluginErrorKind::Timeout, "Cordis background callback timed out"));
+                }
+                result = &mut worker => {
+                    break result
+                        .map_err(|error| PluginError::internal_error(&error))
+                        .and_then(|inner| inner.map_err(PluginError::internal));
+                }
+                Some(batch) = receive_requests.recv(), if !receive_requests.is_closed() => {
+                    for op in batch.requests {
+                        match op {
+                            HostOperation::Request { id, request, cancel_after_ms } => {
+                                started += 1;
+                                if started > MAX_BACKGROUND_OPERATIONS || tokens.len() >= 4 || tokens.contains_key(&id) {
+                                    let _ = send_replies.try_send(WorkerReply::Response(
+                                        serde_json::to_vec(&serde_json::json!({
+                                            "id": id,
+                                            "error": "Cordis background callback host operation limit reached",
+                                        }))
+                                        .unwrap_or_default(),
+                                    ));
+                                    continue;
+                                }
+                                let token = cancel.child_token();
+                                tokens.insert(id, token.clone());
+                                let prog = Arc::clone(&program);
+                                let host_ref = Arc::clone(&host);
+                                let subs = Some(Arc::clone(&self.subagents));
+                                operations.push(async move {
+                                    answer_host_request(
+                                        &prog,
+                                        host_ref.as_ref(),
+                                        session,
+                                        id,
+                                        request,
+                                        token,
+                                        cancel_after_ms,
+                                        None,
+                                        None,
+                                        subs,
+                                    )
+                                    .await
+                                });
+                            }
+                            HostOperation::Cancel { id, .. } => {
+                                if let Some(token) = tokens.get(&id) {
+                                    token.cancel();
+                                }
+                            }
+                        }
+                    }
+                }
+                Some(reply) = operations.next(), if !operations.is_empty() => {
+                    match reply {
+                        Ok((id, bytes)) => {
+                            tokens.remove(&id);
+                            let _ = send_replies.try_send(WorkerReply::Response(bytes));
+                        }
+                        Err(error) => {
+                            break Err(PluginError::internal(error));
+                        }
+                    }
+                }
+            }
+        };
+        cancel.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            while operations.next().await.is_some() {}
+        })
+        .await;
+        outcome
+    }
+
     async fn update_status(
         self: &Arc<Self>,
         snapshot: Value,
         cancellation: CancellationToken,
     ) -> Result<()> {
-        let slot = Arc::clone(self);
-        WORKERS
-            .run(move || {
-                let vm = slot.vm.lock().unwrap_or_else(|error| error.into_inner());
-                vm.as_ref()
-                    .ok_or_else(|| "Cordis module session ended".to_owned())?
-                    .update_status(&snapshot, cancellation)
-            })
-            .await
-            .map_err(|error| PluginError::internal_error(&error))?
-            .map_err(PluginError::internal)
+        self.pump_background(cancellation, move |vm, cancel, exchange| {
+            vm.update_status(&snapshot, cancel, exchange)
+        })
+        .await
     }
 
     async fn session_event(
@@ -346,17 +508,10 @@ impl RetainedModule {
         event: Event,
         cancellation: CancellationToken,
     ) -> Result<()> {
-        let slot = self.clone();
-        WORKERS
-            .run(move || {
-                let vm = slot.vm.lock().unwrap_or_else(|error| error.into_inner());
-                vm.as_ref()
-                    .ok_or_else(|| "Cordis module session ended".to_owned())?
-                    .session_event(&event, cancellation)
-            })
-            .await
-            .map_err(|error| PluginError::internal_error(&error))?
-            .map_err(PluginError::internal)
+        self.pump_background(cancellation, move |vm, cancel, exchange| {
+            vm.session_event(&event, cancel, exchange)
+        })
+        .await
     }
 
     pub(super) async fn provided_skills(
@@ -431,29 +586,19 @@ async fn observe_subagents(
             _ = cancellation.cancelled() => break,
             guard = slot.serial.lock() => guard,
         };
-        let worker = slot.clone();
         let runs = runs.clone();
         let lifetime = cancellation.clone();
-        let result = WORKERS.run(move || {
-            let mut vm = worker.vm.lock().unwrap_or_else(|error| error.into_inner());
-            let Some(module) = vm.as_ref() else { return Ok(()) };
-            let result = module.advance_subagents(&runs, lifetime);
-            if result.is_err() {
-                vm.take();
-                worker.lifecycle.cancel();
-            }
-            result
-        }).await;
-        match result {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                tracing::debug!(%error, "Cordis subagent event delivery ended");
-                break;
-            }
-            Err(error) => {
-                tracing::debug!(%error, "Cordis subagent event worker ended");
-                break;
-            }
+        let result = slot
+            .pump_background(lifetime, move |module, cancel, exchange| {
+                module.advance_subagents(&runs, cancel, exchange)
+            })
+            .await;
+        if let Err(error) = result {
+            let mut vm = slot.vm.lock().unwrap_or_else(|e| e.into_inner());
+            vm.take();
+            slot.lifecycle.cancel();
+            tracing::debug!(%error, "Cordis subagent event delivery ended");
+            break;
         }
     }
 }
@@ -479,31 +624,23 @@ async fn observe_jobs(
             _ = cancellation.cancelled() => break,
             guard = slot.serial.lock() => guard,
         };
-        let worker = slot.clone();
+        let next_delay = Arc::new(Mutex::new(None::<Duration>));
+        let delay_out = Arc::clone(&next_delay);
         let life = cancellation.clone();
-        let next = WORKERS
-            .run(move || {
-                let mut vm = worker.vm.lock().unwrap_or_else(|error| error.into_inner());
-                let result = vm
-                    .as_ref()
-                    .ok_or_else(|| "Cordis module session ended".to_owned())?
-                    .advance_jobs(&life);
-                if result.is_err() {
-                    vm.take();
-                    worker.lifecycle.cancel();
-                }
-                result
+        let outcome = slot
+            .pump_background(life, move |module, cancel, exchange| {
+                let next = module.advance_jobs(&cancel, exchange)?;
+                *delay_out.lock().unwrap_or_else(|e| e.into_inner()) = next;
+                Ok(())
             })
             .await;
-        match next {
-            Ok(Ok(next)) => delay = next,
-            Ok(Err(error)) => {
-                tracing::debug!(%error, "Cordis job pump ended");
-                break;
-            }
+        match outcome {
+            Ok(()) => delay = *next_delay.lock().unwrap_or_else(|e| e.into_inner()),
             Err(error) => {
+                let mut vm = slot.vm.lock().unwrap_or_else(|e| e.into_inner());
+                vm.take();
                 slot.lifecycle.cancel();
-                tracing::warn!(%error, "Cordis job pump worker stopped");
+                tracing::debug!(%error, "Cordis job pump ended");
                 break;
             }
         }

@@ -88,6 +88,7 @@ pub(super) fn is_native_module(name: &str) -> bool {
             | super::deepseek_commands::SUBAGENT_FORK
             | super::deepseek_commands::SUBAGENT
             | super::deepseek_commands::JOBS_LOCAL
+            | super::deepseek_commands::AGENT_TEAMS
     )
 }
 
@@ -382,6 +383,7 @@ fn apply_patch(entries: &mut Vec<Yaml>, patch: Yaml, source: &Path, diagnostics:
         "subagent" => Some(super::deepseek_commands::SUBAGENT),
         "tool-subagent" | "tool-subagent-fork" => Some(super::deepseek_commands::SUBAGENT_TOOL),
         "tool-subagent-control" => Some(super::deepseek_commands::SUBAGENT_CONTROL_TOOL),
+        "agent-teams" => Some(super::deepseek_commands::AGENT_TEAMS),
         _ => None,
     };
     if let Some(module) = base_module

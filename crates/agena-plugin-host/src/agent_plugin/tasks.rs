@@ -213,6 +213,165 @@ fn parse<T: DeserializeOwned>(input: Value) -> Result<T> {
 }
 
 #[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub(crate) enum TeamTaskOp {
+    Create {
+        #[serde(default)]
+        team: Option<String>,
+        subject: String,
+        #[serde(default)]
+        description: String,
+        #[serde(default, rename = "activeForm")]
+        active_form: Option<String>,
+        #[serde(default)]
+        owner: Option<String>,
+        #[serde(default, rename = "blockedBy")]
+        blocked_by: Vec<String>,
+        #[serde(default)]
+        metadata: Map<String, Value>,
+    },
+    Get {
+        #[serde(default)]
+        team: Option<String>,
+        #[serde(rename = "taskId", alias = "id")]
+        task_id: String,
+    },
+    List {
+        #[serde(default)]
+        team: Option<String>,
+        #[serde(default)]
+        status: Option<String>,
+        #[serde(default)]
+        owner: Option<String>,
+    },
+    Update {
+        #[serde(default)]
+        team: Option<String>,
+        #[serde(rename = "taskId", alias = "id")]
+        task_id: String,
+        #[serde(default)]
+        subject: Option<String>,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default, rename = "activeForm")]
+        active_form: Option<String>,
+        #[serde(default)]
+        owner: Option<String>,
+        #[serde(default)]
+        status: Option<TaskStatus>,
+        #[serde(default)]
+        metadata: Map<String, Value>,
+        #[serde(default, rename = "addBlocks")]
+        add_blocks: Vec<String>,
+        #[serde(default, rename = "addBlockedBy")]
+        add_blocked_by: Vec<String>,
+    },
+}
+
+pub(crate) async fn execute_team_task_op(
+    host: &dyn HostClient,
+    session_id: i64,
+    op: TeamTaskOp,
+) -> Result<Value> {
+    if session_id <= 0 {
+        return Err(PluginError::invalid_params(
+            "agentTeams tasks require an active project session",
+        ));
+    }
+    match op {
+        TeamTaskOp::Create {
+            team,
+            subject,
+            description,
+            active_form,
+            owner,
+            blocked_by,
+            metadata,
+        } => {
+            let store = TaskStore::open_for_team(host, session_id, team.as_deref(), false).await?;
+            let created = store
+                .create(CreateInput {
+                    subject,
+                    description,
+                    active_form,
+                    metadata,
+                })
+                .await?;
+            let task_id = created["task"]["id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            if (owner.is_some() || !blocked_by.is_empty()) && !task_id.is_empty() {
+                store
+                    .update(UpdateInput {
+                        task_id: task_id.clone(),
+                        subject: None,
+                        description: None,
+                        active_form: None,
+                        owner,
+                        status: None,
+                        metadata: Map::new(),
+                        add_blocks: Vec::new(),
+                        add_blocked_by: blocked_by,
+                    })
+                    .await?;
+                let (state, _) = store.load().await?;
+                return Ok(json!({"task": state.find(&task_id).map(|task| state.details(task))}));
+            }
+            Ok(created)
+        }
+        TeamTaskOp::Get { team, task_id } => {
+            let store = TaskStore::open_for_team(host, session_id, team.as_deref(), false).await?;
+            let (state, _) = store.load().await?;
+            Ok(json!({"task": state.find(&task_id).map(|task| state.details(task))}))
+        }
+        TeamTaskOp::List {
+            team,
+            status,
+            owner,
+        } => {
+            let store = TaskStore::open_for_team(host, session_id, team.as_deref(), false).await?;
+            let (state, _) = store.load().await?;
+            let mut items = state.list();
+            if let Some(status_filter) = status.as_deref() {
+                items.retain(|item| item["status"].as_str() == Some(status_filter));
+            }
+            if let Some(owner_filter) = owner.as_deref() {
+                items.retain(|item| item["owner"].as_str() == Some(owner_filter));
+            }
+            Ok(json!({"tasks": items}))
+        }
+        TeamTaskOp::Update {
+            team,
+            task_id,
+            subject,
+            description,
+            active_form,
+            owner,
+            status,
+            metadata,
+            add_blocks,
+            add_blocked_by,
+        } => {
+            let store = TaskStore::open_for_team(host, session_id, team.as_deref(), false).await?;
+            store
+                .update(UpdateInput {
+                    task_id,
+                    subject,
+                    description,
+                    active_form,
+                    owner,
+                    status,
+                    metadata,
+                    add_blocks,
+                    add_blocked_by,
+                })
+                .await
+        }
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateInput {
     subject: String,
@@ -269,7 +428,7 @@ enum TodoStatus {
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum TaskStatus {
+pub(crate) enum TaskStatus {
     Pending,
     InProgress,
     Completed,
@@ -417,6 +576,7 @@ struct TaskStore<'a> {
     legacy_fallback: bool,
     team_name: Option<String>,
     teammate_name: Option<String>,
+    dispatch_hooks: bool,
 }
 
 fn sanitize_task_list_id(raw: &str) -> Option<String> {
@@ -434,6 +594,15 @@ fn sanitize_task_list_id(raw: &str) -> Option<String> {
 
 impl<'a> TaskStore<'a> {
     async fn open(host: &'a dyn HostClient, session: i64) -> Result<Self> {
+        Self::open_for_team(host, session, None, true).await
+    }
+
+    async fn open_for_team(
+        host: &'a dyn HostClient,
+        session: i64,
+        team_override: Option<&str>,
+        dispatch_hooks: bool,
+    ) -> Result<Self> {
         let info = host
             .get_session(HostGetSessionRequest::default())
             .await
@@ -445,14 +614,20 @@ impl<'a> TaskStore<'a> {
             .filter(|id| *id > 0)
             .unwrap_or(session);
         let workspace_id = info.as_ref().and_then(|s| s.workspace_id).unwrap_or(0);
-        let team_name = info
-            .as_ref()
-            .and_then(|s| s.team_name.as_deref())
-            .and_then(sanitize_task_list_id);
-        let explicit_list = info
-            .as_ref()
-            .and_then(|s| s.task_list_id.as_deref())
+        let team_name = team_override
             .and_then(sanitize_task_list_id)
+            .or_else(|| {
+                info.as_ref()
+                    .and_then(|s| s.team_name.as_deref())
+                    .and_then(sanitize_task_list_id)
+            });
+        let explicit_list = team_override
+            .and_then(sanitize_task_list_id)
+            .or_else(|| {
+                info.as_ref()
+                    .and_then(|s| s.task_list_id.as_deref())
+                    .and_then(sanitize_task_list_id)
+            })
             .or_else(|| team_name.clone())
             .or_else(|| {
                 std::env::var("CLAUDE_CODE_TASK_LIST_ID")
@@ -473,6 +648,7 @@ impl<'a> TaskStore<'a> {
             legacy_fallback,
             team_name,
             teammate_name,
+            dispatch_hooks,
         })
     }
 
@@ -547,6 +723,9 @@ impl<'a> TaskStore<'a> {
     }
 
     async fn check(&self, task: &Task, change: ImportedTaskChange) -> Result<()> {
+        if !self.dispatch_hooks {
+            return Ok(());
+        }
         let _ = self.root_id;
         self.host
             .check_imported_task(ImportedTaskBeforeInput {

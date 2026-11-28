@@ -30,14 +30,19 @@ const WAIT_LIMIT: usize = 16;
 const CANCEL_QUEUE: usize = 32;
 
 pub(super) const TIMERS_PROMISES: &str = r#"
-export const setTimeout = globalThis.agenaCordisJobDelay;
-export default Object.freeze({ setTimeout });
+export const setTimeout = (delay, value, options) => globalThis.agenaCordisJobDelay(delay, value, options);
+export const setImmediate = (value, options) => globalThis.agenaCordisStandaloneDelay(0, value, options);
+export default Object.freeze({ setTimeout, setImmediate });
 "#;
 
 pub(super) const TIMERS: &str = r#"
-export const setTimeout = globalThis.setTimeout;
-export const clearTimeout = globalThis.clearTimeout;
-export default Object.freeze({ setTimeout, clearTimeout });
+export const setTimeout = (...args) => globalThis.setTimeout(...args);
+export const clearTimeout = id => globalThis.clearTimeout(id);
+export const setInterval = (...args) => globalThis.setInterval(...args);
+export const clearInterval = id => globalThis.clearInterval(id);
+export const setImmediate = (...args) => globalThis.setImmediate(...args);
+export const clearImmediate = id => globalThis.clearImmediate(id);
+export default Object.freeze({ setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate });
 "#;
 
 type StartResult = Result<String, String>;
@@ -810,14 +815,35 @@ impl Vm {
     pub(super) fn advance_jobs(
         &self,
         cancellation: &CancellationToken,
+        mut exchange: Option<WorkerHostBridge>,
     ) -> Result<Option<Duration>, String> {
         self.with_budget(
             Instant::now() + SCRIPT_TIMEOUT,
             Some(cancellation.clone()),
             || {
                 self.context.with(|ctx| {
-                    self.pump_jobs(&ctx, cancellation)?;
-                    Ok(self.job_schedule(&ctx)?.delay_ms.map(Duration::from_millis))
+                    let error = |error: rquickjs::CaughtError<'_>| error.to_string();
+                    let manager: Object = ctx
+                        .globals()
+                        .get(MANAGER_GLOBAL)
+                        .catch(&ctx)
+                        .map_err(error)?;
+                    if exchange.is_some() {
+                        let enter: Function =
+                            manager.get("enterBackground").catch(&ctx).map_err(error)?;
+                        enter.call::<_, ()>(()).catch(&ctx).map_err(error)?;
+                    }
+                    let result = (|| {
+                        self.pump_jobs(&ctx, cancellation)?;
+                        self.pump_background_requests(&ctx, &manager, cancellation, &mut exchange)?;
+                        Ok(self.job_schedule(&ctx)?.delay_ms.map(Duration::from_millis))
+                    })();
+                    if exchange.is_some()
+                        && let Ok(leave) = manager.get::<_, Function>("leaveBackground")
+                    {
+                        let _ = leave.call::<_, ()>(());
+                    }
+                    result
                 })
             },
         )

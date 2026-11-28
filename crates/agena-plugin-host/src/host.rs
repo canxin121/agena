@@ -1135,11 +1135,19 @@ fn parse<T: DeserializeOwned>(v: serde_json::Value) -> Result<T, PluginError> {
     serde_json::from_value(v).map_err(|e| PluginError::invalid_params_error(&e))
 }
 
+#[derive(Clone)]
+struct CordisBackgroundScope {
+    session_id: i64,
+    workspace_root: Option<String>,
+    lifetime: tokio_util::sync::CancellationToken,
+}
+
 struct ScopedHostClient {
     handle: Arc<HostHandle>,
     plugin_id: String,
     plugin_key: PluginKey,
     effect_scope: Arc<PluginEffectScope>,
+    background_scope: Option<CordisBackgroundScope>,
 }
 
 #[cfg(test)]

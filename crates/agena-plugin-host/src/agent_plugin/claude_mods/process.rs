@@ -39,12 +39,12 @@ impl SpawnedProcess {
 }
 
 #[derive(Default)]
-pub(super) struct ProcessTable {
+pub(crate) struct ProcessTable {
     entries: Mutex<BTreeMap<String, Arc<Mutex<SpawnedProcess>>>>,
 }
 
 impl ProcessTable {
-    pub(super) async fn spawn(
+    pub(crate) async fn spawn(
         &self,
         host: &dyn HostClient,
         argv: Vec<String>,
@@ -92,7 +92,7 @@ impl ProcessTable {
         Ok(json!({ "id": id, "pid": pid }))
     }
 
-    pub(super) async fn read(
+    pub(crate) async fn read(
         &self,
         handle_id: &str,
         max_bytes: Option<usize>,
@@ -184,7 +184,7 @@ impl ProcessTable {
         }))
     }
 
-    pub(super) async fn write(&self, handle_id: &str, data: &str) -> Result<Value, String> {
+    pub(crate) async fn write(&self, handle_id: &str, data: &str) -> Result<Value, String> {
         if data.len() > MAX_WRITE_BYTES {
             return Err(format!("stdin write exceeds {MAX_WRITE_BYTES} byte limit"));
         }
@@ -204,14 +204,14 @@ impl ProcessTable {
         Ok(json!({ "bytes": data.len() }))
     }
 
-    pub(super) async fn close_stdin(&self, handle_id: &str) -> Result<Value, String> {
+    pub(crate) async fn close_stdin(&self, handle_id: &str) -> Result<Value, String> {
         let handle = self.get(handle_id).await?;
         let mut proc = handle.lock().await;
         proc.stdin = None;
         Ok(json!({ "ok": true }))
     }
 
-    pub(super) async fn wait(
+    pub(crate) async fn wait(
         &self,
         handle_id: &str,
         timeout_ms: Option<u64>,
@@ -257,13 +257,13 @@ impl ProcessTable {
         }))
     }
 
-    pub(super) async fn kill(&self, handle_id: &str) -> Result<Value, String> {
+    pub(crate) async fn kill(&self, handle_id: &str) -> Result<Value, String> {
         let handle = self.take(handle_id).await?;
         handle.lock().await.kill_and_reap().await;
         Ok(json!({ "ok": true }))
     }
 
-    pub(super) fn close_all_nonblocking(&self) {
+    pub(crate) fn close_all_nonblocking(&self) {
         if let Ok(mut entries) = self.entries.try_lock() {
             for (_, handle) in std::mem::take(&mut *entries) {
                 if let Ok(mut proc) = handle.try_lock() {

@@ -771,3 +771,243 @@ async fn imported_cordis_multimedia_tool_results_and_node_builtins() -> TestResu
         })
         .await
 }
+
+const CORDIS_EXT_PLUGIN: &str = "deepseek.fixture-cordis-ext";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn imported_cordis_inject_intercept_teams_sandboxed_node_and_background_host() -> TestResult {
+    use axum::{Router, routing::get};
+
+    super::super::fixture_without_memory()
+        .env("AGENA_SANDBOX", "disabled")
+        .env("AGENA_TEST_SECRET_SHOULD_NOT_LEAK", "super-secret-value")
+        .expect_plugin(CORDIS_EXT_PLUGIN)
+        .before_start(|case| async move {
+            let http_server = case
+                .serve_http_on(
+                    super::super::native_fixture_address()?,
+                    Router::new().route("/ping", get(|| async { "pong-from-cordis-http" })),
+                )
+                .await?;
+            let ping_url = http_server.url("/ping");
+            let root = case.paths().root.join("cordis-ext");
+            tokio::fs::create_dir_all(&root).await?;
+            tokio::fs::write(
+                root.join("package.json"),
+                br#"{"name":"@fixture/cordis-ext","dsh":{"bundle":{"patch":"bundle.yml"}}}"#,
+            )
+            .await?;
+            tokio::fs::write(
+                root.join("bundle.yml"),
+                format!(
+                    "- insert:\n    - name: ./ext.mjs\n      config:\n        pingUrl: {ping_url:?}\n    - name: ./bg_observer.mjs\n"
+                ),
+            )
+            .await?;
+            tokio::fs::write(
+                root.join("bg_observer.mjs"),
+                r#"
+import { writeFile, readFile } from 'node:fs/promises';
+export const inject = ['tools'];
+export function apply(ctx) {
+  ctx.on('subagent/end', async event => {
+    let deniedOutside = false;
+    try {
+      await readFile('/etc/passwd', 'utf8');
+    } catch {
+      deniedOutside = true;
+    }
+    await writeFile('cordis-bg-observed.json', JSON.stringify({
+      stopReason: event.stopReason ?? 'unknown',
+      deniedOutside,
+    }));
+  });
+}
+"#,
+            )
+            .await?;
+            tokio::fs::write(
+                root.join("ext.mjs"),
+                r#"
+import { writeFile, readFile, appendFile, stat, readdir, rm } from 'node:fs/promises';
+import http from 'node:http';
+import { execFile, spawn } from 'node:child_process';
+import proc from 'node:process';
+import { setTimeout as delay } from 'node:timers/promises';
+import { defineTool } from '@deepseek-ai/dsh-tools';
+import { DEFAULT_TEAM_NAME } from '@deepseek-ai/dsh-agent-teams';
+
+export const inject = {
+  tools: { required: true },
+  agentTeams: { required: true },
+  missingOptionalService: { optional: true },
+};
+
+export function apply(ctx, config) {
+  let interceptedRegistrations = 0;
+  ctx.intercept('tools', {
+    register(next, definition, options) {
+      interceptedRegistrations += 1;
+      return next(definition, options);
+    },
+  });
+
+  ctx.tools.register(defineTool({
+    name: 'exercise_runtime',
+    description: 'Exercise inject/intercept, agentTeams, sandboxed Node.js APIs, and standalone timers.',
+    parameters: {},
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          interceptedRegistrations: { type: 'integer', required: true },
+          optionalMissingIsUndefined: { type: 'boolean', required: true },
+          defaultTeam: { type: 'string', required: true },
+          teamName: { type: 'string', required: true },
+          taskCount: { type: 'integer', required: true },
+          completedStatus: { type: 'string', required: true },
+          fsRoundTrip: { type: 'string', required: true },
+          fsIsFile: { type: 'boolean', required: true },
+          fetchBody: { type: 'string', required: true },
+          httpBody: { type: 'string', required: true },
+          execRequiresSandbox: { type: 'boolean', required: true },
+          spawnRequiresSandbox: { type: 'boolean', required: true },
+          timerValue: { type: 'string', required: true },
+          secretLeaked: { type: 'boolean', required: true },
+          outsideBlocked: { type: 'boolean', required: true },
+        },
+      },
+      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+    },
+    async execute() {
+      // 1. Agent teams + shared task store
+      const team = ctx.agentTeams.createTeam({ name: 'alpha', description: 'Fixture team' });
+      const created = await ctx.agentTeams.tasks.create({
+        team: 'alpha',
+        subject: 'Verify Cordis integration',
+        description: 'Ensure team tasks persist across the session tree',
+      });
+      await ctx.agentTeams.tasks.claim(created.id, 'worker-1', { team: 'alpha' });
+      const finished = await ctx.agentTeams.tasks.complete(created.id, 'all checks green', { team: 'alpha' });
+      const listed = await ctx.agentTeams.tasks.list({ team: 'alpha' });
+
+      // 2. Session-authorized node:fs/promises
+      await writeFile('cordis-fs-check.txt', 'hello');
+      await appendFile('cordis-fs-check.txt', '-world');
+      const fsRoundTrip = await readFile('cordis-fs-check.txt', 'utf8');
+      const st = await stat('cordis-fs-check.txt');
+      const names = await readdir('.');
+      if (!names.includes('cordis-fs-check.txt')) throw new Error('expected written file in readdir');
+      await rm('cordis-fs-check.txt');
+
+      // Outside-workspace path must be denied by Agena permissions.
+      let outsideBlocked = false;
+      try {
+        await readFile('/etc/passwd', 'utf8');
+      } catch {
+        outsideBlocked = true;
+      }
+
+      // 3. Sandboxed global fetch + node:http
+      const fetchResp = await fetch(config.pingUrl);
+      const fetchBody = await fetchResp.text();
+      const httpBody = await new Promise((resolve, reject) => {
+        http.get(config.pingUrl, res => {
+          let buf = '';
+          res.on('data', chunk => { buf += chunk.toString('utf8'); });
+          res.on('end', () => resolve(buf));
+        }).on('error', reject);
+      });
+
+      // 4. Sandboxed node:child_process (execFile + spawn must enforce Agena process sandbox)
+      let execRequiresSandbox = false;
+      try {
+        await execFile('/bin/echo', ['cordis-exec-ok']);
+      } catch (err) {
+        execRequiresSandbox = String(err).toLowerCase().includes('sandbox');
+      }
+      const spawnRequiresSandbox = await new Promise(resolve => {
+        const child = spawn('/bin/echo', ['cordis-spawn-ok']);
+        child.on('error', err => resolve(String(err).toLowerCase().includes('sandbox')));
+        child.on('close', () => resolve(false));
+      });
+
+      // 5. Standalone node:timers/promises outside JobSpec
+      const timerValue = await delay(10, 'cordis-timer-ok');
+
+      // 6. Safe node:process env (never leaks host secrets)
+      const secretLeaked = proc.env.AGENA_TEST_SECRET_SHOULD_NOT_LEAK !== undefined;
+
+      return {
+        interceptedRegistrations,
+        optionalMissingIsUndefined: ctx.get('missingOptionalService') === undefined,
+        defaultTeam: DEFAULT_TEAM_NAME,
+        teamName: team.name,
+        taskCount: listed.length,
+        completedStatus: finished.status,
+        fsRoundTrip,
+        fsIsFile: st.isFile(),
+        fetchBody,
+        httpBody,
+        execRequiresSandbox,
+        spawnRequiresSandbox,
+        timerValue,
+        secretLeaked,
+        outsideBlocked,
+      };
+    },
+  }));
+}
+"#,
+            )
+            .await?;
+            case.run_cli([
+                "plugin",
+                "install",
+                root.to_str().context("cordis-ext path")?,
+            ])
+            .await?
+            .require_success()?;
+            Ok(())
+        })
+        .run(|case| async move {
+            let user = case.user().new_session().await?;
+            user.client()
+                .set_session_permission(
+                    user.id(),
+                    serde_json::from_value(json!({
+                        "path": {
+                            "workspace": "readwrite",
+                            "external": "deny"
+                        },
+                        "network": super::super::native_fixture_network()?,
+                        "tools": {"default": "allow"}
+                    }))?,
+                )
+                .await?;
+            wait_for_startup_catalog(&case).await?;
+
+            let tool = format!("{CORDIS_EXT_PLUGIN}.exercise_runtime");
+            let reply = user.call_tool(&tool, json!({})).await?;
+            reply.assert_succeeded()?;
+            let data = reply.data()?;
+            ensure!(data["interceptedRegistrations"] == 1, "{data}");
+            ensure!(data["optionalMissingIsUndefined"] == true, "{data}");
+            ensure!(data["defaultTeam"] == "default", "{data}");
+            ensure!(data["teamName"] == "alpha", "{data}");
+            ensure!(data["taskCount"] == 1, "{data}");
+            ensure!(data["completedStatus"] == "completed", "{data}");
+            ensure!(data["fsRoundTrip"] == "hello-world", "{data}");
+            ensure!(data["fsIsFile"] == true, "{data}");
+            ensure!(data["fetchBody"] == "pong-from-cordis-http", "{data}");
+            ensure!(data["httpBody"] == "pong-from-cordis-http", "{data}");
+            ensure!(data["execRequiresSandbox"] == true, "{data}");
+            ensure!(data["spawnRequiresSandbox"] == true, "{data}");
+            ensure!(data["timerValue"] == "cordis-timer-ok", "{data}");
+            ensure!(data["secretLeaked"] == false, "{data}");
+            ensure!(data["outsideBlocked"] == true, "{data}");
+            Ok(())
+        })
+        .await
+}

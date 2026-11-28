@@ -485,6 +485,11 @@ impl RuntimeHostClient {
             if context.plugin_command.is_some() && context.call_id.is_none() && context.tool_name.is_none() {
                 return Ok((session, None, plugin));
             }
+            if context.call_id == Some(agena_plugin_host::sdk::host_api::SESSION_SCOPED_CALL_ID)
+                && context.tool_name.is_none()
+            {
+                return Ok((session, None, plugin));
+            }
         }
         Err(host_unavailable("Cordis delegation requires a live DeepSeek project tool or command"))
     }

@@ -35,8 +35,36 @@ impl ScopedHostClient {
         // Local registry methods read the task-local session just like runtime
         // calls do. Validate and attribute that context before either path can
         // observe it, including calls that never await the inner HostClient.
-        let context = self.context()?;
         let stop = self.effect_scope.cancellation_token();
+        if let Some(bg) = &self.background_scope {
+            if bg.lifetime.is_cancelled() {
+                return Err(self.stopped_error());
+            }
+            let bg_context = HostCallbackContext {
+                session_id: Some(bg.session_id),
+                call_id: Some(host_api::SESSION_SCOPED_CALL_ID),
+                plugin_id: Some(self.plugin_id.clone()),
+                workspace_root: bg.workspace_root.clone(),
+                ..HostCallbackContext::default()
+            };
+            let lifetime = bg.lifetime.clone();
+            return self
+                .handle
+                .run_in_callback_effect_scope(
+                    self.effect_scope.clone(),
+                    self.handle
+                        .run_in_authorized_callback_context(&self.plugin_key, bg_context, async {
+                            tokio::select! {
+                                biased;
+                                _ = stop.cancelled() => Err(self.stopped_error()),
+                                _ = lifetime.cancelled() => Err(self.stopped_error()),
+                                result = callback => result,
+                            }
+                        }),
+                )
+                .await;
+        }
+        let context = self.context()?;
         self.handle
             .run_in_callback_effect_scope(
                 self.effect_scope.clone(),
@@ -434,6 +462,33 @@ impl HostClient for ScopedHostClient {
                 inner.open_cordis_job_registry(lifetime),
             ).await
         }).await
+    }
+
+    async fn open_cordis_session_host(
+        &self,
+        lifetime: tokio_util::sync::CancellationToken,
+    ) -> crate::sdk::Result<std::sync::Arc<dyn HostClient>> {
+        self.run_callback(async {
+            let context = self.context()?;
+            let session_id = context.session_id.filter(|id| *id > 0).ok_or_else(|| {
+                PluginError::from_kind(
+                    crate::sdk::PluginErrorKind::HostUnavailable,
+                    "Cordis background session host requires an active project session",
+                )
+            })?;
+            Ok(std::sync::Arc::new(ScopedHostClient {
+                handle: std::sync::Arc::clone(&self.handle),
+                plugin_id: self.plugin_id.clone(),
+                plugin_key: self.plugin_key.clone(),
+                effect_scope: std::sync::Arc::clone(&self.effect_scope),
+                background_scope: Some(super::CordisBackgroundScope {
+                    session_id,
+                    workspace_root: context.workspace_root,
+                    lifetime,
+                }),
+            }) as std::sync::Arc<dyn HostClient>)
+        })
+        .await
     }
 
     async fn cordis_workflow_job(

@@ -257,21 +257,39 @@
         return id;
     }
 
+    const fallbackSetTimeout = globalThis.setTimeout;
+    const fallbackClearTimeout = globalThis.clearTimeout;
+    const fallbackDelay = globalThis.agenaCordisStandaloneDelay;
     const clearTimeout = id => {
         const timer = timers.get(id);
-        if (timers.delete(id)) timer.dispose?.();
+        if (timers.delete(id)) {
+            timer.dispose?.();
+            return;
+        }
+        if (typeof fallbackClearTimeout === 'function') fallbackClearTimeout(id);
     };
-    globalThis.setTimeout = (callback, delay, ...args) => schedule(callback, delay, args);
+    globalThis.setTimeout = (callback, delay, ...args) => {
+        if (jobs.size === 0 && typeof fallbackSetTimeout === 'function') {
+            return fallbackSetTimeout(callback, delay, ...args);
+        }
+        return schedule(callback, delay, args);
+    };
     globalThis.clearTimeout = clearTimeout;
-    globalThis.agenaCordisJobDelay = (delay, value, { signal } = {}) => new Promise((resolve, reject) => {
-        signal?.throwIfAborted();
-        const abort = () => {
-            clearTimeout(id);
-            reject(signal.reason);
-        };
-        const id = schedule(() => resolve(value), delay, [], () => signal?.removeEventListener('abort', abort));
-        signal?.addEventListener('abort', abort);
-    });
+    globalThis.agenaCordisJobDelay = (delay, value, options = {}) => {
+        if (jobs.size === 0 && typeof fallbackDelay === 'function') {
+            return fallbackDelay(delay, value, options);
+        }
+        const { signal } = options;
+        return new Promise((resolve, reject) => {
+            signal?.throwIfAborted();
+            const abort = () => {
+                clearTimeout(id);
+                reject(signal.reason);
+            };
+            const id = schedule(() => resolve(value), delay, [], () => signal?.removeEventListener('abort', abort));
+            signal?.addEventListener('abort', abort);
+        });
+    };
 
     return {
         service,

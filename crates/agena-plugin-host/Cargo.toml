@@ -13,6 +13,7 @@ agena-plugin-sdk = { workspace = true, features = ["cdylib", "stdio", "http", "s
 agena-plugin-marketplace = { workspace = true }
 agena-skills = { workspace = true }
 agena-process = { workspace = true }
+agena-secret-store = { workspace = true }
 agena-storage-layout = { workspace = true }
 tempfile = { workspace = true }
 agena-stdio-codec = { workspace = true }

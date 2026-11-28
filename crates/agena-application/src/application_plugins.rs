@@ -40,12 +40,27 @@ impl Application {
                 error.to_string(),
             )
         })?;
+        let plugin_id_owned = plugin_id.to_owned();
+        let contract = current.contract.clone();
+        let (sanitized, secrets_changed) = self
+            .run_blocking(move |_| {
+                extract_and_persist_sensitive_settings(&plugin_id_owned, &contract, &value)
+            })
+            .await??;
         let edit = self
-            .set_plugin_settings_setting(plugin_id, &[], value)
+            .set_plugin_settings_setting(plugin_id, &[], sanitized)
             .await?;
+        if secrets_changed && !edit.reload_required {
+            self.runtime_control().reload().await.map_err(|error| {
+                ApplicationError::runtime_control_error_with_context(
+                    "failed to reload runtime after plugin secret change",
+                    &error,
+                )
+            })?;
+        }
         Ok(crate::dto::PluginSettingsUpdateResponse {
             settings: self.plugin_settings(plugin_id)?,
-            reload_required: edit.reload_required,
+            reload_required: edit.reload_required || secrets_changed,
         })
     }
 
@@ -473,10 +488,11 @@ fn plugin_settings_from_inspect(
             "plugin `{plugin_id}` has an invalid settings default: {error}"
         ))
     })?;
-    let configured = inspect
+    let mut configured = inspect
         .configured_plugin
         .map(|configured| configured.settings)
         .unwrap_or(serde_json::Value::Null);
+    hydrate_sensitive_settings(plugin_id, &contract, &mut configured);
     let mut effective = defaults.clone();
     if !configured.is_null() {
         merge_plugin_settings(&mut effective, &configured);
@@ -515,6 +531,204 @@ fn plugin_settings_from_inspect(
         effective,
         diagnostics,
     })
+}
+
+fn secret_store_for_plugin_settings() -> agena_secret_store::FileSecretStore {
+    agena_secret_store::FileSecretStore::new(agena_plugin_host::PLUGIN_SECRETS_NAMESPACE)
+}
+
+fn sensitive_masked_placeholder(
+    node: &agena_plugin_host::sdk::SettingsNode,
+) -> serde_json::Value {
+    use agena_plugin_host::sdk::SettingsNodeKind;
+    match &node.kind {
+        SettingsNodeKind::List { .. } => {
+            serde_json::json!([agena_plugin_host::STORED_SENSITIVE_SENTINEL])
+        }
+        SettingsNodeKind::Boolean => serde_json::Value::Bool(true),
+        SettingsNodeKind::Integer => {
+            let value = node.constraints.minimum.map_or(0, |min| min.ceil() as i64);
+            serde_json::Value::Number(value.into())
+        }
+        SettingsNodeKind::Number => {
+            let value = node.constraints.minimum.unwrap_or(0.0);
+            serde_json::Number::from_f64(value)
+                .map(serde_json::Value::Number)
+                .unwrap_or_else(|| serde_json::Value::Number(0.into()))
+        }
+        _ => serde_json::Value::String(agena_plugin_host::STORED_SENSITIVE_SENTINEL.to_owned()),
+    }
+}
+
+fn json_path_segments(path: &str) -> Vec<&str> {
+    path.trim()
+        .trim_start_matches('/')
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect()
+}
+
+fn set_json_at_path(root: &mut serde_json::Value, path: &str, value: serde_json::Value) {
+    let segments = json_path_segments(path);
+    if segments.is_empty() {
+        *root = value;
+        return;
+    }
+    if !root.is_object() {
+        *root = serde_json::Value::Object(serde_json::Map::new());
+    }
+    let mut cursor = root;
+    for segment in &segments[..segments.len() - 1] {
+        let map = cursor.as_object_mut().expect("object cursor");
+        cursor = map
+            .entry((*segment).to_owned())
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        if !cursor.is_object() {
+            *cursor = serde_json::Value::Object(serde_json::Map::new());
+        }
+    }
+    if let Some(map) = cursor.as_object_mut() {
+        map.insert(segments[segments.len() - 1].to_owned(), value);
+    }
+}
+
+fn get_json_at_path<'a>(root: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
+    let mut cursor = root;
+    for segment in json_path_segments(path) {
+        cursor = cursor.as_object()?.get(segment)?;
+    }
+    Some(cursor)
+}
+
+fn remove_json_at_path(root: &mut serde_json::Value, path: &str) {
+    let segments = json_path_segments(path);
+    if segments.is_empty() {
+        return;
+    }
+    let mut cursor = root;
+    for segment in &segments[..segments.len() - 1] {
+        let Some(next) = cursor.as_object_mut().and_then(|map| map.get_mut(*segment)) else {
+            return;
+        };
+        cursor = next;
+    }
+    if let Some(map) = cursor.as_object_mut() {
+        map.remove(segments[segments.len() - 1]);
+    }
+}
+
+fn collect_sensitive_nodes<'a>(
+    node: &'a agena_plugin_host::sdk::SettingsNode,
+    out: &mut Vec<&'a agena_plugin_host::sdk::SettingsNode>,
+) {
+    use agena_plugin_host::sdk::SettingsNodeKind;
+    if node.sensitive && !node.secret && !node.path.is_empty() {
+        out.push(node);
+        return;
+    }
+    if let SettingsNodeKind::Object { fields } = &node.kind {
+        for field in fields {
+            collect_sensitive_nodes(field, out);
+        }
+    }
+}
+
+fn hydrate_sensitive_settings(
+    plugin_id: &str,
+    contract: &agena_plugin_host::sdk::SettingsContract,
+    configured: &mut serde_json::Value,
+) {
+    use agena_secret_store::SecretStore as _;
+    let Ok(plugin_key) = plugin_id.parse::<agena_plugin_host::sdk::PluginKey>() else {
+        return;
+    };
+    let mut sensitive = Vec::new();
+    collect_sensitive_nodes(&contract.root, &mut sensitive);
+    if sensitive.is_empty() {
+        return;
+    }
+    let store = secret_store_for_plugin_settings();
+    for node in sensitive {
+        let secret_name = agena_plugin_host::plugin_settings_secret_name(&node.path);
+        let full_key = agena_plugin_host::plugin_secret_full_key(&plugin_key, &secret_name);
+        if matches!(store.get_secret(&full_key), Ok(Some(value)) if !value.is_empty()) {
+            set_json_at_path(configured, &node.path, sensitive_masked_placeholder(node));
+        } else if get_json_at_path(configured, &node.path).is_some_and(|value| !value.is_null()) {
+            // Never echo plaintext sensitive values stored manually in config.
+            set_json_at_path(configured, &node.path, sensitive_masked_placeholder(node));
+        }
+    }
+}
+
+pub(crate) fn extract_and_persist_sensitive_settings(
+    plugin_id: &str,
+    contract: &agena_plugin_host::sdk::SettingsContract,
+    submitted: &serde_json::Value,
+) -> Result<(serde_json::Value, bool), ApplicationError> {
+    use agena_secret_store::SecretStore as _;
+    let mut sensitive = Vec::new();
+    collect_sensitive_nodes(&contract.root, &mut sensitive);
+    if sensitive.is_empty() {
+        return Ok((submitted.clone(), false));
+    }
+    let plugin_key = plugin_id
+        .parse::<agena_plugin_host::sdk::PluginKey>()
+        .map_err(|error| {
+            ApplicationError::bad_request_with_diagnostic(
+                "Invalid plugin identifier.",
+                error.to_string(),
+            )
+        })?;
+    let store = secret_store_for_plugin_settings();
+    let mut sanitized = submitted.clone();
+    let mut secrets_changed = false;
+    for node in sensitive {
+        let secret_name = agena_plugin_host::plugin_settings_secret_name(&node.path);
+        let full_key = agena_plugin_host::plugin_secret_full_key(&plugin_key, &secret_name);
+        let existing = store.get_secret(&full_key).map_err(|error| {
+            ApplicationError::internal(format!("failed to read plugin secret store: {error}"))
+        })?;
+        match get_json_at_path(submitted, &node.path) {
+            None | Some(serde_json::Value::Null) => {
+                if existing.is_some() {
+                    store.delete_secret(&full_key).map_err(|error| {
+                        ApplicationError::internal(format!(
+                            "failed to delete plugin secret: {error}"
+                        ))
+                    })?;
+                    secrets_changed = true;
+                }
+            }
+            Some(serde_json::Value::String(text)) if text.is_empty() => {
+                if existing.is_some() {
+                    store.delete_secret(&full_key).map_err(|error| {
+                        ApplicationError::internal(format!(
+                            "failed to delete plugin secret: {error}"
+                        ))
+                    })?;
+                    secrets_changed = true;
+                }
+            }
+            Some(value) if agena_plugin_host::is_sentinel_value(value) => {
+                // Keep existing stored secret untouched; never persist sentinel to config.
+            }
+            Some(value) => {
+                let encoded = serde_json::to_string(value).map_err(|error| {
+                    ApplicationError::internal(format!("failed to encode plugin secret: {error}"))
+                })?;
+                if existing.as_deref() != Some(encoded.as_str()) {
+                    store.set_secret(&full_key, &encoded).map_err(|error| {
+                        ApplicationError::internal(format!(
+                            "failed to persist plugin secret: {error}"
+                        ))
+                    })?;
+                    secrets_changed = true;
+                }
+            }
+        }
+        remove_json_at_path(&mut sanitized, &node.path);
+    }
+    Ok((sanitized, secrets_changed))
 }
 
 fn plugin_web_error(error: agena_plugin_host::PluginWebError) -> ApplicationError {

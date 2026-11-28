@@ -707,6 +707,159 @@ async fn session_working_directories_support_per_directory_access_update_and_rem
         .await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_user_config_settings_contract_and_encrypted_secret_store() -> TestResult {
+    const PLUGIN: &str = "claude.fixture-usercfg";
+    const MOD_SCRIPT: &str = r#"
+export function register(on, options) {
+    on('session.start', async ($) => {
+        await $.tool.call({
+            tool: 'agena.fs.write',
+            path: 'usercfg-observed.json',
+            content: JSON.stringify(options),
+        });
+        return {};
+    });
+}
+"#;
+    super::super::fixture_without_memory()
+        .env("AGENA_SANDBOX", "disabled")
+        .env_relative("PATH", "empty-bin")
+        .configure_global(|config| {
+            config["permission"]["path"]["workspace"] = json!("readwrite");
+            config["permission"]["tools"]["names"]["agena.fs.write"] = json!("allow");
+        })
+        .before_start(|case| async move {
+            let package = case.paths().root.join("usercfg-plugin");
+            tokio::fs::create_dir_all(package.join(".claude-plugin")).await?;
+            tokio::fs::create_dir_all(package.join("hooks")).await?;
+            tokio::fs::create_dir_all(case.paths().root.join("empty-bin")).await?;
+            tokio::fs::write(
+                package.join(".claude-plugin/plugin.json"),
+                serde_json::to_vec(&json!({
+                    "name": "fixture-usercfg",
+                    "description": "Tests typed userConfig settings contract and secret store",
+                    "userConfig": {
+                        "api_token": {
+                            "type": "string",
+                            "title": "API Token",
+                            "description": "Encrypted credential",
+                            "sensitive": true,
+                            "required": true
+                        },
+                        "region": {
+                            "type": "string",
+                            "title": "Region",
+                            "options": ["us", "eu"],
+                            "default": "us"
+                        },
+                        "retries": {
+                            "type": "number",
+                            "title": "Retries",
+                            "min": 0,
+                            "max": 10,
+                            "default": 2
+                        }
+                    }
+                }))?,
+            )
+            .await?;
+            tokio::fs::write(
+                package.join("hooks/hooks.json"),
+                br#"{"modules":["mod.mjs"]}"#,
+            )
+            .await?;
+            tokio::fs::write(package.join("hooks/mod.mjs"), MOD_SCRIPT).await?;
+            case.run_cli([
+                "plugin",
+                "install",
+                package.to_str().context("plugin path")?,
+                "--enable-hooks",
+            ])
+            .await?
+            .require_success()?;
+            Ok(())
+        })
+        .run(|case| async move {
+            // Inspect settings contract via CLI before setting values.
+            let initial_cli = case.run_cli(["plugin", "settings", PLUGIN]).await?;
+            let initial: Value = serde_json::from_str(&initial_cli.require_success()?.stdout)?;
+            ensure!(
+                initial["plugin_id"] == PLUGIN
+                    && initial["contract"]["root"]["kind"] == "object"
+                    && initial["defaults"]["region"] == "us"
+                    && initial["defaults"]["retries"] == 2,
+                "{initial}"
+            );
+
+            // Set both a sensitive secret and non-sensitive typed options via CLI.
+            let updated_cli = case
+                .run_cli([
+                    "plugin",
+                    "settings",
+                    PLUGIN,
+                    "--option",
+                    "api_token=sk-secret-value-42",
+                    "--option",
+                    "region=eu",
+                    "--option",
+                    "retries=6",
+                ])
+                .await?;
+            let updated: Value = serde_json::from_str(&updated_cli.require_success()?.stdout)?;
+            const MASKED: &str = "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}";
+            ensure!(
+                updated["settings"]["effective"]["region"] == "eu"
+                    && updated["settings"]["effective"]["retries"] == 6
+                    && updated["settings"]["effective"]["api_token"] == MASKED
+                    && updated["settings"]
+                        .get("diagnostics")
+                        .is_none_or(|d| d.as_array().is_some_and(Vec::is_empty)),
+                "{updated}"
+            );
+            // Plaintext secret must never appear in agena.json or settings API output.
+            let raw_config = tokio::fs::read_to_string(&case.paths().global_config).await?;
+            ensure!(
+                !raw_config.contains("sk-secret-value-42")
+                    && !updated.to_string().contains("sk-secret-value-42"),
+                "secret leaked into config or API response"
+            );
+
+            // Updating a non-sensitive option preserves the stored encrypted secret.
+            let patched_cli = case
+                .run_cli(["plugin", "settings", PLUGIN, "--option", "region=us"])
+                .await?;
+            let patched: Value = serde_json::from_str(&patched_cli.require_success()?.stdout)?;
+            ensure!(
+                patched["settings"]["effective"]["region"] == "us"
+                    && patched["settings"]["effective"]["api_token"] == MASKED,
+                "{patched}"
+            );
+
+            // Start a session and verify the Claude mod receives the decrypted secret and options.
+            let user = case.user().new_session().await?;
+            case.model()
+                .expect(RequestMatch::user_text("trigger userConfig mod"))
+                .reply(Reply::text("ok"));
+            user.send("trigger userConfig mod")
+                .await?
+                .wait_settled()
+                .await?
+                .assert_succeeded()?;
+            let observed_path = case.workspace().join("usercfg-observed.json");
+            let observed: Value =
+                serde_json::from_slice(&tokio::fs::read(&observed_path).await?)?;
+            ensure!(
+                observed["api_token"] == "sk-secret-value-42"
+                    && observed["region"] == "us"
+                    && observed["retries"] == 6,
+                "{observed}"
+            );
+            Ok(())
+        })
+        .await
+}
+
 async fn wait_for_failed_reload(case: &TestCase, expected: usize) -> TestResult {
     let client = case.client().await;
     tokio::time::timeout(Duration::from_secs(20), async {

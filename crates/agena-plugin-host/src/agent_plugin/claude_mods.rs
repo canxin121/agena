@@ -190,39 +190,10 @@ impl Bundle {
     }
 }
 
-pub(super) fn options(
-    config: Option<&Value>,
-    environment: &BTreeMap<String, String>,
-    diagnostics: &mut Vec<String>,
-) -> Value {
+pub(super) fn options(resolved: &super::user_config::ResolvedUserConfig) -> Value {
     let mut options = Map::new();
-    for (name, definition) in config.and_then(Value::as_object).into_iter().flatten() {
-        if let Some(default) = definition.get("default")
-            && definition["sensitive"] != true
-        {
-            options.insert(name.clone(), default.clone());
-        }
-        let Some(variable) = environment.get(name) else {
-            continue;
-        };
-        let value = super::mcp::read_var(variable).ok().and_then(|value| {
-            if definition["multiple"] == true {
-                let values: Vec<String> = serde_json::from_str(&value).ok()?;
-                return Some(json!(values));
-            }
-            match definition["type"].as_str() {
-                Some("boolean") => value.parse::<bool>().ok().map(Value::Bool),
-                Some("number") => value.parse::<serde_json::Number>().ok().map(Value::Number),
-                _ => Some(Value::String(value)),
-            }
-        });
-        if let Some(value) = value {
-            options.insert(name.clone(), value);
-        } else {
-            diagnostics.push(format!(
-                "Claude mod option {name:?} could not be read from {variable}"
-            ));
-        }
+    for (name, value) in &resolved.typed {
+        options.insert(name.clone(), value.clone());
     }
     Value::Object(options)
 }

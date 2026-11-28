@@ -1029,6 +1029,35 @@ impl AgenaClient {
             .await
     }
 
+    pub async fn plugin_settings(&self, plugin_id: &str) -> Result<serde_json::Value, ClientError> {
+        let mut url = self.endpoint("/api/v1/plugins");
+        url.path_segments_mut()
+            .map_err(|()| ClientError::Protocol("server URL cannot carry path segments".into()))?
+            .push(plugin_id)
+            .push("settings");
+        let response = self
+            .send_request(reqwest::Method::GET, url, None, None)
+            .await?;
+        self.parse_json(response).await
+    }
+
+    pub async fn update_plugin_settings(
+        &self,
+        plugin_id: &str,
+        value: serde_json::Value,
+    ) -> Result<serde_json::Value, ClientError> {
+        let mut url = self.endpoint("/api/v1/plugins");
+        url.path_segments_mut()
+            .map_err(|()| ClientError::Protocol("server URL cannot carry path segments".into()))?
+            .push(plugin_id)
+            .push("settings");
+        let body = serde_json::json!({ "value": value });
+        let response = self
+            .send_request(reqwest::Method::PUT, url, Some(&body), None)
+            .await?;
+        self.parse_json(response).await
+    }
+
     /// Read the live control-plane projection for Agena's own HTTP MCP
     /// server. The response is deliberately kept as JSON until the public API
     /// crate grows a shared MCP-control resource; this endpoint is server

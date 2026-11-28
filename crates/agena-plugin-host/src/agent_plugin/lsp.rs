@@ -26,6 +26,7 @@ pub struct AgentPluginLspServer {
     env: BTreeMap<String, String>,
     workspace_folder: Option<String>,
     options: Arc<BTreeMap<String, String>>,
+    persisted_options: Arc<BTreeMap<String, String>>,
     format: AgentPluginFormat,
 }
 
@@ -57,12 +58,22 @@ struct ServerConfig {
 }
 
 impl AgentPluginLspServer {
+    pub(super) fn apply_user_config(&mut self, persisted: Arc<BTreeMap<String, String>>) {
+        self.persisted_options = persisted;
+    }
+
     pub fn resolve(
         &self,
         context: &AgentPluginContext<'_>,
     ) -> Result<ResolvedAgentPluginLsp, String> {
         let expand = |value: &str| -> Result<String, String> {
-            let value = mcp::expand_template(value, context, self.format, &self.options)?;
+            let value = mcp::expand_template(
+                value,
+                context,
+                self.format,
+                &self.options,
+                self.persisted_options.as_ref(),
+            )?;
             if value.contains('\0') {
                 return Err("LSP process configuration contains NUL".into());
             }
@@ -278,6 +289,7 @@ fn parse_server(
         shutdown_timeout: config.shutdown_timeout,
         request_timeout: config.request_timeout,
         options,
+        persisted_options: Arc::default(),
         format,
     })
 }

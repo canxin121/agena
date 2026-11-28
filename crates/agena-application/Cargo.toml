@@ -17,6 +17,7 @@ agena-storage-layout = { workspace = true }
 agena-async = { workspace = true }
 sha2 = { workspace = true }
 agena-process = { workspace = true }
+agena-secret-store = { workspace = true }
 agena-runtime = { workspace = true }
 agena-runtime-config = { workspace = true }
 agena-runtime-tools = { workspace = true }

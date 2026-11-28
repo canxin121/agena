@@ -120,6 +120,7 @@ pub(in crate::agent_plugin) struct HookRunner {
     environment: Vec<String>,
     user_config_env: BTreeMap<String, String>,
     option_defaults: BTreeMap<String, String>,
+    persisted_options: BTreeMap<String, String>,
     background: BackgroundJobs,
     scopes: ScopedHooks,
     skill_dirs: BTreeSet<PathBuf>,
@@ -143,6 +144,7 @@ impl HookRunner {
             environment: environment.to_vec(),
             user_config_env: user_config_env.clone(),
             option_defaults: package.claude_option_defaults.clone(),
+            persisted_options: package.resolved_user_config.persisted_rendered.clone(),
             background: BackgroundJobs::default(),
             scopes: ScopedHooks::default(),
             skill_dirs: package.skill_dirs.iter().cloned().collect(),
@@ -1279,6 +1281,9 @@ impl HookRunner {
                 if let Ok(value) = mcp::read_var(name) {
                     options.insert(key.as_str(), value);
                 }
+            }
+            for (key, value) in &self.persisted_options {
+                options.insert(key.as_str(), value.clone());
             }
             for (key, value) in &options {
                 if mcp::valid_env_name(key) {

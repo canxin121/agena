@@ -42,6 +42,8 @@ pub struct AgentPluginMcpServer {
     format: AgentPluginFormat,
     config: AgentPluginMcpConfig,
     options: Arc<BTreeMap<String, String>>,
+    persisted_options: Arc<BTreeMap<String, String>>,
+    sensitive_values: Arc<Vec<String>>,
     bundle: Option<Bundle>,
     credential_templates: bool,
     channel: Option<super::claude_channels::Channel>,
@@ -183,6 +185,24 @@ pub struct AgentPluginContext<'a> {
 }
 
 impl AgentPluginMcpServer {
+    pub(super) fn apply_user_config(
+        &mut self,
+        persisted: Arc<BTreeMap<String, String>>,
+        sensitive: Arc<Vec<String>>,
+    ) {
+        self.persisted_options = persisted;
+        self.sensitive_values = sensitive;
+    }
+
+    pub(super) fn channel_user_config_options(
+        &self,
+    ) -> BTreeMap<String, super::user_config::UserConfigOption> {
+        self.channel
+            .as_ref()
+            .map(super::claude_channels::Channel::user_config_options)
+            .unwrap_or_default()
+    }
+
     pub fn is_stdio(&self) -> bool {
         matches!(
             self.config,
@@ -201,7 +221,12 @@ impl AgentPluginMcpServer {
         }
         let (display_name, user_options) = self.channel.as_ref().map_or_else(
             || (self.name.clone(), Vec::new()),
-            |channel| (channel.display_name().to_owned(), channel.options(environment)),
+            |channel| {
+                (
+                    channel.display_name().to_owned(),
+                    channel.options(environment, self.persisted_options.as_ref()),
+                )
+            },
         );
         Some(agena_domain::claude_channels::ClaudeChannelDefinition {
             server: format!("plugin:{plugin_id}:{}", self.name),
@@ -218,12 +243,22 @@ impl AgentPluginMcpServer {
         context: &AgentPluginContext<'_>,
     ) -> Result<ResolvedAgentPluginMcp, String> {
         let mut credentials = BTreeMap::new();
+        for (index, value) in self.sensitive_values.iter().enumerate() {
+            if !value.is_empty() {
+                credentials.insert(format!("__user_config_secret_{index}"), value.clone());
+            }
+        }
         let mut channel_options = None;
         let mut channel_environment = None;
         if let Some(channel) = &self.channel {
             let mut options = self.options.as_ref().clone();
             let mut environment = context.user_config_env.clone();
-            channel.resolve(&mut environment, &mut options, &mut credentials)?;
+            channel.resolve(
+                &mut environment,
+                self.persisted_options.as_ref(),
+                &mut options,
+                &mut credentials,
+            )?;
             channel_options = Some(options);
             channel_environment = Some(environment);
         }
@@ -255,6 +290,7 @@ impl AgentPluginMcpServer {
                     context,
                     self.format,
                     channel_options.as_ref().unwrap_or(self.options.as_ref()),
+                    self.persisted_options.as_ref(),
                 )
             }
         };
@@ -478,6 +514,7 @@ pub(super) fn expand_template(
     context: &AgentPluginContext<'_>,
     format: AgentPluginFormat,
     options: &BTreeMap<String, String>,
+    persisted: &BTreeMap<String, String>,
 ) -> Result<String, String> {
     let mut result = String::new();
     let mut rest = value;
@@ -505,7 +542,9 @@ pub(super) fn expand_template(
             }
             _ if format == AgentPluginFormat::ClaudeCode => {
                 if let Some(key) = name.strip_prefix("user_config.") {
-                    let value = if let Some(variable) = context.user_config_env.get(key) {
+                    let value = if let Some(value) = persisted.get(key) {
+                        value.clone()
+                    } else if let Some(variable) = context.user_config_env.get(key) {
                         read_var(variable)?
                     } else {
                         options.get(key).cloned().ok_or_else(|| {
@@ -677,6 +716,8 @@ pub(super) fn discover_servers(
                 format,
                 config,
                 options: server_options,
+                persisted_options: Arc::default(),
+                sensitive_values: Arc::default(),
                 bundle,
                 credential_templates: format == AgentPluginFormat::DeepSeekHarness
                     && value.get("expandTemplates") == Some(&Value::Bool(true)),
@@ -726,6 +767,8 @@ pub(super) fn memvault_server(
         format,
         config,
         options: Arc::default(),
+        persisted_options: Arc::default(),
+        sensitive_values: Arc::default(),
         bundle: None,
         credential_templates: false,
         channel: None,

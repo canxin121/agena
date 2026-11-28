@@ -19,6 +19,7 @@ pub(crate) mod tasks;
 #[cfg(test)]
 mod tests;
 mod theme;
+pub(crate) mod user_config;
 mod workflow;
 
 use std::{
@@ -49,6 +50,10 @@ pub use markdown::{AgentPluginRole, ClaudeAgentMemoryScope, ClaudeAgentOptions};
 pub use mcp::{
     AgentPluginContext, AgentPluginMcpServer, AgentPluginMcpSettings, AgentPluginMcpTransport,
     DeepSeekManagedMcpServer, DeepSeekReconnectPolicy, ResolvedAgentPluginMcp,
+};
+pub use user_config::{
+    PLUGIN_SECRETS_NAMESPACE, STORED_SENSITIVE_SENTINEL, is_sentinel_value,
+    plugin_secret_full_key, plugin_settings_secret_name,
 };
 
 pub const AGENT_PLUGIN_MANIFEST_SCHEMA: &str =
@@ -105,6 +110,8 @@ pub struct AgentPluginDescriptor {
     workflows: BTreeMap<String, workflow::Workflow>,
     commands: Vec<markdown::ImportedCommand>,
     pub roles: Vec<AgentPluginRole>,
+    user_config_schema: BTreeMap<String, user_config::UserConfigOption>,
+    resolved_user_config: user_config::ResolvedUserConfig,
     claude_option_defaults: BTreeMap<String, String>,
     claude_prompt_options: BTreeMap<String, String>,
     memvault: Vec<memvault::MemVault>,
@@ -357,6 +364,26 @@ pub(crate) fn load_agent_plugin_config(
     load_hook_modules: bool,
     ecosystem: Option<agena_plugin_sdk::configuration::AgentPluginEcosystem>,
 ) -> Result<AgentPluginDescriptor, String> {
+    load_agent_plugin_config_with_settings(
+        path,
+        None,
+        &Value::Null,
+        environment,
+        user_config_env,
+        load_hook_modules,
+        ecosystem,
+    )
+}
+
+pub(crate) fn load_agent_plugin_config_with_settings(
+    path: &Path,
+    plugin_key: Option<&PluginKey>,
+    persisted_settings: &Value,
+    environment: &[String],
+    user_config_env: &BTreeMap<String, String>,
+    load_hook_modules: bool,
+    ecosystem: Option<agena_plugin_sdk::configuration::AgentPluginEcosystem>,
+) -> Result<AgentPluginDescriptor, String> {
     let metadata = std::fs::metadata(path)
         .map_err(|error| format!("cannot inspect the plugin directory: {error}"))?;
     if !metadata.is_dir() {
@@ -436,7 +463,7 @@ pub(crate) fn load_agent_plugin_config(
             false
         }
     });
-    let lsp_servers = match format {
+    let mut lsp_servers = match format {
         AgentPluginFormat::ClaudeCode => {
             lsp::discover(&root, &manifest, &mut watch_paths, &mut diagnostics)
         }
@@ -444,6 +471,42 @@ pub(crate) fn load_agent_plugin_config(
             lsp::discover_deepseek(&deepseek_rows, &mut diagnostics)
         }
         _ => Vec::new(),
+    };
+    let mut user_config_schema = BTreeMap::new();
+    let resolved_user_config = if format == AgentPluginFormat::ClaudeCode {
+        let mut channel_options = BTreeMap::new();
+        for server in &mcp_servers {
+            for (key, option) in server.channel_user_config_options() {
+                channel_options.entry(key).or_insert(option);
+            }
+        }
+        user_config_schema = user_config::parse_manifest_user_config(
+            manifest.document.get("userConfig"),
+            &BTreeMap::new(),
+            &mut diagnostics,
+        );
+        for (key, option) in channel_options {
+            user_config_schema.entry(key).or_insert(option);
+        }
+        let resolved = user_config::resolve_user_config(
+            plugin_key,
+            &user_config_schema,
+            manifest.document.get("userConfig"),
+            persisted_settings,
+            user_config_env,
+            &mut diagnostics,
+        );
+        let persisted_arc = Arc::new(resolved.persisted_rendered.clone());
+        let sensitive_arc = Arc::new(resolved.sensitive_values.clone());
+        for server in &mut mcp_servers {
+            server.apply_user_config(Arc::clone(&persisted_arc), Arc::clone(&sensitive_arc));
+        }
+        for server in &mut lsp_servers {
+            server.apply_user_config(Arc::clone(&persisted_arc));
+        }
+        resolved
+    } else {
+        user_config::ResolvedUserConfig::default()
     };
     let (mut hooks, module_paths) = hooks::discover(
         &root,
@@ -454,11 +517,7 @@ pub(crate) fn load_agent_plugin_config(
         &mut diagnostics,
     );
     let mods = if load_hook_modules && !module_paths.is_empty() {
-        let options = claude_mods::options(
-            manifest.document.get("userConfig"),
-            user_config_env,
-            &mut diagnostics,
-        );
+        let options = claude_mods::options(&resolved_user_config);
         let bundle = claude_mods::Bundle::discover(
             &root,
             &module_paths,
@@ -524,19 +583,8 @@ pub(crate) fn load_agent_plugin_config(
     let mut claude_option_defaults = BTreeMap::new();
     let mut claude_prompt_options = BTreeMap::new();
     let themes = if format == AgentPluginFormat::ClaudeCode {
-        let config = manifest.document.get("userConfig");
-        mcp::add_user_defaults(config, &mut claude_option_defaults);
-        claude_prompt_options.clone_from(&claude_option_defaults);
-        for (key, option) in config.and_then(Value::as_object).into_iter().flatten() {
-            if option["sensitive"] == true {
-                claude_prompt_options.insert(key.clone(), "[redacted]".into());
-            } else if let Some(variable) = user_config_env.get(key) {
-                claude_prompt_options.remove(key);
-                if let Ok(value) = mcp::read_var(variable) {
-                    claude_prompt_options.insert(key.clone(), value);
-                }
-            }
-        }
+        claude_option_defaults.clone_from(&resolved_user_config.defaults_rendered);
+        claude_prompt_options.clone_from(&resolved_user_config.prompt_options);
         components.roles.retain_mut(|role| {
             match markdown::expand_user_config(&role.instructions, &claude_prompt_options) {
                 Ok(instructions) => {
@@ -584,6 +632,8 @@ pub(crate) fn load_agent_plugin_config(
         workflows,
         commands,
         roles: components.roles,
+        user_config_schema,
+        resolved_user_config,
         claude_option_defaults,
         claude_prompt_options,
         memvault,
@@ -701,6 +751,10 @@ impl AgentPluginAdapter {
         );
         manifest.summary = package.description.clone();
         manifest.authors.extend(package.author.iter().cloned());
+        manifest.settings = user_config::build_settings_contract(
+            package.display_name.as_deref().unwrap_or(&package.name),
+            &package.user_config_schema,
+        );
         manifest.surface.terminal.themes = package
             .themes
             .iter()

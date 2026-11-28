@@ -48,7 +48,9 @@ pub use activation::{
 pub use agena_plugin_sdk as sdk;
 pub use agent_plugin::{
     AgentPluginContext, AgentPluginDescriptor, AgentPluginFormat, AgentPluginMcpServer,
-    ResolvedAgentPluginMcp, agent_plugin_data_path, load_agent_plugin,
+    PLUGIN_SECRETS_NAMESPACE, ResolvedAgentPluginMcp, STORED_SENSITIVE_SENTINEL,
+    agent_plugin_data_path, is_sentinel_value, load_agent_plugin, plugin_secret_full_key,
+    plugin_settings_secret_name,
 };
 pub use config::{
     ConfiguredPlugin, HttpAuth, PluginActivationConfig, PluginHostConfig, PluginPackage,

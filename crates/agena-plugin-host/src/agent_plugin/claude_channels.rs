@@ -96,9 +96,33 @@ impl Channel {
         self.display_name.as_deref().unwrap_or(&self.server)
     }
 
+    pub(super) fn user_config_options(&self) -> BTreeMap<String, super::user_config::UserConfigOption> {
+        self.user_config
+            .iter()
+            .map(|(key, option)| {
+                (
+                    key.clone(),
+                    super::user_config::UserConfigOption {
+                        kind: option.kind,
+                        title: option.title.clone(),
+                        description: option.description.clone(),
+                        required: option.required,
+                        sensitive: option.sensitive,
+                        multiple: option.multiple,
+                        options: option.options.clone(),
+                        default: option.default.clone(),
+                        min: option.min,
+                        max: option.max,
+                    },
+                )
+            })
+            .collect()
+    }
+
     pub(super) fn options(
         &self,
         environment: &BTreeMap<String, String>,
+        persisted: &BTreeMap<String, String>,
     ) -> Vec<ClaudeChannelOption> {
         self.user_config
             .iter()
@@ -109,7 +133,10 @@ impl Channel {
                 description: option.description.clone(),
                 required: option.required,
                 sensitive: option.sensitive,
-                configured: matches!(option.resolve(environment.get(key)), Ok(Some(_))),
+                configured: matches!(
+                    option.resolve(persisted.get(key), environment.get(key)),
+                    Ok(Some(_))
+                ),
                 multiple: option.multiple,
                 choices: option.options.clone(),
                 min: option.min,
@@ -122,13 +149,14 @@ impl Channel {
     pub(super) fn resolve(
         &self,
         environment: &mut BTreeMap<String, String>,
+        persisted: &BTreeMap<String, String>,
         options: &mut BTreeMap<String, String>,
         credentials: &mut BTreeMap<String, String>,
     ) -> Result<(), String> {
         for (key, option) in &self.user_config {
             let variable = environment.remove(key);
             let value = option
-                .resolve(variable.as_ref())
+                .resolve(persisted.get(key), variable.as_ref())
                 .map_err(|reason| format!("Claude channel user_config option {key:?} {reason}"))?;
             if option.required && value.as_deref().is_none_or(str::is_empty) {
                 return Err(format!(
@@ -166,7 +194,26 @@ impl UserOption {
                 .is_none_or(|value| self.render(value).is_some())
     }
 
-    fn resolve(&self, variable: Option<&String>) -> Result<Option<String>, &'static str> {
+    fn resolve(
+        &self,
+        persisted: Option<&String>,
+        variable: Option<&String>,
+    ) -> Result<Option<String>, &'static str> {
+        if let Some(raw) = persisted {
+            if raw.is_empty() && !self.required {
+                return Ok(None);
+            }
+            let value = match self.kind {
+                Kind::String if self.multiple => serde_json::from_str(raw).ok(),
+                Kind::Number | Kind::Boolean => serde_json::from_str(raw.trim()).ok(),
+                _ => Some(Value::String(raw.clone())),
+            };
+            return value
+                .as_ref()
+                .and_then(|value| self.render(value))
+                .map(Some)
+                .ok_or("does not match its declared type or choices");
+        }
         if let Some(variable) = variable {
             let raw = mcp::read_var(variable).map_err(|_| "needs a service environment value")?;
             if raw.is_empty() && !self.required {
@@ -258,16 +305,17 @@ mod tests {
         let mut options = BTreeMap::new();
         let mut credentials = BTreeMap::new();
         let mut environment = BTreeMap::new();
+        let empty = BTreeMap::new();
         assert!(
             alerts
-                .resolve(&mut environment, &mut options, &mut credentials)
+                .resolve(&mut environment, &empty, &mut options, &mut credentials)
                 .unwrap_err()
                 .contains("needs a value")
         );
         environment.insert("credential".into(), "PATH".into());
-        let catalog = serde_json::to_string(&alerts.options(&environment)).unwrap();
+        let catalog = serde_json::to_string(&alerts.options(&environment, &empty)).unwrap();
         alerts
-            .resolve(&mut environment, &mut options, &mut credentials)
+            .resolve(&mut environment, &empty, &mut options, &mut credentials)
             .unwrap();
         assert_eq!(options["count"], "2");
         assert_eq!(options["labels"], r#"["one","two"]"#);

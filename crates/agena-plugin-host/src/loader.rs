@@ -147,8 +147,12 @@ pub async fn prepare_entry(
             let key: PluginKey = plugin_id
                 .parse()
                 .map_err(|error| load_error(format!("invalid plugin id: {error}")))?;
-            let (environment, user_config_env, bridge) =
-                (environment.clone(), user_config_env.clone(), bridge.clone());
+            let (environment, user_config_env, bridge, persisted_settings) = (
+                environment.clone(),
+                user_config_env.clone(),
+                bridge.clone(),
+                configured_plugin.settings.clone(),
+            );
             let key_for_load = key.clone();
             let enable_hooks = *enable_hooks;
             let ecosystem = source.as_ref().map(|source| source.ecosystem).or_else(|| {
@@ -167,8 +171,10 @@ pub async fn prepare_entry(
                         &resolved,
                         bridge.as_deref(),
                     )?;
-                    let mut package = crate::agent_plugin::load_agent_plugin_config(
+                    let mut package = crate::agent_plugin::load_agent_plugin_config_with_settings(
                         &path,
+                        Some(&key_for_load),
+                        &persisted_settings,
                         &environment,
                         &user_config_env,
                         enable_hooks,
@@ -396,9 +402,11 @@ async fn prepare_transport(
     validate_manifest(plugin_id, plugin_key, &prefetched_manifest, "meta/manifest")?;
     validate_manifest_settings(
         plugin_id,
+        plugin_key,
         &prefetched_manifest,
-        configured_plugin.settings(),
-    )?;
+        configured_plugin,
+    )
+    .await?;
     host_handle.set_plugin_manifest_name(plugin_key.clone(), prefetched_manifest.name.clone());
 
     let trust_level = plugin_trust_level(configured_plugin, trusted_keys);
@@ -757,11 +765,13 @@ fn validate_manifest(
 }
 
 #[allow(clippy::result_large_err)]
-fn validate_manifest_settings(
+async fn validate_manifest_settings(
     plugin_id: &str,
+    plugin_key: &PluginKey,
     manifest: &PluginManifest,
-    settings_value: &JsonValue,
+    configured_plugin: &ConfiguredPlugin,
 ) -> Result<(), HostError> {
+    let settings_value = configured_plugin.settings();
     if settings_value.is_null() {
         return Ok(());
     }
@@ -770,7 +780,31 @@ fn validate_manifest_settings(
             "plugin `{plugin_id}` supplied settings but does not declare a settings contract"
         )));
     };
-    settings.validate_value(settings_value).map_err(|message| {
+    let user_config_env = match &configured_plugin.package {
+        PluginPackage::AgentPlugin {
+            user_config_env, ..
+        } => Some(user_config_env.clone()),
+        _ => None,
+    };
+    let key = plugin_key.clone();
+    let contract = settings.clone();
+    let persisted = settings_value.clone();
+    let hydrated = NATIVE_LOADERS
+        .run(move || {
+            crate::agent_plugin::user_config::hydrate_settings_for_validation(
+                &key,
+                &contract,
+                &persisted,
+                user_config_env.as_ref(),
+            )
+        })
+        .await
+        .map_err(|error| {
+            HostError::Config(format!(
+                "plugin `{plugin_id}` settings validation worker failed: {error}"
+            ))
+        })?;
+    settings.validate_value(&hydrated).map_err(|message| {
         HostError::Config(format!(
             "plugin `{plugin_id}` settings do not match manifest settings contract: {message}"
         ))

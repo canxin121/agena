@@ -58,6 +58,10 @@ pub struct SessionConfiguration {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree: Option<SessionWorktree>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_list_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_model_switch_context: Option<PendingModelSwitchContext>,
     pub agent: Option<SessionAgentConfiguration>,
 }
@@ -76,6 +80,8 @@ pub struct SessionWorktree {
     pub source: PathBuf,
     pub path: PathBuf,
     pub provider: SessionWorktreeProvider,
+    #[serde(default)]
+    pub cleanup_policy: agena_domain::SessionWorktreeCleanupPolicy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,6 +270,10 @@ pub struct SessionConfigurationChange {
     pub working_directory: Option<Option<PathBuf>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree: Option<SessionWorktreeChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_name: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_list_id: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_model_switch_context: Option<Option<PendingModelSwitchContext>>,
     pub agent: Option<Option<SessionAgentConfiguration>>,

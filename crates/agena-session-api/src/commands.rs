@@ -139,6 +139,15 @@ pub struct CreateSessionParams {
     pub prompts: Option<agena_prompt_layers::PromptLayer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<SessionSetupTrigger>,
+    /// Optional isolated worktree provisioned for this session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<agena_domain::SessionWorktreeRequest>,
+    /// Optional shared team name propagated to subagents and hooks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_name: Option<String>,
+    /// Optional shared task list identifier for cross-session / team tasks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_list_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

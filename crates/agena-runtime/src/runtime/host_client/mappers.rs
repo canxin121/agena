@@ -165,6 +165,8 @@ pub(super) fn session_resource_from_session(
         is_subagent: session.relation_kind.is_subagent(),
         agent_name: session.agent_name.clone(),
         agent_status: session.agent_status,
+        team_name: session.team_name.clone(),
+        task_list_id: session.task_list_id.clone(),
         created_at: session.created_at,
         updated_at: session.updated_at,
         message_count: session.message_count,

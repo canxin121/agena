@@ -267,6 +267,8 @@ impl ApplicationService {
             } else {
                 agena_domain::SessionRelationKind::Root
             },
+            team_name: request.team_name.clone(),
+            task_list_id: request.task_list_id.clone(),
             ..Default::default()
         };
         if let Some(parent) = configuration.parent_session_id {
@@ -281,6 +283,12 @@ impl ApplicationService {
             configuration.permission = inherited.permission.clone();
             configuration.permission_ceiling = inherited.permission_ceiling.clone();
             configuration.permission_ceiling_layers = inherited.permission_ceiling_layers.clone();
+            if configuration.team_name.is_none() {
+                configuration.team_name = inherited.team_name.clone();
+            }
+            if configuration.task_list_id.is_none() {
+                configuration.task_list_id = inherited.task_list_id.clone();
+            }
         }
         configuration = self
             .prepare_session_profile(
@@ -301,6 +309,29 @@ impl ApplicationService {
             )
             .await
             .map_err(crate::kernel_error)?;
+        if let Some(worktree) = request.worktree {
+            let Some(commands) = &self.session_commands else {
+                let _ = self
+                    .session_kernel
+                    .sessions
+                    .delete(RequestId::new(), created.value.id)
+                    .await;
+                return Err(ApplicationError::bad_request(
+                    "Worktree provisioning requires an active session runtime.",
+                ));
+            };
+            if let Err(error) = commands
+                .provision_session_worktree(created.value.id.get(), worktree)
+                .await
+            {
+                let _ = self
+                    .session_kernel
+                    .sessions
+                    .delete(RequestId::new(), created.value.id)
+                    .await;
+                return Err(ApplicationError::from_failure(error.failure));
+            }
+        }
         if let Some(commands) = &self.session_commands {
             if let Some(trigger) = request.setup {
                 commands
@@ -478,6 +509,8 @@ pub(crate) fn session_resource_from_kernel_summary(
         is_subagent: summary.relation_kind.is_subagent(),
         agent_name: summary.agent_name.clone(),
         agent_status: summary.agent_status,
+        team_name: None,
+        task_list_id: None,
         created_at: timestamp_millis_to_utc(summary.created_at_ms)?,
         updated_at: timestamp_millis_to_utc(summary.updated_at_ms)?,
         message_count: summary.user_message_count,
@@ -516,6 +549,8 @@ pub(crate) fn session_resource_from_summary(
         is_subagent: summary.relation_kind.is_subagent(),
         agent_name: summary.agent_name,
         agent_status: summary.agent_status,
+        team_name: None,
+        task_list_id: None,
         created_at: summary.created_at,
         updated_at: summary.updated_at,
         message_count: summary.message_count,

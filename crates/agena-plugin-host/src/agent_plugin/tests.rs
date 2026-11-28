@@ -2410,6 +2410,7 @@ async fn imported_subagent_hooks_inject_context_and_continue_the_child() {
                 parent_session_id: 19,
                 agent_type: "review:reviewer".into(),
                 name: None,
+                team_name: None,
             }),
         };
         let first = host.dispatch_agent_stop(stop(false)).await.unwrap();
@@ -2817,6 +2818,7 @@ async fn claude_function_hooks_receive_transcript_paths_for_session_and_subagent
                 parent_session_id: 19,
                 agent_type: "review:reviewer".into(),
                 name: None,
+                team_name: None,
             }),
         })
         .await
@@ -3049,6 +3051,7 @@ async fn claude_teammate_idle_and_mod_tool_offer_describe_content_is_end() {
             parent_session_id: 19,
             agent_type: "ext:worker".into(),
             name: Some("worker-alpha".into()),
+            team_name: None,
         }),
     };
     let first = host.dispatch_agent_stop(stop(false)).await.unwrap();

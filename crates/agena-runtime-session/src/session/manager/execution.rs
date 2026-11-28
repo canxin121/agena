@@ -1582,6 +1582,7 @@ impl SessionManager {
                         parent_session_id: parent.get(),
                         agent_type: plugins.imported_subagent_type(profile),
                         name: config.agent.as_ref().map(|agent| agent.name.clone()),
+                        team_name: config.team_name.clone(),
                     }
                 })
         } else {

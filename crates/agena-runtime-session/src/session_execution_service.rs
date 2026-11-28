@@ -114,6 +114,14 @@ pub trait SessionExecutionCommandService: Send + Sync {
         Ok(())
     }
 
+    async fn provision_session_worktree(
+        &self,
+        _session: i64,
+        _request: agena_domain::SessionWorktreeRequest,
+    ) -> Result<(), SessionExecutionCommandError> {
+        Ok(())
+    }
+
     async fn clear_runtime_session(
         &self,
         _session: i64,

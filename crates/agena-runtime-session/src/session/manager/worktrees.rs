@@ -4,7 +4,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use agena_domain::AccessKind;
+use agena_domain::{AccessKind, SessionWorktreeCleanupPolicy, SessionWorktreeRequest};
 use agena_plugin_host::sdk::{WorktreeHookInput, WorktreeHookOutput, WorktreeOperation};
 use agena_storage_layout::{StorageLayout, secure_directory};
 
@@ -19,6 +19,7 @@ impl SessionManager {
         &self,
         child: SessionId,
         state: &ExecutionState,
+        request: SessionWorktreeRequest,
     ) -> Result<(), AppError> {
         let context = self.execution_context_with_state(child, state).await?;
         // The channel authority determines its workspace independently. Do
@@ -40,7 +41,9 @@ impl SessionManager {
         )
         .await?;
 
-        let name = format!("agena-{}", uuid::Uuid::new_v4().simple());
+        let name = resolve_worktree_name(request.name.as_deref())?;
+        let cleanup_policy = request.cleanup_policy;
+        let refresh_remote = request.refresh_remote;
         let reply = state
             .executor
             .plugin_manager()
@@ -72,6 +75,7 @@ impl SessionManager {
                     source,
                     path,
                     provider: SessionWorktreeProvider::Hook,
+                    cleanup_policy,
                 }
             }
             None => {
@@ -91,7 +95,17 @@ impl SessionManager {
                 let included = self
                     .select_worktree_files(child, &executor, &repository)
                     .await?;
-                worktree_io(move || create_git_worktree(source, repository, name, included)).await?
+                worktree_io(move || {
+                    create_git_worktree(
+                        source,
+                        repository,
+                        name,
+                        included,
+                        refresh_remote,
+                        cleanup_policy,
+                    )
+                })
+                .await?
             }
             Some(WorktreeHookOutput::Removed) => unreachable!("validated hook operation"),
         };
@@ -161,6 +175,34 @@ impl SessionManager {
         Ok(paths)
     }
 
+    /// Best-effort cleanup for a completed subagent worktree: removes clean
+    /// checkouts automatically under `CleanIfUnmodified` or `Force`, and
+    /// preserves modified checkouts (returning their path so the caller knows
+    /// where the changes remain).
+    pub(super) async fn settle_completed_worktree(
+        &self,
+        session: SessionId,
+    ) -> Option<PathBuf> {
+        let configuration = self.kernel().reader.configuration(session).await.ok()?;
+        let worktree = configuration.worktree.clone()?;
+        match worktree.cleanup_policy {
+            SessionWorktreeCleanupPolicy::Keep => Some(worktree.path),
+            SessionWorktreeCleanupPolicy::CleanIfUnmodified
+            | SessionWorktreeCleanupPolicy::Force => match self.release_worktree(session).await {
+                Ok(()) => None,
+                Err(error) => {
+                    tracing::debug!(
+                        session = session.get(),
+                        path = %worktree.path.display(),
+                        %error,
+                        "retaining modified worktree after subagent settlement"
+                    );
+                    Some(worktree.path)
+                }
+            },
+        }
+    }
+
     pub(super) async fn release_worktree(&self, session: SessionId) -> Result<(), AppError> {
         let configuration = self
             .kernel()
@@ -171,41 +213,43 @@ impl SessionManager {
         let Some(worktree) = configuration.worktree.clone() else {
             return Ok(());
         };
-        let path = worktree.path.clone();
-        let exists = worktree_io(move || validate_checkout_if_present(&path)).await?;
-        if exists && worktree.provider == SessionWorktreeProvider::Hook {
-            let state = self.state_for_session(session).await?;
-            let context = self.execution_context_with_state(session, &state).await?;
-            let executor = state.executor.for_session_resource_context(&context);
-            let result = state
-                .executor
-                .plugin_manager()
-                .dispatch_worktree_hook(
-                    WorktreeHookInput {
-                        session_id: session.get(),
-                        cwd: worktree.source.clone(),
-                        operation: WorktreeOperation::Remove {
-                            path: worktree.path.clone(),
+        if worktree.cleanup_policy != SessionWorktreeCleanupPolicy::Keep {
+            let path = worktree.path.clone();
+            let exists = worktree_io(move || validate_checkout_if_present(&path)).await?;
+            if exists && worktree.provider == SessionWorktreeProvider::Hook {
+                let state = self.state_for_session(session).await?;
+                let context = self.execution_context_with_state(session, &state).await?;
+                let executor = state.executor.for_session_resource_context(&context);
+                let result = state
+                    .executor
+                    .plugin_manager()
+                    .dispatch_worktree_hook(
+                        WorktreeHookInput {
+                            session_id: session.get(),
+                            cwd: worktree.source.clone(),
+                            operation: WorktreeOperation::Remove {
+                                path: worktree.path.clone(),
+                            },
                         },
-                    },
-                    |plugin| executor.plugin_is_enabled(plugin),
-                )
-                .await;
-            match result {
-                Ok(Some(WorktreeHookOutput::Removed)) => {}
-                Ok(None) => worktree_io(move || remove_git_worktree(&worktree)).await?,
-                // The handler may delete the checkout and report another
-                // failure afterward. Keep ownership if the directory remains.
-                Err(error) if worktree.path.try_exists().unwrap_or(true) => {
-                    return Err(worktree_error(error));
+                        |plugin| executor.plugin_is_enabled(plugin),
+                    )
+                    .await;
+                match result {
+                    Ok(Some(WorktreeHookOutput::Removed)) => {}
+                    Ok(None) => worktree_io(move || remove_git_worktree(&worktree)).await?,
+                    // The handler may delete the checkout and report another
+                    // failure afterward. Keep ownership if the directory remains.
+                    Err(error) if worktree.path.try_exists().unwrap_or(true) => {
+                        return Err(worktree_error(error));
+                    }
+                    Err(_) => {}
+                    Ok(Some(WorktreeHookOutput::Created { .. })) => {
+                        unreachable!("validated hook operation")
+                    }
                 }
-                Err(_) => {}
-                Ok(Some(WorktreeHookOutput::Created { .. })) => {
-                    unreachable!("validated hook operation")
-                }
+            } else if matches!(worktree.provider, SessionWorktreeProvider::Git { .. }) {
+                worktree_io(move || remove_git_worktree(&worktree)).await?;
             }
-        } else if matches!(worktree.provider, SessionWorktreeProvider::Git { .. }) {
-            worktree_io(move || remove_git_worktree(&worktree)).await?;
         }
 
         let command = RequestId::new();
@@ -223,6 +267,27 @@ impl SessionManager {
         .map_err(kernel_error)?;
         Ok(())
     }
+}
+
+fn resolve_worktree_name(requested: Option<&str>) -> Result<String, AppError> {
+    let Some(raw) = requested.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(format!("agena-{}", uuid::Uuid::new_v4().simple()));
+    };
+    if raw.len() > 64
+        || raw.starts_with('-')
+        || raw.starts_with('.')
+        || raw.ends_with('.')
+        || raw.ends_with(".lock")
+        || raw.contains("..")
+        || !raw
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        return Err(AppError::Config(format!(
+            "Invalid worktree name {raw:?}: use 1..=64 ASCII letters, digits, '-', '_', or '.'"
+        )));
+    }
+    Ok(raw.to_owned())
 }
 
 fn worktree_error(error: agena_plugin_host::sdk::PluginError) -> AppError {
@@ -342,11 +407,42 @@ fn discover_git_root(source: &Path) -> Result<PathBuf, String> {
     )
 }
 
+fn refresh_origin_remote(repo: &git2::Repository) -> Result<(), String> {
+    let mut remote = repo
+        .find_remote("origin")
+        .map_err(|error| format!("Cannot refresh worktree remote 'origin': {error}"))?;
+    let mut proxy = git2::ProxyOptions::new();
+    proxy.auto();
+    let mut options = git2::FetchOptions::new();
+    options.proxy_options(proxy);
+    remote
+        .fetch(&[] as &[&str], Some(&mut options), None)
+        .map_err(|error| format!("Cannot fetch 'origin' before creating worktree: {error}"))?;
+    // Update refs/remotes/origin/HEAD if origin advertises a default branch symref.
+    if let Ok(default_branch) = remote.default_branch()
+        && let Ok(branch_ref) = default_branch.as_str()
+        && let Some(short) = branch_ref.strip_prefix("refs/heads/")
+    {
+        let target = format!("refs/remotes/origin/{short}");
+        if repo.find_reference(&target).is_ok() {
+            let _ = repo.reference_symbolic(
+                "refs/remotes/origin/HEAD",
+                &target,
+                true,
+                "agena worktree remote refresh",
+            );
+        }
+    }
+    Ok(())
+}
+
 fn create_git_worktree(
     source: PathBuf,
     repository: PathBuf,
     name: String,
     included: Vec<PathBuf>,
+    refresh_remote: bool,
+    cleanup_policy: SessionWorktreeCleanupPolicy,
 ) -> Result<SessionWorktree, String> {
     let relative = source
         .strip_prefix(&repository)
@@ -358,11 +454,17 @@ fn create_git_worktree(
     if canonical_directory(root)? != repository {
         return Err("The Git working directory changed before worktree creation".into());
     }
+    if refresh_remote {
+        refresh_origin_remote(&repo)?;
+    }
     let directory = StorageLayout::current().root().join("worktrees");
     secure_directory(&directory)
         .map_err(|error| format!("Cannot prepare the Agena worktree directory: {error}"))?;
     let directory = canonical_directory(&directory)?;
     let path = directory.join(&name);
+    if path.exists() || repo.find_worktree(&name).is_ok() {
+        return Err(format!("Worktree {name:?} already exists"));
+    }
     let start = repo
         .find_reference("refs/remotes/origin/HEAD")
         .and_then(|reference| reference.peel_to_commit())
@@ -436,10 +538,12 @@ fn create_git_worktree(
             repository_paths,
             included_files,
         },
+        cleanup_policy,
     })
 }
 
 fn remove_git_worktree(worktree: &SessionWorktree) -> Result<(), String> {
+    let force = worktree.cleanup_policy == SessionWorktreeCleanupPolicy::Force;
     let (repository, path) = match &worktree.provider {
         SessionWorktreeProvider::Git {
             repository_paths: Some(paths),
@@ -475,7 +579,7 @@ fn remove_git_worktree(worktree: &SessionWorktree) -> Result<(), String> {
             path.display()
         ));
     }
-    if present {
+    if present && !force {
         let checkout = git2::Repository::open(path).map_err(|error| error.to_string())?;
         let included_files = match &worktree.provider {
             SessionWorktreeProvider::Git { included_files, .. } => Some(included_files),
@@ -524,8 +628,11 @@ fn remove_git_worktree(worktree: &SessionWorktree) -> Result<(), String> {
         name, start_commit, ..
     } = &worktree.provider
         && let Ok(mut branch) = repo.find_branch(name, git2::BranchType::Local)
-        && let Some(tip) = branch.get().target()
-        && tip.to_string() == *start_commit
+        && (force
+            || branch
+                .get()
+                .target()
+                .is_some_and(|tip| tip.to_string() == *start_commit))
     {
         branch
             .delete()

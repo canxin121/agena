@@ -1441,6 +1441,12 @@ impl HostClient for RuntimeHostClient {
             .await?
             .session;
         input.agent_id = context.is_subagent.then(|| session.to_string());
+        if input.team_name.is_none() {
+            input.team_name = context.team_name.or(context.task_list_id);
+        }
+        if input.teammate_name.is_none() {
+            input.teammate_name = context.agent_name;
+        }
         plugins.dispatch_imported_task_before(input).await
     }
 

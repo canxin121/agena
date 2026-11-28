@@ -1548,6 +1548,14 @@ impl AgenaCli {
                 return Ok(());
             }
             SessionsSubcommand::Create(args) => {
+                let worktree = args.worktree.map(|name| agena_domain::SessionWorktreeRequest {
+                    name: (!name.trim().is_empty()).then_some(name),
+                    refresh_remote: args.worktree_refresh_remote,
+                    cleanup_policy: args
+                        .worktree_cleanup
+                        .map(Into::into)
+                        .unwrap_or_default(),
+                });
                 let session = server
                     .client
                     .create_session_with_options(agena_api::commands::CreateSessionParams {
@@ -1558,6 +1566,9 @@ impl AgenaCli {
                         profile: args.profile,
                         prompts: None,
                         setup: args.setup.map(Into::into),
+                        worktree,
+                        team_name: args.team,
+                        task_list_id: args.task_list,
                     })
                     .await
                     .map_err(|error| {
@@ -1811,12 +1822,23 @@ impl AgenaCli {
         args: ExecArgs,
     ) -> Result<String, AppError> {
         let title = title_from_prompt(args.prompt.as_str());
+        let worktree = args.worktree.map(|name| agena_domain::SessionWorktreeRequest {
+            name: (!name.trim().is_empty()).then_some(name),
+            refresh_remote: args.worktree_refresh_remote,
+            cleanup_policy: args
+                .worktree_cleanup
+                .map(Into::into)
+                .unwrap_or_default(),
+        });
         self.render_server_prompt_command(
             args.workspace.as_deref(),
             args.prompt.as_str(),
             title,
             args.profile.as_deref(),
             args.setup.map(Into::into),
+            worktree,
+            args.team,
+            args.task_list,
             args.model.as_deref(),
             args.temperature,
             args.max_output_tokens,
@@ -1836,6 +1858,9 @@ impl AgenaCli {
             format!("Review changes against {}", args.base),
             args.profile.as_deref(),
             None,
+            None,
+            None,
+            None,
             args.model.as_deref(),
             args.temperature,
             args.max_output_tokens,
@@ -1852,6 +1877,9 @@ impl AgenaCli {
         title: String,
         profile: Option<&str>,
         setup: Option<agena_api::commands::SessionSetupTrigger>,
+        worktree: Option<agena_domain::SessionWorktreeRequest>,
+        team_name: Option<String>,
+        task_list_id: Option<String>,
         model: Option<&str>,
         temperature: Option<f32>,
         max_output_tokens: Option<u32>,
@@ -1871,6 +1899,9 @@ impl AgenaCli {
                 profile: profile.map(str::to_owned),
                 prompts: None,
                 setup,
+                worktree,
+                team_name,
+                task_list_id,
             })
             .await
             .map_err(|error| client_error("failed to create session through server", error))?;

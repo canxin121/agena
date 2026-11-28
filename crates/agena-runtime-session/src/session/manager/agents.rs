@@ -645,6 +645,8 @@ impl SessionManager {
                         || parent_configuration.working_directory.clone(),
                         |launch| launch.cwd.clone(),
                     ),
+                    team_name: parent_configuration.team_name.clone(),
+                    task_list_id: parent_configuration.task_list_id.clone(),
                     message_queue_paused: needs_worktree,
                     agent: Some(agent.clone()),
                     ..Default::default()
@@ -710,7 +712,8 @@ impl SessionManager {
             provisional: request.cordis.is_some(),
         });
         if needs_worktree {
-            self.provision_worktree(child, &state).await?;
+            self.provision_worktree(child, &state, agena_domain::SessionWorktreeRequest::default())
+                .await?;
             if let Some(pending) = preparing.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
                 pending.new_worktree = true;
             }
@@ -1346,9 +1349,17 @@ impl SessionManager {
         let text = self
             .final_text_for(child, Some(execution), 12 * 1024)
             .await?;
+        let retained_worktree = if status.is_terminal() && configuration.worktree.is_some() {
+            self.settle_completed_worktree(child).await
+        } else {
+            None
+        };
         let mut value = bounded_agent_payload(
             serde_json::json!({"kind":"agent_result","message_id":origin.map(EntryId::get),"agent_id":child.get(),"name":name,"run_id":execution.to_string(),"attempt_generation":view.generation.get(),"status":status,"text":format!("Agent {} ({}) {}:\n{}",name,child.get(),status.as_ref(),text.unwrap_or_default()),"failure":failure}),
         )?;
+        if let Some(path) = retained_worktree {
+            value["worktree_path"] = path.to_string_lossy().into_owned().into();
+        }
         if agent.cordis.is_some() {
             value["wake"] = true.into();
         }

@@ -300,7 +300,7 @@ async fn configure(
                 || !worktree.source.is_absolute()
                 || worktree.source.starts_with(&worktree.path)
                 || next.effective_workspace_root.as_ref() != Some(&worktree.path)
-                || !next.relation_kind.is_subagent()
+                || next.owner.is_some()
                 || next.channel_authority.is_some()
             {
                 return Err(invalid("invalid session worktree ownership"));
@@ -347,6 +347,42 @@ async fn configure(
             {
                 return Err(invalid("release the session's worktree before moving its workspace"));
             }
+        }
+    }
+    if let Some(value) = &change.team_name {
+        if let Some(name) = value {
+            let trimmed = name.trim();
+            if trimmed.is_empty()
+                || trimmed.len() > 128
+                || trimmed
+                    .chars()
+                    .any(|ch| ch.is_control() || matches!(ch, '/' | '\\'))
+            {
+                return Err(invalid(
+                    "team_name must be 1..=128 non-control characters without path separators",
+                ));
+            }
+            next.team_name = Some(trimmed.to_owned());
+        } else {
+            next.team_name = None;
+        }
+    }
+    if let Some(value) = &change.task_list_id {
+        if let Some(id) = value {
+            let trimmed = id.trim();
+            if trimmed.is_empty()
+                || trimmed.len() > 128
+                || trimmed
+                    .chars()
+                    .any(|ch| ch.is_control() || matches!(ch, '/' | '\\'))
+            {
+                return Err(invalid(
+                    "task_list_id must be 1..=128 non-control characters without path separators",
+                ));
+            }
+            next.task_list_id = Some(trimmed.to_owned());
+        } else {
+            next.task_list_id = None;
         }
     }
     if let Some(value) = &change.pending_model_switch_context {
@@ -2163,6 +2199,8 @@ async fn create_configured(
             effective_workspace_root: Some(config.effective_workspace_root.clone()),
             working_directory: Some(config.working_directory.clone()),
             worktree: config.worktree.clone().map(SessionWorktreeChange::Attach),
+            team_name: Some(config.team_name.clone()),
+            task_list_id: Some(config.task_list_id.clone()),
             agent: Some(config.agent.clone()),
             pending_model_switch_context: Some(config.pending_model_switch_context.clone()),
         },

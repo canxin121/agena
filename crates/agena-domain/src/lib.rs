@@ -85,6 +85,7 @@ mod session_state;
 mod session_summary;
 mod session_usage;
 mod session_working_directories;
+mod session_worktrees;
 mod stream_error;
 mod structured;
 mod thinking;
@@ -251,6 +252,7 @@ pub use session_working_directories::{
     SessionWorkingDirectory, SessionWorkingDirectoryAccess, SessionWorkingDirectoryRegistration,
     SessionWorkingDirectoryRemoval,
 };
+pub use session_worktrees::{SessionWorktreeCleanupPolicy, SessionWorktreeRequest};
 pub use session_usage::{SessionUsage, SessionUsageLimitBasis};
 pub use stream_error::StreamErrorEvent;
 pub use structured::{StructuredField, StructuredObject, StructuredValue};

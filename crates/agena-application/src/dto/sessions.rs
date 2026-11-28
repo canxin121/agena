@@ -75,6 +75,12 @@ pub struct SessionCreateRequest {
     pub workspace_id: i64,
     #[serde(default)]
     pub setup: Option<agena_api::commands::SessionSetupTrigger>,
+    #[serde(default)]
+    pub worktree: Option<agena_domain::SessionWorktreeRequest>,
+    #[serde(default)]
+    pub team_name: Option<String>,
+    #[serde(default)]
+    pub task_list_id: Option<String>,
     #[serde(flatten)]
     pub session: SessionHierarchyRequest,
 }

@@ -910,6 +910,9 @@ impl Application {
             .create_session(SessionCreateRequest {
                 workspace_id: workspace.id,
                 setup: None,
+                worktree: None,
+                team_name: None,
+                task_list_id: None,
                 session: SessionHierarchyRequest {
                     title,
                     parent_id,

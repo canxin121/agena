@@ -1032,7 +1032,7 @@ impl AgentPluginAdapter {
                             "agent_id": input.session_id.to_string(),
                             "agent_type": subagent_type(Dialect::Claude, &child.agent_type),
                             "teammate_name": teammate_name,
-                            "team_name": self.package_name,
+                            "team_name": child.team_name.as_deref().unwrap_or(&self.package_name),
                             "agent_transcript_path": "",
                             "stop_hook_active": input.stop_hook_active,
                             "last_assistant_message": input.last_assistant_message,
@@ -2167,6 +2167,12 @@ impl Plugin for AgentPluginAdapter {
         });
         if let Some(agent_id) = input.agent_id {
             fields["agent_id"] = json!(agent_id);
+        }
+        if let Some(team_name) = input.team_name {
+            fields["team_name"] = json!(team_name);
+        }
+        if let Some(teammate_name) = input.teammate_name {
+            fields["teammate_name"] = json!(teammate_name);
         }
         let effects = hooks
             .run(

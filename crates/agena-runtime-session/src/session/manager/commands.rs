@@ -850,7 +850,7 @@ impl SessionManager {
         } else {
             self.cancel_owned_session(session, false).await?;
         }
-        if is_agent {
+        if configuration.worktree.is_some() {
             self.release_worktree(session).await?;
         }
         self.end_session_plugins(id, agena_plugin_host::SessionEndReason::UserExit)
@@ -1462,6 +1462,41 @@ impl SessionExecutionCommandService for SessionManager {
                 .dispatch_imported_session_setup(input, |key| executor.plugin_is_enabled(key))
                 .await;
         }
+        Ok(())
+    }
+
+    async fn provision_session_worktree(
+        &self,
+        session: i64,
+        request: agena_domain::SessionWorktreeRequest,
+    ) -> Result<(), SessionExecutionCommandError> {
+        let session_id = session_id(session).map_err(command_error)?;
+        let state = self
+            .state_for_session(session_id)
+            .await
+            .map_err(command_error)?;
+        self.provision_worktree(session_id, &state, request)
+            .await
+            .map_err(command_error)?;
+        let metadata = self
+            .kernel()
+            .reader
+            .metadata(session_id)
+            .await
+            .map_err(|error| command_error(kernel_error(error)))?;
+        let configuration = self
+            .kernel()
+            .reader
+            .configuration(session_id)
+            .await
+            .map_err(|error| command_error(kernel_error(error)))?;
+        self.validate_session_permission_configuration_with_state(
+            metadata.workspace_id,
+            &configuration,
+            &state,
+        )
+        .await
+        .map_err(command_error)?;
         Ok(())
     }
 

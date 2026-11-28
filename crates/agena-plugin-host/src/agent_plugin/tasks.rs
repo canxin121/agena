@@ -7,7 +7,8 @@ use agena_plugin_sdk::{
     InitOutcome, Plugin, PluginError, PluginManifest, Result, SessionKind, ToolContract,
     ToolDefinition, ToolDocs, ToolInvokeInput, ToolInvokeOutput, ToolTag,
     host_api::{
-        HostStorageGetRequest, HostStorageScope, HostStorageSetRequest, HostStorageVisibility,
+        HostGetSessionRequest, HostStorageGetRequest, HostStorageScope, HostStorageSetRequest,
+        HostStorageVisibility,
     },
 };
 use async_trait::async_trait;
@@ -174,10 +175,7 @@ impl Plugin for TaskPlugin {
             .host
             .get()
             .ok_or_else(|| PluginError::internal("task store is unavailable"))?;
-        let store = TaskStore {
-            host: host.as_ref(),
-            session: input.session_id,
-        };
+        let store = TaskStore::open(host.as_ref(), input.session_id).await?;
         let (summary, result) = match input.tool_name.as_str() {
             "create" => ("Created task", store.create(parse(input.input)?).await?),
             "update" => ("Updated task", store.update(parse(input.input)?).await?),
@@ -414,19 +412,97 @@ fn add_blocker(task: &mut Task, blocker: &String) {
 struct TaskStore<'a> {
     host: &'a dyn HostClient,
     session: i64,
+    root_id: i64,
+    storage_key: String,
+    legacy_fallback: bool,
+    team_name: Option<String>,
+    teammate_name: Option<String>,
 }
 
-impl TaskStore<'_> {
+fn sanitize_task_list_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '/' | '\\'))
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+impl<'a> TaskStore<'a> {
+    async fn open(host: &'a dyn HostClient, session: i64) -> Result<Self> {
+        let info = host
+            .get_session(HostGetSessionRequest::default())
+            .await
+            .ok()
+            .map(|response| response.session);
+        let root_id = info
+            .as_ref()
+            .map(|s| s.root_id)
+            .filter(|id| *id > 0)
+            .unwrap_or(session);
+        let workspace_id = info.as_ref().and_then(|s| s.workspace_id).unwrap_or(0);
+        let team_name = info
+            .as_ref()
+            .and_then(|s| s.team_name.as_deref())
+            .and_then(sanitize_task_list_id);
+        let explicit_list = info
+            .as_ref()
+            .and_then(|s| s.task_list_id.as_deref())
+            .and_then(sanitize_task_list_id)
+            .or_else(|| team_name.clone())
+            .or_else(|| {
+                std::env::var("CLAUDE_CODE_TASK_LIST_ID")
+                    .ok()
+                    .as_deref()
+                    .and_then(sanitize_task_list_id)
+            });
+        let (storage_key, legacy_fallback) = match explicit_list {
+            Some(list_id) => (format!("team:w{workspace_id}:{list_id}"), false),
+            None => (format!("tree:{root_id}"), session == root_id),
+        };
+        let teammate_name = info.and_then(|s| s.agent_name);
+        Ok(Self {
+            host,
+            session,
+            root_id,
+            storage_key,
+            legacy_fallback,
+            team_name,
+            teammate_name,
+        })
+    }
+
     async fn load(&self) -> Result<(Tasks, Option<String>)> {
         let response = self
             .host
             .storage_get(HostStorageGetRequest {
-                scope: HostStorageScope::Session,
+                scope: HostStorageScope::Global,
                 visibility: HostStorageVisibility::Private,
                 namespace: NAMESPACE.into(),
-                key: STORAGE_KEY.into(),
+                key: self.storage_key.clone(),
             })
             .await?;
+        if response.value.is_none() && self.legacy_fallback {
+            let legacy = self
+                .host
+                .storage_get(HostStorageGetRequest {
+                    scope: HostStorageScope::Session,
+                    visibility: HostStorageVisibility::Private,
+                    namespace: NAMESPACE.into(),
+                    key: STORAGE_KEY.into(),
+                })
+                .await?;
+            if let Some(raw) = legacy.value {
+                let state = serde_json::from_str(&raw)
+                    .map_err(|error| PluginError::internal_error(&error))?;
+                // Return expected = None so the next CAS writes to the new shared key.
+                return Ok((state, None));
+            }
+        }
         let state = response
             .value
             .as_deref()
@@ -452,10 +528,10 @@ impl TaskStore<'_> {
                 .host
                 .storage_compare_exchange(
                     HostStorageSetRequest {
-                        scope: HostStorageScope::Session,
+                        scope: HostStorageScope::Global,
                         visibility: HostStorageVisibility::Private,
                         namespace: NAMESPACE.into(),
-                        key: STORAGE_KEY.into(),
+                        key: self.storage_key.clone(),
                         value,
                     },
                     expected,
@@ -471,6 +547,7 @@ impl TaskStore<'_> {
     }
 
     async fn check(&self, task: &Task, change: ImportedTaskChange) -> Result<()> {
+        let _ = self.root_id;
         self.host
             .check_imported_task(ImportedTaskBeforeInput {
                 session_id: self.session,
@@ -479,6 +556,8 @@ impl TaskStore<'_> {
                 subject: task.subject.clone(),
                 description: task.description.clone(),
                 agent_id: None,
+                team_name: self.team_name.clone(),
+                teammate_name: self.teammate_name.clone(),
             })
             .await
     }

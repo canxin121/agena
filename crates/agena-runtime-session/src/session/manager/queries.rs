@@ -286,6 +286,8 @@ impl SessionManager {
             agent_started_at_ms: agent.and_then(|t| t.started_at_ms),
             agent_finished_at_ms: agent.and_then(|t| t.finished_at_ms),
             agent_failure: agent.and_then(|t| t.failure.clone()),
+            team_name: configuration.team_name.clone(),
+            task_list_id: configuration.task_list_id.clone(),
         })
     }
     pub(super) async fn execution_context_value(

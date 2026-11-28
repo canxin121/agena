@@ -1233,6 +1233,23 @@ pub struct SessionChannelsArgs {
     pub permission_relay: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum WorktreeCleanupArg {
+    CleanIfUnmodified,
+    Keep,
+    Force,
+}
+
+impl From<WorktreeCleanupArg> for agena_domain::SessionWorktreeCleanupPolicy {
+    fn from(value: WorktreeCleanupArg) -> Self {
+        match value {
+            WorktreeCleanupArg::CleanIfUnmodified => Self::CleanIfUnmodified,
+            WorktreeCleanupArg::Keep => Self::Keep,
+            WorktreeCleanupArg::Force => Self::Force,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Args)]
 pub struct SessionCreateArgs {
     #[arg(long = "workspace")]
@@ -1247,6 +1264,21 @@ pub struct SessionCreateArgs {
     /// Run imported Claude Setup hooks before SessionStart.
     #[arg(long, value_enum)]
     pub setup: Option<HookSetup>,
+    /// Provision an isolated Git or hook worktree for this session (optional custom name).
+    #[arg(long, num_args = 0..=1, default_missing_value = "", value_name = "NAME")]
+    pub worktree: Option<String>,
+    /// Fetch `origin` before creating the worktree so it starts from the latest remote HEAD.
+    #[arg(long, requires = "worktree")]
+    pub worktree_refresh_remote: bool,
+    /// Host cleanup policy for the session worktree on completion or deletion.
+    #[arg(long, value_enum, requires = "worktree")]
+    pub worktree_cleanup: Option<WorktreeCleanupArg>,
+    /// Optional team name shared across this session, its subagents, and team hooks.
+    #[arg(long, value_name = "TEAM")]
+    pub team: Option<String>,
+    /// Optional shared task list ID for cross-session team tasks.
+    #[arg(long, value_name = "ID")]
+    pub task_list: Option<String>,
     #[arg(long, default_value = "json")]
     pub format: OutputFormat,
 }
@@ -1666,6 +1698,21 @@ pub struct ExecArgs {
     /// Run imported Claude Setup hooks before SessionStart.
     #[arg(long, value_enum)]
     pub setup: Option<HookSetup>,
+    /// Provision an isolated Git or hook worktree for this session (optional custom name).
+    #[arg(long, num_args = 0..=1, default_missing_value = "", value_name = "NAME")]
+    pub worktree: Option<String>,
+    /// Fetch `origin` before creating the worktree so it starts from the latest remote HEAD.
+    #[arg(long, requires = "worktree")]
+    pub worktree_refresh_remote: bool,
+    /// Host cleanup policy for the session worktree on completion or deletion.
+    #[arg(long, value_enum, requires = "worktree")]
+    pub worktree_cleanup: Option<WorktreeCleanupArg>,
+    /// Optional team name shared across this session, its subagents, and team hooks.
+    #[arg(long, value_name = "TEAM")]
+    pub team: Option<String>,
+    /// Optional shared task list ID for cross-session team tasks.
+    #[arg(long, value_name = "ID")]
+    pub task_list: Option<String>,
     #[arg(long)]
     pub model: Option<String>,
     #[arg(long)]

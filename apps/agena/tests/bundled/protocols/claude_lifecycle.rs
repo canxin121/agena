@@ -1428,3 +1428,230 @@ export function register(on) {{
         })
         .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn top_level_worktree_remote_refresh_cleanup_and_shared_team_tasks() -> TestResult {
+    const PLUGIN: &str = "claude.fixture-team-tasks";
+    const HOOK: &str = r#"
+export function register(on) {
+    on('classic.TaskCreated', async ($, event) => {
+        await $.tool.call({
+            tool: 'agena.fs.write',
+            path: 'task-created-hook.json',
+            content: JSON.stringify(event),
+        });
+        return {};
+    });
+}
+"#;
+    fn git(dir: &std::path::Path, args: &[&str]) -> anyhow::Result<()> {
+        let output = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Agena Test")
+            .env("GIT_AUTHOR_EMAIL", "test@agena.local")
+            .env("GIT_COMMITTER_NAME", "Agena Test")
+            .env("GIT_COMMITTER_EMAIL", "test@agena.local")
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    }
+
+    super::super::fixture_without_memory()
+        .env("AGENA_SANDBOX", "disabled")
+        .configure_global(|config| {
+            config["permission"]["path"]["workspace"] = json!("readwrite");
+            config["permission"]["tools"]["names"]["agena.fs.write"] = json!("allow");
+            config["permission"]["tools"]["names"]["agena.task.create"] = json!("allow");
+            config["permission"]["tools"]["names"]["agena.task.list"] = json!("allow");
+            config["permission"]["tools"]["names"]["agena.task.update"] = json!("allow");
+        })
+        .before_start(|case| async move {
+            let root = case.workspace().to_path_buf();
+            let remote = root.parent().context("workspace parent")?.join("origin.git");
+            let seed = root.parent().context("workspace parent")?.join("remote-seed");
+            tokio::fs::create_dir_all(&remote).await?;
+            tokio::fs::create_dir_all(&seed).await?;
+            git(&remote, &["init", "--bare", "-b", "main"])?;
+            git(&root, &["init", "-b", "main"])?;
+            tokio::fs::write(root.join("README.md"), b"initial\n").await?;
+            git(&root, &["add", "README.md"])?;
+            git(&root, &["commit", "-m", "initial commit"])?;
+            git(&root, &["remote", "add", "origin", &remote.to_string_lossy()])?;
+            git(&root, &["push", "-u", "origin", "main"])?;
+            git(&root, &["remote", "set-head", "origin", "main"])?;
+
+            // Push a newer commit from a second clone so `origin` moves ahead of local `refs/remotes/origin/main`.
+            git(&seed, &["clone", &remote.to_string_lossy(), "."])?;
+            tokio::fs::write(seed.join("REMOTE_ONLY.txt"), b"fresh-from-origin\n").await?;
+            git(&seed, &["add", "REMOTE_ONLY.txt"])?;
+            git(&seed, &["commit", "-m", "remote advance"])?;
+            git(&seed, &["push", "origin", "main"])?;
+
+            let plugin_root = case.paths().root.join("team-tasks-plugin");
+            tokio::fs::create_dir_all(plugin_root.join(".claude-plugin")).await?;
+            tokio::fs::create_dir_all(plugin_root.join("hooks")).await?;
+            tokio::fs::write(
+                plugin_root.join(".claude-plugin/plugin.json"),
+                serde_json::to_vec(&json!({
+                    "name": "fixture-team-tasks",
+                    "version": "1.0.0"
+                }))?,
+            )
+            .await?;
+            tokio::fs::write(
+                plugin_root.join("hooks/hooks.json"),
+                br#"{"modules":["index.mjs"]}"#,
+            )
+            .await?;
+            tokio::fs::write(plugin_root.join("hooks/index.mjs"), HOOK).await?;
+            case.run_cli([
+                "plugin",
+                "install",
+                &plugin_root.to_string_lossy(),
+                "--enable-hooks",
+            ])
+            .await?
+            .require_success()?;
+            Ok(())
+        })
+        .run(|case| async move {
+            // 1. Top-level session with --worktree + --worktree-refresh-remote + default clean_if_unmodified.
+            let wt_cli = case
+                .run_cli([
+                    "sessions",
+                    "create",
+                    "--title",
+                    "Top worktree",
+                    "--worktree",
+                    "top-refresh-wt",
+                    "--worktree-refresh-remote",
+                    "--worktree-cleanup",
+                    "clean-if-unmodified",
+                ])
+                .await?;
+            let wt_state: Value = serde_json::from_str(&wt_cli.require_success()?.stdout)?;
+            let wt_session_id = wt_state["session"]["id"].as_i64().context("worktree session id")?;
+            let wt_path = std::path::PathBuf::from(
+                wt_state["execution"]["effective_workspace_root"]
+                    .as_str()
+                    .context("worktree effective_workspace_root")?,
+            );
+            ensure!(
+                wt_path.join("REMOTE_ONLY.txt").is_file(),
+                "expected --worktree-refresh-remote to fetch latest origin commit into {}",
+                wt_path.display()
+            );
+            // Deleting an unmodified top-level worktree session cleans up its checkout automatically.
+            case.client().await.delete_session(wt_session_id).await?;
+            ensure!(
+                !wt_path.exists(),
+                "expected clean top-level worktree {} to be removed on session delete",
+                wt_path.display()
+            );
+
+            // 2. Top-level session with --worktree-cleanup keep retains its checkout after deletion.
+            let keep_cli = case
+                .run_cli([
+                    "sessions",
+                    "create",
+                    "--title",
+                    "Kept worktree",
+                    "--worktree",
+                    "top-keep-wt",
+                    "--worktree-cleanup",
+                    "keep",
+                ])
+                .await?;
+            let keep_state: Value = serde_json::from_str(&keep_cli.require_success()?.stdout)?;
+            let keep_session_id = keep_state["session"]["id"].as_i64().context("kept session id")?;
+            let keep_path = std::path::PathBuf::from(
+                keep_state["execution"]["effective_workspace_root"]
+                    .as_str()
+                    .context("kept effective_workspace_root")?,
+            );
+            ensure!(keep_path.is_dir(), "expected kept worktree dir");
+            case.client().await.delete_session(keep_session_id).await?;
+            ensure!(
+                keep_path.is_dir(),
+                "expected keep policy worktree {} to survive session deletion",
+                keep_path.display()
+            );
+
+            // 3. Shared team tasks across two separate sessions sharing --team / --task-list.
+            let s1_cli = case
+                .run_cli([
+                    "sessions",
+                    "create",
+                    "--title",
+                    "Team Lead",
+                    "--team",
+                    "alpha",
+                    "--task-list",
+                    "sprint-1",
+                ])
+                .await?;
+            let s1_state: Value = serde_json::from_str(&s1_cli.require_success()?.stdout)?;
+            let s1_id = s1_state["session"]["id"].as_i64().context("s1 id")?;
+
+            let s2_cli = case
+                .run_cli([
+                    "sessions",
+                    "create",
+                    "--title",
+                    "Teammate",
+                    "--team",
+                    "alpha",
+                    "--task-list",
+                    "sprint-1",
+                ])
+                .await?;
+            let s2_state: Value = serde_json::from_str(&s2_cli.require_success()?.stdout)?;
+            let s2_id = s2_state["session"]["id"].as_i64().context("s2 id")?;
+
+            let client = case.client().await;
+            let created = client
+                .invoke_plugin_tool(
+                    "agena.task",
+                    "create",
+                    json!({
+                        "subject": "Build shared team board",
+                        "description": "Coordinate across sessions"
+                    }),
+                    Some(s1_id),
+                )
+                .await?;
+            ensure!(
+                created.payload.as_ref().is_some_and(|p| p["task"]["id"] == "1"),
+                "{created:?}"
+            );
+            // Verify TaskCreated hook received the real session team_name ("alpha").
+            let hook_event: Value = serde_json::from_slice(
+                &tokio::fs::read(case.workspace().join("task-created-hook.json")).await?,
+            )?;
+            ensure!(
+                hook_event["team_name"] == "alpha"
+                    && hook_event["task_subject"] == "Build shared team board",
+                "{hook_event}"
+            );
+            // Second session in the same team immediately sees and updates task "1".
+            let listed = client
+                .invoke_plugin_tool("agena.task", "list", json!({}), Some(s2_id))
+                .await?;
+            ensure!(
+                listed
+                    .payload
+                    .as_ref()
+                    .and_then(|p| p["tasks"].as_array())
+                    .is_some_and(|tasks| tasks.len() == 1 && tasks[0]["id"] == "1"),
+                "{listed:?}"
+            );
+            let _ = PLUGIN;
+            Ok(())
+        })
+        .await
+}

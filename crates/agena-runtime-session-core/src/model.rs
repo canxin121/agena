@@ -34,6 +34,10 @@ pub struct Session {
     pub agent_started_at_ms: Option<i64>,
     pub agent_finished_at_ms: Option<i64>,
     pub agent_failure: Option<agena_failure::Failure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_list_id: Option<String>,
 }
 
 impl Session {

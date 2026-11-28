@@ -67,12 +67,18 @@ pub async fn dispatch_command(
             prompts,
             profile,
             setup,
+            worktree,
+            team_name,
+            task_list_id,
         }) => {
             let session = state
                 .service()
                 .create_session(SessionCreateRequest {
                     workspace_id,
                     setup,
+                    worktree,
+                    team_name,
+                    task_list_id,
                     session: SessionHierarchyRequest {
                         title,
                         parent_id,

@@ -1407,6 +1407,9 @@ impl AgenaClient {
             profile,
             prompts: None,
             setup: None,
+            worktree: None,
+            team_name: None,
+            task_list_id: None,
         })
         .await
     }
@@ -1479,6 +1482,15 @@ impl AgenaClient {
             serde_json::json!({ "pinned": pinned }),
         )
         .await
+    }
+
+    pub async fn delete_session(&self, session_id: i64) -> Result<(), ClientError> {
+        let endpoint = self.endpoint(&format!("/api/v1/sessions/{session_id}"));
+        let response = self
+            .send_request(reqwest::Method::DELETE, endpoint, None, None)
+            .await?;
+        let _: serde_json::Value = self.parse_json(response).await?;
+        Ok(())
     }
 
     pub async fn submit_message(

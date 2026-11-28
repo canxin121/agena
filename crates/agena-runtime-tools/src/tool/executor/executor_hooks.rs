@@ -18,11 +18,22 @@ impl ToolExecutor {
             )
             .await
             .map_err(|err| self.plugin_error_or_cancelled(err))?;
-        let mut environment = patch.set;
+        let mut environment: std::collections::HashMap<String, String> = self
+            .claude_instruction_settings
+            .as_deref()
+            .map(|settings| {
+                settings
+                    .env()
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        environment.extend(patch.set);
         if let Some(directory) = &self.claude_skill_config_directory {
             environment.insert("CLAUDE_CONFIG_DIR".into(), directory.to_string());
         }
-        Ok(environment.into_iter().collect())
+        Ok(environment)
     }
 
     #[allow(clippy::too_many_arguments)]

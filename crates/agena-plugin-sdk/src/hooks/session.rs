@@ -192,6 +192,8 @@ pub struct ImportedInstructionFile {
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub enum ImportedInstructionScope {
+    Managed,
+    User,
     #[default]
     Project,
     Local,

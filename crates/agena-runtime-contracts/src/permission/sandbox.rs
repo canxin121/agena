@@ -269,6 +269,10 @@ impl SandboxPermissionSnapshot {
         directories
     }
 
+    pub fn is_protected_path(&self, access: AccessKind, target: &Path) -> bool {
+        self.blocked || !target.is_absolute() || self.protected_paths.check(access, target).is_some()
+    }
+
     pub fn authorize_path_access(&self, access: AccessKind, target: &Path) -> PermissionDecision {
         if self.blocked {
             return denied("execution principal is blocked");

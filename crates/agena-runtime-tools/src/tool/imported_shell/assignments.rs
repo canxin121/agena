@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
-/// Parse Bash's literal assignment forms without executing shell code.
+/// Parse Bash and PowerShell literal environment assignment forms without
+/// executing shell code.
 pub(super) fn parse(input: &str) -> Option<HashMap<String, String>> {
     let mut assignments = HashMap::new();
     for line in input.lines() {
@@ -8,12 +9,18 @@ pub(super) fn parse(input: &str) -> Option<HashMap<String, String>> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let assignment = line
-            .strip_prefix("export ")
-            .or_else(|| line.strip_prefix("declare -x "))
-            .map(str::trim_start)
-            .unwrap_or(line);
-        let (name, value) = assignment.split_once('=')?;
+        let (name, raw_value) = if let Some(rest) = strip_powershell_env_prefix(line) {
+            let (name, value) = rest.split_once('=')?;
+            (name.trim(), value.trim())
+        } else {
+            let assignment = line
+                .strip_prefix("export ")
+                .or_else(|| line.strip_prefix("declare -x "))
+                .map(str::trim_start)
+                .unwrap_or(line);
+            let (name, value) = assignment.split_once('=')?;
+            (name, value)
+        };
         let mut bytes = name.bytes();
         if !bytes
             .next()
@@ -22,9 +29,21 @@ pub(super) fn parse(input: &str) -> Option<HashMap<String, String>> {
         {
             return None;
         }
-        assignments.insert(name.to_owned(), literal(value)?);
+        assignments.insert(name.to_owned(), literal(raw_value)?);
     }
     Some(assignments)
+}
+
+fn strip_powershell_env_prefix(line: &str) -> Option<&str> {
+    let bytes = line.as_bytes();
+    if bytes.len() > 5
+        && bytes[0] == b'$'
+        && bytes[1..4].eq_ignore_ascii_case(b"env")
+        && bytes[4] == b':'
+    {
+        return Some(&line[5..]);
+    }
+    None
 }
 
 fn literal(input: &str) -> Option<String> {
@@ -84,6 +103,17 @@ EMPTY=
     assert_eq!(variables["B"], "plain + $literal");
     assert_eq!(variables["C"], "two");
     assert!(variables["EMPTY"].is_empty());
+    let ps = parse(
+        r#"
+$env:PS_ALPHA = 'hello world'
+$ENV:PS_BETA = "value_two"
+$env:PS_PLAIN=plain-value
+"#,
+    )
+    .unwrap();
+    assert_eq!(ps["PS_ALPHA"], "hello world");
+    assert_eq!(ps["PS_BETA"], "value_two");
+    assert_eq!(ps["PS_PLAIN"], "plain-value");
     for script in [
         "export PATH=\"$PATH:tools\"",
         "source config.sh",

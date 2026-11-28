@@ -78,7 +78,7 @@ pub(super) fn build_or_prepare_session_manager(
         default_profile: build_config.default_profile.clone(),
         default_subagent_profile: build_config.default_subagent_profile.clone(),
         auto_title: build_config.auto_title.clone(),
-        permission: build_config.permission.clone(),
+        permission: claude_instruction_settings.apply_permissions(&build_config.permission),
         access_control: global_build_config.access_control.clone(),
         sandbox_enabled: build_config.sandbox,
         auto_compaction: build_config.auto_compaction,

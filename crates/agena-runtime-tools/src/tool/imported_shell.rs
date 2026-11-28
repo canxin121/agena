@@ -486,9 +486,6 @@ impl ToolExecutor {
     }
 
     pub(super) async fn imported_powershell_environment(&self) -> HashMap<String, String> {
-        if self.sandbox_enabled() {
-            return HashMap::new();
-        }
         let Some(reader) = self.shell_environment(|environment| environment.reader.clone()) else {
             return HashMap::new();
         };
@@ -513,7 +510,8 @@ impl ToolExecutor {
             .flatten();
         match assignments {
             Some(mut assignments) => {
-                if cfg!(windows) {
+                assignments.retain(|key, _| !crate::project_instructions::is_blocked_claude_env_key(key));
+                if self.sandbox_enabled() && cfg!(windows) {
                     assignments.retain(|_, value| !value.contains(['/', '\\']));
                 }
                 assignments

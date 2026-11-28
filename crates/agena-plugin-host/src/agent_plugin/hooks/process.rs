@@ -80,18 +80,7 @@ fn uses_shell_environment(handler: &Handler, event: Event) -> bool {
     {
         return false;
     }
-    match &handler.action {
-        Action::Command(Command::Shell { shell, .. }) => {
-            !matches!(shell, Shell::PowerShell) && !(cfg!(windows) && *shell == Shell::Default)
-        }
-        Action::Command(Command::Exec { program, .. }) => !Path::new(program)
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| {
-                name.eq_ignore_ascii_case("powershell") || name.eq_ignore_ascii_case("pwsh")
-            }),
-        _ => false,
-    }
+    matches!(&handler.action, Action::Command(_))
 }
 
 pub(super) fn transcript_scope(event: Event, dialect: Dialect) -> HookTranscriptScope {

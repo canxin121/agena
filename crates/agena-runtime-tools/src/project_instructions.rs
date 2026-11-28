@@ -5,7 +5,10 @@ mod claude;
 mod settings;
 mod skills;
 
-pub use settings::{ClaudeInstructionSettings, claude_project_settings_paths};
+pub use settings::{
+    ClaudeInstructionSettings, claude_managed_dir, claude_project_settings_paths,
+    claude_settings_paths, claude_user_dir, is_blocked_claude_env_key,
+};
 
 use crate::tool::ToolExecutor;
 use agena_domain::{AccessKind, PermissionDecision};
@@ -70,6 +73,8 @@ struct Instructions<'a> {
     executor: &'a ToolExecutor,
     root: PathBuf,
     workspace: Dir,
+    managed_root: Option<PathBuf>,
+    user_claude_root: Option<PathBuf>,
     permissions: SandboxPermissionSnapshot,
     claude_settings: Option<&'a ClaudeInstructionSettings>,
     capture_sources: bool,
@@ -186,14 +191,19 @@ impl ToolExecutor {
                 .cmp(&right.components().count())
                 .then_with(|| left.cmp(right))
         });
-        let claude_settings = self
-            .claude_instruction_settings
-            .as_deref()
-            .filter(|settings| settings.applies_to(&root));
+        let claude_settings = self.claude_instruction_settings.as_deref();
+        let managed_root = claude_managed_dir()
+            .and_then(|dir| dir.canonicalize().ok())
+            .filter(|dir| dir.is_dir());
+        let user_claude_root = claude_user_dir()
+            .and_then(|dir| dir.canonicalize().ok())
+            .filter(|dir| dir.is_dir());
         let mut instructions = Instructions {
             executor: self,
             root,
             workspace,
+            managed_root: managed_root.clone(),
+            user_claude_root: user_claude_root.clone(),
             permissions: self.sandbox_permission_snapshot(),
             claude_settings,
             capture_sources,
@@ -205,6 +215,37 @@ impl ToolExecutor {
             remaining_rule_documents: MAX_RULE_DOCUMENTS,
             remaining_imports: MAX_IMPORT_REFERENCES,
         };
+        if !omit_claude_md {
+            if let Some(managed_dir) = managed_root.as_deref() {
+                instructions.load_file(
+                    &managed_dir.join("CLAUDE.md"),
+                    managed_dir,
+                    Some(ClaudeSource::conventional(
+                        ImportedInstructionScope::Managed,
+                        None,
+                    )),
+                    false,
+                );
+            }
+            if let Some(user_dir) = user_claude_root.as_deref() {
+                instructions.load_file(
+                    &user_dir.join("CLAUDE.md"),
+                    user_dir,
+                    Some(ClaudeSource::conventional(
+                        ImportedInstructionScope::User,
+                        None,
+                    )),
+                    false,
+                );
+                instructions.load_rules_in_dir(
+                    &user_dir.join("rules"),
+                    &instructions.root.clone(),
+                    ImportedInstructionScope::User,
+                    None,
+                    &file_targets,
+                );
+            }
+        }
         for (directory, trigger) in dirs {
             if self.ensure_not_cancelled().is_err() {
                 break;
@@ -270,6 +311,7 @@ impl ToolExecutor {
 impl Instructions<'_> {
     fn excludes_claude_file(&self, path: &Path) -> bool {
         self.claude_settings
+            .filter(|settings| settings.applies_to(&self.root))
             .is_some_and(|settings| settings.excludes(path))
     }
 
@@ -287,11 +329,11 @@ impl Instructions<'_> {
             let source = name
                 .ends_with("CLAUDE.md")
                 .then(|| ClaudeSource::conventional(ImportedInstructionScope::Project, trigger));
-            if let (Some(_), Some(settings)) = (&source, self.claude_settings)
-                && (settings.excludes(&path)
+            if source.is_some()
+                && (self.excludes_claude_file(&path)
                     || path
                         .canonicalize()
-                        .is_ok_and(|resolved| settings.excludes(&resolved)))
+                        .is_ok_and(|resolved| self.excludes_claude_file(&resolved)))
             {
                 continue;
             }
@@ -302,29 +344,55 @@ impl Instructions<'_> {
     }
 
     fn authorized_path(&self, path: &Path) -> Option<PathBuf> {
-        if !path.starts_with(&self.root) && !path.starts_with(self.executor.workspace_root()) {
-            return None;
-        }
         let actual = path.canonicalize().ok()?;
         self.can_read(&actual).then_some(actual)
     }
 
     fn can_read(&self, actual: &Path) -> bool {
-        actual.starts_with(&self.root)
-            && matches!(
-                self.permissions
-                    .authorize_path_access(AccessKind::Read, actual),
-                PermissionDecision::Allow
-            )
+        let decision = self
+            .permissions
+            .authorize_path_access(AccessKind::Read, actual);
+        if matches!(decision, PermissionDecision::Allow) {
+            return true;
+        }
+        // Host-configured managed and user Claude instruction directories
+        // (`managed-settings` dir and `~/.claude`) are readable as long as
+        // they do not point into Agena's protected private roots.
+        let in_trusted_claude_root = self
+            .managed_root
+            .as_deref()
+            .is_some_and(|root| actual.starts_with(root))
+            || self
+                .user_claude_root
+                .as_deref()
+                .is_some_and(|root| actual.starts_with(root));
+        in_trusted_claude_root && !self.permissions.is_protected_path(AccessKind::Read, actual)
     }
 
     fn open_directory(&self, actual: &Path) -> io::Result<Dir> {
-        let relative = actual.strip_prefix(&self.root).map_err(io::Error::other)?;
-        relative
-            .components()
-            .try_fold(self.workspace.try_clone()?, |directory, component| {
-                directory.open_dir_nofollow(component.as_os_str())
-            })
+        if let Ok(relative) = actual.strip_prefix(&self.root) {
+            return relative
+                .components()
+                .try_fold(self.workspace.try_clone()?, |directory, component| {
+                    directory.open_dir_nofollow(component.as_os_str())
+                });
+        }
+        // Authorized external path: validate that no ancestor crosses a symlink
+        // before opening the canonical directory via cap-std.
+        let mut ancestors = actual.ancestors().collect::<Vec<_>>();
+        while let Some(ancestor) = ancestors.pop() {
+            if ancestor.as_os_str().is_empty() {
+                continue;
+            }
+            let metadata = fs::symlink_metadata(ancestor)?;
+            if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "external instruction path crosses a symlink or non-directory",
+                ));
+            }
+        }
+        Dir::open_ambient_dir(actual, cap_std::ambient_authority())
     }
 
     fn limit(&self) -> usize {
@@ -391,13 +459,30 @@ impl Instructions<'_> {
     }
 
     fn load_rules(&mut self, base: &Path, trigger: Option<&Path>, targets: &[&Path]) {
+        self.load_rules_in_dir(
+            &base.join(".claude/rules"),
+            base,
+            ImportedInstructionScope::Project,
+            trigger,
+            targets,
+        );
+    }
+
+    fn load_rules_in_dir(
+        &mut self,
+        rules_root: &Path,
+        base: &Path,
+        scope: ImportedInstructionScope,
+        trigger: Option<&Path>,
+        targets: &[&Path],
+    ) {
         if self.limit() == 0
             || self.remaining_rule_documents == 0
             || self.remaining_rule_entries == 0
         {
             return;
         }
-        let mut directories = vec![base.join(".claude/rules")];
+        let mut directories = vec![rules_root.to_path_buf()];
         let mut visited = BTreeSet::new();
         let mut candidates = BTreeMap::new();
         while let Some(directory) = directories.pop() {
@@ -473,7 +558,7 @@ impl Instructions<'_> {
             let Some((globs, body)) = claude::rule_body(&raw, truncated) else {
                 continue;
             };
-            let mut source = ClaudeSource::conventional(ImportedInstructionScope::Project, trigger);
+            let mut source = ClaudeSource::conventional(scope, trigger);
             if let Some(globs) = globs {
                 let Some(matched) = claude::matching_target(&globs, base, targets.iter().copied())
                 else {
@@ -562,12 +647,26 @@ impl Instructions<'_> {
                 break;
             }
             self.remaining_imports -= 1;
-            if import == "~" || import.starts_with("~/") || import.starts_with("~\\") {
+            let import_path = if let Some(rest) = import
+                .strip_prefix("~/")
+                .or_else(|| import.strip_prefix("~\\"))
+            {
+                let Some(home) = settings::user_home_dir() else {
+                    continue;
+                };
+                home.join(rest)
+            } else if import == "~" {
                 continue;
-            }
-            let import = parent.join(import);
+            } else {
+                let candidate = Path::new(&import);
+                if candidate.is_absolute() {
+                    candidate.to_path_buf()
+                } else {
+                    parent.join(candidate)
+                }
+            };
             self.load_file(
-                &import,
+                &import_path,
                 base,
                 Some(ClaudeSource {
                     origin: ImportedInstructionOrigin::Include {

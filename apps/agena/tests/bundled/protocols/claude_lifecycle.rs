@@ -1655,3 +1655,188 @@ export function register(on) {
         })
         .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_settings_hierarchy_user_managed_instructions_external_imports_and_env() -> TestResult
+{
+    let external_root = tempfile::tempdir()?;
+    let managed_dir = external_root.path().join("managed");
+    let user_dir = external_root.path().join("user-claude");
+    let allowed_ext = external_root.path().join("allowed-ext");
+    let forbidden_ext = external_root.path().join("forbidden-ext");
+    tokio::fs::create_dir_all(&managed_dir).await?;
+    tokio::fs::create_dir_all(user_dir.join("rules")).await?;
+    tokio::fs::create_dir_all(&allowed_ext).await?;
+    tokio::fs::create_dir_all(&forbidden_ext).await?;
+
+    let managed_settings = managed_dir.join("managed-settings.json");
+    tokio::fs::write(
+        &managed_settings,
+        serde_json::to_vec(&json!({
+            "env": {
+                "CLAUDE_TIER": "managed-wins",
+                "LD_PRELOAD": "/tmp/evil.so"
+            },
+            "permissions": {
+                "deny": ["WebSearch"]
+            }
+        }))?,
+    )
+    .await?;
+    tokio::fs::write(
+        managed_dir.join("CLAUDE.md"),
+        b"MANAGED_POLICY_GUIDANCE_TOKEN\n",
+    )
+    .await?;
+
+    tokio::fs::write(
+        user_dir.join("settings.json"),
+        serde_json::to_vec(&json!({
+            "env": {
+                "CLAUDE_TIER": "user-base",
+                "CLAUDE_USER_ONLY": "from-user-settings"
+            }
+        }))?,
+    )
+    .await?;
+    tokio::fs::write(
+        user_dir.join("CLAUDE.md"),
+        b"USER_HOME_GUIDANCE_TOKEN\n",
+    )
+    .await?;
+    tokio::fs::write(
+        user_dir.join("rules/style.md"),
+        b"USER_RULE_GUIDANCE_TOKEN\n",
+    )
+    .await?;
+
+    let allowed_doc = allowed_ext.join("shared-notes.md");
+    let forbidden_doc = forbidden_ext.join("secret-notes.md");
+    tokio::fs::write(&allowed_doc, b"AUTHORIZED_EXTERNAL_IMPORT_TOKEN\n").await?;
+    tokio::fs::write(&forbidden_doc, b"UNAUTHORIZED_EXTERNAL_SECRET_TOKEN\n").await?;
+
+    let managed_settings_env = managed_settings.to_string_lossy().into_owned();
+    let user_dir_env = user_dir.to_string_lossy().into_owned();
+    let allowed_dir_str = allowed_ext.to_string_lossy().into_owned();
+    let allowed_doc_str = allowed_doc.to_string_lossy().into_owned();
+    let forbidden_doc_str = forbidden_doc.to_string_lossy().into_owned();
+
+    super::super::fixture_without_memory()
+        .env("AGENA_SANDBOX", "disabled")
+        .env("AGENA_CLAUDE_MANAGED_SETTINGS_PATH", &managed_settings_env)
+        .env("AGENA_CLAUDE_USER_DIR", &user_dir_env)
+        .configure_global(|config| {
+            config["permission"]["path"]["workspace"] = json!("readwrite");
+            config["permission"]["tools"]["names"]["agena.shell.exec"] = json!("allow");
+            config["permission"]["tools"]["names"]["agena.web.search"] = json!("allow");
+        })
+        .before_start(move |case| {
+            let allowed_dir_str = allowed_dir_str.clone();
+            let allowed_doc_str = allowed_doc_str.clone();
+            let forbidden_doc_str = forbidden_doc_str.clone();
+            async move {
+                let ws = case.workspace();
+                tokio::fs::create_dir_all(ws.join(".claude")).await?;
+                tokio::fs::write(
+                    ws.join(".claude/settings.json"),
+                    serde_json::to_vec(&json!({
+                        "env": {
+                            "CLAUDE_TIER": "project-mid",
+                            "CLAUDE_PROJECT_ONLY": "from-project-settings"
+                        },
+                        "permissions": {
+                            "additionalDirectories": [allowed_dir_str]
+                        }
+                    }))?,
+                )
+                .await?;
+                tokio::fs::write(
+                    ws.join("CLAUDE.md"),
+                    format!(
+                        "PROJECT_GUIDANCE_TOKEN\n@{allowed_doc_str}\n@{forbidden_doc_str}\n"
+                    ),
+                )
+                .await?;
+                Ok(())
+            }
+        })
+        .run(|case| async move {
+            let user = case.user().new_session().await?;
+            let round1 = case
+                .model()
+                .expect(RequestMatch::user_text("inspect claude settings hierarchy"))
+                .check(|request| {
+                    let instructions = request.body.to_string();
+                    ensure!(
+                        instructions.contains("MANAGED_POLICY_GUIDANCE_TOKEN"),
+                        "missing managed CLAUDE.md: {instructions}"
+                    );
+                    ensure!(
+                        instructions.contains("USER_HOME_GUIDANCE_TOKEN"),
+                        "missing user CLAUDE.md: {instructions}"
+                    );
+                    ensure!(
+                        instructions.contains("USER_RULE_GUIDANCE_TOKEN"),
+                        "missing user rules: {instructions}"
+                    );
+                    ensure!(
+                        instructions.contains("PROJECT_GUIDANCE_TOKEN"),
+                        "missing project CLAUDE.md: {instructions}"
+                    );
+                    ensure!(
+                        instructions.contains("AUTHORIZED_EXTERNAL_IMPORT_TOKEN"),
+                        "missing authorized external @path import: {instructions}"
+                    );
+                    ensure!(
+                        !instructions.contains("UNAUTHORIZED_EXTERNAL_SECRET_TOKEN"),
+                        "unauthorized external @path must not be loaded: {instructions}"
+                    );
+                    Ok(())
+                })
+                .reply(Reply::function_call(
+                    "help-shell-1",
+                    "tools_help",
+                    json!({"tool": "agena.shell.exec"}),
+                ));
+            let round2 = case
+                .model()
+                .expect(RequestMatch::tool_output("help-shell-1"))
+                .after(&round1)
+                .reply(Reply::function_call(
+                    "bash-env-1",
+                    "tools_call",
+                    json!({
+                        "tool": "agena.shell.exec",
+                        "input": {
+                            "command": "printf '%s|%s|%s|%s' \"$CLAUDE_TIER\" \"$CLAUDE_USER_ONLY\" \"$CLAUDE_PROJECT_ONLY\" \"${LD_PRELOAD:-unset}\""
+                        }
+                    }),
+                ));
+            case.model()
+                .expect(RequestMatch::tool_output("bash-env-1"))
+                .after(&round2)
+                .check(|request| {
+                    let output = request.tool_output_text("bash-env-1").context("bash env output")?;
+                    ensure!(
+                        output.contains("managed-wins|from-user-settings|from-project-settings|unset"),
+                        "unexpected env hierarchy output: {output}"
+                    );
+                    Ok(())
+                })
+                .reply(Reply::text("verified settings hierarchy"));
+            user.send("inspect claude settings hierarchy")
+                .await?
+                .wait_settled()
+                .await?
+                .assert_succeeded()?;
+            let state = case.client().await.get_session_state(user.id()).await?;
+            let state_json = serde_json::to_value(&state)?;
+            ensure!(
+                state_json["execution"]["effective_permission"]["tools"]["names"]["agena.web.search"]
+                    == "deny",
+                "expected managed Claude permissions.deny to block WebSearch: {state_json}"
+            );
+            Ok(())
+        })
+        .await
+}

@@ -45,7 +45,9 @@ pub fn runtime_watch_paths(
 ) -> WatchPathSet {
     let mut paths = vec![config_path.to_path_buf(), project_config_path.to_path_buf()];
     paths.extend(
-        agena_runtime_tools::claude_project_settings_paths(workspace_root).map(|(_, path)| path),
+        agena_runtime_tools::claude_settings_paths(workspace_root)
+            .into_iter()
+            .map(|(_, path)| path),
     );
     let base = config_path.parent().unwrap_or_else(|| Path::new("."));
 

@@ -2287,7 +2287,7 @@ impl AgenaRuntime {
         {
             use agena_plugin_sdk::ImportedConfigChangeSource as Source;
             let workspace = self.workspace_root();
-            let claude_sources = agena_runtime_tools::claude_project_settings_paths(workspace);
+            let claude_sources = agena_runtime_tools::claude_settings_paths(workspace);
             let mut paths = paths.clone();
             paths.extend(
                 claude_instruction_settings.changed_paths(&previous.claude_instruction_settings),

@@ -22,7 +22,9 @@ pub mod media_input;
 mod monitor;
 mod process_output;
 mod project_instructions;
-pub use project_instructions::{ClaudeInstructionSettings, claude_project_settings_paths};
+pub use project_instructions::{
+    ClaudeInstructionSettings, claude_project_settings_paths, claude_settings_paths,
+};
 mod project_paths;
 pub mod sandbox_worker;
 pub mod shell_sandbox;

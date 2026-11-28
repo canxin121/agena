@@ -41,9 +41,9 @@ agena plugin uninstall claude.review-team
 
 | 来源 | 已适配的组件 |
 | --- | --- |
-| Codex | Agent Plugins v1 和 `.codex-plugin/plugin.json` 中的 Skills、MCP、Markdown 命令、命令型和 MCP 工具型 hooks。支持 `extensions.com.openai.hooks`。显式声明覆盖默认 `hooks/hooks.json`。 |
-| Claude Code | Skills、Markdown 命令、带工具限制和 worktree 隔离的 agents、output styles、终端主题、`bin/`、LSP、MCP 和 MCPB/DTX。支持 fork 命令与技能、命令型、HTTP、MCP 工具型、prompt 和 agent hooks，以及后台 hooks、局部 hooks、monitors、workflows 和部分 JavaScript mods 接口。 |
-| DeepSeek Harness | `dsh.bundle.patch` 中的 `dsh-mcp-client`、`dsh-mcp-manager`、`dsh-lsp-stdio`、`dsh-skill-filesystem`、`dsh-hooks-codex` 和 `dsh-hooks-claude-code`。支持 Cordis 斜杠命令、JSON 域存储、工作流、本地子代理与树内协作、MCP 服务注册、查询、探测、重启和状态监听、MemVault 的记忆注入和回合提取、MCP credential templates、嵌套组和有序 patch。 |
+| Codex | Agent Plugins v1 和 `.codex-plugin/plugin.json` 中的 Skills、MCP、`.app.json` / `apps` 连接器元数据与自动 HTTP MCP 投影、Markdown 命令、命令型和 MCP 工具型 hooks、设备验证交互（`openai/deviceAuth` 与 RFC 8628 设备流）以及 `session.codex_rollout_budget` 限额调度策略。支持 `extensions.com.openai.hooks`。显式声明覆盖默认 `hooks/hooks.json`。 |
+| Claude Code | Skills、Markdown 命令、带工具限制与顶层/子会话 worktree 隔离的 agents、output styles、终端主题、`bin/`、LSP、MCP 和 MCPB/DTX、四层设置体系（用户/项目/本地/托管）、用户与托管 `CLAUDE.md` / `rules`、受授权的外部 `@path` 导入、`userConfig` 表单与加密凭据存储、`evals/` 评测套件与执行器、会话树共享团队任务、fork 命令与技能、命令型/HTTP/MCP/prompt/agent hooks、后台与局部 hooks、monitors、支持步骤/用量暂停与 `--resume` 断点续跑的 workflows，以及完整 JavaScript mods 接口。 |
+| DeepSeek Harness | `dsh.bundle.patch` 中的 `dsh-mcp-client`、`dsh-mcp-manager`、`dsh-lsp-stdio`、`dsh-skill-filesystem`、`dsh-hooks-codex`、`dsh-hooks-claude-code` 与 `@deepseek-ai/dsh-agent-teams`（`agentTeams`）。支持数组/对象形式 `inject`（含可选依赖与 `ctx.intercept()` 方法拦截）、Cordis 斜杠命令、JSON/SQLite 域存储、工作流、本地子代理与树内协作、后台回调会话级主动执行权限、沙盒化 Node.js 内置模块（`node:fs`、`node:http`/`https`/`fetch`、`node:child_process`、`node:process`、`node:timers`）、MCP 服务注册/查询/探测/重启/状态监听、MemVault 记忆注入与回合提取、MCP credential templates、嵌套组和有序 patch。 |
 
 每个包注册 `<插件 ID>.run`。在项目会话中调用它会启动一个 Agena 子 agent，并把子 agent 的最终文本带回当前调用。输入为 `{"prompt":"审阅本次改动","agent":"reviewer"}`，`agent` 是可选的导入角色名。子 agent 使用 Agena 的模型、权限、工具和任务记录。Claude 角色的模型 ID 和 `sonnet`、`opus`、`haiku` 可映射到 Agena 已启用的模型路由。精确 ID 优先，同等匹配优先选用默认提供商及其默认路由。没有唯一匹配时继承父会话的选路，并记录插件诊断。
 
@@ -102,11 +102,13 @@ Codex 命令 hook 可用 `additionalContextLimit` 调整上下文预览。超出
 
 Codex 的 `PreModelRequest` 和 `PostModelRequest` 随采样和前台压缩中的每次模型请求尝试派发。提供商重试保留该次生成的 `request_id` 和 `turn_id`，`attempt_number` 从 1 递增。`PostModelRequest` 报告 `completed`、`failed` 或 `cancelled`，并传入可取得的 `response_id`、`token_usage` 与错误。OpenAI Responses 的不完整响应带上该次响应 ID、用量和结束原因。模型请求 hooks 的文本输出用于观察。[Codex 模型请求 Hook 实现](https://github.com/openai/codex/blob/06023b038f642a2290a9ab53392342c18c5b4f39/codex-rs/hooks/src/events/model_request.rs)
 
-同步 MCP `PostModelRequest` 可在 `structuredContent.extra_codex_rollout_budget_units` 返回有限的非负数。Agena 对完成的响应和报告了用量的不完整响应登记该值，并在会话用量中以 Codex rollout 单位统计。格式错误的回传记入 Hook 诊断，有效的回传继续计入用量。 Responses 提供商可在 `usage.codex_rollout_budget_units` 返回原生权重用量。Agena 在正常响应和带用量的不完整响应中读取该数值，和 hook 回传的额外用量分别统计。
+同步 MCP `PostModelRequest` 可在 `structuredContent.extra_codex_rollout_budget_units` 返回有限的非负数。Agena 对完成的响应和报告了用量的不完整响应登记该值，并在会话用量中以 Codex rollout 单位统计。格式错误的回传记入 Hook 诊断，有效的回传继续计入用量。Responses 提供商可在 `usage.codex_rollout_budget_units` 返回原生权重用量。Agena 在正常响应和带用量的不完整响应中读取该数值，和 hook 回传的额外用量分别统计。可通过 `session.codex_rollout_budget`（`max_units`、`on_exceed: "block" | "pause" | "throttle_subagents"`、`subagent_concurrency_cap`）按根会话树强制执行 rollout 预算上限：`block` 阻止后续模型请求，`pause` 安全暂停回合并发出通知，`throttle_subagents` 允许主会话继续同时限制子代理并发上限。
 
-Claude 的项目指令支持 `CLAUDE.md`、`.claude/CLAUDE.md`、附加的 `CLAUDE.local.md` 和递归发现的 `.claude/rules/**/*.md`。主指令沿用 Agena 的目录优先级，依次查找 `AGENTS.override.md`、`AGENTS.md`、`AGENA.md`、`CLAUDE.md` 和 `.claude/CLAUDE.md`。根目录的通用规则在组装模型上下文时加载。子目录规则随文件访问发现。`paths` 规则以包含 `.claude` 的目录为基准，支持 YAML 列表、逗号分隔和大括号通配，适用于文件读取、写入、编辑和可归属到单个文件的 Bash 预览。
+Codex 插件中的 `.app.json` 与 manifest `apps`（含 `extensions.com.openai.apps`）会解析为结构化连接器元数据并纳入重载监听；声明有效 HTTP(S) `mcpUrl` 且未与显式 MCP 配置重名的条目会自动投影为 Streamable HTTP MCP 服务。
 
-Claude 项目指令中的 `@path` 可以按引用文件所在位置解析相对路径，最多递归四层。带空格的文件名使用反斜杠转义，Markdown 代码与引号中的路径按原文处理。项目文件、规则和导入均受 Agena 的工作区读取权限及字节限额约束。同一个文件的符号链接别名共用加载记录。[Claude Code 项目指令](https://code.claude.com/docs/en/memory)
+Claude 的指令与设置支持四层合并（Managed > Local > Project > User）：除工作区内的 `CLAUDE.md`、`.claude/CLAUDE.md`、`CLAUDE.local.md` 和 `.claude/rules/**/*.md` 外，还会按权限加载用户级 `~/.claude/CLAUDE.md`、`~/.claude/rules/**/*.md` 以及托管目录下的指令与规则；合并四层设置中的 `env`（过滤危险加载器变量）和 `permissions`（`allow` / `ask` / `deny` / `additionalDirectories`，严守 Agena 显式拒绝与安全上限，且禁止项目级配置开启 `enable_hooks`），并由 `ConfigChange` 监听全部四层设置变更。主指令沿用 Agena 的目录优先级，依次查找 `AGENTS.override.md`、`AGENTS.md`、`AGENA.md`、`CLAUDE.md` 和 `.claude/CLAUDE.md`。根目录的通用规则在组装模型上下文时加载。子目录规则随文件访问发现。`paths` 规则以包含 `.claude` 的目录为基准，支持 YAML 列表、逗号分隔和大括号通配，适用于文件读取、写入、编辑和可归属到单个文件的 Bash 预览。
+
+Claude 项目指令中的 `@path` 可以按引用文件所在位置解析相对路径及经当前会话路径权限授权的工作区外部路径，最多递归四层。带空格的文件名使用反斜杠转义，Markdown 代码与引号中的路径按原文处理。项目文件、规则和导入均受 Agena 的读取权限、受保护路径规则及字节限额约束。同一个文件的符号链接别名共用加载记录。[Claude Code 项目指令](https://code.claude.com/docs/en/memory)
 
 Claude 的 `InstructionsLoaded` 按 `load_reason` 匹配。根目录指令首次进入模型上下文时发送 `session_start`，访问子目录时发送 `nested_traversal`，命中路径规则时发送 `path_glob_match` 并附带 `globs`，导入时发送 `include` 并附带 `parent_file_path`。按需加载携带 `trigger_file_path`，本地指令的 `memory_type` 为 `Local`。成功压缩后发送 `compact` 并重置去重记录。同一会话中，Agena 为每个指令文件记录最近通知的内容，文件内容变化后再次通知。该事件异步观察模型上下文中的指令加载。[Claude Code InstructionsLoaded](https://code.claude.com/docs/en/hooks#instructionsloaded)
 
@@ -140,7 +142,7 @@ Claude 和 Codex 的 `SubagentStart` 可在子 agent 第一次调用模型前加
 
 Claude 的 `FileChanged` 使用操作系统的文件监听。插件的 `matcher` 按 `|` 分割成工作目录中的字面文件名，再按文件名过滤事件。`SessionStart`、`CwdChanged` 和 `FileChanged` 可返回绝对路径组成的 `watchPaths`，替换当前会话的动态列表。空数组会清除动态路径。一个插件登记的路径可触发同一会话中其他插件的匹配 hook。Agena 在注册和派发时检查会话的读取权限。其他进程写入文件也能触发 hook。运行时重载会更新会话的静态匹配规则，并保留动态列表。关闭或清空会话会停止对应的监听。
 
-前台 Bash 命令实际切换到会话获准读取的目录时，Agena 记录新目录并发送 `CwdChanged`，其中包含 `old_cwd` 和 `new_cwd`。后续 Bash 命令默认使用该目录，静态文件监听随之移动。Claude 的 `CLAUDE_PROJECT_DIR` 始终指向项目根目录。适用的 `Setup`、`SessionStart`、`CwdChanged` 和 `FileChanged` 命令 hook 可通过 `CLAUDE_ENV_FILE` 为同一项目会话的新 Bash 进程设置环境，包括前台命令、后台命令和交互终端。工作目录变化时，Agena 为该目录创建新的环境文件。
+前台 Bash 命令实际切换到会话获准读取的目录时，Agena 记录新目录并发送 `CwdChanged`，其中包含 `old_cwd` 和 `new_cwd`。后续 Bash 命令默认使用该目录，静态文件监听随之移动。Claude 的 `CLAUDE_PROJECT_DIR` 始终指向项目根目录。适用的 `Setup`、`SessionStart`、`CwdChanged` 和 `FileChanged` 命令 hook 可通过 `CLAUDE_ENV_FILE` 为同一项目会话的新 Bash 及 Windows PowerShell 进程设置环境，包括前台命令、后台命令和交互终端。工作目录变化时，Agena 为该目录创建新的环境文件。
 
 #### 额外工作目录
 
@@ -177,7 +179,7 @@ Claude `SessionStart` 返回 `hookSpecificOutput.reloadSkills: true` 时，Agena
 
 Claude 的 `resume` 和 `fork` hooks 可从当前可见历史中取得最近一次完成响应的时间、上下文 token 数和缓存过期估计。有可用价格时，`estimated_cache_write_usd` 给出目标模型重新写入缓存的估算费用。分支以自己的历史边界计算，已提交的压缩摘要也纳入判断。[Claude Code SessionStart](https://code.claude.com/docs/en/hooks#sessionstart)
 
-启用导入插件后，项目会话可使用 `agena.task.create`、`agena.task.get`、`agena.task.list` 和 `agena.task.update`。Claude 角色工具列表可使用对应的 `TaskCreate`、`TaskGet`、`TaskList` 和 `TaskUpdate`。每个会话最多保存 256 个任务。任务、依赖关系、负责人与元数据会在服务重启后保留。Claude 插件和 DeepSeek 的 Claude hooks 可以阻止任务创建或标记完成。退出码 2 或 `decision: "block"` 会将原因返回给当前工具调用，并保留原任务状态。
+启用导入插件后，项目会话可使用 `agena.task.create`、`agena.task.get`、`agena.task.list` 和 `agena.task.update`。Claude 角色工具列表可使用对应的 `TaskCreate`、`TaskGet`、`TaskList` 和 `TaskUpdate`。任务按根会话树/团队共享存储（支持可选 `team_name` 命名空间），父会话与子 agent 可见同一份团队任务清单并向 hooks 传递真实的 `team_name` 与 `teammate_name`。每个会话树最多保存 256 个任务。任务、依赖关系、负责人与元数据会在服务重启后保留。Claude 插件和 DeepSeek 的 Claude hooks 可以阻止任务创建或标记完成。退出码 2 或 `decision: "block"` 会将原因返回给当前工具调用，并保留原任务状态。
 
 Claude 角色可用 `TodoWrite` 调用 `agena.task.todo_write`，一次提交整份待办清单。输入使用 `content`、`activeForm` 和 `status` 字段，返回更新前后的清单。清单按项目会话保存，服务重启后可以继续更新。
 
@@ -205,7 +207,8 @@ Claude 和 Codex 命令 hook 的 `async: true` 将结果中的上下文放入会
 - Claude 主题从默认的 `themes/` 或 manifest 声明的 `experimental.themes` 和旧版 `themes` 读取。终端主题 ID 为 `<插件 ID>.<文件名去除 .json>`，可在 `ui.tui.theme` 选择。Agena 映射共有的颜色项，其余颜色沿用 Agena 的终端配色。
 - Claude agents 的角色名是 `<插件 ID>.<agent 名>`。`tools` 和 `disallowedTools` 的整工具规则映射到 Agena 的工具目录，例如 `Read`、`Grep` 和 `Bash`。未映射的允许项会记入诊断。未映射的拒绝项会阻止导入该角色。Output styles 对应 `<插件 ID>.style.<样式名>`。
 - Claude 角色的 `skills` 按名称或 `插件名:技能名` 读取有权限的技能正文，并加入该角色的模型请求。`memory`（`user`、`project`、`local`）按会话路径读取权限与非符号链接校验预加载对应作用域的 `MEMORY.md`，`background: true` 使该角色在委派启动时默认进入后台运行并在完成后通知父会话。`effort` 选择目标模型支持的同名推理档位，`omitClaudeMd` 跳过初始 Claude 项目指令，`autoCompactWindow` 可以降低自动压缩阈值。按需读取目录中的指令继续沿用会话权限。包内子角色的 `permissionMode` 和 `mcpServers` 与 Claude 一样作为忽略字段处理。 [Claude 子角色字段](https://code.claude.com/docs/en/sub-agents#supported-frontmatter-fields)
-- MCP、LSP 和 exec hooks 的 `${user_config.KEY}` 可以读取声明为 `multiple` 的字符串数组默认值，模板中使用 JSON 数组。角色、技能和命令正文可展开公开选项，敏感选项显示为 `[redacted]`。Shell 片段保持自身环境与命令语义。
+- Claude `userConfig` 自动投影为 Agena 插件 `SettingsContract` 表单，可通过 Web 插件设置面板（敏感字段自动掩码）和 CLI（`agena plugin settings`）配置；标注 `sensitive: true` 的凭据写入 `agena.plugin` 加密密钥存储，校验与渲染绝不回显明文。MCP、LSP 和 exec hooks 的 `${user_config.KEY}` 可以读取标量与 `multiple` 字符串数组值（模板中使用 JSON 数组），角色、技能和命令正文可展开公开选项，敏感选项显示为 `[redacted]`。Shell 片段保持自身环境与命令语义。
+- Claude 插件的 `evals/` 目录及 manifest `evals`（支持 `.json`、`.jsonl`、`.yaml`/`.yml` 套件与断言：`expected`、`contains`、`notContains`、`regex`、`maxChars`）会被发现并注册 `<插件 ID>.eval` 工具，支持 `action: "list"` 与 `action: "run"`，通过 Agena 提示词评估接口执行并返回结构化通过/失败报告。
 - Claude 的 `NotebookRead` 和 `NotebookEdit` 分别映射到 `agena.notebook.read` 和 `agena.notebook.edit`。读取支持单元格分页、已保存的输出和 PNG 或 JPEG 附件。编辑支持单元格 ID，旧版笔记本可用单元格序号。传入读取结果中的 `sha256` 可要求按指定版本编辑。
 - LSP 从 `.lsp.json` 和 manifest 的 `lspServers` 合并读取，支持扩展名到语言 ID 的映射、stdio 启动、工作区配置、初始化参数和超时。Agena 授权路径并按需启动语言服务器。
 
@@ -237,11 +240,11 @@ REST 客户端可读取插件命令目录中标记 `submits_prompt: true` 的条
 
 模块可在 `session.start` 中用 `$.command.register()` 注册斜杠命令，并用 `command.run` 对该命令应答。命令显示在当前会话的 TUI 和 Web 命令目录。可以输入其原名，也可以用 `/<插件 ID>.<命令名>`。数字和 JSON 片段以原始参数文本传给 `e.args`。REST 客户端可用 `GET /api/v1/plugins/surface?session_id=<id>` 查询这些命令。插件重载后，Agena 在会话下一次读取命令目录或调用命令时运行新模块的 `session.start`，重新初始化模块变量。关闭或清空会话时释放注册项。函数另可使用日志、基础会话元数据、允许读取的环境变量以及支持 `version`/`ifVersion` 乐观并发校验的插件私有存储。私有存储在重载后仍可读取。
 
-函数 hooks 的剩余接口包括 `ui.render`、`tool.judge`、工具目录增删 hooks、流式结果、进程流和文件服务。动态工具使用 Agena 的工具发现机制。经典事件的宿主字段和结果按 Agena 已接入的生命周期能力映射；启用进程沙盒时，`classic.*` 函数 hooks（`classic.PreToolUse` 除外）会收到当前会话的 `transcript_path`（`classic.SubagentStop` 另附 `agent_transcript_path`），并在 `$.process.run()` 的沙盒策略中以只读方式挂载这些转录文件。
+函数 hooks 完整支持 `ui.render`、`tool.judge`、`$.tool.unregister()`（及 `tool.added` / `tool.removed` 目录事件）、`$.tool.emit()` 流式进度/结果、受会话路径权限与保护路径约束的 `$.fs`（`readFile`、`writeFile`、`stat`、`readdir`、`exists`）以及受 Agena 进程沙盒约束的 `$.process.spawn()` 流式子进程接口。动态工具使用 Agena 的工具发现机制。经典事件的宿主字段和结果按 Agena 已接入的生命周期能力映射；启用进程沙盒时，`classic.*` 函数 hooks（`classic.PreToolUse` 除外）会收到当前会话的 `transcript_path`（`classic.SubagentStop` 另附 `agent_transcript_path`），并在 `$.process.run()` / `$.process.spawn()` 的沙盒策略中以只读方式挂载这些转录文件。
 
-### Claude 角色的 worktree 隔离
+### Claude 角色与顶层会话的 worktree 隔离
 
-Claude agent 文件声明 `isolation: worktree` 后，通过插件的 `.run`、fork 命令或选择该角色的 workflow 启动时，Agena 为该子会话配置隔离工作副本。Git 默认副本位于 Agena 数据目录的 `worktrees/` 下。Agena 优先用本地的 `origin/HEAD` 建立副本，缺少该引用时使用当前 `HEAD`。项目位于 Git 子目录时，Agena 检查原会话对 Git 根目录的读取权限，并在副本中使用同一个相对目录作为子 agent 的工作区。显式删除时检查整个副本的 Git 状态。
+除 Claude agent 文件声明 `isolation: worktree` 触发子会话隔离外，CLI 与会话创建也支持顶层工作副本入口（`--worktree`、`--worktree-refresh-remote` 通过 `git2` 刷新远端 `origin` 引用，以及 `--worktree-cleanup` 指定清理策略）。Git 默认副本位于 Agena 数据目录的 `worktrees/` 下。Agena 优先用本地或刷新后的 `origin/HEAD` 建立副本，缺少该引用时使用当前 `HEAD`。项目位于 Git 子目录时，Agena 检查原会话对 Git 根目录的读取权限，并在副本中使用同一个相对目录作为工作区。显式删除时按清理策略检查整个副本的 Git 状态。
 
 默认 Git 创建流程读取源仓库根目录的 `.worktreeinclude`，按 `.gitignore` 语法复制匹配且已被 Git 忽略的普通文件。它支持目录模式、排除规则，以及 Claude 对 `**/` 匹配整个忽略目录的规则。Agena 检查清单及每个源文件的读取权限，保留新副本中已有的跟踪路径。符号链接不参与复制。会话记录保留已复制文件的内容和权限指纹，显式删除时可以清理仍保持原样的副本，修改过的文件会留下工作副本和会话。[Claude Code 的 `.worktreeinclude`](https://code.claude.com/docs/en/worktrees#copy-gitignored-files-into-worktrees)
 
@@ -270,7 +273,7 @@ Claude 插件的 stdio MCP 和技能 shell 片段默认使用同一个私有插�
 
 插件的 `workflows/` 或 manifest 指定的本地 `.js` 文件可以声明 `export const meta = { name, description }`。工具 `<插件 ID>.workflow` 接收 `{"name":"review","args":{"path":"src"}}`。也可以输入 `/<插件 ID>.workflow.review {"path":"src"}` 直接执行并查看结果。脚本在隔离的 JavaScript 引擎中运行，支持 `args`、`agent()`、`pipeline()`、`parallel()`、`phase()` 和 `log()`。`agent()` 可选择同一插件的角色，或用 `schema` 校验 JSON 结果。Fork、workflow 和插件的 `.run` 都占用父会话的 Agena 子 agent 名额，每个父会话最多创建 8 个子 agent。
 
-Workflow 的完成结果按启动顺序保存在当前会话的插件私有存储。用 `/<插件 ID>.workflow.review --resume` 续跑最近一次，也可用 `--resume=<run ID>` 或工具参数 `resumeFromRunId` 指定当次运行。直接续跑使用保存的参数，追加 JSON 可覆盖参数。已完成且输入一致的前缀从记录重放，首个失败或输入变化的任务及其后续任务会重新执行。上一轮的子 agent 仍活跃时，等它结束后再续跑。Agena 服务重启后，可以在同一会话继续使用这些记录。
+Workflow 的完成结果、步骤计数与累计用量按启动顺序保存在当前会话的插件私有存储。可在工具参数（`maxSteps`、`maxUsageUnits`）、workflow 元数据或斜杠命令参数（`--max-steps=N`、`--max-usage-units=F`）设置限额；达到上限时 workflow 会保存断点并安全返回 `status: "paused"` 与续跑提示。用 `/<插件 ID>.workflow.review --resume` 续跑最近一次，也可用 `--resume=<run ID>` 或工具参数 `resumeFromRunId` 指定当次运行。直接续跑使用保存的参数，追加 JSON 可覆盖参数。已完成且输入一致的前缀从记录直接重放（不消耗本轮步骤限额），首个未完成、失败或输入变化的任务及其后续任务会继续执行。上一轮的子 agent 仍活跃时，等它结束后再续跑。Agena 服务重启后，可以在同一会话继续使用这些记录。
 
 ### Skills 和 MCP
 
@@ -284,9 +287,9 @@ Workflow 的完成结果按启动顺序保存在当前会话的插件私有存�
 
 Agena 的会话工具可以处理旧版 `elicitation/create`，也可以通过 MCP 2026-07-28 的 `input_required` 继续工具调用、提示词读取和资源读取。收到需要人工参与的表单或链接时，Agena 在发起调用的会话中显示对话框。单字段的布尔值和小型选项列表可直接选择，复杂表单支持 JSON 输入。链接可以在浏览器中手动处理。用户应答和 hook 覆盖值都经过 schema 校验。服务提前结束调用时，Agena 会关闭对应的输入请求。
 
-Codex 的 `openai/form` 和 `openai/elicitation/create` 表单也使用同一交互。Agena 将 `openai/imagePicker` 的标题和 ID 映射为选项，提交选中的 ID。没有响应流标识的旧版连接在只有一个在途请求时才能将服务端主动发起的交互归到该调用。
+Codex 的 `openai/form`、`openai/deviceAuth` 以及 `openai/elicitation/create`（含 `form` 与 `device_auth` 模式）也使用同一交互。Agena 将 `openai/imagePicker` 的标题和 ID 映射为选项，提交选中的 ID；设备验证请求在交互对话框中展示 `userCode`、`verificationUri`（及可选直达链接）供用户完成确认。对于需要 OAuth 设备授权流的远程 MCP 连接，Agena 另外提供 RFC 8628 设备流 API（`POST /api/v1/mcp-connections/{id}/auth/device/start` 与 `/auth/device/poll`），支持标准元数据发现、动态客户端注册、`authorization_pending`/`slow_down` 轮询以及加密密钥存储绑定，绝不向客户端暴露 `device_code` 或明文令牌。没有响应流标识的旧版连接在只有一个在途请求时才能将服务端主动发起的交互归到该调用。
 
-MCP 工具的异步任务沿用原工具调用的授权。MCP 2026-07-28 使用 `io.modelcontextprotocol/tasks` 扩展，协商后按服务端给出的间隔查询任务。工具结果和错误随最终状态返回给当前调用。任务可以在运行中请求表单、链接或工作区根目录。Agena 用 `tasks/update` 提交应答，并按请求 ID 避免重复弹出同一表单。[MCP Tasks 扩展](https://modelcontextprotocol.io/extensions/tasks)
+MCP 工具的异步任务沿用原工具调用的授权，并在运行时将其持久化到 SQLite 状态库（对外视图自动隐藏原始服务端 task ID）。Agena 同时将服务端推送的 `notifications/progress` 与异步任务轮询状态以真实流式进度块上报到 `agena.mcp.tools.call`，并在 Web MCP App 卡片中展示实时进度条与阶段提示，向挂起的子应用转发 `notifications/progress`。服务重启后，stdio 遗留任务标记为 `interrupted`，HTTP 异步任务自动通过 `tasks/get` 恢复状态；操作者还可通过 `GET /api/v1/mcp/tasks`、`POST /api/v1/mcp/tasks/{local_id}/resume` 和 `/cancel` 查询、续接或取消任务。MCP 2026-07-28 使用 `io.modelcontextprotocol/tasks` 扩展，协商后按服务端给出的间隔查询任务。工具结果和错误随最终状态返回给当前调用。任务可以在运行中请求表单、链接或工作区根目录。Agena 用 `tasks/update` 提交应答，并按请求 ID 避免重复弹出同一表单。[MCP Tasks 扩展](https://modelcontextprotocol.io/extensions/tasks)
 
 MCP 2025-11-25 在服务和工具都声明 Task 支持时启用异步调用，通过 `tasks/result` 取得结果。Agena 按任务 ID 路由进行中的表单，并校验 HTTP 响应流所属的调用。两代协议均支持在配置超时内轮询。等待用户应答的时间单独计量。超时或调用取消后，Agena 在原连接上尝试向支持取消的服务发送 `tasks/cancel`。服务返回任务 ID 后，后续错误会结束当前调用，防止重复启动同一个工具。[MCP 2025-11-25 Tasks](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/tasks)
 
@@ -302,7 +305,7 @@ Claude 每个 MCP 服务的 `timeout` 支持至少 1000 的整毫秒值，适用
 
 声明 `io.modelcontextprotocol/skills` 的 MCP 服务可以通过 `mcp.skills.list` 分页发现技能。`server` 可填 Agena 服务名，或者 `plugin:<已安装插件 ID>:<manifest 服务名>`。已知技能的 `SKILL.md` URI 也可直接交给 `mcp.skills.read`。有固定清单的技能会通过 `skills/get` 公布文件清单。用户确认本次读取后，Agena 校验文件 URI、字节数和 SHA-256，还会核对 `SKILL.md` 的 YAML frontmatter。读取配套文件时，传入同一服务、技能 URI、`file_uri` 和上次读取返回的 `version`。清单变化后要重新读取 `SKILL.md`。`mcp.resources.directory.list` 可查询声明 `directoryRead` 的服务。技能内容以带来源标记的工具结果返回，工具权限继续由 Agena 会话决定。[MCP Skills 扩展](https://modelcontextprotocol.io/extensions/skills/overview)
 
-服务用 `resources: "dynamic"` 声明生成式技能。Agena 在目录里标记 `dynamic: true`，每次读取都请求当次同意，并核对 `SKILL.md` 的 frontmatter。可直接读取已知技能 URI，也可以通过 `mcp.resources.directory.list` 发现配套文件。读取动态配套文件时只需提交同一 `server`、技能 `uri` 和目录内的 `file_uri`。Agena 在结果中保留来源和动态标记。[MCP Skills 规范](https://github.com/modelcontextprotocol/ext-skills/blob/main/specification/beta/skills.mdx)
+服务用 `resources: "dynamic"` 声明生成式技能。Agena 在目录里标记 `dynamic: true`，每次读取都请求当次同意，并核对 `SKILL.md` 的 frontmatter。可直接读取已知技能 URI，也可以通过 `mcp.resources.directory.list` 发现配套文件。读取动态配套文件时只需提交同一 `server`、技能 `uri` 和目录内的 `file_uri`。Agena 在结果中保留来源和动态标记。所有已发现的 MCP 技能同时并入 Agena 统一技能目录与斜杠命令；固定版本技能的同意记录持久化保存在 SQLite 状态库（动态技能不缓存永久同意），并可通过 REST API（`GET/PUT/DELETE /api/v1/skills/mcp-consents`）及 Web 技能库面板集中管理与撤销。[MCP Skills 规范](https://github.com/modelcontextprotocol/ext-skills/blob/main/specification/beta/skills.mdx)
 
 ### Web 中的 MCP Apps
 
@@ -360,9 +363,9 @@ Agena 读取 `engines.dsh`，缺少时检查 DeepSeek Harness 的 peer 依赖版
 
 Cordis 模块可以由包的 `exports`、patch 内的相对路径或 `dependencies` 中的包名声明。DeepSeek 安装器从同一 npm registry 获取普通依赖和可选依赖，校验 tarball 摘要及包名、版本，然后将依赖与主包一起发布到缓存。支持 npm alias、本地包内已有的 `node_modules` 和不同层级的依赖版本。安装或预览会报告无法获取的依赖。
 
-Agena 在有执行时间和内存上限的 JavaScript 引擎中运行 Cordis 模块，支持 `apply`、默认导出的函数和类，以及数组或对象形式的 `inject`。模块可使用 `ctx.commands.register()` 并导入包内或依赖包 `exports` 提供的 ESM。`@deepseek-ai/dsh-llm` 的 `createUserMessage()` 和 `@deepseek-ai/dsh-commands/brand` 的命令标识构造函数可直接导入。`@hawk2048/oh-my-dsh` 安装后可输入 `/deepseek.hawk2048-oh-my-dsh.omd-plan <任务>`。
+Agena 统一使用单一嵌入式 JavaScript 引擎（`rquickjs` / QuickJS-NG + `oxc`），在有执行时间和内存上限的隔离运行时中执行 Cordis 模块与 Claude 函数 hooks，支持 `apply`、默认导出的函数和类、数组及对象形式的 `inject`（含 `required` / `optional` 声明与 `optional_unavailable` 降级）以及 `ctx.intercept(serviceName, handler)` 方法拦截。模块可使用 `ctx.commands.register()` 并导入包内或依赖包 `exports` 提供的 ESM。`@deepseek-ai/dsh-llm` 的 `createUserMessage()`、`@deepseek-ai/dsh-commands/brand` 的命令标识构造函数以及 `@deepseek-ai/dsh-agent-teams`（`agentTeams` 协同团队服务，复用会话树共享任务与子代理控制）均可直接使用。`@hawk2048/oh-my-dsh` 安装后可输入 `/deepseek.hawk2048-oh-my-dsh.omd-plan <任务>`。
 
-含有 `skills` 注入的模块可以使用 `ctx.skills.registerProvider()` 注册提供者，或用 `ctx.skills.register()` 贡献内联技能。Agena 调用提供者的 `list()` 和 `get()`，传入查询工作区的 `cwd`，并按同一包内的 `rank` 处理重名技能。项目会话的技能选择器和模型工具查询与 Cordis 命令和工具共享模块状态，按会话隔离。技能库的工作区查询启动独立模块，适用于尚未选定会话时的浏览。模型通过 `agena.skills.list` 和 `agena.skills.get` 读取允许模型调用的条目。包内目录可用作技能资源目录，文本资源沿用 `agena.skills.read_resource` 的路径权限。URL 和 opaque 资源基准作为提示交给调用者。内置模块支持 `node:url`（含 `pathToFileURL`、`URLSearchParams`）、`node:path`、`node:buffer`（及全局 `Buffer`）、`node:crypto`（`randomUUID`、`randomBytes`、`createHash`、`timingSafeEqual`）、`node:events`（`EventEmitter`）、`node:util`、`node:assert` / `node:assert/strict`、`node:querystring`、`node:os`（受限静态平台信息）、`TextEncoder`/`TextDecoder`、`structuredClone`，以及受包目录边界约束的 `node:fs/promises`（读取 UTF-8 或二进制包内文件）。
+含有 `skills` 注入的模块可以使用 `ctx.skills.registerProvider()` 注册提供者，或用 `ctx.skills.register()` 贡献内联技能。Agena 调用提供者的 `list()` 和 `get()`，传入查询工作区的 `cwd`，并按同一包内的 `rank` 处理重名技能。项目会话的技能选择器和模型工具查询与 Cordis 命令和工具共享模块状态，按会话隔离。技能库的工作区查询启动独立模块，适用于尚未选定会话时的浏览。模型通过 `agena.skills.list` 和 `agena.skills.get` 读取允许模型调用的条目。包内目录可用作技能资源目录，文本资源沿用 `agena.skills.read_resource` 的路径权限。URL 和 opaque 资源基准作为提示交给调用者。内置模块支持 `node:url`（含 `pathToFileURL`、`URLSearchParams`）、`node:path`、`node:buffer`（及全局 `Buffer`）、`node:crypto`（`randomUUID`、`randomBytes`、`createHash`、`timingSafeEqual`）、`node:events`（`EventEmitter`）、`node:util`、`node:assert` / `node:assert/strict`、`node:querystring`、`node:os`（受限静态平台信息）、`node:timers` / `node:timers/promises`、`TextEncoder`/`TextDecoder`、`structuredClone`，以及严格遵循 Agena 安全策略的沙盒化系统模块：受会话路径权限与保护路径约束的 `node:fs` / `node:fs/promises`（包内资源走包目录边界快路径）、受网络权限与 SSRF/DNS 钉扎约束的 `node:http` / `node:https`（及活跃执行期的 `fetch` / `Headers` / `Response`）、受 Agena 进程沙盒约束的 `node:child_process`（`execFile`、`exec`、`spawn`）以及仅暴露白名单环境变量的 `node:process`。
 
 Web 和 TUI 用户可在输入框选择允许用户调用的 Cordis 技能，也可以在项目会话消息正文中直接输入 `/技能名` 触发已启用 DeepSeek 插件声明的允许用户调用技能（同时支持 Cordis 注册技能与包内磁盘 `SKILL.md` 技能；同名时 Cordis 定义优先于磁盘并先选定定义再核对 `user-invocable`）。磁盘技能的解析遵守当前会话的路径读取权限与插件开关。路径片段、URL 与 `//技能名` 不会触发；TUI 句首 `//技能名` 会去掉前导 `/` 并仅将句首视为字面文本，句中其他 `/技能名` 仍正常解析；同一消息同时用芯片选择和 `/技能名` 触发会自动去重。Agena 核对提供插件、技能 ID、内容修订号和会话开关，将说明和资源位置附到模型输入。仅允许用户调用的条目也可通过这条路径使用。已提交的说明随消息保存，重试时沿用同一份内容。编辑排队消息时，Agena 按编辑时刻重新解析和核对保留或新增的技能，移除芯片或 `/技能名` 时也移除其说明。单个技能说明块最多 100,000 字节，同一条消息的技能说明合计最多 200,000 字节。
 
@@ -442,7 +445,7 @@ Cordis 代码可用 `ctx.jobs.list(owner)` 列出近期任务、用 `get(id, own
 
 `ctx.jobs.events.subscribe(filter, listener)` 可监听通过 `JobSpec` 创建的任务和后台工作流。已初始化的同包模块可接收 `registered`、`progress`、`stopping`、`settled`、`removed` 和文本 `output` 事件。工作流的 `phase()` 对应作业进度和工作流阶段事件。事件携带不可变的状态快照或文本流字节位置，结算包含原因及是否释放了等待者，随后发送最后一个 `output` 事件。该接口按会话投递实时事件，返回解除订阅的函数。队列积压时可通过 `list` 或 `get` 重新读取状态。
 
-当前台调用挂起等待 Promise 或宿主结果时，同一模块里的作业仍可推进定时器、输出拉取和取消处理。后台回调可用会话范围的作业查询权限，前台调用的临时工具、进程和网络权限保留在该调用内。长时间同步执行的 JavaScript 仍按模块串行运行。
+当前台调用挂起等待 Promise 或宿主结果时，同一模块里的作业仍可推进定时器、输出拉取和取消处理。后台回调（MCP 状态监听、会话事件监听、作业与子代理事件回调）通过会话级授权宿主通道执行，可按当前会话持久化权限调用已获批的工具、沙盒文件、沙盒进程与受控网络操作，同时严格隔离前台调用的一次性交互审批（永不将单次前台授权泄漏给后台回调）。长时间同步执行的 JavaScript 仍按模块串行运行。
 
 同一包中的 Cordis 模块可以使用 `ctx.on()` 或 `ctx.once()` 订阅前台和后台工作流事件，包括 `workflow/start`、`workflow/phase`、`workflow/log`、`workflow/agent-start`、`workflow/agent-end` 和 `workflow/end`。跨模块监听器在模块初始化时注册，随会话保留。首次调用该模块的命令或工具时启动监听，允许 hooks 的包也可以在会话启动时初始化监听器。事件通过会话内的有界队列投递，携带运行标识、元数据及进度或状态数据。后台进度文本可从持久输出继续读取。
 
@@ -464,14 +467,10 @@ Cordis 代码可用 `ctx.jobs.list(owner)` 列出近期任务、用 `get(id, own
 
 `subagent` 的 `maxActiveSubagents` 为整棵树设定并发上限，默认为八个。新委派与向空闲 Cordis 子代理发送收件箱消息（含重启恢复）都遵循该树配额；树配额已满时，空闲子代理的收件箱消息会保持待投递状态，待其他子代理结算释放名额后按投递顺序自动唤醒，`waitForTreeWork()` 会持续等待至所有延迟唤醒的后代一并完成。`capacityOf()` 提供当前调用开始时的树内占用和上限，并计入同次调用发起且尚未结束的委派。Cordis 子代理可以继续委派。`maxDepth` 校验从根会话起的绝对深度，`maxDepth: 0` 拒绝启动，`resolveMaxDepth()` 读取包配置的深度设置。[DeepSeek Harness Subagent Service](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/subagent/subagent)
 
-## 尚未适配的宿主语义
+## 边界说明
 
-Codex 的设备验证交互、原生 rollout 限额与调度策略暂缓适配，账号连接器（`.app.json` / `apps`）不在兼容范围内。
-
-Claude 的 evals、用户和托管设置（含对应的 `ConfigChange`）、项目设置中的权限及环境变量、`userConfig` 表单和凭据存储、workflow 云端运行与用量限制暂停，以及团队共享任务列表仍需适配。Worktree 的顶层会话入口、远端刷新和原宿主清理策略仍有差异。Claude 用户及管理指令和工作区外部导入授权仍需适配。Windows PowerShell 的会话环境继承仍有差异。Claude 技能的 shell 展开使用 Agena 的前台执行和输出预算，批次以展开开始时的工作目录为基准。MCP 技能通过会话工具读取，合并到统一技能目录、斜杠命令和版本授权管理仍需适配。
-
-DeepSeek Harness 的后台回调主动执行工具、进程和网络操作还需要相应的会话权限。`agentTeams` 等协同服务，以及涉及子进程、原始网络与宿主机系统的 Node.js API 仍需适配。直接启动原宿主 CLI 或连接其专有 RPC 的插件脚本需要相应的协议桥。
-
-MCP 异步 Tasks 仍缺跨进程恢复和完整进度展示。
+- 直接拉起上游原生 CLI 二进制（`codex` / `claude` / `dsh`）或连接上游专有本地 IPC/云端托管接口的插件脚本仍依赖对应上游服务本身；Agena 仅在本地会话与安全沙盒边界内提供等价宿主能力。
+- Claude 插件内联 `settings.json` 中的非标准实验项与云端托管 workflow 执行器不在本地离线运行时范围内；本地 workflow、evals、四层设置、工作副本和团队任务均在 Agena 本地完整支持。
+- Claude 技能的 shell 展开沿用 Agena 的前台沙盒执行和输出预算，批次以展开开始时的工作目录为基准。
 
 [Agent Plugins 规范](https://agent-plugins.org/specification) · [Claude Code 插件格式](https://code.claude.com/docs/en/plugins/manifest-reference) · [Claude Code Hooks](https://code.claude.com/docs/en/hooks) · [Claude Code Mods](https://code.claude.com/docs/en/plugins/mods/create) · [DeepSeek Harness CLI](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/cli/README.md)

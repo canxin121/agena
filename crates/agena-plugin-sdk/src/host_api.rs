@@ -1569,6 +1569,8 @@ mod host_session_scope_tests {
             is_subagent: false,
             agent_name: None,
             agent_status: None,
+            team_name: None,
+            task_list_id: None,
             created_at: chrono::DateTime::<chrono::Utc>::from_timestamp_millis(0).unwrap(),
             updated_at: chrono::DateTime::<chrono::Utc>::from_timestamp_millis(0).unwrap(),
             message_count: 0,

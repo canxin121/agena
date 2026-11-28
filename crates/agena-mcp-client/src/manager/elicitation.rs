@@ -259,9 +259,20 @@ impl ClientInput {
 
 pub(super) async fn request(
     server: &ConnectedServer,
+    request: ClientRequest,
+    handler: Option<&dyn McpElicitationHandler>,
+    continuation_started: &mut bool,
+) -> Result<ServerResult, RequestError> {
+    request_with_progress(server, request, handler, continuation_started, None, None).await
+}
+
+pub(super) async fn request_with_progress(
+    server: &ConnectedServer,
     mut request: ClientRequest,
     handler: Option<&dyn McpElicitationHandler>,
     continuation_started: &mut bool,
+    progress_callback: Option<std::sync::Arc<dyn Fn(super::tasks::McpProgressUpdate) + Send + Sync>>,
+    mut retained_guards: Option<&mut Vec<super::tasks::ProgressGuard>>,
 ) -> Result<ServerResult, RequestError> {
     let mut state_only_rounds = 0;
     for round in 0..DEFAULT_MRTR_MAX_ROUNDS {
@@ -270,11 +281,28 @@ pub(super) async fn request(
                 server
                     .peer
                     .read_resource_once_with(request.params, |request| {
-                        exchange(server, request, handler, continuation_started)
+                        exchange_with_progress(
+                            server,
+                            request,
+                            handler,
+                            continuation_started,
+                            progress_callback.clone(),
+                            None,
+                        )
                     })
                     .await?
             }
-            request => exchange(server, request, handler, continuation_started).await?,
+            request => {
+                exchange_with_progress(
+                    server,
+                    request,
+                    handler,
+                    continuation_started,
+                    progress_callback.clone(),
+                    retained_guards.as_deref_mut(),
+                )
+                .await?
+            }
         };
         let required = match response {
             ServerResult::InputRequiredResult(required) => InputRound {
@@ -475,14 +503,16 @@ async fn continuation_input(
     }
 }
 
-async fn exchange(
+async fn exchange_with_progress(
     server: &ConnectedServer,
     mut request: ClientRequest,
     handler: Option<&dyn McpElicitationHandler>,
     continuation_started: &mut bool,
+    progress_callback: Option<std::sync::Arc<dyn Fn(super::tasks::McpProgressUpdate) + Send + Sync>>,
+    retained_guards: Option<&mut Vec<super::tasks::ProgressGuard>>,
 ) -> Result<ServerResult, ServiceError> {
     let Some(handler) = handler else {
-        return send(&server.peer, request).await;
+        return send_with_progress(server, request, progress_callback, retained_guards).await;
     };
     let (sender, incoming) = mpsc::channel::<Incoming>(8);
     request
@@ -493,7 +523,7 @@ async fn exchange(
         Some(handler),
         None,
         incoming,
-        send(&server.peer, request),
+        send_with_progress(server, request, progress_callback, retained_guards),
         continuation_started,
     )
     .await
@@ -508,6 +538,42 @@ pub(super) async fn send(
         .await?;
     let mut pending = PendingRequest {
         peer: peer.clone(),
+        id: Some(request.id.clone()),
+    };
+    let result = request.await_response().await;
+    pending.id = None;
+    result
+}
+
+pub(super) async fn send_with_progress(
+    server: &ConnectedServer,
+    request: ClientRequest,
+    progress_callback: Option<std::sync::Arc<dyn Fn(super::tasks::McpProgressUpdate) + Send + Sync>>,
+    retained_guards: Option<&mut Vec<super::tasks::ProgressGuard>>,
+) -> Result<ServerResult, ServiceError> {
+    let mut options = PeerRequestOptions::no_options();
+    if progress_callback.is_some() {
+        options.reset_timeout_on_progress = true;
+    }
+    let request = server
+        .peer
+        .send_cancellable_request(request, options)
+        .await?;
+    let _local_guard = if let Some(callback) = progress_callback {
+        let guard = server
+            .events
+            .register_progress(&request.progress_token, callback);
+        if let Some(guards) = retained_guards {
+            guards.push(guard);
+            None
+        } else {
+            Some(guard)
+        }
+    } else {
+        None
+    };
+    let mut pending = PendingRequest {
+        peer: server.peer.clone(),
         id: Some(request.id.clone()),
     };
     let result = request.await_response().await;

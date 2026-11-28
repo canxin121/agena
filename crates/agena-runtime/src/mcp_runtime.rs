@@ -113,6 +113,9 @@ pub async fn build_mcp_manager_with_state(
         }
     }
     while connections.join_next().await.is_some() {}
+    if let Err(error) = manager.recover_persisted_tasks().await {
+        tracing::warn!(target: "agena::mcp", %error, "failed to recover persisted MCP async tasks");
+    }
     if config.runtime.reconnect.enabled {
         manager.start_reconnect_supervisor(ReconnectPolicy::new(
             std::time::Duration::from_millis(config.runtime.reconnect.initial_delay_ms),

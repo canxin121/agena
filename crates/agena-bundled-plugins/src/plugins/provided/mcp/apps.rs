@@ -546,10 +546,20 @@ impl McpPlugin {
                     task.observe(info);
                 }
             };
+            let task_for_progress = task.clone();
+            let notification_progress =
+                std::sync::Arc::new(move |update: agena_mcp_client::McpProgressUpdate| {
+                    task_for_progress.observe_progress(
+                        update.progress,
+                        update.total,
+                        update.message,
+                    );
+                });
             let observer = McpTaskObserver {
                 legacy_ttl_ms: task.legacy_ttl_ms(),
                 cancellation: task.cancellation(),
                 progress: &progress,
+                notification_progress: Some(notification_progress),
                 view: Some(&view),
             };
             connection.manager.call_tool_observed(&input.server, &input.name, arguments, self, &observer).await

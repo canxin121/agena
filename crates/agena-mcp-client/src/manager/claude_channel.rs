@@ -316,6 +316,7 @@ mod tests {
             let connection = Arc::new(ConnectedServer {
                 peer_id: Uuid::new_v4(),
                 name: "fixture".into(),
+                transport: agena_domain::mcp_connections::McpTaskTransportKind::Stdio,
                 peer: running.peer().clone(),
                 running: Mutex::new(Some(running)),
                 events,

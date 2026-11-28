@@ -172,3 +172,20 @@ pub async fn clear_mcp_connection_auth(
     )
     .await
 }
+pub async fn list_mcp_tasks(
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, ServerError> {
+    json_http(state.application().mcp_tasks()).await
+}
+pub async fn resume_mcp_task(
+    State(state): State<AppState>,
+    Path(local_id): Path<String>,
+) -> Result<impl IntoResponse, ServerError> {
+    json_http(state.application().resume_mcp_task(local_id)).await
+}
+pub async fn cancel_mcp_task(
+    State(state): State<AppState>,
+    Path(local_id): Path<String>,
+) -> Result<impl IntoResponse, ServerError> {
+    json_http(state.application().cancel_mcp_task(local_id)).await
+}

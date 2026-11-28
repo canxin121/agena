@@ -38,6 +38,39 @@ impl Application {
             })
     }
 
+    pub async fn mcp_tasks(&self) -> Result<McpTaskListResponse, ApplicationError> {
+        let Some(manager) = self.runtime_control().mcp_connection_manager() else {
+            return Ok(McpTaskListResponse::default());
+        };
+        let tasks = manager
+            .list_persisted_tasks()
+            .await
+            .map_err(mcp_transport_error)?;
+        Ok(McpTaskListResponse { tasks })
+    }
+
+    pub async fn resume_mcp_task(
+        &self,
+        local_id: String,
+    ) -> Result<McpPersistedTask, ApplicationError> {
+        let manager = self.mcp_live_manager()?;
+        manager
+            .resume_persisted_task(local_id.trim(), None)
+            .await
+            .map_err(mcp_transport_error)
+    }
+
+    pub async fn cancel_mcp_task(
+        &self,
+        local_id: String,
+    ) -> Result<McpPersistedTask, ApplicationError> {
+        let manager = self.mcp_live_manager()?;
+        manager
+            .cancel_persisted_task(local_id.trim())
+            .await
+            .map_err(mcp_transport_error)
+    }
+
     pub async fn mcp_connections(&self) -> Result<McpConnectionCatalog, ApplicationError> {
         let store = self.mcp_connection_store()?;
         let mut catalog = self

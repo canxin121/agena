@@ -2,7 +2,8 @@
 
 use agena_api::mcp_connections::{
     McpCapabilityPage, McpConnectionCatalog, McpConnectionDetail, McpConnectionScope,
-    McpImportPreview, McpImportResult, McpMutationResult, McpOAuthStart, McpTestResult,
+    McpImportPreview, McpImportResult, McpMutationResult, McpOAuthStart, McpPersistedTask,
+    McpTaskListResponse, McpTestResult,
 };
 use serde_json::{Value, json};
 
@@ -245,6 +246,44 @@ impl AgenaClient {
             &[],
         )
         .await
+    }
+
+    pub async fn list_mcp_tasks(&self) -> Result<McpTaskListResponse, ClientError> {
+        let url = self.endpoint("/api/v1/mcp/tasks");
+        let response = self.send_request(reqwest::Method::GET, url, None, None).await?;
+        self.parse_json(response).await
+    }
+
+    pub async fn resume_mcp_task(&self, local_id: &str) -> Result<McpPersistedTask, ClientError> {
+        let mut url = self.endpoint("/api/v1/mcp/tasks");
+        {
+            let mut path = url
+                .path_segments_mut()
+                .expect("HTTP endpoint supports path segments");
+            path.push(local_id);
+            path.push("resume");
+        }
+        let body = json!({});
+        let response = self
+            .send_request(reqwest::Method::POST, url, Some(&body), None)
+            .await?;
+        self.parse_json(response).await
+    }
+
+    pub async fn cancel_mcp_task(&self, local_id: &str) -> Result<McpPersistedTask, ClientError> {
+        let mut url = self.endpoint("/api/v1/mcp/tasks");
+        {
+            let mut path = url
+                .path_segments_mut()
+                .expect("HTTP endpoint supports path segments");
+            path.push(local_id);
+            path.push("cancel");
+        }
+        let body = json!({});
+        let response = self
+            .send_request(reqwest::Method::POST, url, Some(&body), None)
+            .await?;
+        self.parse_json(response).await
     }
 
     pub async fn complete_mcp_authorization(

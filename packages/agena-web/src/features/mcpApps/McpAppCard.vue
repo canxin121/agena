@@ -10,8 +10,12 @@ import McpAppDownloadPrompt from './McpAppDownloadPrompt.vue'
 import McpAppMediaPreview from './McpAppMediaPreview.vue'
 import McpAppUserPrompt from './McpAppUserPrompt.vue'
 import {
-  callMcpApp, readMcpApp, watchMcpAppCatalog,
-  type McpAppCatalog, type McpAppDocument, type McpAppViewPrompt,
+  callMcpApp,
+  readMcpApp,
+  watchMcpAppCatalog,
+  type McpAppCatalog,
+  type McpAppDocument,
+  type McpAppViewPrompt,
 } from './api'
 import { mcpAppContainerDimensions, mcpAppStyleVariables } from './hostContext'
 import { resolveMcpAppMessageContent } from './media'
@@ -53,6 +57,14 @@ const phase = ref<'closed' | 'loading' | 'permissions' | 'proxy' | 'initialize' 
   'closed',
 )
 const failure = ref('')
+const taskProgress = ref<{ progress?: number; total?: number; message?: string } | null>(null)
+const taskProgressPercent = computed(() => {
+  const current = taskProgress.value
+  if (!current || typeof current.progress !== 'number' || typeof current.total !== 'number' || current.total <= 0) {
+    return null
+  }
+  return Math.max(0, Math.min(100, Math.round((current.progress / current.total) * 100)))
+})
 const height = ref(300)
 const mode = ref<McpAppMode>('inline')
 const action = shallowRef<{ id: RpcId; request: McpAppAction }>()
@@ -75,6 +87,7 @@ let viewTools: ReturnType<typeof exposeMcpAppViewTools> | undefined
 let guestTools: { listChanged: boolean } | undefined
 let guestTaskExtension = false
 const requests = new Map<string | number, AbortController>()
+const activeProgressTokens = new Map<string | number, { token: string | number; lastSentAt: number }>()
 let timer: ReturnType<typeof setTimeout> | undefined
 let themeObserver: MutationObserver | undefined
 let sizeObserver: ResizeObserver | undefined
@@ -203,7 +216,12 @@ function watchCatalog(snapshot: McpAppDocument, catalog: McpAppCatalog, after: s
     const deadline = setTimeout(() => controller.abort(), 45_000)
     try {
       const result = await watchMcpAppCatalog(
-        props.sessionId, props.partId, snapshot.revision, catalog, after, controller.signal,
+        props.sessionId,
+        props.partId,
+        snapshot.revision,
+        catalog,
+        after,
+        controller.signal,
       )
       if (!current()) return
       if (result.revision !== after) notify(`notifications/${catalog}/list_changed`, {})
@@ -248,6 +266,8 @@ function reset() {
   logWindow = 0
   logCount = 0
   clearAction()
+  taskProgress.value = null
+  activeProgressTokens.clear()
   approvedCsp.value = undefined
   approvedPermissions.value = undefined
 }
@@ -609,27 +629,38 @@ async function receive(event: MessageEvent) {
   const controller = new AbortController()
   requests.set(id, controller)
   const longRunning =
-    method === 'tools/call' || method === 'tasks/result' ||
-    method === 'resources/read' || method === 'sampling/createMessage'
+    method === 'tools/call' ||
+    method === 'tasks/result' ||
+    method === 'resources/read' ||
+    method === 'sampling/createMessage'
   const deadline = setTimeout(() => controller.abort(), longRunning ? 300_000 : 45_000)
   const current = () =>
-    requests.get(id) === controller &&
-    phase.value === 'ready' &&
-    openedScope === sessionRoutingScope()
+    requests.get(id) === controller && phase.value === 'ready' && openedScope === sessionRoutingScope()
   const progressToken = longRunning ? mcpAppProgressToken(params._meta) : undefined
+  if (progressToken !== undefined) {
+    activeProgressTokens.set(id, { token: progressToken, lastSentAt: Date.now() })
+  }
   let progress = 0
-  const heartbeat = progressToken === undefined ? undefined : setInterval(() => {
-    if (current() && !controller.signal.aborted) {
-      notify('notifications/progress', { progressToken, progress: ++progress })
-    }
-  }, 10_000)
+  const heartbeat =
+    progressToken === undefined
+      ? undefined
+      : setInterval(() => {
+          const tracked = activeProgressTokens.get(id)
+          if (current() && !controller.signal.aborted && (!tracked || Date.now() - tracked.lastSentAt >= 9_500)) {
+            notify('notifications/progress', { progressToken, progress: ++progress })
+            if (tracked) tracked.lastSentAt = Date.now()
+          }
+        }, 10_000)
   try {
     const work = serverRequest
       ? viewTools?.requestServer(serverRequest, controller.signal)
       : request && callMcpApp(props.sessionId, props.partId, snapshot.revision, request, controller.signal)
     if (!work) throw new Error(t('chat.mcpApp.unavailable'))
     const result = await work
-    if (current()) send({ id, result })
+    if (current()) {
+      observeTaskProgress(method, result)
+      send({ id, result })
+    }
   } catch (error) {
     if (current()) {
       const code = error instanceof ApiError && error.status === 400 ? -32602 : -32000
@@ -638,7 +669,37 @@ async function receive(event: MessageEvent) {
   } finally {
     clearInterval(heartbeat)
     clearTimeout(deadline)
+    activeProgressTokens.delete(id)
     if (requests.get(id) === controller) requests.delete(id)
+  }
+}
+
+function observeTaskProgress(method: string, result: unknown) {
+  if (method !== 'tasks/get' && method !== 'tasks/cancel') return
+  if (!record(result)) return
+  const status = typeof result.status === 'string' ? result.status : undefined
+  if (method === 'tasks/cancel' || status === 'completed' || status === 'failed' || status === 'cancelled') {
+    taskProgress.value = null
+    return
+  }
+  const progressValue =
+    typeof result.progress === 'number' && Number.isFinite(result.progress) ? result.progress : undefined
+  const totalValue = typeof result.total === 'number' && Number.isFinite(result.total) ? result.total : undefined
+  const message =
+    (typeof result.progressMessage === 'string' && result.progressMessage.trim()) ||
+    (typeof result.statusMessage === 'string' && result.statusMessage.trim()) ||
+    undefined
+  if (progressValue === undefined && !message) return
+  taskProgress.value = { progress: progressValue, total: totalValue, message }
+  if (progressValue !== undefined) {
+    const now = Date.now()
+    for (const tracked of activeProgressTokens.values()) {
+      const payload: Record<string, unknown> = { progressToken: tracked.token, progress: progressValue }
+      if (totalValue !== undefined) payload.total = totalValue
+      if (message) payload.message = message
+      notify('notifications/progress', payload)
+      tracked.lastSentAt = now
+    }
   }
 }
 
@@ -767,6 +828,28 @@ onBeforeUnmount(() => {
       :prompt="prompts[0].prompt"
       @answer="answerPrompt"
     />
+    <div
+      v-if="taskProgress && phase === 'ready'"
+      class="flex shrink-0 items-center gap-2 border-t px-2 py-1 text-xs text-muted-foreground"
+      role="status"
+      data-mcp-app-task-progress
+    >
+      <span v-if="taskProgress.message" class="min-w-0 flex-1 truncate">{{ taskProgress.message }}</span>
+      <div
+        v-if="taskProgressPercent !== null"
+        class="h-1.5 w-24 shrink-0 overflow-hidden rounded-full bg-muted"
+        role="progressbar"
+        :aria-valuenow="taskProgressPercent"
+        aria-valuemin="0"
+        aria-valuemax="100"
+      >
+        <div class="h-full bg-primary transition-all" :style="{ width: `${taskProgressPercent}%` }" />
+      </div>
+      <span v-if="taskProgressPercent !== null" class="shrink-0 tabular-nums">{{ taskProgressPercent }}%</span>
+      <span v-else-if="taskProgress.progress !== undefined" class="shrink-0 tabular-nums">{{
+        taskProgress.progress
+      }}</span>
+    </div>
     <iframe
       v-if="app && phase !== 'permissions'"
       v-show="phase === 'ready' || phase === 'closing'"

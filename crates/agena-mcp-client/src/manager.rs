@@ -61,7 +61,7 @@ pub use tool_loading::{
     MCP_TOOL_LOADER, McpOnDemandConfig, McpOnDemandScope, McpOnDemandSelection, McpOnDemandServer,
 };
 mod tasks;
-pub use tasks::{McpTaskObserver, McpTaskViewInputs};
+pub use tasks::{McpProgressUpdate, McpTaskObserver, McpTaskViewInputs};
 pub use claude_channel::{ClaudeChannelEvent, ClaudeChannelPeer, ClaudeChannelStream};
 pub use elicitation::{McpElicitationHandler, respond_to_app_sampling, respond_to_app_tool_inputs};
 pub use probe::{McpProbeOptions, McpProbeResult};
@@ -570,6 +570,7 @@ struct ServerEventState {
     tool_refresh_state: AtomicU8,
     shutdown: CancellationToken,
     tasks: tasks::TaskRegistry,
+    progress: tasks::ProgressRegistry,
     observations: Option<watch::Sender<u64>>,
     claude_channel: claude_channel::ChannelEvents,
 }
@@ -670,6 +671,25 @@ impl ClientHandler for AgenaMcpClientHandler {
         self.events
             .resource_generation
             .fetch_add(1, Ordering::Relaxed);
+    }
+
+    async fn on_progress(
+        &self,
+        params: rmcp::model::ProgressNotificationParam,
+        _context: NotificationContext<RoleClient>,
+    ) {
+        let message = params
+            .message
+            .map(|text| self.redactions.text(text).chars().take(512).collect::<String>())
+            .filter(|text| !text.is_empty());
+        self.events.progress.dispatch(
+            &params.progress_token,
+            tasks::McpProgressUpdate {
+                progress: params.progress,
+                total: params.total,
+                message,
+            },
+        );
     }
 }
 
@@ -796,6 +816,7 @@ impl AgenaMcpClientHandler {
 pub struct ConnectedServer {
     peer_id: Uuid,
     name: String,
+    transport: agena_domain::mcp_connections::McpTaskTransportKind,
     peer: Peer<RoleClient>,
     running: Mutex<Option<RunningClient>>,
     events: Arc<ServerEventState>,
@@ -814,6 +835,7 @@ impl ConnectedServer {
         Arc::new(Self {
             peer_id: self.peer_id,
             name: self.name.clone(),
+            transport: self.transport,
             peer,
             running: Mutex::new(None),
             events: self.events.clone(),
@@ -1311,6 +1333,10 @@ impl McpConnectionManager {
             request_timeout,
             redactions.clone(),
         );
+        let transport_kind = match &spec {
+            ServerSpec::Stdio { .. } => agena_domain::mcp_connections::McpTaskTransportKind::Stdio,
+            ServerSpec::Http { .. } => agena_domain::mcp_connections::McpTaskTransportKind::Http,
+        };
         let connection = self.open_transport(name, spec, client_handler, plugin_scoped);
         let started_at = tokio::time::Instant::now();
         let (running, network_target) =
@@ -1402,6 +1428,7 @@ impl McpConnectionManager {
         let connected = Arc::new(ConnectedServer {
             peer_id: Uuid::new_v4(),
             name: name.to_owned(),
+            transport: transport_kind,
             peer,
             running: Mutex::new(Some(running)),
             events,
@@ -1767,7 +1794,20 @@ impl McpConnectionManager {
         observer: &McpTaskObserver<'_>,
     ) -> McpResult<CallToolResult> {
         self.call_tool_on_peer(server, tool, arguments, Some(handler), Some(observer))
-            .await.map(|(result, _)| result)
+            .await
+            .map(|(result, _)| result)
+    }
+
+    pub async fn call_tool_observed_with_peer(
+        &self,
+        server: &str,
+        tool: &str,
+        arguments: Option<Value>,
+        handler: Option<&dyn McpElicitationHandler>,
+        observer: Option<&McpTaskObserver<'_>>,
+    ) -> McpResult<(CallToolResult, Uuid)> {
+        self.call_tool_on_peer(server, tool, arguments, handler, observer)
+            .await
     }
 
     async fn call_tool_on_peer(
@@ -1790,9 +1830,13 @@ impl McpConnectionManager {
         if let Some(arguments) = value_to_json_object(arguments).await? {
             params.arguments = Some(arguments);
         }
+        let persistence = self.task_persistence();
         let mut call = tasks::ToolCall::default();
         let work = async {
-            let error = match call.run(&server, params.clone(), handler, observer).await {
+            let error = match call
+                .run(&server, params.clone(), handler, observer, Some(&persistence))
+                .await
+            {
                 Ok(result) => return Ok((Arc::clone(&server), result)),
                 Err(error) => error,
             };
@@ -1809,7 +1853,10 @@ impl McpConnectionManager {
                     tool: tool.to_owned(),
                 });
             }
-            let result = call.run(&fresh, params, handler, observer).await.map_err(|error| {
+            let result = call
+                .run(&fresh, params, handler, observer, Some(&persistence))
+                .await
+                .map_err(|error| {
                 if !call.continuation_started && error.http_auth_rejected() {
                     McpError::Auth("MCP server rejected the refreshed credentials".into())
                 } else {
@@ -2960,7 +3007,7 @@ fn convert_tool_descriptor(tool: Tool) -> ToolDescriptor {
     }
 }
 
-fn convert_call_tool_result(result: rmcp::model::CallToolResult) -> CallToolResult {
+pub(super) fn convert_call_tool_result(result: rmcp::model::CallToolResult) -> CallToolResult {
     CallToolResult {
         content: result
             .content

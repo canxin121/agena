@@ -98,6 +98,7 @@ impl McpPlugin {
         &self,
         context: &ToolInvokeContext<'_>,
         input: &CallToolInput,
+        sink: Option<&agena_plugin_host::sdk::ToolStreamSink>,
     ) -> SdkResult<Option<ToolInvokeOutput>> {
         let scope = current_on_demand_scope();
         let Some(server) = self
@@ -178,7 +179,7 @@ impl McpPlugin {
                 error
             }
         })?;
-        self.call_remote_tool(context, &manager, input, &input.name)
+        self.call_remote_tool(context, &manager, input, &input.name, sink)
             .await
             .map(Some)
     }

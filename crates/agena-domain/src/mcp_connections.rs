@@ -193,3 +193,71 @@ pub struct McpPromptGetRequest {
     #[serde(default)]
     pub arguments: serde_json::Map<String, Value>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum McpTaskTransportKind {
+    Stdio,
+    Http,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum McpPersistedTaskStatus {
+    Working,
+    InputRequired,
+    Completed,
+    Failed,
+    Cancelled,
+    Interrupted,
+}
+
+impl McpPersistedTaskStatus {
+    pub const fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::Failed | Self::Cancelled | Self::Interrupted
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct McpPersistedTask {
+    pub local_id: String,
+    pub server: String,
+    /// Internal MCP server task identifier; cleared before public projection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_task_id: Option<String>,
+    pub tool_name: String,
+    pub transport: McpTaskTransportKind,
+    pub protocol: String,
+    pub status: McpPersistedTaskStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll_interval_ms: Option<u64>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl McpPersistedTask {
+    /// Return a sanitized projection that never leaks raw server task IDs.
+    pub fn public_view(&self) -> Self {
+        let mut copy = self.clone();
+        copy.server_task_id = None;
+        copy
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct McpTaskListResponse {
+    pub tasks: Vec<McpPersistedTask>,
+}

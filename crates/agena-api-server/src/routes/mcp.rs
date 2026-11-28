@@ -101,5 +101,14 @@ pub(super) fn routes() -> Router<AppState> {
             "/api/v1/mcp-connections/{id}/auth",
             axum::routing::delete(rest::clear_mcp_connection_auth),
         )
+        .route("/api/v1/mcp/tasks", get(rest::list_mcp_tasks))
+        .route(
+            "/api/v1/mcp/tasks/{local_id}/resume",
+            post(rest::resume_mcp_task),
+        )
+        .route(
+            "/api/v1/mcp/tasks/{local_id}/cancel",
+            post(rest::cancel_mcp_task),
+        )
         .route("/plugin-rpc/{plugin_id}", post(rest::plugin_rpc))
 }

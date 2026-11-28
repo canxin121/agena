@@ -31,9 +31,10 @@ pub use manager::{ClaudeChannelEvent, ClaudeChannelPeer, ClaudeChannelStream};
 pub use manager::{
     ConnectedServer, HttpAuth, McpConnectionManager, McpConnectionObservation, McpManagedConnection,
     McpCredentialConflict, McpCredentialState, McpElicitationHandler, McpHttpTransport,
-    McpProbeOptions, McpProbeResult, McpSandboxContext, McpServerAuthMode, McpServerStatus,
-    McpToolPolicy, McpToolRisk, ReconnectPolicy, ScopedPluginServer, ScopedPluginServerResolver,
-    ScopedPluginTimeouts, ServerSpec, StdioResourceDeclarations, TokenStore,
+    McpProbeOptions, McpProbeResult, McpProgressUpdate, McpSandboxContext, McpServerAuthMode,
+    McpServerStatus, McpToolPolicy, McpToolRisk, ReconnectPolicy, ScopedPluginServer,
+    ScopedPluginServerResolver, ScopedPluginTimeouts, ServerSpec, StdioResourceDeclarations,
+    TokenStore,
 };
 pub use manager::{
     MCP_TOOL_LOADER, McpOnDemandConfig, McpOnDemandScope, McpOnDemandSelection, McpOnDemandServer,

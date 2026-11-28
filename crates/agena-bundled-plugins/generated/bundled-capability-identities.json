@@ -2101,7 +2101,7 @@
             "mcp",
             "mutate"
           ],
-          "definition_identity": "8f8af3b172dc0a38e49f64908e47758c5774de3d6114b9257a961109560fa706",
+          "definition_identity": "c91642c96070ad193094c56f9610b89a5ed9c51093a5129021a58477c309c7dc",
           "input_schema_sha256": "d752ab91aaa80a5b210e5bfece6fac14064722364eac340dadba0d5f41ed0a4e",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
@@ -2122,6 +2122,7 @@
       "hooks": [
         "init",
         "tool.invoke",
+        "tool.invoke.stream",
         "tool.definition"
       ],
       "conditional": "runtime:mcp-manager"

@@ -193,6 +193,25 @@ impl McpAppServerTask {
             .or_else(|| self.port.initial())
             .expect("a published task has a seed");
         let mut info = self.public_info(source);
+        if let Some(latest) = self.port.latest_progress() {
+            info["progress"] = json!(latest.progress);
+            if let Some(total) = latest.total {
+                info["total"] = json!(total);
+            }
+            if let Some(message) = latest.message
+                && !message.is_empty()
+            {
+                if info
+                    .get("statusMessage")
+                    .and_then(Value::as_str)
+                    .is_none_or(str::is_empty)
+                {
+                    info["statusMessage"] = json!(message);
+                } else {
+                    info["progressMessage"] = json!(message);
+                }
+            }
+        }
         if self.protocol.extension() {
             info["resultType"] = json!("complete");
         }

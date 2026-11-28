@@ -576,6 +576,7 @@ impl McpPlugin {
         tags(execute, mcp, mutate),
         name = "tools.call",
         summary = "Call one discovered MCP tool.",
+        stream = invoke_tools_call_stream,
         translations(
             locale("zh-CN", summary = "调用一个已发现的 MCP 工具。"),
             locale("zh-TW", summary = "呼叫一個已探索的 MCP 工具。"),
@@ -593,6 +594,24 @@ impl McpPlugin {
         &self,
         context: &ToolInvokeContext<'_>,
         input: &CallToolInput,
+    ) -> SdkResult<ToolInvokeOutput> {
+        self.run_tools_call(context, input, None).await
+    }
+
+    async fn invoke_tools_call_stream(
+        &self,
+        context: &ToolInvokeContext<'_>,
+        input: &CallToolInput,
+        sink: agena_plugin_host::sdk::ToolStreamSink,
+    ) -> SdkResult<ToolInvokeOutput> {
+        self.run_tools_call(context, input, Some(&sink)).await
+    }
+
+    async fn run_tools_call(
+        &self,
+        context: &ToolInvokeContext<'_>,
+        input: &CallToolInput,
+        sink: Option<&agena_plugin_host::sdk::ToolStreamSink>,
     ) -> SdkResult<ToolInvokeOutput> {
         let app_task = agena_plugin_host::sdk::host_api::current_host_callback_context()
             .and_then(|context| context.mcp_app)
@@ -612,7 +631,7 @@ impl McpPlugin {
         if let Some(connection) = connection {
             return self.call_app_tool(input, connection, app_task.as_ref()).await;
         }
-        if let Some(output) = self.invoke_on_demand_tool(context, input).await? {
+        if let Some(output) = self.invoke_on_demand_tool(context, input, sink).await? {
             return Ok(output);
         }
         let name = input.name.trim();
@@ -622,7 +641,8 @@ impl McpPlugin {
             ));
         }
         let manager = self.authorize_server(&input.server).await?;
-        self.call_remote_tool(context, &manager, input, name).await
+        self.call_remote_tool(context, &manager, input, name, sink)
+            .await
     }
 
     async fn call_remote_tool(
@@ -631,6 +651,7 @@ impl McpPlugin {
         manager: &McpConnectionManager,
         input: &CallToolInput,
         name: &str,
+        sink: Option<&agena_plugin_host::sdk::ToolStreamSink>,
     ) -> SdkResult<ToolInvokeOutput> {
         let descriptor = self
             .model_tool_descriptor(manager, &input.server, name)
@@ -671,20 +692,108 @@ impl McpPlugin {
         let manager = setup
             .as_ref()
             .map_or(manager, |setup| setup.manager.as_ref());
-        let (mut result, peer_id) = manager
-            .call_tool_with_peer(
-                &input.server,
-                name,
-                empty_object_to_none(input.arguments.clone()),
-                Some(self),
-            )
-            .await
-            .map_err(|err| {
+        let (mut result, peer_id) = if let Some(sink) = sink {
+            let (tx, mut rx) =
+                tokio::sync::mpsc::unbounded_channel::<Option<agena_domain::DocumentMutation>>();
+            let call_fut = async move {
+                let tool_label = name.to_owned();
+                let task_tx = tx.clone();
+                let task_step = std::sync::atomic::AtomicU64::new(0);
+                let task_progress = move |task| {
+                    let completed =
+                        task_step.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    let info = serde_json::to_value(task).unwrap_or_default();
+                    let status = info["status"].as_str().unwrap_or("working");
+                    let phase = info["statusMessage"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|msg| !msg.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("MCP task ({tool_label}): {status}"))
+                        .chars()
+                        .take(256)
+                        .collect();
+                    let _ = task_tx.send(Some(agena_domain::DocumentMutation::Progress {
+                        block_id: "mcp-progress".into(),
+                        phase,
+                        completed,
+                        total: None,
+                        unit: Some("updates".into()),
+                    }));
+                };
+                let notify_tx = tx.clone();
+                let notify_label = name.to_owned();
+                let notify_progress = std::sync::Arc::new(
+                    move |update: agena_mcp_client::McpProgressUpdate| {
+                        let (completed, total, unit) =
+                            normalize_mcp_progress(update.progress, update.total);
+                        let phase = update
+                            .message
+                            .filter(|msg| !msg.trim().is_empty())
+                            .unwrap_or_else(|| format!("Running {notify_label}"))
+                            .chars()
+                            .take(256)
+                            .collect();
+                        let _ = notify_tx.send(Some(agena_domain::DocumentMutation::Progress {
+                            block_id: "mcp-progress".into(),
+                            phase,
+                            completed,
+                            total,
+                            unit,
+                        }));
+                    },
+                );
+                let observer = agena_mcp_client::manager::McpTaskObserver {
+                    legacy_ttl_ms: None,
+                    cancellation: &context.cancellation,
+                    progress: &task_progress,
+                    notification_progress: Some(notify_progress),
+                    view: None,
+                };
+                let outcome = manager
+                    .call_tool_observed_with_peer(
+                        &input.server,
+                        name,
+                        empty_object_to_none(input.arguments.clone()),
+                        Some(self),
+                        Some(&observer),
+                    )
+                    .await;
+                let _ = tx.send(None);
+                outcome
+            };
+            let drain_fut = async {
+                while let Some(Some(event)) = rx.recv().await {
+                    sink.chunk(agena_plugin_host::sdk::ToolStreamChunk {
+                        stream_id: sink.stream_id().to_owned(),
+                        payload: agena_domain::ContentInput::Structured { event },
+                    })
+                    .await;
+                }
+            };
+            let (outcome, ()) = tokio::join!(call_fut, drain_fut);
+            outcome.map_err(|err| {
                 PluginError::internal(format!(
                     "mcp:{}:tool:{} call failed: {err}",
                     input.server, name
                 ))
-            })?;
+            })?
+        } else {
+            manager
+                .call_tool_with_peer(
+                    &input.server,
+                    name,
+                    empty_object_to_none(input.arguments.clone()),
+                    Some(self),
+                )
+                .await
+                .map_err(|err| {
+                    PluginError::internal(format!(
+                        "mcp:{}:tool:{} call failed: {err}",
+                        input.server, name
+                    ))
+                })?
+        };
         result.content.retain(|block| !apps::is_app_block(block));
         if app_resource_uri(&descriptor).is_none() {
             return invoke_tool_output(&input.server, name, result);
@@ -1852,6 +1961,27 @@ fn get_prompt_output(
         Default::default(),
         Vec::new(),
     ))
+}
+
+fn normalize_mcp_progress(progress: f64, total: Option<f64>) -> (u64, Option<u64>, Option<String>) {
+    let safe_progress = if progress.is_finite() && progress > 0.0 {
+        progress
+    } else {
+        0.0
+    };
+    let safe_total = total.filter(|value| value.is_finite() && *value > 0.0);
+    if let Some(total_value) = safe_total {
+        if total_value <= 1.0 && safe_progress <= 1.0 {
+            let pct = (safe_progress / total_value * 100.0)
+                .round()
+                .clamp(0.0, 100.0) as u64;
+            return (pct, Some(100), Some("%".into()));
+        }
+        let completed = safe_progress.round() as u64;
+        let total_u64 = (total_value.round() as u64).max(completed);
+        return (completed, Some(total_u64), None);
+    }
+    (safe_progress.round() as u64, None, None)
 }
 
 fn view_block_to_attachment_item(block: &agena_domain::ViewBlock) -> Option<AttachmentItem> {

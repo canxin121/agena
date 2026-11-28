@@ -38,12 +38,21 @@ pub trait McpAppLegacyTaskView: Send + Sync {
     ) -> Option<Value>;
 }
 
+/// Latest real MCP `notifications/progress` update for a server task.
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpAppTaskProgress {
+    pub progress: f64,
+    pub total: Option<f64>,
+    pub message: Option<String>,
+}
+
 struct McpAppServerTaskState {
     legacy_ttl_ms: Option<u64>,
     legacy_view: Option<Arc<dyn McpAppLegacyTaskView>>,
     may_handoff: bool,
     initial: OnceLock<Value>,
     progress: watch::Sender<Option<Value>>,
+    notification_progress: watch::Sender<Option<McpAppTaskProgress>>,
     inputs: watch::Sender<TaskInputs>,
     cancellation: CancellationToken,
 }
@@ -94,6 +103,7 @@ impl McpAppServerTaskPort {
             may_handoff,
             initial: OnceLock::new(),
             progress: watch::channel(None).0,
+            notification_progress: watch::channel(None).0,
             inputs: watch::channel(TaskInputs::default()).0,
             cancellation: CancellationToken::new(),
         }))
@@ -115,6 +125,20 @@ impl McpAppServerTaskPort {
             });
         }
         self.0.progress.send_replace(Some(task));
+    }
+
+    pub fn observe_progress(&self, progress: f64, total: Option<f64>, message: Option<String>) {
+        self.0
+            .notification_progress
+            .send_replace(Some(McpAppTaskProgress {
+                progress,
+                total,
+                message,
+            }));
+    }
+
+    pub fn latest_progress(&self) -> Option<McpAppTaskProgress> {
+        self.0.notification_progress.borrow().clone()
     }
 
     pub fn initial(&self) -> Option<&Value> {

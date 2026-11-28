@@ -23675,7 +23675,7 @@ MCP discovery and bridge tools.
 
 **Tags**: `execute` `mcp` `mutate`
 
-**Runtime**: streaming `buffered`
+**Runtime**: streaming `streaming`
 
 **Input parameters**:
 | Parameter | Type | Required | Default | Description |

@@ -550,6 +550,40 @@ impl SessionManager {
                     let remaining=max.saturating_sub(usage.total_tokens());if remaining==0{return Err(AppError::AgentBudgetExceeded("the delegated run reached its token budget".into()));}
                     let output=options.max_output_tokens.unwrap_or(u32::MAX).min(remaining.min(u32::MAX as u64) as u32);options.max_output_tokens=Some(output);crate::prompt_budget::align_output_token_overrides(&mut options.request_override,output);
                 }
+                match self
+                    .check_codex_rollout_budget(control.session, &state.config)
+                    .await
+                {
+                    imported_sampling::CodexRolloutBudgetDecision::Allow => {}
+                    imported_sampling::CodexRolloutBudgetDecision::Block(reason) => {
+                        return Err(AppError::AgentBudgetExceeded(reason));
+                    }
+                    imported_sampling::CodexRolloutBudgetDecision::Pause(reason) => {
+                        tracing::info!(session_id = control.session.get(), %reason, "pausing execution at Codex rollout budget");
+                        let executor = state.executor.clone();
+                        let input = agena_plugin_host::NotificationInput {
+                            kind: "codex_rollout_budget_paused".into(),
+                            session_id: Some(control.session.get()),
+                            title: "Codex rollout budget paused".into(),
+                            message: reason,
+                            payload: serde_json::Value::Null,
+                        };
+                        self.control_tasks.spawn(async move {
+                            executor
+                                .plugin_manager()
+                                .broadcast_imported_notification(input, |key| {
+                                    executor.plugin_is_enabled(key)
+                                })
+                                .await;
+                        });
+                        let finish = RequestId::new();
+                        persist(|| attempt.finish(finish, ExecutionPhase::Succeeded))
+                            .await
+                            .map_err(kernel_error)?;
+                        completed = true;
+                        return Ok(());
+                    }
+                }
                 let round_id=RequestId::new();
                 let round=match persist(||attempt.begin_current_round(round_id)).await{
                     Ok(receipt)=>receipt.value,

@@ -13,6 +13,19 @@ pub enum McpElicitation {
         url: String,
         elicitation_id: String,
     },
+    DeviceAuth {
+        message: String,
+        verification_uri: String,
+        user_code: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verification_uri_complete: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_in: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interval: Option<u64>,
+        #[serde(default)]
+        elicitation_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

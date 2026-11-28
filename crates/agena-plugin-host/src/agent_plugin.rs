@@ -3,11 +3,13 @@
 mod bridge;
 mod claude_channels;
 pub(crate) mod claude_mods;
+mod codex_apps;
 mod compatibility;
 mod deepseek;
 mod deepseek_commands;
 pub use deepseek_commands::{CordisFollowupBlock, decode_content_blocks};
 mod deepseek_js;
+mod evals;
 mod hooks;
 mod installation;
 mod lsp;
@@ -34,9 +36,11 @@ use agena_plugin_sdk::{
 };
 use serde_json::{Map, Value};
 
+pub use codex_apps::CodexAppConnector;
 pub use compatibility::{
     AgentPluginCompatibility, CordisDependency, CordisService, CordisServiceStatus,
 };
+pub use evals::{EvalCase, EvalSuite};
 pub(crate) use hooks::ToolProjection;
 pub use hooks::file_watch::FileWatches;
 pub use hooks::{project_claude_mod_tool_input, project_transcript_tool};
@@ -97,6 +101,7 @@ pub struct AgentPluginDescriptor {
     pub bin_dir: Option<PathBuf>,
     pub watch_paths: Vec<PathBuf>,
     pub mcp_servers: Vec<AgentPluginMcpServer>,
+    pub codex_apps: Vec<CodexAppConnector>,
     pub deepseek_managed_mcp_servers: Vec<DeepSeekManagedMcpServer>,
     deepseek_programs: Vec<Arc<deepseek_commands::Program>>,
     cordis_dependencies: Vec<CordisDependency>,
@@ -108,6 +113,7 @@ pub struct AgentPluginDescriptor {
     mod_runtime: Option<Arc<claude_mods::Mods>>,
     monitors: Vec<hooks::monitor::Monitor>,
     workflows: BTreeMap<String, workflow::Workflow>,
+    pub evals: BTreeMap<String, evals::EvalSuite>,
     commands: Vec<markdown::ImportedCommand>,
     pub roles: Vec<AgentPluginRole>,
     user_config_schema: BTreeMap<String, user_config::UserConfigOption>,
@@ -555,6 +561,20 @@ pub(crate) fn load_agent_plugin_config_with_settings(
     } else {
         BTreeMap::new()
     };
+    let evals = if format == AgentPluginFormat::ClaudeCode {
+        evals::discover(&root, &manifest, &mut watch_paths, &mut diagnostics)
+    } else {
+        BTreeMap::new()
+    };
+    let codex_apps =
+        codex_apps::discover(&root, format, &manifest, &mut watch_paths, &mut diagnostics);
+    for connector in &codex_apps {
+        if !mcp_servers.iter().any(|server| server.name == connector.id)
+            && let Some(projected) = AgentPluginMcpServer::from_codex_app(format, connector)
+        {
+            mcp_servers.push(projected);
+        }
+    }
     let mut components = markdown::discover(
         &root,
         format,
@@ -619,6 +639,7 @@ pub(crate) fn load_agent_plugin_config_with_settings(
         bin_dir,
         watch_paths: watch_paths.into_iter().collect(),
         mcp_servers,
+        codex_apps,
         deepseek_managed_mcp_servers,
         deepseek_programs: deepseek_contributions.programs,
         cordis_dependencies: deepseek_contributions.dependencies,
@@ -630,6 +651,7 @@ pub(crate) fn load_agent_plugin_config_with_settings(
         mod_runtime: None,
         monitors,
         workflows,
+        evals,
         commands,
         roles: components.roles,
         user_config_schema,
@@ -648,28 +670,8 @@ fn describe_unmapped_components(
     diagnostics: &mut Vec<String>,
 ) {
     let exists = |relative| package_path(root, Path::new(relative)).is_ok_and(|path| path.exists());
-    if matches!(
-        format,
-        AgentPluginFormat::AgentPluginsV1 | AgentPluginFormat::Codex
-    ) {
-        let openai = match format {
-            AgentPluginFormat::AgentPluginsV1 => manifest
-                .document
-                .get("extensions")
-                .and_then(|extensions| extensions.get("com.openai"))
-                .and_then(Value::as_object)
-                .or(manifest.codex_overlay.as_ref()),
-            _ => Some(&manifest.document),
-        };
-        if openai.is_some_and(|extension| extension.contains_key("apps")) || exists(".app.json") {
-            diagnostics.push(
-                "Codex app connectors have no Agena account adapter; MCP servers import separately"
-                    .into(),
-            );
-        }
-    }
     if format == AgentPluginFormat::ClaudeCode {
-        for (field, path) in [("evals", "evals"), ("settings", "settings.json")] {
+        for (field, path) in [("settings", "settings.json")] {
             if manifest.document.contains_key(field)
                 || manifest
                     .document
@@ -689,6 +691,7 @@ pub fn manifest_watch_paths(root: &Path) -> Vec<PathBuf> {
         "plugin.json",
         CODEX_MANIFEST,
         CLAUDE_MANIFEST,
+        ".app.json",
         "package.json",
     ] {
         if let Ok(path) = package_path(root, Path::new(relative)) {
@@ -720,6 +723,7 @@ pub(crate) struct AgentPluginAdapter {
     claude_prompt_options: BTreeMap<String, String>,
     commands: BTreeMap<String, markdown::ImportedCommand>,
     workflows: BTreeMap<String, workflow::Workflow>,
+    evals: BTreeMap<String, evals::EvalSuite>,
     memvault: Vec<memvault::MemVaultBridge>,
     deepseek_programs: Vec<Arc<deepseek_commands::Program>>,
     deepseek_tool_programs: BTreeMap<String, Arc<deepseek_commands::Program>>,
@@ -767,6 +771,9 @@ impl AgentPluginAdapter {
         manifest.tools.push(bridge.tool());
         if !package.workflows.is_empty() {
             manifest.tools.push(workflow::tool(&package.workflows));
+        }
+        if !package.evals.is_empty() {
+            manifest.tools.push(evals::tool(&package.evals));
         }
         package.mod_runtime = if enable_hooks {
             package.mods.clone().map(|bundle| {
@@ -913,6 +920,7 @@ impl AgentPluginAdapter {
             hooks,
             commands,
             workflows: package.workflows.clone(),
+            evals: package.evals.clone(),
             memvault,
             deepseek_programs: package.deepseek_programs.clone(),
             deepseek_tool_programs,

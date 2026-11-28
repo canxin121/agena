@@ -45,7 +45,8 @@ pub use manager::{
 };
 pub use state_store::{InMemoryMcpStateStore, McpStateStore};
 pub use oauth::{
-    McpOAuthRegistration, McpOAuthSessionManager, McpOAuthStart, oauth_credential_binding,
+    McpOAuthDevicePollOutcome, McpOAuthRegistration, McpOAuthSessionManager, McpOAuthStart,
+    oauth_credential_binding,
 };
 pub use protocol::{
     CallToolParams, CallToolResult, ContentBlock, GetPromptParams, GetPromptResult,

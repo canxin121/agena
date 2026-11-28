@@ -1184,6 +1184,7 @@ impl Plugin for AgentPluginAdapter {
                     .ok_or_else(|| PluginError::internal("Agent Plugin host is unavailable"))?;
                 workflow::invoke(&self.workflows, &self.bridge, host, input).await
             }
+            super::super::evals::TOOL_NAME => super::super::evals::invoke(&self.evals, self.host()?, input).await,
             name if name.starts_with("mcp__")
                 && let Some(mods) = self.hooks.as_ref().and_then(|hooks| hooks.mods()) =>
             {
@@ -1264,7 +1265,7 @@ impl Plugin for AgentPluginAdapter {
                     .get("args")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                let (resume, args) = workflow::command_args(raw)?;
+                let (resume, limits, args) = workflow::command_args(raw)?;
                 let host = self
                     .host
                     .get()
@@ -1278,6 +1279,7 @@ impl Plugin for AgentPluginAdapter {
                     input.call_id,
                     args,
                     resume,
+                    limits,
                 )
                 .await?;
                 let output = serde_json::from_str(&result.output_text)
@@ -2021,6 +2023,10 @@ impl Plugin for AgentPluginAdapter {
                 McpElicitation::Form { .. } => fields["mode"] = json!("form"),
                 McpElicitation::Url { elicitation_id, .. } => {
                     fields["mode"] = json!("url");
+                    fields["elicitation_id"] = json!(elicitation_id);
+                }
+                McpElicitation::DeviceAuth { elicitation_id, .. } => {
+                    fields["mode"] = json!("device_auth");
                     fields["elicitation_id"] = json!(elicitation_id);
                 }
             }

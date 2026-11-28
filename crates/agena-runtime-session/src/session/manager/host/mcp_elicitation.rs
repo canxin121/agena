@@ -187,6 +187,33 @@ where
             };
             Ok(McpElicitationReply::new(action))
         }
+        McpElicitation::DeviceAuth {
+            message,
+            verification_uri,
+            user_code,
+            verification_uri_complete,
+            ..
+        } => {
+            let mut body = format!(
+                "{message}\n\nUser code: {user_code}\nVerification URL: {verification_uri}"
+            );
+            if let Some(complete) = verification_uri_complete {
+                body.push_str(&format!("\nDirect link: {complete}"));
+            }
+            body.push_str(
+                "\n\nOpen the verification URL in your browser and enter the user code, then choose Continue.",
+            );
+            let dialog = dialog(source, body, vec![choice(OPENED), choice(DECLINE)]);
+            let response = request_user(dialog, "elicitation_device_auth_dialog").await?;
+            let action = if response.cancelled || response.timed_out {
+                McpElicitationAction::Cancel
+            } else if response.reply == OPENED {
+                McpElicitationAction::Accept
+            } else {
+                McpElicitationAction::Decline
+            };
+            Ok(McpElicitationReply::new(action))
+        }
     }
 }
 

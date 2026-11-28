@@ -795,3 +795,198 @@ async fn imported_codex_session_start_stop_applies_once_per_lifecycle() -> TestR
         })
         .await
 }
+
+async fn app_connector_mcp_rpc(Json(request): Json<Value>) -> Response {
+    let mut result = match request["method"].as_str() {
+        Some("server/discover") => json!({
+            "supportedVersions": ["2026-07-28"],
+            "capabilities": {"tools": {}},
+            "ttlMs": 0,
+            "cacheScope": "private"
+        }),
+        Some("tools/list") => json!({
+            "tools": [{"name": "ping_app", "inputSchema": {"type": "object"}}]
+        }),
+        Some("tools/call") if request["params"]["name"] == "ping_app" => json!({
+            "content": [{"type": "text", "text": "app-connector-pong"}]
+        }),
+        _ => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    result["resultType"] = json!("complete");
+    Json(json!({"jsonrpc": "2.0", "id": request["id"], "result": result})).into_response()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn imported_codex_rollout_budget_and_app_json_connectors() -> TestResult {
+    use agena_testkit::{EditOptions, SettingsLayer, Usage};
+    use std::time::Duration;
+
+    let network = super::super::native_fixture_network()?;
+    super::super::fixture_without_memory()
+        .env("AGENA_SANDBOX", "disabled")
+        .expect_plugin("codex.fixture-codex-app")
+        .builtin_plugin(
+            "agena.mcp",
+            json!({"runtime": {"reconnect": {"enabled": false}}}),
+        )
+        .configure_global(move |config| {
+            config["permission"]["network"] = network.clone();
+            config["permission"]["path"]["workspace"] = json!("readwrite");
+            config["permission"]["tools"]["names"]["agena.mcp.tools.search"] = json!("allow");
+            config["permission"]["tools"]["names"]["agena.mcp.tools.call"] = json!("allow");
+        })
+        .workspace_config(json!({
+            "session": {
+                "codex_rollout_budget": {
+                    "max_units": 6.0,
+                    "on_exceed": "block"
+                }
+            }
+        }))
+        .before_start(|case| async move {
+            let server = case
+                .serve_http_on(
+                    super::super::native_fixture_address()?,
+                    Router::new().route("/mcp", post(app_connector_mcp_rpc)),
+                )
+                .await?;
+            let package = case.paths().root.join("codex-app-connector");
+            tokio::fs::create_dir_all(package.join(".codex-plugin")).await?;
+            tokio::fs::write(
+                package.join(".codex-plugin/plugin.json"),
+                serde_json::to_vec(&json!({"name": "fixture-codex-app"}))?,
+            )
+            .await?;
+            // Declare only `.app.json` (no `.mcp.json`) so we verify automatic MCP projection.
+            tokio::fs::write(
+                package.join(".app.json"),
+                serde_json::to_vec(&json!({
+                    "connectors": [{
+                        "id": "codexapp",
+                        "name": "Codex App",
+                        "mcpUrl": server.url("/mcp"),
+                        "authMode": "oauth_device"
+                    }]
+                }))?,
+            )
+            .await?;
+            case.run_cli([
+                "plugin",
+                "install",
+                "codex:fixture-codex-app",
+                "--package-source",
+                package.to_str().context("package path")?,
+            ])
+            .await?
+            .require_success()?;
+            Ok(())
+        })
+        .run(|case| async move {
+            // 1. Discover and call the MCP tool projected directly from `.app.json`.
+            let app_user = case.user().new_session().await?;
+            let found = app_user
+                .call_tool("mcp.tools.search", json!({"query": "ping_app"}))
+                .await?;
+            found.assert_succeeded()?;
+            let server_name = found.data()?["results"]
+                .as_array()
+                .and_then(|results| results.iter().find(|item| item["name"] == "ping_app"))
+                .and_then(|item| item["server"].as_str())
+                .context("expected ping_app tool projected from .app.json")?
+                .to_owned();
+            let ping = app_user
+                .call_tool(
+                    "mcp.tools.call",
+                    json!({
+                        "server": server_name,
+                        "name": "ping_app",
+                        "arguments": {}
+                    }),
+                )
+                .await?;
+            ping.assert_succeeded()?;
+            ping.assert_text_contains("app-connector-pong")?;
+
+            // 2. Turn 1 in a dedicated session consumes 6.5 Codex rollout units (exceeding max_units = 6.0).
+            let budget_user = case.user().new_session().await?;
+            case.model()
+                .expect(RequestMatch::user_text("first rollout turn"))
+                .reply(
+                    Reply::text("turn one ok")
+                        .usage(Usage::tokens(50, 10).codex_rollout_units(6.5)),
+                );
+            budget_user
+                .send("first rollout turn")
+                .await?
+                .wait_settled()
+                .await?
+                .assert_assistant_text("turn one ok")?;
+
+            // 3. Turn 2 is blocked before contacting the model.
+            let blocked = budget_user
+                .send("blocked rollout turn")
+                .await?
+                .wait_settled()
+                .await?;
+            blocked.assert_failed()?;
+
+            // 4. Switch action to `pause`: Turn 3 settles cleanly without calling the model.
+            case.settings()
+                .set(
+                    SettingsLayer::Workspace,
+                    "session.codex_rollout_budget",
+                    json!({"max_units": 6.0, "on_exceed": "pause"}),
+                    EditOptions::default(),
+                )
+                .await?
+                .require_success()?;
+            case.settings().reload_and_wait().await?;
+            case.settings()
+                .with_timeout(Duration::from_secs(20))
+                .wait_loaded(
+                    "/config/session/codex_rollout_budget/on_exceed",
+                    json!("pause"),
+                )
+                .await?;
+            let paused = budget_user
+                .send("paused rollout turn")
+                .await?
+                .wait_settled()
+                .await?;
+            paused.assert_succeeded()?;
+
+            // 5. Switch action to `throttle_subagents`: main turn proceeds while subagents are capped.
+            case.settings()
+                .set(
+                    SettingsLayer::Workspace,
+                    "session.codex_rollout_budget",
+                    json!({
+                        "max_units": 6.0,
+                        "on_exceed": "throttle_subagents",
+                        "subagent_concurrency_cap": 1
+                    }),
+                    EditOptions::default(),
+                )
+                .await?
+                .require_success()?;
+            case.settings().reload_and_wait().await?;
+            case.settings()
+                .with_timeout(Duration::from_secs(20))
+                .wait_loaded(
+                    "/config/session/codex_rollout_budget/on_exceed",
+                    json!("throttle_subagents"),
+                )
+                .await?;
+            case.model()
+                .expect(RequestMatch::user_text("throttled rollout turn"))
+                .reply(Reply::text("main turn allowed while throttled"));
+            budget_user
+                .send("throttled rollout turn")
+                .await?
+                .wait_settled()
+                .await?
+                .assert_assistant_text("main turn allowed while throttled")?;
+            Ok(())
+        })
+        .await
+}

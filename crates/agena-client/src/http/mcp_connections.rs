@@ -2,8 +2,8 @@
 
 use agena_api::mcp_connections::{
     McpCapabilityPage, McpConnectionCatalog, McpConnectionDetail, McpConnectionScope,
-    McpImportPreview, McpImportResult, McpMutationResult, McpOAuthStart, McpPersistedTask,
-    McpTaskListResponse, McpTestResult,
+    McpImportPreview, McpImportResult, McpMutationResult, McpOAuthDevicePollResult,
+    McpOAuthDeviceStart, McpOAuthStart, McpPersistedTask, McpTaskListResponse, McpTestResult,
 };
 use serde_json::{Value, json};
 
@@ -243,6 +243,33 @@ impl AgenaClient {
             reqwest::Method::POST,
             &[id, "auth", "start"],
             Some(json!({"redirect_uri":redirect_uri})),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn start_mcp_device_authorization(
+        &self,
+        id: &str,
+    ) -> Result<McpOAuthDeviceStart, ClientError> {
+        self.mcp_connection_request(
+            reqwest::Method::POST,
+            &[id, "auth", "device", "start"],
+            Some(json!({})),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn poll_mcp_device_authorization(
+        &self,
+        id: &str,
+        flow_id: &str,
+    ) -> Result<McpOAuthDevicePollResult, ClientError> {
+        self.mcp_connection_request(
+            reqwest::Method::POST,
+            &[id, "auth", "device", "poll"],
+            Some(json!({"flow_id": flow_id})),
             &[],
         )
         .await

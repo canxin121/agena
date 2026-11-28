@@ -25,6 +25,8 @@ pub struct RuntimeSessionManagerConfig {
     /// Cap on model turns within one stable run. `None` falls back to
     /// `DEFAULT_MAX_MODEL_TURNS` (500) in the supervised kernel run.
     pub max_turns: Option<usize>,
+    /// Optional Codex rollout budget cap and scheduling policy.
+    pub codex_rollout_budget: Option<agena_runtime_config::CodexRolloutBudgetConfig>,
 }
 
 impl Default for RuntimeSessionManagerConfig {
@@ -45,6 +47,7 @@ impl Default for RuntimeSessionManagerConfig {
             // Same default as `DEFAULT_MAX_MODEL_TURNS` in
             // the supervised kernel run (mirrors gemini's MAX_TURNS).
             max_turns: Some(500),
+            codex_rollout_budget: None,
         }
     }
 }

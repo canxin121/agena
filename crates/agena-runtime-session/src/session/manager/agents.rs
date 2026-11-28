@@ -421,7 +421,12 @@ impl SessionManager {
                         )));
                     }
                 }
-                let limit = cordis.max_active_children;
+                let codex_cap = self
+                    .codex_subagent_cap(parent_session, &state.config)
+                    .await;
+                let limit = codex_cap
+                    .map(|cap| cordis.max_active_children.min(cap as u64))
+                    .unwrap_or(cordis.max_active_children);
                 if self.cordis_active_agent_count(root).await? >= limit {
                     return Err(AppError::Config(format!(
                         "Cordis subagent concurrency limit reached ({limit} per tree)"
@@ -429,6 +434,12 @@ impl SessionManager {
                 }
                 *tree_work = Some(self.register_cordis_tree_work(root));
             } else if request.workflow.is_none() {
+                let codex_cap = self
+                    .codex_subagent_cap(parent_session, &state.config)
+                    .await;
+                let max_agents = codex_cap
+                    .map(|cap| MAX_AGENTS_PER_PARENT.min(cap))
+                    .unwrap_or(MAX_AGENTS_PER_PARENT);
                 let members = self
                     .kernel()
                     .reader
@@ -442,10 +453,14 @@ impl SessionManager {
                     })
                     .await
                     .map_err(kernel_error)?;
-                if members.sessions.len() >= MAX_AGENTS_PER_PARENT {
-                    return Err(AppError::Config(
-                        "a parent may have at most 8 agents; reuse an existing agent with agent.followup".into(),
-                    ));
+                if members.sessions.len() >= max_agents {
+                    return Err(AppError::Config(if codex_cap.is_some() {
+                        format!(
+                            "Codex rollout budget throttled subagent concurrency to at most {max_agents} active agents"
+                        )
+                    } else {
+                        "a parent may have at most 8 agents; reuse an existing agent with agent.followup".into()
+                    }));
                 }
             }
         }

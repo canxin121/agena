@@ -51,6 +51,39 @@ impl Default for ProviderClientVersionSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+/// Action taken when a session tree reaches its configured Codex rollout budget.
+pub enum CodexRolloutBudgetAction {
+    #[default]
+    Block,
+    Pause,
+    ThrottleSubagents,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+/// Rollout budget limit and scheduling policy for Codex-compatible model runs.
+pub struct CodexRolloutBudgetConfig {
+    /// Maximum cumulative rollout budget units allowed per root session tree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_units: Option<f64>,
+    pub on_exceed: CodexRolloutBudgetAction,
+    /// Active subagent concurrency cap enforced when `on_exceed` is `throttle_subagents`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagent_concurrency_cap: Option<usize>,
+}
+
+impl PartialEq for CodexRolloutBudgetConfig {
+    fn eq(&self, other: &Self) -> bool {
+        self.max_units.map(f64::to_bits) == other.max_units.map(f64::to_bits)
+            && self.on_exceed == other.on_exceed
+            && self.subagent_concurrency_cap == other.subagent_concurrency_cap
+    }
+}
+
+impl Eq for CodexRolloutBudgetConfig {}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 /// Resolved session configuration.
@@ -61,6 +94,9 @@ pub struct SessionConfig {
     /// `None` falls back to `DEFAULT_MAX_MODEL_TURNS` (500).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_turns: Option<usize>,
+    /// Optional Codex rollout budget cap and scheduling action.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex_rollout_budget: Option<CodexRolloutBudgetConfig>,
 }
 
 /// Automatic title scheduling, counted in user messages rather than model turns.

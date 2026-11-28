@@ -185,6 +185,32 @@ pub struct AgentPluginContext<'a> {
 }
 
 impl AgentPluginMcpServer {
+    pub(super) fn from_codex_app(
+        format: AgentPluginFormat,
+        connector: &super::codex_apps::CodexAppConnector,
+    ) -> Option<Self> {
+        let url = connector.mcp_url.as_ref()?.clone();
+        Some(Self {
+            name: connector.id.clone(),
+            settings: AgentPluginMcpSettings::default(),
+            format,
+            config: AgentPluginMcpConfig::Http {
+                url,
+                transport: AgentPluginMcpTransport::Streamable,
+                headers: BTreeMap::new(),
+                env_headers: BTreeMap::new(),
+                bearer_env: None,
+                headers_helper: None,
+            },
+            options: Arc::new(BTreeMap::new()),
+            persisted_options: Arc::new(BTreeMap::new()),
+            sensitive_values: Arc::new(Vec::new()),
+            bundle: None,
+            credential_templates: false,
+            channel: None,
+        })
+    }
+
     pub(super) fn apply_user_config(
         &mut self,
         persisted: Arc<BTreeMap<String, String>>,

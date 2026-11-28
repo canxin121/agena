@@ -148,6 +148,56 @@ impl Drop for WorkflowRun<'_> {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct WorkflowLimits {
+    pub max_steps: Option<usize>,
+    pub max_usage_units: Option<f64>,
+}
+
+impl WorkflowLimits {
+    fn resolve(self, workflow: &Workflow) -> agena_plugin_sdk::Result<Self> {
+        let max_steps = self.max_steps.or_else(|| {
+            workflow
+                .meta
+                .extra
+                .get("maxSteps")
+                .or_else(|| workflow.meta.extra.get("max_steps"))
+                .and_then(Value::as_u64)
+                .and_then(|value| usize::try_from(value).ok())
+        });
+        let max_usage_units = self.max_usage_units.or_else(|| {
+            workflow
+                .meta
+                .extra
+                .get("maxUsageUnits")
+                .or_else(|| workflow.meta.extra.get("max_usage_units"))
+                .and_then(Value::as_f64)
+        });
+        if max_steps == Some(0) {
+            return Err(PluginError::invalid_params(
+                "workflow maxSteps must be greater than zero",
+            ));
+        }
+        if let Some(units) = max_usage_units
+            && (!units.is_finite() || units <= 0.0)
+        {
+            return Err(PluginError::invalid_params(
+                "workflow maxUsageUnits must be a finite number greater than zero",
+            ));
+        }
+        Ok(Self {
+            max_steps,
+            max_usage_units,
+        })
+    }
+}
+
+struct WorkflowPauseState {
+    reason: String,
+    completed_steps: usize,
+    usage_units: f64,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RunWorkflow {
@@ -157,6 +207,10 @@ struct RunWorkflow {
     resume: bool,
     #[serde(rename = "resumeFromRunId", alias = "resume_from_run_id")]
     resume_from_run_id: Option<String>,
+    #[serde(rename = "maxSteps", alias = "max_steps")]
+    max_steps: Option<usize>,
+    #[serde(rename = "maxUsageUnits", alias = "max_usage_units")]
+    max_usage_units: Option<f64>,
     #[serde(rename = "title")]
     _title: Option<String>,
     #[serde(rename = "description")]
@@ -490,6 +544,7 @@ pub(super) async fn execute_cordis(
             session: caller.session,
             call: Some(caller.call),
             resume: ResumeFrom::FreshWithId(run_id),
+            limits: WorkflowLimits::default(),
             cancellation: cancellation.clone(),
             cordis: Some(cordis),
             events: Some(events),
@@ -569,6 +624,8 @@ pub(super) async fn start_cordis(
                 Some(&cordis),
                 Delegation::Background(host),
                 Some(events),
+                WorkflowLimits::default(),
+                Arc::new(std::sync::Mutex::new(None)),
             );
             let args = args.map(|value| value.to_string());
             let (output, agents_started) =
@@ -790,6 +847,8 @@ pub(super) fn tool(workflows: &BTreeMap<String, Workflow>) -> ToolDefinition {
                     "args": {"description": "Structured workflow input."},
                     "resume": {"type": "boolean", "description": "Replay the latest run of this workflow in the current session."},
                     "resumeFromRunId": {"type": "string", "description": "Replay the given workflow run in the current session."},
+                    "maxSteps": {"type": "integer", "minimum": 1, "description": "Pause cleanly after completing this many new agent() steps in this invocation so the workflow can be resumed later."},
+                    "maxUsageUnits": {"type": "number", "exclusiveMinimum": 0, "description": "Pause cleanly once accumulated workflow usage units reach this limit so the workflow can be resumed later."},
                     "title": {"type": "string", "description": "The workflow's metadata supplies its title."},
                     "description": {"type": "string", "description": "The workflow's metadata supplies its description."}
                 }
@@ -824,6 +883,10 @@ pub(super) async fn invoke(
         .get(&request.name)
         .ok_or_else(|| PluginError::invalid_params("unknown imported workflow"))?;
     let resume = ResumeFrom::from_inputs(request.resume, request.resume_from_run_id.as_deref())?;
+    let limits = WorkflowLimits {
+        max_steps: request.max_steps,
+        max_usage_units: request.max_usage_units,
+    };
     execute(
         workflow,
         bridge,
@@ -832,25 +895,55 @@ pub(super) async fn invoke(
         Some(input.call_id),
         request.args,
         resume,
+        limits,
     )
     .await
 }
 
-pub(super) fn command_args(raw: &str) -> agena_plugin_sdk::Result<(ResumeFrom, Option<Value>)> {
-    let raw = raw.trim();
-    let (flag, remaining) = raw.split_once(char::is_whitespace).unwrap_or((raw, ""));
-    let (resume, args) = if flag == "--resume" {
-        (ResumeFrom::Latest, remaining.trim())
-    } else if let Some(id) = flag.strip_prefix("--resume=") {
-        (ResumeFrom::from_inputs(false, Some(id))?, remaining.trim())
-    } else {
-        (ResumeFrom::Fresh, raw)
-    };
+pub(super) fn command_args(
+    raw: &str,
+) -> agena_plugin_sdk::Result<(ResumeFrom, WorkflowLimits, Option<Value>)> {
+    let mut rest = raw.trim();
+    let mut resume = ResumeFrom::Fresh;
+    let mut limits = WorkflowLimits::default();
+    loop {
+        let (flag, remaining) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        if flag == "--resume" {
+            resume = ResumeFrom::Latest;
+            rest = remaining.trim();
+        } else if let Some(id) = flag.strip_prefix("--resume=") {
+            resume = ResumeFrom::from_inputs(false, Some(id))?;
+            rest = remaining.trim();
+        } else if let Some(steps) = flag.strip_prefix("--max-steps=") {
+            let parsed = steps
+                .parse::<usize>()
+                .ok()
+                .filter(|value| *value > 0)
+                .ok_or_else(|| {
+                    PluginError::invalid_params("--max-steps requires a positive integer")
+                })?;
+            limits.max_steps = Some(parsed);
+            rest = remaining.trim();
+        } else if let Some(units) = flag.strip_prefix("--max-usage-units=") {
+            let parsed = units
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .ok_or_else(|| {
+                    PluginError::invalid_params("--max-usage-units requires a positive number")
+                })?;
+            limits.max_usage_units = Some(parsed);
+            rest = remaining.trim();
+        } else {
+            break;
+        }
+    }
     let args =
-        (!args.is_empty()).then(|| serde_json::from_str(args).unwrap_or_else(|_| json!(args)));
-    Ok((resume, args))
+        (!rest.is_empty()).then(|| serde_json::from_str(rest).unwrap_or_else(|_| json!(rest)));
+    Ok((resume, limits, args))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn execute(
     workflow: &Workflow,
     bridge: &AgentBridge,
@@ -859,11 +952,13 @@ pub(super) async fn execute(
     call: Option<i64>,
     args: Option<Value>,
     resume: ResumeFrom,
+    limits: WorkflowLimits,
 ) -> agena_plugin_sdk::Result<ToolInvokeOutput> {
     let scope = ExecutionScope {
         session,
         call,
         resume,
+        limits,
         cancellation: agena_plugin_sdk::current_cancellation_token().unwrap_or_default(),
         cordis: None,
         events: None,
@@ -875,6 +970,7 @@ struct ExecutionScope {
     session: i64,
     call: Option<i64>,
     resume: ResumeFrom,
+    limits: WorkflowLimits,
     cancellation: CancellationToken,
     cordis: Option<CordisExecution>,
     events: Option<RunEvents>,
@@ -897,10 +993,12 @@ async fn execute_in_scope(
         session,
         call,
         resume,
+        limits,
         cancellation,
         cordis,
         events,
     } = scope;
+    let limits = limits.resolve(workflow)?;
     if !workflow.active_sessions.insert(session) {
         return Err(PluginError::invalid_params(
             "this workflow is already running in this session",
@@ -921,6 +1019,7 @@ async fn execute_in_scope(
     let args = checkpoint.args();
     let checkpoint = Arc::new(Mutex::new(checkpoint));
     let launched = Arc::new(std::sync::Mutex::new(BTreeSet::new()));
+    let pause_state = Arc::new(std::sync::Mutex::new(None));
     let agents = WorkflowAgents::new(
         bridge.clone(),
         call,
@@ -931,6 +1030,8 @@ async fn execute_in_scope(
             launched: launched.clone(),
         },
         events,
+        limits,
+        Arc::clone(&pause_state),
     );
     let output = run_script(workflow, agents, args, cordis.as_ref(), cancellation).await;
     if cordis.is_some() {
@@ -944,6 +1045,30 @@ async fn execute_in_scope(
                 )
                 .await;
         }
+    }
+    if let Some(paused) = pause_state
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take()
+    {
+        let payload = json!({
+            "status": "paused",
+            "runId": run_id.to_string(),
+            "completedSteps": paused.completed_steps,
+            "usageUnits": paused.usage_units,
+            "reason": paused.reason,
+            "resumeHint": format!("Resume with resume: true or --resume={run_id}"),
+        });
+        let text = serde_json::to_string(&payload)
+            .map_err(|error| PluginError::internal_error(&error))?;
+        let mut result = ToolInvokeOutput::text(text);
+        result.payload = Some(payload);
+        result.metadata.insert("status".into(), "paused".into());
+        result.metadata.insert("runId".into(), run_id.to_string());
+        result
+            .metadata
+            .insert("completedSteps".into(), paused.completed_steps.to_string());
+        return Ok(result);
     }
     let (output, started) = output?;
     checkpoint.lock().await.finish(host.as_ref()).await?;
@@ -982,6 +1107,9 @@ struct WorkflowAgents {
     concurrency: Option<Semaphore>,
     started: AtomicUsize,
     calls: AtomicUsize,
+    new_steps_in_run: AtomicUsize,
+    limits: WorkflowLimits,
+    pause_state: Arc<std::sync::Mutex<Option<WorkflowPauseState>>>,
 }
 
 impl WorkflowAgents {
@@ -991,6 +1119,8 @@ impl WorkflowAgents {
         cordis: Option<&CordisExecution>,
         delegation: Delegation,
         events: Option<RunEvents>,
+        limits: WorkflowLimits,
+        pause_state: Arc<std::sync::Mutex<Option<WorkflowPauseState>>>,
     ) -> Self {
         Self {
             bridge,
@@ -1003,6 +1133,9 @@ impl WorkflowAgents {
             concurrency: cordis.map(|run| Semaphore::new(run.config.concurrency())),
             started: AtomicUsize::new(0),
             calls: AtomicUsize::new(0),
+            new_steps_in_run: AtomicUsize::new(0),
+            limits,
+            pause_state,
         }
     }
 
@@ -1167,6 +1300,47 @@ impl WorkflowAgents {
                 }
                 None => {}
             }
+            if let Some(max_steps) = self.limits.max_steps
+                && self.new_steps_in_run.load(Ordering::Relaxed) >= max_steps
+            {
+                let reason = format!(
+                    "workflow reached maxSteps limit ({max_steps} step(s) in this run)"
+                );
+                journal.pause(host, reason.clone()).await?;
+                *self
+                    .pause_state
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(WorkflowPauseState {
+                    reason: reason.clone(),
+                    completed_steps: journal.completed_steps(),
+                    usage_units: journal.usage_units(),
+                });
+                return Err(PluginError::from_kind(
+                    PluginErrorKind::Cancelled,
+                    reason,
+                ));
+            }
+            if let Some(max_usage_units) = self.limits.max_usage_units
+                && journal.usage_units() >= max_usage_units
+            {
+                let reason = format!(
+                    "workflow reached maxUsageUnits limit ({:.2}/{max_usage_units:.2} units)",
+                    journal.usage_units()
+                );
+                journal.pause(host, reason.clone()).await?;
+                *self
+                    .pause_state
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(WorkflowPauseState {
+                    reason: reason.clone(),
+                    completed_steps: journal.completed_steps(),
+                    usage_units: journal.usage_units(),
+                });
+                return Err(PluginError::from_kind(
+                    PluginErrorKind::Cancelled,
+                    reason,
+                ));
+            }
             journal
                 .start(host, index, fingerprint, task.name.clone())
                 .await?;
@@ -1190,6 +1364,17 @@ impl WorkflowAgents {
                 .unwrap_or_else(|error| error.into_inner())
                 .remove(&child);
         }
+        let step_usage_units = answer
+            .as_ref()
+            .ok()
+            .and_then(|output| {
+                output
+                    .metadata
+                    .get("usageUnits")
+                    .and_then(|raw| raw.parse::<f64>().ok())
+                    .filter(|units| units.is_finite() && *units > 0.0)
+            })
+            .unwrap_or(1.0);
         let value = answer.and_then(|answer| agent_value(answer, validator));
         if let Some(agent_events) = agent_events {
             agent_events.finish(agent_outcome(&value));
@@ -1199,11 +1384,10 @@ impl WorkflowAgents {
             Err(_) if is_cordis => Value::Null,
             Err(error) => return Err(error),
         };
-        checkpoint
-            .lock()
-            .await
-            .complete(host, index, value.clone())
-            .await?;
+        self.new_steps_in_run.fetch_add(1, Ordering::Relaxed);
+        let mut journal = checkpoint.lock().await;
+        journal.add_usage_units(step_usage_units);
+        journal.complete(host, index, value.clone()).await?;
         Ok(value)
     }
 }

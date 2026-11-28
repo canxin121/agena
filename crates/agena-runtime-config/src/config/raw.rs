@@ -737,6 +737,22 @@ impl RawConfig {
                 "session.auto_title.message_interval must be greater than zero".into(),
             ));
         }
+        if let Some(budget) = &session.codex_rollout_budget {
+            if let Some(max_units) = budget.max_units
+                && (!max_units.is_finite() || max_units <= 0.0)
+            {
+                return Err(ConfigError::Validation(
+                    "session.codex_rollout_budget.max_units must be a finite number greater than zero"
+                        .into(),
+                ));
+            }
+            if budget.subagent_concurrency_cap == Some(0) {
+                return Err(ConfigError::Validation(
+                    "session.codex_rollout_budget.subagent_concurrency_cap must be greater than zero"
+                        .into(),
+                ));
+            }
+        }
         let access_control = self
             .access_control
             .unwrap_or_default()
@@ -1161,6 +1177,25 @@ pub struct RawSessionConfig {
     /// `None` falls back to `DEFAULT_MAX_MODEL_TURNS` (500).
     #[merge(strategy = option_override)]
     pub max_turns: Option<usize>,
+    #[merge(strategy = option_struct_merge)]
+    pub codex_rollout_budget: Option<RawCodexRolloutBudgetConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, DeriveMerge)]
+#[serde(default, deny_unknown_fields)]
+pub struct RawCodexRolloutBudgetConfig {
+    #[merge(strategy = option_override)]
+    pub max_units: Option<f64>,
+    #[merge(strategy = option_override)]
+    pub on_exceed: Option<crate::CodexRolloutBudgetAction>,
+    #[merge(strategy = option_override)]
+    pub subagent_concurrency_cap: Option<usize>,
+}
+
+impl Merge for RawCodexRolloutBudgetConfig {
+    fn merge_from(&mut self, overlay: Self) {
+        merge::Merge::merge(self, overlay);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, DeriveMerge)]
@@ -1189,6 +1224,13 @@ impl SessionConfig {
         let compaction = raw.compaction.unwrap_or_default();
         let title = raw.auto_title.unwrap_or_default();
         let defaults = crate::SessionAutoTitleConfig::default();
+        let codex_rollout_budget = raw.codex_rollout_budget.map(|budget| {
+            crate::CodexRolloutBudgetConfig {
+                max_units: budget.max_units,
+                on_exceed: budget.on_exceed.unwrap_or_default(),
+                subagent_concurrency_cap: budget.subagent_concurrency_cap,
+            }
+        });
         Self {
             auto_title: crate::SessionAutoTitleConfig {
                 enabled: title.enabled.unwrap_or(defaults.enabled),
@@ -1200,6 +1242,7 @@ impl SessionConfig {
                 reserved_tokens: compaction.reserved_tokens,
             },
             max_turns: raw.max_turns,
+            codex_rollout_budget,
         }
     }
 }

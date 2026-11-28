@@ -18,6 +18,12 @@ const MAX_BYTES: usize = 4 * 1024 * 1024;
 struct Journal {
     args: Option<String>,
     calls: Vec<Call>,
+    #[serde(default)]
+    paused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pause_reason: Option<String>,
+    #[serde(default)]
+    usage_units: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -121,6 +127,30 @@ impl Checkpoint {
         self.run_id
     }
 
+    pub(super) fn completed_steps(&self) -> usize {
+        self.journal
+            .calls
+            .iter()
+            .filter(|call| matches!(call.outcome, Outcome::Completed { .. }))
+            .count()
+    }
+
+    pub(super) fn usage_units(&self) -> f64 {
+        self.journal.usage_units
+    }
+
+    pub(super) fn add_usage_units(&mut self, units: f64) {
+        if units.is_finite() && units > 0.0 {
+            self.journal.usage_units += units;
+        }
+    }
+
+    pub(super) async fn pause(&mut self, host: &dyn HostClient, reason: String) -> Result<()> {
+        self.journal.paused = true;
+        self.journal.pause_reason = Some(reason);
+        self.save(host).await
+    }
+
     pub(super) async fn register(&self, host: &dyn HostClient) -> Result<()> {
         self.save(host).await?;
         save_record(
@@ -185,6 +215,8 @@ impl Checkpoint {
     }
 
     pub(super) async fn finish(&mut self, host: &dyn HostClient) -> Result<()> {
+        self.journal.paused = false;
+        self.journal.pause_reason = None;
         self.journal.calls.truncate(self.next);
         self.save(host).await
     }

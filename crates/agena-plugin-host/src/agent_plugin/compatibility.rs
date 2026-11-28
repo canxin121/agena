@@ -44,6 +44,7 @@ impl AgentPluginDescriptor {
         let components = [
             ("agents", self.roles.len() - output_styles),
             ("bin directories", usize::from(self.bin_dir.is_some())),
+            ("Codex apps", self.codex_apps.len()),
             ("commands", self.commands.len()),
             ("Cordis skills", self.cordis_skill_count),
             (
@@ -53,6 +54,7 @@ impl AgentPluginDescriptor {
                     .map(|program| program.tools().len())
                     .sum(),
             ),
+            ("eval suites", self.evals.len()),
             ("hooks", self.hooks.len()),
             ("language servers", self.lsp_servers.len()),
             (

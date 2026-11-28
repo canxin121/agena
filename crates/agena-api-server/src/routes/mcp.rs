@@ -98,6 +98,14 @@ pub(super) fn routes() -> Router<AppState> {
             post(rest::complete_mcp_connection_auth),
         )
         .route(
+            "/api/v1/mcp-connections/{id}/auth/device/start",
+            post(rest::start_mcp_connection_device_auth),
+        )
+        .route(
+            "/api/v1/mcp-connections/{id}/auth/device/poll",
+            post(rest::poll_mcp_connection_device_auth),
+        )
+        .route(
             "/api/v1/mcp-connections/{id}/auth",
             axum::routing::delete(rest::clear_mcp_connection_auth),
         )

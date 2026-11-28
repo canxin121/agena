@@ -778,14 +778,33 @@ fn prepare_elicitation(
             url,
             elicitation_id,
         } => {
-            if url.chars().any(char::is_control)
-                || redactions.text(url.clone()) != *url
-                || !url::Url::parse(url).is_ok_and(|url| {
-                    matches!(url.scheme(), "https" | "http")
-                        && url.host().is_some()
-                        && url.username().is_empty()
-                        && url.password().is_none()
-                })
+            if !valid_elicitation_url(redactions, url) {
+                return Ok(None);
+            }
+            *message = redactions.text(std::mem::take(message));
+            *elicitation_id = redactions.text(std::mem::take(elicitation_id));
+            ElicitationValidation::Url
+        }
+        McpElicitation::DeviceAuth {
+            message,
+            verification_uri,
+            user_code,
+            verification_uri_complete,
+            elicitation_id,
+            ..
+        } => {
+            if !valid_elicitation_url(redactions, verification_uri) {
+                return Ok(None);
+            }
+            if let Some(complete) = verification_uri_complete
+                && !valid_elicitation_url(redactions, complete)
+            {
+                return Ok(None);
+            }
+            if user_code.trim().is_empty()
+                || user_code.len() > 128
+                || user_code.chars().any(char::is_control)
+                || redactions.text(user_code.clone()) != *user_code
             {
                 return Ok(None);
             }
@@ -795,6 +814,17 @@ fn prepare_elicitation(
         }
     };
     Ok(Some(validation))
+}
+
+fn valid_elicitation_url(redactions: &McpRedactions, url: &str) -> bool {
+    !url.chars().any(char::is_control)
+        && redactions.text(url.to_owned()) == url
+        && url::Url::parse(url).is_ok_and(|parsed| {
+            matches!(parsed.scheme(), "https" | "http")
+                && parsed.host().is_some()
+                && parsed.username().is_empty()
+                && parsed.password().is_none()
+        })
 }
 
 fn app_elicitation(
@@ -817,6 +847,26 @@ fn app_elicitation(
             elicitation_id,
         } => {
             json!({"mode":"url", "message":message, "url":url, "elicitationId":elicitation_id})
+        }
+        McpElicitation::DeviceAuth {
+            message,
+            verification_uri,
+            user_code,
+            verification_uri_complete,
+            expires_in,
+            interval,
+            elicitation_id,
+        } => {
+            json!({
+                "mode": "device_auth",
+                "message": message,
+                "verificationUri": verification_uri,
+                "userCode": user_code,
+                "verificationUriComplete": verification_uri_complete,
+                "expiresIn": expires_in,
+                "interval": interval,
+                "elicitationId": elicitation_id,
+            })
         }
     };
     Ok(Some(McpAppTaskInput::new(

@@ -1337,6 +1337,10 @@ impl agena_plugin_sdk::HostClient for HookHost {
         &self,
         prompt: String,
     ) -> agena_plugin_sdk::Result<String> {
+        if let Some(rest) = prompt.strip_prefix("EVAL:") {
+            self.agent_checks.lock().unwrap().push(prompt.clone());
+            return Ok(format!("evaluated:{rest}"));
+        }
         if prompt.starts_with("Observe provider error") {
             self.agent_checks.lock().unwrap().push(prompt);
             return Ok(r#"{"ok":false,"reason":"the failed provider round was observed"}"#.into());
@@ -3312,4 +3316,282 @@ export function apply(ctx) {{
     assert_eq!(payload["events"][0][1]["local"], false);
     assert_eq!(payload["events"][1][0], "end");
     assert_eq!(payload["events"][1][1]["stopReason"], "completed");
+}
+
+#[test]
+fn codex_app_json_and_manifest_apps_parse_and_project_http_mcp_servers() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    write(
+        &root,
+        CODEX_MANIFEST,
+        r#"{
+            "name": "codex-connectors",
+            "apps": [
+                {
+                    "id": "calendar-app",
+                    "name": "Calendar",
+                    "description": "Team calendar connector",
+                    "mcpUrl": "https://calendar.example.com/mcp",
+                    "auth": { "type": "oauth_device", "scopes": ["calendar.read"] }
+                }
+            ]
+        }"#,
+    );
+    write(
+        &root,
+        ".app.json",
+        r#"{
+            "connectors": [
+                {
+                    "id": "linear-app",
+                    "displayName": "Linear",
+                    "mcp_url": "https://linear.example.com/mcp",
+                    "authMode": "oauth",
+                    "scopes": ["issues.read", "issues.write"]
+                },
+                {
+                    "id": "metadata-only-app",
+                    "name": "Docs Connector",
+                    "description": "No direct MCP URL"
+                }
+            ]
+        }"#,
+    );
+    let package = load_agent_plugin(&root).unwrap();
+    assert_eq!(package.codex_apps.len(), 3);
+    assert!(
+        package
+            .diagnostics
+            .iter()
+            .all(|msg| !msg.contains("has no Agena account adapter")),
+        "{:?}",
+        package.diagnostics
+    );
+    let linear = package
+        .codex_apps
+        .iter()
+        .find(|app| app.id == "linear-app")
+        .unwrap();
+    assert_eq!(linear.name.as_deref(), Some("Linear"));
+    assert_eq!(
+        linear.mcp_url.as_deref(),
+        Some("https://linear.example.com/mcp")
+    );
+    assert_eq!(linear.auth_mode.as_deref(), Some("oauth"));
+    assert_eq!(linear.scopes, vec!["issues.read", "issues.write"]);
+
+    // Both connectors with valid HTTP MCP URLs are automatically projected as MCP servers.
+    let mcp_names: Vec<&str> = package
+        .mcp_servers
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
+    assert!(mcp_names.contains(&"linear-app"));
+    assert!(mcp_names.contains(&"calendar-app"));
+    assert!(!mcp_names.contains(&"metadata-only-app"));
+
+    let compat = package.compatibility();
+    assert_eq!(compat.components.get("Codex apps"), Some(&3));
+    assert!(
+        manifest_watch_paths(&root)
+            .iter()
+            .any(|path| path.ends_with(".app.json"))
+    );
+}
+
+#[tokio::test]
+async fn claude_evals_discover_and_run_assertions_via_eval_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    write(&root, CLAUDE_MANIFEST, r#"{"name": "eval-plugin"}"#);
+    write(
+        &root,
+        "evals/smoke.json",
+        r#"{
+            "name": "smoke",
+            "description": "Basic prompt checks",
+            "cases": [
+                {
+                    "id": "exact-ok",
+                    "prompt": "EVAL:alpha",
+                    "expected": "evaluated:alpha",
+                    "contains": ["alpha"],
+                    "notContains": ["error"],
+                    "regex": "^evaluated:[a-z]+$",
+                    "maxChars": 32
+                },
+                {
+                    "id": "contains-fail",
+                    "prompt": "EVAL:beta",
+                    "contains": ["missing-needle"],
+                    "maxChars": 4
+                }
+            ]
+        }"#,
+    );
+    write(
+        &root,
+        "evals/extra.jsonl",
+        "{\"id\":\"line-1\",\"prompt\":\"EVAL:gamma\",\"contains\":[\"gamma\"]}\n",
+    );
+    let package = load_agent_plugin(&root).unwrap();
+    assert_eq!(package.evals.len(), 2);
+    assert!(
+        package
+            .diagnostics
+            .iter()
+            .all(|msg| !msg.contains("evals has no Agena adapter")),
+        "{:?}",
+        package.diagnostics
+    );
+    assert_eq!(package.compatibility().components.get("eval suites"), Some(&2));
+
+    let (host, _probe) = make_hook_host(&root, true, false).await;
+    let eval_tool = host.lookup_tool_for_name("vendor.review.eval").unwrap();
+
+    let listed = host
+        .invoke_tool(
+            &eval_tool,
+            agena_plugin_sdk::ToolInvokeInput {
+                tool_name: "eval".into(),
+                session_id: 31,
+                call_id: 1,
+                workspace_root: root.display().to_string(),
+                caller: None,
+                input: json!({"action": "list"}),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let list_json: Value = serde_json::from_str(&listed.output_text).unwrap();
+    assert_eq!(list_json["suites"].as_array().unwrap().len(), 2);
+
+    let ran = host
+        .invoke_tool(
+            &eval_tool,
+            agena_plugin_sdk::ToolInvokeInput {
+                tool_name: "eval".into(),
+                session_id: 31,
+                call_id: 2,
+                workspace_root: root.display().to_string(),
+                caller: None,
+                input: json!({"action": "run", "suite": "smoke"}),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let run_json: Value = serde_json::from_str(&ran.output_text).unwrap();
+    assert_eq!(run_json["passed"], 1);
+    assert_eq!(run_json["failed"], 1);
+    assert_eq!(run_json["total"], 2);
+    assert_eq!(run_json["suites"][0]["cases"][0]["passed"], true);
+    assert_eq!(run_json["suites"][0]["cases"][1]["passed"], false);
+    assert_eq!(
+        run_json["suites"][0]["cases"][1]["failures"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn claude_workflow_pauses_at_step_and_usage_limits_and_resumes_from_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    write(&root, CLAUDE_MANIFEST, r#"{"name": "step-flow"}"#);
+    write(&root, "agents/reviewer.md", "Review the changes.");
+    write(
+        &root,
+        "workflows/multi.js",
+        r#"
+export const meta = { name: "multi", description: "Three-step sequential workflow" };
+const a = await agent("check changes step one", { agent: "reviewer" });
+const b = await agent("check changes step two", { agent: "reviewer" });
+const c = await agent("check changes step three", { agent: "reviewer" });
+return { a, b, c };
+"#,
+    );
+    let (host, probe) = make_hook_host(&root, true, false).await;
+    let wf_tool = host.lookup_tool_for_name("vendor.review.workflow").unwrap();
+
+    // First run with maxSteps: 1 completes step 1 and pauses before step 2.
+    let first = host
+        .invoke_tool(
+            &wf_tool,
+            agena_plugin_sdk::ToolInvokeInput {
+                tool_name: "workflow".into(),
+                session_id: 55,
+                call_id: 1,
+                workspace_root: root.display().to_string(),
+                caller: None,
+                input: json!({"name": "multi", "maxSteps": 1}),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        first.metadata.get("status").map(String::as_str),
+        Some("paused")
+    );
+    let first_json: Value = serde_json::from_str(&first.output_text).unwrap();
+    assert_eq!(first_json["status"], "paused");
+    assert_eq!(first_json["completedSteps"], 1);
+    let run_id = first.metadata["runId"].clone();
+    assert_eq!(probe.workflow_launches.lock().unwrap().len(), 1);
+
+    // Resuming via slash command `--resume --max-usage-units=2` replays step 1 for free,
+    // executes step 2 (usage reaches 2.0), and pauses before step 3!
+    let second_cmd = host
+        .invoke_plugin_command_async(
+            "vendor.review",
+            agena_plugin_sdk::CommandInvokeInput {
+                command_id: "workflow.multi".into(),
+                session_id: Some(55),
+                call_id: Some(2),
+                input: json!({"args": "--resume --max-usage-units=2"}),
+                raw: "--resume --max-usage-units=2".into(),
+                workspace_root: Some(root.display().to_string()),
+                slash: Some("/workflow.multi".into()),
+                prompt_context: String::new(),
+                cordis_attachments: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        second_cmd
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains(&run_id)
+    );
+    assert_eq!(probe.workflow_launches.lock().unwrap().len(), 2);
+
+    // Final resume without a limit replays steps 1 & 2 from checkpoint and runs only step 3!
+    let third = host
+        .invoke_tool(
+            &wf_tool,
+            agena_plugin_sdk::ToolInvokeInput {
+                tool_name: "workflow".into(),
+                session_id: 55,
+                call_id: 3,
+                workspace_root: root.display().to_string(),
+                caller: None,
+                input: json!({"name": "multi", "resumeFromRunId": run_id}),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(third.metadata.get("status"), None);
+    assert_eq!(probe.workflow_launches.lock().unwrap().len(), 3);
+    assert_eq!(
+        serde_json::from_str::<Value>(&third.output_text).unwrap(),
+        json!({"a": "Agena result", "b": "Agena result", "c": "Agena result"})
+    );
 }

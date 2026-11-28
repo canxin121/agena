@@ -35,6 +35,84 @@ pub struct SkillSource {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct McpSkillMetadata {
+    pub server: String,
+    pub uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub dynamic: bool,
+    pub consented: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_count: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct McpSkillConsent {
+    pub server: String,
+    pub uri: String,
+    pub name: String,
+    pub version: String,
+    pub granted_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct McpSkillConsentRequest {
+    pub server: String,
+    pub uri: String,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct McpSkillConsentRevokeResult {
+    pub server: String,
+    pub uri: String,
+    pub revoked: bool,
+}
+
+pub fn mcp_skill_id(server: &str, uri: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(server.as_bytes());
+    hasher.update([0]);
+    hasher.update(uri.as_bytes());
+    format!("mcp-{}", hex::encode(hasher.finalize()))
+}
+
+/// Merge remote MCP skill summaries into a local/plugin catalog.
+/// Local and plugin-declared skills take precedence over MCP skills when names collide.
+pub fn merge_mcp_skills(
+    catalog: &mut SkillCatalog,
+    mut mcp_skills: Vec<SkillSummary>,
+    diagnostics: Vec<SkillDiagnostic>,
+) {
+    catalog.diagnostics.extend(diagnostics);
+    if mcp_skills.is_empty() {
+        return;
+    }
+    let active_local_names: std::collections::BTreeSet<String> = catalog
+        .skills
+        .iter()
+        .filter(|skill| skill.enabled && skill.valid && !skill.shadowed)
+        .map(|skill| skill.name.clone())
+        .collect();
+    mcp_skills.sort_by(|left, right| (&left.name, &left.path).cmp(&(&right.name, &right.path)));
+    let mut seen_mcp = std::collections::BTreeSet::new();
+    for skill in &mut mcp_skills {
+        if !skill.enabled || !skill.valid {
+            continue;
+        }
+        if active_local_names.contains(&skill.name) || !seen_mcp.insert(skill.name.clone()) {
+            skill.shadowed = true;
+        }
+    }
+    catalog.skills.extend(mcp_skills);
+    catalog
+        .skills
+        .sort_by(|left, right| (&left.name, &left.path).cmp(&(&right.name, &right.path)));
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SkillSummary {
     pub id: String,
     pub name: String,
@@ -50,6 +128,8 @@ pub struct SkillSummary {
     pub diagnostics: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invocation: Option<SkillInvocation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<McpSkillMetadata>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

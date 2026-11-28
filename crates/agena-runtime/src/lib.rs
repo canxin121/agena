@@ -261,7 +261,7 @@ pub use live_signal::{
 pub(crate) use lsp_config::compose_lsp_services;
 pub(crate) use mcp_runtime::{
     MCP_PLUGIN_ID, McpConfig, McpRuntimeConfig, build_configured_mcp_manager,
-    mcp_config_from_plugins,
+    build_configured_mcp_manager_with_state, mcp_config_from_plugins,
 };
 pub(crate) use model_catalog_cache::{
     ModelCatalogCacheCodecError, model_catalog_cache_record_from_document,

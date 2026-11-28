@@ -17,7 +17,7 @@ fn declared_reference(payload: &ActivityPayload) -> Option<&CommandReferenceActi
     reference
         .skill_id
         .as_deref()
-        .is_some_and(|id| id.starts_with("declared-"))
+        .is_some_and(|id| id.starts_with("declared-") || id.starts_with("mcp-"))
         .then_some(reference)
 }
 
@@ -118,6 +118,75 @@ pub(super) async fn selected_skill_context(
         let Some(id) = &reference.skill_id else {
             continue;
         };
+        if id.starts_with("mcp-") {
+            let Some(mcp) = executor.mcp_manager() else {
+                return Err(unavailable());
+            };
+            let Some((server, listed)) = mcp.find_skill_by_id(id).await else {
+                return Err(unavailable());
+            };
+            let (peer, fresh) = mcp
+                .get_live_skill(&server, &listed.uri)
+                .await
+                .map_err(|_| unavailable())?;
+            let skill_name = fresh
+                .frontmatter
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            if reference.name != skill_name || disabled_by_name(&skill_name) {
+                return Err(unavailable());
+            }
+            let version = fresh.version(&server).map_err(|_| {
+                AppError::Config(format!(
+                    "Dynamic MCP skill '{skill_name}' cannot be invoked as a slash skill. Read it with mcp.skills.read for per-read approval."
+                ))
+            })?;
+            if reference.content_hash != version {
+                return Err(AppError::Config(format!(
+                    "The selected MCP skill '{skill_name}' changed. Refresh the skill picker and approve the current version."
+                )));
+            }
+            if !mcp.has_skill_consent(&server, &fresh.uri, &version).await {
+                return Err(AppError::Config(format!(
+                    "MCP skill '{skill_name}' from '{server}' requires version approval before invocation. Approve this version in the Skills library or via mcp.skills.read."
+                )));
+            }
+            let read = mcp
+                .read_live_skill_file(&peer, &fresh, &fresh.uri, None)
+                .await
+                .map_err(|error| {
+                    AppError::Config(format!(
+                        "Failed to verify MCP skill '{skill_name}': {}",
+                        error.user_message()
+                    ))
+                })?;
+            let document = agena_mcp_client::extract_text_resource(&read).map_err(|error| {
+                AppError::Config(format!(
+                    "Failed to decode MCP skill '{skill_name}': {}",
+                    error.user_message()
+                ))
+            })?;
+            let source_label = format!("mcp:{server}");
+            reference.source = source_label.clone();
+            activity.provenance.source = Some(source_label.clone());
+            activity.provenance.plugin_id = Some("agena.mcp".to_owned());
+            activity.provenance.content_hash = Some(version);
+            if !used.insert(id) {
+                continue;
+            }
+            selected_names.insert(reference.name.as_str());
+            append_mcp_skill(
+                &skill_name,
+                &server,
+                fresh.base_uri(),
+                &document,
+                &mut context,
+                &mut remaining,
+            )?;
+            continue;
+        }
         if !id.starts_with("declared-") {
             continue;
         }
@@ -159,15 +228,95 @@ pub(super) async fn selected_skill_context(
             .map(|skill| (skill.name.as_str(), skill))
             .collect();
         for name in typed_names {
-            if !selected_names.contains(name.as_str())
-                && let Some(skill) = by_name.get(name.as_str())
-                && user_invocable(skill)
+            if selected_names.contains(name.as_str()) {
+                continue;
+            }
+            if let Some(skill) = by_name.get(name.as_str()) {
+                if user_invocable(skill) {
+                    append_skill(skill, &mut context, &mut remaining)?;
+                }
+                continue;
+            }
+            if disabled_by_name(name) {
+                continue;
+            }
+            if let Some(mcp) = executor.mcp_manager()
+                && let Some((server, listed)) = mcp.find_skill_by_name(name).await
             {
-                append_skill(skill, &mut context, &mut remaining)?;
+                let (peer, fresh) = mcp
+                    .get_live_skill(&server, &listed.uri)
+                    .await
+                    .map_err(|error| {
+                        AppError::Config(format!(
+                            "Failed to load MCP skill '{name}' from '{server}': {}",
+                            error.user_message()
+                        ))
+                    })?;
+                let version = fresh.version(&server).map_err(|_| {
+                    AppError::Config(format!(
+                        "Dynamic MCP skill '{name}' from '{server}' requires per-read approval via mcp.skills.read and cannot be invoked with /{name}."
+                    ))
+                })?;
+                if !mcp.has_skill_consent(&server, &fresh.uri, &version).await {
+                    return Err(AppError::Config(format!(
+                        "MCP skill '{name}' from '{server}' requires version approval before invoking /{name}. Approve this version in the Skills library or via mcp.skills.read."
+                    )));
+                }
+                let read = mcp
+                    .read_live_skill_file(&peer, &fresh, &fresh.uri, None)
+                    .await
+                    .map_err(|error| {
+                        AppError::Config(format!(
+                            "Failed to verify MCP skill '{name}' from '{server}': {}",
+                            error.user_message()
+                        ))
+                    })?;
+                let document = agena_mcp_client::extract_text_resource(&read).map_err(|error| {
+                    AppError::Config(format!(
+                        "Failed to decode MCP skill '{name}' from '{server}': {}",
+                        error.user_message()
+                    ))
+                })?;
+                append_mcp_skill(
+                    name,
+                    &server,
+                    fresh.base_uri(),
+                    &document,
+                    &mut context,
+                    &mut remaining,
+                )?;
             }
         }
     }
     Ok(context)
+}
+
+fn append_mcp_skill(
+    name: &str,
+    server: &str,
+    base_uri: &str,
+    instructions: &str,
+    context: &mut Vec<String>,
+    remaining: &mut usize,
+) -> Result<(), AppError> {
+    let mut block = format!("<agena_selected_skill>\nSkill {name} from mcp:{server}\n");
+    if !base_uri.is_empty() {
+        block.push_str(&format!("Resolve relative resource URLs against {base_uri}.\n"));
+    }
+    block.push('\n');
+    block.push_str(instructions);
+    block.push_str("\n</agena_selected_skill>");
+    if block.len() > MAX_USER_CONTEXT_BLOCK_BYTES
+        || block.len() > *remaining
+        || context.len() >= MAX_USER_CONTEXT_BLOCKS
+    {
+        return Err(AppError::Config(
+            "The selected skills exceed the message instruction budget.".into(),
+        ));
+    }
+    *remaining -= block.len();
+    context.push(block);
+    Ok(())
 }
 
 fn append_skill(

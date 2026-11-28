@@ -7,6 +7,7 @@ use base64::Engine as _;
 use sha2::{Digest, Sha256};
 
 use super::*;
+use agena_testkit::{Reply, RequestMatch};
 
 const EXTENSION: &str = "io.modelcontextprotocol/skills";
 const SERVICE: &str = "plugin:claude.skills-fixture:catalog";
@@ -339,6 +340,207 @@ async fn imported_mcp_dynamic_skills_read_each_file_with_fresh_consent() -> Test
             answer_skill_read(&read, "Allow once").await?;
             read.wait_settled().await?.assert_failed()?;
             assert_eq!(peer.reads.load(Ordering::Relaxed), 5);
+            Ok(())
+        })
+        .await
+}
+
+async fn answer_skill_read_for(
+    run: &agena_testkit::tool::ToolRun,
+    server: &str,
+    label: &str,
+) -> TestResult {
+    let pending = run.wait_user_input().await?;
+    let input = pending
+        .request
+        .request
+        .as_user_input()
+        .context("expected skill approval")?;
+    ensure!(input.questions[0].question.contains(server));
+    ensure!(input.questions[0].question.contains(SKILL));
+    pending
+        .answer(BTreeMap::from([("0".into(), vec![label.to_owned()])]))
+        .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_skills_unified_catalog_slash_commands_and_durable_version_consent() -> TestResult {
+    const SERVER: &str = "catalog";
+    let peer = Arc::new(SkillPeer::default());
+    let server_state = peer.clone();
+    fixture_without_memory()
+        .env("AGENA_SANDBOX", "disabled")
+        .before_start(move |case| async move {
+            let http_peer = case
+                .serve_http_on(
+                    native_fixture_address()?,
+                    Router::new()
+                        .route("/mcp", post(skill_peer))
+                        .with_state(server_state),
+                )
+                .await?;
+            let mut config: Value =
+                serde_json::from_slice(&tokio::fs::read(&case.paths().global_config).await?)?;
+            config["plugins"]["list"]["agena.mcp"] = json!({
+                "package": {"kind": "static"},
+                "settings": {
+                    "runtime": {"reconnect": {"enabled": false}},
+                    "servers": {(SERVER): {"transport": "http", "endpoint": {"url": http_peer.url("/mcp")}}}
+                }
+            });
+            case.write_config(SettingsLayer::Global, config).await
+        })
+        .run(move |case| async move {
+            let user = case.user().new_session().await?;
+            allow_permissions(&user).await?;
+            let workspace_id = user
+                .snapshot()
+                .await?
+                .session
+                .workspace_id
+                .context("session workspace")?;
+
+            // 1. Connected MCP skill appears in unified REST catalog & agena.skills.list with ZERO body reads.
+            let catalog = user.client().list_skills(workspace_id).await?;
+            let mcp_entry = catalog
+                .skills
+                .iter()
+                .find(|skill| skill.name == "review-checklist")
+                .context("MCP skill missing from unified REST catalog")?;
+            let mcp_id = mcp_entry.id.clone();
+            ensure!(mcp_id.starts_with("mcp-"), "expected mcp-* id, got {mcp_id}");
+            let mcp_meta = mcp_entry.mcp.as_ref().context("expected mcp metadata")?;
+            ensure!(mcp_meta.server == SERVER && mcp_meta.uri == SKILL);
+            ensure!(!mcp_meta.dynamic && !mcp_meta.consented);
+            let version_v1 = mcp_meta.version.clone().context("expected static version")?;
+
+            let session_catalog = user.client().list_session_skills(user.id()).await?;
+            ensure!(
+                session_catalog.skills.iter().any(|skill| skill.id == mcp_id),
+                "MCP skill missing from session catalog"
+            );
+
+            let tool_list = user.call_tool("skills.list", json!({})).await?;
+            tool_list.assert_succeeded()?;
+            ensure!(
+                tool_list.data()?["skills"]
+                    .as_array()
+                    .context("skills array")?
+                    .iter()
+                    .any(|skill| skill["id"] == mcp_id),
+                "MCP skill missing from agena.skills.list"
+            );
+            assert_eq!(peer.reads.load(Ordering::Relaxed), 0);
+
+            // 2. Reading skill detail before consent returns metadata only (zero remote reads).
+            let detail_before = user.client().get_skill(workspace_id, &mcp_id).await?;
+            ensure!(detail_before.document.is_empty(), "body must stay hidden before consent");
+            ensure!(!detail_before.summary.mcp.as_ref().unwrap().consented);
+            assert_eq!(peer.reads.load(Ordering::Relaxed), 0);
+
+            // 3. Invoking /review-checklist before version approval fails closed without remote reads.
+            let unconsented_slash = user.send("/review-checklist check this").await;
+            ensure!(
+                unconsented_slash.is_err(),
+                "unconsented /review-checklist slash command must fail closed"
+            );
+            assert_eq!(peer.reads.load(Ordering::Relaxed), 0);
+
+            // 4. Approving with "Allow this version" via mcp.skills.read persists durable consent.
+            let read_input = json!({"server": SERVER, "uri": SKILL});
+            let read = user.start_tool("mcp.skills.read", read_input.clone()).await?;
+            answer_skill_read_for(&read, SERVER, "Allow this version").await?;
+            let read_result = read.wait_settled().await?;
+            read_result.assert_succeeded()?;
+            assert_eq!(read_result.data()?["consented"], true);
+
+            // Subsequent reads of SKILL.md, supporting file, and agena.skills.get need NO re-prompt!
+            let second_read = user.call_tool("mcp.skills.read", read_input).await?;
+            second_read.assert_succeeded()?;
+            let support_read = user
+                .call_tool(
+                    "mcp.skills.read",
+                    json!({"server": SERVER, "uri": SKILL, "file_uri": FILE, "version": version_v1}),
+                )
+                .await?;
+            support_read.assert_succeeded()?;
+            support_read.assert_text_contains("Fixture checklist supporting text.")?;
+
+            let unified_get = user.call_tool("skills.get", json!({"id": mcp_id})).await?;
+            unified_get.assert_succeeded()?;
+            unified_get.assert_text_contains("Use the fixture checklist.")?;
+
+            // 5. Durable consent appears in REST API, and REST detail/resource now return verified content.
+            let consents = user.client().list_mcp_skill_consents(workspace_id).await?;
+            ensure!(
+                consents.iter().any(|c| c.server == SERVER && c.uri == SKILL && c.version == version_v1),
+                "expected persisted consent in SQLite store: {consents:?}"
+            );
+            let detail_after = user.client().get_skill(workspace_id, &mcp_id).await?;
+            ensure!(detail_after.summary.mcp.as_ref().unwrap().consented);
+            ensure!(detail_after.document.contains("Use the fixture checklist."));
+            let resource = user
+                .client()
+                .get_skill_resource(workspace_id, &mcp_id, "references/CHECKLIST.md")
+                .await?;
+            ensure!(resource.content.contains("Fixture checklist supporting text."));
+
+            // 6. Slash command /review-checklist now injects verified MCP skill instructions!
+            case.model()
+                .expect(
+                    RequestMatch::user_text("/review-checklist verify document")
+                        .and(|req| req.body.to_string().contains("Use the fixture checklist.")),
+                )
+                .reply(Reply::text("checklist applied"));
+            user.send("/review-checklist verify document")
+                .await?
+                .wait_settled()
+                .await?
+                .assert_succeeded()?;
+
+            // 7. Manifest version change automatically invalidates prior consent.
+            peer.version_changed.store(true, Ordering::Relaxed);
+            let catalog_v2 = user.client().list_skills(workspace_id).await?;
+            let entry_v2 = catalog_v2
+                .skills
+                .iter()
+                .find(|skill| skill.id == mcp_id)
+                .context("MCP skill v2")?;
+            let meta_v2 = entry_v2.mcp.as_ref().unwrap();
+            let version_v2 = meta_v2.version.clone().context("v2 version")?;
+            ensure!(version_v2 != version_v1);
+            ensure!(!meta_v2.consented, "version change must invalidate consent");
+            ensure!(
+                user.send("/review-checklist after version change").await.is_err(),
+                "slash command must fail closed after version change"
+            );
+
+            // 8. REST approve & revoke endpoints manage durable consent directly.
+            let approved = user
+                .client()
+                .approve_mcp_skill_consent(workspace_id, SERVER, SKILL, &version_v2)
+                .await?;
+            ensure!(approved.version == version_v2);
+            let catalog_v2_approved = user.client().list_skills(workspace_id).await?;
+            ensure!(
+                catalog_v2_approved
+                    .skills
+                    .iter()
+                    .find(|s| s.id == mcp_id)
+                    .unwrap()
+                    .mcp
+                    .as_ref()
+                    .unwrap()
+                    .consented
+            );
+
+            let revoked = user
+                .client()
+                .revoke_mcp_skill_consent(workspace_id, SERVER, SKILL)
+                .await?;
+            ensure!(revoked.revoked);
+            ensure!(user.client().list_mcp_skill_consents(workspace_id).await?.is_empty());
             Ok(())
         })
         .await

@@ -169,7 +169,7 @@ pub fn static_plugin_registrations(
         ),
         localized_static_plugin(
             plugin_key(crate::tool::skills_plugin_id()),
-            crate::tool::new_skills_plugin(),
+            crate::tool::new_skills_plugin_with_mcp(mcp_manager.clone()),
         ),
         localized_static_plugin(
             plugin_key(crate::tool::lsp_plugin_id()),

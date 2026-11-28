@@ -72,6 +72,8 @@ impl McpConnectionManager {
             .with_apps(self.apps_enabled)
             .with_http_network_authorizer(authority);
         manager.roots = self.roots.clone();
+        manager.state_store = self.state_store.clone();
+        manager.state_lock = self.state_lock.clone();
         manager.borrowed_http = true;
         manager._legacy_app_operation = legacy_operation;
         let mut inner = manager.inner.write().await;

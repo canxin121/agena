@@ -61,14 +61,7 @@ impl Application {
             .and_then(|plugin| plugin.settings.get("additional_roots").cloned())
             .and_then(|roots| serde_json::from_value::<Vec<std::path::PathBuf>>(roots).ok())
             .unwrap_or_default();
-        let disabled = self
-            .plugin_runtime()
-            .plugin_inspect("agena.commands")
-            .filter(|plugin| plugin.authority.is_some())
-            .and_then(|plugin| plugin.configured_plugin)
-            .and_then(|plugin| plugin.settings.get("disabled").cloned())
-            .and_then(|value| serde_json::from_value::<Vec<String>>(value).ok())
-            .unwrap_or_default();
+        let disabled = self.disabled_skill_names();
         SkillManager::new(workspace, global_root)
             .with_additional_roots(additional)
             .with_exact_skill_dirs(self.plugin_runtime().agent_plugin_skill_dirs())
@@ -76,9 +69,28 @@ impl Application {
             .with_disabled_names(disabled)
     }
 
+    fn disabled_skill_names(&self) -> Vec<String> {
+        self.plugin_runtime()
+            .plugin_inspect("agena.commands")
+            .filter(|plugin| plugin.authority.is_some())
+            .and_then(|plugin| plugin.configured_plugin)
+            .and_then(|plugin| plugin.settings.get("disabled").cloned())
+            .and_then(|value| serde_json::from_value::<Vec<String>>(value).ok())
+            .unwrap_or_default()
+    }
+
     async fn workspace_skill_manager(&self, workspace: PathBuf) -> SkillManager {
         let provided = self.plugin_runtime().agent_plugin_provided_skills(&workspace).await;
         self.skill_manager(workspace, provided)
+    }
+
+    async fn merge_connected_mcp_skills(&self, catalog: &mut SkillCatalog) {
+        let Some(mcp) = self.runtime_control().mcp_connection_manager() else {
+            return;
+        };
+        let disabled = self.disabled_skill_names();
+        let (skills, diagnostics) = mcp.skill_catalog_summaries(&disabled).await;
+        agena_skills::merge_mcp_skills(catalog, skills, diagnostics);
     }
 
     pub async fn list_skills(
@@ -87,13 +99,19 @@ impl Application {
     ) -> Result<SkillCatalog, ApplicationError> {
         let workspace = self.skills_workspace_root(workspace_id).await?;
         let manager = self.workspace_skill_manager(workspace).await;
-        self.run_blocking(move |_| manager.list()).await?.map_err(skill_error)
+        let mut catalog = self
+            .run_blocking(move |_| manager.list())
+            .await?
+            .map_err(skill_error)?;
+        self.merge_connected_mcp_skills(&mut catalog).await;
+        Ok(catalog)
     }
 
     pub async fn list_skills_for_session(&self, session_id: i64) -> Result<SkillCatalog, ApplicationError> {
         let scope = self.plugin_runtime().agent_plugin_session_skills(session_id)
             .await
             .map_err(ApplicationError::from_failure)?;
+        let is_project = scope.is_some();
         let manager = match scope {
             Some((workspace, provided)) => self.skill_manager(workspace, provided),
             None => {
@@ -102,7 +120,14 @@ impl Application {
                     .with_instance_only_roots()
             }
         };
-        self.run_blocking(move |_| manager.list()).await?.map_err(skill_error)
+        let mut catalog = self
+            .run_blocking(move |_| manager.list())
+            .await?
+            .map_err(skill_error)?;
+        if is_project {
+            self.merge_connected_mcp_skills(&mut catalog).await;
+        }
+        Ok(catalog)
     }
 
     pub async fn get_skill(
@@ -110,6 +135,21 @@ impl Application {
         workspace_id: Option<i64>,
         id: String,
     ) -> Result<SkillDetail, ApplicationError> {
+        if id.starts_with("mcp-") {
+            let Some(mcp) = self.runtime_control().mcp_connection_manager() else {
+                return Err(ApplicationError::not_found(
+                    "The MCP skill is unavailable because the MCP bridge is not active.",
+                ));
+            };
+            let disabled = self.disabled_skill_names();
+            return mcp
+                .skill_detail_by_id(&id, &disabled)
+                .await
+                .map_err(|error| ApplicationError::internal(error.user_message()))?
+                .ok_or_else(|| {
+                    ApplicationError::not_found("The MCP skill was not found. Refresh the library.")
+                });
+        }
         let workspace = self.skills_workspace_root(workspace_id).await?;
         let manager = self.workspace_skill_manager(workspace).await;
         self.run_blocking(move |_| manager.get(&id))
@@ -193,11 +233,98 @@ impl Application {
         id: String,
         path: String,
     ) -> Result<SkillResource, ApplicationError> {
+        if id.starts_with("mcp-") {
+            let Some(mcp) = self.runtime_control().mcp_connection_manager() else {
+                return Err(ApplicationError::not_found(
+                    "The MCP skill is unavailable because the MCP bridge is not active.",
+                ));
+            };
+            return mcp
+                .read_consented_skill_resource_by_id(&id, &path)
+                .await
+                .map_err(|error| match error {
+                    agena_mcp_client::McpError::PermissionDenied => {
+                        ApplicationError::bad_request(
+                            "Approve this MCP skill version before reading its supporting files.",
+                        )
+                    }
+                    other => ApplicationError::bad_request_with_diagnostic(
+                        "The MCP skill resource could not be loaded.",
+                        other.user_message(),
+                    ),
+                })?
+                .ok_or_else(|| {
+                    ApplicationError::not_found("The MCP skill resource was not found.")
+                });
+        }
         let workspace = self.skills_workspace_root(workspace_id).await?;
         let manager = self.workspace_skill_manager(workspace).await;
         self.run_blocking(move |_| manager.read_resource(&id, &path))
             .await?
             .map_err(skill_error)
+    }
+
+    pub async fn list_mcp_skill_consents(&self) -> Result<Vec<McpSkillConsent>, ApplicationError> {
+        let Some(mcp) = self.runtime_control().mcp_connection_manager() else {
+            return Ok(Vec::new());
+        };
+        mcp.list_skill_consents()
+            .await
+            .map_err(|error| ApplicationError::internal(error.user_message()))
+    }
+
+    pub async fn approve_mcp_skill_consent(
+        &self,
+        request: McpSkillConsentRequest,
+    ) -> Result<McpSkillConsent, ApplicationError> {
+        let Some(mcp) = self.runtime_control().mcp_connection_manager() else {
+            return Err(ApplicationError::service_unavailable(
+                "Enable the built-in MCP bridge before approving an MCP skill.",
+            ));
+        };
+        mcp.approve_skill_version(&request.server, &request.uri, &request.version)
+            .await
+            .map_err(|error| match error {
+                agena_mcp_client::McpError::ServerNotConnected(_) => {
+                    ApplicationError::not_found_with_diagnostic(
+                        "The MCP server is not connected.",
+                        error.user_message(),
+                    )
+                }
+                agena_mcp_client::McpError::Malformed(_) => {
+                    ApplicationError::conflict_with_diagnostic(
+                        "The MCP skill version changed or cannot be permanently approved.",
+                        error.user_message(),
+                    )
+                }
+                other => ApplicationError::bad_request_with_diagnostic(
+                    "Could not approve the MCP skill version.",
+                    other.user_message(),
+                ),
+            })
+    }
+
+    pub async fn revoke_mcp_skill_consent(
+        &self,
+        server: String,
+        uri: String,
+    ) -> Result<McpSkillConsentRevokeResult, ApplicationError> {
+        let Some(mcp) = self.runtime_control().mcp_connection_manager() else {
+            return Ok(McpSkillConsentRevokeResult {
+                server,
+                uri,
+                revoked: false,
+            });
+        };
+        let revoked = mcp
+            .revoke_skill_consent(&server, &uri)
+            .await
+            .map_err(|error| ApplicationError::internal(error.user_message()))?;
+        Ok(McpSkillConsentRevokeResult {
+            server,
+            uri,
+            revoked,
+        })
     }
 
     pub async fn write_skill_resource(

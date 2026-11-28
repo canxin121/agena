@@ -18,6 +18,7 @@ pub mod manager;
 pub mod oauth;
 mod oauth_http;
 pub mod protocol;
+pub mod state_store;
 pub mod token_store;
 mod websocket;
 
@@ -37,7 +38,11 @@ pub use manager::{
 pub use manager::{
     MCP_TOOL_LOADER, McpOnDemandConfig, McpOnDemandScope, McpOnDemandSelection, McpOnDemandServer,
 };
-pub use manager::{McpSkill, McpSkillPage, McpSkillResources};
+pub use manager::{
+    McpSkill, McpSkillPage, McpSkillResources, build_mcp_skill_summary, extract_text_resource,
+    mcp_skill_files, mcp_skill_metadata_from_frontmatter, sanitize_relative_skill_path,
+};
+pub use state_store::{InMemoryMcpStateStore, McpStateStore};
 pub use oauth::{
     McpOAuthRegistration, McpOAuthSessionManager, McpOAuthStart, oauth_credential_binding,
 };

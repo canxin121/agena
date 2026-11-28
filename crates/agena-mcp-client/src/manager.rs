@@ -66,7 +66,10 @@ pub use claude_channel::{ClaudeChannelEvent, ClaudeChannelPeer, ClaudeChannelStr
 pub use elicitation::{McpElicitationHandler, respond_to_app_sampling, respond_to_app_tool_inputs};
 pub use probe::{McpProbeOptions, McpProbeResult};
 pub use scoped::{McpConnectionObservation, McpSandboxContext, StdioResourceDeclarations};
-pub use skills::{McpSkill, McpSkillPage, McpSkillResources};
+pub use skills::{
+    McpSkill, McpSkillPage, McpSkillResources, build_mcp_skill_summary, extract_text_resource,
+    mcp_skill_files, mcp_skill_metadata_from_frontmatter, sanitize_relative_skill_path,
+};
 mod managed;
 pub use managed::McpManagedConnection;
 use scoped::{PluginHttpCallKey, ScopedServerKey};
@@ -841,6 +844,8 @@ pub struct McpConnectionManager {
     client_version: String,
     apps_enabled: bool,
     token_store: Option<Arc<dyn TokenStore>>,
+    state_store: Arc<dyn crate::McpStateStore>,
+    state_lock: Arc<Mutex<()>>,
     http_network_authorizer: Option<Arc<dyn crate::McpHttpNetworkAuthorizer>>,
     http_background_enabled: bool,
     borrowed_http: bool,
@@ -979,6 +984,8 @@ impl McpConnectionManager {
             client_version: client_version.into(),
             apps_enabled: false,
             token_store: None,
+            state_store: Arc::new(crate::InMemoryMcpStateStore::default()),
+            state_lock: Arc::new(Mutex::new(())),
             http_network_authorizer: None,
             http_background_enabled: true,
             borrowed_http: false,
@@ -1026,6 +1033,19 @@ impl McpConnectionManager {
 
     pub fn set_token_store(&mut self, store: Arc<dyn TokenStore>) {
         self.token_store = Some(store);
+    }
+
+    pub fn set_state_store(&mut self, store: Arc<dyn crate::McpStateStore>) {
+        self.state_store = store;
+    }
+
+    pub fn with_state_store(mut self, store: Arc<dyn crate::McpStateStore>) -> Self {
+        self.state_store = store;
+        self
+    }
+
+    pub fn state_store(&self) -> &Arc<dyn crate::McpStateStore> {
+        &self.state_store
     }
 
     pub fn with_roots(mut self, roots: impl IntoIterator<Item = PathBuf>) -> Self {

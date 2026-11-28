@@ -5,9 +5,32 @@ use std::sync::Arc;
 mod agent_plugins;
 pub(crate) use agent_plugins::{register_agent_plugin_mcp, resolve_inactive_agent_plugin_mcp};
 
-use agena_mcp_client::{FileTokenStore, McpConnectionManager, ReconnectPolicy, ServerSpec};
+use agena_mcp_client::{
+    FileTokenStore, McpConnectionManager, McpError, McpResult, McpStateStore, ReconnectPolicy,
+    ServerSpec,
+};
 use agena_plugin_host::{PluginPackage, PluginsConfig};
 use agena_runtime_config::{McpHttpAuthConfig, McpServerConfig};
+use agena_storage::instance_state::InstanceStateRepository;
+
+struct InstanceMcpStateStore(Arc<dyn InstanceStateRepository>);
+
+#[async_trait::async_trait]
+impl McpStateStore for InstanceMcpStateStore {
+    async fn get_json(&self, key: &str) -> McpResult<Option<String>> {
+        self.0
+            .get_payload(key)
+            .await
+            .map_err(|error| McpError::Transport(format!("MCP state store read failed: {error}")))
+    }
+
+    async fn set_json(&self, key: &str, payload: String) -> McpResult<()> {
+        self.0
+            .set_payload(key, payload)
+            .await
+            .map_err(|error| McpError::Transport(format!("MCP state store write failed: {error}")))
+    }
+}
 
 // Keep the runtime composition boundary and plugin schema on one configuration
 // definition. These must be derived from one definition so the
@@ -26,17 +49,31 @@ pub fn mcp_static_bridge_enabled(plugins: &PluginsConfig) -> bool {
         })
 }
 
+#[allow(dead_code)]
 pub async fn build_mcp_manager(
     config: &McpConfig,
     client_name: impl Into<String>,
     client_version: impl Into<String>,
     workspace_root: &std::path::Path,
 ) -> Arc<McpConnectionManager> {
+    build_mcp_manager_with_state(config, client_name, client_version, workspace_root, None).await
+}
+
+pub async fn build_mcp_manager_with_state(
+    config: &McpConfig,
+    client_name: impl Into<String>,
+    client_version: impl Into<String>,
+    workspace_root: &std::path::Path,
+    instance_state: Option<Arc<dyn InstanceStateRepository>>,
+) -> Arc<McpConnectionManager> {
     let mut manager = McpConnectionManager::new(client_name.into(), client_version.into())
         .with_apps(true)
         .with_roots([workspace_root.to_path_buf()]);
     if config.runtime.token_store.enabled {
         manager.set_token_store(Arc::new(FileTokenStore::new()));
+    }
+    if let Some(state) = instance_state {
+        manager.set_state_store(Arc::new(InstanceMcpStateStore(state)));
     }
 
     let manager = Arc::new(manager);
@@ -87,18 +124,43 @@ pub async fn build_mcp_manager(
 }
 
 /// Resolve the static MCP bridge configuration and compose its manager when enabled.
+#[allow(dead_code)]
 pub async fn build_configured_mcp_manager(
     plugins: &PluginsConfig,
     client_name: impl Into<String>,
     client_version: impl Into<String>,
     workspace_root: &std::path::Path,
 ) -> Result<Option<Arc<McpConnectionManager>>, String> {
+    build_configured_mcp_manager_with_state(
+        plugins,
+        client_name,
+        client_version,
+        workspace_root,
+        None,
+    )
+    .await
+}
+
+pub async fn build_configured_mcp_manager_with_state(
+    plugins: &PluginsConfig,
+    client_name: impl Into<String>,
+    client_version: impl Into<String>,
+    workspace_root: &std::path::Path,
+    instance_state: Option<Arc<dyn InstanceStateRepository>>,
+) -> Result<Option<Arc<McpConnectionManager>>, String> {
     let config = mcp_config_from_plugins(plugins)?;
     if !mcp_static_bridge_enabled(plugins) {
         return Ok(None);
     }
     Ok(Some(
-        build_mcp_manager(&config, client_name, client_version, workspace_root).await,
+        build_mcp_manager_with_state(
+            &config,
+            client_name,
+            client_version,
+            workspace_root,
+            instance_state,
+        )
+        .await,
     ))
 }
 

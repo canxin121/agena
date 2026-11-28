@@ -19,7 +19,12 @@ export function managedSkillCatalog(skills: SkillSummary[]): ManagedSkillCatalog
     .filter((skill) => skill.enabled && skill.valid && !skill.shadowed && skill.invocation?.userInvocable !== false)
     .map(
       (skill): ManagedSkillCatalogEntry => ({
-        plugin_id: skill.invocation && skill.source?.kind === 'plugin' ? skill.source.location : 'agena.skills',
+        plugin_id:
+          skill.source?.kind === 'mcp'
+            ? 'agena.mcp'
+            : skill.invocation && skill.source?.kind === 'plugin'
+              ? skill.source.location
+              : 'agena.skills',
         id: skill.name,
         skill_id: skill.id,
         title: skill.name,

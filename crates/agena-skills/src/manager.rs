@@ -892,6 +892,7 @@ impl SkillManager {
                 source: state.source,
                 diagnostics,
                 invocation,
+                mcp: None,
             },
             document,
             files,
@@ -1455,6 +1456,7 @@ fn declared_summary(skill: &DeclaredSkill) -> SkillSummary {
         }),
         diagnostics: Vec::new(),
         invocation: skill.invocation,
+        mcp: None,
     }
 }
 

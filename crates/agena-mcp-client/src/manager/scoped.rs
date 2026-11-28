@@ -154,6 +154,8 @@ impl McpConnectionManager {
             .with_timeouts(stored.connect_timeout, stored.request_timeout)
             .with_http_network_authorizer(authorizer);
         manager.token_store = self.token_store.clone();
+        manager.state_store = self.state_store.clone();
+        manager.state_lock = self.state_lock.clone();
         manager.http_background_enabled = background_enabled;
         manager.observations = self.observations.clone();
         if stored.plugin_scoped {
@@ -419,6 +421,8 @@ impl McpConnectionManager {
         }
         let mut view =
             Self::new(&self.client_name, &self.client_version).with_apps(self.apps_enabled);
+        view.state_store = self.state_store.clone();
+        view.state_lock = self.state_lock.clone();
         view.roots = live.manager.roots.clone();
         let mut inner = view.inner.write().await;
         inner.specs.insert(name.to_owned(), live.stored);
@@ -639,6 +643,8 @@ impl McpConnectionManager {
             )
             .with_timeouts(stored.connect_timeout, stored.request_timeout);
         manager.observations = self.observations.clone();
+        manager.state_store = self.state_store.clone();
+        manager.state_lock = self.state_lock.clone();
         let manager = Arc::new(manager);
         manager.inner.write().await.specs.insert(
             name.to_owned(),

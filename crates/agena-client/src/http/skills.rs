@@ -1,8 +1,9 @@
 //! Typed client for the shared skill-management API.
 
 use agena_api::skills::{
-    SkillCatalog, SkillDeleteResult, SkillDetail, SkillInstallPreview, SkillInstallResult,
-    SkillInstallSource, SkillResource, SkillScope, SkillValidation,
+    McpSkillConsent, McpSkillConsentRevokeResult, SkillCatalog, SkillDeleteResult, SkillDetail,
+    SkillInstallPreview, SkillInstallResult, SkillInstallSource, SkillResource, SkillScope,
+    SkillValidation,
 };
 use serde_json::{Value, json};
 
@@ -234,6 +235,57 @@ impl AgenaClient {
                 "expected_source_revision": expected_source_revision,
             })),
             &[],
+        )
+        .await
+    }
+
+    pub async fn list_mcp_skill_consents(
+        &self,
+        workspace_id: i64,
+    ) -> Result<Vec<McpSkillConsent>, ClientError> {
+        self.skill_request(
+            workspace_id,
+            reqwest::Method::GET,
+            "/api/v1/skills/mcp-consents",
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn approve_mcp_skill_consent(
+        &self,
+        workspace_id: i64,
+        server: &str,
+        uri: &str,
+        version: &str,
+    ) -> Result<McpSkillConsent, ClientError> {
+        self.skill_request(
+            workspace_id,
+            reqwest::Method::PUT,
+            "/api/v1/skills/mcp-consents",
+            Some(json!({
+                "server": server,
+                "uri": uri,
+                "version": version,
+            })),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn revoke_mcp_skill_consent(
+        &self,
+        workspace_id: i64,
+        server: &str,
+        uri: &str,
+    ) -> Result<McpSkillConsentRevokeResult, ClientError> {
+        self.skill_request(
+            workspace_id,
+            reqwest::Method::DELETE,
+            "/api/v1/skills/mcp-consents",
+            None,
+            &[("server", server), ("uri", uri)],
         )
         .await
     }

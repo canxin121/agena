@@ -63,12 +63,23 @@ impl McpPlugin {
                 McpSkillResources::Files(files) => Some(files.len()),
                 McpSkillResources::Dynamic(_) => None,
             };
+            let version = skill.version(&server).ok();
+            let consented = match &version {
+                Some(ver) if files.is_some() => {
+                    self.manager
+                        .has_skill_consent(&server, &skill.uri, ver)
+                        .await
+                }
+                _ => false,
+            };
             skills.push(json!({
                 "uri": skill.uri,
                 "name": skill.frontmatter["name"],
                 "description": skill.frontmatter["description"],
                 "file_count": files,
                 "dynamic": files.is_none(),
+                "version": version,
+                "consented": consented,
             }));
         }
         let result = json!({
@@ -142,30 +153,71 @@ impl McpPlugin {
         skill
             .expected_file(uri)
             .map_err(|error| PluginError::invalid_params_error(&error))?;
-        let host = self
-            .host
-            .get()
-            .ok_or_else(|| PluginError::internal("MCP interaction host is not initialized"))?;
-        let freshness = if dynamic {
-            "\n\nThe server generates this content at read time. Approval applies to this read."
-        } else {
-            ""
+        let mut consented = match &version {
+            Some(ver) if !dynamic => {
+                self.manager
+                    .has_skill_consent(&server, &input.uri, ver)
+                    .await
+            }
+            _ => false,
         };
-        let answer = agena_async::permission_wait::waiting(host.ask_user(AskUserRequest {
-            title: "Read MCP skill content".into(),
-            kind: "mcp_skill".into(),
-            prompt: format!(
-                "Allow content from MCP server '{}' to be read into this session?\n\nSkill {}\nFile {uri}{freshness}",
-                input.server, input.uri,
-            ),
-            options: vec!["Allow once".into(), "Decline".into()],
-            ..Default::default()
-        })).await?;
-        if answer.cancelled || answer.timed_out || answer.reply != "Allow once" {
-            return Err(PluginError::from_kind(
-                PluginErrorKind::PolicyDenied,
-                "MCP skill read declined",
-            ));
+        if !consented {
+            let host = self
+                .host
+                .get()
+                .ok_or_else(|| PluginError::internal("MCP interaction host is not initialized"))?;
+            let freshness = if dynamic {
+                "\n\nThe server generates this content at read time. Approval applies to this read."
+            } else {
+                "\n\nApproving this version remembers consent for this exact manifest digest until the skill changes."
+            };
+            let options = if dynamic {
+                vec!["Allow once".into(), "Decline".into()]
+            } else {
+                vec![
+                    "Allow this version".into(),
+                    "Allow once".into(),
+                    "Decline".into(),
+                ]
+            };
+            let answer = agena_async::permission_wait::waiting(host.ask_user(AskUserRequest {
+                title: "Read MCP skill content".into(),
+                kind: "mcp_skill".into(),
+                prompt: format!(
+                    "Allow content from MCP server '{}' to be read into this session?\n\nSkill {}\nFile {uri}{freshness}",
+                    input.server, input.uri,
+                ),
+                options,
+                ..Default::default()
+            }))
+            .await?;
+            let allow_version = !dynamic && answer.reply == "Allow this version";
+            let allow_once = answer.reply == "Allow once";
+            if answer.cancelled || answer.timed_out || (!allow_once && !allow_version) {
+                return Err(PluginError::from_kind(
+                    PluginErrorKind::PolicyDenied,
+                    "MCP skill read declined",
+                ));
+            }
+            if allow_version && let Some(ver) = &version {
+                let name = skill
+                    .frontmatter
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                self.manager
+                    .grant_skill_consent(agena_skills::McpSkillConsent {
+                        server: server.clone(),
+                        uri: skill.uri.clone(),
+                        name,
+                        version: ver.clone(),
+                        granted_at_ms: chrono::Utc::now().timestamp_millis(),
+                    })
+                    .await
+                    .map_err(|error| PluginError::internal_error(&error))?;
+                consented = true;
+            }
         }
         let result = manager
             .read_skill_file(&server, &skill, uri, Some(self))
@@ -189,6 +241,7 @@ impl McpPlugin {
             "version": version,
             "files": files,
             "dynamic": dynamic,
+            "consented": consented,
         });
         let summary = if dynamic {
             "Dynamic MCP skill file"

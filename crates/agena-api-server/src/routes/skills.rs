@@ -20,6 +20,12 @@ pub(super) fn routes() -> Router<AppState> {
             post(rest::install_skills).layer(DefaultBodyLimit::max(90 * 1024 * 1024)),
         )
         .route(
+            "/api/v1/skills/mcp-consents",
+            get(rest::list_mcp_skill_consents)
+                .put(rest::approve_mcp_skill_consent)
+                .delete(rest::revoke_mcp_skill_consent),
+        )
+        .route(
             "/api/v1/skills/{id}",
             get(rest::get_skill)
                 .put(rest::update_skill)

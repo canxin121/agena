@@ -1,6 +1,6 @@
 use agena_api::skills::{
-    SkillCreateRequest, SkillEnabledRequest, SkillInstallRequest, SkillResourceWriteRequest,
-    SkillUpdateRequest, SkillValidationRequest,
+    McpSkillConsentRequest, SkillCreateRequest, SkillEnabledRequest, SkillInstallRequest,
+    SkillResourceWriteRequest, SkillUpdateRequest, SkillValidationRequest,
 };
 
 use super::*;
@@ -189,6 +189,41 @@ pub async fn install_skills(
         state
             .application()
             .install_skills(query.workspace_id, request),
+    )
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpSkillConsentRevokeQuery {
+    pub workspace_id: Option<i64>,
+    pub server: String,
+    pub uri: String,
+}
+
+pub async fn list_mcp_skill_consents(
+    State(state): State<AppState>,
+    AxumQuery(_query): AxumQuery<SkillWorkspaceQuery>,
+) -> Result<impl IntoResponse, ServerError> {
+    json_http(state.application().list_mcp_skill_consents()).await
+}
+
+pub async fn approve_mcp_skill_consent(
+    State(state): State<AppState>,
+    AxumQuery(_query): AxumQuery<SkillWorkspaceQuery>,
+    Json(request): Json<McpSkillConsentRequest>,
+) -> Result<impl IntoResponse, ServerError> {
+    json_http(state.application().approve_mcp_skill_consent(request)).await
+}
+
+pub async fn revoke_mcp_skill_consent(
+    State(state): State<AppState>,
+    AxumQuery(query): AxumQuery<McpSkillConsentRevokeQuery>,
+) -> Result<impl IntoResponse, ServerError> {
+    json_http(
+        state
+            .application()
+            .revoke_mcp_skill_consent(query.server, query.uri),
     )
     .await
 }

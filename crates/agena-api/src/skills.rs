@@ -6,6 +6,7 @@ pub use agena_skills::source::{
     SkillValidationRequest,
 };
 pub use agena_skills::{
+    McpSkillConsent, McpSkillConsentRequest, McpSkillConsentRevokeResult, McpSkillMetadata,
     SkillCatalog, SkillDetail, SkillDiagnostic, SkillFile, SkillInstallCandidate,
     SkillInstallPreview, SkillInstallResult, SkillMetadata, SkillResource, SkillRoot, SkillScope,
     SkillSource, SkillSummary, SkillValidation,

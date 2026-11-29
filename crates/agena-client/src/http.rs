@@ -1038,6 +1038,83 @@ impl AgenaClient {
             .await
     }
 
+    pub async fn session_team_worktree_diff(
+        &self,
+        session: i64,
+        target: &str,
+    ) -> Result<agena_domain::agent_teams::AgentTeamWorktreeDiff, ClientError> {
+        let encoded: String = url::form_urlencoded::byte_serialize(target.as_bytes()).collect();
+        self.get_json(&format!(
+            "/api/v1/sessions/{session}/team/members/{encoded}/worktree/diff"
+        ))
+        .await
+    }
+
+    pub async fn session_team_worktree_integrate(
+        &self,
+        session: i64,
+        target: &str,
+        request: agena_domain::agent_teams::AgentTeamWorktreeIntegrateHttpRequest,
+    ) -> Result<agena_domain::agent_teams::AgentTeamWorktreeIntegrateResult, ClientError> {
+        let encoded: String = url::form_urlencoded::byte_serialize(target.as_bytes()).collect();
+        self.post_json(
+            &format!("/api/v1/sessions/{session}/team/members/{encoded}/worktree/integrate"),
+            request,
+        )
+        .await
+    }
+
+    pub async fn session_team_worktree_discard(
+        &self,
+        session: i64,
+        target: &str,
+        request: agena_domain::agent_teams::AgentTeamWorktreeDiscardHttpRequest,
+    ) -> Result<agena_domain::agent_teams::AgentTeamWorktreeDiscardResult, ClientError> {
+        let encoded: String = url::form_urlencoded::byte_serialize(target.as_bytes()).collect();
+        self.post_json(
+            &format!("/api/v1/sessions/{session}/team/members/{encoded}/worktree/discard"),
+            request,
+        )
+        .await
+    }
+
+    pub async fn list_session_checkpoints(
+        &self,
+        session: i64,
+    ) -> Result<agena_domain::session_checkpoints::SessionCheckpointListResponse, ClientError> {
+        self.get_json(&format!("/api/v1/sessions/{session}/checkpoints"))
+            .await
+    }
+
+    pub async fn session_checkpoint_diff(
+        &self,
+        session: i64,
+        entry_id: i64,
+    ) -> Result<agena_domain::session_checkpoints::SessionCheckpointDiffResponse, ClientError> {
+        self.get_json(&format!(
+            "/api/v1/sessions/{session}/checkpoints/{entry_id}/diff"
+        ))
+        .await
+    }
+
+    pub async fn rewind_session_with_files(
+        &self,
+        session: i64,
+        at_message_id: i64,
+        mode: agena_domain::RewindMode,
+        restore_files: bool,
+    ) -> Result<serde_json::Value, ClientError> {
+        self.post_json(
+            &format!("/api/v1/sessions/{session}/rewind"),
+            serde_json::json!({
+                "at_message_id": at_message_id,
+                "mode": mode,
+                "restore_files": restore_files,
+            }),
+        )
+        .await
+    }
+
     pub async fn claude_channel_catalog(
         &self,
         session: i64,

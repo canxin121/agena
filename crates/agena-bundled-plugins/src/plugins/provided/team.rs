@@ -6,7 +6,8 @@ use agena_plugin_host::sdk::host_api::{
     AgentTeamAssignRequest, AgentTeamBroadcastRequest, AgentTeamCreateRequest,
     AgentTeamMessageRequest, AgentTeamOperation, AgentTeamShutdownRequest, AgentTeamSpawnRequest,
     AgentTeamStatusRequest, AgentTeamTaskClaimRequest, AgentTeamTaskCreateRequest,
-    AgentTeamTaskUpdateRequest, AgentWaitRequest, HostClient,
+    AgentTeamTaskUpdateRequest, AgentTeamWorktreeDiffRequest, AgentTeamWorktreeDiscardRequest,
+    AgentTeamWorktreeIntegrateRequest, AgentWaitRequest, HostClient,
 };
 use agena_plugin_host::sdk::{InitContext, InitOutcome, PluginError, Result, ToolInvokeOutput};
 use std::sync::{Arc, OnceLock};
@@ -386,6 +387,84 @@ impl TeamPlugin {
     )]
     async fn shutdown(&self, input: &AgentTeamShutdownRequest) -> Result<ToolInvokeOutput> {
         self.run_op(AgentTeamOperation::Shutdown(input.clone()))
+            .await
+    }
+
+    #[tool(
+        tags(agent, read_only),
+        summary = "Inspect the unified Git diff and untracked files produced inside a teammate's isolated worktree before integrating or discarding it.",
+        translations(
+            locale(
+                "zh-CN",
+                summary = "查看队友独立 Git worktree 中的变更列表与统一 Diff，便于合并前审查。"
+            ),
+            locale("zh-TW", summary = "檢視隊友獨立 worktree 的變更清單與統一 Diff。"),
+            locale("ja-JP", summary = "メンバーの独立 worktree の差分と新規ファイルを確認します。"),
+            locale("ko-KR", summary = "팀원의 격리된 worktree 변경 사항과 Diff를 검토합니다."),
+            locale("fr-FR", summary = "Inspecter le diff Git et les nouveaux fichiers du worktree d'un coéquipier."),
+            locale("de-DE", summary = "Git-Diff und neue Dateien im isolierten Worktree eines Teamkollegen prüfen."),
+            locale("es-ES", summary = "Inspecciona el diff de Git y los archivos nuevos del worktree de un compañero."),
+            locale("hi-IN", summary = "टीम सदस्य के अलग वर्कट्री का Git diff और नई फ़ाइलें देखें।"),
+            locale("ar-SA", summary = "اعرض الفروقات والملفات الجديدة في نسخة العمل المعزولة للزميل."),
+            locale("pt-BR", summary = "Inspecione o diff Git e os arquivos novos do worktree de um colega.")
+        )
+    )]
+    async fn worktree_diff(&self, input: &AgentTeamWorktreeDiffRequest) -> Result<ToolInvokeOutput> {
+        self.run_op(AgentTeamOperation::WorktreeDiff(input.clone()))
+            .await
+    }
+
+    #[tool(
+        tags(agent, mutate),
+        summary = "Check for conflicts (`check_only: true`) or safely integrate a teammate's isolated Git worktree changes into the lead workspace, optionally cleaning up the worktree afterward.",
+        translations(
+            locale(
+                "zh-CN",
+                summary = "预检冲突（check_only=true）或将队友独立 worktree 中的修改安全合并回主工作区，可选合并后自动清理。"
+            ),
+            locale("zh-TW", summary = "預檢衝突或將隊友獨立 worktree 的修改合併回主工作區。"),
+            locale("ja-JP", summary = "メンバーの worktree 変更の競合チェックまたはメインワークスペースへの統合を行います。"),
+            locale("ko-KR", summary = "팀원 worktree 변경 사항의 충돌을 검사하거나 메인 작업 공간에 통합합니다."),
+            locale("fr-FR", summary = "Vérifier les conflits ou intégrer les modifications du worktree d'un coéquipier."),
+            locale("de-DE", summary = "Konflikte prüfen oder Änderungen aus dem Worktree eines Teamkollegen integrieren."),
+            locale("es-ES", summary = "Comprueba conflictos o integra los cambios del worktree de un compañero."),
+            locale("hi-IN", summary = "संघर्ष जांचें या टीम सदस्य के वर्कट्री बदलाव मुख्य कार्यक्षेत्र में मिलाएँ।"),
+            locale("ar-SA", summary = "تحقق من التعارضات أو ادمج تغييرات نسخة العمل المعزولة للزميل في مساحة العمل."),
+            locale("pt-BR", summary = "Verifique conflitos ou integre as alterações do worktree de um colega.")
+        )
+    )]
+    async fn worktree_integrate(
+        &self,
+        input: &AgentTeamWorktreeIntegrateRequest,
+    ) -> Result<ToolInvokeOutput> {
+        self.run_op(AgentTeamOperation::WorktreeIntegrate(input.clone()))
+            .await
+    }
+
+    #[tool(
+        tags(agent, mutate),
+        summary = "Discard and clean up a teammate's retained Git worktree checkout without integrating its changes.",
+        translations(
+            locale(
+                "zh-CN",
+                summary = "丢弃并清理队友保留的独立 Git worktree，不合并其修改。"
+            ),
+            locale("zh-TW", summary = "丟棄並清理隊友保留的獨立 Git worktree。"),
+            locale("ja-JP", summary = "統合せずにメンバーの worktree を破棄・削除します。"),
+            locale("ko-KR", summary = "변경 사항을 통합하지 않고 팀원의 worktree를 폐기 및 정리합니다."),
+            locale("fr-FR", summary = "Supprimer le worktree Git conservé d'un coéquipier sans intégrer ses modifications."),
+            locale("de-DE", summary = "Das isolierte Worktree eines Teamkollegen ohne Integration verwerfen und entfernen."),
+            locale("es-ES", summary = "Descarta y limpia el worktree Git de un compañero sin integrar cambios."),
+            locale("hi-IN", summary = "बदलाव मिलाए बिना टीम सदस्य का वर्कट्री त्यागें और साफ करें।"),
+            locale("ar-SA", summary = "تجاهل ونظّف نسخة العمل المعزولة للزميل دون دمج تغييراتها."),
+            locale("pt-BR", summary = "Descarte e limpe o worktree Git de um colega sem integrar alterações.")
+        )
+    )]
+    async fn worktree_discard(
+        &self,
+        input: &AgentTeamWorktreeDiscardRequest,
+    ) -> Result<ToolInvokeOutput> {
+        self.run_op(AgentTeamOperation::WorktreeDiscard(input.clone()))
             .await
     }
 }

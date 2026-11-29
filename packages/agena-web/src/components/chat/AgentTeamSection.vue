@@ -2,8 +2,11 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
+  RiArrowLeftLine,
+  RiCheckLine,
   RiCheckboxCircleLine,
   RiCloseCircleLine,
+  RiDeleteBin6Line,
   RiExternalLinkLine,
   RiGitBranchLine,
   RiLoader4Line,
@@ -16,11 +19,15 @@ import {
 import Button from '@/components/ui/Button.vue'
 import IconButton from '@/components/ui/IconButton.vue'
 import {
+  discardTeamMemberWorktree,
   fetchSessionTeam,
+  fetchTeamMemberWorktreeDiff,
+  integrateTeamMemberWorktree,
   shutdownSessionTeam,
   type AgentTeamMemberSnapshot,
   type AgentTeamSnapshot,
   type AgentTeamTaskView,
+  type AgentTeamWorktreeDiff,
 } from '@/lib/teamApi'
 import { useVisibleResource } from '@/pages/chat/useVisibleResource'
 import { useChatStore } from '@/stores/chat'
@@ -29,9 +36,16 @@ import SessionChip from './SessionChip.vue'
 const props = defineProps<{ sessionId: string; busy: boolean }>()
 const { t } = useI18n()
 const chat = useChatStore()
-const open = ref(false)
+const open = defineModel<boolean>('open', { default: false })
 const actionBusy = ref(false)
 const actionError = ref('')
+const reviewTarget = ref<string | null>(null)
+const worktreeDiff = ref<AgentTeamWorktreeDiff | null>(null)
+const worktreeLoading = ref(false)
+const worktreeActionBusy = ref(false)
+const worktreeFeedback = ref('')
+const worktreeError = ref('')
+let worktreeDiffRequestSeq = 0
 
 const team = useVisibleResource<AgentTeamSnapshot | null>({
   key: computed(() => props.sessionId),
@@ -126,6 +140,90 @@ async function stopTeammate(target?: string, disband = false) {
   }
 }
 
+async function openWorktreeReview(memberName: string) {
+  reviewTarget.value = memberName
+  worktreeFeedback.value = ''
+  worktreeError.value = ''
+  await loadWorktreeDiff(memberName)
+}
+
+function closeWorktreeReview() {
+  worktreeDiffRequestSeq += 1
+  reviewTarget.value = null
+  worktreeDiff.value = null
+  worktreeLoading.value = false
+  worktreeFeedback.value = ''
+  worktreeError.value = ''
+}
+
+async function loadWorktreeDiff(memberName: string) {
+  const seq = ++worktreeDiffRequestSeq
+  worktreeLoading.value = true
+  worktreeError.value = ''
+  try {
+    const result = await fetchTeamMemberWorktreeDiff(props.sessionId, memberName)
+    if (seq !== worktreeDiffRequestSeq) return
+    worktreeDiff.value = result
+  } catch (error) {
+    if (seq !== worktreeDiffRequestSeq) return
+    worktreeDiff.value = null
+    worktreeError.value = error instanceof Error ? error.message : t('chat.team.actionFailed')
+  } finally {
+    if (seq === worktreeDiffRequestSeq) worktreeLoading.value = false
+  }
+}
+
+async function runWorktreeIntegrate(checkOnly: boolean) {
+  const target = reviewTarget.value
+  if (!target || worktreeActionBusy.value) return
+  worktreeActionBusy.value = true
+  worktreeError.value = ''
+  worktreeFeedback.value = ''
+  try {
+    const result = await integrateTeamMemberWorktree(props.sessionId, target, {
+      check_only: checkOnly,
+      cleanup_after: !checkOnly,
+    })
+    if (result) {
+      worktreeFeedback.value = result.message
+      if (result.cleaned_up) {
+        await team.refresh()
+        worktreeDiff.value = null
+      } else if (!checkOnly) {
+        await Promise.all([team.refresh(), loadWorktreeDiff(target)])
+      }
+    }
+  } catch (error) {
+    worktreeError.value = error instanceof Error ? error.message : t('chat.team.actionFailed')
+  } finally {
+    worktreeActionBusy.value = false
+  }
+}
+
+async function runWorktreeDiscard() {
+  const target = reviewTarget.value
+  if (!target || worktreeActionBusy.value) return
+  worktreeActionBusy.value = true
+  worktreeError.value = ''
+  worktreeFeedback.value = ''
+  try {
+    await discardTeamMemberWorktree(props.sessionId, target, { force: true })
+    await team.refresh()
+    worktreeFeedback.value = t('chat.team.worktreeDiscarded', { member: target })
+    worktreeDiff.value = null
+  } catch (error) {
+    worktreeError.value = error instanceof Error ? error.message : t('chat.team.actionFailed')
+  } finally {
+    worktreeActionBusy.value = false
+  }
+}
+
+watch(
+  () => props.sessionId,
+  () => {
+    closeWorktreeReview()
+  },
+)
 watch(
   () => props.busy,
   () => {
@@ -136,6 +234,8 @@ watch(open, (value) => {
   if (value) {
     actionError.value = ''
     void team.refresh()
+  } else {
+    closeWorktreeReview()
   }
 })
 </script>
@@ -192,6 +292,117 @@ watch(open, (value) => {
     <p v-else-if="!snapshot" class="text-xs text-muted-foreground">
       {{ t(team.loading.value ? 'common.loading' : 'chat.team.empty') }}
     </p>
+
+    <div v-else-if="reviewTarget" class="space-y-2.5 text-xs">
+      <div class="flex items-center justify-between gap-2">
+        <Button size="sm" variant="ghost" class="h-7 px-1.5" @click="closeWorktreeReview">
+          <RiArrowLeftLine class="h-3.5 w-3.5" aria-hidden="true" />
+          {{ t('chat.team.backToTeam') }}
+        </Button>
+        <span class="truncate font-mono text-[11px] font-medium">{{ reviewTarget }}</span>
+        <IconButton
+          class="h-6 w-6 shrink-0"
+          :tooltip="t('common.refresh')"
+          :aria-label="t('common.refresh')"
+          :disabled="worktreeLoading"
+          @click="loadWorktreeDiff(reviewTarget)"
+        >
+          <RiRefreshLine class="h-3.5 w-3.5" />
+        </IconButton>
+      </div>
+
+      <p
+        v-if="worktreeError"
+        role="alert"
+        class="break-words rounded-md bg-destructive/10 px-2 py-1.5 text-destructive"
+      >
+        {{ worktreeError }}
+      </p>
+      <p
+        v-if="worktreeFeedback"
+        class="break-words rounded-md bg-emerald-500/10 px-2 py-1.5 text-emerald-700 dark:text-emerald-400"
+      >
+        {{ worktreeFeedback }}
+      </p>
+
+      <p v-if="worktreeLoading && !worktreeDiff" class="text-muted-foreground">
+        {{ t('common.loading') }}
+      </p>
+
+      <template v-else-if="worktreeDiff">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+          <span class="truncate font-mono" :title="worktreeDiff.worktree_path">{{ worktreeDiff.worktree_path }}</span>
+          <span v-if="worktreeDiff.files_changed > 0" class="shrink-0 font-mono">
+            {{
+              t('chat.team.worktreeStats', {
+                files: worktreeDiff.files_changed,
+                insertions: worktreeDiff.insertions,
+                deletions: worktreeDiff.deletions,
+              })
+            }}
+          </span>
+          <span v-else class="shrink-0">{{ t('chat.team.worktreeClean') }}</span>
+        </div>
+
+        <ul
+          v-if="worktreeDiff.entries.length"
+          class="max-h-28 space-y-1 overflow-auto rounded-md border border-border/60 p-1.5"
+        >
+          <li
+            v-for="entry in worktreeDiff.entries"
+            :key="`${entry.status}:${entry.path}`"
+            class="flex items-center gap-1.5 font-mono text-[11px]"
+          >
+            <span class="shrink-0 rounded bg-secondary px-1 py-0.5 text-[10px] text-muted-foreground">
+              {{ entry.status }}
+            </span>
+            <span class="min-w-0 truncate" :title="entry.path">{{ entry.path }}</span>
+          </li>
+        </ul>
+
+        <pre
+          v-if="worktreeDiff.diff"
+          class="max-h-56 overflow-auto rounded-md border border-border/60 bg-background/90 p-2 font-mono text-[11px] leading-snug"
+          >{{ worktreeDiff.diff }}</pre
+        >
+        <p v-if="worktreeDiff.truncated" class="text-[11px] text-muted-foreground">
+          {{ t('chat.team.worktreeDiffTruncated') }}
+        </p>
+
+        <div v-if="isLeadSession" class="flex flex-wrap items-center gap-1.5 pt-1">
+          <Button
+            v-if="worktreeDiff.files_changed > 0"
+            size="sm"
+            variant="outline"
+            :disabled="worktreeActionBusy"
+            @click="runWorktreeIntegrate(true)"
+          >
+            <RiCheckLine class="h-3.5 w-3.5" aria-hidden="true" />
+            {{ t('chat.team.worktreeCheck') }}
+          </Button>
+          <Button
+            v-if="worktreeDiff.files_changed > 0"
+            size="sm"
+            variant="default"
+            :disabled="worktreeActionBusy"
+            @click="runWorktreeIntegrate(false)"
+          >
+            <RiGitBranchLine class="h-3.5 w-3.5" aria-hidden="true" />
+            {{ t('chat.team.worktreeApply') }}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            class="text-destructive hover:text-destructive"
+            :disabled="worktreeActionBusy"
+            @click="runWorktreeDiscard"
+          >
+            <RiDeleteBin6Line class="h-3.5 w-3.5" aria-hidden="true" />
+            {{ t('chat.team.worktreeDiscard') }}
+          </Button>
+        </div>
+      </template>
+    </div>
 
     <div v-else class="space-y-3 text-xs">
       <div class="space-y-1.5">
@@ -303,8 +514,18 @@ watch(open, (value) => {
                 <span v-if="member.specialty && !member.is_lead" class="truncate text-[11px] text-muted-foreground">
                   {{ member.specialty }}
                 </span>
+                <button
+                  v-if="member.worktree_path && isLeadSession && !member.is_lead"
+                  type="button"
+                  class="inline-flex items-center gap-0.5 rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-700 transition-colors hover:bg-emerald-500/25 dark:text-emerald-400"
+                  :title="`${t('chat.team.reviewWorktree')} · ${member.worktree_path}`"
+                  @click="openWorktreeReview(member.name)"
+                >
+                  <RiGitBranchLine class="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                  {{ t('chat.team.worktree') }}
+                </button>
                 <span
-                  v-if="member.worktree_path"
+                  v-else-if="member.worktree_path"
                   class="inline-flex items-center gap-0.5 rounded bg-emerald-500/15 px-1 py-0.5 font-mono text-[10px] text-emerald-700 dark:text-emerald-400"
                   :title="member.worktree_path"
                 >

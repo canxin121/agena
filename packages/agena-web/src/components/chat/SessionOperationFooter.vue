@@ -25,6 +25,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ browser: [pageId?: string] }>()
 const schedulesOpen = defineModel<boolean>('schedulesOpen', { default: false })
+const teamOpen = defineModel<boolean>('teamOpen', { default: false })
 const { t } = useI18n()
 const browserText = useBrowserCopy()
 const tabsOpen = ref(false)
@@ -52,7 +53,7 @@ watch(tabsOpen, (open) => {
 </script>
 
 <template>
-  <AgentTeamSection :session-id="sessionId" :busy="busy" />
+  <AgentTeamSection v-model:open="teamOpen" :session-id="sessionId" :busy="busy" />
   <SessionChildrenSection :session-id="sessionId" :child-count="childCount" :busy="busy" />
   <SessionTerminalSection :session-id="sessionId" :messages="messages" :busy="busy" />
   <SessionChip

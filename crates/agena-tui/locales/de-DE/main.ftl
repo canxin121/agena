@@ -2071,6 +2071,7 @@ search-picker-custom-value-detail = Genau {$value} anwenden
 search-picker-custom-path-label = Eingegebenen Pfad verwenden
 
 command-schedules-summary = Zeitpläne dieser Unterhaltung verwalten
+command-team-summary = Aktives Agenten-Team anzeigen und verwalten
 
 
 
@@ -2854,6 +2855,13 @@ session-status-plan-with-steps = Plan {$slug} · {$steps} Schritte
 session-status-thinking = {$value}
 session-status-speed = {$value}
 session-work-schedules = Zeitpläne
+session-work-team = Team
+session-work-team-empty = Kein aktives Agenten-Team in dieser Sitzung
+session-work-team-stop = Stoppen [x]
+session-work-team-disband = Auflösen [Del]
+session-work-team-worktree = Worktree [w]
+session-work-team-apply = Übernehmen [a]
+session-work-team-discard = Verwerfen [D]
 session-work-files = Dateien
 session-work-requests = Anfragen
 session-work-waiting = Wartet auf Werkzeuge

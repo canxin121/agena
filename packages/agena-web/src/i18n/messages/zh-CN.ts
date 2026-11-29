@@ -1642,6 +1642,15 @@ export default {
       budgetTokens: '{used}/{max} Token',
       budgetCost: '${used}/${max}',
       budgetUnits: '{used}/{max} 单位',
+      reviewWorktree: '审阅独立工作副本变更',
+      backToTeam: '返回团队',
+      worktreeClean: '该独立工作副本暂无变更。',
+      worktreeStats: '{files} 个文件 · +{insertions} -{deletions}',
+      worktreeDiffTruncated: '差异预览已截断。',
+      worktreeCheck: '检查冲突',
+      worktreeApply: '合入工作区',
+      worktreeDiscard: '丢弃副本',
+      worktreeDiscarded: '已丢弃 {member} 的独立工作副本。',
     },
     sessionWork: {
       backToFiles: '文件列表',
@@ -2309,6 +2318,12 @@ export default {
         forkDetail: '以这条消息之前的历史创建一个新会话。',
         inPlaceLabel: '直接修改当前会话',
         inPlaceDetail: '在当前会话中删除这条消息及其后的全部轮次，此操作无法撤销。',
+        restoreFilesLabel: '同时将工作区文件还原到此轮之前',
+        restoreFilesHint: '使用本轮执行前自动记录的工作区文件检查点。',
+        previewCheckpointDiff: '预览文件差异',
+        hideCheckpointDiff: '收起差异',
+        checkpointClean: '自该检查点以来工作区文件没有变化。',
+        checkpointDiffSummary: '{files} 个文件 · +{insertions} -{deletions}',
       },
       copy: {
         actionTitle: '复制消息',
@@ -3972,6 +3987,7 @@ export default {
   // text. Keys are flat because that is the key the server publishes.
 
   'command-schedules-summary': '查看和管理当前会话的定时计划',
+  'command-team-summary': '查看和管理当前会话的智能体团队',
   'command-dirs-summary': '查看、添加或移除会话的额外工作目录',
   'command-attach-summary': '通过交互式选择器附加文件',
   'command-background-summary': '返回会话中心;会话继续运行',

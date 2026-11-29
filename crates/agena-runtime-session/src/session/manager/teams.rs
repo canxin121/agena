@@ -9,9 +9,11 @@ use std::sync::{Arc, Weak};
 
 use agena_domain::agent_teams::{
     AgentTeamMemberSnapshot, AgentTeamShutdownHttpRequest, AgentTeamSnapshot, AgentTeamTask,
-    AgentTeamTaskStatus, MAX_TASK_DESCRIPTION_LEN, MAX_TASK_SUMMARY_LEN, MAX_TASK_TITLE_LEN,
-    MAX_TEAM_STATE_BYTES, MAX_TEAM_TASKS, project_team_tasks, validate_task_dependencies,
-    validate_team_name,
+    AgentTeamTaskStatus, AgentTeamWorktreeDiff, AgentTeamWorktreeDiscardHttpRequest,
+    AgentTeamWorktreeDiscardResult, AgentTeamWorktreeIntegrateHttpRequest,
+    AgentTeamWorktreeIntegrateResult, MAX_TASK_DESCRIPTION_LEN, MAX_TASK_SUMMARY_LEN,
+    MAX_TASK_TITLE_LEN, MAX_TEAM_STATE_BYTES, MAX_TEAM_TASKS, project_team_tasks,
+    validate_task_dependencies, validate_team_name,
 };
 use agena_plugin_host::sdk::host_api::{
     AgentIsolation, AgentMessageRequest, AgentSpawnRequest, AgentTargetRequest,
@@ -66,7 +68,7 @@ impl SessionManager {
         format!("{TEAM_STATE_KEY_PREFIX}{}", lead.get())
     }
 
-    async fn lock_team(&self, lead: SessionId) -> OwnedMutexGuard<()> {
+    pub(super) async fn lock_team(&self, lead: SessionId) -> OwnedMutexGuard<()> {
         let gate = {
             let mut locks = self
                 .team_locks
@@ -384,6 +386,121 @@ impl SessionManager {
         self.session_team_snapshot(owner.get()).await
     }
 
+    async fn resolve_team_member_child(
+        &self,
+        lead: SessionId,
+        target: &str,
+    ) -> Result<(SessionId, String), AppError> {
+        let needle = target.trim();
+        if needle.is_empty() {
+            return Err(AppError::Config("teammate target must not be empty".into()));
+        }
+        let children = self.live_team_children(lead).await?;
+        let found = children
+            .into_iter()
+            .find(|child| {
+                child.agent_name.as_deref() == Some(needle)
+                    || child.id.get().to_string() == needle
+            })
+            .ok_or_else(|| AppError::Config(format!("teammate `{needle}` not found in team")))?;
+        let name = found
+            .agent_name
+            .unwrap_or_else(|| format!("agent-{}", found.id.get()));
+        Ok((found.id, name))
+    }
+
+    async fn clear_stored_member_worktree(&self, lead: SessionId, member_name: &str) {
+        let _guard = self.lock_team(lead).await;
+        if let Ok(Some(mut team)) = self.load_team_state(lead).await
+            && let Some(entry) = team.members.get_mut(member_name)
+        {
+            entry.worktree_path = None;
+            let _ = self.save_team_state(&mut team).await;
+        }
+    }
+
+    pub async fn session_team_worktree_diff(
+        &self,
+        session: i64,
+        target: &str,
+    ) -> Result<AgentTeamWorktreeDiff, AppError> {
+        let sid = session_id(session)?;
+        let owner = self.agent_group(sid).await?;
+        let (child, member_name) = self.resolve_team_member_child(owner, target).await?;
+        self.inspect_child_worktree_diff(child, member_name).await
+    }
+
+    pub async fn session_team_worktree_integrate(
+        &self,
+        session: i64,
+        target: &str,
+        request: AgentTeamWorktreeIntegrateHttpRequest,
+    ) -> Result<AgentTeamWorktreeIntegrateResult, AppError> {
+        let sid = session_id(session)?;
+        let owner = self.agent_group(sid).await?;
+        if sid != owner {
+            return Err(AppError::Config(
+                "worktree integration must target the team lead session".into(),
+            ));
+        }
+        let (child, member_name) = self.resolve_team_member_child(owner, target).await?;
+        let result = self
+            .integrate_child_worktree(
+                owner,
+                child,
+                member_name.clone(),
+                request.check_only,
+                request.cleanup_after,
+            )
+            .await?;
+        if result.cleaned_up {
+            self.clear_stored_member_worktree(owner, &member_name).await;
+        }
+        Ok(result)
+    }
+
+    pub async fn session_team_worktree_discard(
+        &self,
+        session: i64,
+        target: &str,
+        request: AgentTeamWorktreeDiscardHttpRequest,
+    ) -> Result<AgentTeamWorktreeDiscardResult, AppError> {
+        let sid = session_id(session)?;
+        let owner = self.agent_group(sid).await?;
+        if sid != owner {
+            return Err(AppError::Config(
+                "worktree discard must target the team lead session".into(),
+            ));
+        }
+        let (child, member_name) = self.resolve_team_member_child(owner, target).await?;
+        let cfg = self
+            .kernel()
+            .reader
+            .configuration(child)
+            .await
+            .map_err(kernel_error)?;
+        let previous_path = cfg
+            .worktree
+            .as_ref()
+            .map(|wt| wt.path.to_string_lossy().into_owned());
+        if previous_path.is_none() {
+            return Ok(AgentTeamWorktreeDiscardResult {
+                member_name,
+                agent_id: child.get(),
+                removed: false,
+                worktree_path: None,
+            });
+        }
+        self.release_worktree_with_force(child, request.force).await?;
+        self.clear_stored_member_worktree(owner, &member_name).await;
+        Ok(AgentTeamWorktreeDiscardResult {
+            member_name,
+            agent_id: child.get(),
+            removed: true,
+            worktree_path: previous_path,
+        })
+    }
+
     /// Entry point invoked by the built-in `agena.team` plugin via `HostClient::team_operation`.
     pub async fn team_operation(
         &self,
@@ -449,6 +566,50 @@ impl SessionManager {
                     ));
                 }
                 self.execute_team_shutdown(lead, call, req).await
+            }
+            AgentTeamOperation::WorktreeDiff(req) => {
+                if !is_lead {
+                    return Err(AppError::Config(
+                        "only the team lead session may inspect teammate worktree diffs".into(),
+                    ));
+                }
+                let diff = self
+                    .session_team_worktree_diff(lead.get(), &req.target)
+                    .await?;
+                serde_json::to_value(diff).map_err(|error| AppError::Internal(error.to_string()))
+            }
+            AgentTeamOperation::WorktreeIntegrate(req) => {
+                if !is_lead {
+                    return Err(AppError::Config(
+                        "only the team lead session may integrate teammate worktrees".into(),
+                    ));
+                }
+                let result = self
+                    .session_team_worktree_integrate(
+                        lead.get(),
+                        &req.target,
+                        AgentTeamWorktreeIntegrateHttpRequest {
+                            check_only: req.check_only,
+                            cleanup_after: req.cleanup_after,
+                        },
+                    )
+                    .await?;
+                serde_json::to_value(result).map_err(|error| AppError::Internal(error.to_string()))
+            }
+            AgentTeamOperation::WorktreeDiscard(req) => {
+                if !is_lead {
+                    return Err(AppError::Config(
+                        "only the team lead session may discard teammate worktrees".into(),
+                    ));
+                }
+                let result = self
+                    .session_team_worktree_discard(
+                        lead.get(),
+                        &req.target,
+                        AgentTeamWorktreeDiscardHttpRequest { force: req.force },
+                    )
+                    .await?;
+                serde_json::to_value(result).map_err(|error| AppError::Internal(error.to_string()))
             }
             AgentTeamOperation::Wait(_) => unreachable!("handled above"),
         }

@@ -1757,6 +1757,45 @@ pub struct AgentTeamShutdownRequest {
     pub summary: Option<String>,
 }
 
+#[derive(
+    Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
+)]
+#[input(trim("target"), non_empty("target"))]
+#[serde(deny_unknown_fields)]
+pub struct AgentTeamWorktreeDiffRequest {
+    /// Teammate name or agent_id whose isolated Git worktree should be inspected.
+    pub target: String,
+}
+
+#[derive(
+    Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
+)]
+#[input(trim("target"), non_empty("target"))]
+#[serde(deny_unknown_fields)]
+pub struct AgentTeamWorktreeIntegrateRequest {
+    /// Teammate name or agent_id whose isolated Git worktree changes should be checked or integrated into the lead workspace.
+    pub target: String,
+    /// When true, dry-run conflict and file-collision checks without modifying the lead workspace.
+    #[serde(default)]
+    pub check_only: bool,
+    /// When true, remove the teammate's worktree once changes integrate cleanly.
+    #[serde(default)]
+    pub cleanup_after: bool,
+}
+
+#[derive(
+    Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
+)]
+#[input(trim("target"), non_empty("target"))]
+#[serde(deny_unknown_fields)]
+pub struct AgentTeamWorktreeDiscardRequest {
+    /// Teammate name or agent_id whose isolated Git worktree should be discarded.
+    pub target: String,
+    /// Force removal even when the worktree contains uncommitted edits or commits (defaults to true).
+    #[serde(default = "default_true")]
+    pub force: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum AgentTeamOperation {
@@ -1771,6 +1810,9 @@ pub enum AgentTeamOperation {
     Broadcast(AgentTeamBroadcastRequest),
     Wait(AgentWaitRequest),
     Shutdown(AgentTeamShutdownRequest),
+    WorktreeDiff(AgentTeamWorktreeDiffRequest),
+    WorktreeIntegrate(AgentTeamWorktreeIntegrateRequest),
+    WorktreeDiscard(AgentTeamWorktreeDiscardRequest),
 }
 
 fn default_true() -> bool {

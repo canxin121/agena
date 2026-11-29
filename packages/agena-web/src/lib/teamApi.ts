@@ -76,6 +76,51 @@ export type AgentTeamShutdownRequest = {
   summary?: string
 }
 
+export type AgentTeamWorktreeStatusEntry = {
+  path: string
+  status: string
+}
+
+export type AgentTeamWorktreeDiff = {
+  member_name: string
+  agent_id: number
+  worktree_path: string
+  base_commit?: string | null
+  files_changed: number
+  insertions: number
+  deletions: number
+  entries: AgentTeamWorktreeStatusEntry[]
+  diff: string
+  truncated: boolean
+}
+
+export type AgentTeamWorktreeIntegrateRequest = {
+  check_only?: boolean
+  cleanup_after?: boolean
+}
+
+export type AgentTeamWorktreeIntegrateResult = {
+  member_name: string
+  agent_id: number
+  applied: boolean
+  check_only: boolean
+  cleaned_up: boolean
+  tracked_files: number
+  untracked_files: number
+  message: string
+}
+
+export type AgentTeamWorktreeDiscardRequest = {
+  force?: boolean
+}
+
+export type AgentTeamWorktreeDiscardResult = {
+  member_name: string
+  agent_id: number
+  removed: boolean
+  worktree_path?: string | null
+}
+
 const VALID_TASK_STATUSES = new Set<AgentTeamTaskStatus>([
   'pending',
   'in_progress',
@@ -238,4 +283,115 @@ export async function shutdownSessionTeam(
     },
   )
   return normalizeAgentTeamResponse(response)
+}
+
+function normalizeWorktreeStatusEntry(raw: unknown): AgentTeamWorktreeStatusEntry | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const record = raw as Record<string, unknown>
+  const path = typeof record.path === 'string' ? record.path.trim() : ''
+  if (!path) return null
+  const status = typeof record.status === 'string' && record.status.trim() ? record.status.trim() : 'modified'
+  return { path, status }
+}
+
+export function normalizeAgentTeamWorktreeDiff(raw: unknown): AgentTeamWorktreeDiff | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const record = raw as Record<string, unknown>
+  const memberName = typeof record.member_name === 'string' ? record.member_name.trim() : ''
+  const agentId = typeof record.agent_id === 'number' ? record.agent_id : Number(record.agent_id)
+  if (!memberName || !Number.isFinite(agentId)) return null
+  const entries = Array.isArray(record.entries)
+    ? record.entries
+        .map(normalizeWorktreeStatusEntry)
+        .filter((entry): entry is AgentTeamWorktreeStatusEntry => entry !== null)
+    : []
+  return {
+    member_name: memberName,
+    agent_id: Math.trunc(agentId),
+    worktree_path: typeof record.worktree_path === 'string' ? record.worktree_path : '',
+    base_commit: typeof record.base_commit === 'string' && record.base_commit.trim() ? record.base_commit.trim() : null,
+    files_changed: asNonNegativeInt(record.files_changed),
+    insertions: asNonNegativeInt(record.insertions),
+    deletions: asNonNegativeInt(record.deletions),
+    entries,
+    diff: typeof record.diff === 'string' ? record.diff : '',
+    truncated: Boolean(record.truncated),
+  }
+}
+
+export function normalizeAgentTeamWorktreeIntegrateResult(raw: unknown): AgentTeamWorktreeIntegrateResult | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const record = raw as Record<string, unknown>
+  const memberName = typeof record.member_name === 'string' ? record.member_name.trim() : ''
+  const agentId = typeof record.agent_id === 'number' ? record.agent_id : Number(record.agent_id)
+  if (!memberName || !Number.isFinite(agentId)) return null
+  return {
+    member_name: memberName,
+    agent_id: Math.trunc(agentId),
+    applied: Boolean(record.applied),
+    check_only: Boolean(record.check_only),
+    cleaned_up: Boolean(record.cleaned_up),
+    tracked_files: asNonNegativeInt(record.tracked_files),
+    untracked_files: asNonNegativeInt(record.untracked_files),
+    message: typeof record.message === 'string' ? record.message : '',
+  }
+}
+
+export function normalizeAgentTeamWorktreeDiscardResult(raw: unknown): AgentTeamWorktreeDiscardResult | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const record = raw as Record<string, unknown>
+  const memberName = typeof record.member_name === 'string' ? record.member_name.trim() : ''
+  const agentId = typeof record.agent_id === 'number' ? record.agent_id : Number(record.agent_id)
+  if (!memberName || !Number.isFinite(agentId)) return null
+  return {
+    member_name: memberName,
+    agent_id: Math.trunc(agentId),
+    removed: Boolean(record.removed),
+    worktree_path:
+      typeof record.worktree_path === 'string' && record.worktree_path.trim() ? record.worktree_path.trim() : null,
+  }
+}
+
+export async function fetchTeamMemberWorktreeDiff(
+  sessionId: string,
+  target: string,
+  signal?: AbortSignal,
+): Promise<AgentTeamWorktreeDiff | null> {
+  const response = await apiJson<AgentTeamWorktreeDiff>(
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}/team/members/${encodeURIComponent(target)}/worktree/diff`,
+    { signal },
+  )
+  return normalizeAgentTeamWorktreeDiff(response)
+}
+
+export async function integrateTeamMemberWorktree(
+  sessionId: string,
+  target: string,
+  request: AgentTeamWorktreeIntegrateRequest = {},
+): Promise<AgentTeamWorktreeIntegrateResult | null> {
+  const response = await apiJson<AgentTeamWorktreeIntegrateResult>(
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}/team/members/${encodeURIComponent(target)}/worktree/integrate`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(request),
+    },
+  )
+  return normalizeAgentTeamWorktreeIntegrateResult(response)
+}
+
+export async function discardTeamMemberWorktree(
+  sessionId: string,
+  target: string,
+  request: AgentTeamWorktreeDiscardRequest = {},
+): Promise<AgentTeamWorktreeDiscardResult | null> {
+  const response = await apiJson<AgentTeamWorktreeDiscardResult>(
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}/team/members/${encodeURIComponent(target)}/worktree/discard`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(request),
+    },
+  )
+  return normalizeAgentTeamWorktreeDiscardResult(response)
 }

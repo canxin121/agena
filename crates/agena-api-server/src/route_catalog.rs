@@ -269,6 +269,11 @@
 //! | GET,POST,DELETE | `/api/v1/sessions/{session_id}/working-directories` | `list_working_directories()`, `register_working_directory()`, `remove_working_directory()` |
 //! | GET | `/api/v1/sessions/{session_id}/team` | `get_session_team()` |
 //! | POST | `/api/v1/sessions/{session_id}/team/shutdown` | `shutdown_session_team()` |
+//! | GET | `/api/v1/sessions/{session_id}/team/members/{target}/worktree/diff` | `get_session_team_worktree_diff()` |
+//! | POST | `/api/v1/sessions/{session_id}/team/members/{target}/worktree/integrate` | `integrate_session_team_worktree()` |
+//! | POST | `/api/v1/sessions/{session_id}/team/members/{target}/worktree/discard` | `discard_session_team_worktree()` |
+//! | GET | `/api/v1/sessions/{session_id}/checkpoints` | `list_session_checkpoints()` |
+//! | GET | `/api/v1/sessions/{session_id}/checkpoints/{entry_id}/diff` | `get_session_checkpoint_diff()` |
 //! | GET | `/api/v1/sessions/{session_id}/integrations/{binding_id}` | `integration_detail()` |
 //! | POST | `/api/v1/sessions/{session_id}/integrations/{binding_id}/control` | `control_integration()` |
 //! | PUT | `/api/v1/sessions/{session_id}/integrations/{binding_id}/access` | `update_channel_access()` |

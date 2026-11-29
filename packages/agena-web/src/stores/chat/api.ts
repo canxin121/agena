@@ -1399,11 +1399,57 @@ export async function cancelSession(sessionId: string, executionId?: string | nu
 /** `fork` keeps the source session and creates a branch; `in_place` truncates it. */
 export type RewindMode = 'fork' | 'in_place'
 
+export type SessionCheckpointSummary = {
+  entry_id: number
+  tree_oid: string
+  created_at_ms: number
+  workspace_root: string
+}
+
+export type SessionCheckpointListResponse = {
+  checkpoints: SessionCheckpointSummary[]
+}
+
+export type SessionCheckpointDiffResponse = {
+  entry_id: number
+  tree_oid: string
+  files_changed: number
+  insertions: number
+  deletions: number
+  diff: string
+  truncated: boolean
+}
+
+/** GET /api/v1/sessions/{id}/checkpoints — list captured workspace file checkpoints. */
+export async function fetchSessionCheckpoints(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<SessionCheckpointSummary[]> {
+  const response = await apiJson<SessionCheckpointListResponse>(
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}/checkpoints`,
+    { signal },
+  )
+  return Array.isArray(response?.checkpoints) ? response.checkpoints : []
+}
+
+/** GET /api/v1/sessions/{id}/checkpoints/{entry_id}/diff — preview file changes since a checkpoint. */
+export async function fetchSessionCheckpointDiff(
+  sessionId: string,
+  entryId: number,
+  signal?: AbortSignal,
+): Promise<SessionCheckpointDiffResponse> {
+  return apiJson<SessionCheckpointDiffResponse>(
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}/checkpoints/${encodeURIComponent(String(entryId))}/diff`,
+    { signal },
+  )
+}
+
 /** POST /api/v1/sessions/{id}/rewind — retract a user message and its successors. */
 export async function rewindSession(
   sessionId: string,
   atMessageId: number,
   mode: RewindMode = 'fork',
+  restoreFiles = false,
 ): Promise<AgenaExecutionState> {
   if (!Number.isSafeInteger(atMessageId) || atMessageId <= 0)
     throw new Error(i18n.global.t('chat.errors.userMessageIdRequired'))
@@ -1411,7 +1457,11 @@ export async function rewindSession(
   const created = await apiJson<AgenaExecutionState>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/rewind`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ at_message_id: atMessageId, mode }),
+    body: JSON.stringify({
+      at_message_id: atMessageId,
+      mode,
+      ...(restoreFiles ? { restore_files: true } : {}),
+    }),
   })
   const session = toSession(created.session, scope)
   if (!session) throw new Error(i18n.global.t('chat.errors.rewoundSessionMissing'))

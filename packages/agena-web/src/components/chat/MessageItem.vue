@@ -39,6 +39,11 @@ import { useWorkspacePaneContext } from '@/app/workspace/workspacePaneContext'
 import { useNearViewport } from '@/composables/useNearViewport'
 import { afterPaint } from '@/lib/afterPaint'
 import { messageSenderLabel, messageSenderDetails } from '@/lib/messageIdentity'
+import {
+  fetchSessionCheckpointDiff,
+  fetchSessionCheckpoints,
+  type SessionCheckpointDiffResponse,
+} from '@/stores/chat/api'
 
 const props = defineProps<{
   message: MessageLike
@@ -62,7 +67,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: 'fork', messageId: string): void
-  (event: 'revert', messageId: string, mode: 'fork' | 'in_place'): void
+  (event: 'revert', messageId: string, mode: 'fork' | 'in_place', restoreFiles?: boolean): void
   (event: 'copy', message: MessageLike): void
   (event: 'partToggle', part: TranscriptDisplayPart, expanded: boolean): void
   (event: 'foldExpand', fold: MessageFold, all: boolean): void
@@ -113,10 +118,72 @@ const summaryKey = computed(() => transcriptActivityRunKey(messageId.value, [], 
 const requestedFoldKey = ref('')
 // Rewind has two outcomes, so its popover stays open until the user picks one.
 const revertOpen = ref(false)
+const restoreFiles = ref(false)
+const checkpointAvailable = ref(false)
+const checkpointLoading = ref(false)
+const checkpointDiffOpen = ref(false)
+const checkpointDiffLoading = ref(false)
+const checkpointDiff = ref<SessionCheckpointDiffResponse | null>(null)
+const checkpointError = ref('')
+let checkpointRequestSeq = 0
+
+function resetCheckpointState() {
+  restoreFiles.value = false
+  checkpointDiffOpen.value = false
+  checkpointDiffLoading.value = false
+  checkpointDiff.value = null
+  checkpointError.value = ''
+}
+
+watch(revertOpen, async (open) => {
+  if (!open) {
+    checkpointRequestSeq += 1
+    resetCheckpointState()
+    return
+  }
+  resetCheckpointState()
+  checkpointAvailable.value = false
+  const sid = props.sessionId
+  const entryId = Number(messageId.value)
+  if (!sid || role.value !== 'user' || !Number.isSafeInteger(entryId) || entryId <= 0) return
+  const seq = ++checkpointRequestSeq
+  checkpointLoading.value = true
+  try {
+    const checkpoints = await fetchSessionCheckpoints(sid)
+    if (seq !== checkpointRequestSeq || !revertOpen.value) return
+    checkpointAvailable.value = checkpoints.some((item) => item.entry_id === entryId)
+  } catch {
+    if (seq === checkpointRequestSeq) checkpointAvailable.value = false
+  } finally {
+    if (seq === checkpointRequestSeq) checkpointLoading.value = false
+  }
+})
+
+async function toggleCheckpointDiff() {
+  if (checkpointDiffOpen.value) {
+    checkpointDiffOpen.value = false
+    return
+  }
+  const sid = props.sessionId
+  const entryId = Number(messageId.value)
+  if (!sid || !Number.isSafeInteger(entryId) || entryId <= 0) return
+  checkpointDiffOpen.value = true
+  if (checkpointDiff.value && checkpointDiff.value.entry_id === entryId) return
+  checkpointDiffLoading.value = true
+  checkpointError.value = ''
+  try {
+    checkpointDiff.value = await fetchSessionCheckpointDiff(sid, entryId)
+  } catch (err) {
+    checkpointError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    checkpointDiffLoading.value = false
+  }
+}
 
 function chooseRevert(mode: 'fork' | 'in_place') {
+  const shouldRestoreFiles = checkpointAvailable.value && restoreFiles.value
   revertOpen.value = false
-  emit('revert', messageId.value, mode)
+  emit('revert', messageId.value, mode, shouldRestoreFiles)
 }
 
 // A message that follows its newest parts keeps following them: while nothing
@@ -430,6 +497,71 @@ function handlePartControlsKeydown(event: KeyboardEvent) {
             @update:open="revertOpen = $event"
           >
             <template #actions>
+              <div
+                v-if="checkpointAvailable"
+                class="mb-1.5 w-full space-y-1.5 rounded-md border border-border/70 bg-secondary/30 p-2 text-left"
+              >
+                <label class="flex cursor-pointer items-start gap-2 text-xs">
+                  <input
+                    v-model="restoreFiles"
+                    type="checkbox"
+                    class="mt-0.5 h-3.5 w-3.5 shrink-0 rounded border-border accent-primary"
+                  />
+                  <span class="min-w-0">
+                    <span class="block font-medium">{{ t('chat.messageItem.revert.restoreFilesLabel') }}</span>
+                    <span class="block text-[11px] text-muted-foreground">{{
+                      t('chat.messageItem.revert.restoreFilesHint')
+                    }}</span>
+                  </span>
+                </label>
+                <div class="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    class="text-[11px] font-medium text-primary hover:underline"
+                    :disabled="checkpointDiffLoading"
+                    @click="toggleCheckpointDiff"
+                  >
+                    {{
+                      t(
+                        checkpointDiffOpen
+                          ? 'chat.messageItem.revert.hideCheckpointDiff'
+                          : 'chat.messageItem.revert.previewCheckpointDiff',
+                      )
+                    }}
+                  </button>
+                  <span
+                    v-if="checkpointDiff && checkpointDiff.files_changed > 0"
+                    class="font-mono text-[10px] text-muted-foreground"
+                  >
+                    {{
+                      t('chat.messageItem.revert.checkpointDiffSummary', {
+                        files: checkpointDiff.files_changed,
+                        insertions: checkpointDiff.insertions,
+                        deletions: checkpointDiff.deletions,
+                      })
+                    }}
+                  </span>
+                </div>
+                <div v-if="checkpointDiffOpen" class="space-y-1">
+                  <p v-if="checkpointDiffLoading" class="text-[11px] text-muted-foreground">
+                    {{ t('common.loading') }}
+                  </p>
+                  <p v-else-if="checkpointError" role="alert" class="break-words text-[11px] text-destructive">
+                    {{ checkpointError }}
+                  </p>
+                  <p
+                    v-else-if="checkpointDiff && checkpointDiff.files_changed === 0"
+                    class="text-[11px] text-muted-foreground"
+                  >
+                    {{ t('chat.messageItem.revert.checkpointClean') }}
+                  </p>
+                  <pre
+                    v-else-if="checkpointDiff?.diff"
+                    class="max-h-40 overflow-auto rounded bg-background/90 p-1.5 font-mono text-[10px] leading-snug text-foreground"
+                    >{{ checkpointDiff.diff }}</pre
+                  >
+                </div>
+              </div>
               <Button
                 variant="ghost"
                 size="sm"

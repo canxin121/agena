@@ -28,6 +28,7 @@ mod agents;
 mod auxiliary;
 mod bot;
 mod channel_recovery;
+mod checkpoints;
 mod claude_channels;
 mod commands;
 mod cordis_workflows;

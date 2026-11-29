@@ -6,7 +6,7 @@
 > agena inspect --tools-reference > crates/agena-bundled-plugins/generated/tools-reference.md
 > ```
 
-This document is deterministically generated from the real `agena-bundled-plugins` plugin manifests, covering **28 plugins and 237 tool definitions**.
+This document is deterministically generated from the real `agena-bundled-plugins` plugin manifests, covering **28 plugins and 240 tool definitions**.
 
 - Each tool entry includes: name, summary, detailed help (`before_help` / `help` / `after_help`), tags, the streaming runtime flag, an input parameter table, and the full input / output JSON Schema.
 - This catalog contains plugin execution tools only. The runtime-owned Tool API protocol (`plugins_list`, `tools_list`, `tools_help`, `tools_call`) has its own registry and is excluded from plugin and tool counts.
@@ -39,7 +39,7 @@ This document is deterministically generated from the real `agena-bundled-plugin
 - [`agena.settings`](#agenasettings) — Inspect and edit Agena's global and workspace agena.json settings. (7 tools)
 - [`agena.shell`](#agenashell) — Shell commands: exec waits, spawn runs in background, watch monitors output events, open provides an interactive terminal/PTY; shared logs and lifecycle controls manage them. (11 tools)
 - [`agena.skills`](#agenaskills) — Discover, install, author, and manage complete Agent Skills packages. (12 tools)
-- [`agena.team`](#agenateam) — Native multi-agent team coordination and shared task board. (11 tools)
+- [`agena.team`](#agenateam) — Native multi-agent team coordination and shared task board. (14 tools)
 - [`agena.telegram`](#agenatelegram) — Telegram channel adapter: direct chats, groups and channels over the official Bot API. (0 tools)
 - [`agena.web`](#agenaweb) — Web search, fetch and crawl with a local index and optional page rendering. (6 tools)
 
@@ -29361,7 +29361,7 @@ Discover, install, author, and manage complete Agent Skills packages.
 
 ## agena.team
 
-**Version** `0.1.0` · **Tools** 11 · **Tags** `agent` `interactive`
+**Version** `0.1.0` · **Tools** 14 · **Tags** `agent` `interactive`
 
 Native multi-agent team coordination and shared task board.
 
@@ -30586,6 +30586,267 @@ Native multi-agent team coordination and shared task board.
     }
   },
   "type": "object"
+}
+```
+
+### worktree_diff
+
+`agena.team.worktree_diff` · **Summary**: Inspect the unified Git diff and untracked files produced inside a teammate's isolated worktree before integrating or discarding it.
+
+**Tags**: `agent` `read_only`
+
+**Runtime**: streaming `buffered`
+
+**Input parameters**:
+| Parameter | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `target` | `string` | ✓ | — | Teammate name or agent_id whose isolated Git worktree should be inspected. |
+
+**Input schema**:
+```json
+{
+  "required": [
+    "target"
+  ],
+  "additionalProperties": false,
+  "type": "object",
+  "properties": {
+    "target": {
+      "description": "Teammate name or agent_id whose isolated Git worktree should be inspected.",
+      "type": "string",
+      "x-agena-order": "000000",
+      "x-agena-non-empty": true,
+      "minLength": 1,
+      "not": {
+        "type": "string",
+        "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+      }
+    }
+  },
+  "not": {
+    "anyOf": [
+      {
+        "not": {
+          "type": "object",
+          "properties": {
+            "target": {}
+          },
+          "required": [
+            "target"
+          ]
+        }
+      },
+      {
+        "type": "object",
+        "properties": {
+          "target": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+              },
+              {
+                "type": "array",
+                "maxItems": 0
+              },
+              {
+                "type": "object",
+                "maxProperties": 0,
+                "properties": {}
+              }
+            ]
+          }
+        },
+        "required": [
+          "target"
+        ]
+      }
+    ]
+  }
+}
+```
+
+### worktree_discard
+
+`agena.team.worktree_discard` · **Summary**: Discard and clean up a teammate's retained Git worktree checkout without integrating its changes.
+
+**Tags**: `agent` `mutate`
+
+**Runtime**: streaming `buffered`
+
+**Input parameters**:
+| Parameter | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `force` | `boolean` | — | `true` | Force removal even when the worktree contains uncommitted edits or commits (defaults to true). |
+| `target` | `string` | ✓ | — | Teammate name or agent_id whose isolated Git worktree should be discarded. |
+
+**Input schema**:
+```json
+{
+  "required": [
+    "target"
+  ],
+  "additionalProperties": false,
+  "type": "object",
+  "properties": {
+    "target": {
+      "description": "Teammate name or agent_id whose isolated Git worktree should be discarded.",
+      "type": "string",
+      "x-agena-order": "000000",
+      "x-agena-non-empty": true,
+      "minLength": 1,
+      "not": {
+        "type": "string",
+        "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+      }
+    },
+    "force": {
+      "description": "Force removal even when the worktree contains uncommitted edits or commits (defaults to true).",
+      "type": "boolean",
+      "default": true,
+      "x-agena-order": "000001"
+    }
+  },
+  "not": {
+    "anyOf": [
+      {
+        "not": {
+          "type": "object",
+          "properties": {
+            "target": {}
+          },
+          "required": [
+            "target"
+          ]
+        }
+      },
+      {
+        "type": "object",
+        "properties": {
+          "target": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+              },
+              {
+                "type": "array",
+                "maxItems": 0
+              },
+              {
+                "type": "object",
+                "maxProperties": 0,
+                "properties": {}
+              }
+            ]
+          }
+        },
+        "required": [
+          "target"
+        ]
+      }
+    ]
+  }
+}
+```
+
+### worktree_integrate
+
+`agena.team.worktree_integrate` · **Summary**: Check for conflicts (`check_only: true`) or safely integrate a teammate's isolated Git worktree changes into the lead workspace, optionally cleaning up the worktree afterward.
+
+**Tags**: `agent` `mutate`
+
+**Runtime**: streaming `buffered`
+
+**Input parameters**:
+| Parameter | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `check_only` | `boolean` | — | `false` | When true, dry-run conflict and file-collision checks without modifying the lead workspace. |
+| `cleanup_after` | `boolean` | — | `false` | When true, remove the teammate's worktree once changes integrate cleanly. |
+| `target` | `string` | ✓ | — | Teammate name or agent_id whose isolated Git worktree changes should be checked or integrated into the lead workspace. |
+
+**Input schema**:
+```json
+{
+  "required": [
+    "target"
+  ],
+  "additionalProperties": false,
+  "type": "object",
+  "properties": {
+    "target": {
+      "description": "Teammate name or agent_id whose isolated Git worktree changes should be checked or integrated into the lead workspace.",
+      "type": "string",
+      "x-agena-order": "000000",
+      "x-agena-non-empty": true,
+      "minLength": 1,
+      "not": {
+        "type": "string",
+        "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+      }
+    },
+    "check_only": {
+      "description": "When true, dry-run conflict and file-collision checks without modifying the lead workspace.",
+      "type": "boolean",
+      "default": false,
+      "x-agena-order": "000001"
+    },
+    "cleanup_after": {
+      "description": "When true, remove the teammate's worktree once changes integrate cleanly.",
+      "type": "boolean",
+      "default": false,
+      "x-agena-order": "000002"
+    }
+  },
+  "not": {
+    "anyOf": [
+      {
+        "not": {
+          "type": "object",
+          "properties": {
+            "target": {}
+          },
+          "required": [
+            "target"
+          ]
+        }
+      },
+      {
+        "type": "object",
+        "properties": {
+          "target": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+              },
+              {
+                "type": "array",
+                "maxItems": 0
+              },
+              {
+                "type": "object",
+                "maxProperties": 0,
+                "properties": {}
+              }
+            ]
+          }
+        },
+        "required": [
+          "target"
+        ]
+      }
+    ]
+  }
 }
 ```
 

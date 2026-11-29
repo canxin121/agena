@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'bun:test'
-import { normalizeAgentTeamResponse } from '../src/lib/teamApi'
+import {
+  normalizeAgentTeamResponse,
+  normalizeAgentTeamWorktreeDiff,
+  normalizeAgentTeamWorktreeDiscardResult,
+  normalizeAgentTeamWorktreeIntegrateResult,
+} from '../src/lib/teamApi'
 
 describe('teamApi', () => {
   test('returns null when session has no team', () => {
@@ -103,5 +108,48 @@ describe('teamApi', () => {
     expect(team?.budget?.max_active_subagents).toBe(2)
     expect(team?.budget?.max_tree_tokens).toBe(10000)
     expect(team?.budget?.exceeded).toBe(false)
+  })
+
+  test('normalizes worktree diff, integrate, and discard responses', () => {
+    const diff = normalizeAgentTeamWorktreeDiff({
+      member_name: 'worker-a',
+      agent_id: 99,
+      worktree_path: '/tmp/wt/worker-a',
+      base_commit: 'abc1234',
+      files_changed: 2,
+      insertions: 10,
+      deletions: 3,
+      entries: [
+        { path: 'src/app.rs', status: 'modified' },
+        { path: 'src/new.rs', status: 'untracked' },
+      ],
+      diff: 'diff --git a/src/app.rs b/src/app.rs\n+hello\n',
+      truncated: false,
+    })
+    expect(diff?.member_name).toBe('worker-a')
+    expect(diff?.entries).toHaveLength(2)
+    expect(diff?.files_changed).toBe(2)
+
+    const integrated = normalizeAgentTeamWorktreeIntegrateResult({
+      member_name: 'worker-a',
+      agent_id: 99,
+      applied: true,
+      check_only: false,
+      cleaned_up: true,
+      tracked_files: 1,
+      untracked_files: 1,
+      message: 'Integrated 1 tracked file(s) and 1 untracked file(s).',
+    })
+    expect(integrated?.applied).toBe(true)
+    expect(integrated?.cleaned_up).toBe(true)
+
+    const discarded = normalizeAgentTeamWorktreeDiscardResult({
+      member_name: 'worker-a',
+      agent_id: 99,
+      removed: true,
+      worktree_path: '/tmp/wt/worker-a',
+    })
+    expect(discarded?.removed).toBe(true)
+    expect(discarded?.worktree_path).toBe('/tmp/wt/worker-a')
   })
 })

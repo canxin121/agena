@@ -91,6 +91,9 @@ impl App {
             ClientCommandAction::Schedules => {
                 self.open_session_work_panel(crate::app_session_work::Tab::Schedules);
             }
+            ClientCommandAction::Team => {
+                self.open_session_work_panel(crate::app_session_work::Tab::Team);
+            }
             ClientCommandAction::Background => {
                 // Return to the session hub and leave the TUI. The server owns
                 // the session independently of this client, so nothing is

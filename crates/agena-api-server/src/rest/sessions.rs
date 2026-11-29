@@ -107,6 +107,67 @@ pub async fn shutdown_session_team(
     ))
 }
 
+pub async fn get_session_team_worktree_diff(
+    State(state): State<AppState>,
+    Path((session_id, target)): Path<(i64, String)>,
+) -> Result<impl IntoResponse, ServerError> {
+    Ok(Json(
+        state
+            .service()
+            .session_team_worktree_diff(session_id, target)
+            .await?,
+    ))
+}
+
+pub async fn integrate_session_team_worktree(
+    State(state): State<AppState>,
+    Path((session_id, target)): Path<(i64, String)>,
+    body: Option<Json<agena_domain::agent_teams::AgentTeamWorktreeIntegrateHttpRequest>>,
+) -> Result<impl IntoResponse, ServerError> {
+    let request = body.map(|Json(req)| req).unwrap_or_default();
+    Ok(Json(
+        state
+            .service()
+            .session_team_worktree_integrate(session_id, target, request)
+            .await?,
+    ))
+}
+
+pub async fn discard_session_team_worktree(
+    State(state): State<AppState>,
+    Path((session_id, target)): Path<(i64, String)>,
+    body: Option<Json<agena_domain::agent_teams::AgentTeamWorktreeDiscardHttpRequest>>,
+) -> Result<impl IntoResponse, ServerError> {
+    let request = body.map(|Json(req)| req).unwrap_or_default();
+    Ok(Json(
+        state
+            .service()
+            .session_team_worktree_discard(session_id, target, request)
+            .await?,
+    ))
+}
+
+pub async fn list_session_checkpoints(
+    State(state): State<AppState>,
+    Path(session_id): Path<i64>,
+) -> Result<impl IntoResponse, ServerError> {
+    Ok(Json(
+        state.service().list_session_checkpoints(session_id).await?,
+    ))
+}
+
+pub async fn get_session_checkpoint_diff(
+    State(state): State<AppState>,
+    Path((session_id, entry_id)): Path<(i64, i64)>,
+) -> Result<impl IntoResponse, ServerError> {
+    Ok(Json(
+        state
+            .service()
+            .session_checkpoint_diff(session_id, entry_id)
+            .await?,
+    ))
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct SessionOverviewQuery {
     #[serde(default)]
@@ -724,6 +785,7 @@ pub async fn rewind_session(
             session_id,
             at_message_id: request.at_message_id,
             mode: request.mode,
+            restore_files: request.restore_files,
             expected_version,
         })
         .await

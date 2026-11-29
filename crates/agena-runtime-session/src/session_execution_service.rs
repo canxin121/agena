@@ -177,6 +177,83 @@ pub trait SessionExecutionCommandService: Send + Sync {
         Ok(None)
     }
 
+    async fn session_team_worktree_diff(
+        &self,
+        _session: i64,
+        _target: String,
+    ) -> Result<agena_domain::agent_teams::AgentTeamWorktreeDiff, SessionExecutionCommandError> {
+        Err(SessionExecutionCommandError::from_failure(
+            crate::service_failure::unexpected_service_failure(
+                "session.team.worktree.unavailable",
+                "team worktree diff requires session runtime",
+                "team worktree diff requires session runtime",
+            ),
+        ))
+    }
+
+    async fn session_team_worktree_integrate(
+        &self,
+        _session: i64,
+        _target: String,
+        _request: agena_domain::agent_teams::AgentTeamWorktreeIntegrateHttpRequest,
+    ) -> Result<
+        agena_domain::agent_teams::AgentTeamWorktreeIntegrateResult,
+        SessionExecutionCommandError,
+    > {
+        Err(SessionExecutionCommandError::from_failure(
+            crate::service_failure::unexpected_service_failure(
+                "session.team.worktree.unavailable",
+                "team worktree integrate requires session runtime",
+                "team worktree integrate requires session runtime",
+            ),
+        ))
+    }
+
+    async fn session_team_worktree_discard(
+        &self,
+        _session: i64,
+        _target: String,
+        _request: agena_domain::agent_teams::AgentTeamWorktreeDiscardHttpRequest,
+    ) -> Result<
+        agena_domain::agent_teams::AgentTeamWorktreeDiscardResult,
+        SessionExecutionCommandError,
+    > {
+        Err(SessionExecutionCommandError::from_failure(
+            crate::service_failure::unexpected_service_failure(
+                "session.team.worktree.unavailable",
+                "team worktree discard requires session runtime",
+                "team worktree discard requires session runtime",
+            ),
+        ))
+    }
+
+    async fn list_session_checkpoints(
+        &self,
+        _session: i64,
+    ) -> Result<
+        agena_domain::session_checkpoints::SessionCheckpointListResponse,
+        SessionExecutionCommandError,
+    > {
+        Ok(Default::default())
+    }
+
+    async fn session_checkpoint_diff(
+        &self,
+        _session: i64,
+        _entry_id: i64,
+    ) -> Result<
+        agena_domain::session_checkpoints::SessionCheckpointDiffResponse,
+        SessionExecutionCommandError,
+    > {
+        Err(SessionExecutionCommandError::from_failure(
+            crate::service_failure::unexpected_service_failure(
+                "session.checkpoints.unavailable",
+                "session checkpoints require session runtime",
+                "session checkpoints require session runtime",
+            ),
+        ))
+    }
+
     /// Delete through the runtime when it owns the session lifecycle.
     async fn delete_runtime_session(&self, _session: i64) -> Result<bool, SessionExecutionCommandError> {
         Ok(false)

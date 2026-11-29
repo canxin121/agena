@@ -920,6 +920,7 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
                     v-if="chat.selectedSessionId && paneVisible"
                     :key="`${chat.selectedSessionId}:${authVersion}`"
                     v-model:schedules-open="ctx.schedulesOpen.value"
+                    v-model:team-open="ctx.teamOpen.value"
                     :session-id="chat.selectedSessionId"
                     :messages="chat.messages"
                     :busy="currentPhase !== 'idle'"

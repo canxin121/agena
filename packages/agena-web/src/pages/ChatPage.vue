@@ -411,12 +411,14 @@ const composerBarRef = ref<HTMLElement | null>(null)
 const transcriptSearchInputRef = ref<HTMLInputElement | null>(null)
 const sideBusy = ref(false)
 const schedulesOpen = ref(false)
+const teamOpen = ref(false)
 const workingDirectoriesOpen = ref(false)
 const workingDirectoriesRevision = ref(0)
 watch(
   () => chat.selectedSessionId,
   () => {
     schedulesOpen.value = false
+    teamOpen.value = false
     workingDirectoriesOpen.value = false
   },
 )
@@ -1926,6 +1928,13 @@ async function executeBuiltInCommand(command: BuiltInCommand, rawArgs = ''): Pro
       }
       schedulesOpen.value = true
       return
+    case 'team':
+      if (!sid) {
+        toasts.push('error', t('chat.toasts.sessionRequiredForCommand', { command: 'team' }))
+        return
+      }
+      teamOpen.value = true
+      return
     case 'dirs': {
       if (!sid) {
         toasts.push('error', t('chat.toasts.sessionRequiredForCommand', { command: 'dirs' }))
@@ -2635,6 +2644,7 @@ const viewCtx = {
   composerStatusExtra,
   composerBottomRightStatus,
   schedulesOpen,
+  teamOpen,
   workingDirectoriesOpen,
   workingDirectoriesRevision,
   agentParentId,

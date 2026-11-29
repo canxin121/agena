@@ -1296,3 +1296,443 @@ async fn team_worktree_isolation_and_subagent_budget_guardrails() -> TestResult 
         })
         .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn team_worktree_review_integrate_and_discard_end_to_end() -> TestResult {
+    super::fixture_without_memory()
+        .env("AGENA_SANDBOX", "disabled")
+        .expect_plugin("agena.team")
+        .run(|case| async move {
+            let git = |args: &[&str]| -> Result<()> {
+                let output = std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(case.workspace())
+                    .output()?;
+                ensure!(
+                    output.status.success(),
+                    "git {args:?}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                Ok(())
+            };
+            git(&["init", "-q"])?;
+            tokio::fs::write(case.workspace().join("tracked.txt"), "line1\n").await?;
+            git(&["add", "tracked.txt"])?;
+            git(&[
+                "-c",
+                "user.name=Worktree Review Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "initial",
+            ])?;
+
+            let user = case.user().new_session().await?;
+            allow_permissions(&user).await?;
+            let model = case.model();
+
+            let lead_create = model
+                .expect(RequestMatch::user_text("review-loop-turn-1"))
+                .reply(Reply::tool_call(
+                    "call_rev_create",
+                    "team.create",
+                    json!({
+                        "name": "review-squad",
+                        "goal": "Review and safely integrate teammate worktree edits"
+                    }),
+                ));
+
+            let lead_spawn_a = model
+                .expect(RequestMatch::tool_output("call_rev_create"))
+                .after(&lead_create)
+                .check(|request| model_tool_succeeded(request, "call_rev_create"))
+                .reply(Reply::tool_call(
+                    "call_rev_spawn_a",
+                    "team.spawn",
+                    json!({
+                        "name": "editor_a",
+                        "profile": "worker",
+                        "isolation": "worktree",
+                        "prompt": "editor-a-modify-files",
+                        "timeout_ms": 60000
+                    }),
+                ));
+
+            model
+                .expect(RequestMatch::tool_output("call_rev_spawn_a"))
+                .after(&lead_spawn_a)
+                .check(|request| model_tool_succeeded(request, "call_rev_spawn_a"))
+                .reply(Reply::text("spawned-editor-a"));
+
+            let editor_a_edit_tracked = model
+                .expect(RequestMatch::user_text("editor-a-modify-files"))
+                .reply(Reply::tool_call(
+                    "call_editor_a_tracked",
+                    "fs.write",
+                    json!({
+                        "path": "tracked.txt",
+                        "content": "line1\nline2-from-worktree\n",
+                        "expected_sha256": "cd205f1f8b8ab1bf7da554fd3460b5d377c587eb7fa4f394c3f403af3a787a1b"
+                    }),
+                ));
+
+            let editor_a_add_file = model
+                .expect(RequestMatch::tool_output("call_editor_a_tracked"))
+                .after(&editor_a_edit_tracked)
+                .check(|request| model_tool_succeeded(request, "call_editor_a_tracked"))
+                .reply(Reply::tool_call(
+                    "call_editor_a_added",
+                    "fs.write",
+                    json!({
+                        "path": "added.txt",
+                        "content": "new-file-from-worktree\n"
+                    }),
+                ));
+
+            model
+                .expect(RequestMatch::tool_output("call_editor_a_added"))
+                .after(&editor_a_add_file)
+                .check(|request| model_tool_succeeded(request, "call_editor_a_added"))
+                .reply(Reply::text("editor-a-edits-complete"));
+
+            // Turn 1: create team and spawn editor_a.
+            user.send("review-loop-turn-1")
+                .await?
+                .wait_settled()
+                .await?
+                .assert_succeeded()?;
+
+            let snap1 = user
+                .client()
+                .session_team(user.id())
+                .await?
+                .team
+                .context("team snapshot after spawning editor_a")?;
+            let editor_a_id = snap1
+                .members
+                .iter()
+                .find(|m| m.name == "editor_a")
+                .map(|m| m.agent_id)
+                .context("editor_a member")?;
+            let editor_a = case.user().attach_session(editor_a_id).await?;
+            editor_a
+                .wait_state("editor_a settles completed", |state| {
+                    state.session.agent_status == Some(AgentStatus::Completed)
+                })
+                .await?;
+
+            // Before integration, parent workspace must remain untouched.
+            ensure!(
+                tokio::fs::read_to_string(case.workspace().join("tracked.txt")).await? == "line1\n"
+            );
+            ensure!(!case.workspace().join("added.txt").exists());
+
+            // Turn 2: lead calls worktree_diff -> check_only integrate -> real integrate + cleanup -> spawns editor_b.
+            let lead_diff = model
+                .expect(RequestMatch::user_text("review-loop-turn-2"))
+                .reply(Reply::tool_call(
+                    "call_wt_diff",
+                    "team.worktree_diff",
+                    json!({ "target": "editor_a" }),
+                ));
+
+            let lead_check = model
+                .expect(RequestMatch::tool_output("call_wt_diff"))
+                .after(&lead_diff)
+                .check(|request| model_tool_succeeded(request, "call_wt_diff"))
+                .reply(Reply::tool_call(
+                    "call_wt_check",
+                    "team.worktree_integrate",
+                    json!({
+                        "target": "editor_a",
+                        "check_only": true
+                    }),
+                ));
+
+            let lead_apply = model
+                .expect(RequestMatch::tool_output("call_wt_check"))
+                .after(&lead_check)
+                .check(|request| model_tool_succeeded(request, "call_wt_check"))
+                .reply(Reply::tool_call(
+                    "call_wt_apply",
+                    "team.worktree_integrate",
+                    json!({
+                        "target": "editor_a",
+                        "cleanup_after": true
+                    }),
+                ));
+
+            let lead_spawn_b = model
+                .expect(RequestMatch::tool_output("call_wt_apply"))
+                .after(&lead_apply)
+                .check(|request| model_tool_succeeded(request, "call_wt_apply"))
+                .reply(Reply::tool_call(
+                    "call_rev_spawn_b",
+                    "team.spawn",
+                    json!({
+                        "name": "editor_b",
+                        "profile": "worker",
+                        "isolation": "worktree",
+                        "prompt": "editor-b-throwaway",
+                        "timeout_ms": 60000
+                    }),
+                ));
+
+            model
+                .expect(RequestMatch::tool_output("call_rev_spawn_b"))
+                .after(&lead_spawn_b)
+                .check(|request| model_tool_succeeded(request, "call_rev_spawn_b"))
+                .reply(Reply::text("review-loop-turn-2-complete"));
+
+            let editor_b_write = model
+                .expect(RequestMatch::user_text("editor-b-throwaway"))
+                .reply(Reply::tool_call(
+                    "call_editor_b_write",
+                    "fs.write",
+                    json!({
+                        "path": "throwaway.txt",
+                        "content": "discard-me\n"
+                    }),
+                ));
+
+            model
+                .expect(RequestMatch::tool_output("call_editor_b_write"))
+                .after(&editor_b_write)
+                .check(|request| model_tool_succeeded(request, "call_editor_b_write"))
+                .reply(Reply::text("editor-b-done"));
+
+            let turn2 = user.send("review-loop-turn-2").await?.wait_settled().await?;
+            turn2.assert_succeeded()?;
+            turn2.assert_assistant_text("review-loop-turn-2-complete")?;
+
+            let diff_payload = raw_tool_payload(&user, "team.worktree_diff").await?;
+            ensure!(diff_payload["files_changed"] == 2);
+            ensure!(
+                diff_payload["diff"]
+                    .as_str()
+                    .is_some_and(|d| d.contains("line2-from-worktree") && d.contains("new-file-from-worktree"))
+            );
+
+            // Both tracked modification and untracked new file must now live in the parent workspace.
+            ensure!(
+                tokio::fs::read_to_string(case.workspace().join("tracked.txt")).await?
+                    == "line1\nline2-from-worktree\n"
+            );
+            ensure!(
+                tokio::fs::read_to_string(case.workspace().join("added.txt")).await?
+                    == "new-file-from-worktree\n"
+            );
+
+            let snap2 = user
+                .client()
+                .session_team(user.id())
+                .await?
+                .team
+                .context("team snapshot after integrating editor_a")?;
+            ensure!(
+                snap2
+                    .members
+                    .iter()
+                    .find(|m| m.name == "editor_a")
+                    .and_then(|m| m.worktree_path.as_deref())
+                    .is_none(),
+                "cleaned-up editor_a worktree path should be cleared"
+            );
+
+            let editor_b_id = snap2
+                .members
+                .iter()
+                .find(|m| m.name == "editor_b")
+                .map(|m| m.agent_id)
+                .context("editor_b member")?;
+            let editor_b = case.user().attach_session(editor_b_id).await?;
+            editor_b
+                .wait_state("editor_b settles completed", |state| {
+                    state.session.agent_status == Some(AgentStatus::Completed)
+                })
+                .await?;
+
+            // Inspect editor_b diff via REST, then discard its worktree safely via REST.
+            let rest_diff = user
+                .client()
+                .session_team_worktree_diff(user.id(), "editor_b")
+                .await?;
+            ensure!(rest_diff.files_changed == 1);
+            ensure!(rest_diff.entries.iter().any(|e| e.path == "throwaway.txt"));
+
+            let discard = user
+                .client()
+                .session_team_worktree_discard(
+                    user.id(),
+                    "editor_b",
+                    agena_domain::agent_teams::AgentTeamWorktreeDiscardHttpRequest { force: true },
+                )
+                .await?;
+            ensure!(discard.removed);
+            ensure!(!case.workspace().join("throwaway.txt").exists());
+            let snap3 = user
+                .client()
+                .session_team(user.id())
+                .await?
+                .team
+                .context("team snapshot after discarding editor_b")?;
+            ensure!(
+                snap3
+                    .members
+                    .iter()
+                    .find(|m| m.name == "editor_b")
+                    .and_then(|m| m.worktree_path.as_deref())
+                    .is_none(),
+                "discarded editor_b worktree path should be cleared"
+            );
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_file_checkpoints_and_synchronized_rewind_restore_workspace() -> TestResult {
+    super::fixture_without_memory()
+        .env("AGENA_SANDBOX", "disabled")
+        .run(|case| async move {
+            let git = |args: &[&str]| -> Result<String> {
+                let output = std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(case.workspace())
+                    .output()?;
+                ensure!(
+                    output.status.success(),
+                    "git {args:?}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+            };
+            git(&["init", "-q"])?;
+            tokio::fs::write(case.workspace().join("app.txt"), "v1\n").await?;
+            git(&["add", "app.txt"])?;
+            git(&[
+                "-c",
+                "user.name=Checkpoint Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "initial",
+            ])?;
+            let head_before = git(&["rev-parse", "HEAD"])?;
+
+            let user = case.user().new_session().await?;
+            allow_permissions(&user).await?;
+            let model = case.model();
+
+            let write_app = model
+                .expect(RequestMatch::user_text("checkpoint-turn-1"))
+                .reply(Reply::tool_call(
+                    "call_cp_edit",
+                    "fs.write",
+                    json!({
+                        "path": "app.txt",
+                        "content": "v2-mutated\n",
+                        "expected_sha256": "2d27fbdf4e8ca207afbfa388ca9172fbcc6c70e534af2476b3b704f87debadcf"
+                    }),
+                ));
+
+            let write_extra = model
+                .expect(RequestMatch::tool_output("call_cp_edit"))
+                .after(&write_app)
+                .check(|request| model_tool_succeeded(request, "call_cp_edit"))
+                .reply(Reply::tool_call(
+                    "call_cp_extra",
+                    "fs.write",
+                    json!({
+                        "path": "extra.txt",
+                        "content": "created-in-turn-1\n"
+                    }),
+                ));
+
+            model
+                .expect(RequestMatch::tool_output("call_cp_extra"))
+                .after(&write_extra)
+                .check(|request| model_tool_succeeded(request, "call_cp_extra"))
+                .reply(Reply::text("checkpoint-turn-1-done"));
+
+            let turn1 = user.send("checkpoint-turn-1").await?.wait_settled().await?;
+            turn1.assert_succeeded()?;
+            turn1.assert_assistant_text("checkpoint-turn-1-done")?;
+
+            ensure!(
+                tokio::fs::read_to_string(case.workspace().join("app.txt")).await?
+                    == "v2-mutated\n"
+            );
+            ensure!(case.workspace().join("extra.txt").exists());
+
+            // Automatic checkpoint should exist for Turn 1's user message.
+            let checkpoints = user
+                .client()
+                .list_session_checkpoints(user.id())
+                .await?
+                .checkpoints;
+            ensure!(
+                !checkpoints.is_empty(),
+                "expected automatic workspace checkpoint before turn 1"
+            );
+            let entry_id = checkpoints[0].entry_id;
+
+            let diff = user
+                .client()
+                .session_checkpoint_diff(user.id(), entry_id)
+                .await?;
+            ensure!(
+                diff.files_changed == 2,
+                "expected 2 changed files since checkpoint, got {}: {}",
+                diff.files_changed,
+                diff.diff
+            );
+            ensure!(diff.diff.contains("v2-mutated") && diff.diff.contains("created-in-turn-1"));
+
+            // Rewind both transcript and workspace files to before Turn 1.
+            user.client()
+                .rewind_session_with_files(
+                    user.id(),
+                    entry_id,
+                    agena_domain::RewindMode::InPlace,
+                    true,
+                )
+                .await?;
+
+            ensure!(
+                tokio::fs::read_to_string(case.workspace().join("app.txt")).await? == "v1\n",
+                "app.txt should be restored to v1"
+            );
+            ensure!(
+                !case.workspace().join("extra.txt").exists(),
+                "extra.txt created after checkpoint should be removed"
+            );
+            ensure!(
+                git(&["rev-parse", "HEAD"])? == head_before,
+                "HEAD must remain untouched by shadow checkpoint restore"
+            );
+            ensure!(
+                git(&["status", "--porcelain"])?.is_empty(),
+                "git working tree and index must stay clean after restore"
+            );
+
+            let state = user.client().get_session_state(user.id()).await?;
+            ensure!(
+                !state
+                    .parts
+                    .iter()
+                    .any(|p| p.content.to_string().contains("checkpoint-turn-1-done")),
+                "transcript must be rewound in place"
+            );
+
+            Ok(())
+        })
+        .await
+}

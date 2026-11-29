@@ -873,6 +873,9 @@ mod session_role_tests {
         ("agena.team", "spawn"),
         ("agena.team", "assign"),
         ("agena.team", "shutdown"),
+        ("agena.team", "worktree_diff"),
+        ("agena.team", "worktree_integrate"),
+        ("agena.team", "worktree_discard"),
     ];
 
     fn tool(plugin: &str, name: &str, tags: Vec<ToolTag>) -> RegisteredTool {

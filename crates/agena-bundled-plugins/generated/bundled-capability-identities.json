@@ -3,7 +3,7 @@
   "snapshot_date": "2026-07-27",
   "counts": {
     "plugins": 28,
-    "tools": 237,
+    "tools": 240,
     "bundled_commands": 14
   },
   "plugins": [
@@ -3001,6 +3001,39 @@
           ],
           "definition_identity": "285a22d983687e27bffd762668b73c421c70b789d659571a4352d95237f66987",
           "input_schema_sha256": "6bbfd1ad3516e637142c41b76a30162042908ed87bebbd86d5bc6cf11010364a",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.worktree_diff",
+          "conditional": null,
+          "tags": [
+            "agent",
+            "read_only"
+          ],
+          "definition_identity": "6bf45fa4b2ccde90223838ab8c17cf8528ee321562e8c938a24de9430111f7cf",
+          "input_schema_sha256": "d6786517923b4e77a4f667d598b8a727d2c23371fff4312cc43b8af248ae91f9",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.worktree_discard",
+          "conditional": null,
+          "tags": [
+            "agent",
+            "mutate"
+          ],
+          "definition_identity": "6a0db9a67cfb3a2c684ee50e56f53058d198a815d024835a2056b1d85241935f",
+          "input_schema_sha256": "fe346f0a20f48121952eb5d6a0a024817f181683dad71ba4b5c5ee68729b58c9",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.worktree_integrate",
+          "conditional": null,
+          "tags": [
+            "agent",
+            "mutate"
+          ],
+          "definition_identity": "7aba43e68aaec6b8962b2f5a523dda8616c49e7a4576b81996370d65d69d406a",
+          "input_schema_sha256": "2becd439054d4c146d3ee5dbf99d1ff6822f90a3b66ccb7ea2c0c35ada63f1e1",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         }
       ],

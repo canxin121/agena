@@ -163,6 +163,82 @@ impl ApplicationService {
         Ok(agena_domain::agent_teams::AgentTeamSessionResponse { team })
     }
 
+    pub async fn session_team_worktree_diff(
+        &self,
+        session_id: i64,
+        target: String,
+    ) -> ApplicationResult<agena_domain::agent_teams::AgentTeamWorktreeDiff> {
+        self.ensure_session_exists(session_id).await?;
+        let commands = self.session_commands.as_ref().ok_or_else(|| {
+            ApplicationError::internal("Agent teams require the session runtime")
+        })?;
+        commands
+            .session_team_worktree_diff(session_id, target)
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))
+    }
+
+    pub async fn session_team_worktree_integrate(
+        &self,
+        session_id: i64,
+        target: String,
+        request: agena_domain::agent_teams::AgentTeamWorktreeIntegrateHttpRequest,
+    ) -> ApplicationResult<agena_domain::agent_teams::AgentTeamWorktreeIntegrateResult> {
+        self.ensure_session_exists(session_id).await?;
+        let commands = self.session_commands.as_ref().ok_or_else(|| {
+            ApplicationError::internal("Agent teams require the session runtime")
+        })?;
+        commands
+            .session_team_worktree_integrate(session_id, target, request)
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))
+    }
+
+    pub async fn session_team_worktree_discard(
+        &self,
+        session_id: i64,
+        target: String,
+        request: agena_domain::agent_teams::AgentTeamWorktreeDiscardHttpRequest,
+    ) -> ApplicationResult<agena_domain::agent_teams::AgentTeamWorktreeDiscardResult> {
+        self.ensure_session_exists(session_id).await?;
+        let commands = self.session_commands.as_ref().ok_or_else(|| {
+            ApplicationError::internal("Agent teams require the session runtime")
+        })?;
+        commands
+            .session_team_worktree_discard(session_id, target, request)
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))
+    }
+
+    pub async fn list_session_checkpoints(
+        &self,
+        session_id: i64,
+    ) -> ApplicationResult<agena_domain::session_checkpoints::SessionCheckpointListResponse> {
+        self.ensure_session_exists(session_id).await?;
+        let commands = self.session_commands.as_ref().ok_or_else(|| {
+            ApplicationError::internal("Session checkpoints require the session runtime")
+        })?;
+        commands
+            .list_session_checkpoints(session_id)
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))
+    }
+
+    pub async fn session_checkpoint_diff(
+        &self,
+        session_id: i64,
+        entry_id: i64,
+    ) -> ApplicationResult<agena_domain::session_checkpoints::SessionCheckpointDiffResponse> {
+        self.ensure_session_exists(session_id).await?;
+        let commands = self.session_commands.as_ref().ok_or_else(|| {
+            ApplicationError::internal("Session checkpoints require the session runtime")
+        })?;
+        commands
+            .session_checkpoint_diff(session_id, entry_id)
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))
+    }
+
     pub async fn list_sessions(
         &self,
         query: crate::dto::SessionListQuery,

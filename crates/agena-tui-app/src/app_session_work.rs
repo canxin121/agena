@@ -4,6 +4,7 @@
 //! chat surface; the composer only carries the chip counts.
 use crate::{App, AppMessage, Route};
 use agena_api::resource::ScheduledJobResource;
+use agena_domain::agent_teams::AgentTeamSnapshot;
 use agena_tui::main_focus::Focus;
 use agena_tui_components::{
     pointer::{self, PointerAction},
@@ -33,6 +34,7 @@ impl Drop for ReadTask {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Tab {
     Schedules,
+    Team,
     #[default]
     Files,
     Status,
@@ -42,6 +44,7 @@ pub(crate) enum Tab {
 enum Detail {
     Schedule(String),
     File(String),
+    TeamWorktree(String),
 }
 
 pub(crate) type FilePage = agena_api::resource::SessionFileChangesResource;
@@ -51,6 +54,7 @@ pub(crate) enum WorkResult {
     Files(FilePage),
     Diff(String, bool),
     Schedules(Vec<ScheduledJobResource>),
+    Team(Option<AgentTeamSnapshot>),
 }
 
 #[derive(Debug, Default)]
@@ -61,6 +65,7 @@ pub(crate) struct SessionWorkState {
     selected: usize,
     detail: Option<Detail>,
     schedules: Vec<ScheduledJobResource>,
+    team: Option<AgentTeamSnapshot>,
     diff: String,
     diff_limit: usize,
     diff_truncated: bool,
@@ -69,7 +74,9 @@ pub(crate) struct SessionWorkState {
     file_request: u64,
     detail_request: u64,
     schedule_request: u64,
+    team_request: u64,
     schedules_at: Option<Instant>,
+    team_at: Option<Instant>,
     file_at: Option<Instant>,
     detail_at: Option<Instant>,
     file_dirty: bool,
@@ -77,6 +84,7 @@ pub(crate) struct SessionWorkState {
     file_error: Option<String>,
     detail_error: Option<String>,
     schedule_error: Option<String>,
+    team_error: Option<String>,
     scroll: u16,
     max_scroll: u16,
     render_key: Option<(String, u16, ratatui::style::Color)>,
@@ -122,7 +130,7 @@ impl App {
         };
         let tab_available = match state.tab {
             Tab::Files => has_files,
-            Tab::Schedules => true,
+            Tab::Schedules | Tab::Team => true,
             Tab::Status => has_status,
         };
         if !tab_available {
@@ -170,7 +178,7 @@ impl App {
             let oldest = self
                 .session_work
                 .iter()
-                .filter(|(_, s)| s.schedule_request == 0)
+                .filter(|(_, s)| s.schedule_request == 0 && s.team_request == 0)
                 .min_by_key(|(_, s)| s.file_at)
                 .map(|(id, _)| *id);
             if let Some(oldest) = oldest {
@@ -192,7 +200,7 @@ impl App {
                     }
             });
         let detail_due = panel_open
-            && matches!(state.detail, Some(Detail::File(_)))
+            && matches!(state.detail, Some(Detail::File(_) | Detail::TeamWorktree(_)))
             && state.detail_task.is_none()
             && state.detail_at.is_none_or(|at| {
                 now.duration_since(at)
@@ -210,8 +218,17 @@ impl App {
             && state
                 .schedules_at
                 .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(15));
+        let team_due = panel_open
+            && state.tab == Tab::Team
+            && state.team_request == 0
+            && state
+                .team_at
+                .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(5));
         if schedules_due {
             self.request_work_schedules(id, None);
+        }
+        if team_due {
+            self.request_work_team(id, None);
         }
         if files_due {
             self.request_work_files(id);
@@ -239,6 +256,19 @@ impl App {
         let Some(id) = self.transcript.session_id else {
             return;
         };
+        let open_member = self
+            .session_work
+            .get(&id)
+            .filter(|state| state.tab == Tab::Team)
+            .and_then(|state| state.team.as_ref())
+            .and_then(|team| team.members.get(index))
+            .filter(|member| member.agent_id != id)
+            .map(|member| (member.agent_id, member.name.clone()));
+        if let Some((member_session_id, name)) = open_member {
+            self.close_session_work_panel();
+            self.open_session(member_session_id, name);
+            return;
+        }
         let Some(state) = self.session_work.get_mut(&id) else {
             return;
         };
@@ -253,6 +283,12 @@ impl App {
                 .as_ref()
                 .and_then(|page| page.files.get(index))
                 .map(|file| Detail::File(file.path.clone())),
+            Tab::Team => state
+                .team
+                .as_ref()
+                .and_then(|team| team.members.get(index))
+                .filter(|member| !member.is_lead && member.worktree_path.is_some())
+                .map(|member| Detail::TeamWorktree(member.name.clone())),
             Tab::Status => None,
         };
         state.select_detail(detail);
@@ -269,6 +305,7 @@ impl App {
         }
         if let Some(tab) = match action {
             "work-schedules" => Some(Tab::Schedules),
+            "work-team" => Some(Tab::Team),
             "work-files" => Some(Tab::Files),
             "work-status" => Some(Tab::Status),
             _ => None,
@@ -277,12 +314,32 @@ impl App {
             return;
         }
         if matches!(action, "work-schedule-toggle" | "work-schedule-delete") {
-            self.control_work_schedule(id, action == "work-schedule-delete");
+            let is_team_tab = self
+                .session_work
+                .get(&id)
+                .is_some_and(|state| state.tab == Tab::Team);
+            if is_team_tab {
+                self.control_work_team(id, action == "work-schedule-delete");
+            } else {
+                self.control_work_schedule(id, action == "work-schedule-delete");
+            }
             return;
         }
+        if matches!(
+            action,
+            "work-team-worktree" | "work-team-apply" | "work-team-discard"
+        ) {
+            self.control_work_team_worktree(id, action);
+            return;
+        }
+        let has_team = self
+            .session_work
+            .get(&id)
+            .is_some_and(|state| state.team.is_some() || state.tab == Tab::Team);
         let tabs: Vec<_> = [
             (Tab::Files, self.session_work_has_files()),
             (Tab::Schedules, true),
+            (Tab::Team, has_team),
             (Tab::Status, self.session_work_has_status()),
         ]
         .into_iter()
@@ -314,6 +371,7 @@ impl App {
                 state.file_at = None;
                 state.detail_at = None;
                 state.schedules_at = None;
+                state.team_at = None;
             }
             "work-prev" if state.tab == Tab::Files => {
                 state.page = state.page.saturating_sub(1);
@@ -381,6 +439,9 @@ impl App {
             KeyCode::Char('p') => "work-prev",
             KeyCode::Char('x') => "work-schedule-toggle",
             KeyCode::Delete => "work-schedule-delete",
+            KeyCode::Char('w') => "work-team-worktree",
+            KeyCode::Char('a') => "work-team-apply",
+            KeyCode::Char('D') => "work-team-discard",
             KeyCode::Enter => {
                 let index = self.session_work.get(&id).map_or(0, |state| state.selected);
                 self.handle_work_row(index);

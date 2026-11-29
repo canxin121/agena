@@ -681,6 +681,10 @@ impl SessionManager {
         self.check_version(session, request.expected_version)
             .await?;
         let message = entry_id(request.at_message_id)?;
+        if request.restore_files {
+            self.restore_session_checkpoint(session, request.at_message_id)
+                .await?;
+        }
         let result = match request.mode {
             // An in-place truncate edits this session's own history. Settle any
             // in-flight run first so a provider stream cannot append past the
@@ -1589,6 +1593,69 @@ impl SessionExecutionCommandService for SessionManager {
     ) -> Result<Option<agena_domain::agent_teams::AgentTeamSnapshot>, SessionExecutionCommandError>
     {
         SessionManager::shutdown_session_team(self, session, request)
+            .await
+            .map_err(command_error)
+    }
+
+    async fn session_team_worktree_diff(
+        &self,
+        session: i64,
+        target: String,
+    ) -> Result<agena_domain::agent_teams::AgentTeamWorktreeDiff, SessionExecutionCommandError> {
+        SessionManager::session_team_worktree_diff(self, session, &target)
+            .await
+            .map_err(command_error)
+    }
+
+    async fn session_team_worktree_integrate(
+        &self,
+        session: i64,
+        target: String,
+        request: agena_domain::agent_teams::AgentTeamWorktreeIntegrateHttpRequest,
+    ) -> Result<
+        agena_domain::agent_teams::AgentTeamWorktreeIntegrateResult,
+        SessionExecutionCommandError,
+    > {
+        SessionManager::session_team_worktree_integrate(self, session, &target, request)
+            .await
+            .map_err(command_error)
+    }
+
+    async fn session_team_worktree_discard(
+        &self,
+        session: i64,
+        target: String,
+        request: agena_domain::agent_teams::AgentTeamWorktreeDiscardHttpRequest,
+    ) -> Result<
+        agena_domain::agent_teams::AgentTeamWorktreeDiscardResult,
+        SessionExecutionCommandError,
+    > {
+        SessionManager::session_team_worktree_discard(self, session, &target, request)
+            .await
+            .map_err(command_error)
+    }
+
+    async fn list_session_checkpoints(
+        &self,
+        session: i64,
+    ) -> Result<
+        agena_domain::session_checkpoints::SessionCheckpointListResponse,
+        SessionExecutionCommandError,
+    > {
+        SessionManager::list_session_checkpoints(self, session)
+            .await
+            .map_err(command_error)
+    }
+
+    async fn session_checkpoint_diff(
+        &self,
+        session: i64,
+        entry_id: i64,
+    ) -> Result<
+        agena_domain::session_checkpoints::SessionCheckpointDiffResponse,
+        SessionExecutionCommandError,
+    > {
+        SessionManager::session_checkpoint_diff(self, session, entry_id)
             .await
             .map_err(command_error)
     }

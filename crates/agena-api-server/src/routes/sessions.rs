@@ -93,6 +93,26 @@ pub(super) fn routes() -> Router<AppState> {
             post(rest::shutdown_session_team).layer(DefaultBodyLimit::max(16 * 1024)),
         )
         .route(
+            "/api/v1/sessions/{session_id}/team/members/{target}/worktree/diff",
+            get(rest::get_session_team_worktree_diff),
+        )
+        .route(
+            "/api/v1/sessions/{session_id}/team/members/{target}/worktree/integrate",
+            post(rest::integrate_session_team_worktree).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/api/v1/sessions/{session_id}/team/members/{target}/worktree/discard",
+            post(rest::discard_session_team_worktree).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/api/v1/sessions/{session_id}/checkpoints",
+            get(rest::list_session_checkpoints),
+        )
+        .route(
+            "/api/v1/sessions/{session_id}/checkpoints/{entry_id}/diff",
+            get(rest::get_session_checkpoint_diff),
+        )
+        .route(
             "/api/v1/sessions/{session_id}/integrations/{binding_id}",
             get(rest::integration_detail),
         )

@@ -30,6 +30,7 @@ mod attachment;
 mod auto_compaction;
 mod background_activity;
 pub mod claude_channels;
+pub mod session_checkpoints;
 mod command_events;
 mod config_setting_source;
 mod content;

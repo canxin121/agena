@@ -204,15 +204,26 @@ impl SessionManager {
     }
 
     pub(super) async fn release_worktree(&self, session: SessionId) -> Result<(), AppError> {
+        self.release_worktree_with_force(session, false).await
+    }
+
+    pub(super) async fn release_worktree_with_force(
+        &self,
+        session: SessionId,
+        force_override: bool,
+    ) -> Result<(), AppError> {
         let configuration = self
             .kernel()
             .reader
             .configuration(session)
             .await
             .map_err(kernel_error)?;
-        let Some(worktree) = configuration.worktree.clone() else {
+        let Some(mut worktree) = configuration.worktree.clone() else {
             return Ok(());
         };
+        if force_override {
+            worktree.cleanup_policy = SessionWorktreeCleanupPolicy::Force;
+        }
         if worktree.cleanup_policy != SessionWorktreeCleanupPolicy::Keep {
             let path = worktree.path.clone();
             let exists = worktree_io(move || validate_checkout_if_present(&path)).await?;
@@ -266,6 +277,123 @@ impl SessionManager {
         .await
         .map_err(kernel_error)?;
         Ok(())
+    }
+
+    pub(super) async fn inspect_child_worktree_diff(
+        &self,
+        child: SessionId,
+        member_name: String,
+    ) -> Result<agena_domain::agent_teams::AgentTeamWorktreeDiff, AppError> {
+        let configuration = self
+            .kernel()
+            .reader
+            .configuration(child)
+            .await
+            .map_err(kernel_error)?;
+        let worktree = configuration.worktree.clone().ok_or_else(|| {
+            AppError::Config(format!(
+                "teammate `{member_name}` does not have an active or retained worktree"
+            ))
+        })?;
+        let worktree_path = worktree.path.to_string_lossy().into_owned();
+        let diff = worktree_io(move || build_worktree_diff(&worktree)).await?;
+        Ok(agena_domain::agent_teams::AgentTeamWorktreeDiff {
+            member_name,
+            agent_id: child.get(),
+            worktree_path,
+            base_commit: diff.base_commit,
+            files_changed: diff.files_changed,
+            insertions: diff.insertions,
+            deletions: diff.deletions,
+            entries: diff.entries,
+            diff: diff.diff,
+            truncated: diff.truncated,
+        })
+    }
+
+    pub(super) async fn integrate_child_worktree(
+        &self,
+        lead: SessionId,
+        child: SessionId,
+        member_name: String,
+        check_only: bool,
+        cleanup_after: bool,
+    ) -> Result<agena_domain::agent_teams::AgentTeamWorktreeIntegrateResult, AppError> {
+        let state = self.state_for_session(lead).await?;
+        let context = self.execution_context_with_state(lead, &state).await?;
+        let configuration = self
+            .kernel()
+            .reader
+            .configuration(child)
+            .await
+            .map_err(kernel_error)?;
+        let worktree = configuration.worktree.clone().ok_or_else(|| {
+            AppError::Config(format!(
+                "teammate `{member_name}` does not have an active or retained worktree"
+            ))
+        })?;
+        let target_repo = match &worktree.provider {
+            SessionWorktreeProvider::Git {
+                repository_paths: Some(paths),
+                ..
+            } => paths.source_root.clone(),
+            _ => worktree.source.clone(),
+        };
+        if !check_only {
+            let executor = state.executor.for_session_resource_context(&context);
+            self.authorize_session_scoped_checks(
+                lead.get(),
+                &executor,
+                vec![
+                    executor.path_permission_check(
+                        AccessKind::Write,
+                        &worktree.source.to_string_lossy(),
+                    ),
+                    executor
+                        .path_permission_check(AccessKind::Write, &target_repo.to_string_lossy()),
+                ],
+            )
+            .await?;
+        }
+
+        let outcome =
+            worktree_io(move || apply_worktree_to_source(&worktree, &target_repo, check_only))
+                .await?;
+        let cleaned_up = if !check_only && cleanup_after {
+            self.release_worktree_with_force(child, true).await?;
+            true
+        } else {
+            false
+        };
+        let message = if check_only {
+            format!(
+                "Conflict check passed for `{member_name}` ({} tracked, {} untracked).",
+                outcome.tracked_files, outcome.untracked_files
+            )
+        } else if outcome.tracked_files == 0 && outcome.untracked_files == 0 {
+            format!("No changes to integrate from `{member_name}`.")
+        } else {
+            format!(
+                "Integrated changes from `{member_name}` ({} tracked, {} untracked){}.",
+                outcome.tracked_files,
+                outcome.untracked_files,
+                if cleaned_up {
+                    " and cleaned up worktree"
+                } else {
+                    ""
+                }
+            )
+        };
+        Ok(agena_domain::agent_teams::AgentTeamWorktreeIntegrateResult {
+            member_name,
+            agent_id: child.get(),
+            applied: !check_only && (outcome.tracked_files > 0 || outcome.untracked_files > 0),
+            check_only,
+            cleaned_up,
+            tracked_files: outcome.tracked_files,
+            untracked_files: outcome.untracked_files,
+            message,
+        })
     }
 }
 
@@ -639,4 +767,391 @@ fn remove_git_worktree(worktree: &SessionWorktree) -> Result<(), String> {
             .map_err(|error| format!("Cannot remove the worktree branch {name}: {error}"))?;
     }
     Ok(())
+}
+
+const MAX_WORKTREE_DIFF_BYTES: usize = 256 * 1024;
+
+struct RawWorktreeDiff {
+    base_commit: Option<String>,
+    files_changed: usize,
+    insertions: usize,
+    deletions: usize,
+    entries: Vec<agena_domain::agent_teams::AgentTeamWorktreeStatusEntry>,
+    diff: String,
+    truncated: bool,
+}
+
+struct RawWorktreeApplyOutcome {
+    tracked_files: usize,
+    untracked_files: usize,
+}
+
+fn worktree_git_cmd(dir: &Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new("git");
+    cmd.arg("--no-optional-locks")
+        .args(["-c", "core.fsmonitor=false"])
+        .arg("-C")
+        .arg(dir)
+        .env("GIT_TERMINAL_PROMPT", "0");
+    cmd
+}
+
+fn worktree_checkout_and_base(
+    worktree: &SessionWorktree,
+) -> (
+    &Path,
+    Option<&str>,
+    Option<&std::collections::BTreeMap<PathBuf, String>>,
+) {
+    match &worktree.provider {
+        SessionWorktreeProvider::Git {
+            start_commit,
+            repository_paths,
+            included_files,
+            ..
+        } => {
+            let root = repository_paths
+                .as_ref()
+                .map(|paths| paths.checkout_root.as_path())
+                .unwrap_or(worktree.path.as_path());
+            (root, Some(start_commit.as_str()), Some(included_files))
+        }
+        SessionWorktreeProvider::Hook => (worktree.path.as_path(), None, None),
+    }
+}
+
+fn is_safe_worktree_rel_path(path: &Path) -> bool {
+    let mut non_empty = false;
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => {
+                if part == ".git" {
+                    return false;
+                }
+                non_empty = true;
+            }
+            _ => return false,
+        }
+    }
+    non_empty
+}
+
+fn collect_untracked_worktree_files(
+    checkout: &Path,
+    included: Option<&std::collections::BTreeMap<PathBuf, String>>,
+) -> Result<Vec<PathBuf>, String> {
+    let output = worktree_git_cmd(checkout)
+        .args(["ls-files", "--others", "--exclude-standard", "-z"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| format!("git ls-files failed: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git ls-files failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let mut files = Vec::new();
+    for raw in output.stdout.split(|b| *b == 0) {
+        if raw.is_empty() {
+            continue;
+        }
+        let rel_str = String::from_utf8_lossy(raw);
+        let rel = PathBuf::from(rel_str.as_ref());
+        if !is_safe_worktree_rel_path(&rel) {
+            continue;
+        }
+        if included.is_some_and(|map| map.contains_key(&rel)) {
+            continue;
+        }
+        files.push(rel);
+    }
+    Ok(files)
+}
+
+fn build_worktree_diff(worktree: &SessionWorktree) -> Result<RawWorktreeDiff, String> {
+    let (checkout, base_commit, included) = worktree_checkout_and_base(worktree);
+    if !validate_checkout_if_present(checkout)? {
+        return Err(format!("Worktree directory {} is missing", checkout.display()));
+    }
+    let base_ref = base_commit.unwrap_or("HEAD");
+
+    let name_status = worktree_git_cmd(checkout)
+        .args(["diff", "--name-status", "--no-renames", base_ref])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| format!("git diff --name-status failed: {error}"))?;
+    if !name_status.status.success() {
+        return Err(format!(
+            "git diff --name-status failed: {}",
+            String::from_utf8_lossy(&name_status.stderr).trim()
+        ));
+    }
+    let mut entries = Vec::new();
+    for line in String::from_utf8_lossy(&name_status.stdout).lines() {
+        let mut parts = line.split('\t');
+        let (Some(code), Some(path)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let status = match code.chars().next() {
+            Some('A') => "added",
+            Some('D') => "deleted",
+            Some('R') => "renamed",
+            _ => "modified",
+        };
+        entries.push(agena_domain::agent_teams::AgentTeamWorktreeStatusEntry {
+            path: path.to_owned(),
+            status: status.to_owned(),
+        });
+    }
+
+    let numstat = worktree_git_cmd(checkout)
+        .args(["diff", "--numstat", "--no-renames", base_ref])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| format!("git diff --numstat failed: {error}"))?;
+    let mut insertions = 0usize;
+    let mut deletions = 0usize;
+    if numstat.status.success() {
+        for line in String::from_utf8_lossy(&numstat.stdout).lines() {
+            let mut parts = line.split('\t');
+            let (Some(add), Some(del), Some(_)) = (parts.next(), parts.next(), parts.next()) else {
+                continue;
+            };
+            if let Ok(n) = add.parse::<usize>() {
+                insertions += n;
+            }
+            if let Ok(n) = del.parse::<usize>() {
+                deletions += n;
+            }
+        }
+    }
+
+    let tracked_diff = worktree_git_cmd(checkout)
+        .args(["diff", "--no-ext-diff", "--no-color", base_ref])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| format!("git diff failed: {error}"))?;
+    if !tracked_diff.status.success() {
+        return Err(format!(
+            "git diff failed: {}",
+            String::from_utf8_lossy(&tracked_diff.stderr).trim()
+        ));
+    }
+    let mut combined = String::from_utf8_lossy(&tracked_diff.stdout).into_owned();
+
+    let untracked = collect_untracked_worktree_files(checkout, included)?;
+    for rel in &untracked {
+        let rel_display = rel.to_string_lossy().into_owned();
+        entries.push(agena_domain::agent_teams::AgentTeamWorktreeStatusEntry {
+            path: rel_display.clone(),
+            status: "untracked".into(),
+        });
+        let full = checkout.join(rel);
+        let Ok(meta) = fs::symlink_metadata(&full) else {
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        if let Ok(bytes) = fs::read(&full) {
+            if let Ok(text) = std::str::from_utf8(&bytes) {
+                let line_count = text.lines().count();
+                insertions += line_count;
+                if combined.len() < MAX_WORKTREE_DIFF_BYTES {
+                    if !combined.is_empty() && !combined.ends_with('\n') {
+                        combined.push('\n');
+                    }
+                    combined.push_str(&format!(
+                        "diff --git a/{rel_display} b/{rel_display}\nnew file mode 100644\n--- /dev/null\n+++ b/{rel_display}\n@@ -0,0 +1,{} @@\n",
+                        line_count
+                    ));
+                    for line in text.lines() {
+                        combined.push('+');
+                        combined.push_str(line);
+                        combined.push('\n');
+                    }
+                }
+            }
+        }
+    }
+
+    let files_changed = entries.len();
+    let (diff, truncated) = if combined.len() > MAX_WORKTREE_DIFF_BYTES {
+        let mut end = MAX_WORKTREE_DIFF_BYTES;
+        while end > 0 && !combined.is_char_boundary(end) {
+            end -= 1;
+        }
+        (combined[..end].to_owned(), true)
+    } else {
+        (combined, false)
+    };
+
+    Ok(RawWorktreeDiff {
+        base_commit: base_commit.map(ToOwned::to_owned),
+        files_changed,
+        insertions,
+        deletions,
+        entries,
+        diff,
+        truncated,
+    })
+}
+
+fn apply_worktree_to_source(
+    worktree: &SessionWorktree,
+    target_repo: &Path,
+    check_only: bool,
+) -> Result<RawWorktreeApplyOutcome, String> {
+    use std::io::Write as _;
+
+    let (checkout, base_commit, included) = worktree_checkout_and_base(worktree);
+    if !validate_checkout_if_present(checkout)? {
+        return Err(format!("Worktree directory {} is missing", checkout.display()));
+    }
+    if !target_repo.is_dir() {
+        return Err(format!(
+            "Target repository {} is unavailable",
+            target_repo.display()
+        ));
+    }
+    let base_ref = base_commit.unwrap_or("HEAD");
+
+    let tracked_names = worktree_git_cmd(checkout)
+        .args(["diff", "--name-only", base_ref])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| format!("git diff --name-only failed: {error}"))?;
+    if !tracked_names.status.success() {
+        return Err(format!(
+            "git diff --name-only failed: {}",
+            String::from_utf8_lossy(&tracked_names.stderr).trim()
+        ));
+    }
+    let tracked_files = String::from_utf8_lossy(&tracked_names.stdout)
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .count();
+
+    let patch_out = worktree_git_cmd(checkout)
+        .args(["diff", "--no-ext-diff", "--binary", base_ref])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| format!("git diff --binary failed: {error}"))?;
+    if !patch_out.status.success() {
+        return Err(format!(
+            "git diff --binary failed: {}",
+            String::from_utf8_lossy(&patch_out.stderr).trim()
+        ));
+    }
+    let patch_bytes = patch_out.stdout;
+
+    let untracked = collect_untracked_worktree_files(checkout, included)?;
+    let mut untracked_payloads: Vec<(PathBuf, Vec<u8>)> = Vec::with_capacity(untracked.len());
+    for rel in &untracked {
+        let src = checkout.join(rel);
+        let meta = fs::symlink_metadata(&src)
+            .map_err(|error| format!("cannot stat untracked file {}: {error}", rel.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "refusing to integrate symlink `{}` from worktree",
+                rel.display()
+            ));
+        }
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        let bytes = fs::read(&src)
+            .map_err(|error| format!("cannot read untracked file {}: {error}", rel.display()))?;
+        let dst = target_repo.join(rel);
+        if let Ok(dst_meta) = fs::symlink_metadata(&dst) {
+            if dst_meta.file_type().is_symlink() {
+                return Err(format!(
+                    "target path `{}` in workspace is a symlink; refusing overwrite",
+                    rel.display()
+                ));
+            }
+            if dst_meta.is_dir() {
+                return Err(format!(
+                    "target path `{}` already exists as a directory in workspace",
+                    rel.display()
+                ));
+            }
+            if let Ok(existing) = fs::read(&dst)
+                && existing != bytes
+            {
+                return Err(format!(
+                    "untracked file `{}` already exists in workspace with different contents",
+                    rel.display()
+                ));
+            }
+        }
+        untracked_payloads.push((rel.clone(), bytes));
+    }
+
+    // Dry-run patch check first so conflicts never leave half-applied state.
+    if !patch_bytes.is_empty() {
+        let mut child = worktree_git_cmd(target_repo)
+            .args(["apply", "--check", "--whitespace=nowarn"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("git apply --check failed to spawn: {error}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(&patch_bytes)
+                .map_err(|error| format!("writing patch to git apply --check failed: {error}"))?;
+        }
+        let check = child
+            .wait_with_output()
+            .map_err(|error| format!("git apply --check failed: {error}"))?;
+        if !check.status.success() {
+            return Err(format!(
+                "patch conflict while checking worktree integration: {}",
+                String::from_utf8_lossy(&check.stderr).trim()
+            ));
+        }
+    }
+
+    if !check_only {
+        if !patch_bytes.is_empty() {
+            let mut child = worktree_git_cmd(target_repo)
+                .args(["apply", "--whitespace=nowarn"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .map_err(|error| format!("git apply failed to spawn: {error}"))?;
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin
+                    .write_all(&patch_bytes)
+                    .map_err(|error| format!("writing patch to git apply failed: {error}"))?;
+            }
+            let apply = child
+                .wait_with_output()
+                .map_err(|error| format!("git apply failed: {error}"))?;
+            if !apply.status.success() {
+                return Err(format!(
+                    "git apply failed: {}",
+                    String::from_utf8_lossy(&apply.stderr).trim()
+                ));
+            }
+        }
+        for (rel, bytes) in &untracked_payloads {
+            let dst = target_repo.join(rel);
+            if let Some(parent) = dst.parent() {
+                fs::create_dir_all(parent).map_err(|error| {
+                    format!("cannot create parent dir for {}: {error}", rel.display())
+                })?;
+            }
+            fs::write(&dst, bytes)
+                .map_err(|error| format!("cannot write {}: {error}", rel.display()))?;
+        }
+    }
+
+    Ok(RawWorktreeApplyOutcome {
+        tracked_files,
+        untracked_files: untracked_payloads.len(),
+    })
 }

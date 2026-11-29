@@ -486,6 +486,7 @@ impl Application {
                 session_id,
                 at_message_id,
                 mode,
+                restore_files: false,
                 expected_version: Some(expected_version),
             })
             .await

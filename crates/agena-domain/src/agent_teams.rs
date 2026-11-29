@@ -167,6 +167,69 @@ pub struct AgentTeamSessionResponse {
     pub team: Option<AgentTeamSnapshot>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentTeamWorktreeStatusEntry {
+    pub path: String,
+    /// `added`, `modified`, `deleted`, `renamed`, or `untracked`.
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentTeamWorktreeDiff {
+    pub member_name: String,
+    pub agent_id: i64,
+    pub worktree_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_commit: Option<String>,
+    pub files_changed: usize,
+    pub insertions: usize,
+    pub deletions: usize,
+    #[serde(default)]
+    pub entries: Vec<AgentTeamWorktreeStatusEntry>,
+    pub diff: String,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentTeamWorktreeIntegrateHttpRequest {
+    /// Validate patch applicability and untracked file safety without modifying the workspace.
+    #[serde(default)]
+    pub check_only: bool,
+    /// Release and remove the teammate's worktree after changes integrate cleanly.
+    #[serde(default)]
+    pub cleanup_after: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentTeamWorktreeIntegrateResult {
+    pub member_name: String,
+    pub agent_id: i64,
+    pub applied: bool,
+    pub check_only: bool,
+    pub cleaned_up: bool,
+    pub tracked_files: usize,
+    pub untracked_files: usize,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentTeamWorktreeDiscardHttpRequest {
+    /// Force removal even when the worktree still contains uncommitted edits or commits.
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentTeamWorktreeDiscardResult {
+    pub member_name: String,
+    pub agent_id: i64,
+    pub removed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
+}
+
 /// Validate and normalize a team identifier (`1..=64` ASCII alphanumeric, `-`, `_`, `.`).
 pub fn validate_team_name(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();

@@ -1669,8 +1669,42 @@ impl AgenaCli {
                 }
             }
             SessionsSubcommand::Team(args) => {
-                let response = if args.shutdown {
-                    server
+                if let Some(member) = args.diff {
+                    let diff = server
+                        .client
+                        .session_team_worktree_diff(args.session_id, &member)
+                        .await
+                        .map_err(|error| client_error("failed to inspect teammate worktree diff", error))?;
+                    render_serialized(OutputFormat::Json, &diff)
+                } else if let Some(member) = args.integrate {
+                    let result = server
+                        .client
+                        .session_team_worktree_integrate(
+                            args.session_id,
+                            &member,
+                            agena_domain::agent_teams::AgentTeamWorktreeIntegrateHttpRequest {
+                                check_only: args.check_only,
+                                cleanup_after: args.cleanup,
+                            },
+                        )
+                        .await
+                        .map_err(|error| client_error("failed to integrate teammate worktree", error))?;
+                    render_serialized(OutputFormat::Json, &result)
+                } else if let Some(member) = args.discard {
+                    let result = server
+                        .client
+                        .session_team_worktree_discard(
+                            args.session_id,
+                            &member,
+                            agena_domain::agent_teams::AgentTeamWorktreeDiscardHttpRequest {
+                                force: args.force,
+                            },
+                        )
+                        .await
+                        .map_err(|error| client_error("failed to discard teammate worktree", error))?;
+                    render_serialized(OutputFormat::Json, &result)
+                } else if args.shutdown {
+                    let response = server
                         .client
                         .shutdown_session_team(
                             args.session_id,
@@ -1681,15 +1715,33 @@ impl AgenaCli {
                             },
                         )
                         .await
-                        .map_err(|error| client_error("failed to shut down session agent team", error))?
+                        .map_err(|error| client_error("failed to shut down session agent team", error))?;
+                    render_serialized(OutputFormat::Json, &response)
                 } else {
-                    server
+                    let response = server
                         .client
                         .session_team(args.session_id)
                         .await
-                        .map_err(|error| client_error("failed to fetch session agent team", error))?
-                };
-                render_serialized(OutputFormat::Json, &response)
+                        .map_err(|error| client_error("failed to fetch session agent team", error))?;
+                    render_serialized(OutputFormat::Json, &response)
+                }
+            }
+            SessionsSubcommand::Checkpoints(args) => {
+                if let Some(entry_id) = args.diff {
+                    let diff = server
+                        .client
+                        .session_checkpoint_diff(args.session_id, entry_id)
+                        .await
+                        .map_err(|error| client_error("failed to inspect checkpoint diff", error))?;
+                    render_serialized(OutputFormat::Json, &diff)
+                } else {
+                    let list = server
+                        .client
+                        .list_session_checkpoints(args.session_id)
+                        .await
+                        .map_err(|error| client_error("failed to list session checkpoints", error))?;
+                    render_serialized(OutputFormat::Json, &list)
+                }
             }
             SessionsSubcommand::Import(args) => {
                 let source: Box<dyn tokio::io::AsyncRead + Unpin + Send> = match args.path {

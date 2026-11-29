@@ -395,6 +395,13 @@ const BUILT_IN_COMMANDS: &[BuiltInCommand] = &[
         usage: Some("[add <path> [readonly|readwrite|inherit] | remove <path>]"),
         summary_key: "command-dirs-summary",
     },
+    BuiltInCommand {
+        action: "team",
+        slash: "/team",
+        aliases: &["teams"],
+        usage: None,
+        summary_key: "command-team-summary",
+    },
 ];
 
 fn built_in_commands() -> Vec<CommandDefinition> {

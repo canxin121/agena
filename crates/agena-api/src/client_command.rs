@@ -100,6 +100,7 @@ client_command_actions! {
     Side => "side", "/side";
     Btw => "btw", "/btw";
     Dirs => "dirs", "/dirs";
+    Team => "team", "/team";
 }
 
 impl Serialize for ClientCommandAction {

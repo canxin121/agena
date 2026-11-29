@@ -690,6 +690,52 @@ impl KernelBackend for Backend {
         let bytes = modeled_read_bytes(&value)?;
         self.wrap_read(session, value, bytes)
     }
+    async fn recent_usage_rounds(
+        &self,
+        session: SessionId,
+        limit: usize,
+    ) -> Result<ReadView<Vec<ProviderRoundView>>> {
+        self.cache.ensure_open()?;
+        let _read = self
+            .control_reads
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| KernelError::Busy)?;
+        let limit = limit.clamp(1, 8) as i64;
+        let ids: Vec<i64> = sqlx::query_scalar(
+            "SELECT r.id FROM agena_rounds r JOIN agena_executions e ON e.id=r.execution_id WHERE r.session_id=? AND r.phase!='running' AND json_extract(r.provider_state_json,'$.usage') IS NOT NULL AND (json_extract(r.provider_state_json,'$.usage.request_performance') IS NULL OR json_extract(r.provider_state_json,'$.usage.request_performance.generated_tokens') IS NOT NULL) AND EXISTS(SELECT 1 FROM agena_segment_entries m JOIN agena_session_segments s ON s.segment_id=m.segment_id WHERE s.session_id=? AND m.entry_id=e.message_id AND m.ordinal>=s.first_ordinal AND m.ordinal<s.end_ordinal) ORDER BY r.id DESC LIMIT ?",
+        )
+        .bind(session.get())
+        .bind(session.get())
+        .bind(limit)
+        .fetch_all(self.reader.get_sqlite_connection_pool())
+        .await
+        .map_err(sql_error)?;
+        let mut rounds = Vec::with_capacity(ids.len());
+        if ids.is_empty() {
+            let mut conn = self
+                .reader
+                .get_sqlite_connection_pool()
+                .acquire()
+                .await
+                .map_err(storage)?;
+            reads::metadata(&mut conn, session).await?;
+        } else {
+            for id in ids {
+                rounds.push(
+                    reads::round(
+                        self.reader.get_sqlite_connection_pool(),
+                        session,
+                        RoundId::try_from(id).map_err(storage)?,
+                        self.live.diagnostics(),
+                    )
+                    .await?,
+                );
+            }
+        }
+        let bytes = modeled_read_bytes(&rounds)?;
+        self.wrap_read(session, rounds, bytes)
+    }
     async fn configuration(&self, session: SessionId) -> Result<ReadView<SessionConfiguration>> {
         self.cached_read(
             &self.control_reads,

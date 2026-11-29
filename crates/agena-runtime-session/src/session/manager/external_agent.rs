@@ -169,6 +169,20 @@ impl SessionManager {
         .await)
     }
 
+    pub(super) async fn default_external_agent_cwd(&self) -> Result<std::path::PathBuf, AppError> {
+        let candidate = self
+            .global_state
+            .load_full()
+            .executor
+            .workspace_root()
+            .to_path_buf();
+        if !candidate.as_os_str().is_empty() && candidate.is_dir() {
+            return lifecycle::canonical_directory(&candidate).await;
+        }
+        let fallback = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
+        lifecycle::canonical_directory(&fallback).await
+    }
+
     pub(super) async fn inspect_external_agent_providers(
         &self,
         id: i64,
@@ -179,7 +193,6 @@ impl SessionManager {
             .external_agent(session)
             .await?
             .ok_or_else(|| AppError::Config("This session has no external agent.".into()))?;
-        let spec = self.resolve_external_agent(&agent)?;
         let _permit = self.reserve_execution()?;
         let state = self.state_for_session(session).await?;
         let context = self
@@ -187,15 +200,35 @@ impl SessionManager {
             .await?;
         let executor = state.executor.for_session_context_async(&context).await;
         let cwd = lifecycle::canonical_directory(executor.workspace_root()).await?;
+        self.inspect_external_agent_providers_in_cwd(&agent, &cwd)
+            .await
+    }
+
+    pub(in crate::session::manager) async fn inspect_external_agent_providers_by_agent(
+        &self,
+        agent: ExternalAgent,
+    ) -> Result<agena_domain::ExternalAgentProviders, AppError> {
+        let _permit = self.reserve_execution()?;
+        let cwd = self.default_external_agent_cwd().await?;
+        self.inspect_external_agent_providers_in_cwd(&agent, &cwd)
+            .await
+    }
+
+    async fn inspect_external_agent_providers_in_cwd(
+        &self,
+        agent: &ExternalAgent,
+        cwd: &std::path::Path,
+    ) -> Result<agena_domain::ExternalAgentProviders, AppError> {
+        let spec = self.resolve_external_agent(agent)?;
         let cancel = self.shutdown.child_token();
         if control_plane::supports_concurrent_control_plane(&spec) {
             return self
                 .external_control_plane
-                .inspect_providers(&spec, &cwd, &self.control_tasks, &self.shutdown, &cancel)
+                .inspect_providers(&spec, cwd, &self.control_tasks, &self.shutdown, &cancel)
                 .await;
         }
         self.prepare_exclusive_external_agent_spawn(&spec).await;
-        let mut client = self.spawn_external_agent(spec.clone(), &cwd)?;
+        let mut client = self.spawn_external_agent(spec.clone(), cwd)?;
         let result = client.provider_catalog(&cancel).await;
         self.record_external_agent_memo(&spec, &client);
         self.retire_external_agent_client(client).await;
@@ -270,6 +303,7 @@ impl SessionManager {
             ExternalAgentPromptDelivery::Keyed { prompt } => Some(prompt),
             ExternalAgentPromptDelivery::Unsent => None,
         };
+        let had_previous_agena_turn = opened.previous.is_some();
         let previous = opened
             .previous
             .filter(|prior| prior.cwd == cwd && input.can_resume(prior));
@@ -360,6 +394,15 @@ impl SessionManager {
                 capabilities,
             )
             .await?;
+        let preserve_native_cache_for_compact = !had_previous_agena_turn
+            && native_resume.is_some()
+            && is_native_compact_turn(&blocks);
+        if preserve_native_cache_for_compact {
+            // Keep the native agent's original system prompt and tool schema
+            // intact during pre-takeover `/compact` so compaction hits the warm
+            // native prefix cache before Agena attaches its prompt and MCP tools.
+            session_context.system_prompt.clear();
+        }
         if !session_context.system_prompt.trim().is_empty()
             && !client
                 .lifecycle_capabilities(&control.cancel)
@@ -392,7 +435,11 @@ impl SessionManager {
             transcript: Default::default(),
             terminals: Default::default(),
         });
-        let mut bridge = client.bridge(turn.clone()).await?;
+        let mut bridge = if preserve_native_cache_for_compact {
+            None
+        } else {
+            client.bridge(turn.clone()).await?
+        };
         if bridge.is_some() {
             turn.agena_mcp_injected
                 .store(true, std::sync::atomic::Ordering::Release);
@@ -454,7 +501,11 @@ impl SessionManager {
                     fresh.track_auth_status(auth::LiveStatus::register(self, control.session));
                     capabilities = fresh.prompt_capabilities(&control.cancel).await?;
                     self.record_external_agent_memo(&spec, &fresh);
-                    bridge = fresh.bridge(turn.clone()).await?;
+                    bridge = if preserve_native_cache_for_compact {
+                        None
+                    } else {
+                        fresh.bridge(turn.clone()).await?
+                    };
                     turn.agena_mcp_injected
                         .store(bridge.is_some(), std::sync::atomic::Ordering::Release);
                     let opened_session = fresh
@@ -493,6 +544,10 @@ impl SessionManager {
             persist(|| round.bind_external_agent_link(command, link.clone(), pending.clone()))
                 .await
                 .map_err(kernel_error)?;
+            if self.is_acp_scope() {
+                self.sync_persisted_acp_session_permissions(control.session)
+                    .await;
+            }
             for (kind, value) in &opened.selection {
                 client_ref
                     .set_option(&mut session, kind, value, &control.cancel)
@@ -646,15 +701,21 @@ impl SessionManager {
         self.invalidate_external_agent_control_plane(&agent, created_new_native)
             .await;
         if let Some(client) = client {
-            self.park_external_agent(
-                client,
-                &spec,
-                &cwd,
-                &session_context.additional_directories,
-                resume,
-                state,
-            )
-            .await;
+            if preserve_native_cache_for_compact {
+                // Retire the bare native peer so the next real user turn opens
+                // cleanly with Agena's full system prompt and MCP bridge.
+                self.retire_external_agent_client(client).await;
+            } else {
+                self.park_external_agent(
+                    client,
+                    &spec,
+                    &cwd,
+                    &session_context.additional_directories,
+                    resume,
+                    state,
+                )
+                .await;
+            }
         }
         Ok(())
     }
@@ -1015,9 +1076,52 @@ fn auto_approve_agena_mcp_permission(params: &Value) -> Option<&str> {
         .map(|choice| choice.id)
 }
 
+/// True when the outgoing ACP turn is a pure native `/agent:compact` command
+/// (with optional compaction instructions) and no other attachments/blocks.
+fn is_native_compact_turn(blocks: &[Value]) -> bool {
+    if blocks.len() != 1 {
+        return false;
+    }
+    let Some(block) = blocks.first() else {
+        return false;
+    };
+    if block.get("type").and_then(Value::as_str) != Some("text") {
+        return false;
+    }
+    let Some(text) = block.get("text").and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(input) = agena_domain::external_agent_command_input(text) else {
+        return false;
+    };
+    let name = input.split(char::is_whitespace).next().unwrap_or("");
+    name.eq_ignore_ascii_case("compact")
+}
+
 #[cfg(test)]
 mod permission_tests {
     use super::*;
+
+    #[test]
+    fn detects_pure_native_compact_turn() {
+        assert!(is_native_compact_turn(&[
+            json!({"type": "text", "text": "/agent:compact"})
+        ]));
+        assert!(is_native_compact_turn(&[
+            json!({"type": "text", "text": "  /AGENT:compact keep architectural decisions  "})
+        ]));
+        assert!(!is_native_compact_turn(&[
+            json!({"type": "text", "text": "/agent:review"})
+        ]));
+        assert!(!is_native_compact_turn(&[
+            json!({"type": "text", "text": "/compact"})
+        ]));
+        assert!(!is_native_compact_turn(&[
+            json!({"type": "text", "text": "/agent:compact"}),
+            json!({"type": "image", "data": "..."})
+        ]));
+        assert!(!is_native_compact_turn(&[]));
+    }
 
     #[test]
     fn recognizes_only_exact_injected_agena_mcp_tool_names() {

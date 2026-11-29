@@ -320,14 +320,109 @@ pub(super) async fn external_agent_system_prompt(
             &project,
         ));
     }
+    let mcp_guidance = external_agent_mcp_tools_instruction(executor, &agent);
     resolution.fragments.push(runtime_fragment(
         "agena.runtime.acp-tools",
         "Agena MCP tools",
-        "Prefer the `agena` MCP server's tools for workspace files, shell commands, and web access. \
-         Use `plugins_list` and `tools_list` to discover Agena tools, `tools_help` for their schemas, and `tools_call` with `tool` and `input` to execute them. \
-         Use native tools when the server is unavailable or has no suitable tool. Honor permission decisions for the same action across tools.",
+        &mcp_guidance,
     ));
     PromptResolution::from_fragments(resolution.fragments, resolution.warnings)
+}
+
+fn external_agent_mcp_tools_instruction(
+    executor: &ToolExecutor,
+    agent: &agena_domain::ExternalAgent,
+) -> String {
+    let available = executor.available_execution_tools();
+    let canonical = available
+        .iter()
+        .map(|tool| tool.canonical_name())
+        .collect::<std::collections::BTreeSet<_>>();
+    format_external_agent_mcp_tools_instruction(agent, &canonical)
+}
+
+fn format_external_agent_mcp_tools_instruction(
+    agent: &agena_domain::ExternalAgent,
+    available_canonical: &std::collections::BTreeSet<String>,
+) -> String {
+    const CORE_TOOL_CANDIDATES: &[&str] = &[
+        "agena.fs.read",
+        "agena.fs.read_many",
+        "agena.fs.grep",
+        "agena.fs.glob",
+        "agena.fs.write",
+        "agena.fs.replace",
+        "agena.fs.apply_patch",
+        "agena.shell.exec",
+        "agena.shell.spawn",
+        "agena.web.search",
+        "agena.web.fetch",
+        "agena.lsp.definition",
+        "agena.lsp.references",
+        "agena.lsp.symbols",
+        "agena.lsp.diagnostics",
+    ];
+    let core_tools = CORE_TOOL_CANDIDATES
+        .iter()
+        .filter(|name| available_canonical.contains(**name))
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>();
+
+    let (plugins_tool, list_tool, help_tool, call_tool, native_tools) = match agent {
+        agena_domain::ExternalAgent::Antigravity => (
+            "`mcp_agena_plugins_list`",
+            "`mcp_agena_tools_list`",
+            "`mcp_agena_tools_help`",
+            "`mcp_agena_tools_call`",
+            "native `read_file`, `write_file`, `edit_file`, `run_command`, or `search_web`",
+        ),
+        agena_domain::ExternalAgent::ClaudeCode => (
+            "`mcp__agena__plugins_list`",
+            "`mcp__agena__tools_list`",
+            "`mcp__agena__tools_help`",
+            "`mcp__agena__tools_call`",
+            "native `Read`, `Write`, `Edit`, `MultiEdit`, `Glob`, `Grep`, `Bash`, `WebSearch`, or `WebFetch`",
+        ),
+        agena_domain::ExternalAgent::Custom(_) => (
+            "`plugins_list`",
+            "`tools_list`",
+            "`tools_help`",
+            "`tools_call`",
+            "native file, search, shell, or web tools",
+        ),
+    };
+
+    let mut lines = vec![
+        "# Agena MCP tools (Required Host Routing)".to_owned(),
+        String::new(),
+        "Prefer the `agena` MCP server's tools for workspace files, shell commands, and web access. \
+         You are running inside the Agena host, which enforces workspace permissions, sandboxing, and structured tool tracking through the `agena` MCP server."
+            .to_owned(),
+        String::new(),
+        "MANDATORY TOOL ROUTING (applies even when continuing an existing native conversation whose earlier turns used native tools):".to_owned(),
+        format!(
+            "- Do NOT call {native_tools} when an equivalent Agena tool is available on the `agena` MCP server."
+        ),
+        format!(
+            "- Invoke Agena tools via {plugins_tool}, {list_tool}, {help_tool}, and {call_tool} (pass `tool` and `input`)."
+        ),
+    ];
+    if !core_tools.is_empty() {
+        lines.push(format!(
+            "- Core available Agena tools in this session: {}.",
+            core_tools.join(", ")
+        ));
+    }
+    lines.push(format!(
+        "- Call {help_tool} (accepts a single tool name or an array of names in one call) to inspect schemas before calling {call_tool}. \
+         Use {plugins_tool} and {list_tool} to discover additional Agena plugins and tools."
+    ));
+    lines.push(
+        "- Use native tools when the server is unavailable or has no suitable tool. \
+         Honor permission decisions for the same action across tools (never fall back to a native tool after an Agena denial)."
+            .to_owned(),
+    );
+    lines.join("\n")
 }
 
 fn project_instructions(executor: &ToolExecutor, inputs: &PromptInputs<'_>) -> String {
@@ -1584,5 +1679,34 @@ mod tests {
         assert!(!prompt.contains("# Available capabilities"));
         assert!(!prompt.contains("`agent.spawn`"));
         assert!(!prompt.contains("`plan.set`"));
+    }
+
+    #[test]
+    fn external_agent_mcp_routing_prompt_names_agent_entrypoints_and_available_tools() {
+        let available = ["agena.fs.read", "agena.shell.exec", "agena.web.search"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+
+        let agy = format_external_agent_mcp_tools_instruction(
+            &agena_domain::ExternalAgent::Antigravity,
+            &available,
+        );
+        assert!(agy.contains("Prefer the `agena` MCP server's tools"));
+        assert!(agy.contains("Use native tools when the server is unavailable or has no suitable tool."));
+        assert!(agy.contains("`mcp_agena_tools_help`"));
+        assert!(agy.contains("`mcp_agena_tools_call`"));
+        assert!(agy.contains("`read_file`"));
+        assert!(agy.contains("`run_command`"));
+        assert!(agy.contains("`agena.fs.read`, `agena.shell.exec`, `agena.web.search`"));
+        assert!(agy.contains("continuing an existing native conversation"));
+
+        let claude = format_external_agent_mcp_tools_instruction(
+            &agena_domain::ExternalAgent::ClaudeCode,
+            &available,
+        );
+        assert!(claude.contains("`mcp__agena__tools_help`"));
+        assert!(claude.contains("`mcp__agena__tools_call`"));
+        assert!(claude.contains("`Bash`"));
     }
 }

@@ -600,6 +600,11 @@ pub struct SessionExecutionContextResource {
     /// A fresh ACP view can query an advisory list before opening a native session.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub external_agent_command_preview: bool,
+    /// True when an ACP view is linked to an existing native conversation that
+    /// has not yet executed a turn through Agena, so the first turn will attach
+    /// Agena's prompt and MCP context.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub external_agent_native_takeover_pending: bool,
     #[serde(
         default,
         skip_serializing_if = "agena_domain::ExternalAgentDetails::is_empty"
@@ -684,6 +689,13 @@ pub struct SessionUsageResource {
     /// `last_cache_read_tokens / last_cache_input_tokens` (0.0–1.0).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_cache_hit_rate: Option<f64>,
+    /// Prompt tokens read from cache by the preceding completed request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_cache_read_tokens: Option<u64>,
+    /// Significant drop in cached prompt tokens between consecutive requests
+    /// (excluding deliberate context compaction shrinks).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_reuse_drop_tokens: Option<u64>,
     /// Local timing for the latest completed provider request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_performance: Option<agena_domain::RequestPerformance>,

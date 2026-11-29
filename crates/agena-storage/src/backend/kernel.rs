@@ -690,6 +690,13 @@ pub trait KernelBackend: Send + Sync {
         &self,
         session: SessionId,
     ) -> Result<ReadView<Option<ProviderRoundView>>>;
+    /// Up to `limit` most recent completed rounds that retained provider usage,
+    /// ordered newest-first. Used for consecutive cache-reuse comparison.
+    async fn recent_usage_rounds(
+        &self,
+        session: SessionId,
+        limit: usize,
+    ) -> Result<ReadView<Vec<ProviderRoundView>>>;
     /// Most recent visible failed round with provider state for an execution
     /// generation. Branches see the round state frozen in their history.
     async fn failed_round(

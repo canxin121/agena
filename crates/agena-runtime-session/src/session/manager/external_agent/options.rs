@@ -283,6 +283,7 @@ impl SessionManager {
                 external_agent_options: (!options.is_empty()).then(|| options.clone()),
                 ..Default::default()
             };
+            let bound_new_link = update.external_agent_link.is_some();
             persist(|| {
                 self.kernel()
                     .sessions
@@ -290,6 +291,9 @@ impl SessionManager {
             })
             .await
             .map_err(kernel_error)?;
+            if bound_new_link && self.is_acp_scope() {
+                self.sync_persisted_acp_session_permissions(session).await;
+            }
         }
         Ok(ExternalAgentOptions {
             selection,

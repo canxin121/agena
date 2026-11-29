@@ -586,6 +586,8 @@ impl SessionManager {
                         })
                         .await;
                     }
+                    self.delete_persisted_acp_session_permissions(workspace, &agent, &native_id)
+                        .await;
                     Ok(ExternalAgentWorkspaceResult::Deleted { native_id })
                 }
             };
@@ -640,6 +642,8 @@ impl SessionManager {
                         })
                         .await;
                     }
+                    self.delete_persisted_acp_session_permissions(workspace, &agent, &native_id)
+                        .await;
                     Ok(ExternalAgentWorkspaceResult::Deleted { native_id })
                 }
             }

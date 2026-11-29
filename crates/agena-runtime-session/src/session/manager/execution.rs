@@ -591,7 +591,8 @@ impl SessionManager {
                     if hard_exceeded{return Err(AppError::PromptBudgetExceeded{session_id:control.session.get(),estimated_tokens:token_estimate,limit_tokens:hard_limit.unwrap_or_default()});}
                     proactive_suppressed=true;continue;
                 }
-                let completion=completion_request(&options,system,Vec::new(),bindings);
+                let mut completion=completion_request(&options,system,Vec::new(),bindings);
+                completion.prompt_cache_key=Some(session_prompt_cache_key(control.session));
                 let request=KernelRoundRequest::new(round,prompt,completion,Some(control.cancel.clone())).map_err(kernel_error)?;
                 // Managed image artifacts use the owning workspace root: the
                 // session-media download route resolves this same workspace
@@ -1548,6 +1549,10 @@ pub(super) fn execution_outcome(
         reply,
     )
 }
+pub(super) fn session_prompt_cache_key(session: SessionId) -> String {
+    format!("agena-session-{}", session.get())
+}
+
 pub(super) fn completion_request(
     options: &SessionRunOptions,
     system: Option<String>,
@@ -1821,7 +1826,13 @@ impl SessionManager {
             .execution_context_with_state(control.session, state)
             .await?;
         let executor = state.executor.for_session_context_async(&context).await;
+        const COMPACTION_PROMPT: &str = "Summarize the conversation for the next assistant continuation. Preserve user instructions, decisions, implementation state, exact paths and identifiers, unfinished work, and tool outcomes. Omit repetition. Return only the compact checkpoint text. Do not perform work or call tools.";
         let native = state.providers.native_compaction_enabled(&options.model)?;
+        let bindings = if state.providers.agena_tool_mode(&options.model)?.is_disabled() {
+            Vec::new()
+        } else {
+            agena_tool_api::ToolApiRegistry.definitions()
+        };
         let request_layer = super::session_prompt::request_system_layer(options.system.as_deref());
         let bot_prompt = self.bot_prompt_layer(&context).await?;
         let prompt_inputs = super::session_prompt::PromptInputs {
@@ -1841,13 +1852,13 @@ impl SessionManager {
                 .as_ref()
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-            tools_enabled: false,
+            tools_enabled: !bindings.is_empty(),
         };
-        let system = self
+        let resolution = self
             .session_system_prompt(&executor, state, &prompt_inputs, context.profile.as_deref())
-            .await?
-            .text;
-        let mut completion = completion_request(options, Some(system), Vec::new(), Vec::new());
+            .await?;
+        let compaction_instruction_tokens =
+            crate::estimate_prompt_tokens_from_chars(COMPACTION_PROMPT.chars().count());
         let metadata = state
             .providers
             .model_metadata(&options.model)
@@ -1863,7 +1874,7 @@ impl SessionManager {
         // entry. Every shrink step must respect that lower bound, including
         // the first compaction before a checkpoint exists.
         let minimum = 2;
-        let (round, mut prompt, through, prefix_tokens) = loop {
+        let (round, mut prompt, system_text, through, prefix_tokens) = loop {
             let command = RequestId::new();
             let round = persist(|| attempt.begin_compaction(command, limit))
                 .await
@@ -1910,7 +1921,7 @@ impl SessionManager {
                 .map_err(kernel_error)?;
                 return Ok(false);
             };
-            let prompt = self
+            let mut prompt = self
                 .prompt_hydrator
                 .hydrate_with_executor(
                     &self.kernel().reader,
@@ -1922,11 +1933,23 @@ impl SessionManager {
                 )
                 .await
                 .map_err(kernel_error)?;
+            let mut system_text = resolution.text.clone();
+            state
+                .processor
+                .transform_model_input(
+                    control.session.get(),
+                    context.effective_workspace_root.as_deref(),
+                    &mut system_text,
+                    &resolution.fragments,
+                    prompt.turns_mut(),
+                )
+                .await?;
             let estimate = prompt
-                .estimate_tokens(completion.system.as_deref(), &[])
-                .map_err(kernel_error)?;
+                .estimate_tokens(Some(system_text.as_str()), &bindings)
+                .map_err(kernel_error)?
+                .saturating_add(compaction_instruction_tokens);
             if hard_limit.is_none_or(|hard| estimate <= hard) {
-                break (round, prompt, through, estimate);
+                break (round, prompt, system_text, through, estimate);
             }
             let finish = RequestId::new();
             persist(|| round.finish(finish, None, false))
@@ -1951,8 +1974,10 @@ impl SessionManager {
             }
             limit = (limit / 2).max(minimum);
         };
+        let mut completion =
+            completion_request(options, Some(system_text), Vec::new(), bindings.clone());
+        completion.prompt_cache_key = Some(session_prompt_cache_key(control.session));
         prompt.install(&mut completion);
-        completion.disable_tools = true;
         // Publish an owned compaction part before awaiting the provider. Its
         // empty text stream carries the running lifecycle, and is reused for
         // the eventual checkpoint rather than exposed as an assistant answer.
@@ -1964,7 +1989,9 @@ impl SessionManager {
         let effect=async {
             let mut native_context=None;
             if native&&!native_unavailable {
-                let future=crate::provider::with_request_cancellation(Some(control.cancel.clone()),state.providers.compact_conversation(&options.model,completion.clone()));
+                let mut native_request = completion.clone();
+                native_request.disable_tools = true;
+                let future=crate::provider::with_request_cancellation(Some(control.cancel.clone()),state.providers.compact_conversation(&options.model,native_request));
                 let output=tokio::select!{_ = control.cancel.cancelled()=>return Err(AppError::Cancelled),result=future=>result};
                 match output {
                     Ok(Some(output)) if output.has_checkpoint()=>{
@@ -1980,12 +2007,38 @@ impl SessionManager {
                     },
                 }
             }
-            completion.system=Some("Summarize the conversation for the next assistant continuation. Preserve user instructions, decisions, implementation state, exact paths and identifiers, unfinished work, and tool outcomes. Omit repetition. Return only the compact checkpoint text. Do not perform work or call tools.".into());
-            completion.max_output_tokens=Some(completion.max_output_tokens.unwrap_or(8192).min(8192));
-            crate::prompt_budget::align_output_token_overrides(&mut completion.request_override,completion.max_output_tokens.unwrap_or(8192));
-            state.processor.apply_chat_params_hook(options.model.provider_id.as_ref(),options.model.model_id.as_ref(),control.session.get(),&mut completion,Some(control.cancel.clone())).await;
-            let future=crate::provider::with_request_cancellation(Some(control.cancel.clone()),state.providers.complete(&options.model,completion));
-            let response=tokio::select!{_ = control.cancel.cancelled()=>return Err(AppError::Cancelled),result=future=>result?};
+            // Preserve the exact system prompt, tool declarations, and message
+            // history prefix from the preceding turn so compaction hits the warm
+            // provider prompt cache instead of paying uncached input on the whole
+            // conversation. Append the summarization request as a trailing user
+            // message; only fall back to strict disabled-tools summarization if
+            // the model returns no summary text (for example, emits only a tool call).
+            let max_output = completion.max_output_tokens.unwrap_or(8192).min(8192);
+            let mut warm_request = completion.clone();
+            warm_request.disable_tools = bindings.is_empty();
+            warm_request.turns.push(agena_provider::CompletionInputRun {
+                role: agena_domain::Role::User,
+                parts: vec![agena_provider::CompletionInputPart::Text {
+                    text: COMPACTION_PROMPT.to_owned(),
+                }],
+                provider_state: Default::default(),
+            });
+            warm_request.max_output_tokens = Some(max_output);
+            crate::prompt_budget::align_output_token_overrides(&mut warm_request.request_override, max_output);
+            state.processor.apply_chat_params_hook(options.model.provider_id.as_ref(),options.model.model_id.as_ref(),control.session.get(),&mut warm_request,Some(control.cancel.clone())).await;
+            let future=crate::provider::with_request_cancellation(Some(control.cancel.clone()),state.providers.complete(&options.model,warm_request));
+            let mut response=tokio::select!{_ = control.cancel.cancelled()=>return Err(AppError::Cancelled),result=future=>result?};
+            if response.text.trim().is_empty() && !bindings.is_empty() {
+                tracing::debug!("warm-cache compaction returned no summary text; retrying with tools disabled");
+                let mut strict_request = completion;
+                strict_request.disable_tools = true;
+                strict_request.system = Some(COMPACTION_PROMPT.into());
+                strict_request.max_output_tokens = Some(max_output);
+                crate::prompt_budget::align_output_token_overrides(&mut strict_request.request_override, max_output);
+                state.processor.apply_chat_params_hook(options.model.provider_id.as_ref(),options.model.model_id.as_ref(),control.session.get(),&mut strict_request,Some(control.cancel.clone())).await;
+                let retry_future=crate::provider::with_request_cancellation(Some(control.cancel.clone()),state.providers.complete(&options.model,strict_request));
+                response=tokio::select!{_ = control.cancel.cancelled()=>return Err(AppError::Cancelled),result=retry_future=>result?};
+            }
             if response.text.trim().is_empty(){return Err(AppError::EmptyResponse);}
             if response.text.len()>1024*1024{return Err(AppError::Config("compaction summary exceeds its byte budget".into()));}
             Ok(Some((response.text,native_context,response.usage)))

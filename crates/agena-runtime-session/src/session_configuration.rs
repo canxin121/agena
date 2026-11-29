@@ -138,6 +138,14 @@ impl RuntimeSessionManagerConfig {
         &self,
         configuration: &SessionConfiguration,
     ) -> Result<PermissionConfig, String> {
+        self.effective_permission_with_base(&self.permission, configuration)
+    }
+
+    pub(crate) fn effective_permission_with_base(
+        &self,
+        base_permission: &PermissionConfig,
+        configuration: &SessionConfiguration,
+    ) -> Result<PermissionConfig, String> {
         let profile = match configuration.permission_profile {
             Some(_) => Default::default(),
             None => self.resolve_session_profile(
@@ -145,11 +153,12 @@ impl RuntimeSessionManagerConfig {
                 configuration.relation_kind,
             )?,
         };
-        Ok(self.permission_with_profile(configuration, &profile))
+        Ok(self.permission_with_profile_and_base(base_permission, configuration, &profile))
     }
 
-    pub(crate) fn permission_with_profile(
+    pub(crate) fn permission_with_profile_and_base(
         &self,
+        base_permission: &PermissionConfig,
         configuration: &SessionConfiguration,
         profile: &agena_runtime_config::ResolvedAgentProfile,
     ) -> PermissionConfig {
@@ -161,7 +170,7 @@ impl RuntimeSessionManagerConfig {
                 .standalone_permission(id)
                 .unwrap_or_else(|_| PermissionConfig::default().standalone()),
             None => profile
-                .effective_permission(&self.permission)
+                .effective_permission(base_permission)
                 .merged_with(&configuration.permission),
         }
     }

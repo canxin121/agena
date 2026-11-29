@@ -114,6 +114,9 @@ impl SessionManager {
             )
             .await
             .map_err(kernel_error)?;
+        if self.is_acp_scope() {
+            self.sync_persisted_acp_session_permissions(session).await;
+        }
         Ok(())
     }
 
@@ -559,6 +562,9 @@ impl SessionManager {
             )
             .await
             .map_err(kernel_error)?;
+        if self.is_acp_scope() {
+            self.sync_persisted_acp_session_permissions(session).await;
+        }
         Ok(())
     }
     pub async fn fork_session(
@@ -1167,6 +1173,33 @@ impl SessionManager {
             }
             _ => None,
         };
+        let persistent_acp_rule = if let (Some(_source), Some(remember)) =
+            (&self.acp_workspace_source, remember.as_ref())
+            && matches!(
+                remember.scope,
+                PermissionScope::Workspace | PermissionScope::Global
+            ) {
+            let action_key = persist(|| self.kernel().reader.interaction(session, interaction))
+                .await
+                .ok()
+                .and_then(|view| match &view.request {
+                    InteractionRequest::Permission { action_key, .. } => Some(action_key.clone()),
+                    _ => None,
+                });
+            let workspace_id = if remember.scope == PermissionScope::Workspace {
+                persist(|| self.kernel().reader.metadata(session))
+                    .await
+                    .ok()
+                    .and_then(|meta| meta.workspace_id)
+            } else {
+                None
+            };
+            action_key.map(|action_key| (action_key, remember.clone(), workspace_id))
+        } else {
+            None
+        };
+        let reply_reason = reply.reason.clone();
+        let operator = request.operator.clone();
         let command = RequestId::new();
         let decision = InteractionDecision::Permission {
             reply,
@@ -1207,6 +1240,54 @@ impl SessionManager {
                 }
             }
             return Err(interaction_error(error, "permission", interaction));
+        }
+        if let (Some(source), Some((action_key, remember, workspace_id))) =
+            (&self.acp_workspace_source, persistent_acp_rule)
+        {
+            let persisted = agena_storage::PersistedPermissionRule {
+                id: None,
+                created_at_ms: None,
+                updated_at_ms: None,
+                action_key: action_key.clone(),
+                mode: remember.mode,
+                scope: remember.scope,
+                session_id: None,
+                workspace_id,
+                source: "interaction".to_owned(),
+                reason: reply_reason,
+                operator,
+                revoked_at_ms: None,
+                revoked_reason: None,
+                revoked_by: None,
+            };
+            if let Err(error) = source.permissions.upsert(&persisted).await {
+                tracing::warn!(
+                    session_id = id,
+                    scope = ?remember.scope,
+                    %error,
+                    "failed to persist ACP remembered workspace/global permission rule"
+                );
+            } else if let Ok(local_rules) = self
+                .kernel_runtime
+                .permissions
+                .resolve(&action_key, None, workspace_id)
+                .await
+            {
+                for rule in local_rules {
+                    if rule.scope == remember.scope
+                        && rule.workspace_id == workspace_id
+                        && let Some(rule_id) = rule.id
+                    {
+                        let _ = self.kernel_runtime.permissions.delete(rule_id).await;
+                    }
+                }
+            }
+        } else if self.is_acp_scope()
+            && remember
+                .as_ref()
+                .is_some_and(|rule| rule.scope == PermissionScope::Session)
+        {
+            self.sync_persisted_acp_session_permissions(session).await;
         }
         // The committed decision is the acknowledgement. Its execution owner
         // can now advance independently; a later read is not part of deciding
@@ -1370,6 +1451,16 @@ impl SessionExecutionCommandService for SessionManager {
             .map_err(command_error)
     }
 
+    async fn external_agent_auth_by_agent(
+        &self,
+        agent: agena_domain::ExternalAgent,
+        action: agena_domain::ExternalAgentAuthAction,
+    ) -> Result<agena_domain::ExternalAgentAuth, SessionExecutionCommandError> {
+        self.handle_external_agent_auth_by_agent(agent, action)
+            .await
+            .map_err(command_error)
+    }
+
     async fn external_agent_live_auth(
         &self,
         session_id: i64,
@@ -1384,6 +1475,15 @@ impl SessionExecutionCommandService for SessionManager {
         session_id: i64,
     ) -> Result<agena_domain::ExternalAgentProviders, SessionExecutionCommandError> {
         self.inspect_external_agent_providers(session_id)
+            .await
+            .map_err(command_error)
+    }
+
+    async fn external_agent_providers_by_agent(
+        &self,
+        agent: agena_domain::ExternalAgent,
+    ) -> Result<agena_domain::ExternalAgentProviders, SessionExecutionCommandError> {
+        self.inspect_external_agent_providers_by_agent(agent)
             .await
             .map_err(command_error)
     }
@@ -1710,6 +1810,16 @@ impl SessionExecutionCommandService for SessionManager {
             .await
             .map_err(command_error)?;
         Ok(SessionExecutionCommandOutcome::completed(id))
+    }
+    async fn sync_acp_session_state(
+        &self,
+        session_id: i64,
+    ) -> Result<(), SessionExecutionCommandError> {
+        if self.is_acp_scope() {
+            self.sync_persisted_acp_session_permissions_by_id(session_id)
+                .await;
+        }
+        Ok(())
     }
 }
 #[async_trait::async_trait]

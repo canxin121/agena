@@ -76,7 +76,6 @@ impl SessionManager {
             .external_agent(session)
             .await?
             .ok_or_else(|| AppError::Config("This session has no external agent.".into()))?;
-        let spec = self.resolve_external_agent(&agent)?;
         let _permit = self.reserve_execution()?;
         let state = self.state_for_session(session).await?;
         let context = self
@@ -84,6 +83,28 @@ impl SessionManager {
             .await?;
         let executor = state.executor.for_session_context_async(&context).await;
         let cwd = super::lifecycle::canonical_directory(executor.workspace_root()).await?;
+        self.run_external_agent_auth(agent, cwd, action, Some(session))
+            .await
+    }
+
+    pub(in crate::session::manager) async fn handle_external_agent_auth_by_agent(
+        &self,
+        agent: ExternalAgent,
+        action: ExternalAgentAuthAction,
+    ) -> Result<ExternalAgentAuth, AppError> {
+        let _permit = self.reserve_execution()?;
+        let cwd = self.default_external_agent_cwd().await?;
+        self.run_external_agent_auth(agent, cwd, action, None).await
+    }
+
+    async fn run_external_agent_auth(
+        &self,
+        agent: ExternalAgent,
+        cwd: std::path::PathBuf,
+        action: ExternalAgentAuthAction,
+        login_session: Option<SessionId>,
+    ) -> Result<ExternalAgentAuth, AppError> {
+        let spec = self.resolve_external_agent(&agent)?;
         let cancel = self.shutdown.child_token();
         if matches!(action, ExternalAgentAuthAction::Inspect { terminal: false })
             && agent != ExternalAgent::ClaudeCode
@@ -147,16 +168,22 @@ impl SessionManager {
                     } else {
                         "authenticate"
                     };
-                    let host = super::input_requests::Host::new(
-                        self,
-                        session,
-                        agent.clone(),
-                        None,
-                        cancel.clone(),
-                    );
-                    client
-                        .call_with_input(method, json!({"methodId": method_id}), &host, &cancel)
-                        .await?;
+                    if let Some(session) = login_session {
+                        let host = super::input_requests::Host::new(
+                            self,
+                            session,
+                            agent.clone(),
+                            None,
+                            cancel.clone(),
+                        );
+                        client
+                            .call_with_input(method, json!({"methodId": method_id}), &host, &cancel)
+                            .await?;
+                    } else {
+                        client
+                            .call(method, json!({"methodId": method_id}), &cancel)
+                            .await?;
+                    }
                 }
                 ExternalAgentAuthAction::Logout => {
                     if !logout_supported {

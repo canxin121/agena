@@ -994,3 +994,274 @@ fn chunked_attachment_retries_publish_one_file_across_transports() {
             fixture.close().await;
         });
 }
+
+#[tokio::test]
+async fn acp_session_permission_updates_and_rules_surface() {
+    let fixture = Fixture::new().await;
+    let workspace_path = fixture._directory.path().join("workspace");
+    let created_ws = fixture
+        .command(json!({
+            "method": "resolve_workspace",
+            "params": { "path": workspace_path, "create_if_missing": true }
+        }))
+        .await;
+    let workspace_id = created_ws["data"]["id"].as_i64().unwrap();
+
+    let (status, created) = fixture
+        .http(
+            Method::POST,
+            "/api/v1/acp/sessions",
+            Some(json!({
+                "workspace_id": workspace_id,
+                "title": "ACP Permissions Test",
+                "external_agent": "antigravity"
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let sid = created["id"].as_i64().unwrap();
+    assert!(agena_domain::is_acp_session_id(sid));
+
+    // Valid session permission update via ACP route succeeds.
+    let (status, updated) = fixture
+        .http(
+            Method::PUT,
+            &format!("/api/v1/acp/sessions/{sid}/permission"),
+            Some(json!({
+                "permission": {
+                    "path": { "workspace": "readonly", "external": "deny" }
+                }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(
+        updated["execution"]["selected_permission"]["path"]["workspace"],
+        "readonly"
+    );
+
+    // Missing ACP session returns 404 Not Found, never 500 Internal Server Error.
+    let missing_sid = sid + 9_999;
+    let (status, missing) = fixture
+        .http(
+            Method::PUT,
+            &format!("/api/v1/acp/sessions/{missing_sid}/permission"),
+            Some(json!({
+                "permission": {
+                    "path": { "workspace": "readonly" }
+                }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+
+    // ACP permission-rules listing route is mounted and succeeds.
+    let (status, rules) = fixture
+        .http(Method::GET, "/api/v1/acp/permission-rules", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{rules}");
+    assert!(rules["items"].is_array());
+
+    // Alternate workspace permission & permission_profile settings layers work with workspace_id,
+    // and dynamically apply to ACP sessions owned by that workspace.
+    let alt_ws_path = fixture._directory.path().join("alt-project");
+    std::fs::create_dir_all(&alt_ws_path).unwrap();
+    let alt_ws = fixture
+        .command(json!({
+            "method": "resolve_workspace",
+            "params": { "path": alt_ws_path, "create_if_missing": true }
+        }))
+        .await;
+    let alt_ws_id = alt_ws["data"]["id"].as_i64().unwrap();
+
+    let (status, alt_profile_get) = fixture
+        .http(
+            Method::GET,
+            &format!("/api/v1/settings/layers/workspace?path=permission_profile&workspace_id={alt_ws_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{alt_profile_get}");
+    assert_eq!(alt_profile_get["workspace_id"], alt_ws_id);
+
+    let (status, alt_perm_set) = fixture
+        .http(
+            Method::PUT,
+            &format!("/api/v1/settings/layers/workspace?workspace_id={alt_ws_id}"),
+            Some(json!({
+                "path": "permission",
+                "value": {
+                    "path": { "workspace": "readonly", "external": "deny" },
+                    "tools": { "default": "deny" }
+                }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{alt_perm_set}");
+
+    let (status, alt_acp) = fixture
+        .http(
+            Method::POST,
+            "/api/v1/acp/sessions",
+            Some(json!({
+                "workspace_id": alt_ws_id,
+                "title": "Alt Workspace ACP",
+                "external_agent": "antigravity"
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{alt_acp}");
+    let alt_sid = alt_acp["id"].as_i64().unwrap();
+    let (status, alt_state) = fixture
+        .http(
+            Method::GET,
+            &format!("/api/v1/acp/sessions/{alt_sid}/state"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{alt_state}");
+    assert_eq!(
+        alt_state["execution"]["inherited_permission"]["path"]["workspace"],
+        "readonly"
+    );
+    assert_eq!(
+        alt_state["execution"]["effective_permission"]["tools"]["default"],
+        "deny"
+    );
+
+    // ACP session prompts & profile updates succeed over PUT /api/v1/acp/sessions/{sid}.
+    let (status, updated_meta) = fixture
+        .http(
+            Method::PUT,
+            &format!("/api/v1/acp/sessions/{sid}"),
+            Some(json!({
+                "prompts": {
+                    "inline": [{ "id": "acp-note", "body": "Prefer concise answers." }]
+                },
+                "profile": "main"
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{updated_meta}");
+    let (status, acp_state_after) = fixture
+        .http(Method::GET, &format!("/api/v1/acp/sessions/{sid}/state"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{acp_state_after}");
+    assert_eq!(acp_state_after["execution"]["profile"], "main");
+    assert_eq!(
+        acp_state_after["execution"]["prompts"]["inline"][0]["id"],
+        "acp-note"
+    );
+
+    // ACP shell processes route is mounted and enforces ACP session scope.
+    let (status, processes) = fixture
+        .http(
+            Method::GET,
+            &format!("/api/v1/acp/sessions/{sid}/shell/processes"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{processes}");
+    assert_eq!(processes, json!([]));
+    let (status, wrong_scope) = fixture
+        .http(
+            Method::GET,
+            "/api/v1/acp/sessions/1/shell/processes",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{wrong_scope}");
+
+    // ACP inline-ui route is mounted and hits read_inline_ui_reference (scoped 404 when absent).
+    let (status, missing_ui) = fixture
+        .http(
+            Method::GET,
+            &format!("/api/v1/acp/sessions/{sid}/inline-ui/ui_1"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{missing_ui}");
+    assert!(
+        missing_ui.to_string().contains("Inline content is unavailable"),
+        "{missing_ui}"
+    );
+
+    // ACP session export route streams a valid NDJSON archive.
+    let export_resp = fixture
+        .router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/api/v1/acp/sessions/{sid}/export"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(export_resp.status(), StatusCode::OK);
+    assert_eq!(
+        export_resp
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("application/x-ndjson")
+    );
+    let export_bytes = to_bytes(export_resp.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap();
+    let export_text = String::from_utf8(export_bytes.to_vec()).unwrap();
+    let lines: Vec<&str> = export_text.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert!(lines.len() >= 2, "expected archive header and footer: {export_text}");
+    for line in &lines {
+        let parsed: Value = serde_json::from_str(line).expect("valid archive NDJSON line");
+        assert!(parsed.is_object());
+    }
+
+    // Agent-level ACP auth and provider routing routes are mounted without requiring a session ID.
+    let (status, bad_auth_agent) = fixture
+        .http(
+            Method::POST,
+            "/api/v1/acp/agents/INVALID_SLUG/auth",
+            Some(json!({ "action": "inspect", "terminal": false })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_auth_agent}");
+
+    let (status, bad_providers_agent) = fixture
+        .http(Method::GET, "/api/v1/acp/agents/INVALID_SLUG/providers", None)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_providers_agent}");
+
+    let (status, missing_auth_agent) = fixture
+        .http(
+            Method::POST,
+            "/api/v1/acp/agents/unconfigured-agent/auth",
+            Some(json!({ "action": "inspect", "terminal": false })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{missing_auth_agent}");
+    assert!(
+        missing_auth_agent
+            .to_string()
+            .contains("is not configured or is disabled"),
+        "{missing_auth_agent}"
+    );
+
+    let (status, missing_providers_agent) = fixture
+        .http(
+            Method::GET,
+            "/api/v1/acp/agents/unconfigured-agent/providers",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{missing_providers_agent}");
+    assert!(
+        missing_providers_agent
+            .to_string()
+            .contains("is not configured or is disabled"),
+        "{missing_providers_agent}"
+    );
+
+    fixture.close().await;
+}

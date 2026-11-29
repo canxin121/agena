@@ -30,6 +30,11 @@ pub struct SessionUsage {
     pub last_cache_input_tokens: Option<u64>,
     /// `last_cache_read_tokens / last_cache_input_tokens` (0.0–1.0).
     pub last_cache_hit_rate: Option<f64>,
+    /// Prompt tokens read from cache by the preceding completed request.
+    pub previous_cache_read_tokens: Option<u64>,
+    /// Significant drop in cached prompt tokens between consecutive requests
+    /// (excluding deliberate context compaction shrinks).
+    pub cache_reuse_drop_tokens: Option<u64>,
     /// Local timing for the latest completed provider request.
     pub last_performance: Option<crate::RequestPerformance>,
 }

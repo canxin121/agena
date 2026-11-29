@@ -26,4 +26,9 @@ pub trait InstanceStateRepository: Send + Sync {
     /// Store one complete JSON document atomically. Identical writes are a
     /// no-op and preserve the value's update timestamp.
     async fn set_payload(&self, key: &str, payload: String) -> Result<(), InstanceStateError>;
+
+    /// Remove one persisted JSON document if present.
+    async fn delete_payload(&self, key: &str) -> Result<(), InstanceStateError> {
+        self.set_payload(key, "null".to_owned()).await
+    }
 }

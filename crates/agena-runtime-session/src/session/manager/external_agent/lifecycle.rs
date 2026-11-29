@@ -366,8 +366,11 @@ impl SessionManager {
                         .unwrap_or_else(|| format!("{} conversation", spec.name));
                     state.metadata.title = state.metadata.title.or(record.title);
                     state.metadata.updated_at = state.metadata.updated_at.or(record.updated_at);
+                    if let Some((old_id, _, _, _)) = held.as_ref() {
+                        self.sync_persisted_acp_session_permissions(*old_id).await;
+                    }
                     let link = ExternalAgentLink {
-                        native_id,
+                        native_id: native_id.clone(),
                         cwd: cwd.clone(),
                         incarnation: None,
                         resume_at: None,
@@ -375,7 +378,7 @@ impl SessionManager {
                     let request = RequestId::new();
                     let import = ExternalAgentImport {
                         workspace_id,
-                        agent,
+                        agent: agent.clone(),
                         title,
                         link,
                         turns: turns.into(),
@@ -389,6 +392,13 @@ impl SessionManager {
                     })
                     .await
                     .map_err(kernel_error)?;
+                    self.hydrate_persisted_acp_session_permissions(
+                        created.value.id,
+                        workspace_id,
+                        &agent,
+                        &native_id,
+                    )
+                    .await?;
                     let session_id = created.value.id.get();
                     Ok(if access == HistoryAccess::Open {
                         ExternalAgentWorkspaceResult::Opened { session_id }
@@ -463,8 +473,11 @@ impl SessionManager {
                 .unwrap_or_else(|| format!("{} conversation", spec.name));
             state.metadata.title = state.metadata.title.or(record.title);
             state.metadata.updated_at = state.metadata.updated_at.or(record.updated_at);
+            if let Some((old_id, _, _, _)) = held.as_ref() {
+                self.sync_persisted_acp_session_permissions(*old_id).await;
+            }
             let link = ExternalAgentLink {
-                native_id,
+                native_id: native_id.clone(),
                 cwd: cwd.clone(),
                 incarnation: None,
                 resume_at: None,
@@ -472,7 +485,7 @@ impl SessionManager {
             let request = RequestId::new();
             let import = ExternalAgentImport {
                 workspace_id,
-                agent,
+                agent: agent.clone(),
                 title,
                 link,
                 turns: turns.into(),
@@ -486,6 +499,13 @@ impl SessionManager {
             })
             .await
             .map_err(kernel_error)?;
+            self.hydrate_persisted_acp_session_permissions(
+                created.value.id,
+                workspace_id,
+                &agent,
+                &native_id,
+            )
+            .await?;
             let session_id = created.value.id.get();
             Ok(if access == HistoryAccess::Open {
                 ExternalAgentWorkspaceResult::Opened { session_id }
@@ -653,6 +673,7 @@ impl SessionManager {
                 })
                 .await
                 .map_err(kernel_error)?;
+                self.sync_persisted_acp_session_permissions(session).await;
                 return Ok(ExternalAgentSessionResult::Directories {
                     directories: resolved,
                 });
@@ -710,6 +731,14 @@ impl SessionManager {
                     })
                     .await
                     .map_err(kernel_error)?;
+                    if let Some(workspace_id) = snapshot.metadata.workspace_id {
+                        self.delete_persisted_acp_session_permissions(
+                            workspace_id,
+                            &agent,
+                            &link.native_id,
+                        )
+                        .await;
+                    }
                     return Ok(ExternalAgentSessionResult::Deleted);
                 }
                 ExternalAgentSessionAction::SetTitle { title } => {
@@ -895,8 +924,11 @@ impl SessionManager {
                             )
                             .await;
                     }
+                    let forked = result?;
+                    self.sync_persisted_acp_session_permissions(forked.value.id)
+                        .await;
                     return Ok(ExternalAgentSessionResult::Forked {
-                        session_id: result?.value.id.get(),
+                        session_id: forked.value.id.get(),
                     });
                 }
                 _ => unreachable!(),
@@ -928,6 +960,7 @@ impl SessionManager {
                         ..Default::default()
                     })
                 }).await.map_err(kernel_error)?;
+                self.sync_persisted_acp_session_permissions(session).await;
                 return Ok(ExternalAgentSessionResult::Directories { directories });
             }
             let link = link.filter(|link| link.cwd == cwd).ok_or_else(|| {
@@ -949,6 +982,14 @@ impl SessionManager {
                     let request = RequestId::new();
                     persist(|| self.kernel().sessions.detach_external_agent(request, session, link.clone()))
                         .await.map_err(kernel_error)?;
+                    if let Some(workspace_id) = snapshot.metadata.workspace_id {
+                        self.delete_persisted_acp_session_permissions(
+                            workspace_id,
+                            &agent,
+                            &link.native_id,
+                        )
+                        .await;
+                    }
                     Ok(ExternalAgentSessionResult::Deleted)
                 }
                 ExternalAgentSessionAction::SetTitle { title } => {
@@ -1042,7 +1083,10 @@ impl SessionManager {
                     } else if capabilities.close {
                         let _ = client.release_native(&new_id, false, &cancel).await;
                     }
-                    Ok(ExternalAgentSessionResult::Forked { session_id: result?.value.id.get() })
+                    let forked = result?;
+                    self.sync_persisted_acp_session_permissions(forked.value.id)
+                        .await;
+                    Ok(ExternalAgentSessionResult::Forked { session_id: forked.value.id.get() })
                 }
                 ExternalAgentSessionAction::Status | ExternalAgentSessionAction::SetDirectories { .. } => unreachable!(),
             }

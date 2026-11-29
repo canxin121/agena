@@ -384,6 +384,8 @@
 //! | Method | Path | Handlers |
 //! |---|---|---|
 //! | GET | `/agents` | `list_external_agents()` |
+//! | POST | `/agents/{agent}/auth` | `external_agent_auth_by_agent()` |
+//! | GET | `/agents/{agent}/providers` | `external_agent_providers_by_agent()` |
 //! | POST | `/workspaces/{workspace_id}/sessions` | `external_agent_workspace()` |
 //! | GET,POST | `/sessions` | `list_sessions()`, `create_session()` |
 //! | GET,PUT,DELETE | `/sessions/{session_id}` | `get_session()`, `replace_session()`, `delete_session()` |
@@ -418,7 +420,17 @@
 //! | GET | `/sessions/{session_id}/content/{resource_id}/text` | `read_content_text()` |
 //! | GET | `/sessions/{session_id}/content/{resource_id}/stream` | `stream_content()` |
 //! | GET | `/sessions/{session_id}/parts/{part_id}/tool-sections/{section}` | `get_session_tool_detail()` |
+//! | GET | `/sessions/{session_id}/shell/processes` | `list_shell_processes()` |
+//! | GET,DELETE | `/sessions/{session_id}/shell/processes/{process_id}` | `get_shell_process()`, `stop_shell_process()` |
+//! | GET | `/sessions/{session_id}/inline-ui/{reference}/live` | `read_inline_ui_snapshot()` |
+//! | GET | `/sessions/{session_id}/inline-ui/{reference}/stream` | `stream_inline_ui()` |
+//! | GET | `/sessions/{session_id}/inline-ui/{reference}` | `read_inline_ui_reference()` |
+//! | GET | `/sessions/{session_id}/export` | `export_session()` |
 //! | GET | `/sessions/{session_id}/media` | `download_session_media_file()` |
+//! | GET,POST | `/permission-rules` | `list_permission_rules()`, `create_permission_rule()` |
+//! | POST | `/permission-rules/batch` | `batch_permission_rules()` |
+//! | GET,PUT,DELETE | `/permission-rules/{rule_id}` | `get_permission_rule()`, `replace_permission_rule()`, `delete_permission_rule()` |
+//! | POST | `/permission-rules/{rule_id}/revoke` | `revoke_permission_rule()` |
 //! | POST | `/sessions/{session_id}/attachments` | `upload_session_file()` |
 //! | GET | `/changes/stream` | `crate()` |
 //!

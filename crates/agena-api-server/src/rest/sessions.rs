@@ -226,6 +226,43 @@ pub async fn list_external_agents(State(state): State<AppState>) -> Result<impl 
     ))
 }
 
+pub async fn external_agent_auth_by_agent(
+    State(state): State<AppState>,
+    Path(agent): Path<String>,
+    Json(action): Json<agena_domain::ExternalAgentAuthAction>,
+) -> Result<impl IntoResponse, ServerError> {
+    let agent = agena_domain::ExternalAgent::try_from(agent)
+        .map_err(|error| ServerError::bad_request(error))?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(
+            state
+                .acp_application()?
+                .service()
+                .external_agent_auth_by_agent(agent, action)
+                .await?,
+        ),
+    ))
+}
+
+pub async fn external_agent_providers_by_agent(
+    State(state): State<AppState>,
+    Path(agent): Path<String>,
+) -> Result<impl IntoResponse, ServerError> {
+    let agent = agena_domain::ExternalAgent::try_from(agent)
+        .map_err(|error| ServerError::bad_request(error))?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(
+            state
+                .acp_application()?
+                .service()
+                .external_agent_providers_by_agent(agent)
+                .await?,
+        ),
+    ))
+}
+
 pub async fn external_agent_options(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -765,7 +802,7 @@ pub async fn list_session_tree(
 }
 
 pub async fn export_session(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
 ) -> Result<impl IntoResponse, ServerError> {
     use futures_util::StreamExt as _;

@@ -10,6 +10,14 @@ pub(crate) fn routes() -> Router<AppState> {
     let router = Router::new()
         .route("/agents", get(rest::list_external_agents))
         .route(
+            "/agents/{agent}/auth",
+            post(rest::external_agent_auth_by_agent).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/agents/{agent}/providers",
+            get(rest::external_agent_providers_by_agent),
+        )
+        .route(
             "/workspaces/{workspace_id}/sessions",
             post(rest::external_agent_workspace).layer(DefaultBodyLimit::max(16 * 1024)),
         )
@@ -133,8 +141,47 @@ pub(crate) fn routes() -> Router<AppState> {
             get(rest::get_session_tool_detail),
         )
         .route(
+            "/sessions/{session_id}/shell/processes",
+            get(rest::list_shell_processes),
+        )
+        .route(
+            "/sessions/{session_id}/shell/processes/{process_id}",
+            get(rest::get_shell_process).delete(rest::stop_shell_process),
+        )
+        .route(
+            "/sessions/{session_id}/inline-ui/{reference}/live",
+            get(rest::read_inline_ui_snapshot),
+        )
+        .route(
+            "/sessions/{session_id}/inline-ui/{reference}/stream",
+            get(rest::stream_inline_ui),
+        )
+        .route(
+            "/sessions/{session_id}/inline-ui/{reference}",
+            get(rest::read_inline_ui_reference),
+        )
+        .route("/sessions/{session_id}/export", get(rest::export_session))
+        .route(
             "/sessions/{session_id}/media",
             get(rest::download_session_media_file),
+        )
+        .route(
+            "/permission-rules",
+            get(rest::list_permission_rules).post(rest::create_permission_rule),
+        )
+        .route(
+            "/permission-rules/batch",
+            post(rest::batch_permission_rules),
+        )
+        .route(
+            "/permission-rules/{rule_id}",
+            get(rest::get_permission_rule)
+                .put(rest::replace_permission_rule)
+                .delete(rest::delete_permission_rule),
+        )
+        .route(
+            "/permission-rules/{rule_id}/revoke",
+            post(rest::revoke_permission_rule),
         )
         .route(
             "/sessions/{session_id}/attachments",

@@ -115,6 +115,8 @@ pub enum AppError {
     NoActiveExecution(i64),
     #[error("{0}")]
     BotNotFound(String),
+    #[error("{0}")]
+    NotFound(String),
     /// Controlled registry reasons are safe to show directly; never raw DB diagnostics.
     #[error("{0}")]
     BotConflict(&'static str),
@@ -238,6 +240,7 @@ impl AppError {
             }
             Self::NoActiveExecution(_) => "This session has no active response.",
             Self::BotNotFound(_) => "No active Bot; select a Bot or create one.",
+            Self::NotFound(_) => "The requested resource was not found.",
             Self::BotConflict(reason) => reason,
             Self::BotLocalHistory { .. } => {
                 "This local Bot conversation is preserved history. Open the Bot's current local conversation to continue."
@@ -594,6 +597,13 @@ impl AppError {
                 Retry::AfterRefresh,
                 Recovery::Refresh,
             ),
+            Self::NotFound(_) => (
+                "resource.not_found",
+                Category::NotFound,
+                Responsibility::Caller,
+                Retry::AfterRefresh,
+                Recovery::Refresh,
+            ),
             Self::BotConflict(_) => (
                 "bot.conflict",
                 Category::Conflict,
@@ -738,7 +748,7 @@ impl AppError {
             // Manager-level configuration stops carry the actionable reason
             // (repeat guard, continuation limit, turn cap). Keep the generic
             // static prose for settings-validation errors only.
-            Self::Config(detail) | Self::BotNotFound(detail) => {
+            Self::Config(detail) | Self::BotNotFound(detail) | Self::NotFound(detail) => {
                 UserPresentation::validated_with_context(code, detail)
             }
             Self::BotConflict(reason) => UserPresentation::validated_with_context(code, *reason),

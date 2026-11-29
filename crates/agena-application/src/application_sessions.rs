@@ -477,11 +477,7 @@ impl Application {
             .commands
             .set_session_permission(session_id, permission)
             .await
-            .map_err(|error| {
-                ApplicationError::internal(format!(
-                    "failed to set permission for session {session_id}: {error}"
-                ))
-            })?;
+            .map_err(|error| ApplicationError::from_failure(error.failure))?;
         session_command_resource(outcome, self.session_execution_resource(outcome.session_id)).await
     }
 

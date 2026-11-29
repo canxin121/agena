@@ -96,6 +96,8 @@ pub struct SessionExecutionContext {
         Option<std::sync::Arc<dyn agena_runtime_contracts::ChannelAccessVerifier>>,
     pub capability_denied_tool_names: BTreeSet<String>,
     pub effective_workspace_root: Option<PathBuf>,
+    #[serde(skip)]
+    pub execution_settings: Option<(bool, bool)>,
 }
 impl agena_runtime_contracts::ToolSessionContext for SessionExecutionContext {
     fn is_global(&self) -> bool {
@@ -128,6 +130,9 @@ impl agena_runtime_contracts::ToolSessionContext for SessionExecutionContext {
     }
     fn permission_ceiling_layers(&self) -> &[PermissionConfig] {
         &self.permission_ceiling_layers
+    }
+    fn execution_settings(&self) -> Option<(bool, bool)> {
+        self.execution_settings
     }
     fn capability_denied_tool_names(&self) -> &BTreeSet<String> {
         &self.capability_denied_tool_names

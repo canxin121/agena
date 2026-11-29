@@ -1363,6 +1363,13 @@ impl KernelReader {
     ) -> Result<ReadView<Option<ProviderRoundView>>> {
         self.0.backend.latest_usage_round(session).await
     }
+    pub async fn recent_usage_rounds(
+        &self,
+        session: SessionId,
+        limit: usize,
+    ) -> Result<ReadView<Vec<ProviderRoundView>>> {
+        self.0.backend.recent_usage_rounds(session, limit).await
+    }
     pub async fn configuration(
         &self,
         session: SessionId,

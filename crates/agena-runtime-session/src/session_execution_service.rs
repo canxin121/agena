@@ -117,6 +117,12 @@ pub trait SessionExecutionCommandService: Send + Sync {
         action: agena_domain::ExternalAgentAuthAction,
     ) -> Result<agena_domain::ExternalAgentAuth, SessionExecutionCommandError>;
 
+    async fn external_agent_auth_by_agent(
+        &self,
+        agent: agena_domain::ExternalAgent,
+        action: agena_domain::ExternalAgentAuthAction,
+    ) -> Result<agena_domain::ExternalAgentAuth, SessionExecutionCommandError>;
+
     async fn external_agent_live_auth(
         &self,
         session_id: i64,
@@ -125,6 +131,11 @@ pub trait SessionExecutionCommandService: Send + Sync {
     async fn external_agent_providers(
         &self,
         session_id: i64,
+    ) -> Result<agena_domain::ExternalAgentProviders, SessionExecutionCommandError>;
+
+    async fn external_agent_providers_by_agent(
+        &self,
+        agent: agena_domain::ExternalAgent,
     ) -> Result<agena_domain::ExternalAgentProviders, SessionExecutionCommandError>;
 
     async fn external_agent_work(
@@ -271,4 +282,13 @@ pub trait SessionExecutionCommandService: Send + Sync {
         session_id: i64,
         profile: Option<String>,
     ) -> Result<SessionExecutionCommandOutcome, SessionExecutionCommandError>;
+
+    /// Persist durable ACP session settings (permissions, prompts, directories,
+    /// and agent profile) into the instance database when in ACP scope.
+    async fn sync_acp_session_state(
+        &self,
+        _session_id: i64,
+    ) -> Result<(), SessionExecutionCommandError> {
+        Ok(())
+    }
 }

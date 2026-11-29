@@ -24,6 +24,7 @@ use std::{
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
+mod acp_permissions;
 mod agents;
 mod auxiliary;
 mod bot;
@@ -47,6 +48,7 @@ mod session_prompt;
 mod titles;
 mod tool_api;
 mod transcript;
+mod workspace_permissions;
 
 const MAX_ACTIVE_EXECUTIONS: usize = 128;
 const MAX_AUXILIARY_TASKS: usize = 4;
@@ -179,6 +181,8 @@ pub struct SessionManager {
     acp_workspace_source: Option<Arc<agena_storage_sqlite::SqliteKernel>>,
     state: Arc<ArcSwap<ExecutionState>>,
     global_state: Arc<ArcSwap<ExecutionState>>,
+    global_config_generation: Arc<std::sync::atomic::AtomicU64>,
+    workspace_security_cache: Arc<workspace_permissions::WorkspaceSecurityCache>,
     configuration_lock: Arc<parking_lot::Mutex<()>>,
     prompt_hydrator: KernelPromptHydrator,
     active: Arc<StdMutex<HashMap<ExecutionId, Arc<RunControl>>>>,
@@ -235,6 +239,10 @@ impl SessionManager {
             acp_workspace_source: None,
             state: Arc::new(ArcSwap::from(initial.clone())),
             global_state: Arc::new(ArcSwap::from(initial)),
+            global_config_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            workspace_security_cache: Arc::new(
+                workspace_permissions::WorkspaceSecurityCache::default(),
+            ),
             configuration_lock: Default::default(),
             prompt_hydrator: KernelPromptHydrator::default(),
             active: Default::default(),
@@ -317,6 +325,9 @@ impl SessionManager {
             tools: Arc::new(Semaphore::new(config.max_concurrent_tools.max(1))),
             config,
         }));
+        self.global_config_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.workspace_security_cache.clear();
         if acp_changed {
             self.invalidate_all_external_agent_control_planes();
         }
@@ -399,6 +410,8 @@ impl SessionManager {
                 );
                 scope.state = self.state.clone();
                 scope.global_state = self.global_state.clone();
+                scope.global_config_generation = self.global_config_generation.clone();
+                scope.workspace_security_cache = self.workspace_security_cache.clone();
                 scope.configuration_lock = self.configuration_lock.clone();
                 scope.external_control_plane = self.external_control_plane.clone();
                 scope.acp_workspace_source = Some(self.kernel_runtime.clone());
@@ -414,7 +427,13 @@ impl SessionManager {
     }
 
     pub fn acp_permission_rules(&self) -> Arc<dyn agena_storage::PermissionRuleRepository> {
-        self.kernel_runtime.permissions.clone()
+        if self.is_acp_scope() {
+            Arc::new(acp_permissions::AcpSyncedPermissionRuleRepository::new(
+                self.clone(),
+            ))
+        } else {
+            self.kernel_runtime.permissions.clone()
+        }
     }
 
     pub(super) fn is_acp_scope(&self) -> bool {
@@ -436,10 +455,21 @@ impl SessionManager {
             (None, _) => Vec::new(),
         };
         let local = &self.kernel_runtime.permissions;
-        let local_rules = match key {
-            Some(key) => local.resolve(key, session, workspace).await?,
-            None => local.resolve_snapshot(session, workspace).await?,
+        let local_workspace = if self.acp_workspace_source.is_some() {
+            None
+        } else {
+            workspace
         };
+        let mut local_rules = match key {
+            Some(key) => local.resolve(key, session, local_workspace).await?,
+            None => local.resolve_snapshot(session, local_workspace).await?,
+        };
+        if self.acp_workspace_source.is_some() {
+            // Persistent Global/Workspace rules are owned solely by
+            // `acp_workspace_source` so edits or deletions in Settings take
+            // effect immediately without being shadowed by ephemeral copies.
+            local_rules.retain(|rule| rule.scope == agena_domain::PermissionScope::Session);
+        }
         rules.extend(local_rules);
         Ok(rules)
     }
@@ -648,7 +678,7 @@ fn kernel_error(error: KernelError) -> AppError {
     match error {
         KernelError::Busy => AppError::PersistenceBusy,
         KernelError::Conflict(message) => AppError::Config(message),
-        KernelError::NotFound(message) => AppError::Internal(format!("{message} not found")),
+        KernelError::NotFound(message) => AppError::NotFound(format!("{message} not found")),
         other => AppError::Internal(other.to_string()),
     }
 }

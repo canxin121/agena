@@ -461,6 +461,9 @@ impl ApplicationService {
                 external_agent_commands,
                 external_agent_command_preview: configuration.external_agent.is_some()
                     && !native_linked,
+                external_agent_native_takeover_pending: configuration.external_agent.is_some()
+                    && configuration.external_agent_link.is_some()
+                    && configuration.external_agent_resume.is_none(),
                 external_agent_details: snapshot.configuration.external_agent_state.details.clone(),
                 selected_permission: agena_api::resource::PermissionConfigResource::from(
                     &context.selected_permission,
@@ -542,6 +545,8 @@ async fn session_usage_resource(
         last_cache_read_tokens: usage.last_cache_read_tokens,
         last_cache_input_tokens: usage.last_cache_input_tokens,
         last_cache_hit_rate: usage.last_cache_hit_rate,
+        previous_cache_read_tokens: usage.previous_cache_read_tokens,
+        cache_reuse_drop_tokens: usage.cache_reuse_drop_tokens,
         last_performance: usage.last_performance,
     })
 }

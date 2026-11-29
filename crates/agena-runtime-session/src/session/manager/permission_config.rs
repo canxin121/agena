@@ -38,22 +38,25 @@ impl SessionManager {
             (Some(id), None) => Some(self.workspace_root_by_id(id).await?),
             (None, _) => None,
         };
+        let workspace_security = self.workspace_security_config(workspace_id, state).await?;
         let effective = if configuration.permission_profile.is_some() {
             state
                 .config
-                .effective_permission(configuration)
+                .effective_permission_with_base(&workspace_security.permission, configuration)
                 .map_err(AppError::Config)?
         } else {
             let profile = self.conversation_profile(configuration, state).await?;
-            state
-                .config
-                .permission_with_profile(configuration, &profile.definition)
+            state.config.permission_with_profile_and_base(
+                &workspace_security.permission,
+                configuration,
+                &profile.definition,
+            )
         };
         validate_configuration_permissions(
             &effective,
             configuration,
             workspace.as_deref(),
-            state.config.sandbox_enabled,
+            workspace_security.sandbox_enabled,
         )
         .map_err(AppError::Config)
     }
@@ -84,8 +87,12 @@ impl SessionManager {
     ) -> Result<SessionImportValidator, AppError> {
         let workspace = self.workspace_root_by_id(workspace_id).await?;
         let state = self.state.load_full();
+        let workspace_security = self
+            .workspace_security_config(Some(workspace_id), &state)
+            .await?;
         let config = state.config.clone();
-        let sandbox_enabled = state.config.sandbox_enabled;
+        let base_permission = workspace_security.permission;
+        let sandbox_enabled = workspace_security.sandbox_enabled;
         Ok(Arc::new(move |configuration| {
             if configuration.external_agent.is_some() {
                 return Err("Open external agent conversations from ACP history.".into());
@@ -94,7 +101,7 @@ impl SessionManager {
                 .effective_workspace_root
                 .as_deref()
                 .unwrap_or(&workspace);
-            let effective = config.effective_permission(configuration)?;
+            let effective = config.effective_permission_with_base(&base_permission, configuration)?;
             validate_configuration_permissions(
                 &effective,
                 configuration,

@@ -79,6 +79,20 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::from_failure(error.failure))
     }
 
+    pub async fn external_agent_auth_by_agent(
+        &self,
+        agent: agena_domain::ExternalAgent,
+        action: agena_domain::ExternalAgentAuthAction,
+    ) -> ApplicationResult<agena_domain::ExternalAgentAuth> {
+        let commands = self.session_commands.as_ref().ok_or_else(|| {
+            ApplicationError::internal("Session execution commands are unavailable.")
+        })?;
+        commands
+            .external_agent_auth_by_agent(agent, action)
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))
+    }
+
     pub async fn external_agent_live_auth(
         &self,
         session_id: i64,
@@ -101,6 +115,19 @@ impl ApplicationService {
         })?;
         commands
             .external_agent_providers(session_id)
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))
+    }
+
+    pub async fn external_agent_providers_by_agent(
+        &self,
+        agent: agena_domain::ExternalAgent,
+    ) -> ApplicationResult<agena_domain::ExternalAgentProviders> {
+        let commands = self.session_commands.as_ref().ok_or_else(|| {
+            ApplicationError::internal("Session execution commands are unavailable.")
+        })?;
+        commands
+            .external_agent_providers_by_agent(agent)
             .await
             .map_err(|error| ApplicationError::from_failure(error.failure))
     }
@@ -216,6 +243,11 @@ impl ApplicationService {
             )
             .await
             .map_err(crate::kernel_error)?;
+        if self.is_acp_scope()
+            && let Some(commands) = self.session_commands.as_ref()
+        {
+            let _ = commands.sync_acp_session_state(session_id).await;
+        }
         self.get_session(session_id)
             .await?
             .ok_or_else(|| ApplicationError::bad_request("session not found"))
@@ -349,6 +381,8 @@ impl ApplicationService {
         } else {
             None
         };
+        let persist_acp_state =
+            self.is_acp_scope() && (request.prompts.is_some() || request.profile.is_some());
         self.session_kernel
             .sessions
             .update_metadata(
@@ -367,6 +401,11 @@ impl ApplicationService {
             )
             .await
             .map_err(crate::kernel_error)?;
+        if persist_acp_state
+            && let Some(commands) = self.session_commands.as_ref()
+        {
+            let _ = commands.sync_acp_session_state(session_id).await;
+        }
         self.get_session(session_id)
             .await?
             .ok_or_else(|| ApplicationError::not_found("The session was not found."))

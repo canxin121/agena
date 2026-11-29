@@ -66,6 +66,12 @@ pub trait ToolSessionContext {
     fn permission_ceiling_layers(&self) -> &[authorization::PermissionConfig] {
         &[]
     }
+    /// Optional per-workspace execution settings `(sandbox_enabled, resource_guard)`
+    /// overriding the server's startup workspace when a session belongs to
+    /// another registered workspace.
+    fn execution_settings(&self) -> Option<(bool, bool)> {
+        None
+    }
     fn capability_denied_tool_names(&self) -> &std::collections::BTreeSet<String>;
     fn channel_authority(&self) -> Option<&agena_domain::ChannelAuthority> {
         None

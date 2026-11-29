@@ -206,14 +206,19 @@ impl SessionManager {
             }
         });
         let profile = self.conversation_profile(configuration, &state).await?;
+        let workspace_security = self
+            .workspace_security_config(metadata.workspace_id, &state)
+            .await?;
         let selection = state.config.selection_with_profile(
             configuration,
             &metadata.selection.clone().unwrap_or_default(),
             &profile.definition,
         );
-        let permission = state
-            .config
-            .permission_with_profile(configuration, &profile.definition);
+        let permission = state.config.permission_with_profile_and_base(
+            &workspace_security.permission,
+            configuration,
+            &profile.definition,
+        );
         let permission_ceiling_layers = profile.permission_ceilings(configuration)?;
         let mut context = ToolContext {
             global: metadata.workspace_id.is_none(),
@@ -254,6 +259,7 @@ impl SessionManager {
                     configuration.effective_workspace_root.as_deref(),
                 )
                 .await?,
+            execution_settings: workspace_security.execution_settings_override(),
         };
         context.channel_authority = self
             .channel_authority_for_execution(
@@ -755,9 +761,14 @@ impl SessionManager {
                 .map_err(AppError::Config)?;
         }
         let profile = self.conversation_profile(&configuration, state).await?;
-        let permission = state
-            .config
-            .permission_with_profile(&configuration, &profile.definition);
+        let workspace_security = self
+            .workspace_security_config(metadata.workspace_id, state)
+            .await?;
+        let permission = state.config.permission_with_profile_and_base(
+            &workspace_security.permission,
+            &configuration,
+            &profile.definition,
+        );
         let permission_ceiling_layers = profile.permission_ceilings(&configuration)?;
         let selection = state.config.selection_with_profile(
             &configuration,
@@ -803,6 +814,7 @@ impl SessionManager {
                     configuration.effective_workspace_root.as_deref(),
                 )
                 .await?,
+            execution_settings: workspace_security.execution_settings_override(),
         };
         Self::apply_channel_execution_context(
             &mut context,
@@ -974,6 +986,8 @@ impl SessionManager {
                 last_cache_read_tokens: None,
                 last_cache_input_tokens: None,
                 last_cache_hit_rate: None,
+                previous_cache_read_tokens: None,
+                cache_reuse_drop_tokens: None,
                 last_performance: None,
             });
         }
@@ -989,14 +1003,19 @@ impl SessionManager {
             .as_ref()
             .and_then(|m| state.providers.model_metadata(m).ok())
             .unwrap_or_default();
-        let latest = self
+        let recent_usage = self
             .kernel()
             .reader
-            .latest_usage_round(session_id(session.id)?)
+            .recent_usage_rounds(session_id(session.id)?, 2)
             .await
             .map_err(kernel_error)?;
+        let latest = recent_usage.first();
+        let previous = recent_usage.get(1);
         let usage = latest
-            .as_ref()
+            .and_then(|r| r.provider_state.as_ref())
+            .and_then(|v| serde_json::from_value::<KernelProviderState>(v.clone()).ok())
+            .and_then(|s| s.usage);
+        let previous_usage = previous
             .and_then(|r| r.provider_state.as_ref())
             .and_then(|v| serde_json::from_value::<KernelProviderState>(v.clone()).ok())
             .and_then(|s| s.usage);
@@ -1035,6 +1054,21 @@ impl SessionManager {
         let cache_hit_rate = cache_input
             .filter(|input| *input > 0)
             .map(|input| cache_read.unwrap_or_default() as f64 / input as f64);
+        let previous_cache_usage = previous_usage
+            .as_ref()
+            .map(|usage| usage.request_usage_snapshot());
+        let previous_cache_read = previous_cache_usage
+            .as_ref()
+            .map(|usage| usage.cache_read_tokens);
+        let previous_cache_input = previous_cache_usage
+            .as_ref()
+            .map(|usage| usage.prompt_tokens());
+        let cache_reuse_drop_tokens = detect_cache_reuse_drop(
+            previous_cache_read,
+            previous_cache_input,
+            cache_read,
+            cache_input,
+        );
         Ok(SessionUsage {
             measured_prompt_tokens: measured,
             current_tokens: current,
@@ -1049,6 +1083,8 @@ impl SessionManager {
             last_cache_read_tokens: cache_read,
             last_cache_input_tokens: cache_input,
             last_cache_hit_rate: cache_hit_rate,
+            previous_cache_read_tokens: previous_cache_read,
+            cache_reuse_drop_tokens,
             last_performance,
         })
     }
@@ -1242,6 +1278,45 @@ fn workflow_from_snapshot(snapshot: &SessionControlSnapshot) -> WorkflowState {
 fn timestamp(ms: i64) -> chrono::DateTime<Utc> {
     chrono::DateTime::from_timestamp_millis(ms).unwrap_or(chrono::DateTime::UNIX_EPOCH)
 }
+/// Detect a meaningful prompt-cache reuse drop between two consecutive completed
+/// requests while ignoring:
+/// - tiny prompts below `MIN_PREVIOUS_CACHE_READ` (8,192 tokens)
+/// - normal bucket quantization jitter (`< 4,096` tokens or `< 30%` relative drop)
+/// - deliberate context compaction shrinks where the prompt itself shrank by
+///   more than 20% compared to the previous request.
+pub(super) fn detect_cache_reuse_drop(
+    previous_cache_read: Option<u64>,
+    previous_cache_input: Option<u64>,
+    current_cache_read: Option<u64>,
+    current_cache_input: Option<u64>,
+) -> Option<u64> {
+    const MIN_PREVIOUS_CACHE_READ: u64 = 8_192;
+    const MIN_ABSOLUTE_DROP: u64 = 4_096;
+    const MIN_RELATIVE_DROP_PERCENT: u64 = 30;
+
+    let prev_read = previous_cache_read?;
+    let prev_input = previous_cache_input?;
+    let curr_read = current_cache_read?;
+    let curr_input = current_cache_input?;
+
+    if prev_read < MIN_PREVIOUS_CACHE_READ || prev_input == 0 || curr_read >= prev_read {
+        return None;
+    }
+    // If total prompt size shrank noticeably (e.g. after compaction or rewind),
+    // fewer cached tokens are expected rather than a cache bust.
+    if curr_input.saturating_mul(10) < prev_input.saturating_mul(8) {
+        return None;
+    }
+    let drop = prev_read - curr_read;
+    if drop < MIN_ABSOLUTE_DROP {
+        return None;
+    }
+    if drop.saturating_mul(100) < prev_read.saturating_mul(MIN_RELATIVE_DROP_PERCENT) {
+        return None;
+    }
+    Some(drop)
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -1385,6 +1460,10 @@ impl SessionQueryService for SessionManager {
             .conversation_profile(configuration, &state)
             .await
             .map_err(query_error)?;
+        let workspace_security = self
+            .workspace_security_config(snapshot.metadata.workspace_id, &state)
+            .await
+            .map_err(query_error)?;
         let inherited_selection = state.config.selection_with_profile(
             configuration,
             &agena_domain::ExecutionSelection::default(),
@@ -1403,10 +1482,12 @@ impl SessionQueryService for SessionManager {
             permission_profile: configuration.permission_profile.clone(),
             inherited_permission: profile
                 .definition
-                .effective_permission(&state.config.permission),
-            effective_permission: state
-                .config
-                .permission_with_profile(configuration, &profile.definition),
+                .effective_permission(&workspace_security.permission),
+            effective_permission: state.config.permission_with_profile_and_base(
+                &workspace_security.permission,
+                configuration,
+                &profile.definition,
+            ),
             permission_ceiling: configuration.permission_ceiling.clone(),
             permission_ceiling_layers: profile
                 .permission_ceilings(configuration)

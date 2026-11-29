@@ -2,10 +2,11 @@
 //! framed JSON-RPC over its stdin/stdout. stderr is line-tee'd to tracing
 //! so server logs land in the agena log without interfering with framing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
-use std::process::Stdio;
-use std::sync::Arc;
+use std::process::{ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use agena_process::ManagedChild;
@@ -17,7 +18,7 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, watch};
 use tokio_util::codec::{FramedRead, FramedWrite};
 
 use crate::error::{LspError, LspResult};
@@ -30,7 +31,8 @@ pub struct StdioTransport {
     server_name: String,
     writer: mpsc::Sender<WriteRequest>,
     inbox: Mutex<mpsc::Receiver<LspResult<InboundMessage>>>,
-    _child: Mutex<Option<ManagedChild>>,
+    child: Arc<Mutex<Option<ManagedChild>>>,
+    alive: Arc<AtomicBool>,
 }
 
 struct WriteRequest {
@@ -40,7 +42,48 @@ struct WriteRequest {
 
 const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_STDERR_LINES: usize = 16;
+const MAX_STDERR_BYTES: usize = 2048;
+const MAX_STDERR_LINE_BYTES: usize = 512;
+const STDERR_DRAIN_WAIT: Duration = Duration::from_millis(150);
+const EXIT_STATUS_POLL_WAIT: Duration = Duration::from_millis(15);
+const EXIT_STATUS_POLL_ATTEMPTS: usize = 4;
 static JSON_WORKERS: agena_async::BlockingPool = agena_async::BlockingPool::new(2);
+
+#[derive(Default)]
+struct StderrTail {
+    lines: VecDeque<String>,
+    bytes: usize,
+}
+
+impl StderrTail {
+    fn push(&mut self, line: &str) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let bounded = if trimmed.len() > MAX_STDERR_LINE_BYTES {
+            let end = trimmed.floor_char_boundary(MAX_STDERR_LINE_BYTES);
+            &trimmed[..end]
+        } else {
+            trimmed
+        };
+        let entry = bounded.to_owned();
+        self.bytes += entry.len();
+        self.lines.push_back(entry);
+        while self.lines.len() > MAX_STDERR_LINES
+            || (self.bytes > MAX_STDERR_BYTES && self.lines.len() > 1)
+        {
+            if let Some(removed) = self.lines.pop_front() {
+                self.bytes = self.bytes.saturating_sub(removed.len());
+            }
+        }
+    }
+
+    fn summary(&self) -> String {
+        self.lines.iter().cloned().collect::<Vec<_>>().join(" | ")
+    }
+}
 
 impl StdioTransport {
     pub async fn spawn(
@@ -77,9 +120,27 @@ impl StdioTransport {
             .take()
             .ok_or_else(|| LspError::Transport("child stderr closed".into()))?;
 
+        let child = Arc::new(Mutex::new(Some(child)));
+        let alive = Arc::new(AtomicBool::new(true));
+        let stderr_tail = Arc::new(StdMutex::new(StderrTail::default()));
+        let (stderr_done_tx, stderr_done_rx) = watch::channel(false);
+
         let (tx, rx) = mpsc::channel(256);
-        spawn_stdout_reader(name.to_string(), stdout, tx.clone());
-        spawn_stderr_reader(name.to_string(), stderr);
+        spawn_stderr_reader(
+            name.to_string(),
+            stderr,
+            Arc::clone(&stderr_tail),
+            stderr_done_tx,
+        );
+        spawn_stdout_reader(
+            name.to_string(),
+            stdout,
+            tx.clone(),
+            Arc::clone(&child),
+            Arc::clone(&alive),
+            stderr_tail,
+            stderr_done_rx,
+        );
 
         let (writer, mut writes) = mpsc::channel::<WriteRequest>(64);
         tokio::spawn(async move {
@@ -112,7 +173,8 @@ impl StdioTransport {
             server_name: name.to_string(),
             writer,
             inbox: Mutex::new(rx),
-            _child: Mutex::new(Some(child)),
+            child,
+            alive,
         }))
     }
 
@@ -124,7 +186,7 @@ impl StdioTransport {
 #[async_trait]
 impl LspTransport for StdioTransport {
     fn is_alive(&self) -> bool {
-        !self.writer.is_closed()
+        self.alive.load(Ordering::Acquire) && !self.writer.is_closed()
     }
 
     async fn send(&self, payload: Value) -> LspResult<()> {
@@ -166,7 +228,8 @@ impl LspTransport for StdioTransport {
     }
 
     async fn close(&self) -> LspResult<()> {
-        let child = self._child.lock().await.take();
+        self.alive.store(false, Ordering::Release);
+        let child = self.child.lock().await.take();
         if let Some(mut child) = child {
             child
                 .terminate(std::time::Duration::from_millis(250))
@@ -181,6 +244,10 @@ fn spawn_stdout_reader(
     name: String,
     stdout: tokio::process::ChildStdout,
     tx: mpsc::Sender<LspResult<InboundMessage>>,
+    child: Arc<Mutex<Option<ManagedChild>>>,
+    alive: Arc<AtomicBool>,
+    stderr_tail: Arc<StdMutex<StderrTail>>,
+    mut stderr_done: watch::Receiver<bool>,
 ) {
     tokio::spawn(async move {
         let mut reader = FramedRead::new(stdout, ContentLengthCodec::new(MAX_FRAME_BYTES));
@@ -189,6 +256,7 @@ fn spawn_stdout_reader(
             let body = match frame {
                 Ok(body) => body,
                 Err(error) => {
+                    alive.store(false, Ordering::Release);
                     if tx
                         .send(Err(LspError::protocol_error(&error)))
                         .await
@@ -215,6 +283,7 @@ fn spawn_stdout_reader(
             let value = match decoded {
                 Ok(value) => value,
                 Err(error) => {
+                    alive.store(false, Ordering::Release);
                     if tx.send(Err(error)).await.is_err() {
                         tracing::debug!(
                             server = %name,
@@ -239,10 +308,12 @@ fn spawn_stdout_reader(
                 }
             }
         }
+        alive.store(false, Ordering::Release);
+        let stderr = drain_stderr_tail(&stderr_tail, &mut stderr_done).await;
+        let status = inspect_exit_status(&child).await;
+        let message = format_eof_diagnostic(&name, status, &stderr);
         if let Err(error) = tx
-            .send(Err(LspError::transport_closed_without_source(
-                "LSP stdio input reached EOF",
-            )))
+            .send(Err(LspError::transport_closed_without_source(message)))
             .await
         {
             tracing::debug!(
@@ -258,14 +329,85 @@ fn spawn_stdout_reader(
     });
 }
 
-fn spawn_stderr_reader(name: String, stderr: tokio::process::ChildStderr) {
+fn spawn_stderr_reader(
+    name: String,
+    stderr: tokio::process::ChildStderr,
+    stderr_tail: Arc<StdMutex<StderrTail>>,
+    stderr_done: watch::Sender<bool>,
+) {
     tokio::spawn(async move {
         let mut reader = BufReader::new(stderr).lines();
         while let Ok(Some(line)) = reader.next_line().await {
             tokio::task::consume_budget().await;
+            if let Ok(mut tail) = stderr_tail.lock() {
+                tail.push(&line);
+            }
             tracing::debug!(target: "agena_lsp::stderr", server = %name, "{line}");
         }
+        let _ = stderr_done.send(true);
     });
+}
+
+async fn drain_stderr_tail(
+    stderr_tail: &Arc<StdMutex<StderrTail>>,
+    stderr_done: &mut watch::Receiver<bool>,
+) -> String {
+    if !*stderr_done.borrow() {
+        let _ =
+            tokio::time::timeout(STDERR_DRAIN_WAIT, stderr_done.wait_for(|done| *done)).await;
+    }
+    stderr_tail
+        .lock()
+        .map(|tail| tail.summary())
+        .unwrap_or_default()
+}
+
+async fn inspect_exit_status(child: &Arc<Mutex<Option<ManagedChild>>>) -> Option<ExitStatus> {
+    for attempt in 0..EXIT_STATUS_POLL_ATTEMPTS {
+        if let Ok(mut guard) = child.try_lock() {
+            let Some(process) = guard.as_mut() else {
+                return None;
+            };
+            match process.try_wait() {
+                Ok(Some(status)) => return Some(status),
+                Ok(None) => {}
+                Err(_) => return None,
+            }
+        }
+        if attempt + 1 < EXIT_STATUS_POLL_ATTEMPTS {
+            tokio::time::sleep(EXIT_STATUS_POLL_WAIT).await;
+        }
+    }
+    None
+}
+
+fn format_exit_status(status: ExitStatus) -> String {
+    if let Some(code) = status.code() {
+        return format!("exit status {code}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return format!("signal {signal}");
+        }
+    }
+    status.to_string()
+}
+
+fn format_eof_diagnostic(name: &str, status: Option<ExitStatus>, stderr: &str) -> String {
+    let base = match status {
+        Some(status) => format!(
+            "LSP server `{name}` exited ({})",
+            format_exit_status(status)
+        ),
+        None => format!("LSP server `{name}` closed stdio unexpectedly (EOF)"),
+    };
+    if stderr.is_empty() {
+        base
+    } else {
+        format!("{base}: {stderr}")
+    }
 }
 
 #[cfg(test)]
@@ -280,7 +422,8 @@ mod tests {
             server_name: "test".into(),
             writer,
             inbox: Mutex::new(inbox),
-            _child: Mutex::new(None),
+            child: Arc::new(Mutex::new(None)),
+            alive: Arc::new(AtomicBool::new(true)),
         };
         // The original text fits, but JSON escaping doubles each newline.
         let oversized = serde_json::json!({"text": "\n".repeat(9 * 1024 * 1024)});
@@ -304,5 +447,47 @@ mod tests {
             .await
             .unwrap();
         writer.await.unwrap();
+    }
+
+    #[test]
+    fn stderr_tail_bounds_lines_and_bytes() {
+        let mut tail = StderrTail::default();
+        for index in 0..32 {
+            tail.push(&format!("line-{index:02}: {}", "中".repeat(200)));
+        }
+        let summary = tail.summary();
+        assert!(tail.lines.len() <= MAX_STDERR_LINES);
+        assert!(tail.bytes <= MAX_STDERR_BYTES);
+        assert!(summary.contains("line-31"));
+        assert!(!summary.contains("line-00"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn eof_reports_exit_status_and_stderr_tail() {
+        let sandbox = SandboxPolicy {
+            disabled: true,
+            ..Default::default()
+        };
+        let args = vec![
+            "-c".into(),
+            "printf 'first error\\nmissing binary\\n' >&2; exit 42".into(),
+        ];
+        let transport = StdioTransport::spawn(
+            "typescript",
+            "/bin/sh",
+            &args,
+            &HashMap::new(),
+            None,
+            &sandbox,
+        )
+        .await
+        .unwrap();
+        let error = transport.recv().await.unwrap_err().to_string();
+        assert!(error.contains("typescript"), "{error}");
+        assert!(error.contains("42"), "{error}");
+        assert!(error.contains("missing binary"), "{error}");
+        assert!(!transport.is_alive());
+        transport.close().await.unwrap();
     }
 }

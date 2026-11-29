@@ -168,6 +168,11 @@ impl LspClient {
         self.inner.closed.borrow().is_none() && self.inner.transport.is_alive()
     }
 
+    /// Reason the client closed, if it is no longer alive.
+    pub fn close_reason(&self) -> Option<String> {
+        self.inner.closed.borrow().as_deref().map(str::to_owned)
+    }
+
     fn ensure_alive(&self) -> LspResult<()> {
         if let Some(reason) = self.inner.closed.borrow().as_ref() {
             return Err(LspError::TransportClosed(reason.to_string()));
@@ -314,6 +319,17 @@ impl LspClient {
         .await
     }
 
+    /// Fetch document symbols after synchronizing the document, retrying
+    /// transient `ContentModified` or empty indexing responses.
+    pub async fn document_symbols_after_sync(
+        &self,
+        uri: Uri,
+        status: DocumentSyncStatus,
+    ) -> LspResult<Option<lsp_types::DocumentSymbolResponse>> {
+        self.retry_navigation_after_sync(status, || self.document_symbols(uri.clone()))
+            .await
+    }
+
     pub async fn workspace_symbols(
         &self,
         query: String,
@@ -403,14 +419,14 @@ impl LspClient {
         Fut: std::future::Future<Output = LspResult<Option<T>>>,
     {
         let mut result = request().await;
-        if !sync_status.needs_navigation_retry() || !should_retry_navigation(&result) {
+        if !should_retry_navigation(&result, sync_status) {
             return result;
         }
 
         for delay in POST_SYNC_NAVIGATION_RETRY_DELAYS {
             tokio::time::sleep(*delay).await;
             result = request().await;
-            if !should_retry_navigation(&result) {
+            if !should_retry_navigation(&result, sync_status) {
                 break;
             }
         }
@@ -544,6 +560,15 @@ impl NavigationResult for Hover {
     }
 }
 
+impl NavigationResult for lsp_types::DocumentSymbolResponse {
+    fn is_empty_navigation_result(&self) -> bool {
+        match self {
+            Self::Flat(symbols) => symbols.is_empty(),
+            Self::Nested(symbols) => symbols.is_empty(),
+        }
+    }
+}
+
 impl NavigationResult for lsp_types::WorkspaceSymbolResponse {
     fn is_empty_navigation_result(&self) -> bool {
         match self {
@@ -553,11 +578,16 @@ impl NavigationResult for lsp_types::WorkspaceSymbolResponse {
     }
 }
 
-fn should_retry_navigation<T: NavigationResult>(result: &LspResult<Option<T>>) -> bool {
+fn should_retry_navigation<T: NavigationResult>(
+    result: &LspResult<Option<T>>,
+    sync_status: DocumentSyncStatus,
+) -> bool {
     match result {
-        Ok(None) => true,
-        Ok(Some(value)) => value.is_empty_navigation_result(),
         Err(LspError::Server { code, .. }) => *code == CONTENT_MODIFIED_ERROR_CODE,
+        Ok(None) => sync_status.needs_navigation_retry(),
+        Ok(Some(value)) => {
+            sync_status.needs_navigation_retry() && value.is_empty_navigation_result()
+        }
         Err(..) => false,
     }
 }

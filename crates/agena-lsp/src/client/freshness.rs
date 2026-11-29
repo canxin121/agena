@@ -124,41 +124,56 @@ impl LspClient {
                     &options.diagnostic_options.identifier
                 }
             };
-            let result = self
-                .request::<_, DocumentDiagnosticReportResult>(
-                    "textDocument/diagnostic",
-                    DocumentDiagnosticParams {
-                        text_document: TextDocumentIdentifier { uri: uri.clone() },
-                        identifier: identifier.clone(),
-                        previous_result_id: None,
-                        work_done_progress_params: WorkDoneProgressParams::default(),
-                        partial_result_params: PartialResultParams::default(),
-                    },
-                )
-                .await;
-            match result {
-                Ok(DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(
-                    full,
-                ))) => {
-                    self.ensure_alive()?;
-                    let report = PublishedDiagnostics::new(
-                        None,
-                        0,
-                        full.full_document_diagnostic_report.items,
-                    );
-                    let state = if self.syncs_open_documents() {
-                        "current"
-                    } else {
-                        "unversioned"
-                    };
-                    return Ok(report.report(receipt.version, state));
-                }
-                Err(LspError::Server { code: -32601, .. }) => {}
-                Err(error) => return Err(error),
-                Ok(_) => {
-                    return Err(LspError::Protocol(
-                        "LSP pull diagnostics did not return a full report".into(),
-                    ));
+            let mut retry_delays = POST_SYNC_NAVIGATION_RETRY_DELAYS.iter().copied();
+            loop {
+                let result = self
+                    .request::<_, DocumentDiagnosticReportResult>(
+                        "textDocument/diagnostic",
+                        DocumentDiagnosticParams {
+                            text_document: TextDocumentIdentifier { uri: uri.clone() },
+                            identifier: identifier.clone(),
+                            previous_result_id: None,
+                            work_done_progress_params: WorkDoneProgressParams::default(),
+                            partial_result_params: PartialResultParams::default(),
+                        },
+                    )
+                    .await;
+                match result {
+                    Ok(DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(
+                        full,
+                    ))) => {
+                        self.ensure_alive()?;
+                        let report = PublishedDiagnostics::new(
+                            None,
+                            0,
+                            full.full_document_diagnostic_report.items,
+                        );
+                        let state = if self.syncs_open_documents() {
+                            "current"
+                        } else {
+                            "unversioned"
+                        };
+                        return Ok(report.report(receipt.version, state));
+                    }
+                    Err(LspError::Server { code: -32601, .. }) => break,
+                    Err(error @ LspError::Server { code, .. })
+                        if code == CONTENT_MODIFIED_ERROR_CODE =>
+                    {
+                        let Some(delay) = retry_delays.next() else {
+                            return Err(error);
+                        };
+                        tokio::time::sleep(delay).await;
+                        let current = self.diagnostic_report(uri, receipt.version);
+                        if matches!(current.state, "superseded" | "disconnected") {
+                            return Ok(current);
+                        }
+                    }
+                    Err(error) => return Err(error),
+                    Ok(_) => {
+                        return Err(LspError::Protocol(
+                            "LSP pull diagnostics did not return a full report".into(),
+                        ));
+                    }
                 }
             }
         }

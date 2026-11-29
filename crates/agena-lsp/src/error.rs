@@ -40,6 +40,10 @@ pub enum LspError {
     NotInitialized,
     #[error("unknown LSP server: {0}")]
     UnknownServer(String),
+    #[error(
+        "LSP server `{server}` executable `{command}` was not found in PATH; install `{command}` or configure `agena.lsp.servers.{server}.process.command`"
+    )]
+    ExecutableNotFound { server: String, command: String },
 }
 
 impl LspError {

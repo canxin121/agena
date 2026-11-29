@@ -309,3 +309,68 @@ async fn accepts_pull_diagnostics_on_the_synchronized_version() {
         ("current", version, 0)
     );
 }
+
+#[tokio::test]
+async fn retries_pull_diagnostics_and_document_symbols_on_content_modified() {
+    let mut peer = Peer::new();
+    peer.initialize(json!({
+        "textDocumentSync": 1,
+        "documentSymbolProvider": true,
+        "diagnosticProvider": {"identifier": "test", "interFileDependencies": false, "workspaceDiagnostics": false},
+    }))
+    .await
+    .unwrap();
+    let uri: Uri = "file:///project/file.rs".parse().unwrap();
+    let receipt = peer
+        .client
+        .sync_document_with_receipt(uri.clone(), "fn main() {}".into(), "rust")
+        .await
+        .unwrap();
+    assert_eq!(peer.next().await["method"], "textDocument/didOpen");
+
+    let client = Arc::clone(&peer.client);
+    let diag_uri = uri.clone();
+    let pull = tokio::spawn(async move {
+        client
+            .document_diagnostics(&diag_uri, receipt, Duration::from_secs(1))
+            .await
+    });
+    let first = peer.next().await;
+    assert_eq!(first["method"], "textDocument/diagnostic");
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "id": first["id"],
+        "error": {"code": CONTENT_MODIFIED_ERROR_CODE, "message": "content modified"}
+    }));
+    let second = peer.next().await;
+    assert_eq!(second["method"], "textDocument/diagnostic");
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "id": second["id"],
+        "result": {"kind": "full", "items": []}
+    }));
+    let report = pull.await.unwrap().unwrap();
+    assert_eq!(report.state, "current");
+
+    let client = Arc::clone(&peer.client);
+    let symbols = tokio::spawn(async move {
+        client
+            .document_symbols_after_sync(uri, DocumentSyncStatus::Unchanged)
+            .await
+    });
+    let first = peer.next().await;
+    assert_eq!(first["method"], "textDocument/documentSymbol");
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "id": first["id"],
+        "error": {"code": CONTENT_MODIFIED_ERROR_CODE, "message": "content modified"}
+    }));
+    let second = peer.next().await;
+    assert_eq!(second["method"], "textDocument/documentSymbol");
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "id": second["id"],
+        "result": []
+    }));
+    assert!(symbols.await.unwrap().unwrap().is_some());
+}

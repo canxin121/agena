@@ -396,19 +396,23 @@ pub(super) async fn diagnostics_for(
         },
         None,
         |client, uri, receipt| async move {
-            client
+            let report = client
                 .document_diagnostics(&uri, receipt, PUSH_DIAGNOSTIC_WAIT)
-                .await
+                .await?;
+            let disconnect_reason = (report.state == "disconnected")
+                .then(|| client.close_reason())
+                .flatten();
+            Ok((report, disconnect_reason))
         },
     )
     .await?;
-    Ok(LspDiagnosticResult::from_report(
-        executor,
-        &response.path,
-        response.value,
-        response.source,
-        budget,
-    ))
+    let (report, disconnect_reason) = response.value;
+    let mut result =
+        LspDiagnosticResult::from_report(executor, &response.path, report, response.source, budget);
+    if result.state == "disconnected" && result.error.is_none() {
+        result.error = disconnect_reason.map(|reason| preview(&reason, 512).to_owned());
+    }
+    Ok(result)
 }
 
 pub(super) async fn execute_diagnostics_many_async(
@@ -505,7 +509,9 @@ pub(super) async fn execute_symbols_async(
                     .await?;
                 Ok(workspace_symbols(executor, symbols))
             } else {
-                let symbols = client.document_symbols(uri.clone()).await?;
+                let symbols = client
+                    .document_symbols_after_sync(uri.clone(), receipt.status)
+                    .await?;
                 Ok(document_symbols(executor, &uri, symbols))
             }
         },
@@ -755,17 +761,21 @@ fn language_id_for_path(path: &Path, spec: &agena_lsp::LspServerSpec) -> String 
     }
     match ext.as_str() {
         "rs" => "rust",
-        "py" | "pyi" => "python",
+        "py" | "pyi" | "pyw" => "python",
         "ts" | "mts" | "cts" => "typescript",
         "tsx" => "typescriptreact",
         "js" | "mjs" | "cjs" => "javascript",
         "jsx" => "javascriptreact",
         "rb" => "ruby",
+        "cs" => "csharp",
+        "kt" | "kts" => "kotlin",
         "c" | "h" => "c",
         "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => "cpp",
         "yaml" | "yml" => "yaml",
         "md" | "markdown" => "markdown",
-        "sh" | "bash" => "shellscript",
+        "sh" | "bash" | "zsh" => "shellscript",
+        "ps1" => "powershell",
+        "tex" => "latex",
         "" => "plaintext",
         other => other,
     }
@@ -841,6 +851,7 @@ pub(super) async fn connection_for_target(
                     std::io::Error::new(std::io::ErrorKind::PermissionDenied, error)
                 })?;
         sandbox.private_build_cache = true;
+        sandbox.inherit_path_runtimes = true;
         Ok((sandbox, lsp_cache_scope(&scoped, root)))
     });
     let folder = folder

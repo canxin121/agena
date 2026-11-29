@@ -1,14 +1,12 @@
 //! Presentation state and reduction for interactive user-input overlays.
 
-use agena_tui_components::text::sanitize_terminal_text as sanitize_display_text;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crossterm::event::KeyEvent;
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 
 use crate::keymap::{KeyAction, KeyContext, resolve};
 use agena_tui_components::{Editor, QuestionFlowState};
-use tui_markdown::from_str as markdown_to_text;
 
 pub use agena_tui_components::QuestionFlowScreen;
 
@@ -1096,21 +1094,5 @@ fn preferred_option_row(
 
 /// Shared sanitized Markdown lines for user input, plans and temporary answers.
 pub fn markdown_lines(markdown: &str) -> Vec<Line<'static>> {
-    let markdown = markdown.trim();
-    if markdown.is_empty() {
-        return vec![Line::from("")];
-    }
-    let rendered = markdown_to_text(markdown);
-    rendered
-        .lines
-        .into_iter()
-        .map(|line| {
-            Line::from(
-                line.spans
-                    .into_iter()
-                    .map(|span| Span::styled(sanitize_display_text(&span.content), span.style))
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .collect()
+    crate::markdown::render_compact_markdown_lines(markdown)
 }

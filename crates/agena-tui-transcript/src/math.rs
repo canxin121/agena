@@ -1046,9 +1046,8 @@ enum InlineItem {
 }
 
 fn inline_markdown_plain_text(source: &str) -> String {
-    let rendered = tui_markdown::from_str(source);
+    let rendered = agena_tui::markdown::render_compact_markdown_lines(source);
     rendered
-        .lines
         .iter()
         .map(agena_tui_components::line_plain_text)
         .collect::<Vec<_>>()

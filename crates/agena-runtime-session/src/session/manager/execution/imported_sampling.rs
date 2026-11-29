@@ -2,16 +2,28 @@ use super::*;
 use crate::provider::{
     ModelAttemptHooks, ModelAttemptObserver, ModelAttemptOutcome, ModelAttemptStatus,
 };
+use agena_domain::agent_teams::AgentTeamBudgetSnapshot;
 use agena_plugin_host::sdk::{
     HookSubscription, ImportedModelAttemptInput, ImportedModelAttemptOutcome,
     ImportedModelAttemptStatus, ImportedModelTokenUsage, ImportedSamplingKind,
 };
 use agena_provider::{BillableUsageItem, CompletionUsage};
-use agena_runtime_config::CodexRolloutBudgetAction;
+use agena_runtime_config::BudgetExceedAction;
 
-pub(super) enum CodexRolloutBudgetDecision {
+#[derive(Debug, Clone, Copy, Default)]
+pub(in crate::session::manager) struct TreeBudgetUsage {
+    pub tokens: u64,
+    pub cost_microusd: u64,
+    pub rollout_units: f64,
+}
+
+pub(in crate::session::manager) enum SessionTreeBudgetDecision {
     Allow,
-    Pause(String),
+    Pause {
+        kind: &'static str,
+        title: &'static str,
+        reason: String,
+    },
     Block(String),
 }
 
@@ -26,7 +38,39 @@ struct ImportedSamplingObserver {
     agent_type: Option<String>,
     dispatch_before: bool,
     dispatch_after: bool,
-    rollout_budgets: Option<Arc<parking_lot::Mutex<HashMap<SessionId, f64>>>>,
+    tree_budgets: Option<Arc<parking_lot::Mutex<HashMap<SessionId, TreeBudgetUsage>>>>,
+}
+
+fn subagent_budget_exceeded_reason(
+    budget: &agena_runtime_config::SubagentBudgetConfig,
+    used: TreeBudgetUsage,
+) -> Option<String> {
+    if let Some(max_tokens) = budget.max_tree_tokens
+        && used.tokens >= max_tokens
+    {
+        return Some(format!(
+            "Session tree token budget reached ({}/{max_tokens} tokens)",
+            used.tokens
+        ));
+    }
+    if let Some(max_cost) = budget.max_tree_cost_microusd
+        && used.cost_microusd >= max_cost
+    {
+        return Some(format!(
+            "Session tree cost budget reached (${:.4}/${:.4})",
+            used.cost_microusd as f64 / 1_000_000.0,
+            max_cost as f64 / 1_000_000.0
+        ));
+    }
+    if let Some(max_units) = budget.max_rollout_units
+        && used.rollout_units >= max_units
+    {
+        return Some(format!(
+            "Session tree rollout budget reached ({:.2}/{max_units:.2} units)",
+            used.rollout_units
+        ));
+    }
+    None
 }
 
 impl SessionManager {
@@ -37,54 +81,181 @@ impl SessionManager {
         }
     }
 
-    pub(super) fn codex_rollout_budget_used(&self, root_session: SessionId) -> f64 {
-        self.codex_rollout_budgets
+    pub(in crate::session::manager) fn session_tree_budget_usage(
+        &self,
+        root_session: SessionId,
+    ) -> TreeBudgetUsage {
+        self.session_tree_budgets
             .lock()
             .get(&root_session)
             .copied()
-            .unwrap_or(0.0)
+            .unwrap_or_default()
     }
 
-    pub(super) async fn check_codex_rollout_budget(
+    pub(in crate::session::manager) async fn check_session_tree_budget(
         &self,
         session: SessionId,
         config: &RuntimeSessionManagerConfig,
-    ) -> CodexRolloutBudgetDecision {
-        let Some(budget) = config.codex_rollout_budget.as_ref() else {
-            return CodexRolloutBudgetDecision::Allow;
-        };
-        let Some(max_units) = budget.max_units else {
-            return CodexRolloutBudgetDecision::Allow;
-        };
+    ) -> SessionTreeBudgetDecision {
+        let has_native = config
+            .subagent_budget
+            .as_ref()
+            .is_some_and(agena_runtime_config::SubagentBudgetConfig::has_cumulative_limit);
+        let has_codex = config
+            .codex_rollout_budget
+            .as_ref()
+            .and_then(|b| b.max_units)
+            .is_some();
+        if !has_native && !has_codex {
+            return SessionTreeBudgetDecision::Allow;
+        }
         let root = self.root_session_id(session).await;
-        let used = self.codex_rollout_budget_used(root);
-        if used < max_units {
-            return CodexRolloutBudgetDecision::Allow;
+        let used = self.session_tree_budget_usage(root);
+
+        if let Some(budget) = config.subagent_budget.as_ref()
+            && let Some(reason) = subagent_budget_exceeded_reason(budget, used)
+        {
+            match budget.on_exceed {
+                BudgetExceedAction::Block => return SessionTreeBudgetDecision::Block(reason),
+                BudgetExceedAction::Pause => {
+                    return SessionTreeBudgetDecision::Pause {
+                        kind: "session_tree_budget_paused",
+                        title: "Session tree budget paused",
+                        reason: format!("{reason}; execution paused"),
+                    };
+                }
+                BudgetExceedAction::ThrottleSubagents => {}
+            }
         }
-        match budget.on_exceed {
-            CodexRolloutBudgetAction::Block => CodexRolloutBudgetDecision::Block(format!(
-                "Codex rollout budget exceeded ({used:.2}/{max_units:.2} units)"
-            )),
-            CodexRolloutBudgetAction::Pause => CodexRolloutBudgetDecision::Pause(format!(
-                "Codex rollout budget reached ({used:.2}/{max_units:.2} units); execution paused"
-            )),
-            CodexRolloutBudgetAction::ThrottleSubagents => CodexRolloutBudgetDecision::Allow,
+
+        if let Some(budget) = config.codex_rollout_budget.as_ref()
+            && let Some(max_units) = budget.max_units
+            && used.rollout_units >= max_units
+        {
+            match budget.on_exceed {
+                BudgetExceedAction::Block => {
+                    return SessionTreeBudgetDecision::Block(format!(
+                        "Codex rollout budget exceeded ({:.2}/{max_units:.2} units)",
+                        used.rollout_units
+                    ));
+                }
+                BudgetExceedAction::Pause => {
+                    return SessionTreeBudgetDecision::Pause {
+                        kind: "codex_rollout_budget_paused",
+                        title: "Codex rollout budget paused",
+                        reason: format!(
+                            "Codex rollout budget reached ({:.2}/{max_units:.2} units); execution paused",
+                            used.rollout_units
+                        ),
+                    };
+                }
+                BudgetExceedAction::ThrottleSubagents => {}
+            }
         }
+
+        SessionTreeBudgetDecision::Allow
     }
 
-    pub(in crate::session::manager) async fn codex_subagent_cap(
+    pub(in crate::session::manager) async fn subagent_concurrency_limit(
         &self,
         session: SessionId,
         config: &RuntimeSessionManagerConfig,
-    ) -> Option<usize> {
-        let budget = config.codex_rollout_budget.as_ref()?;
-        let max_units = budget.max_units?;
-        if budget.on_exceed != CodexRolloutBudgetAction::ThrottleSubagents {
+    ) -> Option<(usize, String)> {
+        let mut effective: Option<(usize, String)> = None;
+        let mut tighten = |cap: usize, reason: String| {
+            let cap = cap.max(1);
+            match &effective {
+                Some((existing, _)) if *existing <= cap => {}
+                _ => effective = Some((cap, reason)),
+            }
+        };
+
+        if let Some(budget) = config.subagent_budget.as_ref()
+            && let Some(cap) = budget.max_active_subagents
+        {
+            tighten(
+                cap,
+                format!(
+                    "subagent concurrency limit reached (at most {cap} active subagents configured by session.subagent_budget.max_active_subagents)"
+                ),
+            );
+        }
+
+        let needs_usage = config.subagent_budget.as_ref().is_some_and(|b| {
+            b.on_exceed == BudgetExceedAction::ThrottleSubagents && b.has_cumulative_limit()
+        }) || config.codex_rollout_budget.as_ref().is_some_and(|b| {
+            b.on_exceed == BudgetExceedAction::ThrottleSubagents && b.max_units.is_some()
+        });
+        if needs_usage {
+            let root = self.root_session_id(session).await;
+            let used = self.session_tree_budget_usage(root);
+
+            if let Some(budget) = config.subagent_budget.as_ref()
+                && budget.on_exceed == BudgetExceedAction::ThrottleSubagents
+                && let Some(exceeded) = subagent_budget_exceeded_reason(budget, used)
+            {
+                let cap = budget.throttled_concurrency_cap.unwrap_or(1).max(1);
+                tighten(
+                    cap,
+                    format!(
+                        "{exceeded}; subagent concurrency throttled to at most {cap} active agents"
+                    ),
+                );
+            }
+
+            if let Some(budget) = config.codex_rollout_budget.as_ref()
+                && budget.on_exceed == BudgetExceedAction::ThrottleSubagents
+                && let Some(max_units) = budget.max_units
+                && used.rollout_units >= max_units
+            {
+                let cap = budget.subagent_concurrency_cap.unwrap_or(1).max(1);
+                tighten(
+                    cap,
+                    format!(
+                        "Codex rollout budget throttled subagent concurrency to at most {cap} active agents"
+                    ),
+                );
+            }
+        }
+
+        effective
+    }
+
+    pub(in crate::session::manager) async fn session_tree_budget_snapshot(
+        &self,
+        lead: SessionId,
+        active_subagents: usize,
+    ) -> Option<AgentTeamBudgetSnapshot> {
+        let state = self.state_for_session(lead).await.unwrap_or_else(|_| self.state.load_full());
+        let native = state.config.subagent_budget.as_ref();
+        let codex = state.config.codex_rollout_budget.as_ref();
+        if native.is_none() && codex.is_none() {
             return None;
         }
-        let root = self.root_session_id(session).await;
-        let used = self.codex_rollout_budget_used(root);
-        (used >= max_units).then(|| budget.subagent_concurrency_cap.unwrap_or(1).max(1))
+        let root = self.root_session_id(lead).await;
+        let used = self.session_tree_budget_usage(root);
+        let max_rollout_units = native
+            .and_then(|b| b.max_rollout_units)
+            .or_else(|| codex.and_then(|b| b.max_units));
+        let native_exceeded = native.is_some_and(|b| subagent_budget_exceeded_reason(b, used).is_some());
+        let codex_exceeded = codex
+            .and_then(|b| b.max_units)
+            .is_some_and(|max| used.rollout_units >= max);
+        let effective_cap = self
+            .subagent_concurrency_limit(lead, &state.config)
+            .await
+            .map(|(cap, _)| cap);
+        Some(AgentTeamBudgetSnapshot {
+            active_subagents,
+            max_active_subagents: effective_cap,
+            used_tokens: used.tokens,
+            max_tree_tokens: native.and_then(|b| b.max_tree_tokens),
+            used_cost_microusd: used.cost_microusd,
+            max_tree_cost_microusd: native.and_then(|b| b.max_tree_cost_microusd),
+            used_rollout_units: used.rollout_units,
+            max_rollout_units,
+            exceeded: native_exceeded || codex_exceeded,
+        })
     }
 
     pub(super) async fn imported_model_attempt_hooks(
@@ -98,14 +269,20 @@ impl SessionManager {
         let host = executor.plugin_manager();
         let dispatch_before = host.has_subscription(HookSubscription::IMPORTED_MODEL_ATTEMPT_BEFORE);
         let dispatch_after = host.has_subscription(HookSubscription::IMPORTED_MODEL_ATTEMPT_AFTER);
-        let track_rollout = control
+        let track_tree_budget = control
             .state
             .config
             .codex_rollout_budget
             .as_ref()
             .and_then(|budget| budget.max_units)
-            .is_some();
-        if !dispatch_before && !dispatch_after && !track_rollout {
+            .is_some()
+            || control
+                .state
+                .config
+                .subagent_budget
+                .as_ref()
+                .is_some_and(agena_runtime_config::SubagentBudgetConfig::has_cumulative_limit);
+        if !dispatch_before && !dispatch_after && !track_tree_budget {
             return None;
         }
         let session_id = control.session.get();
@@ -136,7 +313,7 @@ impl SessionManager {
             agent_type,
             dispatch_before,
             dispatch_after,
-            rollout_budgets: track_rollout.then(|| Arc::clone(&self.codex_rollout_budgets)),
+            tree_budgets: track_tree_budget.then(|| Arc::clone(&self.session_tree_budgets)),
         })))
     }
 }
@@ -178,6 +355,23 @@ impl ModelAttemptObserver for ImportedSamplingObserver {
         outcome: ModelAttemptOutcome,
     ) -> Option<BillableUsageItem> {
         let completed = matches!(outcome.status, ModelAttemptStatus::Completed);
+        let usage_tokens = outcome
+            .usage
+            .as_ref()
+            .map(CompletionUsage::total_tokens)
+            .unwrap_or(0);
+        let usage_cost_microusd = outcome
+            .usage
+            .as_ref()
+            .map(|usage| {
+                let cost = usage.effective_cost_usd();
+                if cost.is_finite() && cost > 0.0 {
+                    (cost * 1_000_000.0).round() as u64
+                } else {
+                    0
+                }
+            })
+            .unwrap_or(0);
         let usage_rollout_units: f64 = outcome
             .usage
             .as_ref()
@@ -217,7 +411,7 @@ impl ModelAttemptObserver for ImportedSamplingObserver {
         } else {
             Default::default()
         };
-        if let Some(budgets) = &self.rollout_budgets {
+        if let Some(budgets) = &self.tree_budgets {
             let base_units = if usage_rollout_units > 0.0 {
                 usage_rollout_units
             } else if completed {
@@ -232,10 +426,13 @@ impl ModelAttemptObserver for ImportedSamplingObserver {
             } else {
                 0.0
             };
-            let delta = base_units + extra_units;
-            if delta > 0.0 {
+            let delta_units = base_units + extra_units;
+            if usage_tokens > 0 || usage_cost_microusd > 0 || delta_units > 0.0 {
                 let mut map = budgets.lock();
-                *map.entry(self.root_session).or_insert(0.0) += delta;
+                let entry = map.entry(self.root_session).or_default();
+                entry.tokens = entry.tokens.saturating_add(usage_tokens);
+                entry.cost_microusd = entry.cost_microusd.saturating_add(usage_cost_microusd);
+                entry.rollout_units += delta_units;
             }
         }
         (charge.extra_codex_rollout_budget_units > 0.0).then(|| BillableUsageItem {

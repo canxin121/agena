@@ -454,6 +454,10 @@ impl SessionManager {
                                     .to_owned(),
                             ),
                             status: AgentStatus::Running,
+                            worktree_path: config
+                                .worktree
+                                .as_ref()
+                                .map(|wt| wt.path.to_string_lossy().into_owned()),
                         });
                     }
                     Err(KernelError::Conflict(_)) => {}
@@ -474,6 +478,7 @@ impl SessionManager {
                     max_tokens: agent.limits.max_tokens,
                     max_cost_microusd: agent.limits.max_cost_microusd,
                     inherit_parent_context: false,
+                    isolation: None,
                     existing: Some(child),
                     cordis: None,
                 };

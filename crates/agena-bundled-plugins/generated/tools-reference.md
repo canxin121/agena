@@ -402,7 +402,7 @@ Agent communication and delegation.
 
 ### spawn
 
-`agena.agent.spawn` · **Summary**: Delegate a bounded task to a role profile and return its handle immediately. Choose profile from the available subagent catalog: explore for investigation, worker for implementation, reviewer for verification. Omission uses the configured subagent default. The child starts fresh by default. Set inherit_parent_context to include completed parent turns. Final replies are delivered automatically.
+`agena.agent.spawn` · **Summary**: Delegate a bounded task to a role profile and return its handle immediately. Choose profile from the available subagent catalog: explore for investigation, worker for implementation, reviewer for verification. Omission uses the configured subagent default. Set isolation to "worktree" for an isolated Git worktree, or inherit_parent_context to include completed parent turns. Final replies are delivered automatically.
 
 **Tags**: `agent`
 
@@ -413,6 +413,7 @@ Agent communication and delegation.
 | --- | --- | --- | --- | --- |
 | `commands` | `array<string>` | — | `[]` | Command instructions attached to the initial message. |
 | `inherit_parent_context` | `boolean` | — | — | Seed the subagent with the parent's completed turns as of creation. |
+| `isolation` | `AgentIsolation / null` | — | — | Optional workspace isolation mode (`"worktree"` gives this child an isolated Git worktree). |
 | `max_cost_microusd` | `integer / null` | — | — |  |
 | `max_tokens` | `integer / null` | — | — | Per-execution token budget, retained for followup executions. |
 | `name` | `string` | ✓ | — | Unique nonnumeric name: 1–64 lowercase letters, digits or underscores; `parent` and `self` are reserved. |
@@ -479,6 +480,16 @@ Agent communication and delegation.
         }
       },
       "additionalProperties": false
+    },
+    "AgentIsolation": {
+      "description": "Workspace isolation mode requested for a spawned subagent or teammate.",
+      "oneOf": [
+        {
+          "description": "Provision an isolated Git worktree checked out from the parent project repository.",
+          "type": "string",
+          "const": "worktree"
+        }
+      ]
     }
   },
   "required": [
@@ -569,6 +580,18 @@ Agent communication and delegation.
       "description": "Seed the subagent with the parent's completed turns as of creation.",
       "type": "boolean",
       "x-agena-order": "000008"
+    },
+    "isolation": {
+      "description": "Optional workspace isolation mode (`\"worktree\"` gives this child an isolated Git worktree).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentIsolation"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "x-agena-order": "000009"
     }
   },
   "additionalProperties": false,
@@ -29913,7 +29936,7 @@ Native multi-agent team coordination and shared task board.
 
 ### spawn
 
-`agena.team.spawn` · **Summary**: Spawn a named teammate in the active Agent Team using a subagent role profile (explore, worker, reviewer, or custom). Optionally specify a specialty and auto-claim a ready task on launch.
+`agena.team.spawn` · **Summary**: Spawn a named teammate in the active Agent Team using a subagent role profile (explore, worker, reviewer, or custom). Optionally specify a specialty, auto-claim a ready task on launch, or set isolation to "worktree" for an isolated Git worktree.
 
 **Tags**: `agent`
 
@@ -29923,6 +29946,7 @@ Native multi-agent team coordination and shared task board.
 | Parameter | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `inherit_parent_context` | `boolean` | — | — | Seed the teammate with the lead's completed turns as of creation. |
+| `isolation` | `AgentIsolation / null` | — | — | Optional workspace isolation mode (`"worktree"` runs this teammate in an isolated Git worktree to prevent concurrent file conflicts). |
 | `max_cost_microusd` | `integer / null` | — | — |  |
 | `max_tokens` | `integer / null` | — | — |  |
 | `name` | `string` | ✓ | — | Unique nonnumeric teammate name: 1–64 lowercase letters, digits or underscores; `parent`, `lead`, and `self` are reserved. |
@@ -29937,6 +29961,16 @@ Native multi-agent team coordination and shared task board.
 ```json
 {
   "$defs": {
+    "AgentIsolation": {
+      "description": "Workspace isolation mode requested for a spawned subagent or teammate.",
+      "oneOf": [
+        {
+          "description": "Provision an isolated Git worktree checked out from the parent project repository.",
+          "type": "string",
+          "const": "worktree"
+        }
+      ]
+    },
     "AgentModelSelection": {
       "type": "object",
       "properties": {
@@ -30050,6 +30084,18 @@ Native multi-agent team coordination and shared task board.
       "type": "boolean",
       "x-agena-order": "000005"
     },
+    "isolation": {
+      "description": "Optional workspace isolation mode (`\"worktree\"` runs this teammate in an isolated Git worktree to prevent concurrent file conflicts).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentIsolation"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "x-agena-order": "000006"
+    },
     "selection": {
       "anyOf": [
         {
@@ -30059,7 +30105,7 @@ Native multi-agent team coordination and shared task board.
           "type": "null"
         }
       ],
-      "x-agena-order": "000006"
+      "x-agena-order": "000007"
     },
     "timeout_ms": {
       "type": [
@@ -30068,7 +30114,7 @@ Native multi-agent team coordination and shared task board.
       ],
       "format": "uint64",
       "minimum": 1,
-      "x-agena-order": "000007"
+      "x-agena-order": "000008"
     },
     "max_tokens": {
       "type": [
@@ -30077,7 +30123,7 @@ Native multi-agent team coordination and shared task board.
       ],
       "format": "uint64",
       "minimum": 1,
-      "x-agena-order": "000008"
+      "x-agena-order": "000009"
     },
     "max_cost_microusd": {
       "type": [
@@ -30086,7 +30132,7 @@ Native multi-agent team coordination and shared task board.
       ],
       "format": "uint64",
       "minimum": 1,
-      "x-agena-order": "000009"
+      "x-agena-order": "000010"
     }
   },
   "additionalProperties": false,

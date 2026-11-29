@@ -5,6 +5,7 @@ import {
   RiCheckboxCircleLine,
   RiCloseCircleLine,
   RiExternalLinkLine,
+  RiGitBranchLine,
   RiLoader4Line,
   RiLockLine,
   RiRefreshLine,
@@ -91,6 +92,14 @@ function taskStatusLabel(task: AgentTeamTaskView): string {
   }
   const key = map[task.status]
   return key ? t(key) : task.status
+}
+
+function formatMicroUsd(microUsd: number): string {
+  return (microUsd / 1_000_000).toFixed(4)
+}
+
+function formatUnits(value: number): string {
+  return Number.isInteger(value) ? String(value) : value.toFixed(2)
 }
 
 function openMemberSession(member: AgentTeamMemberSnapshot) {
@@ -208,6 +217,64 @@ watch(open, (value) => {
         <p v-if="snapshot.goal" class="whitespace-pre-wrap break-words text-muted-foreground" dir="auto">
           {{ snapshot.goal }}
         </p>
+        <div
+          v-if="snapshot.budget"
+          class="flex flex-wrap items-center gap-1.5 rounded-md border px-2 py-1 text-[11px]"
+          :class="
+            snapshot.budget.exceeded
+              ? 'border-destructive/40 bg-destructive/10 text-destructive'
+              : 'border-border/60 bg-secondary/30 text-muted-foreground'
+          "
+        >
+          <span class="font-medium">{{ t('chat.team.budgetLabel') }}</span>
+          <span
+            v-if="snapshot.budget.max_active_subagents"
+            class="rounded bg-background/80 px-1 py-0.5 font-mono text-[10px]"
+          >
+            {{
+              t('chat.team.budgetActive', {
+                active: snapshot.budget.active_subagents,
+                max: snapshot.budget.max_active_subagents,
+              })
+            }}
+          </span>
+          <span
+            v-if="snapshot.budget.max_tree_tokens"
+            class="rounded bg-background/80 px-1 py-0.5 font-mono text-[10px]"
+          >
+            {{
+              t('chat.team.budgetTokens', {
+                used: snapshot.budget.used_tokens,
+                max: snapshot.budget.max_tree_tokens,
+              })
+            }}
+          </span>
+          <span
+            v-if="snapshot.budget.max_tree_cost_microusd"
+            class="rounded bg-background/80 px-1 py-0.5 font-mono text-[10px]"
+          >
+            {{
+              t('chat.team.budgetCost', {
+                used: formatMicroUsd(snapshot.budget.used_cost_microusd),
+                max: formatMicroUsd(snapshot.budget.max_tree_cost_microusd),
+              })
+            }}
+          </span>
+          <span
+            v-if="snapshot.budget.max_rollout_units"
+            class="rounded bg-background/80 px-1 py-0.5 font-mono text-[10px]"
+          >
+            {{
+              t('chat.team.budgetUnits', {
+                used: formatUnits(snapshot.budget.used_rollout_units),
+                max: formatUnits(snapshot.budget.max_rollout_units),
+              })
+            }}
+          </span>
+          <span v-if="snapshot.budget.exceeded" class="font-medium">
+            {{ t('chat.team.budgetExceeded') }}
+          </span>
+        </div>
       </div>
 
       <section class="space-y-1">
@@ -235,6 +302,14 @@ watch(open, (value) => {
                 </span>
                 <span v-if="member.specialty && !member.is_lead" class="truncate text-[11px] text-muted-foreground">
                   {{ member.specialty }}
+                </span>
+                <span
+                  v-if="member.worktree_path"
+                  class="inline-flex items-center gap-0.5 rounded bg-emerald-500/15 px-1 py-0.5 font-mono text-[10px] text-emerald-700 dark:text-emerald-400"
+                  :title="member.worktree_path"
+                >
+                  <RiGitBranchLine class="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                  {{ t('chat.team.worktree') }}
                 </span>
               </div>
               <div class="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">

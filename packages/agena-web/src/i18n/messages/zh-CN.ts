@@ -1635,6 +1635,13 @@ export default {
       stopMember: '停止该队友',
       disband: '解散团队',
       actionFailed: '更新团队状态失败。',
+      worktree: '独立工作副本',
+      budgetLabel: '预算',
+      budgetExceeded: '已达上限',
+      budgetActive: '活跃 {active}/{max}',
+      budgetTokens: '{used}/{max} Token',
+      budgetCost: '${used}/${max}',
+      budgetUnits: '{used}/{max} 单位',
     },
     sessionWork: {
       backToFiles: '文件列表',

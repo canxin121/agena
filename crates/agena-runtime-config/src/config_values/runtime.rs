@@ -53,13 +53,16 @@ impl Default for ProviderClientVersionSettings {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-/// Action taken when a session tree reaches its configured Codex rollout budget.
-pub enum CodexRolloutBudgetAction {
+/// Action taken when a session tree reaches a configured cumulative budget limit.
+pub enum BudgetExceedAction {
     #[default]
     Block,
     Pause,
     ThrottleSubagents,
 }
+
+/// Backwards-compatible alias for [`BudgetExceedAction`].
+pub type CodexRolloutBudgetAction = BudgetExceedAction;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -84,6 +87,50 @@ impl PartialEq for CodexRolloutBudgetConfig {
 
 impl Eq for CodexRolloutBudgetConfig {}
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+/// Native session-tree budget and concurrency guardrails for subagents and Agent Teams.
+pub struct SubagentBudgetConfig {
+    /// Maximum concurrent running subagents/teammates allowed in one root session tree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_active_subagents: Option<usize>,
+    /// Maximum cumulative total tokens allowed across the root session tree (lead + all subagents).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_tree_tokens: Option<u64>,
+    /// Maximum cumulative estimated cost in micro-USD across the root session tree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_tree_cost_microusd: Option<u64>,
+    /// Maximum cumulative rollout budget units allowed across the root session tree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_rollout_units: Option<f64>,
+    /// Policy enforced once a cumulative tree budget limit is reached.
+    pub on_exceed: BudgetExceedAction,
+    /// Active subagent concurrency cap enforced when `on_exceed` is `throttle_subagents`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub throttled_concurrency_cap: Option<usize>,
+}
+
+impl SubagentBudgetConfig {
+    pub fn has_cumulative_limit(&self) -> bool {
+        self.max_tree_tokens.is_some()
+            || self.max_tree_cost_microusd.is_some()
+            || self.max_rollout_units.is_some()
+    }
+}
+
+impl PartialEq for SubagentBudgetConfig {
+    fn eq(&self, other: &Self) -> bool {
+        self.max_active_subagents == other.max_active_subagents
+            && self.max_tree_tokens == other.max_tree_tokens
+            && self.max_tree_cost_microusd == other.max_tree_cost_microusd
+            && self.max_rollout_units.map(f64::to_bits) == other.max_rollout_units.map(f64::to_bits)
+            && self.on_exceed == other.on_exceed
+            && self.throttled_concurrency_cap == other.throttled_concurrency_cap
+    }
+}
+
+impl Eq for SubagentBudgetConfig {}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 /// Resolved session configuration.
@@ -97,6 +144,9 @@ pub struct SessionConfig {
     /// Optional Codex rollout budget cap and scheduling action.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codex_rollout_budget: Option<CodexRolloutBudgetConfig>,
+    /// Native session-tree subagent/team budget and concurrency guardrails.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagent_budget: Option<SubagentBudgetConfig>,
 }
 
 /// Automatic title scheduling, counted in user messages rather than model turns.

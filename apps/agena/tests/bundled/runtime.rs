@@ -674,6 +674,7 @@ async fn agent_runs_messages_follows_up_and_cancels_a_real_child() -> TestResult
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn team_coordinates_members_tasks_messaging_and_survives_restart() -> TestResult {
     super::fixture_without_memory()
+        .env("AGENA_SANDBOX", "disabled")
         .expect_plugin("agena.team")
         .run(|case| async move {
             let user = case.user().new_session().await?;
@@ -1035,6 +1036,261 @@ async fn team_coordinates_members_tasks_messaging_and_survives_restart() -> Test
                     .as_deref()
                     .is_some_and(|goal| goal.contains("All deliverables verified"))
             );
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn team_worktree_isolation_and_subagent_budget_guardrails() -> TestResult {
+    super::fixture_without_memory()
+        .env("AGENA_SANDBOX", "disabled")
+        .expect_plugin("agena.team")
+        .workspace_config(json!({
+            "session": {
+                "subagent_budget": {
+                    "max_active_subagents": 1,
+                    "max_tree_tokens": 2000,
+                    "on_exceed": "throttle_subagents",
+                    "throttled_concurrency_cap": 1
+                }
+            }
+        }))
+        .run(|case| async move {
+            let git = |args: &[&str]| -> Result<()> {
+                let output = std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(case.workspace())
+                    .output()?;
+                ensure!(
+                    output.status.success(),
+                    "git {args:?}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                Ok(())
+            };
+            git(&["init", "-q"])?;
+            tokio::fs::write(case.workspace().join("tracked.txt"), "base-checkout\n").await?;
+            git(&["add", "tracked.txt"])?;
+            git(&[
+                "-c",
+                "user.name=Team Worktree Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "initial",
+            ])?;
+
+            let user = case.user().new_session().await?;
+            allow_permissions(&user).await?;
+            let model = case.model();
+
+            let lead_create = model
+                .expect(RequestMatch::user_text("worktree-budget-start"))
+                .reply(Reply::tool_call(
+                    "call_wt_team_create",
+                    "team.create",
+                    json!({
+                        "name": "isolated-squad",
+                        "goal": "Edit safely in isolated worktrees"
+                    }),
+                ));
+
+            let lead_spawn_a = model
+                .expect(RequestMatch::tool_output("call_wt_team_create"))
+                .after(&lead_create)
+                .check(|request| model_tool_succeeded(request, "call_wt_team_create"))
+                .reply(Reply::tool_call(
+                    "call_wt_spawn_a",
+                    "team.spawn",
+                    json!({
+                        "name": "editor_a",
+                        "profile": "worker",
+                        "specialty": "isolated-edits",
+                        "isolation": "worktree",
+                        "prompt": "editor-a-worktree-start",
+                        "timeout_ms": 60000
+                    }),
+                ));
+
+            let editor_a_wait = model
+                .expect(RequestMatch::user_text("editor-a-worktree-start"))
+                .reply(Reply::tool_call(
+                    "call_editor_a_wait",
+                    "team.wait",
+                    json!({"timeout_ms": 30000}),
+                ));
+
+            let editor_a_write = model
+                .expect(RequestMatch::tool_output("call_editor_a_wait"))
+                .after(&editor_a_wait)
+                .check(|request| {
+                    model_tool_succeeded(request, "call_editor_a_wait")?;
+                    ensure!(request.body.to_string().contains("proceed-worktree-write"));
+                    Ok(())
+                })
+                .reply(Reply::tool_call(
+                    "call_editor_a_write",
+                    "fs.write",
+                    json!({
+                        "path": "isolated.txt",
+                        "content": "written-only-in-worktree\n"
+                    }),
+                ));
+
+            model
+                .expect(RequestMatch::tool_output("call_editor_a_write"))
+                .after(&editor_a_write)
+                .check(|request| model_tool_succeeded(request, "call_editor_a_write"))
+                .reply(
+                    Reply::text("editor-a-worktree-done")
+                        .usage(agena_testkit::Usage::tokens(1500, 1000)),
+                );
+
+            let lead_spawn_b_capped = model
+                .expect(RequestMatch::tool_output("call_wt_spawn_a"))
+                .after(&lead_spawn_a)
+                .check(|request| model_tool_succeeded(request, "call_wt_spawn_a"))
+                .reply(Reply::tool_call(
+                    "call_wt_spawn_b_capped",
+                    "team.spawn",
+                    json!({
+                        "name": "editor_b",
+                        "profile": "worker",
+                        "isolation": "worktree",
+                        "prompt": "editor-b-must-be-capped",
+                        "timeout_ms": 60000
+                    }),
+                ));
+
+            let lead_wake_a = model
+                .expect(RequestMatch::tool_output("call_wt_spawn_b_capped"))
+                .after(&lead_spawn_b_capped)
+                .check(|request| {
+                    let text = request
+                        .tool_output_text("call_wt_spawn_b_capped")
+                        .context("missing call_wt_spawn_b_capped output")?;
+                    let envelope: Value = serde_json::from_str(&text)?;
+                    ensure!(
+                        envelope["phase"] != "succeeded",
+                        "second concurrent teammate must be capped by max_active_subagents: {envelope}"
+                    );
+                    ensure!(
+                        text.contains("max_active_subagents"),
+                        "expected max_active_subagents error detail, got: {text}"
+                    );
+                    Ok(())
+                })
+                .reply(Reply::tool_call(
+                    "call_wt_wake_a",
+                    "team.message",
+                    json!({
+                        "to": "editor_a",
+                        "message": "proceed-worktree-write"
+                    }),
+                ));
+
+            model
+                .expect(RequestMatch::tool_output("call_wt_wake_a"))
+                .after(&lead_wake_a)
+                .check(|request| model_tool_succeeded(request, "call_wt_wake_a"))
+                .reply(Reply::text("lead-worktree-turn-complete"));
+
+            let run = user.send("worktree-budget-start").await?;
+            let result = run.wait_settled().await?;
+            result.assert_succeeded()?;
+            result.assert_assistant_text("lead-worktree-turn-complete")?;
+
+            let mid_team = user
+                .client()
+                .session_team(user.id())
+                .await?
+                .team
+                .context("team snapshot after turn 1")?;
+            let editor_a_id = mid_team
+                .members
+                .iter()
+                .find(|m| m.name == "editor_a")
+                .map(|m| m.agent_id)
+                .context("editor_a member in snapshot")?;
+            let editor_a = case.user().attach_session(editor_a_id).await?;
+            editor_a
+                .wait_state("editor_a settles completed", |state| {
+                    state.session.agent_status == Some(AgentStatus::Completed)
+                })
+                .await?;
+
+            let team = user
+                .client()
+                .session_team(user.id())
+                .await?
+                .team
+                .context("final team snapshot")?;
+            let editor_member = team
+                .members
+                .iter()
+                .find(|m| m.name == "editor_a")
+                .context("editor_a in final snapshot")?;
+            let wt_path = editor_member
+                .worktree_path
+                .as_deref()
+                .context("modified teammate worktree must be retained and reported")?;
+            ensure!(
+                std::path::Path::new(wt_path) != case.workspace(),
+                "worktree path must be isolated from main workspace"
+            );
+            ensure!(
+                std::path::Path::new(wt_path).join("isolated.txt").exists(),
+                "teammate write must exist inside its isolated worktree: {wt_path}"
+            );
+            ensure!(
+                !case.workspace().join("isolated.txt").exists(),
+                "teammate worktree write must not pollute the parent workspace"
+            );
+
+            let budget = team
+                .budget
+                .as_ref()
+                .context("session.subagent_budget snapshot must be reported")?;
+            ensure!(budget.active_subagents == 0);
+            ensure!(budget.max_active_subagents == Some(1));
+            ensure!(
+                budget.used_tokens >= 2500,
+                "expected >= 2500 tree tokens, got {}",
+                budget.used_tokens
+            );
+            ensure!(budget.max_tree_tokens == Some(2000));
+            ensure!(budget.exceeded);
+
+            // Switch native subagent_budget on_exceed to `block` and verify the next turn is blocked.
+            case.settings()
+                .set(
+                    agena_testkit::SettingsLayer::Workspace,
+                    "session.subagent_budget",
+                    json!({
+                        "max_active_subagents": 1,
+                        "max_tree_tokens": 2000,
+                        "on_exceed": "block"
+                    }),
+                    agena_testkit::EditOptions::default(),
+                )
+                .await?
+                .require_success()?;
+            case.settings().reload_and_wait().await?;
+            case.settings()
+                .with_timeout(Duration::from_secs(20))
+                .wait_loaded("/config/session/subagent_budget/on_exceed", json!("block"))
+                .await?;
+            let blocked = user
+                .send("blocked-by-native-subagent-budget")
+                .await?
+                .wait_settled()
+                .await?;
+            blocked.assert_failed()?;
 
             Ok(())
         })

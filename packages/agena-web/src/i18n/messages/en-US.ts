@@ -1664,6 +1664,13 @@ export default {
       stopMember: 'Stop teammate',
       disband: 'Disband',
       actionFailed: 'Could not update team state.',
+      worktree: 'Worktree',
+      budgetLabel: 'Budget',
+      budgetExceeded: 'Limit reached',
+      budgetActive: 'Active {active}/{max}',
+      budgetTokens: '{used}/{max} tokens',
+      budgetCost: '${used}/${max}',
+      budgetUnits: '{used}/{max} units',
     },
     sessionWork: {
       backToFiles: 'Back to files',

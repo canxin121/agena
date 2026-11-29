@@ -77,6 +77,8 @@ pub struct AgentTeamMemberSnapshot {
     pub profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub specialty: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
     pub status: String,
     #[serde(default)]
     pub active_tasks: usize,
@@ -84,6 +86,40 @@ pub struct AgentTeamMemberSnapshot {
     pub completed_tasks: usize,
     pub joined_at_ms: i64,
 }
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct AgentTeamBudgetSnapshot {
+    pub active_subagents: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_active_subagents: Option<usize>,
+    pub used_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tree_tokens: Option<u64>,
+    pub used_cost_microusd: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tree_cost_microusd: Option<u64>,
+    #[serde(default)]
+    pub used_rollout_units: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rollout_units: Option<f64>,
+    pub exceeded: bool,
+}
+
+impl PartialEq for AgentTeamBudgetSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.active_subagents == other.active_subagents
+            && self.max_active_subagents == other.max_active_subagents
+            && self.used_tokens == other.used_tokens
+            && self.max_tree_tokens == other.max_tree_tokens
+            && self.used_cost_microusd == other.used_cost_microusd
+            && self.max_tree_cost_microusd == other.max_tree_cost_microusd
+            && self.used_rollout_units.to_bits() == other.used_rollout_units.to_bits()
+            && self.max_rollout_units.map(f64::to_bits) == other.max_rollout_units.map(f64::to_bits)
+            && self.exceeded == other.exceeded
+    }
+}
+
+impl Eq for AgentTeamBudgetSnapshot {}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentTeamTaskCounts {
@@ -110,6 +146,8 @@ pub struct AgentTeamSnapshot {
     pub task_counts: AgentTeamTaskCounts,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<AgentTeamTaskView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<AgentTeamBudgetSnapshot>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

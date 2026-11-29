@@ -2165,6 +2165,13 @@ export default {
       stopMember: 'Arrêter le coéquipier',
       disband: 'Dissoudre',
       actionFailed: 'Impossible de mettre à jour l’état de l’équipe.',
+      worktree: 'Worktree',
+      budgetLabel: 'Budget',
+      budgetExceeded: 'Limite atteinte',
+      budgetActive: 'Actifs {active}/{max}',
+      budgetTokens: '{used}/{max} jetons',
+      budgetCost: '${used}/${max}',
+      budgetUnits: '{used}/{max} unités',
     },
     sessionWork: {
       backToFiles: 'Retour aux fichiers',

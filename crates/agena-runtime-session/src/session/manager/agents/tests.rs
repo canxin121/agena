@@ -647,6 +647,7 @@ async fn a_direct_turn_queued_after_delegation_waits_for_exactly_one_previous_se
             max_tokens: None,
             max_cost_microusd: None,
             inherit_parent_context: false,
+            isolation: None,
             existing: Some(fixture.child),
             cordis: None,
         })
@@ -710,6 +711,7 @@ async fn denied_subagent_launch_settles_failed_without_running_a_model() {
             max_tokens: None,
             max_cost_microusd: None,
             inherit_parent_context: false,
+            isolation: None,
             existing: Some(fixture.child),
             cordis: None,
         })
@@ -798,6 +800,7 @@ async fn delegated_profile_keeps_the_parent_permission_ceiling() {
                 max_tokens: None,
                 max_cost_microusd: None,
                 inherit_parent_context: false,
+                isolation: None,
             },
         )
         .await
@@ -918,6 +921,7 @@ async fn delegated_profile_freezes_parent_permissions_under_a_wider_ceiling() {
                 max_tokens: None,
                 max_cost_microusd: None,
                 inherit_parent_context: false,
+                isolation: None,
             },
         )
         .await
@@ -1025,6 +1029,7 @@ fn role_spawn(name: &str, profile: Option<&str>) -> AgentSpawnRequest {
         max_tokens: None,
         max_cost_microusd: None,
         inherit_parent_context: false,
+        isolation: None,
     }
 }
 

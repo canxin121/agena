@@ -1495,6 +1495,13 @@ export default {
       stopMember: 'إيقاف الزميل',
       disband: 'حل الفريق',
       actionFailed: 'تعذر تحديث حالة الفريق.',
+      worktree: 'نسخة عمل معزولة',
+      budgetLabel: 'الميزانية',
+      budgetExceeded: 'تم بلوغ الحد',
+      budgetActive: 'النشطون {active}/{max}',
+      budgetTokens: '{used}/{max} رمز',
+      budgetCost: '${used}/${max}',
+      budgetUnits: '{used}/{max} وحدة',
     },
     sessionWork: {
       backToFiles: 'العودة إلى الملفات',

@@ -232,6 +232,7 @@ impl Request {
                 max_tokens: None,
                 max_cost_microusd: None,
                 inherit_parent_context: provider == SubagentProvider::Fork,
+                isolation: None,
             },
             label: self.label,
             reserved_id: self.child_id,

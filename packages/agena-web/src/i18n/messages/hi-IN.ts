@@ -2442,6 +2442,13 @@ export default {
       stopMember: 'साथी रोकें',
       disband: 'भंग करें',
       actionFailed: 'टीम की स्थिति अपडेट नहीं हो सकी।',
+      worktree: 'वर्कट्री',
+      budgetLabel: 'बजट',
+      budgetExceeded: 'सीमा पूरी',
+      budgetActive: 'सक्रिय {active}/{max}',
+      budgetTokens: '{used}/{max} टोकन',
+      budgetCost: '${used}/${max}',
+      budgetUnits: '{used}/{max} इकाइयाँ',
     },
     sessionWork: {
       backToFiles: 'फ़ाइलों पर वापस जाएँ',

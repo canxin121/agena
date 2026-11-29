@@ -1418,6 +1418,14 @@ pub struct AskUserResponse {
 
 // ---------------- agents ----------------
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+/// Workspace isolation mode requested for a spawned subagent or teammate.
+pub enum AgentIsolation {
+    /// Provision an isolated Git worktree checked out from the parent project repository.
+    Worktree,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[input(
     trim("name", "prompt"),
@@ -1451,6 +1459,9 @@ pub struct AgentSpawnRequest {
     /// Seed the subagent with the parent's completed turns as of creation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inherit_parent_context: bool,
+    /// Optional workspace isolation mode (`"worktree"` gives this child an isolated Git worktree).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<AgentIsolation>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema, PartialEq, Eq)]
@@ -1473,6 +1484,9 @@ pub struct AgentHandle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     pub status: agena_domain::AgentStatus,
+    /// Isolated Git worktree path when the child runs with worktree isolation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
@@ -1596,6 +1610,9 @@ pub struct AgentTeamSpawnRequest {
     /// Seed the teammate with the lead's completed turns as of creation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inherit_parent_context: bool,
+    /// Optional workspace isolation mode (`"worktree"` runs this teammate in an isolated Git worktree to prevent concurrent file conflicts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<AgentIsolation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<AgentModelSelection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2556,7 +2573,39 @@ mod agent_profile_contract_tests {
         }))
         .unwrap();
         assert!(handle.profile.is_none());
+        assert!(handle.worktree_path.is_none());
         handle.profile = Some("explore".into());
-        assert_eq!(serde_json::to_value(handle).unwrap()["profile"], "explore");
+        handle.worktree_path = Some("/tmp/wt/research".into());
+        let encoded = serde_json::to_value(handle).unwrap();
+        assert_eq!(encoded["profile"], "explore");
+        assert_eq!(encoded["worktree_path"], "/tmp/wt/research");
+    }
+
+    #[test]
+    fn agent_and_team_spawn_accept_optional_worktree_isolation() {
+        use super::{AgentIsolation, AgentTeamSpawnRequest};
+
+        let agent: AgentSpawnRequest = serde_json::from_value(serde_json::json!({
+            "name": "editor",
+            "prompt": "Patch in worktree",
+            "isolation": "worktree"
+        }))
+        .unwrap();
+        assert_eq!(agent.isolation, Some(AgentIsolation::Worktree));
+
+        let team: AgentTeamSpawnRequest = serde_json::from_value(serde_json::json!({
+            "name": "editor",
+            "prompt": "Patch in worktree",
+            "isolation": "worktree"
+        }))
+        .unwrap();
+        assert_eq!(team.isolation, Some(AgentIsolation::Worktree));
+
+        let legacy: AgentTeamSpawnRequest = serde_json::from_value(serde_json::json!({
+            "name": "editor",
+            "prompt": "Patch in workspace"
+        }))
+        .unwrap();
+        assert!(legacy.isolation.is_none());
     }
 }

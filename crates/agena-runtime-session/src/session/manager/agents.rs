@@ -35,6 +35,7 @@ struct AgentLaunch {
     max_tokens: Option<u64>,
     max_cost_microusd: Option<u64>,
     inherit_parent_context: bool,
+    isolation: Option<agena_plugin_host::sdk::host_api::AgentIsolation>,
     existing: Option<SessionId>,
     cordis: Option<cordis::Launch>,
 }
@@ -63,6 +64,7 @@ impl AgentLaunch {
             max_tokens: request.max_tokens,
             max_cost_microusd: request.max_cost_microusd,
             inherit_parent_context: request.inherit_parent_context,
+            isolation: request.isolation,
             existing: None,
             cordis: None,
         }
@@ -421,10 +423,11 @@ impl SessionManager {
                         )));
                     }
                 }
-                let codex_cap = self
-                    .codex_subagent_cap(parent_session, &state.config)
-                    .await;
-                let limit = codex_cap
+                let budget_cap = self
+                    .subagent_concurrency_limit(parent_session, &state.config)
+                    .await
+                    .map(|(cap, _)| cap);
+                let limit = budget_cap
                     .map(|cap| cordis.max_active_children.min(cap as u64))
                     .unwrap_or(cordis.max_active_children);
                 if self.cordis_active_agent_count(root).await? >= limit {
@@ -434,12 +437,6 @@ impl SessionManager {
                 }
                 *tree_work = Some(self.register_cordis_tree_work(root));
             } else if request.workflow.is_none() {
-                let codex_cap = self
-                    .codex_subagent_cap(parent_session, &state.config)
-                    .await;
-                let max_agents = codex_cap
-                    .map(|cap| MAX_AGENTS_PER_PARENT.min(cap))
-                    .unwrap_or(MAX_AGENTS_PER_PARENT);
                 let members = self
                     .kernel()
                     .reader
@@ -453,14 +450,58 @@ impl SessionManager {
                     })
                     .await
                     .map_err(kernel_error)?;
-                if members.sessions.len() >= max_agents {
-                    return Err(AppError::Config(if codex_cap.is_some() {
-                        format!(
-                            "Codex rollout budget throttled subagent concurrency to at most {max_agents} active agents"
-                        )
-                    } else {
-                        "a parent may have at most 8 agents; reuse an existing agent with agent.followup".into()
-                    }));
+                if members.sessions.len() >= MAX_AGENTS_PER_PARENT {
+                    return Err(AppError::Config(
+                        "a parent may have at most 8 agents; reuse an existing agent with agent.followup".into(),
+                    ));
+                }
+            }
+        }
+        if request.workflow.is_none() {
+            match self
+                .check_session_tree_budget(parent_session, &state.config)
+                .await
+            {
+                super::execution::imported_sampling::SessionTreeBudgetDecision::Allow => {}
+                super::execution::imported_sampling::SessionTreeBudgetDecision::Block(reason)
+                | super::execution::imported_sampling::SessionTreeBudgetDecision::Pause {
+                    reason,
+                    ..
+                } => {
+                    return Err(AppError::AgentBudgetExceeded(reason));
+                }
+            }
+            if request.cordis.is_none()
+                && let Some((cap, reason)) = self
+                    .subagent_concurrency_limit(parent_session, &state.config)
+                    .await
+            {
+                let members = self
+                    .kernel()
+                    .reader
+                    .query_summaries(SummaryQuery {
+                        parent_id: Some(parent_session),
+                        agents_only: true,
+                        exclude_workflow_agents: true,
+                        exclude_cordis_agents: true,
+                        limit: MAX_AGENTS_PER_PARENT,
+                        ..Default::default()
+                    })
+                    .await
+                    .map_err(kernel_error)?;
+                let active_count = members
+                    .sessions
+                    .iter()
+                    .filter(|member| {
+                        existing != Some(member.id)
+                            && matches!(
+                                member.agent_status,
+                                Some(AgentStatus::Running | AgentStatus::Created)
+                            )
+                    })
+                    .count();
+                if active_count >= cap {
+                    return Err(AppError::Config(reason));
                 }
             }
         }
@@ -519,8 +560,18 @@ impl SessionManager {
                 agena_domain::SessionRelationKind::Subagent,
             )
             .map_err(AppError::Config)?;
-        let needs_worktree = resolved_profile.worktree
-            && existing_configuration.as_ref().is_none_or(|configuration| configuration.worktree.is_none());
+        let needs_worktree = (resolved_profile.worktree
+            || matches!(
+                request.isolation,
+                Some(agena_plugin_host::sdk::host_api::AgentIsolation::Worktree)
+            ))
+            && existing_configuration
+                .as_ref()
+                .is_none_or(|configuration| configuration.worktree.is_none());
+        let mut worktree_path = existing_configuration
+            .as_ref()
+            .and_then(|configuration| configuration.worktree.as_ref())
+            .map(|wt| wt.path.to_string_lossy().into_owned());
         if needs_worktree && (parent.workspace_id.is_none() || parent.execution.channel_authority.is_some()) {
             return Err(AppError::Config("worktree isolation requires a project session".into()));
         }
@@ -733,6 +784,10 @@ impl SessionManager {
                 pending.new_worktree = true;
             }
             let configuration = self.kernel().reader.configuration(child).await.map_err(kernel_error)?;
+            worktree_path = configuration
+                .worktree
+                .as_ref()
+                .map(|wt| wt.path.to_string_lossy().into_owned());
             self.validate_session_permission_configuration_with_state(parent.workspace_id, &configuration, &state).await?;
             if let Some(relative) = &configuration.working_directory
                 && let Some(root) = &configuration.effective_workspace_root
@@ -1062,6 +1117,7 @@ impl SessionManager {
                 name,
                 profile: Some(effective_profile),
                 status: AgentStatus::Running,
+                worktree_path,
             },
             cordis,
         })

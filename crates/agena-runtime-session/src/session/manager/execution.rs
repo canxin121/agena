@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 mod imported_permissions;
 mod imported_prompt;
-mod imported_sampling;
+pub(super) mod imported_sampling;
 mod imported_turn;
 
 #[derive(Clone, Copy)]
@@ -551,20 +551,20 @@ impl SessionManager {
                     let output=options.max_output_tokens.unwrap_or(u32::MAX).min(remaining.min(u32::MAX as u64) as u32);options.max_output_tokens=Some(output);crate::prompt_budget::align_output_token_overrides(&mut options.request_override,output);
                 }
                 match self
-                    .check_codex_rollout_budget(control.session, &state.config)
+                    .check_session_tree_budget(control.session, &state.config)
                     .await
                 {
-                    imported_sampling::CodexRolloutBudgetDecision::Allow => {}
-                    imported_sampling::CodexRolloutBudgetDecision::Block(reason) => {
+                    imported_sampling::SessionTreeBudgetDecision::Allow => {}
+                    imported_sampling::SessionTreeBudgetDecision::Block(reason) => {
                         return Err(AppError::AgentBudgetExceeded(reason));
                     }
-                    imported_sampling::CodexRolloutBudgetDecision::Pause(reason) => {
-                        tracing::info!(session_id = control.session.get(), %reason, "pausing execution at Codex rollout budget");
+                    imported_sampling::SessionTreeBudgetDecision::Pause { kind, title, reason } => {
+                        tracing::info!(session_id = control.session.get(), kind, %reason, "pausing execution at session tree budget");
                         let executor = state.executor.clone();
                         let input = agena_plugin_host::NotificationInput {
-                            kind: "codex_rollout_budget_paused".into(),
+                            kind: kind.into(),
                             session_id: Some(control.session.get()),
-                            title: "Codex rollout budget paused".into(),
+                            title: title.into(),
                             message: reason,
                             payload: serde_json::Value::Null,
                         };

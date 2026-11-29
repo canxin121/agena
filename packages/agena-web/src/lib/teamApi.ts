@@ -23,10 +23,23 @@ export type AgentTeamMemberSnapshot = {
   is_lead: boolean
   profile?: string | null
   specialty?: string | null
+  worktree_path?: string | null
   status: string
   active_tasks: number
   completed_tasks: number
   joined_at_ms: number
+}
+
+export type AgentTeamBudgetSnapshot = {
+  active_subagents: number
+  max_active_subagents?: number | null
+  used_tokens: number
+  max_tree_tokens?: number | null
+  used_cost_microusd: number
+  max_tree_cost_microusd?: number | null
+  used_rollout_units: number
+  max_rollout_units?: number | null
+  exceeded: boolean
 }
 
 export type AgentTeamTaskCounts = {
@@ -50,6 +63,7 @@ export type AgentTeamSnapshot = {
   members: AgentTeamMemberSnapshot[]
   task_counts: AgentTeamTaskCounts
   tasks: AgentTeamTaskView[]
+  budget?: AgentTeamBudgetSnapshot | null
 }
 
 export type AgentTeamSessionResponse = {
@@ -105,6 +119,39 @@ function normalizeTaskView(raw: unknown): AgentTeamTaskView | null {
   }
 }
 
+function asOptionalPositiveInt(raw: unknown): number | null {
+  if (raw === null || raw === undefined) return null
+  const num = typeof raw === 'number' ? raw : Number(raw)
+  return Number.isFinite(num) && num > 0 ? Math.floor(num) : null
+}
+
+function asNonNegativeFloat(raw: unknown): number {
+  const num = typeof raw === 'number' ? raw : Number(raw)
+  return Number.isFinite(num) && num >= 0 ? num : 0
+}
+
+function asOptionalPositiveFloat(raw: unknown): number | null {
+  if (raw === null || raw === undefined) return null
+  const num = typeof raw === 'number' ? raw : Number(raw)
+  return Number.isFinite(num) && num > 0 ? num : null
+}
+
+function normalizeBudget(raw: unknown): AgentTeamBudgetSnapshot | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const record = raw as Record<string, unknown>
+  return {
+    active_subagents: asNonNegativeInt(record.active_subagents),
+    max_active_subagents: asOptionalPositiveInt(record.max_active_subagents),
+    used_tokens: asNonNegativeInt(record.used_tokens),
+    max_tree_tokens: asOptionalPositiveInt(record.max_tree_tokens),
+    used_cost_microusd: asNonNegativeInt(record.used_cost_microusd),
+    max_tree_cost_microusd: asOptionalPositiveInt(record.max_tree_cost_microusd),
+    used_rollout_units: asNonNegativeFloat(record.used_rollout_units),
+    max_rollout_units: asOptionalPositiveFloat(record.max_rollout_units),
+    exceeded: Boolean(record.exceeded),
+  }
+}
+
 function normalizeMember(raw: unknown): AgentTeamMemberSnapshot | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const record = raw as Record<string, unknown>
@@ -117,6 +164,8 @@ function normalizeMember(raw: unknown): AgentTeamMemberSnapshot | null {
     is_lead: Boolean(record.is_lead),
     profile: typeof record.profile === 'string' && record.profile.trim() ? record.profile.trim() : null,
     specialty: typeof record.specialty === 'string' && record.specialty.trim() ? record.specialty.trim() : null,
+    worktree_path:
+      typeof record.worktree_path === 'string' && record.worktree_path.trim() ? record.worktree_path.trim() : null,
     status: typeof record.status === 'string' && record.status.trim() ? record.status.trim() : 'idle',
     active_tasks: asNonNegativeInt(record.active_tasks),
     completed_tasks: asNonNegativeInt(record.completed_tasks),
@@ -165,6 +214,7 @@ export function normalizeAgentTeamResponse(raw: unknown): AgentTeamSnapshot | nu
       cancelled: asNonNegativeInt(rawCounts.cancelled),
     },
     tasks,
+    budget: normalizeBudget(record.budget),
   }
 }
 

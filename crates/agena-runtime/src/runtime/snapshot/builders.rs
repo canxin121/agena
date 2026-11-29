@@ -85,6 +85,7 @@ pub(super) fn build_or_prepare_session_manager(
         max_concurrent_tools: build_config.max_concurrent_tools,
         max_turns: build_config.max_turns,
         codex_rollout_budget: build_config.codex_rollout_budget.clone(),
+        subagent_budget: build_config.subagent_budget.clone(),
     };
     let global_config = agena_runtime::RuntimeSessionManagerConfig {
         default_selection: global_build_config.default_selection.clone(),
@@ -101,6 +102,7 @@ pub(super) fn build_or_prepare_session_manager(
         max_concurrent_tools: global_build_config.max_concurrent_tools,
         max_turns: global_build_config.max_turns,
         codex_rollout_budget: global_build_config.codex_rollout_budget.clone(),
+        subagent_budget: global_build_config.subagent_budget.clone(),
     };
 
     if let Some(manager) = existing {

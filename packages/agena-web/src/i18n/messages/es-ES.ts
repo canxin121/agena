@@ -2210,6 +2210,13 @@ export default {
       stopMember: 'Detener compañero',
       disband: 'Disolver',
       actionFailed: 'No se pudo actualizar el estado del equipo.',
+      worktree: 'Worktree',
+      budgetLabel: 'Presupuesto',
+      budgetExceeded: 'Límite alcanzado',
+      budgetActive: 'Activos {active}/{max}',
+      budgetTokens: '{used}/{max} tokens',
+      budgetCost: '${used}/${max}',
+      budgetUnits: '{used}/{max} unidades',
     },
     sessionWork: {
       backToFiles: 'Volver a Archivos',

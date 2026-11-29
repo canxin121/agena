@@ -101,7 +101,10 @@ child's own profile, explicit settings, and permission boundaries. It does not
 reset the child to the parent's role.
 
 For concurrent multi-agent collaboration over a durable shared task board with
-dependencies and peer messaging, see [Agent Teams](agent-teams.md) (`agena.team`).
+dependencies, optional `isolation: "worktree"` Git checkouts, peer messaging,
+and `session.subagent_budget` guardrails, see [Agent Teams](agent-teams.md)
+(`agena.team`). `agena.agent.spawn` also accepts `"isolation": "worktree"` for
+isolated single-shot code-editing delegations.
 
 ### Delegated models and permissions
 

@@ -178,11 +178,11 @@ impl TeamPlugin {
 
     #[tool(
         tags(agent),
-        summary = "Spawn a named teammate in the active Agent Team using a subagent role profile (explore, worker, reviewer, or custom). Optionally specify a specialty and auto-claim a ready task on launch.",
+        summary = "Spawn a named teammate in the active Agent Team using a subagent role profile (explore, worker, reviewer, or custom). Optionally specify a specialty, auto-claim a ready task on launch, or set isolation to \"worktree\" for an isolated Git worktree.",
         translations(
             locale(
                 "zh-CN",
-                summary = "在当前团队中拉起命名队友（可选 explore/worker/reviewer 等角色与专长），支持启动时自动认领就绪任务。"
+                summary = "在当前团队中拉起命名队友（可选 explore/worker/reviewer 等角色与专长），支持自动认领就绪任务与 isolation=\"worktree\" 独立工作副本隔离。"
             ),
             locale("zh-TW", summary = "在團隊中拉起命名隊友，可指定角色、專長與自動認領任務。"),
             locale("ja-JP", summary = "チームに名前付きメンバーを起動し、ロール・専門領域・担当タスクを指定します。"),

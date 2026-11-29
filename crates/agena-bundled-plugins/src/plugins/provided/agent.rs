@@ -104,11 +104,11 @@ impl AgentPlugin {
     }
     #[tool(
         tags(agent),
-        summary = "Delegate a bounded task to a role profile and return its handle immediately. Choose profile from the available subagent catalog: explore for investigation, worker for implementation, reviewer for verification. Omission uses the configured subagent default. The child starts fresh by default. Set inherit_parent_context to include completed parent turns. Final replies are delivered automatically.",
+        summary = "Delegate a bounded task to a role profile and return its handle immediately. Choose profile from the available subagent catalog: explore for investigation, worker for implementation, reviewer for verification. Omission uses the configured subagent default. Set isolation to \"worktree\" for an isolated Git worktree, or inherit_parent_context to include completed parent turns. Final replies are delivered automatically.",
         translations(
             locale(
                 "zh-CN",
-                summary = "按任务选择 Profile 创建独立 agent：探索用 explore，实现用 worker，审查用 reviewer；省略时使用默认子角色。结果自动送达。"
+                summary = "按任务选择 Profile 创建独立 agent：探索用 explore，实现用 worker，审查用 reviewer；可设 isolation=\"worktree\" 启用独立 Git worktree 隔离。结果自动送达。"
             ),
             locale("zh-TW", summary = "建立獨立 agent，立即回傳識別碼；結果自動送達。"),
             locale(

@@ -1816,6 +1816,13 @@ export default {
       stopMember: 'Parar colega',
       disband: 'Encerrar',
       actionFailed: 'Não foi possível atualizar o estado da equipe.',
+      worktree: 'Worktree',
+      budgetLabel: 'Orçamento',
+      budgetExceeded: 'Limite atingido',
+      budgetActive: 'Ativos {active}/{max}',
+      budgetTokens: '{used}/{max} tokens',
+      budgetCost: '${used}/${max}',
+      budgetUnits: '{used}/{max} unidades',
     },
     sessionWork: {
       backToFiles: 'Voltar aos arquivos',

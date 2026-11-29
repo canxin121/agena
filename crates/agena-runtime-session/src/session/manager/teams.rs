@@ -14,11 +14,11 @@ use agena_domain::agent_teams::{
     validate_team_name,
 };
 use agena_plugin_host::sdk::host_api::{
-    AgentMessageRequest, AgentSpawnRequest, AgentTargetRequest, AgentTeamAssignRequest,
-    AgentTeamBroadcastRequest, AgentTeamCreateRequest, AgentTeamMessageRequest,
-    AgentTeamOperation, AgentTeamShutdownRequest, AgentTeamSpawnRequest, AgentTeamStatusRequest,
-    AgentTeamTaskClaimRequest, AgentTeamTaskCreateRequest, AgentTeamTaskDraft,
-    AgentTeamTaskUpdateRequest,
+    AgentIsolation, AgentMessageRequest, AgentSpawnRequest, AgentTargetRequest,
+    AgentTeamAssignRequest, AgentTeamBroadcastRequest, AgentTeamCreateRequest,
+    AgentTeamMessageRequest, AgentTeamOperation, AgentTeamShutdownRequest, AgentTeamSpawnRequest,
+    AgentTeamStatusRequest, AgentTeamTaskClaimRequest, AgentTeamTaskCreateRequest,
+    AgentTeamTaskDraft, AgentTeamTaskUpdateRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -38,6 +38,8 @@ struct StoredTeamMember {
     profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     specialty: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worktree_path: Option<String>,
     joined_at_ms: i64,
 }
 
@@ -204,20 +206,22 @@ impl SessionManager {
             .unwrap_or_else(|poison| poison.into_inner())
             .values()
             .any(|run| run.session == lead);
-        let lead_profile = self
-            .kernel()
-            .reader
-            .configuration(lead)
-            .await
-            .ok()
+        let lead_cfg = self.kernel().reader.configuration(lead).await.ok();
+        let lead_profile = lead_cfg
+            .as_ref()
             .and_then(|cfg| cfg.profile.clone())
             .or_else(|| Some("main".into()));
+        let lead_worktree = lead_cfg
+            .as_ref()
+            .and_then(|cfg| cfg.worktree.as_ref())
+            .map(|wt| wt.path.to_string_lossy().into_owned());
         let mut members = vec![AgentTeamMemberSnapshot {
             name: "lead".into(),
             agent_id: lead.get(),
             is_lead: true,
             profile: lead_profile,
             specialty: Some("Team lead".into()),
+            worktree_path: lead_worktree,
             status: if lead_active { "running" } else { "idle" }.into(),
             active_tasks: active_by_owner.get("lead").copied().unwrap_or(0),
             completed_tasks: completed_by_owner.get("lead").copied().unwrap_or(0),
@@ -226,6 +230,7 @@ impl SessionManager {
 
         let mut seen_names = BTreeSet::new();
         seen_names.insert("lead".to_owned());
+        let mut active_subagents = 0usize;
 
         for child in &children {
             let name = child
@@ -233,28 +238,33 @@ impl SessionManager {
                 .clone()
                 .unwrap_or_else(|| format!("agent-{}", child.id.get()));
             let stored = team.members.get(&name);
+            if matches!(
+                child.agent_status,
+                Some(agena_domain::AgentStatus::Running | agena_domain::AgentStatus::Created)
+            ) {
+                active_subagents += 1;
+            }
             let status = child
                 .agent_status
                 .as_ref()
                 .map(AsRef::as_ref)
                 .unwrap_or("idle")
                 .to_owned();
-            let profile = match stored.and_then(|entry| entry.profile.clone()) {
-                Some(profile) => Some(profile),
-                None => self
-                    .kernel()
-                    .reader
-                    .configuration(child.id)
-                    .await
-                    .ok()
-                    .and_then(|cfg| cfg.profile.clone()),
-            };
+            let child_cfg = self.kernel().reader.configuration(child.id).await.ok();
+            let profile = stored
+                .and_then(|entry| entry.profile.clone())
+                .or_else(|| child_cfg.as_ref().and_then(|cfg| cfg.profile.clone()));
+            let worktree_path = child_cfg
+                .as_ref()
+                .and_then(|cfg| cfg.worktree.as_ref())
+                .map(|wt| wt.path.to_string_lossy().into_owned());
             members.push(AgentTeamMemberSnapshot {
                 name: name.clone(),
                 agent_id: child.id.get(),
                 is_lead: false,
                 profile,
                 specialty: stored.and_then(|entry| entry.specialty.clone()),
+                worktree_path,
                 status,
                 active_tasks: active_by_owner.get(name.as_str()).copied().unwrap_or(0),
                 completed_tasks: completed_by_owner.get(name.as_str()).copied().unwrap_or(0),
@@ -275,12 +285,17 @@ impl SessionManager {
                 is_lead: false,
                 profile: stored.profile.clone(),
                 specialty: stored.specialty.clone(),
+                worktree_path: stored.worktree_path.clone(),
                 status: "offline".into(),
                 active_tasks: active_by_owner.get(name.as_str()).copied().unwrap_or(0),
                 completed_tasks: completed_by_owner.get(name.as_str()).copied().unwrap_or(0),
                 joined_at_ms: stored.joined_at_ms,
             });
         }
+
+        let budget = self
+            .session_tree_budget_snapshot(lead, active_subagents)
+            .await;
 
         Ok(AgentTeamSnapshot {
             name: team.name.clone(),
@@ -293,6 +308,7 @@ impl SessionManager {
             members,
             task_counts,
             tasks: if include_tasks { task_views } else { Vec::new() },
+            budget,
         })
     }
 
@@ -598,6 +614,11 @@ impl SessionManager {
             }
             prompt.push('\n');
         }
+        if req.isolation == Some(AgentIsolation::Worktree) {
+            prompt.push_str(
+                "Workspace isolation: you are running in an isolated Git worktree; commit or summarize your changes clearly so the lead can review and integrate them.\n",
+            );
+        }
         prompt.push_str(
             "Collaboration tools: use `agena.team.status` to view teammates and tasks, `agena.team.task_claim` to pick ready tasks, `agena.team.task_update` to mark progress/completion with a concise `result_summary`, and `agena.team.message` (to `lead` or a peer name) to coordinate.\n\n",
         );
@@ -617,6 +638,7 @@ impl SessionManager {
                     max_tokens: req.max_tokens,
                     max_cost_microusd: req.max_cost_microusd,
                     inherit_parent_context: req.inherit_parent_context,
+                    isolation: req.isolation,
                 },
             )
             .await?;
@@ -632,6 +654,7 @@ impl SessionManager {
                     agent_id: handle.agent_id,
                     profile: handle.profile.clone(),
                     specialty,
+                    worktree_path: handle.worktree_path.clone(),
                     joined_at_ms: now,
                 },
             );

@@ -448,6 +448,7 @@ impl SessionManager {
             max_tokens: None,
             max_cost_microusd: None,
             inherit_parent_context: false,
+            isolation: None,
         })?;
         let checks = executor
             .collect_permission_checks_for_invocation_in_session(&invocation, Some(session.get()))

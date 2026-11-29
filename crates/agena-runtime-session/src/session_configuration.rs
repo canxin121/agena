@@ -27,6 +27,8 @@ pub struct RuntimeSessionManagerConfig {
     pub max_turns: Option<usize>,
     /// Optional Codex rollout budget cap and scheduling policy.
     pub codex_rollout_budget: Option<agena_runtime_config::CodexRolloutBudgetConfig>,
+    /// Native session-tree subagent/team budget and concurrency guardrails.
+    pub subagent_budget: Option<agena_runtime_config::SubagentBudgetConfig>,
 }
 
 impl Default for RuntimeSessionManagerConfig {
@@ -48,6 +50,7 @@ impl Default for RuntimeSessionManagerConfig {
             // the supervised kernel run (mirrors gemini's MAX_TURNS).
             max_turns: Some(500),
             codex_rollout_budget: None,
+            subagent_budget: None,
         }
     }
 }

@@ -47,8 +47,8 @@
           "tags": [
             "agent"
           ],
-          "definition_identity": "aba01d3335e57262816be5a6ef537e81fdf45a2f1c7c1db04f24eee39e8f1b4e",
-          "input_schema_sha256": "4d3f5bcead9e1afaa96a3e6248852704a2e4f228956f0a20c5c829205da0df0c",
+          "definition_identity": "04250b49a8a52bc1c7babac2f4f368b629eb10dac6a274a787f5cfecf46bf108",
+          "input_schema_sha256": "d0875fd9a272e7adf9b833d3d815e8f52ee3f616fc98d39c2ad7807b5662e617",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -2948,8 +2948,8 @@
           "tags": [
             "agent"
           ],
-          "definition_identity": "b6e197789d9a81a0df4c0ea1eb2bbb14357b540c996218e69dee827c25d50e6d",
-          "input_schema_sha256": "c817fe2892e9ae1a7dd82320e632d8b7749fbaa8556a8e13aa3ed1b1bcc4ed94",
+          "definition_identity": "c7987c4e6c70375c0daf13f4795d61c97b4f8d16f05f776289560ff1bcda956c",
+          "input_schema_sha256": "f36a41f1ff5e211b626e2e8ff3ac9637510dba7fa5c26736bfd9fc84a3145125",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {

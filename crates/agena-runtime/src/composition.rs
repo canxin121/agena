@@ -84,6 +84,7 @@ pub(crate) struct RuntimeSessionBuildConfig {
     /// runtime keeps the default so behavior matches the session default.
     pub(crate) max_turns: Option<usize>,
     pub(crate) codex_rollout_budget: Option<agena_runtime_config::CodexRolloutBudgetConfig>,
+    pub(crate) subagent_budget: Option<agena_runtime_config::SubagentBudgetConfig>,
 }
 
 /// Project the resolved configuration values needed by session composition.
@@ -133,6 +134,7 @@ pub(crate) fn session_build_config_from_resolved(
         // `replies_execution.rs`).
         max_turns: config.session.max_turns,
         codex_rollout_budget: config.session.codex_rollout_budget.clone(),
+        subagent_budget: config.session.subagent_budget.clone(),
     }
 }
 

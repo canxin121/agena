@@ -35,12 +35,24 @@ describe('teamApi', () => {
             is_lead: false,
             profile: 'explore',
             specialty: 'codebase',
+            worktree_path: '/tmp/worktrees/researcher',
             status: 'completed',
             active_tasks: 0,
             completed_tasks: 1,
             joined_at_ms: 1200,
           },
         ],
+        budget: {
+          active_subagents: 1,
+          max_active_subagents: 2,
+          used_tokens: 1500,
+          max_tree_tokens: 10000,
+          used_cost_microusd: 4200,
+          max_tree_cost_microusd: 50000,
+          used_rollout_units: 2,
+          max_rollout_units: 10,
+          exceeded: false,
+        },
         task_counts: {
           total: 2,
           pending: 1,
@@ -87,5 +99,9 @@ describe('teamApi', () => {
     expect(team?.tasks[0]?.result_summary).toBe('Found 2 issues')
     expect(team?.tasks[1]?.is_ready).toBe(true)
     expect(team?.task_counts.completed).toBe(1)
+    expect(team?.members[1]?.worktree_path).toBe('/tmp/worktrees/researcher')
+    expect(team?.budget?.max_active_subagents).toBe(2)
+    expect(team?.budget?.max_tree_tokens).toBe(10000)
+    expect(team?.budget?.exceeded).toBe(false)
   })
 })

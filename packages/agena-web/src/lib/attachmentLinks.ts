@@ -1,4 +1,5 @@
-import { buildWorkspaceRawFileUrl } from './workspaceLinks'
+import { sessionApiPath } from './acpSession'
+import { buildWorkspaceRawFileUrl, extractFileUriPath } from './workspaceLinks'
 import { browserResourceUrl } from './resourceUrls'
 
 export type AttachmentLinkInput = {
@@ -15,14 +16,14 @@ export type AttachmentLinkInput = {
 export function attachmentPreviewUrl(input: AttachmentLinkInput): string {
   if (input.unavailable) return ''
   const url = (input.url || '').trim()
-  const path = (input.path || '').trim() || (url.startsWith('file://') ? url.slice(7) : '')
+  const path = (input.path || '').trim() || (extractFileUriPath(url) || '')
   const session = String(input.sessionId ?? '').trim()
   const hasSession = /^[1-9]\d{0,18}$/.test(session)
   const managed = url.startsWith('agena:media:')
   if (managed || path) {
     const reference = managed ? url : path
     if (hasSession) {
-      return `/api/v1/sessions/${encodeURIComponent(session)}/media?${new URLSearchParams({ path: reference })}`
+      return `${sessionApiPath(session)}/media?${new URLSearchParams({ path: reference })}`
     }
     if (!managed && input.workspaceRoot?.trim()) return buildWorkspaceRawFileUrl(input.workspaceRoot.trim(), path)
     return ''
@@ -33,7 +34,7 @@ export function attachmentPreviewUrl(input: AttachmentLinkInput): string {
 
 export function attachmentDownloadUrl(input: AttachmentLinkInput): string {
   const url = attachmentPreviewUrl(input)
-  return url.startsWith('/api/v1/sessions/') ? `${url}&download=true` : url
+  return url.startsWith('/api/v1/sessions/') || url.startsWith('/api/v1/acp/sessions/') ? `${url}&download=true` : url
 }
 
 /** Open in the file dock only when it really belongs to the currently active

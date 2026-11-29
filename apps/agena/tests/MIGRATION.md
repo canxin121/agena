@@ -59,7 +59,7 @@ cargo test --offline -p agena-runtime-session --lib queue_tests
 |---|---|
 | `structural_directory_search_checks_children_and_preserves_denial` | `core_permissions::structural_search_checks_children_and_preview_respects_write_denial`：真实 AST 目录搜索独立检查子文件，拒绝类型正确，私有标记不泄漏。 |
 | `ast_preview_only_needs_read_but_application_needs_write` | 同一新场景：只读权限下预览成功，携带有效 SHA 的应用被拒，原文件不变。 |
-| `filesystem_mutation_requires_write_and_does_not_touch_denied_files`、`filesystem_reads_authorize_before_metadata_or_conversion`、`notebook_denial_precedes_file_access` | `core_permissions::filesystem_and_notebook_denials_precede_io_and_leave_no_side_effects`：拒绝先于不存在路径的读取、转换和编辑；写入连父目录都不能创建。 |
+| `filesystem_mutation_requires_write_and_does_not_touch_denied_files`、`filesystem_reads_authorize_before_metadata_or_conversion` | `core_permissions::filesystem_denials_precede_io_and_leave_no_side_effects` 验证权限拒绝发生在尝试读取或转换前，并检查被拒绝的写入不会创建父目录。 |
 | `memory_index_permission_is_checked_before_creating_a_record`、`memory_mutation_honors_path_denial_before_creating_a_record`、`memory_authorization_uses_the_invoking_workspace_instead_of_initial_state_root` | `core_permissions::memory_record_and_index_denials_use_the_invoking_workspace`：真实第二工作区会话；分别拒绝记录与索引路径，确认记录、索引及其他 store 没有错误副作用。 |
 | `skills_denied_create_authorizes_the_invoking_workspace_without_creating_files`、`skills_source_read_denial_precedes_folder_or_archive_access` | `core_permissions::skill_source_denials_precede_access_and_create_denial_uses_workspace`：真实第二工作区创建，以及 folder/archive 的 preview/install 读取拒绝。 |
 | `skills_network_decline_is_preserved_before_downloading_any_archive` | `core_permissions::skill_downloads_wait_for_permission_and_preserve_user_declines`：正式审批 archive/GitHub 来源，验证重写后的授权目标、UserDeclined、零 HTTP 和无安装目录。 |
@@ -75,7 +75,7 @@ cargo test --offline -p agena-runtime-session --lib queue_tests
 | `default_core_is_complete_bounded_and_small_without_optional_references`、`topic_schema_does_not_advertise_unrequested_kinds` | `core_contracts::inline_ui_guide_is_complete_bounded_and_serves_only_requested_schemas`：真实 guide 的完整持久文本、24 KiB 上限、章节去重和数量/未知项拒绝；请求 steps 后通过 jsonschema 验证 steps 有效而 chart 无效。 |
 | `prepare_update_and_inline_error_flow_needs_no_extra_validate_or_read` | `core_contracts::inline_ui_live_panel_repairs_errors_without_corrupting_the_published_head`：实际 prepare/update/read 与 HTTP/SSE live；revision、slider 状态、过期更新和错误修复、失败不污染 head。 |
 | `independent_block_errors_are_bounded_with_explicit_truncation` | `core_contracts::inline_ui_invalid_blocks_return_bounded_safe_model_feedback`：12 个错误只向模型给出 8 个唯一、正确定位的修复字段；不泄漏正文或私有错误报告。私有的 truncated 字段不穿透正式投影去断言。 |
-| `builtin_command_manifest_has_valid_unique_declarations`、`command_projection_reads_standard_yaml_and_keeps_legacy_names`、`disabled_packages_and_temporary_install_trees_are_not_advertised` | `core_contracts::command_catalog_and_discovery_preserve_public_authoring_contracts`：运行服务的 command catalog、参数和 client action；真实 CRLF/YAML/legacy/alias 发现；禁用和 staging 包不可列出或获取。 |
+| `builtin_command_manifest_has_valid_unique_declarations`、`command_projection_reads_standard_yaml_and_keeps_legacy_names`、`disabled_packages_and_temporary_install_trees_are_not_advertised` | `core_contracts::commands_and_skills_use_independent_catalogs`：客户端命令目录、参数和 client action。技能目录覆盖 CRLF/YAML、内置技能、额外根目录和禁用设置。 |
 
 ## Provider：协议、文件、计费和错误
 

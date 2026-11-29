@@ -141,34 +141,41 @@ impl SessionManager {
                 predecessor.wait_settled().await;
             }
             let _session = dispatch.execution.lock().await;
-            let result = if run.cancel.is_cancelled() {
-                Err(AppError::Cancelled)
+            let (external_agent, result) = if run.cancel.is_cancelled() {
+                (None, Err(AppError::Cancelled))
             } else {
-                match std::panic::AssertUnwindSafe(manager.drive_execution(
-                    run.clone(),
-                    options,
-                    compact,
-                    state,
-                ))
-                .catch_unwind()
-                .await
-                {
-                    Ok(result) => result,
-                    Err(_) => {
-                        run.cancel.cancel();
-                        let command = RequestId::new();
-                        let _ = persist(|| {
-                            manager
-                                .kernel()
-                                .sessions
-                                .cancel(command, run.session, run.execution)
-                        })
-                        .await;
-                        Err(AppError::Internal(
-                            "execution supervisor caught a panic; the attempt has been fenced"
-                                .into(),
+                match manager.external_agent(run.session).await {
+                    Ok(external_agent) => {
+                        let result = match std::panic::AssertUnwindSafe(manager.drive_execution(
+                            run.clone(),
+                            options,
+                            compact,
+                            state,
+                            external_agent.clone(),
                         ))
+                        .catch_unwind()
+                        .await
+                        {
+                            Ok(result) => result,
+                            Err(_) => {
+                                run.cancel.cancel();
+                                let command = RequestId::new();
+                                let _ = persist(|| {
+                                    manager
+                                        .kernel()
+                                        .sessions
+                                        .cancel(command, run.session, run.execution)
+                                })
+                                .await;
+                                Err(AppError::Internal(
+                                    "execution supervisor caught a panic; the attempt has been fenced"
+                                        .into(),
+                                ))
+                            }
+                        };
+                        (external_agent, result)
                     }
+                    Err(error) => (None, Err(error)),
                 }
             };
             if let Err(error) = &result {
@@ -181,8 +188,10 @@ impl SessionManager {
             manager
                 .retire_supervised_run(&run, _permit, recover_queued)
                 .await;
-            manager.schedule_title(run.session);
-            if matches!(result, Ok(DriveExit::Settled)) {
+            if external_agent.is_none() {
+                manager.schedule_title(run.session);
+            }
+            if external_agent.is_none() && matches!(result, Ok(DriveExit::Settled)) {
                 manager.schedule_memory(run.session, Some(run.execution));
             }
         });
@@ -227,11 +236,14 @@ impl SessionManager {
         }
         .boxed()
     }
+    /// Preserve the host-verified identity on the entry, not in the user's text.
     pub(super) async fn submit(
         &self,
         request: crate::SessionUserRunRequest,
     ) -> Result<crate::SessionExecutionCommandOutcome, AppError> {
-        self.submit_with_identity(request, None, None).await
+        let author = request.author.clone();
+        let origin = request.origin.clone();
+        self.submit_with_identity(request, author, origin).await
     }
 
     /// Submit with the host-verified identity of the input, so it is recorded
@@ -288,16 +300,69 @@ impl SessionManager {
                             .execution_context_for_submission(session, &state, author.as_ref())
                             .await?;
                         let mut options = request.run.options;
-                        manager.prepare_options_for_context(
-                            &context,
-                            &mut options,
-                            &state,
-                        )?;
+                        let external = manager.external_agent(session).await?;
                         let send_id = request
                             .idempotency_key
                             .as_deref()
                             .map(|key| request_key(&format!("send:{}", session.get()), key))
                             .unwrap_or_default();
+                        if let Some(agent) = external {
+                            let effective_author = author.or(request.author);
+                            let effective_origin = origin.or(request.origin);
+                            super::external_agent::require_direct_user(
+                                effective_author.as_ref(),
+                                effective_origin.as_ref(),
+                            )?;
+                            if plugin.is_some() || request.prompt_command.is_some() {
+                                return Err(AppError::Config(
+                                    "External agent sessions do not support plugin commands or plugin prompt submission.".into(),
+                                ));
+                            }
+                            options = SessionRunOptions {
+                                system: options.system,
+                                ..SessionRunOptions::for_external_agent(agent.clone())
+                            };
+                            super::external_agent::validate_document(&request.document)?;
+                            let (document, blobs) = manager
+                                .prepare_user_media_with_state(
+                                    session,
+                                    super::media::MediaTarget::ExternalAgent(agent),
+                                    request.document,
+                                    send_id,
+                                    state,
+                                    Some(context),
+                                    Some(&snapshots),
+                                )
+                                .await?;
+                            manager
+                                .persist_submission_selection(session.get(), options.clone())
+                                .await?;
+                            let receipt = persist(|| {
+                                manager.kernel().sessions.send_with_blobs_as(
+                                    send_id,
+                                    session,
+                                    document.clone(),
+                                    &blobs,
+                                    effective_author.clone(),
+                                    effective_origin.clone(),
+                                )
+                            })
+                            .await
+                            .map_err(kernel_error)?;
+                            let result = execution_outcome(&receipt.value);
+                            manager
+                                .supervise(receipt.value, options, false, permit)
+                                .await?;
+                            return Ok(imported_prompt::PromptAdmission {
+                                execution: Some(result),
+                                answer: serde_json::Value::Null,
+                            });
+                        }
+                        manager.prepare_options_for_context(
+                            &context,
+                            &mut options,
+                            &state,
+                        )?;
                         manager
                             .submit_prompt(imported_prompt::PendingSubmission {
                                 session,
@@ -374,6 +439,11 @@ impl SessionManager {
                 let dispatch = manager.session_dispatch(session);
                 let _submission = dispatch.submission.lock().await;
                 manager.require_writable_bot_history(session.get()).await?;
+                if compact && manager.external_agent(session).await?.is_some() {
+                    return Err(AppError::Config(
+                        "External agent sessions manage their own compaction.".into(),
+                    ));
+                }
                 if !compact {
                     manager.wait_terminal_agent_settlement(session).await?;
                 }
@@ -433,20 +503,25 @@ impl SessionManager {
         mut options: SessionRunOptions,
         compact: bool,
         state: Arc<ExecutionState>,
+        external_agent: Option<agena_domain::ExternalAgent>,
     ) -> Result<DriveExit, AppError> {
-        let startup = match self
-            .prepare_session_start(&control, &state, &options.model)
-            .await
-        {
-            Ok(SessionStartPreparation::Ready(Some(reason))) if !compact => {
-                return self.stop_before_claim(&control, reason).await;
+        let startup = if external_agent.is_some() {
+            Ok(())
+        } else {
+            match self
+                .prepare_session_start(&control, &state, &options.model)
+                .await
+            {
+                Ok(SessionStartPreparation::Ready(Some(reason))) if !compact => {
+                    return self.stop_before_claim(&control, reason).await;
+                }
+                Ok(SessionStartPreparation::Ready(_)) => Ok(()),
+                Ok(SessionStartPreparation::QueuePaused) => return Ok(DriveExit::QueuePaused),
+                Ok(SessionStartPreparation::Superseded) => return Ok(DriveExit::Settled),
+                // A preparation error still settles the accepted attempt through
+                // the usual claim and failure path.
+                Err(error) => Err(error),
             }
-            Ok(SessionStartPreparation::Ready(_)) => Ok(()),
-            Ok(SessionStartPreparation::QueuePaused) => return Ok(DriveExit::QueuePaused),
-            Ok(SessionStartPreparation::Superseded) => return Ok(DriveExit::Settled),
-            // A preparation error still settles the accepted attempt through
-            // the usual claim and failure path.
-            Err(error) => Err(error),
         };
         let claim = RequestId::new();
         let attempt = match persist(|| {
@@ -515,6 +590,11 @@ impl SessionManager {
         let mut independent_agent = None;
         let mut timed_out = false;
         let result=async {
+            if let Some(agent) = external_agent {
+                self.run_external_agent(agent, &attempt, &execution, control.clone(), state.clone(), options.system.as_deref()).await?;
+                completed = true;
+                return Ok(());
+            }
             startup?;
             if compact {self.perform_compaction(&attempt,&control,&options,&state,None,false).await?;return Ok(());}
             if control.budget.is_none() {
@@ -532,6 +612,7 @@ impl SessionManager {
             let mut follow_ups=0usize;let mut stop_follow_ups=0usize;let mut compactions=0usize;let mut proactive_suppressed=false;
             let mut stop_hook_active = false;
             let mut model_selection_observed = false;
+            let mut verification_reminded = false;
             let mut recent_tools=std::collections::VecDeque::<String>::new();
             let max_turns=match self.execution_context_with_state(control.session, &state).await?.max_turns{Some(0)=>usize::MAX,Some(max)=>max,None=>DEFAULT_MAX_MODEL_TURNS};let mut provider_calls=0usize;
             'turns: loop {
@@ -619,14 +700,15 @@ impl SessionManager {
                 let mut prompt=self.prompt_hydrator.hydrate_with_executor(&self.kernel().reader,facts,&options.model,native,&executor,context.conversation.as_ref()).await.map_err(kernel_error)?;
                 let bindings=if state.providers.agena_tool_mode(&options.model)?.is_disabled(){Vec::new()}else{agena_tool_api::ToolApiRegistry.definitions()};
                 let request_layer=super::session_prompt::request_system_layer(options.system.as_deref());
-                let bot_prompt=self.bot_prompt_layer(context.owner.as_ref(),context.relation_kind).await?;
-                let prompt_inputs=super::session_prompt::PromptInputs{profile:&context.profile_prompts,session:&context.prompts,bot:bot_prompt.as_ref(),request_layer:request_layer.as_ref(),model:&options.model,session_id:control.session.get(),workspace:executor.workspace_root().to_string_lossy().into_owned(),global:context.global,tools_enabled:!bindings.is_empty()};
-                let additional_system=super::session_prompt::resolve_configured_prompts(&state,&prompt_inputs);
+                let bot_prompt=self.bot_prompt_layer(&context).await?;
+                let prompt_inputs=super::session_prompt::PromptInputs{profile:&context.profile_prompts,project_instructions_on_demand:context.project_instructions_on_demand,preload_skills:&context.preload_skills,assignment:&context.agent_assignment,profile_from_bot:context.profile_from_bot,session:&context.prompts,bot:bot_prompt.as_ref(),request_layer:request_layer.as_ref(),model:&options.model,session_id:control.session.get(),workspace:context.effective_workspace_root.as_ref().map(|path|path.to_string_lossy().into_owned()).unwrap_or_default(),global:context.global,tools_enabled:!bindings.is_empty()};
                 let claude_agent = state.config.claude_agent(context.profile.as_deref());
-                let (project_guidance, instruction_files) = session_project_guidance(&executor, claude_agent).await;
-                let mut system_text=self.assemble_session_system_prompt_with_executor(&executor,(!additional_system.is_empty()).then_some(additional_system.as_str()),!bindings.is_empty(),context.profile.as_deref(),&state.config,&project_guidance);
-                executor.notify_project_instructions_loaded(control.session.get(), instruction_files, false);
-                system_text.push_str(&self.agent_roster(control.session).await?);
+                let resolution=self.session_system_prompt(&executor,&state,&prompt_inputs,context.profile.as_deref()).await?;
+                let mut system_text=resolution.text;
+                if let Some((plugin, agent)) = claude_agent {
+                    system_text.push_str(&executor.preload_claude_agent_skills(plugin, &agent.skills).await);
+                    system_text.push_str(&executor.preload_claude_agent_memory(plugin, agent).await);
+                }
                 if !bindings.is_empty() {
                     self.append_on_demand_mcp_catalog(&executor, &control, &mut system_text).await;
                 }
@@ -635,6 +717,7 @@ impl SessionManager {
                     control.session.get(),
                     (!context.global).then(|| executor.workspace_root()),
                     &mut system_text,
+                    &resolution.fragments,
                     prompt.turns_mut(),
                 ).await?;
                 let system_len = system_text.len();
@@ -650,7 +733,7 @@ impl SessionManager {
                 if let Some(limit)=hard_limit{
                     let layer_tokens=system.as_deref().map(|text|crate::estimate_prompt_tokens_from_chars(text.chars().count())).unwrap_or(0);
                     if layer_tokens>limit{
-                        let contributors=super::session_prompt::prompt_layer_contributors(&state,&prompt_inputs);
+                        let contributors=super::session_prompt::prompt_layer_contributors(&resolution.fragments);
                         let detail=if contributors.is_empty(){String::new()}else{format!("; largest fragments: {}",contributors.join(", "))};
                         return Err(AppError::Config(format!("additional system instructions alone need about {layer_tokens} tokens, but this model's prompt budget is {limit} tokens. Shorten the Bot's instructions, disable some prompt fragments, or choose a model with a larger context window{detail}")));
                     }
@@ -689,7 +772,8 @@ impl SessionManager {
                 {
                     text.truncate(system_len);
                 }
-                let completion=completion_request(&options,system,Vec::new(),bindings);
+                let mut completion=completion_request(&options,system,Vec::new(),bindings);
+                completion.prompt_cache_key=Some(session_prompt_cache_key(control.session));
                 let model_attempt_hooks = self.imported_model_attempt_hooks(
                     &control, &executor, &context, &round,
                     agena_plugin_host::sdk::ImportedSamplingKind::Sampling,
@@ -812,6 +896,12 @@ impl SessionManager {
                             if self.stop_hook_followup(&attempt,&control,&state,&mut stop_follow_ups,&mut stop_hook_active,StopHookCause::AwaitingBackground(&executor)).await?{continue;}
                         },
                         agena_storage::kernel::StopDecision::Ready=>{
+                            if !verification_reminded && prompt_inputs.tools_enabled && !context.agent_assignment.verification_commands.is_empty() {
+                                verification_reminded = true;
+                                let can_run_checks = executor.available_execution_tools_async().await
+                                    .iter().any(|tool| tool.canonical_name() == "agena.shell.exec");
+                                if can_run_checks && self.remind_agent_verification(&attempt,&control,&context.agent_assignment).await? {continue;}
+                            }
                             if self.stop_hook_followup(&attempt,&control,&state,&mut stop_follow_ups,&mut stop_hook_active,StopHookCause::Completed).await?{continue;}
                             self.flush_hook_runs(&attempt,control.session,&state).await?;
                         },
@@ -1017,9 +1107,11 @@ impl SessionManager {
         executor: ToolExecutor,
         control: Arc<RunControl>,
         state: Arc<ExecutionState>,
-        model: ModelRef,
-    ) -> Result<(), AppError> {
+        media_target: super::media::MediaTarget,
+        tool_cancel: Option<CancellationToken>,
+    ) -> Result<ToolResult, AppError> {
         let key = (control.session.get(), tool.id().get());
+        let cancel = tool_cancel.unwrap_or_else(|| control.cancel.clone());
         let permit_slot: ToolPermitSlot = Arc::new(tokio::sync::Mutex::new(None));
         let cordis_reads = Arc::new(tokio::sync::Mutex::new(cordis_workflows::CordisToolReads::default()));
         self.tools.lock().unwrap_or_else(|p| p.into_inner()).insert(
@@ -1027,6 +1119,7 @@ impl SessionManager {
             LiveTool {
                 tool: tool.clone(),
                 control: control.clone(),
+                cancel: cancel.clone(),
                 permit: permit_slot.clone(),
                 permissions: Default::default(),
                 cordis_reads: cordis_reads.clone(),
@@ -1037,12 +1130,13 @@ impl SessionManager {
         let mut duration_ms = None;
         let runtime = tokio::runtime::Handle::current();
         let manager = self.clone();
+        let executor = executor.with_cancellation_token(Some(cancel.clone()));
         let authorizer = executor.clone();
         let authority_tool = tool.clone();
         let authority_control = control.clone();
         let authority_state = state.clone();
         let executor = executor.with_media_input_binder(super::media::tool_media_input_binder(
-            model.clone(),
+            media_target.clone(),
             state.providers.clone(),
         ));
         let executor = executor.with_path_effect_authorizer(Arc::new(move |access, path| {
@@ -1062,6 +1156,7 @@ impl SessionManager {
             let executor = &executor;
             let tool = &tool;
             let control = &control;
+            let cancel = &cancel;
             let state = &state;
             let permit_slot = &permit_slot;
             let applied_invocation = &mut applied_invocation;
@@ -1080,7 +1175,7 @@ impl SessionManager {
                     executor, control, state,
                 ).await?;
                 let executor = self.sandbox_executor_for_session(executor, key.0).await?;
-                if control.cancel.is_cancelled() {
+                if cancel.is_cancelled() {
                     return Err(ToolError::Cancelled);
                 }
                 let output = match executor.streaming_content_kind(&invocation)? {
@@ -1089,7 +1184,7 @@ impl SessionManager {
                     None => None,
                 };
                 let permit = tokio::select! {
-                    _ = control.cancel.cancelled() => return Err(ToolError::Cancelled),
+                    _ = cancel.cancelled() => return Err(ToolError::Cancelled),
                     permit = state.tools.clone().acquire_owned() => permit.map_err(|_| ToolError::Cancelled)?,
                 };
                 *permit_slot.lock().await = Some(permit);
@@ -1105,11 +1200,12 @@ impl SessionManager {
                 *duration_ms = Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
                 permit_slot.lock().await.take();
                 if let Err(ToolError::UserInputRequired(input)) = result {
-                    return self
-                        .request_host_user_input(key.0, key.1, *input)
-                        .await
-                        .map(super::host::input_execution)
-                        .map_err(|error| ToolError::invalid_input(error.to_string()));
+                    return match self.request_host_user_input(key.0, key.1, *input).await {
+                        Ok(_) if cancel.is_cancelled() => Err(ToolError::Cancelled),
+                        Ok(response) => Ok(super::host::input_execution(response)),
+                        Err(AppError::Cancelled) => Err(ToolError::Cancelled),
+                        Err(error) => Err(ToolError::invalid_input(error.to_string())),
+                    };
                 }
                 let mut execution = result?;
                 if let Some(title) = prepared.title_override {
@@ -1120,6 +1216,7 @@ impl SessionManager {
                 Ok(execution)
             })
         }).await;
+        permit_slot.lock().await.take();
         // The effect is now over. Everything below only retries persistence of
         // this exact observed value, never invocation preparation or execution.
         let mut failed = None;
@@ -1128,7 +1225,7 @@ impl SessionManager {
                 .prepare_tool_result(
                     &tool,
                     control.session,
-                    &model,
+                    &media_target,
                     &state.providers,
                     &executor,
                     &applied_invocation,
@@ -1201,11 +1298,11 @@ impl SessionManager {
                 .await;
         }
         match committed {
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(result),
             Err(KernelError::StaleAttempt | KernelError::Conflict(_))
                 if control.cancel.is_cancelled() =>
             {
-                Ok(())
+                Ok(result)
             }
             Err(error) => Err(kernel_error(error)),
         }
@@ -1227,9 +1324,7 @@ impl SessionManager {
             .map_err(|error| ToolError::invalid_input(error.to_string()))?
             .workspace_id;
         let rules = self
-            .kernel_runtime
-            .permissions
-            .resolve_snapshot(Some(session), workspace)
+            .permission_rule_rows(None, Some(session), workspace)
             .await
             .map_err(|error| ToolError::invalid_input(error.to_string()))?;
         executor.clone().with_sandbox_persisted_rules(rules)
@@ -1281,12 +1376,12 @@ impl SessionManager {
         state: &ExecutionState,
         invocation: Option<PermissionInvocation<'_>>,
     ) -> Result<(), ToolError> {
-        let permissions = self
+        let (permissions, cancel) = self
             .tools
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .get(&(control.session.get(), tool.id().get()))
-            .map(|live| live.permissions.clone())
+            .map(|live| (live.permissions.clone(), live.cancel.clone()))
             .ok_or(ToolError::Cancelled)?;
         // Persisted workspace rules follow the owning session, independently
         // of the server's default workspace or this tool's effective cwd.
@@ -1321,11 +1416,11 @@ impl SessionManager {
         };
         let invocation = invocation.map(|invocation| invocation.tool);
         let mut granted = tokio::select! {
-            _ = control.cancel.cancelled() => return Err(ToolError::Cancelled),
+            _ = cancel.cancelled() => return Err(ToolError::Cancelled),
             granted = permissions.lock() => granted,
         };
         for check in checks {
-            if control.cancel.is_cancelled() {
+            if cancel.is_cancelled() {
                 return Err(ToolError::Cancelled);
             }
             let action_key = permission_key(&check.action)
@@ -1362,7 +1457,7 @@ impl SessionManager {
                     && executor.has_imported_tool_judge_hooks()
                 {
                     tokio::select! {
-                        _ = control.cancel.cancelled() => return Err(ToolError::Cancelled),
+                        _ = cancel.cancelled() => return Err(ToolError::Cancelled),
                         verdict = executor.run_imported_tool_judge(
                             tool_invocation,
                             control.session.get(),
@@ -1382,7 +1477,7 @@ impl SessionManager {
                     }
                     agena_plugin_host::host::ImportedToolJudgeDecision::Abstain => {
                         match tokio::select! {
-                            _ = control.cancel.cancelled() => return Err(ToolError::Cancelled),
+                            _ = cancel.cancelled() => return Err(ToolError::Cancelled),
                             verdict = self.classify_permission(&check.action, &decision, control.session, state, executor) => verdict,
                         } {
                             Some(true) => PermissionDecision::Allow,
@@ -1465,7 +1560,7 @@ impl SessionManager {
                         _ => invocation
                             .map_or_else(|| "resource".to_owned(), |tool| tool.name.clone()),
                     };
-                    if let Err(error) = state
+                    let notify_plugin = state
                         .executor
                         .plugin_manager()
                         .dispatch_permission_request(agena_plugin_host::PermissionRequestInput {
@@ -1483,9 +1578,13 @@ impl SessionManager {
                                         .flatten()
                                 })
                                 .map(|path| path.to_string_lossy().into_owned()),
-                        })
-                        .await
-                    {
+                        });
+                    let notified = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return Err(ToolError::Cancelled),
+                        result = notify_plugin => result,
+                    };
+                    if let Err(error) = notified {
                         return Err(ToolError::PolicyDenied(Box::new(
                             agena_domain::PolicyDeniedResult {
                                 action: check.action.clone(),
@@ -1521,11 +1620,39 @@ impl SessionManager {
                         &reason,
                         invocation.map(|tool| &tool.input),
                     );
-                    let decision = self
-                        .wait_permission_interaction(control, interaction, executor, reason)
-                        .await
-                        .map_err(|e| ToolError::invalid_input(e.to_string()))?;
+                    let decision = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => Err(AppError::Cancelled),
+                        decision = self.wait_permission_interaction(control, interaction, executor, reason) => decision,
+                    };
                     control.phase(agena_domain::ExecutionPhase::ExecutingTools);
+                    let decision = match decision {
+                        Err(AppError::Cancelled) if !control.cancel.is_cancelled() => {
+                            let command = RequestId::new();
+                            match persist(|| {
+                                self.kernel().sessions.reply(
+                                    command,
+                                    control.session,
+                                    interaction,
+                                    InteractionDecision::Cancel,
+                                    None,
+                                )
+                            })
+                            .await
+                            {
+                                Ok(_) | Err(KernelError::Conflict(_)) => {
+                                    return Err(ToolError::Cancelled);
+                                }
+                                Err(error) => {
+                                    return Err(ToolError::invalid_input(error.to_string()));
+                                }
+                            }
+                        }
+                        Err(AppError::Cancelled) => return Err(ToolError::Cancelled),
+                        Err(error) => return Err(ToolError::invalid_input(error.to_string())),
+                        Ok(_) if cancel.is_cancelled() => return Err(ToolError::Cancelled),
+                        Ok(decision) => decision,
+                    };
                     if !matches!(
                         &decision,
                         InteractionDecision::Permission { allowed: true, .. }
@@ -1574,9 +1701,7 @@ impl SessionManager {
         workspace: Option<i64>,
     ) -> Result<PermissionResolution, ToolError> {
         let rules = self
-            .kernel_runtime
-            .permissions
-            .resolve(action_key, Some(session.get()), workspace)
+            .permission_rule_rows(Some(action_key), Some(session.get()), workspace)
             .await
             .map_err(|error| ToolError::invalid_input(error.to_string()))?
             .into_iter()
@@ -1714,15 +1839,14 @@ impl SessionManager {
             .watch(session, None)
             .map_err(kernel_error)?;
         loop {
-            let view = self
-                .kernel()
-                .reader
-                .interaction(session, interaction)
-                .await
-                .map_err(kernel_error)?;
+            let view = read_with_busy_retry(session, "wait_interaction", || {
+                self.kernel().reader.interaction(session, interaction)
+            })
+            .await?;
             if let Some(decision) = view.decision.clone() {
                 return Ok(decision);
             }
+            drop(view);
             let cancellation = async {
                 match cancel {
                     Some(cancel) => cancel.cancelled().await,
@@ -1802,6 +1926,13 @@ impl SessionManager {
         options: &mut SessionRunOptions,
         state: &ExecutionState,
     ) -> Result<(), AppError> {
+        if let Some(agent) = self.external_agent(session).await? {
+            *options = SessionRunOptions {
+                system: options.system.take(),
+                ..SessionRunOptions::for_external_agent(agent)
+            };
+            return Ok(());
+        }
         let context = self.execution_context_with_state(session, state).await?;
         self.prepare_options_for_context(&context, options, state)
     }
@@ -1867,10 +1998,14 @@ impl SessionManager {
             self.kernel().reader.configuration(session)
         })
         .await?;
-        let selection = state
-            .config
-            .session_selection(&configuration, selection)
-            .map_err(AppError::Config)?;
+        if let Some(agent) = configuration.external_agent.clone() {
+            return Ok(SessionRunOptions::for_external_agent(agent));
+        }
+        let profile = self.conversation_profile(&configuration, &state).await?;
+        let selection =
+            state
+                .config
+                .selection_with_profile(&configuration, selection, &profile.definition);
         self.options_for_selection_with_state(&selection, &state)
     }
 
@@ -1880,6 +2015,9 @@ impl SessionManager {
     /// queue promotion) resolve options exactly as the interactive transports
     /// do, instead of inventing a model or falling back to a global default.
     pub async fn session_run_options(&self, id: i64) -> Result<SessionRunOptions, AppError> {
+        if let Some(agent) = self.external_agent(session_id(id)?).await? {
+            return Ok(SessionRunOptions::for_external_agent(agent));
+        }
         let session = self.get_session(id).await?;
         let state = self.state_for_session(session_id(id)?).await?;
         self.options_for_selection_with_state(&session.execution.selection, &state)
@@ -1936,6 +2074,10 @@ pub(super) fn execution_outcome(
         reply,
     )
 }
+pub(super) fn session_prompt_cache_key(session: SessionId) -> String {
+    format!("agena-session-{}", session.get())
+}
+
 pub(super) fn completion_request(
     options: &SessionRunOptions,
     system: Option<String>,
@@ -2286,13 +2428,21 @@ impl SessionManager {
         let native_unavailable = status.policy_key.as_deref() == Some(policy.as_str())
             && status.native_compaction_unavailable;
         let executor = state.executor.for_session_context_async(&context).await;
+        const COMPACTION_PROMPT: &str = "Summarize the conversation for the next assistant continuation. Preserve user instructions, decisions, implementation state, exact paths and identifiers, unfinished work, and tool outcomes. Omit repetition. Return only the compact checkpoint text. Do not perform work or call tools.";
         let native = state.providers.native_compaction_enabled(&options.model)?;
+        let bindings = if state.providers.agena_tool_mode(&options.model)?.is_disabled() {
+            Vec::new()
+        } else {
+            agena_tool_api::ToolApiRegistry.definitions()
+        };
         let request_layer = super::session_prompt::request_system_layer(options.system.as_deref());
-        let bot_prompt = self
-            .bot_prompt_layer(context.owner.as_ref(), context.relation_kind)
-            .await?;
+        let bot_prompt = self.bot_prompt_layer(&context).await?;
         let prompt_inputs = super::session_prompt::PromptInputs {
             profile: &context.profile_prompts,
+            project_instructions_on_demand: context.project_instructions_on_demand,
+            preload_skills: &context.preload_skills,
+            assignment: &context.agent_assignment,
+            profile_from_bot: context.profile_from_bot,
             session: &context.prompts,
             bot: bot_prompt.as_ref(),
             request_layer: request_layer.as_ref(),
@@ -2304,25 +2454,22 @@ impl SessionManager {
                 .as_ref()
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-            tools_enabled: false,
+            tools_enabled: !bindings.is_empty(),
         };
-        let additional_system =
-            super::session_prompt::resolve_configured_prompts(state, &prompt_inputs);
-        let (project_guidance, instruction_files) = session_project_guidance(&executor, claude_agent).await;
-        let mut system = self.assemble_session_system_prompt_with_executor(
-            &executor,
-            (!additional_system.is_empty()).then_some(additional_system.as_str()),
-            false,
-            context.profile.as_deref(),
-            &state.config,
-            &project_guidance,
-        );
-        system.push_str(&self.agent_roster(control.session).await?);
-        if !hook_instructions.is_empty() {
-            system.push_str("\n\nCompaction hook instructions:\n");
-            system.push_str(hook_instructions);
+        let resolution = self
+            .session_system_prompt(&executor, state, &prompt_inputs, context.profile.as_deref())
+            .await?;
+        let mut compaction_prompt = COMPACTION_PROMPT.to_owned();
+        if let Some(custom) = custom_instructions {
+            compaction_prompt.push_str("\n\nUser's instructions for the summary:\n");
+            compaction_prompt.push_str(custom);
         }
-        let mut completion = completion_request(options, Some(system), Vec::new(), Vec::new());
+        if !hook_instructions.is_empty() {
+            compaction_prompt.push_str("\n\nCompaction hook instructions:\n");
+            compaction_prompt.push_str(hook_instructions);
+        }
+        let compaction_instruction_tokens =
+            crate::estimate_prompt_tokens_from_chars(compaction_prompt.chars().count());
         let metadata = state
             .providers
             .model_metadata(&options.model)
@@ -2338,7 +2485,7 @@ impl SessionManager {
         // entry. Every shrink step must respect that lower bound, including
         // the first compaction before a checkpoint exists.
         let minimum = 2;
-        let (round, mut prompt, through, prefix_tokens) = loop {
+        let (round, mut prompt, system_text, through, prefix_tokens) = loop {
             let command = RequestId::new();
             let round = persist(|| attempt.begin_compaction(command, limit))
                 .await
@@ -2385,7 +2532,7 @@ impl SessionManager {
                 .map_err(kernel_error)?;
                 return Ok(None);
             };
-            let prompt = self
+            let mut prompt = self
                 .prompt_hydrator
                 .hydrate_with_executor(
                     &self.kernel().reader,
@@ -2397,11 +2544,24 @@ impl SessionManager {
                 )
                 .await
                 .map_err(kernel_error)?;
+            let mut system_text = resolution.text.clone();
+            state
+                .processor
+                .transform_model_input(
+                    &executor,
+                    control.session.get(),
+                    context.effective_workspace_root.as_deref(),
+                    &mut system_text,
+                    &resolution.fragments,
+                    prompt.turns_mut(),
+                )
+                .await?;
             let estimate = prompt
-                .estimate_tokens(completion.system.as_deref(), &[])
-                .map_err(kernel_error)?;
+                .estimate_tokens(Some(system_text.as_str()), &bindings)
+                .map_err(kernel_error)?
+                .saturating_add(compaction_instruction_tokens);
             if hard_limit.is_none_or(|hard| estimate <= hard) {
-                break (round, prompt, through, estimate);
+                break (round, prompt, system_text, through, estimate);
             }
             let finish = RequestId::new();
             persist(|| round.finish(finish, None, false))
@@ -2426,8 +2586,10 @@ impl SessionManager {
             }
             limit = (limit / 2).max(minimum);
         };
+        let mut completion =
+            completion_request(options, Some(system_text), Vec::new(), bindings.clone());
+        completion.prompt_cache_key = Some(session_prompt_cache_key(control.session));
         prompt.install(&mut completion);
-        completion.disable_tools = true;
         // Publish an owned compaction part before awaiting the provider. Its
         // empty text stream carries the running lifecycle, and is reused for
         // the eventual checkpoint rather than exposed as an assistant answer.
@@ -2444,7 +2606,9 @@ impl SessionManager {
             let mut native_context=None;
             let mut native_usage = None;
             if native&&!native_unavailable {
-                let future=crate::provider::with_request_cancellation(Some(control.cancel.clone()),state.providers.compact_conversation_observed(&options.model,completion.clone(),model_attempt_hooks.as_ref()));
+                let mut native_request = completion.clone();
+                native_request.disable_tools = true;
+                let future=crate::provider::with_request_cancellation(Some(control.cancel.clone()),state.providers.compact_conversation_observed(&options.model,native_request,model_attempt_hooks.as_ref()));
                 let output=tokio::select!{_ = control.cancel.cancelled()=>return Err(AppError::Cancelled),result=future=>result};
                 match output {
                     Ok(Some(output)) if output.has_checkpoint()=>{
@@ -2462,21 +2626,38 @@ impl SessionManager {
                     },
                 }
             }
-            let mut system = "Summarize the conversation for the next assistant continuation. Preserve user instructions, decisions, implementation state, exact paths and identifiers, unfinished work, and tool outcomes. Omit repetition. Return only the compact checkpoint text. Do not perform work or call tools.".to_owned();
-            if let Some(custom) = custom_instructions {
-                system.push_str("\n\nUser's instructions for the summary:\n");
-                system.push_str(custom);
-            }
-            if !hook_instructions.is_empty() {
-                system.push_str("\n\nCompaction hook instructions:\n");
-                system.push_str(hook_instructions);
-            }
-            completion.system = Some(system);
-            completion.max_output_tokens=Some(completion.max_output_tokens.unwrap_or(8192).min(8192));
-            crate::prompt_budget::align_output_token_overrides(&mut completion.request_override,completion.max_output_tokens.unwrap_or(8192));
-            state.processor.apply_chat_params_hook(options.model.provider_id.as_ref(),options.model.model_id.as_ref(),control.session.get(),&mut completion,Some(control.cancel.clone())).await;
-            let future=crate::provider::with_request_cancellation(Some(control.cancel.clone()),state.providers.complete_observed(&options.model,completion,model_attempt_hooks.as_ref()));
+            // Preserve the exact system prompt, tool declarations, and message
+            // history prefix from the preceding turn so compaction hits the warm
+            // provider prompt cache instead of paying uncached input on the whole
+            // conversation. Append the summarization request as a trailing user
+            // message; only fall back to strict disabled-tools summarization if
+            // the model returns no summary text (for example, emits only a tool call).
+            let max_output = completion.max_output_tokens.unwrap_or(8192).min(8192);
+            let mut warm_request = completion.clone();
+            warm_request.disable_tools = bindings.is_empty();
+            warm_request.turns.push(agena_provider::CompletionInputRun {
+                role: agena_domain::Role::User,
+                parts: vec![agena_provider::CompletionInputPart::Text {
+                    text: compaction_prompt.clone(),
+                }],
+                provider_state: Default::default(),
+            });
+            warm_request.max_output_tokens = Some(max_output);
+            crate::prompt_budget::align_output_token_overrides(&mut warm_request.request_override, max_output);
+            state.processor.apply_chat_params_hook(options.model.provider_id.as_ref(),options.model.model_id.as_ref(),control.session.get(),&mut warm_request,Some(control.cancel.clone())).await;
+            let future=crate::provider::with_request_cancellation(Some(control.cancel.clone()),state.providers.complete_observed(&options.model,warm_request,model_attempt_hooks.as_ref()));
             let mut response=tokio::select!{_ = control.cancel.cancelled()=>return Err(AppError::Cancelled),result=future=>result?};
+            if response.text.trim().is_empty() && !bindings.is_empty() {
+                tracing::debug!("warm-cache compaction returned no summary text; retrying with tools disabled");
+                let mut strict_request = completion;
+                strict_request.disable_tools = true;
+                strict_request.system = Some(compaction_prompt);
+                strict_request.max_output_tokens = Some(max_output);
+                crate::prompt_budget::align_output_token_overrides(&mut strict_request.request_override, max_output);
+                state.processor.apply_chat_params_hook(options.model.provider_id.as_ref(),options.model.model_id.as_ref(),control.session.get(),&mut strict_request,Some(control.cancel.clone())).await;
+                let retry_future=crate::provider::with_request_cancellation(Some(control.cancel.clone()),state.providers.complete_observed(&options.model,strict_request,model_attempt_hooks.as_ref()));
+                response=tokio::select!{_ = control.cancel.cancelled()=>return Err(AppError::Cancelled),result=retry_future=>result?};
+            }
             if response.text.trim().is_empty(){return Err(AppError::EmptyResponse);}
             if response.text.len()>1024*1024{return Err(AppError::Config("compaction summary exceeds its byte budget".into()));}
             if let Some(usage) = native_usage {
@@ -2577,7 +2758,14 @@ impl SessionManager {
         .await
         .map_err(kernel_error)?;
         self.schedule_memory(control.session, Some(control.execution));
-        executor.notify_project_instructions_loaded(control.session.get(), instruction_files, true);
+        if !context.project_instructions_on_demand {
+            let (_, instruction_files) = session_project_guidance(&executor, claude_agent).await;
+            executor.notify_project_instructions_loaded(
+                control.session.get(),
+                instruction_files,
+                true,
+            );
+        }
         Ok(Some(summary))
     }
     pub(super) async fn classify_permission(

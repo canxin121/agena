@@ -292,7 +292,12 @@ function fileUriToPath(rawHref: string): { pathPart: string; queryPart: string; 
     if (/^\/[A-Za-z]:\//.test(path)) {
       path = path.slice(1)
     }
-    if (parsed.host && !/^[A-Za-z]:\//.test(path) && !path.startsWith('//')) {
+    if (
+      parsed.host &&
+      parsed.host.toLowerCase() !== 'localhost' &&
+      !/^[A-Za-z]:\//.test(path) &&
+      !path.startsWith('//')
+    ) {
       path = `//${parsed.host}${path}`
     }
 
@@ -304,6 +309,10 @@ function fileUriToPath(rawHref: string): { pathPart: string; queryPart: string; 
   } catch {
     return null
   }
+}
+
+export function extractFileUriPath(rawHref: string): string | null {
+  return fileUriToPath(rawHref)?.pathPart || null
 }
 
 function extFromHref(rawHref: string): string {

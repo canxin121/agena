@@ -3,9 +3,11 @@
 // the chip already shows, plus the conversation's recorded token and cost
 // totals from the server's cost projection.
 import { computed, ref, watch } from 'vue'
-import { RiPieChartLine } from '@remixicon/vue'
+import { RiAlertLine, RiLoader4Line, RiPieChartLine } from '@remixicon/vue'
 
 import SessionChip from './SessionChip.vue'
+import Button from '@/components/ui/Button.vue'
+import { sessionApiPath } from '@/lib/acpSession'
 import { apiJson } from '@/lib/api'
 import { settingsText as st } from '@/i18n/settingsText'
 import { formatUsageCount, formatUsagePercent } from '@/lib/usageFormatting'
@@ -20,6 +22,8 @@ type ContextUsageView = {
   lastCacheReadTokens?: number | null
   lastCacheInputTokens?: number | null
   lastCacheHitRate?: number | null
+  previousCacheReadTokens?: number | null
+  cacheReuseDropTokens?: number | null
   lastPerformance?: RequestPerformance | null
 }
 
@@ -42,8 +46,27 @@ const props = defineProps<{
   usage: ContextUsageView
   open: boolean
   busy?: boolean
+  contextOnly?: boolean
+  canCompact?: boolean
+  compacting?: boolean
 }>()
-const emit = defineEmits<{ (event: 'update:open', value: boolean): void }>()
+const emit = defineEmits<{
+  (event: 'update:open', value: boolean): void
+  (event: 'compact'): void
+}>()
+
+const cacheReuseDropTokens = computed(() => {
+  const drop = Number(props.usage.cacheReuseDropTokens)
+  return Number.isFinite(drop) && drop > 0 ? drop : null
+})
+
+const chipHint = computed(() => {
+  const base = props.usage.capacityLabel || st('Context usage')
+  if (cacheReuseDropTokens.value) {
+    return `${base} · ${st('Likely cache drop (-{drop} cached)', { drop: formatUsageCount(cacheReuseDropTokens.value) })}`
+  }
+  return base
+})
 
 const chipLabel = computed(() =>
   props.usage.percentUsed !== null ? `${props.usage.percentUsed}%` : props.usage.tokensLabel,
@@ -150,13 +173,14 @@ const costLabel = computed(() => {
 })
 
 async function load() {
+  if (props.contextOnly) return
   const sid = String(props.sessionId || '').trim()
   if (!sid) return
   const request = ++generation
   loading.value = true
   error.value = ''
   try {
-    const value = await apiJson<CostSummary>(`/api/v1/sessions/${encodeURIComponent(sid)}/cost`)
+    const value = await apiJson<CostSummary>(`${sessionApiPath(sid)}/cost`)
     if (request !== generation) return
     summary.value = value && typeof value === 'object' ? value : null
   } catch (reason) {
@@ -198,17 +222,51 @@ watch(
   <SessionChip
     :title="$st('Context usage')"
     :label="chipLabel"
-    :hint="usage.capacityLabel || $st('Context usage')"
+    :hint="chipHint"
     :open="open"
-    :busy="busy || loading"
+    :busy="busy || loading || compacting"
     panel-class="w-[min(92vw,34rem)]"
     @update:open="emit('update:open', $event)"
   >
     <template #icon>
-      <RiPieChartLine class="h-3 w-3" />
+      <span class="relative inline-flex items-center">
+        <RiPieChartLine class="h-3 w-3" />
+        <span
+          v-if="cacheReuseDropTokens"
+          class="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-amber-500"
+          aria-hidden="true"
+        />
+      </span>
+    </template>
+    <template v-if="canCompact" #actions>
+      <Button
+        size="sm"
+        variant="outline"
+        class="h-6 px-2 text-[11px]"
+        :disabled="busy || compacting"
+        @click="() => { emit('update:open', false); emit('compact') }"
+      >
+        <RiLoader4Line v-if="compacting" class="mr-1 h-3 w-3 animate-spin" />
+        {{ $st('Compact now') }}
+      </Button>
     </template>
     <div class="context-usage-panel space-y-2.5 text-xs">
       <div class="space-y-2">
+        <div
+          v-if="cacheReuseDropTokens"
+          role="status"
+          class="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-[11px] leading-4 text-amber-700 dark:text-amber-300"
+        >
+          <RiAlertLine class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <div class="min-w-0 space-y-0.5">
+            <p class="font-medium">
+              {{ $st('Likely prompt cache bust (-{drop} cached tokens)', { drop: formatUsageCount(cacheReuseDropTokens) }) }}
+            </p>
+            <p class="text-amber-700/85 dark:text-amber-300/85">
+              {{ $st('Cached tokens dropped sharply compared to the previous request while prompt size stayed similar.') }}
+            </p>
+          </div>
+        </div>
         <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <span class="text-muted-foreground">{{ $st('Current context') }}</span>
           <div class="flex min-w-0 flex-wrap items-center gap-2">
@@ -250,7 +308,11 @@ watch(
         </dl>
       </div>
 
-      <section class="space-y-2 border-t border-border/50 pt-2.5" :aria-label="$st('Last completed request')">
+      <section
+        v-if="!contextOnly"
+        class="space-y-2 border-t border-border/50 pt-2.5"
+        :aria-label="$st('Last completed request')"
+      >
         <h3 class="font-medium">{{ $st('Last completed request') }}</h3>
         <dl v-if="usage.lastPerformance" class="context-performance-grid grid grid-cols-2 gap-x-4 gap-y-2">
           <div
@@ -273,7 +335,11 @@ watch(
         <p v-else class="text-muted-foreground">{{ $st('Performance appears after a completed model request.') }}</p>
       </section>
 
-      <section class="space-y-2 border-t border-border/50 pt-2.5" :aria-label="$st('Conversation totals')">
+      <section
+        v-if="!contextOnly"
+        class="space-y-2 border-t border-border/50 pt-2.5"
+        :aria-label="$st('Conversation totals')"
+      >
         <h3 class="font-medium">{{ $st('Conversation totals') }}</h3>
         <p v-if="error" role="alert" class="break-words text-destructive">{{ error }}</p>
         <p v-else-if="loading && !summary" class="text-muted-foreground">{{ $st('Loading…') }}</p>

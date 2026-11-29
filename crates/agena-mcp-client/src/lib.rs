@@ -6,13 +6,13 @@
 //! ([`manager`]), OAuth login sessions ([`oauth`]), token storage
 //! ([`token_store`]), and typed errors ([`McpError`] / [`McpResult`]).
 
+pub mod apps;
 pub mod credentials;
 pub mod error;
 mod header_helper;
 mod http_transport;
 mod legacy_app;
 mod legacy_sse;
-pub mod apps;
 pub mod management;
 pub mod manager;
 pub mod oauth;

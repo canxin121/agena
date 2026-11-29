@@ -267,6 +267,8 @@ async fn lifecycle_macro_manifest_and_pipelines_fire_all_eight_hooks() {
         name: "child".into(),
         agent_type: None,
         model: None,
+        profile: Some("explore".into()),
+        profile_read_only: true,
     })
     .await
     .unwrap();
@@ -325,6 +327,8 @@ async fn guards_can_only_deny_and_model_error_recovery_is_explicit() {
             name: "child".into(),
             agent_type: None,
             model: None,
+            profile: None,
+            profile_read_only: false,
         })
         .await
         .is_err()

@@ -39,6 +39,7 @@ async fn seed_agent(runtime: &SqliteKernel, parent: SessionId, request: RequestI
                     finished_at_ms: None,
                     failure: None,
                     limits: Default::default(),
+                    assignment: Default::default(),
                 }),
                 ..Default::default()
             },

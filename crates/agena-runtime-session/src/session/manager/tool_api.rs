@@ -456,8 +456,17 @@ impl SessionManager {
                     (None, None) => ToolInvocation::new(request.tool, request.input),
                 };
                 return self
-                    .execute_tool(protocol.tool, invocation, executor, control, state, model)
-                    .await;
+                    .execute_tool(
+                        protocol.tool,
+                        invocation,
+                        executor,
+                        control,
+                        state,
+                        super::media::MediaTarget::Provider(model),
+                        None,
+                    )
+                    .await
+                    .map(|_| ());
             }
             Ok(ToolApiAction::Respond(response)) => Ok(response),
             Err(error) => Err(error),
@@ -621,7 +630,7 @@ fn tool_help_required_response(
     )
 }
 
-async fn complete_protocol_response(
+pub(super) async fn complete_protocol_response(
     tool: ToolHandle,
     response: Result<ToolApiResponse, ToolApiError>,
 ) -> Result<(), AppError> {

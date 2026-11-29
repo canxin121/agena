@@ -5,9 +5,36 @@ impl App {
         selection: agena_tui::choice::ChoiceSelection,
     ) -> bool {
         match dialog.action.clone() {
+            ChoiceOverlayAction::NativeAgent(menu) => {
+                self.commit_native_agent_choice(*menu, &choice_selection_value(&selection), dialog)
+            }
+            ChoiceOverlayAction::ExternalAgentOptions {
+                session_id,
+                agent,
+                changes,
+            } => {
+                if let Some(change) = choice_selection_value(&selection)
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|index| changes.into_iter().nth(index))
+                {
+                    self.request_external_agent_options(session_id, agent, Some(change));
+                }
+                true
+            }
+            ChoiceOverlayAction::ExternalAgentWork { session_id } => {
+                if let Ok(cancel_id) = choice_selection_value(&selection).parse() {
+                    self.request_external_agent_work(session_id, Some(cancel_id));
+                }
+                true
+            }
             ChoiceOverlayAction::SessionProfile { session_id } => {
                 let value = choice_selection_value(&selection);
                 self.set_session_profile(session_id, (!value.is_empty()).then_some(value));
+                true
+            }
+            ChoiceOverlayAction::BotAgentProfile => {
+                self.choose_bot_agent_profile(choice_selection_value(&selection));
                 true
             }
             ChoiceOverlayAction::Exit => {
@@ -90,6 +117,32 @@ impl App {
                 let value = choice_selection_value(&selection);
                 if value == "file" {
                     self.request_file_attachment(false);
+                    return true;
+                }
+                if let Some(name) = value.strip_prefix("native-skill:") {
+                    let Some(skill) =
+                        self.external_agent_commands()
+                            .and_then(|(_, agent, commands)| {
+                                commands
+                                    .iter()
+                                    .find(|command| command.skill_inline && command.name == name)
+                                    .map(|command| {
+                                        agena_domain::SkillReferenceActivity::external(
+                                            agent,
+                                            command.name.clone(),
+                                            command.description.clone(),
+                                        )
+                                    })
+                            })
+                    else {
+                        self.flash_warning(
+                            "This Skill is no longer advertised by the active ACP agent.",
+                        );
+                        return true;
+                    };
+                    if let Err(error) = self.stage_skill_activity(skill) {
+                        self.flash_error(error);
+                    }
                     return true;
                 }
                 let Some(id) = value.strip_prefix("skill:") else {

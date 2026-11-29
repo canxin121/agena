@@ -10,7 +10,6 @@ use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},
 };
-use tui_markdown::from_str as markdown_to_text;
 use unicode_linebreak::linebreaks;
 use unicode_width::UnicodeWidthStr;
 
@@ -270,9 +269,8 @@ pub fn flush_markdown_chunk(
         return;
     }
     let chunk_text = chunk.join("\n");
-    let rendered = markdown_to_text(chunk_text.as_str());
-    for line in rendered.lines {
-        push_wrapped_rich_line(out, prefix, prefix, owned_line(&line), width);
+    for line in agena_tui::markdown::render_compact_markdown_lines(chunk_text.as_str()) {
+        push_wrapped_rich_line(out, prefix, prefix, line, width);
     }
     chunk.clear();
 }
@@ -540,11 +538,10 @@ pub fn normalize_table_alignments(
 
 pub fn markdown_table_cell_text(cell: &str) -> String {
     let cell = inline_math_unicode_text(cell);
-    let rendered = markdown_to_text(&cell);
+    let rendered = agena_tui::markdown::render_compact_markdown_lines(&cell);
     let flattened = rendered
-        .lines
         .iter()
-        .map(|line| line_plain_text(&owned_line(line)))
+        .map(line_plain_text)
         .collect::<Vec<_>>()
         .join(" ");
     sanitize_terminal_text(flattened.as_str())

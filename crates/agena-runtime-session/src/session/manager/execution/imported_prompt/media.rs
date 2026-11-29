@@ -105,7 +105,7 @@ impl<'a> PromptMedia<'a> {
                 self.manager
                     .prepare_user_media_with_state(
                         self.session,
-                        &self.model,
+                        super::super::super::media::MediaTarget::Provider(self.model.clone()),
                         self.document.clone(),
                         self.request,
                         self.state.clone(),

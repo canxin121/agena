@@ -2,9 +2,9 @@
   "schema_version": 3,
   "snapshot_date": "2026-07-27",
   "counts": {
-    "plugins": 28,
-    "tools": 240,
-    "bundled_commands": 14
+    "plugins": 32,
+    "tools": 236,
+    "bundled_commands": 52
   },
   "plugins": [
     {
@@ -17,9 +17,9 @@
           "tags": [
             "agent"
           ],
-          "definition_identity": "c864c4ad8008bb938bb4a2f6f2ff629528c73709c90844ecf036bada99b2302f",
-          "input_schema_sha256": "1618aeae8c958be291b4370ba604587d43b86d2a069459e34c7ed7cadaf76877",
-          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+          "definition_identity": "d780ee7f13fc4c4524ad9a8a4ac85fd147c6b554bcb441d9c672c71659beff04",
+          "input_schema_sha256": "c5b30604d5dab7f7cc4ed8d99a7a5dcf529f580fd7d332d88a014dba453d988c",
+          "output_schema_sha256": "146c0b31b256cc4e47d0b11b5776a0bb439cd8d79c4443dbb557aab34c314135"
         },
         {
           "canonical_name": "agena.agent.followup",
@@ -27,9 +27,9 @@
           "tags": [
             "agent"
           ],
-          "definition_identity": "512b5d0a99824eabbae8415559d54cb813609e90768837708ea47fa036be425d",
-          "input_schema_sha256": "5855b2374b77ff6650aad0a692f55b1789e6c5189f3f1e361d58187a9828d451",
-          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+          "definition_identity": "5515cbd76b9de82c97b5b79d7ca54b02792ae0c4efa4feef61dbae1188f71a42",
+          "input_schema_sha256": "10965b1e1af4c8b2510d7df562dcf133a68810c7f71ee400cd2377e8c9494c55",
+          "output_schema_sha256": "1dff454c6dc26c52db92f72b4bae4ca3e91e1f5a02913fbb2542f8ad8417a288"
         },
         {
           "canonical_name": "agena.agent.message",
@@ -37,9 +37,9 @@
           "tags": [
             "agent"
           ],
-          "definition_identity": "1543fa567a16294ead6e36d5324f1cd547af946c6122f7799b3f293671ca5989",
-          "input_schema_sha256": "5855b2374b77ff6650aad0a692f55b1789e6c5189f3f1e361d58187a9828d451",
-          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+          "definition_identity": "8a9d0b41edf4a18bb5a1d6ffe36374b95344d5a20daeb84d1bbd501d1863b834",
+          "input_schema_sha256": "10965b1e1af4c8b2510d7df562dcf133a68810c7f71ee400cd2377e8c9494c55",
+          "output_schema_sha256": "146c0b31b256cc4e47d0b11b5776a0bb439cd8d79c4443dbb557aab34c314135"
         },
         {
           "canonical_name": "agena.agent.spawn",
@@ -47,9 +47,9 @@
           "tags": [
             "agent"
           ],
-          "definition_identity": "04250b49a8a52bc1c7babac2f4f368b629eb10dac6a274a787f5cfecf46bf108",
-          "input_schema_sha256": "d0875fd9a272e7adf9b833d3d815e8f52ee3f616fc98d39c2ad7807b5662e617",
-          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+          "definition_identity": "e1c74ac7f62a8ac04e753bb269ecb37f97d3d50fec1bc3ff66771ab0f422c407",
+          "input_schema_sha256": "ca0b2eaa516fe904911a466899e45f8d6a6e2efdaf8018869cd5378e470b4b71",
+          "output_schema_sha256": "1dff454c6dc26c52db92f72b4bae4ca3e91e1f5a02913fbb2542f8ad8417a288"
         },
         {
           "canonical_name": "agena.agent.wait",
@@ -57,9 +57,9 @@
           "tags": [
             "agent"
           ],
-          "definition_identity": "f4a88cd2413101880828f96ba78d1cf057a090e98bb3f4f4656e8b39e9f0d13a",
+          "definition_identity": "4944120771f12fc64944ef64667b58ffc3c00f4c42473f46c86d1006cc7e93b8",
           "input_schema_sha256": "6bbfd1ad3516e637142c41b76a30162042908ed87bebbd86d5bc6cf11010364a",
-          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+          "output_schema_sha256": "e4e1dfa8b4dc4df1f2bbb4bc28bfa17764ff8ab1b9daa5aa7131581b80a9f39e"
         }
       ],
       "hooks": [
@@ -889,132 +889,12 @@
       "conditional": null
     },
     {
-      "id": "agena.code",
-      "version": "0.1.0",
-      "tools": [
-        {
-          "canonical_name": "agena.code.rewrite_ast",
-          "conditional": null,
-          "tags": [
-            "mutate",
-            "filesystem"
-          ],
-          "definition_identity": "8d74df3e1dfa591008a30c3d25827aaeca41db37381a5f6df3841dc3957ebb3f",
-          "input_schema_sha256": "8277f30ff3bb7469a4b17c79ce4a30899ea2ebe52865d0ebb84eb3a0303a2462",
-          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
-        },
-        {
-          "canonical_name": "agena.code.search_ast",
-          "conditional": null,
-          "tags": [
-            "query",
-            "filesystem",
-            "discovery",
-            "read_only"
-          ],
-          "definition_identity": "a6d37767676d496f7e7f37cd485def16f6f3797f1aa11755ba42a811637c4626",
-          "input_schema_sha256": "425cecc243a539f75accab1919a6a9a7b05b5b67c4276451c5789d43a1e5465b",
-          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
-        },
-        {
-          "canonical_name": "agena.code.syntax_tree",
-          "conditional": null,
-          "tags": [
-            "query",
-            "filesystem",
-            "discovery",
-            "read_only"
-          ],
-          "definition_identity": "2cccab7def698d0e0d31c85a6b9b59f9bc82651d86a83157a2276fd71838800a",
-          "input_schema_sha256": "328d8e04534a886a509b78e0ba17fa18697fe03fd4321d14a62aa9e0d87a1329",
-          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
-        }
-      ],
-      "hooks": [
-        "init",
-        "tool.invoke"
-      ],
-      "conditional": null
-    },
-    {
       "id": "agena.commands",
       "version": "0.1.0",
-      "tools": [
-        {
-          "canonical_name": "agena.commands.get",
-          "conditional": null,
-          "tags": [
-            "query",
-            "discovery",
-            "read_only"
-          ],
-          "definition_identity": "98d2908966a5c946b9d2fe8acd78643849c2f7103a4dfb3f1c34fe3240b6a0d5",
-          "input_schema_sha256": "cd527b68b8fdd824e4d926400461165ba7bfe8c677f168fbb5643a6bd51e3b7f",
-          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
-        },
-        {
-          "canonical_name": "agena.commands.install",
-          "conditional": null,
-          "tags": [
-            "mutate",
-            "filesystem"
-          ],
-          "definition_identity": "30f78ec994066154587ac50987f634703bd798849b09e696d6b5e0471115780d",
-          "input_schema_sha256": "578674fa368023f75e6e0c2b2714b116b6cf8a8f2bbbdfdadf8a199fb6d47b18",
-          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
-        },
-        {
-          "canonical_name": "agena.commands.list",
-          "conditional": null,
-          "tags": [
-            "query",
-            "discovery",
-            "read_only"
-          ],
-          "definition_identity": "8021f52e033bb9a835b76c9d24176a655920deeca53be7dac594d694783f12d6",
-          "input_schema_sha256": "cb7f5bc04b8a64968948fc269ca7396cf375594179a1354869813141090daa49",
-          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
-        },
-        {
-          "canonical_name": "agena.commands.read_resource",
-          "conditional": null,
-          "tags": [
-            "query",
-            "filesystem",
-            "read_only"
-          ],
-          "definition_identity": "fa981ba08c58a92935ea4f497b513fcdc58bc15832568f7950433a0849845a7a",
-          "input_schema_sha256": "7d62e3bee925b0ad10c5d98b24a14f2870bfb276a8f80171021f348a17e7b176",
-          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
-        },
-        {
-          "canonical_name": "agena.commands.refresh",
-          "conditional": null,
-          "tags": [
-            "mutate",
-            "discovery",
-            "read_only"
-          ],
-          "definition_identity": "fada8008fc1e9c0a5f762990a18bb9a85eb879186c7f05fd243849de9b11d223",
-          "input_schema_sha256": "136f69fde1fc9c61244e437a06d36c3cb43b53d73be5fda8089e0531af27026a",
-          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
-        },
-        {
-          "canonical_name": "agena.commands.remove",
-          "conditional": null,
-          "tags": [
-            "mutate",
-            "filesystem"
-          ],
-          "definition_identity": "e7a49a6ebff4983413b32436d73b602359ef4577569b7fb34163a8769f91100f",
-          "input_schema_sha256": "a4e6d3182f4894396db1770f7740836ae3434ff6c4af12cb5c1e24a9ad0d24a4",
-          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
-        }
-      ],
+      "tools": [],
       "hooks": [
         "init",
-        "tool.invoke",
-        "tool.definition"
+        "shutdown"
       ],
       "conditional": null
     },
@@ -1133,6 +1013,70 @@
       "conditional": null
     },
     {
+      "id": "agena.desktop",
+      "version": "0.1.0",
+      "tools": [
+        {
+          "canonical_name": "agena.desktop.action",
+          "conditional": null,
+          "tags": [
+            "interactive",
+            "mutate"
+          ],
+          "definition_identity": "687c419af2c88dbdb80c7f5041c894549de13029918107e38b50d07abcb3710c",
+          "input_schema_sha256": "c35a94a214f94f011889162fe1093a2b165e581d4fb86dc63e08c4476c79c524",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.desktop.screenshot",
+          "conditional": null,
+          "tags": [
+            "interactive",
+            "read_only"
+          ],
+          "definition_identity": "6979c8ce2f518b272af8bf4e64898d1797016c9cf7dba35ce54a5e6fe6ff0d2c",
+          "input_schema_sha256": "1d6dc012397803a3e1873202c60b0860b7070e520da80f34d66b49c6f3abf8e1",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.desktop.windows",
+          "conditional": null,
+          "tags": [
+            "interactive",
+            "read_only"
+          ],
+          "definition_identity": "535c6b2ebd980a677f45b684d25b0d464669f7efc2535ac50f496082bbd842c7",
+          "input_schema_sha256": "c891cf2445087af59e0336855a83add164516ad33268063fa9d09110dd47ace7",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        }
+      ],
+      "hooks": [
+        "init",
+        "tool.invoke"
+      ],
+      "conditional": null
+    },
+    {
+      "id": "agena.discord",
+      "version": "0.1.0",
+      "tools": [],
+      "hooks": [
+        "init",
+        "shutdown"
+      ],
+      "conditional": null
+    },
+    {
+      "id": "agena.feishu",
+      "version": "0.1.0",
+      "tools": [],
+      "hooks": [
+        "init",
+        "shutdown"
+      ],
+      "conditional": null
+    },
+    {
       "id": "agena.fs",
       "version": "0.1.0",
       "tools": [
@@ -1155,8 +1099,8 @@
             "filesystem",
             "read_only"
           ],
-          "definition_identity": "f80fd70b3f75cab84d899839866a6d17f3f72a65f6013cd93d628736e963937b",
-          "input_schema_sha256": "504ef7b266fbe344dc3dba31cfeaf1e81c39aac074e1d1dacaf54fab9d9dbbe3",
+          "definition_identity": "016d1b694d8156c647172bc4987254ad4ff118f880b0ab75e3867b6091696f74",
+          "input_schema_sha256": "0666563872aa6113cfc7df267eb83b089fa8ea6e81d84efac18dd3b4416e26ab",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -1205,8 +1149,8 @@
             "filesystem",
             "read_only"
           ],
-          "definition_identity": "9bf6c462f4acedd51b92255ffa3a20c70f68ace5f1d8f6c1bf0c59c9089c2433",
-          "input_schema_sha256": "51eeb5098093b07ce9b8b684822cc7ea396d1d959c107a9b1f3068768a8a90fa",
+          "definition_identity": "cf3a9bfdae4e997188ee3c69e487b18bee6ef556a602d07bc19897893ccf0c5f",
+          "input_schema_sha256": "f2d10a7b71a663a1ae4df4d5a3473091c81b655a967689468d6f1ef212d68cb7",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -1228,8 +1172,8 @@
             "mutate",
             "filesystem"
           ],
-          "definition_identity": "556d38f535a66102b5fcfead53d6ced11c9f93c300bcee0380762909cca7c874",
-          "input_schema_sha256": "0450d270b004db8a044de29add95f279f0dfe63ae56ba1200dac63a915420af9",
+          "definition_identity": "ff21639e52b7f5e843d8cad064a9e742eadfa37eecf4ab4e9579c4a5fc0a6611",
+          "input_schema_sha256": "7003a736b08ccbc7a1dc55815f4b2dd0b02b0dfbea851c35055c28b9c97e4d74",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -1240,8 +1184,8 @@
             "filesystem",
             "read_only"
           ],
-          "definition_identity": "0a1634a70f6ba6bb787c6c25d236d413dabc31c8799d6a75982feea044403b8a",
-          "input_schema_sha256": "103a27f29fa6443e521951eaa20a55c1748c4fd5387321456958ff0fdb3b4bc0",
+          "definition_identity": "b1f7535f3286db4dee46293b11f64ddeda2caeca9b301db5cabffe5ab3651fa3",
+          "input_schema_sha256": "2595ae08df9a8e3fcb2b1beaa51f7eedc2faa191ae87f7f2dd4e64d89d737dfc",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -1251,8 +1195,8 @@
             "mutate",
             "filesystem"
           ],
-          "definition_identity": "1ef7558392c4facaac463030a6838bbb8cea7878e30f92ffe1419662023caf10",
-          "input_schema_sha256": "071688eea0dc1ead8296b9f8d99294249861a69093ff331661ccae5506187fef",
+          "definition_identity": "fba9b5e6d04cb528071498e689e31e8a973e8cac9654fc824b7841ddde3a971d",
+          "input_schema_sha256": "e6b79754ac8dcb8fe4cfc1b556944ebf1c13d24a9d0e5308292d9d59a7674560",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         }
       ],
@@ -1665,8 +1609,8 @@
           "tags": [
             "interactive"
           ],
-          "definition_identity": "c326b578afa2b0fb53db27f599ad8cac215e4d99d584c52d38cdcf5375ec4175",
-          "input_schema_sha256": "0aa4afd4eb2979663fb822a19b55e9eaf15f622730ecff3750be478d248bbee0",
+          "definition_identity": "6a3bde8dc6ea0f330dd4553d22ead0355e0a1cc74ad83a8003f1b566ac024c5e",
+          "input_schema_sha256": "845afd297bd0c56940d555ded5013c79b471d883ee087f4cbdfa36bc2a110258",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -1699,8 +1643,8 @@
             "filesystem",
             "read_only"
           ],
-          "definition_identity": "8c4eb1698d1de89e05533564d5e191918cc80fa9332abd8177936e3bd42afd5a",
-          "input_schema_sha256": "99fd806c9faeadc93645d83e814fb2517aa67dc1c594bd62754cf753789a12ae",
+          "definition_identity": "5ca18b845bd310c124ea804e6977526349e586ce764401fa79b7ffca97c0a552",
+          "input_schema_sha256": "3c843c79e04fdbc3fe460e0856a27fedb697dd9b212598f96385a3262333c042",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -1712,8 +1656,21 @@
             "filesystem",
             "read_only"
           ],
-          "definition_identity": "0d84b0d4fe19a6fd50a10c02cf8ef501d18e7e3f81f02de1b78453e1e039ecbe",
-          "input_schema_sha256": "00017cedd5cd53a484c802b12ec0b39e9ebdab8a97e0d21cc89b6d1d52167206",
+          "definition_identity": "339d7aeb2b3a25903283c32260aa78470f99ed803e672063e08727a3ecd3b9af",
+          "input_schema_sha256": "d8220119bf373718c6a91585454c84b92cb41847c3a3a3b2fb2b612a6a8f04c4",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.lsp.diagnostics_many",
+          "conditional": null,
+          "tags": [
+            "query",
+            "lsp",
+            "filesystem",
+            "read_only"
+          ],
+          "definition_identity": "8a332c75d03d8d065514192f20bc7fe3b55f050e3b2e6bef161820d766ff7b16",
+          "input_schema_sha256": "371d027a17f0ae7c5478ee7316a44f93059d5ff05a71cbce0eb9b4cd8e2edd51",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -1725,8 +1682,21 @@
             "filesystem",
             "read_only"
           ],
-          "definition_identity": "b41e839b08d8869246e164e041d3e71bd08634a9de53d7e18663ac7eb07efdf3",
-          "input_schema_sha256": "3e108578ea26755c87d8d919254879f66b5b832f00a533db5ea8510642e72047",
+          "definition_identity": "9367fdff70d4f58869c58ff7ab1586d3943d38bc06e30a06f71ac8afb6882d3c",
+          "input_schema_sha256": "8ca519d7057d21b952f8cb7f3e04d86e3d52e3eff70edde099ec5c0d6c5cd9e5",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.lsp.implementation",
+          "conditional": null,
+          "tags": [
+            "query",
+            "lsp",
+            "filesystem",
+            "read_only"
+          ],
+          "definition_identity": "e8a00af28e59dcd0b12f6ca4b8558d67bf483ed87d04d8fcfa893ef464296122",
+          "input_schema_sha256": "284dea48fc7bb276cb8ceb1363cc00b45993e97c697c8db8631c6d07f8dc0ca3",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -1738,8 +1708,8 @@
             "filesystem",
             "read_only"
           ],
-          "definition_identity": "0b730980b53600893ddfa07d51a2995f33e02301f8ef105ca651e230b9561014",
-          "input_schema_sha256": "26306c15b2343514ad3e8a7a1cfcda06a158b42cea8055b2f6ea403972bf12f5",
+          "definition_identity": "48242d59759c28e04919354a18fab4c92ea7a31e555d976f256484da82383000",
+          "input_schema_sha256": "18b35910a4b7d6c5d823d25fab4987f860e85cb17b00dc2aa33e59342a8a1ab0",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -1753,6 +1723,43 @@
           ],
           "definition_identity": "cf7fcae4a17d6af7a98eef6e54a1f8a9e44e84f1c31b8e8bc50d9ad842d78068",
           "input_schema_sha256": "c891cf2445087af59e0336855a83add164516ad33268063fa9d09110dd47ace7",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.lsp.start",
+          "conditional": null,
+          "tags": [
+            "execute",
+            "lsp",
+            "filesystem",
+            "mutate"
+          ],
+          "definition_identity": "e7fa4c70f09c35ede9366aef850abc28f7e5d378831945fb257349e4a17ea616",
+          "input_schema_sha256": "de57dea05d622076c3c3f82995bfcf321251657be5fefc8d3f2898e15f82969b",
+          "output_schema_sha256": "3df52b72226f0d41fc5d9be57f691e43e60e04c671f6c8838c4d80aef0976ec1"
+        },
+        {
+          "canonical_name": "agena.lsp.stop",
+          "conditional": null,
+          "tags": [
+            "lsp",
+            "mutate"
+          ],
+          "definition_identity": "1d064856e86638fccd895a9cf165e53274cc09c73100df5eb14a3c04f2042c9b",
+          "input_schema_sha256": "178e2f409c0d6be52386efb982fe9edab9c00f226e6e2084f2dc88a0ff18bb6e",
+          "output_schema_sha256": "abae01bee1b2413cdae35600b9846d60dca2d8509b5d4259318cd964142521e2"
+        },
+        {
+          "canonical_name": "agena.lsp.symbols",
+          "conditional": null,
+          "tags": [
+            "query",
+            "lsp",
+            "filesystem",
+            "read_only"
+          ],
+          "definition_identity": "17addc5c5a23318355e68b874ea4406c60ccfa800944a316e5b103f0edd48fa7",
+          "input_schema_sha256": "f422f529d14ec192c0a87f5186ee6cb6d7fa872e8b79e3950a2eeb9b694ab202",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         }
       ],
@@ -1931,7 +1938,7 @@
             "mcp",
             "mutate"
           ],
-          "definition_identity": "4a627ff3c8d4aa7b7373214c52847217602fd803b535d69b9f56cc1f43f90bbf",
+          "definition_identity": "3db3b9ced776575786ed259cc952c0a93e68f0a2de0bc4b6c104236dc099a78f",
           "input_schema_sha256": "56a8909ae43cea032ad63d396749461ed45935e03f489cfb4ce7e4c083319477",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
@@ -1976,8 +1983,8 @@
             "mcp",
             "read_only"
           ],
-          "definition_identity": "b8be208f2085806db2b5e528fa0684ff8e4d4bda06affa8f8fca287073dfefb9",
-          "input_schema_sha256": "9a39caad50048ba73472f3cebfbaa9eb30c4b7faaccd07934183db50643c40ee",
+          "definition_identity": "eee5a8def631865276a38e6ba3c5969d1cbcdcebc009df6d8706fa15769443c8",
+          "input_schema_sha256": "af9734138a4d8da026f2a30603ef3c84c920c1bb4526af2d9b5ab5f66bf06025",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -1989,8 +1996,8 @@
             "discovery",
             "read_only"
           ],
-          "definition_identity": "2b571a7e8f8b7e044e3f80ae001ade9701087ec57b48f0f3807030f0aa42ceee",
-          "input_schema_sha256": "9514258b23be12ef8841eeeeaa3adf7a5db2f44bf092209f6fb8309166f4f3af",
+          "definition_identity": "b4e9a0e25e677adfc251333a150261a55d7b942251b462e0dc72f22954a869d5",
+          "input_schema_sha256": "7fda20ca978baa26eaf08f15805b2969dd41a99844e1f851afad9c2c2d5d323f",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -2015,8 +2022,8 @@
             "discovery",
             "read_only"
           ],
-          "definition_identity": "1098533e805059679acee771ee00a22f3981b910a349529480eec97ec94b9df6",
-          "input_schema_sha256": "9514258b23be12ef8841eeeeaa3adf7a5db2f44bf092209f6fb8309166f4f3af",
+          "definition_identity": "4a295e325a484edd7c9477e6615747741b690371e450560a595be90c308bd04d",
+          "input_schema_sha256": "7fda20ca978baa26eaf08f15805b2969dd41a99844e1f851afad9c2c2d5d323f",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -2027,8 +2034,8 @@
             "mcp",
             "read_only"
           ],
-          "definition_identity": "f535dc1b98ff2333cc79951d6c90efa06029184befd46a88709ffe0bd2195b5f",
-          "input_schema_sha256": "bebcf3bf3dcd5d8631ef3b23b12ce45d7cbba67eba40d14c1360456528573cdc",
+          "definition_identity": "b2dbcc08cb33ba9df1a6f39be45be8bd44a370db294252b7de10f18f7928118d",
+          "input_schema_sha256": "46f64e39929113a2698bfb15fbd3a96853da7f7e1714b3dde08c6802b6b58c75",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -2040,32 +2047,8 @@
             "discovery",
             "read_only"
           ],
-          "definition_identity": "9a6a2eb0e004d8de625b030f4af9c625be856eec8f066650925ce448e30a80b8",
-          "input_schema_sha256": "9514258b23be12ef8841eeeeaa3adf7a5db2f44bf092209f6fb8309166f4f3af",
-          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
-        },
-        {
-          "canonical_name": "agena.mcp.servers.reconnect",
-          "conditional": "runtime:mcp-manager",
-          "tags": [
-            "mutate",
-            "mcp"
-          ],
-          "definition_identity": "1c512d5345a9e71e7c6e1a66a162a6b87d2fdfc227f6c6670346323068598e07",
-          "input_schema_sha256": "f886c957e03d519b4b09294d97ce61ff4f3d6b0a20decf60ff70a0dce694612c",
-          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
-        },
-        {
-          "canonical_name": "agena.mcp.servers.status",
-          "conditional": "runtime:mcp-manager",
-          "tags": [
-            "query",
-            "mcp",
-            "discovery",
-            "read_only"
-          ],
-          "definition_identity": "e84d18a7352857a1cf8918166c7188f5eaed64f4f246cf7f0ddb8ce628790f45",
-          "input_schema_sha256": "c891cf2445087af59e0336855a83add164516ad33268063fa9d09110dd47ace7",
+          "definition_identity": "b9f6ff5e3c0b280e5aa49f09edba6e2d3ab4904967af19dbb7e84dceac79117a",
+          "input_schema_sha256": "7fda20ca978baa26eaf08f15805b2969dd41a99844e1f851afad9c2c2d5d323f",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -2077,8 +2060,8 @@
             "discovery",
             "read_only"
           ],
-          "definition_identity": "4a0b2ee70848682a0db752f8f5e2a16d66a0caeed0b017cc30d240384900b431",
-          "input_schema_sha256": "9514258b23be12ef8841eeeeaa3adf7a5db2f44bf092209f6fb8309166f4f3af",
+          "definition_identity": "57a2d7d1c308ffe337aee143fc311f70bc12c10ce30d398266bc38aecc68fdc9",
+          "input_schema_sha256": "7fda20ca978baa26eaf08f15805b2969dd41a99844e1f851afad9c2c2d5d323f",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -2101,8 +2084,8 @@
             "mcp",
             "mutate"
           ],
-          "definition_identity": "c91642c96070ad193094c56f9610b89a5ed9c51093a5129021a58477c309c7dc",
-          "input_schema_sha256": "d752ab91aaa80a5b210e5bfece6fac14064722364eac340dadba0d5f41ed0a4e",
+          "definition_identity": "c9cfbc1865ddb1e081c9ddb0523b2baa17e82aab6ad1fbd52813f66a8fe4705d",
+          "input_schema_sha256": "ae4d001d0cb18d1cb77770923e997c3cb254f1031b77cfca61d491723ad6593c",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -2114,8 +2097,8 @@
             "discovery",
             "read_only"
           ],
-          "definition_identity": "c53eec3912796715126555a221764b62dcead0f181dc1a9c0d1cd96615ad5e6b",
-          "input_schema_sha256": "f43be665308d0f99f3b78571bd55c21d965ef3dd62ddb1ff7060fac69dfd0a68",
+          "definition_identity": "d400addd088fc80785c4e759b79308ddfb99e49708c87ab2f2af1225c7f47dd0",
+          "input_schema_sha256": "cdac79cc50363bc83911f97461357bf030206b31ee51c3e7a6edc2517a3c14d4",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         }
       ],
@@ -2196,51 +2179,6 @@
         "init",
         "tool.invoke",
         "chat.messages"
-      ],
-      "conditional": null
-    },
-    {
-      "id": "agena.notebook",
-      "version": "0.1.0",
-      "tools": [
-        {
-          "canonical_name": "agena.notebook.edit",
-          "conditional": null,
-          "tags": [
-            "mutate",
-            "filesystem"
-          ],
-          "definition_identity": "fe6fde2349da6778893144e3733dbb8754d5f96d30e5fbf841057ce5c0f24ad2",
-          "input_schema_sha256": "fdbb86228b05609d8e07bf9dcbaf807e4a3a4404b24f0ba1741aac02060e6e00",
-          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
-        },
-        {
-          "canonical_name": "agena.notebook.edit_cell",
-          "conditional": null,
-          "tags": [
-            "mutate",
-            "filesystem"
-          ],
-          "definition_identity": "4ee1687651cafa5c631e807f39ecef79c0ef20c811171eb70b48f5d86f801553",
-          "input_schema_sha256": "e0a094f4a26529f661e12356c8b249a394d6729577fb10a082643a9682822ac9",
-          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
-        },
-        {
-          "canonical_name": "agena.notebook.read",
-          "conditional": null,
-          "tags": [
-            "query",
-            "filesystem",
-            "read_only"
-          ],
-          "definition_identity": "8b6bc2ead6dc5a4c9f9efa3eb27ff0b2ca92fd79c028ba37aae1f193780bb654",
-          "input_schema_sha256": "53f3d728eb67d3d769a9aeecbb3b34dc5b0b713d43bcb16b1dcb84f970f60949",
-          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
-        }
-      ],
-      "hooks": [
-        "init",
-        "tool.invoke"
       ],
       "conditional": null
     },
@@ -2329,8 +2267,8 @@
             "mutate",
             "planning"
           ],
-          "definition_identity": "67194fd5f67cbcb8c734766f17f33a1817c2fe369dbbc6026f5271b37cf99f69",
-          "input_schema_sha256": "990000cb7af91d6c37d44e1d509bd4f362672dd0b744aa4716cbdbf9fd2930b6",
+          "definition_identity": "2c11827ee22572d8ff59d4226b667aa538082f366b1e6cf20c6acee0c6d3a2c8",
+          "input_schema_sha256": "08f78deef973bc567ed919f40a9a1c8480d391b2380168d56dd238c211e639b2",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         }
       ],
@@ -2340,7 +2278,8 @@
         "tool.invoke",
         "shell.before",
         "agent.stop",
-        "agent.cancel"
+        "agent.cancel",
+        "subagent.start"
       ],
       "conditional": null
     },
@@ -2442,14 +2381,37 @@
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
+          "canonical_name": "agena.session.read",
+          "conditional": null,
+          "tags": [
+            "query",
+            "read_only"
+          ],
+          "definition_identity": "fa0e6c754f824c35fd21c0518cf82f20e60b9e4e32a7970a30c7187ceebca38e",
+          "input_schema_sha256": "68c751034b0bc79fb8e11d26b5046de0a0acb03585daedf88dab1efd1fc6c853",
+          "output_schema_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+        },
+        {
           "canonical_name": "agena.session.rename",
           "conditional": null,
           "tags": [
             "mutate"
           ],
-          "definition_identity": "f8861a144a06e0585988adfd21057a6b9c3c08ccfaf14017b4b22d79d63fc86a",
-          "input_schema_sha256": "7653247b77cfe47a507fe477ad85538198b2e4c38af3491fab2eca4444f6cfaa",
+          "definition_identity": "1b7b6e24337ff7d3dc7cc8cc3ae388ac691f20fb25181e8e4f41a093cf286e50",
+          "input_schema_sha256": "ac20814f4dd76cf8ec0d57ec2f988bf35d21ae7ac68af9eb96b0868235eb3eae",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.session.search",
+          "conditional": null,
+          "tags": [
+            "query",
+            "discovery",
+            "read_only"
+          ],
+          "definition_identity": "d2bf5241a589119fcd6b294424f763aafb99baacde7c125f9cea8dd6e387ff97",
+          "input_schema_sha256": "17b2b4ef56d1ab5a90c1c42092c9a08fe415d603b052cf621ecc3f78d0a03422",
+          "output_schema_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
         },
         {
           "canonical_name": "agena.session.tokens",
@@ -2587,8 +2549,8 @@
             "shell",
             "mutate"
           ],
-          "definition_identity": "acf0f567789f226f963639e22a1d4cc4f8439691e9e48c341797a19d38448eb2",
-          "input_schema_sha256": "dcb6f66d5584abdbc3f331915c65d8d6093f5ef13d5df4ba1dd89fc22bfdfe1f",
+          "definition_identity": "d0c7228caf34e75b1b5198028e41e67faa314e4f24bcb0f6141973d5cbc8d670",
+          "input_schema_sha256": "e8575ff2de850b11dcfde58f062332982af443b9bf8adbdf28ff4ab430fcbb60",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -2605,19 +2567,6 @@
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
-          "canonical_name": "agena.shell.logs",
-          "conditional": null,
-          "tags": [
-            "query",
-            "shell",
-            "background",
-            "read_only"
-          ],
-          "definition_identity": "ff031b6d3b243532a22ce7d519069a38906a47dcd07a137d29597a34786a0c3c",
-          "input_schema_sha256": "ad130a560bafb5d1076b3ffa12ea8acd8f4826cc93492b71fc9677834948440e",
-          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
-        },
-        {
           "canonical_name": "agena.shell.open",
           "conditional": null,
           "tags": [
@@ -2629,8 +2578,8 @@
             "pty",
             "mutate"
           ],
-          "definition_identity": "f63da10baacd6f98ab6427fe4f5e1b06f9dbd3f8a87e5e941141c6ba4bd5e0d2",
-          "input_schema_sha256": "0a7bd0b6a55f859ec1ecf5fff06722dd9562e2efe24abfb9e5ca216ab53a9eaf",
+          "definition_identity": "2e136ae392339c73a06f6548f58b0887b3e7d1f85c2ea45dc9e17725020d26aa",
+          "input_schema_sha256": "9f18f1e368890661cb0e30334b9463ec5ccae774425d7eafdb4e30ae8b3f9660",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -2645,8 +2594,8 @@
             "pty",
             "read_only"
           ],
-          "definition_identity": "04b8ccb96dd2cb2a97ad6ff4d29d5437996c29119c1f8cebe2e4a5e34f9ea16a",
-          "input_schema_sha256": "c15f4c5e0ad448b10e49e8daeaaff2543d932a2aee9bd98dfdf0a0ab03bdf3d7",
+          "definition_identity": "ff610fe918d2ad0d132ee0f677de3face72be9492296cf21d196c9c6de5d84b0",
+          "input_schema_sha256": "eb1087e37425fc6456e11f78382eee2cc92f8e40247bcfe3ad45e918becabcbf",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -2659,8 +2608,8 @@
             "tty",
             "pty"
           ],
-          "definition_identity": "5917d3d24c54741bc8bd447a04f1baca957095ae5b759e18665ab6ca7fff6502",
-          "input_schema_sha256": "6304564d645c9ae6b9acad804d9760ba1e061c84ebd7fda4096e3ff04ce6833c",
+          "definition_identity": "66d655f839d2b35857406a1fb9b017aab5ac074ed1d9616041a75757f7711c18",
+          "input_schema_sha256": "bdadc660ccc6a24a9d99034b48ef82c22afebc6bdba985d48f0985cdf741cfc8",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -2675,8 +2624,8 @@
             "tty",
             "pty"
           ],
-          "definition_identity": "7e97668247e94b8cf193473acdf511558d9a95ece6c1e5f12e1bc4459e01a310",
-          "input_schema_sha256": "e5e4b6494242ec451ed55d8f22c8f97276ed12ecec96ceb9b676d5da070788f3",
+          "definition_identity": "7c883de9c6b910266e278395328c30801dabf9d32f8a9b1897f68aa89a94f787",
+          "input_schema_sha256": "046d08982d11d975ce098693e019adf6112e149923459df32f364fcc84e70832",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -2688,8 +2637,8 @@
             "background",
             "mutate"
           ],
-          "definition_identity": "5a5afdbe5079d7b4c0aed49495a317a0109a4fdf43b51e7a6effd54624ee888b",
-          "input_schema_sha256": "dcb6f66d5584abdbc3f331915c65d8d6093f5ef13d5df4ba1dd89fc22bfdfe1f",
+          "definition_identity": "8f884ab9d7747126c8c4d551876d386c18dcc460c42543a64812702ebb109929",
+          "input_schema_sha256": "e8575ff2de850b11dcfde58f062332982af443b9bf8adbdf28ff4ab430fcbb60",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -2700,8 +2649,8 @@
             "execute",
             "shell"
           ],
-          "definition_identity": "fe60b12ec3429eed2308e1e94cb32977444d6d6e0e26988dac9cefab65993b80",
-          "input_schema_sha256": "e56956fb19afd66ca434d99ffc350e3e57f7a62f15a180f3620b0e92200764f5",
+          "definition_identity": "b75472dc5a05459d8dd56e8952b1769dae324065d4b575de1ce7cd6d8281c44a",
+          "input_schema_sha256": "5b4e1932bb96ab7e4f4120a176186a6650fc25dda86de85dfcc235371010bf31",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -2715,8 +2664,8 @@
             "watch",
             "mutate"
           ],
-          "definition_identity": "b1290f17133b4ae6e63c586613419667cf9f5c131d868d732a9e4490e898fbb3",
-          "input_schema_sha256": "fc6a598fb9f6215e767cd82825477a1f2e060638318aff1e952c3a618e89c38f",
+          "definition_identity": "a5db8349002ba79f9706eaa2246c39427800292b435763a57be2945b2f0ba8ec",
+          "input_schema_sha256": "62d7035a7ff157393ab3eb2ca9d15a706807a20185ee4c42c91b62eed7688828",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -2731,8 +2680,8 @@
             "tty",
             "pty"
           ],
-          "definition_identity": "39a9d2b175df8042956a1120cc1623f8e79f0b02984b60d80209b272b3e9051b",
-          "input_schema_sha256": "3867b5600aaf3a6d0c455091197897d3b3bdf1a285f5a850a181f984b3261b28",
+          "definition_identity": "10e9e21a892a4c147d0d38849dd87d94fc90b0d098b856963de23188032f4c49",
+          "input_schema_sha256": "5028a1189995bc2aaeb850e52dcbd2be1a856d04cd5c9f252fa791701dcefc7a",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         }
       ],
@@ -2889,6 +2838,16 @@
       "conditional": null
     },
     {
+      "id": "agena.slack",
+      "version": "0.1.0",
+      "tools": [],
+      "hooks": [
+        "init",
+        "shutdown"
+      ],
+      "conditional": null
+    },
+    {
       "id": "agena.team",
       "version": "0.1.0",
       "tools": [
@@ -2948,8 +2907,8 @@
           "tags": [
             "agent"
           ],
-          "definition_identity": "c7987c4e6c70375c0daf13f4795d61c97b4f8d16f05f776289560ff1bcda956c",
-          "input_schema_sha256": "f36a41f1ff5e211b626e2e8ff3ac9637510dba7fa5c26736bfd9fc84a3145125",
+          "definition_identity": "02c8740ea7cc33b78b88abbde5cbe8f680f5ec5283201d32e7188f3a14fd7335",
+          "input_schema_sha256": "e8b9148ecb7fd0d3fa603da529b62fe42764babdb2689a6fdb439b782f73277f",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -3055,6 +3014,27 @@
       "conditional": null
     },
     {
+      "id": "agena.tool_script",
+      "version": "0.1.0",
+      "tools": [
+        {
+          "canonical_name": "agena.tool_script.run",
+          "conditional": null,
+          "tags": [
+            "execute"
+          ],
+          "definition_identity": "01a9ea4542dcda321f4b100ed88efde10bab63e6a6505cb97a33048e8355f1ae",
+          "input_schema_sha256": "ab62ad3f3f2d281147dada86d5f939d32188e2c9dcd62a28d90e7c92dd17f154",
+          "output_schema_sha256": "04ae81602361a7427465bce620f0e862f4dd2fadd3f4d59c23c85ce3a9d97eee"
+        }
+      ],
+      "hooks": [
+        "init",
+        "tool.invoke"
+      ],
+      "conditional": null
+    },
+    {
       "id": "agena.web",
       "version": "0.1.0",
       "tools": [
@@ -3134,96 +3114,340 @@
         "tool.invoke.stream"
       ],
       "conditional": null
+    },
+    {
+      "id": "agena.whatsapp",
+      "version": "0.1.0",
+      "tools": [],
+      "hooks": [
+        "init",
+        "shutdown"
+      ],
+      "conditional": null
     }
   ],
   "commands": [
     {
-      "name": "batch",
-      "content_sha256": "f58872984161a4221f63c76461fde99a3c08dc96b152b77a162aacada8ce980b",
+      "name": "add_chat",
+      "content_sha256": "f33f28cfec218bd4167cc1a54144bc9988511459a89551f151c67345c4027bb3",
       "aliases": []
     },
     {
-      "name": "debug",
-      "content_sha256": "1dcfd518c8bac6bd603c3cbf5342d41bbeb6c46535e9d4d4c7be5203bae9a079",
+      "name": "assistant",
+      "content_sha256": "a99c2af519b38ce0eba7054e54a0bfc835127c415bc7956452befefb86b024e6",
+      "aliases": [
+        "companion"
+      ]
+    },
+    {
+      "name": "attach",
+      "content_sha256": "78eee22e404091ae5d599b31f822e1b6985ebbf2ed90d649756ea5b215b80893",
+      "aliases": [
+        "file"
+      ]
+    },
+    {
+      "name": "background",
+      "content_sha256": "cb0b84080db53f1737200e6f78c86fdabf7dc9f425429543cc4431880d888c0c",
       "aliases": []
     },
     {
-      "name": "doctor",
-      "content_sha256": "a86963c6ce5b791e8af1ce693270bfe0ade9d4cefd5bf23a391207a4d7d80f83",
+      "name": "bot",
+      "content_sha256": "75b0322e79a80d2376abf3e0449165b8a39d95f775dd5cba2733d7e5ad7e05ad",
       "aliases": []
     },
     {
-      "name": "imagegen",
-      "content_sha256": "324c4a35a7518d5498ea2e0ef95eee4a23b13238c892f364a8e11b75e3bf1009",
-      "aliases": [
-        "image-generate",
-        "image-edit"
-      ]
-    },
-    {
-      "name": "init",
-      "content_sha256": "429c2681b567891f32216e375c7482fb0729b19bb04eccea08f50de13e543425",
-      "aliases": [
-        "bootstrap"
-      ]
-    },
-    {
-      "name": "plugin_creator",
-      "content_sha256": "a17466b99d1911fdc3f331cb3884fcba6aae7a1a37d3af9f76155e51777148f1",
-      "aliases": [
-        "create-plugin"
-      ]
-    },
-    {
-      "name": "review",
-      "content_sha256": "1cea33862917846caf44fce529f8d82692da641f54757670eb42f6a29ebb5e8e",
+      "name": "bot_inventory",
+      "content_sha256": "9a962460665f1f9528e313cdc7f4d158d430aeddbf37e158ddcd11c981c5e845",
       "aliases": []
     },
     {
-      "name": "run",
-      "content_sha256": "73b4d363539c6f0528763cc3f2ab14b7cc7ac8fb49b2a89179d0d13b5b26e3d0",
-      "aliases": [
-        "start"
-      ]
-    },
-    {
-      "name": "run_skill_generator",
-      "content_sha256": "6243fa2793fdf015d224cf3ddb954bcc80a2b565bff2d6c7a3fac7cbed9e1025",
-      "aliases": [
-        "skill-from-run"
-      ]
-    },
-    {
-      "name": "security_review",
-      "content_sha256": "3e0d63213aa8f27807772e15403eb292dc0581ed7a2dc5fdcb33d85587af4f1c",
-      "aliases": [
-        "security-review"
-      ]
-    },
-    {
-      "name": "simplify",
-      "content_sha256": "1672a6ebde20872680efe0035a0652c5aa58a363ca69068b57555f5f5aff0d12",
+      "name": "btw",
+      "content_sha256": "a293fbb0ce92c9b7bfc90f8ee0dfca5d028e907ed544ac9318d423df0e91cef6",
       "aliases": []
     },
     {
-      "name": "skill_creator",
-      "content_sha256": "cb792528bc96a0d703d0d4154d6d2aceeb3533904c676cb0e530661559d121bd",
+      "name": "check_connection",
+      "content_sha256": "003e47fb06c3573fd89a01b5dff00d7137599ba9467b7b5cc0870127c5eb4b3c",
+      "aliases": []
+    },
+    {
+      "name": "children",
+      "content_sha256": "a4151fe6a20b21c0d71e8e979669e4cc919d5e3ba54ab93a58f68bd5b5b9f2f5",
       "aliases": [
-        "create-skill"
+        "child"
       ]
     },
     {
-      "name": "skill_installer",
-      "content_sha256": "eecd6dd6996146401218f528cd87fbecdd11a2c759fecf5ba0e34e222107addd",
+      "name": "clear",
+      "content_sha256": "497f4c668f4aa2a4e6446bc467b9bd25d85e07c30ee08aaffa154c27c9945e70",
       "aliases": [
-        "install-skill"
+        "reset"
       ]
     },
     {
-      "name": "verify",
-      "content_sha256": "372154305037a47fa6dd7b89c5f750673b47b478f70eb0204c47b55c179249e9",
+      "name": "commands",
+      "content_sha256": "160f0ef3d529cc2d40cebaa171e40f65dcd11ee7863702a8231d903fa4472710",
       "aliases": [
-        "check"
+        "palette"
+      ]
+    },
+    {
+      "name": "commit",
+      "content_sha256": "11e1d3dbdafa98325c00b3a9e46bb5edd35902760b46be7c3fd0c2110fcacab7",
+      "aliases": []
+    },
+    {
+      "name": "compact",
+      "content_sha256": "13243182effbb23585e4d08988a344460e6e5f6f24e03d9ed52aacf49968fca0",
+      "aliases": [
+        "compress",
+        "summarize"
+      ]
+    },
+    {
+      "name": "continue",
+      "content_sha256": "830e8fb42b210500579805d660300fbb8d6f5f9171020984753ac3c9a4b3c0a8",
+      "aliases": [
+        "resume-run"
+      ]
+    },
+    {
+      "name": "copy",
+      "content_sha256": "1fa4f61e82e0292251647e67bc7983c9116082cf1c287acec081837eba914a2a",
+      "aliases": [
+        "yank"
+      ]
+    },
+    {
+      "name": "copy-message",
+      "content_sha256": "77e722e4484b5661f04ce80a825a8ae301a90f32cf9f4bbb81c87f59362bd2be",
+      "aliases": [
+        "copy-last",
+        "copy-assistant"
+      ]
+    },
+    {
+      "name": "copy-visible",
+      "content_sha256": "667b7064f89feca816d56bebb33dd577dac1a9cafe3357b08b3f1f19ede9613f",
+      "aliases": []
+    },
+    {
+      "name": "diagnostics",
+      "content_sha256": "3bdab7f8be077066dabd69b0e23c905497e4f888c40fd3b843f0f783d8f6d13d",
+      "aliases": [
+        "feedback"
+      ]
+    },
+    {
+      "name": "dirs",
+      "content_sha256": "7753718ca488e9d9faaa5dcd5d4cb02d379d0c1a9d3b8211a0c1ccdccc7cf521",
+      "aliases": [
+        "add-dir",
+        "working-dirs"
+      ]
+    },
+    {
+      "name": "editor",
+      "content_sha256": "a550b743543c1e9d5a226ab6a468d01904f008574a9da09144248057d5240957",
+      "aliases": [
+        "edit"
+      ]
+    },
+    {
+      "name": "export",
+      "content_sha256": "9f4a151d1a28f2ad8f91c6e634496613984831e177faf9a8df4dfcf966e8c010",
+      "aliases": [
+        "save"
+      ]
+    },
+    {
+      "name": "favorite",
+      "content_sha256": "a44e40d25e83a9bd89983a83398d5c1c58d7c44cc989a0d298d2cee38416cb6a",
+      "aliases": [
+        "star"
+      ]
+    },
+    {
+      "name": "fork",
+      "content_sha256": "b8483f2489fc99769aeed62c524ec592d9b3e5f9a02217e58304847aa18a818d",
+      "aliases": [
+        "branch"
+      ]
+    },
+    {
+      "name": "help",
+      "content_sha256": "5268def3e6a307782f47aa1594ef9f6123e351c4d70f704ea58175dd00c83ad4",
+      "aliases": [
+        "?"
+      ]
+    },
+    {
+      "name": "hub",
+      "content_sha256": "8e70a8b6881d870a602417277fce6d02fbfb02f565570c3a9b468a95a3b63ed5",
+      "aliases": []
+    },
+    {
+      "name": "image",
+      "content_sha256": "5d61e3c1573ef7015b713a2e328ce3c34e3f25f03d0eaf6b232ac4ddcbf6a369",
+      "aliases": []
+    },
+    {
+      "name": "inspect_chat",
+      "content_sha256": "826b9dc2a947aa12531d8f110be60ca3f0a36759b961836bb42ec2482efe26d3",
+      "aliases": []
+    },
+    {
+      "name": "integrations",
+      "content_sha256": "c7bf0286a97db16b245e4af1ab8a9b73be0a28459d210bb2898aaa66f7c52826",
+      "aliases": [
+        "connections"
+      ]
+    },
+    {
+      "name": "lineage",
+      "content_sha256": "eec5dc49e1496c5dcdf115f97687bc8e0fabac4e15c69c26f8eddead4fa5df0b",
+      "aliases": [
+        "branch-history",
+        "branches"
+      ]
+    },
+    {
+      "name": "list_ai_bots",
+      "content_sha256": "fed6ca5e4a34b1c9000ee634318d653fba5cecb5d563edd335881d376c151e04",
+      "aliases": []
+    },
+    {
+      "name": "list_bots",
+      "content_sha256": "fb5ade18fa75c3ba67db2281f3e4397402ed77c4b775ebb84e9e236f292e2f3f",
+      "aliases": []
+    },
+    {
+      "name": "model",
+      "content_sha256": "7d902b641a40cd0768050a8ef8d39289a4fe202da830176821545ab80195e0f6",
+      "aliases": []
+    },
+    {
+      "name": "new",
+      "content_sha256": "62bc8b61254aaa3ebbddde97886a063d674082306a11e469277b3dfefd9ebf6f",
+      "aliases": []
+    },
+    {
+      "name": "pager",
+      "content_sha256": "562f7975a087b4c7fdbf5cd2c476bd7eccfb49349d122958dbf1787ef90ff86c",
+      "aliases": [
+        "view",
+        "less"
+      ]
+    },
+    {
+      "name": "parent",
+      "content_sha256": "a22fd722aba94fa459a7c466a9013699ed6fa01b2654e06e21c20f3ad306b691",
+      "aliases": []
+    },
+    {
+      "name": "plan",
+      "content_sha256": "f9e2e52e83079969ef3985af99e188ecfc45a1991f6f87574a0f31d4970e3076",
+      "aliases": [
+        "plan-view",
+        "show-plan"
+      ]
+    },
+    {
+      "name": "pr",
+      "content_sha256": "0d3c4416fc3256ff7e2ac02dcceff05d221435c90496db28a630935b941dad2f",
+      "aliases": []
+    },
+    {
+      "name": "queue",
+      "content_sha256": "235e906fca4efe7fd5659f282f184e6ff72685726870895604674852b8b9843b",
+      "aliases": []
+    },
+    {
+      "name": "remove_bot",
+      "content_sha256": "607dd6c89e063949aa78a178778376adbabc8ca8e1b54c7529a651bfb62aa184",
+      "aliases": []
+    },
+    {
+      "name": "rename",
+      "content_sha256": "d45180c9ac4cad9563860c06d51a4c48db22a27488a7bfd4dcc14d94999705f7",
+      "aliases": [
+        "title"
+      ]
+    },
+    {
+      "name": "rewind",
+      "content_sha256": "a281baf6db7fbe847533b08ca7fe266a0bffd8ec1c50fb737220262088246c11",
+      "aliases": [
+        "backtrack"
+      ]
+    },
+    {
+      "name": "save_bot",
+      "content_sha256": "2d35d9080985c4820603c4c4c3488ac1e510c6ff1eb1d615caf9b4b2b93ae13e",
+      "aliases": []
+    },
+    {
+      "name": "schedules",
+      "content_sha256": "6b7ee6a91211334276a378e575e005f63bf82d2a9090ddc6d75a29ec396b32be",
+      "aliases": []
+    },
+    {
+      "name": "sessions",
+      "content_sha256": "debbe718d519e318345c7aea86bc455d3bcd3ba4105f67bab9b0d33ad8e25854",
+      "aliases": []
+    },
+    {
+      "name": "settings",
+      "content_sha256": "849d4e823d5e89221cb23a3156b5c7d685064889f95fd0de6774d4472cde09be",
+      "aliases": [
+        "config"
+      ]
+    },
+    {
+      "name": "side",
+      "content_sha256": "350fbe995f5bd15d3414cc83da18acd9d90a6b2ff96518a49ec4a321a0630cd0",
+      "aliases": [
+        "aside"
+      ]
+    },
+    {
+      "name": "status",
+      "content_sha256": "bd576141edce218f0cab4657cfb1949fa77c2ae224d18985b19ad8ce780971ca",
+      "aliases": []
+    },
+    {
+      "name": "sync_chats",
+      "content_sha256": "fee97889fbd7edb53d09b78d426b86f36e80bcc90b43c31cd4b8ecb956a07e85",
+      "aliases": []
+    },
+    {
+      "name": "team",
+      "content_sha256": "000412f51f8ea53c7590d7ce8e0ea0c89c6a1a58991ad61d4a139c7d57e8b160",
+      "aliases": [
+        "teams"
+      ]
+    },
+    {
+      "name": "timeline",
+      "content_sha256": "b356ab8c180d2da80560b360a8bf52e491419dacb277ddc4e8c35beeaabeaec6",
+      "aliases": [
+        "events"
+      ]
+    },
+    {
+      "name": "ui",
+      "content_sha256": "46f3023da343eaea35a9e09a25f837ed83ce7feed4201aa88086bf29cd79a4f5",
+      "aliases": [
+        "inline-ui"
+      ]
+    },
+    {
+      "name": "usage",
+      "content_sha256": "3e2afb5c1343e6d194ea2dbc39042cde6a4d83b588334d402f3ad2b4732ac932",
+      "aliases": [
+        "stats",
+        "analytics"
       ]
     }
   ],

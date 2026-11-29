@@ -38,6 +38,14 @@ impl McpPlugin {
         &self,
         server: &str,
     ) -> SdkResult<Arc<McpConnectionManager>> {
+        self.authorized_server_manager(server, false).await
+    }
+
+    pub(super) async fn authorized_server_manager(
+        &self,
+        server: &str,
+        reconnect: bool,
+    ) -> SdkResult<Arc<McpConnectionManager>> {
         let callback = agena_plugin_host::sdk::host_api::current_host_callback_context();
         let workspace = callback
             .as_ref()
@@ -110,13 +118,16 @@ impl McpPlugin {
         };
         let scope = prepared.scope.clone();
         let context = stdio_sandbox_context(prepared)?;
-        let manager = self
-            .manager
-            .for_sandbox_scope(server, context)
-            .await
-            .map_err(|error| {
-                PluginError::internal(format!("MCP sandbox for `{server}` failed: {error}"))
-            })?;
+        let manager = if reconnect {
+            self.manager
+                .reconnect_in_sandbox_scope(server, context)
+                .await
+        } else {
+            self.manager.for_sandbox_scope(server, context).await
+        }
+        .map_err(|error| {
+            PluginError::internal(format!("MCP sandbox for `{server}` failed: {error}"))
+        })?;
         if let Some(completion) = completion {
             let owner = Arc::downgrade(&self.manager);
             tokio::spawn(async move {
@@ -203,27 +214,6 @@ impl McpPlugin {
             );
         }
         Ok(tools)
-    }
-
-    pub(super) async fn scoped_statuses(
-        &self,
-    ) -> SdkResult<Vec<agena_mcp_client::McpServerStatus>> {
-        let mut statuses = Vec::new();
-        for name in self.manager.server_names().await {
-            let manager = match self.authorize_server(&name).await {
-                Ok(manager) => manager,
-                Err(_) if self.manager.is_plugin_server(&name).await => Arc::clone(&self.manager),
-                Err(error) => return Err(error),
-            };
-            statuses.extend(
-                manager
-                    .statuses()
-                    .await
-                    .into_iter()
-                    .filter(|status| status.name == name),
-            );
-        }
-        Ok(statuses)
     }
 }
 

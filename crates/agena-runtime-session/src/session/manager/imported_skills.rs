@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use agena_domain::{ActivityPayload, CommandReferenceActivity, ComposerDocument, ComposerNode};
+use agena_domain::{ActivityPayload, ComposerDocument, ComposerNode, SkillReferenceActivity};
 use agena_plugin_host::AgentPluginSkill;
 use agena_storage::kernel::{
     MAX_USER_CONTEXT_BLOCK_BYTES, MAX_USER_CONTEXT_BLOCKS, MAX_USER_CONTEXT_BYTES,
@@ -10,8 +10,8 @@ use super::{AppError, ToolExecutor};
 
 const SKILLS_PLUGIN: &str = "agena.skills";
 
-fn declared_reference(payload: &ActivityPayload) -> Option<&CommandReferenceActivity> {
-    let ActivityPayload::CommandReference(reference) = payload else {
+fn declared_reference(payload: &ActivityPayload) -> Option<&SkillReferenceActivity> {
+    let ActivityPayload::SkillReference(reference) = payload else {
         return None;
     };
     reference
@@ -21,7 +21,7 @@ fn declared_reference(payload: &ActivityPayload) -> Option<&CommandReferenceActi
         .then_some(reference)
 }
 
-fn references(document: &ComposerDocument) -> impl Iterator<Item = &CommandReferenceActivity> {
+fn references(document: &ComposerDocument) -> impl Iterator<Item = &SkillReferenceActivity> {
     document.0.iter().filter_map(|node| match node {
         ComposerNode::Activity { activity } => declared_reference(&activity.payload),
         _ => None,
@@ -112,7 +112,7 @@ pub(super) async fn selected_skill_context(
         let ComposerNode::Activity { activity } = node else {
             continue;
         };
-        let ActivityPayload::CommandReference(reference) = &mut activity.payload else {
+        let ActivityPayload::SkillReference(reference) = &mut activity.payload else {
             continue;
         };
         let Some(id) = &reference.skill_id else {

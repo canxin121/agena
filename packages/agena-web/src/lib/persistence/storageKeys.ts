@@ -33,6 +33,8 @@ export const localStorageKeys = {
     locale: namespacedKey('ui.locale'),
     botSidebarPage: namespacedKey('ui.bot-sidebar.page'),
     botSidebarTree: namespacedKey('ui.bot-sidebar.tree'),
+    acpSidebarAgent: namespacedKey('ui.acp-sidebar.agent'),
+    acpSidebarExpandedDirs: namespacedKey('ui.acp-sidebar.expanded-dirs'),
   },
   directory: {
     currentDirectoryByWindow: namespacedKey('directory.current-directory-by-window'),
@@ -40,6 +42,7 @@ export const localStorageKeys = {
   chat: {
     sessionRunConfig: namespacedKey('chat.session-run-config'),
     lastSessionId: namespacedKey('chat.last-session-id'),
+    acpViewBindings: namespacedKey('chat.acp-view-bindings'),
     composerUserHeight: namespacedKey('chat.composer.user-height'),
     promptHistory: namespacedKey('chat.prompt-history'),
     transcriptPartPageSize: namespacedKey('chat.transcript-part-page-size'),
@@ -47,6 +50,7 @@ export const localStorageKeys = {
     modelSpeedModeByKey: namespacedKey('chat.model.speed-mode-by-key'),
     sessionManualModelBySession: namespacedKey('chat.model.manual-by-session'),
     sidebarUiPrefs: namespacedKey('chat.sidebar-ui-prefs'),
+    cacheBustGuardPrefs: namespacedKey('chat.cache-bust-guard'),
   },
   git: {
     selectedRepoByProject: namespacedKey('git.selected-repo-by-project'),
@@ -93,6 +97,9 @@ export const sessionStorageKeys = {
   },
   broadcast: {
     senderId: namespacedKey('broadcast.sender-id'),
+  },
+  acp: {
+    sidebarListCache: namespacedKey('acp.sidebar-list-cache'),
   },
   terminal: {
     handoffKeyPrefix: namespacedKey('terminal.handoff:'),

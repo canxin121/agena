@@ -5,6 +5,7 @@ import { transformSync } from 'esbuild'
 import * as vue from 'vue'
 
 import { permissionRuleMatchesScope } from '../src/lib/permissionRuleScope'
+import { isAcpSessionId, sessionApiPath } from '../src/lib/acpSession'
 
 const source = readFileSync(new URL('../src/components/settings/PermissionsPanel.vue', import.meta.url), 'utf8')
 const { descriptor } = parse(source)
@@ -40,6 +41,7 @@ function savedRules(
   const modules: Record<string, unknown> = {
     vue: { ...vue, useId: () => 'saved-rules-test' },
     '@remixicon/vue': {},
+    '@/lib/acpSession': { isAcpSessionId, sessionApiPath },
     '@/lib/api': {
       async apiJson(url: string, options: { method?: string; body?: string } = {}) {
         const body = options.body ? JSON.parse(options.body) : undefined

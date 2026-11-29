@@ -4,8 +4,6 @@
 //! UserSession::call_tool. Disk assertions are independent observations of the
 //! product's effects; no plugin Rust method is called from these tests.
 
-use std::path::Path;
-
 use agena_testkit::{
     EditOptions, Reply, RequestMatch, SettingsLayer, TestCase, TestResult, ToolResult, UserSession,
 };
@@ -20,12 +18,20 @@ mod core_contracts;
 mod core_memory;
 #[path = "core_permissions.rs"]
 mod core_permissions;
+#[path = "core_tool_script.rs"]
+mod core_tool_script;
 
 pub(super) const CASES: &[(&str, fn() -> TestResult)] = &[
     ("agena.fs", fs_edits_files_with_revision_checks),
     ("agena.shell", shell_runs_commands_and_owns_background_jobs),
-    ("agena.code", code_previews_and_applies_structural_edits),
-    ("agena.commands", commands_manage_workspace_packages),
+    (
+        "agena.tool_script",
+        core_tool_script::composes_session_tools_and_preserves_permissions,
+    ),
+    (
+        "agena.commands",
+        core_contracts::commands_and_skills_use_independent_catalogs,
+    ),
     (
         "agena.skills",
         skills_manage_resources_revisions_and_availability,
@@ -33,10 +39,6 @@ pub(super) const CASES: &[(&str, fn() -> TestResult)] = &[
     (
         "agena.memory",
         memory_persists_and_honors_retrieval_settings,
-    ),
-    (
-        "agena.notebook",
-        notebook_edits_cells_without_retaining_stale_output,
     ),
     (
         "agena.inline_ui",
@@ -69,12 +71,6 @@ fn string(value: &Value, pointer: &str) -> Result<String> {
         .and_then(Value::as_str)
         .map(str::to_owned)
         .with_context(|| format!("missing string {pointer} in durable tool data: {value}"))
-}
-
-async fn read_json(path: impl AsRef<Path>) -> Result<Value> {
-    let path = path.as_ref();
-    serde_json::from_slice(&tokio::fs::read(path).await?)
-        .with_context(|| format!("read JSON artifact {}", path.display()))
 }
 
 fn text_payload_json(result: &ToolResult) -> Result<Value> {
@@ -246,8 +242,8 @@ async fn shell_runs_commands_and_owns_background_jobs() -> TestResult {
             assert_eq!(background.data()?["background"], true);
             call(
                 &user,
-                "shell.logs",
-                json!({"process_id":process_id,"wait_ms":1000,"max_output_bytes":4096}),
+                "shell.read",
+                json!({"process_id":process_id,"since_seq":0,"wait_ms":1000,"max_output_bytes":4096}),
             )
             .await?
             .assert_text_contains("background-ready-marker")?;
@@ -321,130 +317,6 @@ async fn shell_runs_commands_and_owns_background_jobs() -> TestResult {
                 .find(|job| job["process_id"] == process_id)
                 .context("stopped job disappeared from its owner's process history")?;
             ensure!(own_job["status"] != "running");
-            Ok(())
-        })
-        .await
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn code_previews_and_applies_structural_edits() -> TestResult {
-    const BEFORE: &str = "export function greet() { return legacy(\"ast-marker\"); }\n";
-    const AFTER: &str = "export function greet() { return modern(\"ast-marker\"); }\n";
-    fixture()
-        .expect_plugin("agena.code")
-        .seed_file("workspace/example.js", BEFORE.as_bytes().to_vec())
-        .run(|case| async move {
-            let user = user(&case).await?;
-            let search = call(
-                &user,
-                "code.search_ast",
-                json!({"path":"example.js","pattern":"legacy($VALUE)"}),
-            )
-            .await?;
-            assert_eq!(search.data()?["matches"].as_array().context("missing AST matches")?.len(), 1);
-            search.assert_text_contains("ast-marker")?;
-            let tree = call(&user, "code.syntax_tree", json!({"path":"example.js","max_depth":3})).await?;
-            assert_eq!(tree.data()?["root_kind"], "program");
-            assert_eq!(tree.data()?["has_error"], false);
-
-            let preview = call(
-                &user,
-                "code.rewrite_ast",
-                json!({"path":"example.js","pattern":"legacy($VALUE)","replacement":"modern($VALUE)"}),
-            )
-            .await?;
-            assert_eq!(preview.data()?["applied"], false);
-            assert_eq!(preview.data()?["replacements"], 1);
-            preview.assert_text_contains("modern")?;
-            let revision = string(preview.data()?, "/before_sha256")?;
-            assert_eq!(tokio::fs::read_to_string(case.workspace().join("example.js")).await?, BEFORE);
-
-            let applied = call(
-                &user,
-                "code.rewrite_ast",
-                json!({
-                    "path":"example.js","pattern":"legacy($VALUE)","replacement":"modern($VALUE)",
-                    "apply":true,"expected_sha256":revision
-                }),
-            )
-            .await?;
-            assert_eq!(applied.data()?["applied"], true);
-            assert_eq!(applied.data()?["changed"], true);
-            assert_eq!(tokio::fs::read_to_string(case.workspace().join("example.js")).await?, AFTER);
-            user.call_tool(
-                "code.rewrite_ast",
-                json!({
-                    "path":"example.js","pattern":"modern($VALUE)","replacement":"corrupted($VALUE)",
-                    "apply":true,"expected_sha256":revision
-                }),
-            )
-            .await?
-            .assert_failed()?;
-            assert_eq!(tokio::fs::read_to_string(case.workspace().join("example.js")).await?, AFTER);
-            Ok(())
-        })
-        .await
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn commands_manage_workspace_packages() -> TestResult {
-    const DOCUMENT: &str = "---\nname: testkit-command\ndescription: A local command package regression.\naliases: [tk-command]\n---\n# Instructions\ncommand-instructions-marker\n";
-    super::fixture_without_memory()
-        .expect_plugin("agena.commands")
-        .seed_file(
-            "workspace/.agena/skills/testkit-command/reference.txt",
-            b"command-resource-marker\n".to_vec(),
-        )
-        .seed_file(
-            "workspace/outside.txt",
-            b"outside-resource-secret\n".to_vec(),
-        )
-        .run(|case| async move {
-            let user = user(&case).await?;
-            call(&user, "commands.install", json!({"document":DOCUMENT})).await?;
-            let package = case.workspace().join(".agena/skills/testkit-command");
-            assert_eq!(
-                tokio::fs::read_to_string(package.join("SKILL.md")).await?,
-                DOCUMENT
-            );
-            let entry = call(&user, "commands.get", json!({"name":"tk-command"})).await?;
-            entry.assert_text_contains("command-instructions-marker")?;
-            assert_eq!(entry.data()?["name"], "testkit-command");
-            assert_eq!(entry.data()?["editable"], true);
-            let catalog = call(&user, "commands.list", json!({"verbose":true})).await?;
-            ensure!(
-                catalog.data()?["packages"]
-                    .as_array()
-                    .context("commands.list omitted packages")?
-                    .iter()
-                    .any(|entry| entry["name"] == "testkit-command")
-            );
-            call(
-                &user,
-                "commands.read_resource",
-                json!({"name":"testkit-command","path":"reference.txt"}),
-            )
-            .await?
-            .assert_text_contains("command-resource-marker")?;
-            let escape = user
-                .call_tool(
-                    "commands.read_resource",
-                    json!({"name":"testkit-command","path":"../../../outside.txt"}),
-                )
-                .await?;
-            escape.assert_failed()?;
-            ensure!(!escape.text().contains("outside-resource-secret"));
-
-            call(&user, "commands.remove", json!({"name":"testkit-command"})).await?;
-            ensure!(!package.join("SKILL.md").exists());
-            // Legacy commands.remove removes only the document; resources stay.
-            assert_eq!(
-                tokio::fs::read_to_string(package.join("reference.txt")).await?,
-                "command-resource-marker\n"
-            );
-            user.call_tool("commands.get", json!({"name":"testkit-command"}))
-                .await?
-                .assert_failed()?;
             Ok(())
         })
         .await
@@ -702,113 +574,6 @@ async fn memory_persists_and_honors_retrieval_settings() -> TestResult {
                     .len(),
                 0
             );
-            Ok(())
-        })
-        .await
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn notebook_edits_cells_without_retaining_stale_output() -> TestResult {
-    let notebook = json!({
-        "nbformat":4,"nbformat_minor":5,"metadata":{},
-        "cells":[
-            {
-                "cell_type":"code","id":"seed-code",
-                "metadata":{"keep":"notebook-metadata-marker"},
-                "execution_count":7,
-                "outputs":[{"output_type":"stream","name":"stdout","text":["stale-output-marker\n"]}],
-                "source":["print('old')\n"]
-            },
-            {"cell_type":"markdown","id":"seed-note","metadata":{},"source":["# Original note\n"]}
-        ]
-    });
-    fixture()
-        .expect_plugin("agena.notebook")
-        .seed_file("workspace/notebook.ipynb", serde_json::to_vec(&notebook)?)
-        .run(|case| async move {
-            let user = user(&case).await?;
-            let path = case.workspace().join("notebook.ipynb");
-            let stat = call(
-                &user,
-                "fs.stat",
-                json!({"path":"notebook.ipynb","hash":true}),
-            )
-            .await?;
-            let original_revision = string(stat.data()?, "/sha256")?;
-            let replaced = call(
-                &user,
-                "notebook.edit_cell",
-                json!({
-                    "path":"notebook.ipynb","action":"replace","cell_index":0,
-                    "source":"print('new')\n","expected_sha256":original_revision
-                }),
-            )
-            .await?;
-            assert_eq!(replaced.data()?["outputs_may_be_stale"], false);
-            let document = read_json(&path).await?;
-            assert_eq!(document["cells"][0]["source"], json!(["print('new')\n"]));
-            assert_eq!(document["cells"][0]["outputs"], json!([]));
-            assert_eq!(document["cells"][0]["execution_count"], Value::Null);
-            assert_eq!(document["cells"][0]["id"], "seed-code");
-            assert_eq!(
-                document["cells"][0]["metadata"]["keep"],
-                "notebook-metadata-marker"
-            );
-
-            let inserted = call(
-                &user,
-                "notebook.edit_cell",
-                json!({
-                    "path":"notebook.ipynb","action":"insert_after","cell_index":0,
-                    "cell_type":"markdown","source":"# Added cell\n",
-                    "expected_sha256":string(replaced.data()?, "/after_sha256")?
-                }),
-            )
-            .await?;
-            assert_eq!(inserted.data()?["cell_count"], 3);
-            let document = read_json(&path).await?;
-            assert_eq!(document["cells"][1]["cell_type"], "markdown");
-            assert_eq!(document["cells"][1]["source"], json!(["# Added cell\n"]));
-            ensure!(
-                document["cells"][1]["id"]
-                    .as_str()
-                    .is_some_and(|id| !id.is_empty())
-            );
-            let bytes_before_stale_edit = tokio::fs::read(&path).await?;
-            user.call_tool(
-                "notebook.edit_cell",
-                json!({
-                    "path":"notebook.ipynb","action":"delete","cell_index":0,
-                    "expected_sha256":original_revision
-                }),
-            )
-            .await?
-            .assert_failed()?;
-            assert_eq!(tokio::fs::read(&path).await?, bytes_before_stale_edit);
-
-            let deleted = call(
-                &user,
-                "notebook.edit_cell",
-                json!({
-                    "path":"notebook.ipynb","action":"delete","cell_index":1,
-                    "expected_sha256":string(inserted.data()?, "/after_sha256")?
-                }),
-            )
-            .await?;
-            assert_eq!(deleted.data()?["cell_count"], 2);
-            let document = read_json(&path).await?;
-            assert_eq!(document["cells"][1]["id"], "seed-note");
-            let bytes_before_invalid_index = tokio::fs::read(&path).await?;
-            user.call_tool(
-                "notebook.edit_cell",
-                json!({
-                    "path":"notebook.ipynb","action":"delete","cell_index":99,
-                    "expected_sha256":string(deleted.data()?, "/after_sha256")?
-                }),
-            )
-            .await?
-            .assert_failed()?;
-            assert_eq!(tokio::fs::read(&path).await?, bytes_before_invalid_index);
             Ok(())
         })
         .await

@@ -1,6 +1,7 @@
 import { inlineDocumentMarkdown } from './model'
 import { readProgramStates } from './programState'
 import { currentInlineSnapshot, inlineScope } from './live'
+import { sessionApiPath } from '@/lib/acpSession'
 import { apiJson } from '@/lib/api'
 import { readContent, type ContentPage } from '@/lib/content'
 import { readContentForCopy } from '@/lib/contentCopy'
@@ -42,7 +43,7 @@ export async function replyTextForCopy<T extends ReplyCopyPart>(
         if (resource.kind !== 'text' || typeof resource.resource_id !== 'string') continue
         const id = resource.resource_id
         const first = await apiJson<ContentPage>(
-          `/api/v1/sessions/${encodeURIComponent(sessionId)}/content/${encodeURIComponent(id)}?max_bytes=1048576`,
+          `${sessionApiPath(sessionId)}/content/${encodeURIComponent(id)}?max_bytes=1048576`,
         )
         const snapshot = first.resource.cursor
         await readContentForCopy(

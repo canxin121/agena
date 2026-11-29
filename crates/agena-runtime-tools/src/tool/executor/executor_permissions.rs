@@ -115,17 +115,6 @@ impl ToolExecutor {
                 })));
             }
         }
-        if !self.builtin_tool_set().is_tool_enabled(&definition) {
-            return Err(ToolError::CapabilityUnavailable(Box::new(
-                agena_domain::CapabilityUnavailableResult {
-                    capability: "model_tool_profile".to_string(),
-                    tool_name: Some(tool_name.clone()),
-                    reason: format!("tool '{tool_name}' is disabled for the current model profile"),
-                    source: agena_domain::CapabilitySourceKind::ModelProfile,
-                    retryable: false,
-                },
-            )));
-        }
         let command = shell_command_from_invocation(invocation);
         let names = self.tool_permission_names(&definition);
         let tool_name = if definition.claude_mod_tool_name().is_some() {
@@ -262,6 +251,9 @@ impl ToolExecutor {
                         require_path(Some(&path), input.folder.as_deref())?;
                     }
                 }
+                ToolPayloadInput::LspStart(input) => {
+                    require_path(Some(input.file_path.trim()), input.folder.as_deref())?;
+                }
                 ToolPayloadInput::LspDefinition(input) => require_path(
                     Some(&input.position.file_path),
                     input.position.folder.as_deref(),
@@ -276,6 +268,21 @@ impl ToolExecutor {
                 )?,
                 ToolPayloadInput::LspDiagnostics(input) => {
                     require_path(Some(&input.file_path), input.folder.as_deref())?
+                }
+                ToolPayloadInput::LspImplementation(input) => {
+                    require_path(Some(input.file_path.trim()), input.folder.as_deref())?;
+                }
+                ToolPayloadInput::LspSymbols(input) => {
+                    require_path(
+                        Some(input.file.file_path.trim()),
+                        input.file.folder.as_deref(),
+                    )?;
+                }
+                ToolPayloadInput::LspDiagnosticsMany(input) => {
+                    crate::tool::lsp::validate_diagnostic_paths(&input.file_paths)?;
+                    for path in &input.file_paths {
+                        require_path(Some(path.trim()), input.folder.as_deref())?;
+                    }
                 }
                 ToolPayloadInput::Shell(input) => {
                     if let Some((_, command)) = input.launch_command() {
@@ -324,11 +331,19 @@ impl ToolExecutor {
                     );
                 }
             }
+            ToolPayloadInput::LspStart(input) => {
+                self.push_folder_resolved_path_check(
+                    checks,
+                    AccessKind::Read,
+                    input.file_path.trim(),
+                    input.folder.as_deref(),
+                );
+            }
             ToolPayloadInput::LspDefinition(input) => {
                 self.push_folder_resolved_path_check(
                     checks,
                     AccessKind::Read,
-                    input.position.file_path.as_str(),
+                    input.position.file_path.trim(),
                     input.position.folder.as_deref(),
                 );
             }
@@ -336,7 +351,7 @@ impl ToolExecutor {
                 self.push_folder_resolved_path_check(
                     checks,
                     AccessKind::Read,
-                    input.position.file_path.as_str(),
+                    input.position.file_path.trim(),
                     input.position.folder.as_deref(),
                 );
             }
@@ -344,7 +359,7 @@ impl ToolExecutor {
                 self.push_folder_resolved_path_check(
                     checks,
                     AccessKind::Read,
-                    input.position.file_path.as_str(),
+                    input.position.file_path.trim(),
                     input.position.folder.as_deref(),
                 );
             }
@@ -352,9 +367,36 @@ impl ToolExecutor {
                 self.push_folder_resolved_path_check(
                     checks,
                     AccessKind::Read,
-                    input.file_path.as_str(),
+                    input.file_path.trim(),
                     input.folder.as_deref(),
                 );
+            }
+            ToolPayloadInput::LspImplementation(input) => {
+                self.push_folder_resolved_path_check(
+                    checks,
+                    AccessKind::Read,
+                    input.file_path.trim(),
+                    input.folder.as_deref(),
+                );
+            }
+            ToolPayloadInput::LspSymbols(input) => {
+                self.push_folder_resolved_path_check(
+                    checks,
+                    AccessKind::Read,
+                    input.file.file_path.trim(),
+                    input.file.folder.as_deref(),
+                );
+            }
+            ToolPayloadInput::LspDiagnosticsMany(input) => {
+                crate::tool::lsp::validate_diagnostic_paths(&input.file_paths)?;
+                for path in &input.file_paths {
+                    self.push_folder_resolved_path_check(
+                        checks,
+                        AccessKind::Read,
+                        path.trim(),
+                        input.folder.as_deref(),
+                    );
+                }
             }
             ToolPayloadInput::Shell(input) => {
                 self.collect_shell_effect_checks(checks, &input)?;
@@ -866,9 +908,6 @@ mod session_role_tests {
         ("agena.plan", "review"),
         ("agena.plan", "phase"),
         ("agena.plan", "clear"),
-        ("agena.agent", "spawn"),
-        ("agena.agent", "followup"),
-        ("agena.agent", "cancel"),
         ("agena.team", "create"),
         ("agena.team", "spawn"),
         ("agena.team", "assign"),
@@ -936,6 +975,9 @@ mod session_role_tests {
         tools.extend([
             tool("agena.plan", "get", vec![ToolTag::ReadOnly]),
             tool("agena.plan", "edit", vec![ToolTag::Mutate]),
+            tool("agena.agent", "spawn", vec![ToolTag::Agent]),
+            tool("agena.agent", "followup", vec![ToolTag::Agent]),
+            tool("agena.agent", "cancel", vec![ToolTag::Agent]),
             tool("agena.agent", "message", vec![ToolTag::Agent]),
             tool("agena.agent", "wait", vec![ToolTag::Agent]),
             tool("agena.team", "status", vec![ToolTag::Agent, ToolTag::ReadOnly]),
@@ -1174,6 +1216,9 @@ mod session_role_tests {
             [
                 "agena.plan.get",
                 "agena.plan.edit",
+                "agena.agent.spawn",
+                "agena.agent.followup",
+                "agena.agent.cancel",
                 "agena.agent.message",
                 "agena.agent.wait",
                 "agena.team.status",
@@ -1338,10 +1383,6 @@ mod session_role_tests {
 
         fn channel_authority(&self) -> Option<&agena_domain::ChannelAuthority> {
             self.channel_authority.as_ref()
-        }
-
-        fn selected_model(&self) -> Option<&str> {
-            None
         }
     }
 

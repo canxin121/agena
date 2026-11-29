@@ -58,7 +58,8 @@ pub use mcp_apps::{
 };
 pub use session::{
     HostExecutionList, HostExecutionSummary, HostPartsPage, HostQueuedMessage, HostSessionAgent,
-    HostSessionModel, HostSessionState, HostSessionStreamKind, HostSessionStreamRequest, SessionOp,
+    HostSessionModel, HostSessionReadDirection, HostSessionReadRequest, HostSessionSearchRequest,
+    HostSessionState, HostSessionStreamKind, HostSessionStreamRequest, SessionOp,
     SessionOpResponse,
 };
 pub use workspace::{HostWorkspaceQuery, HostWorkspaceQueryRequest, HostWorkspaceQueryResponse};
@@ -204,6 +205,12 @@ pub trait HostClient: Send + Sync + 'static {
     }
 
     async fn read_config(&self, path: Option<String>) -> Result<serde_json::Value>;
+
+    /// Authorize the native MCP management plugin's read of the configured
+    /// global settings file for its connection catalog.
+    async fn require_mcp_global_config_read(&self) -> Result<()> {
+        Err(unavailable())
+    }
 
     // ---------------- permission queries ----------------
     //
@@ -613,6 +620,22 @@ pub trait HostClient: Send + Sync + 'static {
 
     /// Read the current session metadata.
     async fn get_session(&self, _req: HostGetSessionRequest) -> Result<HostGetSessionResponse> {
+        Err(unavailable())
+    }
+
+    /// Search plain-text history in the calling session's authorized scope.
+    async fn search_session_transcript(
+        &self,
+        _req: HostSessionSearchRequest,
+    ) -> Result<serde_json::Value> {
+        Err(unavailable())
+    }
+
+    /// Read bounded transcript entries relative to a retained entry ID.
+    async fn read_session_transcript(
+        &self,
+        _req: HostSessionReadRequest,
+    ) -> Result<serde_json::Value> {
         Err(unavailable())
     }
 
@@ -1146,7 +1169,7 @@ pub struct PluginCommandInvocation {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 /// Context of a host callback executed on behalf of a plugin.
 pub struct HostCallbackContext {
-    /// Local app authority never travels over plugin RPC.
+    /// In-process capability for one MCP App to use its original connection.
     #[serde(skip)]
     pub mcp_app: Option<McpAppHostBinding>,
     /// In-process authority for a dispatched plugin command.
@@ -1418,15 +1441,12 @@ pub struct AskUserResponse {
 
 // ---------------- agents ----------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
 /// Workspace isolation mode requested for a spawned subagent or teammate.
-pub enum AgentIsolation {
-    /// Provision an isolated Git worktree checked out from the parent project repository.
-    Worktree,
-}
+pub use agena_domain::AgentIsolation;
 
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
+#[derive(
+    Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
+)]
 #[input(
     trim("name", "prompt"),
     non_empty("name", "prompt"),
@@ -1440,28 +1460,37 @@ pub struct AgentSpawnRequest {
     pub name: String,
     /// Scope, constraints, required context and output contracts, and expected final result.
     pub prompt: String,
-    /// Role profile from the available subagent catalog. Choose the role that
-    /// fits the task; omission uses the configured subagent default.
+    /// Exact name from the available subagent profiles. Choose a read-only
+    /// profile during planning. Omission uses the configured subagent default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
-    /// Command instructions attached to the initial message.
-    #[serde(default)]
-    pub commands: Vec<String>,
+    /// Start in the parent's checkout or in a separate Git worktree. Worktree
+    /// isolation requires a project session and a committed Git revision.
+    /// Omission uses the role default. Read-only profiles use a shared checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<agena_domain::AgentIsolation>,
+    /// Local Git revision to check out in the isolated worktree. Defaults to HEAD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_base: Option<String>,
+    /// Up to eight distinct foreground shell.exec commands, each 1–1024 bytes.
+    /// The completion includes recorded exit results or a blocked check.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verification_commands: Vec<String>,
+    /// Optional model and execution preferences for the child.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<AgentModelSelection>,
+    /// Time budget for each child execution in milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
     /// Per-execution token budget, retained for followup executions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u64>,
+    /// Per-execution cost budget in millionths of a US dollar.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cost_microusd: Option<u64>,
     /// Seed the subagent with the parent's completed turns as of creation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inherit_parent_context: bool,
-    /// Optional workspace isolation mode (`"worktree"` gives this child an isolated Git worktree).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub isolation: Option<AgentIsolation>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema, PartialEq, Eq)]
@@ -1476,13 +1505,19 @@ pub struct AgentModelSelection {
     pub parallel_tool_calls: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentHandle {
+    /// Numeric session ID of the child agent.
     pub agent_id: i64,
+    /// Name assigned to the child by its parent.
     pub name: String,
     /// Effective role selected for this child.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// Checkout information for a child created in a separate Git worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<agena_domain::AgentWorktree>,
+    /// Current lifecycle status of the child.
     pub status: agena_domain::AgentStatus,
     /// Isolated Git worktree path when the child runs with worktree isolation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1495,6 +1530,7 @@ pub struct AgentHandle {
 pub struct AgentMessageRequest {
     /// An agent_id, a visible agent name, or `parent`.
     pub target: String,
+    /// Message or additional task instructions for the recipient.
     pub message: String,
 }
 
@@ -1502,6 +1538,7 @@ pub struct AgentMessageRequest {
 #[input(trim("target"), non_empty("target"))]
 #[serde(deny_unknown_fields)]
 pub struct AgentTargetRequest {
+    /// Numeric agent ID or visible name of the direct child.
     pub target: String,
 }
 
@@ -1516,15 +1553,17 @@ pub struct AgentWaitRequest {
     pub timeout_ms: Option<u64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentMessageReceipt {
+    /// Numeric session ID of the recipient or child.
     pub agent_id: i64,
-    /// Acceptance into the durable mailbox, not proof the recipient has read it.
+    /// Whether the host accepted the operation. For a message, this confirms queuing.
     pub accepted: bool,
+    /// State reported by the host for this operation.
     pub state: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentWakeReason {
     Message,
@@ -1532,9 +1571,9 @@ pub enum AgentWakeReason {
     Timeout,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentWaitResponse {
-    /// Message content is delivered once at the next model boundary.
+    /// Event that resumed the wait. Messages reach the next model request.
     pub reason: AgentWakeReason,
 }
 
@@ -1856,6 +1895,7 @@ mod host_session_scope_tests {
             root_id: 1,
             workspace_id: None,
             title: "Bot".into(),
+            external_agent: None,
             owner_bot_id: None,
             owner_surface: None,
             favorite: false,
@@ -2599,6 +2639,13 @@ mod agent_profile_contract_tests {
         assert_eq!(selected.profile.as_deref(), Some("explore"));
         let schema = serde_json::to_value(schemars::schema_for!(AgentSpawnRequest)).unwrap();
         assert!(schema["properties"].get("profile").is_some());
+        assert!(schema["properties"].get("read_only").is_none());
+        assert!(
+            serde_json::from_value::<AgentSpawnRequest>(serde_json::json!({
+                "name":"research", "prompt":"Find the call sites", "read_only":true
+            }))
+            .is_err()
+        );
         assert!(
             !schema["required"]
                 .as_array()

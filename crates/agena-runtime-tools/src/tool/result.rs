@@ -63,9 +63,9 @@ impl ToolExecutionView {
     }
 
     fn public_metadata(&self) -> impl Iterator<Item = (&String, &String)> {
-        self.metadata.iter().filter(|(name, _)| {
-            !matches!(name.as_str(), APP_METADATA_KEY | APP_RESULT_METADATA_KEY)
-        })
+        self.metadata
+            .iter()
+            .filter(|(key, _)| !matches!(key.as_str(), APP_METADATA_KEY | APP_RESULT_METADATA_KEY))
     }
 
     pub fn raw_output(&self, output: &ToolOutput) -> agena_domain::RawOutput {
@@ -76,13 +76,23 @@ impl ToolExecutionView {
         // result's field namespace also preserves typed defaults that serde
         // omits, such as Read::truncated=false. Tool-owned metadata wins.
         if let Some(object) = payload.as_object_mut() {
-            let mut metadata_fields = self.public_metadata().peekable();
-            if metadata_fields.peek().is_some()
+            if let Some(report) = self.metadata.get(super::POST_EDIT_VALIDATION)
+                && let Ok(report) = serde_json::from_str(report)
+            {
+                object
+                    .entry(super::POST_EDIT_VALIDATION.to_owned())
+                    .or_insert(report);
+            }
+            let mut public_metadata = self
+                .public_metadata()
+                .filter(|(key, _)| key.as_str() != super::POST_EDIT_VALIDATION)
+                .peekable();
+            if public_metadata.peek().is_some()
                 && let serde_json::Value::Object(metadata) = object
                     .entry("metadata".to_owned())
                     .or_insert_with(|| serde_json::Value::Object(Default::default()))
             {
-                for (key, value) in metadata_fields {
+                for (key, value) in public_metadata {
                     metadata
                         .entry(key.clone())
                         .or_insert_with(|| serde_json::Value::String(value.clone()));

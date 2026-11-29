@@ -4,6 +4,7 @@ use super::{
     decode_cursor, non_empty, normalize_resource_limit, timestamp_millis_to_utc,
 };
 use agena_plugin_host::{SessionEndReason, SessionStartSource};
+use agena_prompt_layers::{PromptError, PromptLayer, PromptScope};
 use agena_storage::kernel::{
     MetadataChange, RequestId, SessionSummaryCursor, SessionSummaryView, SummaryQuery,
     SummarySelection,
@@ -239,6 +240,142 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::from_failure(error.failure))
     }
 
+    pub async fn list_external_agents(
+        &self,
+    ) -> ApplicationResult<Vec<agena_domain::ExternalAgentCatalogEntry>> {
+        let commands = self.session_commands.as_ref().ok_or_else(|| {
+            ApplicationError::internal("Session execution commands are unavailable.")
+        })?;
+        commands
+            .list_external_agents()
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))
+    }
+
+    pub async fn external_agent_workspace(
+        &self,
+        workspace_id: i64,
+        action: agena_domain::ExternalAgentWorkspaceAction,
+    ) -> ApplicationResult<agena_domain::ExternalAgentWorkspaceResult> {
+        let commands = self.session_commands.as_ref().ok_or_else(|| {
+            ApplicationError::internal("Session execution commands are unavailable.")
+        })?;
+        self.ensure_workspace_exists(workspace_id).await?;
+        commands
+            .external_agent_workspace(workspace_id, action)
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))
+    }
+
+    pub async fn external_agent_session(
+        &self,
+        session_id: i64,
+        action: agena_domain::ExternalAgentSessionAction,
+    ) -> ApplicationResult<agena_domain::ExternalAgentSessionResult> {
+        let commands = self.session_commands.as_ref().ok_or_else(|| {
+            ApplicationError::internal("Session execution commands are unavailable.")
+        })?;
+        commands
+            .external_agent_session(session_id, action)
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))
+    }
+
+    pub async fn external_agent_options(
+        &self,
+        session_id: i64,
+        request: agena_api::commands::ExternalAgentOptionsParams,
+    ) -> ApplicationResult<agena_domain::ExternalAgentOptions> {
+        let commands = self.session_commands.as_ref().ok_or_else(|| {
+            ApplicationError::internal("Session execution commands are unavailable.")
+        })?;
+        commands
+            .external_agent_options(session_id, request.change, request.preview)
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))
+    }
+
+    pub async fn external_agent_auth(
+        &self,
+        session_id: i64,
+        action: agena_domain::ExternalAgentAuthAction,
+    ) -> ApplicationResult<agena_domain::ExternalAgentAuth> {
+        let commands = self.session_commands.as_ref().ok_or_else(|| {
+            ApplicationError::internal("Session execution commands are unavailable.")
+        })?;
+        commands
+            .external_agent_auth(session_id, action)
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))
+    }
+
+    pub async fn external_agent_auth_by_agent(
+        &self,
+        agent: agena_domain::ExternalAgent,
+        action: agena_domain::ExternalAgentAuthAction,
+    ) -> ApplicationResult<agena_domain::ExternalAgentAuth> {
+        let commands = self.session_commands.as_ref().ok_or_else(|| {
+            ApplicationError::internal("Session execution commands are unavailable.")
+        })?;
+        commands
+            .external_agent_auth_by_agent(agent, action)
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))
+    }
+
+    pub async fn external_agent_live_auth(
+        &self,
+        session_id: i64,
+    ) -> ApplicationResult<Option<agena_domain::ExternalAgentAuthStatus>> {
+        let commands = self.session_commands.as_ref().ok_or_else(|| {
+            ApplicationError::internal("Session execution commands are unavailable.")
+        })?;
+        commands
+            .external_agent_live_auth(session_id)
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))
+    }
+
+    pub async fn external_agent_providers(
+        &self,
+        session_id: i64,
+    ) -> ApplicationResult<agena_domain::ExternalAgentProviders> {
+        let commands = self.session_commands.as_ref().ok_or_else(|| {
+            ApplicationError::internal("Session execution commands are unavailable.")
+        })?;
+        commands
+            .external_agent_providers(session_id)
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))
+    }
+
+    pub async fn external_agent_providers_by_agent(
+        &self,
+        agent: agena_domain::ExternalAgent,
+    ) -> ApplicationResult<agena_domain::ExternalAgentProviders> {
+        let commands = self.session_commands.as_ref().ok_or_else(|| {
+            ApplicationError::internal("Session execution commands are unavailable.")
+        })?;
+        commands
+            .external_agent_providers_by_agent(agent)
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))
+    }
+
+    pub async fn external_agent_work(
+        &self,
+        session_id: i64,
+        cancel_id: Option<uuid::Uuid>,
+    ) -> ApplicationResult<Vec<agena_domain::ExternalAgentWorkItem>> {
+        let commands = self.session_commands.as_ref().ok_or_else(|| {
+            ApplicationError::internal("Session execution commands are unavailable.")
+        })?;
+        commands
+            .external_agent_work(session_id, cancel_id)
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))
+    }
+
     pub async fn list_sessions(
         &self,
         query: crate::dto::SessionListQuery,
@@ -268,6 +405,7 @@ impl ApplicationService {
                 exclude_bot_owned: query.owner_bot_id.is_none()
                     && query.owner_surface.is_none()
                     && (query.parent_id.is_none() || query.workspace_id.is_some()),
+                exclude_external_agents: !self.is_acp_scope(),
                 owner_bot_id: query.owner_bot_id.map(|id| id.to_string()),
                 owner_surface: query.owner_surface.map(|s| s.as_str().to_owned()),
                 workspace_id: query.workspace_id,
@@ -322,6 +460,9 @@ impl ApplicationService {
         session_id: i64,
         prompts: Option<agena_prompt_layers::PromptLayer>,
     ) -> ApplicationResult<SessionResource> {
+        if let Some(layer) = &prompts {
+            validate_session_prompt_layer(layer)?;
+        }
         self.session_kernel
             .sessions
             .update_metadata(
@@ -334,6 +475,11 @@ impl ApplicationService {
             )
             .await
             .map_err(crate::kernel_error)?;
+        if self.is_acp_scope()
+            && let Some(commands) = self.session_commands.as_ref()
+        {
+            let _ = commands.sync_acp_session_state(session_id).await;
+        }
         self.get_session(session_id)
             .await?
             .ok_or_else(|| ApplicationError::bad_request("session not found"))
@@ -346,7 +492,10 @@ impl ApplicationService {
             .summary(crate::kernel_session_id(session_id)?)
             .await
         {
-            Ok(summary) => session_resource_from_kernel_summary(&summary).map(Some),
+            Ok(summary) if self.is_acp_scope() == summary.external_agent.is_some() => {
+                session_resource_from_kernel_summary(&summary).map(Some)
+            }
+            Ok(_) => Ok(None),
             Err(agena_storage::kernel::KernelError::NotFound(_)) => Ok(None),
             Err(error) => Err(crate::kernel_error(error)),
         }
@@ -356,9 +505,20 @@ impl ApplicationService {
         &self,
         request: SessionCreateRequest,
     ) -> ApplicationResult<SessionResource> {
+        if self.is_acp_scope() != request.session.external_agent.is_some()
+            || (self.is_acp_scope() && request.session.parent_id.is_some())
+        {
+            return Err(ApplicationError::bad_request(
+                "Choose the ACP or Agena session entry point for this conversation.",
+            ));
+        }
         self.ensure_workspace_exists(request.workspace_id).await?;
+        if let Some(layer) = &request.session.prompts {
+            validate_session_prompt_layer(layer)?;
+        }
         let mut configuration = agena_storage::kernel::SessionConfiguration {
             prompts: request.session.prompts.unwrap_or_default(),
+            external_agent: request.session.external_agent,
             title_state: if request.session.auto_title {
                 agena_storage::kernel::SessionTitleState::automatic()
             } else {
@@ -475,6 +635,9 @@ impl ApplicationService {
                 "Include title, favorite, pinned, auto_title, prompts, or profile in a session update.",
             ));
         }
+        if let Some(layer) = &request.prompts {
+            validate_session_prompt_layer(layer)?;
+        }
         // Profile validation and the eventual write use one metadata revision;
         // a concurrent update cannot overwrite the policy we just validated.
         let expected_version = if request.profile.is_some() {
@@ -496,6 +659,8 @@ impl ApplicationService {
         } else {
             None
         };
+        let persist_acp_state =
+            self.is_acp_scope() && (request.prompts.is_some() || request.profile.is_some());
         self.session_kernel
             .sessions
             .update_metadata(
@@ -514,6 +679,11 @@ impl ApplicationService {
             )
             .await
             .map_err(crate::kernel_error)?;
+        if persist_acp_state
+            && let Some(commands) = self.session_commands.as_ref()
+        {
+            let _ = commands.sync_acp_session_state(session_id).await;
+        }
         self.get_session(session_id)
             .await?
             .ok_or_else(|| ApplicationError::not_found("The session was not found."))
@@ -593,6 +763,25 @@ impl ApplicationService {
     }
 }
 
+fn validate_session_prompt_layer(layer: &PromptLayer) -> ApplicationResult<()> {
+    layer
+        .validate()
+        .map_err(|error| ApplicationError::bad_request_error(&error))?;
+    if let Some(id) = layer
+        .order
+        .iter()
+        .find(|id| id.is_builtin() && !agena_runtime_contracts::identity::is_builtin_prompt(id))
+    {
+        return Err(ApplicationError::bad_request_error(
+            &PromptError::UnknownFragment {
+                scope: PromptScope::Session,
+                id: id.to_string(),
+            },
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn session_resource_from_kernel_summary(
     summary: &SessionSummaryView,
 ) -> ApplicationResult<SessionResource> {
@@ -603,6 +792,7 @@ pub(crate) fn session_resource_from_kernel_summary(
         root_id: summary.root_session_id.get(),
         workspace_id: summary.workspace_id,
         title: summary.title.clone(),
+        external_agent: summary.external_agent.clone(),
         owner_bot_id: summary.owner_bot_id.clone(),
         owner_surface: summary.owner_surface.clone(),
         favorite: summary.favorite,
@@ -639,6 +829,7 @@ pub(crate) fn session_resource_from_summary(
         root_id: summary.root_id,
         workspace_id: summary.workspace_id,
         title: summary.title,
+        external_agent: None,
         owner_bot_id: None,
         owner_surface: None,
         favorite: summary.favorite,

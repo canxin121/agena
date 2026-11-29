@@ -1,5 +1,5 @@
 const MAX_RESOURCE_ATTACHMENTS_PER_MESSAGE: usize = 8;
-const MAX_COMMAND_REFERENCES_PER_MESSAGE: usize = 8;
+const MAX_SKILL_REFERENCES_PER_MESSAGE: usize = 8;
 const MAX_CLIPBOARD_UPLOAD_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_CLIPBOARD_UPLOAD_TOTAL_BYTES: u64 = 40 * 1024 * 1024;
 
@@ -346,37 +346,50 @@ impl App {
         &mut self,
         skill: &agena_api::skills::SkillSummary,
     ) -> UiResult<()> {
+        let source = skill
+            .source
+            .as_ref()
+            .filter(|source| skill.invocation.is_some() && source.kind == "plugin")
+            .map_or_else(|| "agena.skills".to_owned(), |source| source.location.clone());
+        self.stage_skill_activity(agena_domain::SkillReferenceActivity {
+            name: skill.name.clone(),
+            description: skill.description.clone(),
+            content_hash: skill.revision.clone(),
+            source,
+            external_agent: None,
+            skill_id: Some(skill.id.clone()),
+            aliases: Vec::new(),
+        })
+    }
+
+    pub(crate) fn stage_skill_activity(
+        &mut self,
+        skill: agena_domain::SkillReferenceActivity,
+    ) -> UiResult<()> {
         let references = self
             .composer_items
             .iter()
             .filter(|item| {
                 matches!(
                     item.payload(),
-                    agena_domain::ActivityPayload::CommandReference(_)
+                    agena_domain::ActivityPayload::SkillReference(_)
                 )
             })
             .count();
-        if references >= MAX_COMMAND_REFERENCES_PER_MESSAGE {
+        if references >= MAX_SKILL_REFERENCES_PER_MESSAGE {
             return Err(crate::UiFailure::message(self.i18n.text_args(
                 "flash-skill-count-limit",
-                &agena_tui::fl_args!("count" => MAX_COMMAND_REFERENCES_PER_MESSAGE as i64),
+                &agena_tui::fl_args!("count" => MAX_SKILL_REFERENCES_PER_MESSAGE as i64),
             )));
         }
 
-        let plugin_id = skill.source.as_ref()
-            .filter(|source| skill.invocation.is_some() && source.kind == "plugin")
-            .map_or_else(|| "agena.skills".to_owned(), |source| source.location.clone());
-        let content_hash = skill.revision.clone();
-        let payload = agena_domain::ActivityPayload::CommandReference(
-            agena_domain::CommandReferenceActivity {
-                name: skill.name.clone(),
-                description: skill.description.clone(),
-                content_hash: content_hash.clone(),
-                source: plugin_id.clone(),
-                skill_id: Some(skill.id.clone()),
-                aliases: Vec::new(),
-            },
-        );
+        let name = skill.name.clone();
+        let provenance = agena_domain::ActivityProvenance {
+            source: Some(skill.source.clone()),
+            content_hash: (!skill.content_hash.is_empty()).then(|| skill.content_hash.clone()),
+            plugin_id: skill.external_agent.is_none().then(|| skill.source.clone()),
+        };
+        let payload = agena_domain::ActivityPayload::SkillReference(skill);
         let placeholder =
             crate::composer_state_impls::composer_activity_presentation(&payload, &self.i18n).0;
         let placeholder = self.make_unique_composer_placeholder(placeholder);
@@ -385,21 +398,17 @@ impl App {
             activity: agena_domain::ComposerActivity {
                 id: agena_domain::ActivityId::new(),
                 payload,
-                provenance: agena_domain::ActivityProvenance {
-                    source: Some(plugin_id.clone()),
-                    content_hash: Some(content_hash),
-                    plugin_id: Some(plugin_id),
-                },
+                provenance,
             },
             placeholder,
             state: agena_api::part::PartExecutionStatusResource::Completed,
             recovery_text: None,
         });
         self.after_composer_text_mutated();
-        self.flash_success(self.i18n.text_args(
-            "flash-skill-attached",
-            &agena_tui::fl_args!("name" => skill.name.clone()),
-        ));
+        self.flash_success(
+            self.i18n
+                .text_args("flash-skill-attached", &agena_tui::fl_args!("name" => name)),
+        );
         Ok(())
     }
 
@@ -420,8 +429,17 @@ impl App {
                 AttachmentKind::Pdf => agena_domain::ResourceKind::Pdf,
                 AttachmentKind::File => agena_domain::ResourceKind::File,
             },
-            reference: agena_domain::ResourceReference::WorkspacePath {
-                path: uploaded.path.clone(),
+            reference: if uploaded
+                .session_id
+                .is_some_and(agena_domain::is_acp_session_id)
+            {
+                agena_domain::ResourceReference::Url {
+                    url: uploaded.path.clone(),
+                }
+            } else {
+                agena_domain::ResourceReference::WorkspacePath {
+                    path: uploaded.path.clone(),
+                }
             },
             name: uploaded.name,
             media_type: uploaded.mime,

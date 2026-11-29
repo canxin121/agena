@@ -93,6 +93,7 @@ const SETTINGS_PAGE_SCOPE_SOURCES: Partial<Record<SettingsTab, Record<string, re
     access: PERMISSION_SCOPE_SOURCES,
   },
   'runtime-session': {
+    'acp-agents': LAYER_SCOPE_SOURCES.filter((scope) => scope.id === 'global'),
     'agent-profiles': [
       ...LAYER_SCOPE_SOURCES,
       {
@@ -102,6 +103,14 @@ const SETTINGS_PAGE_SCOPE_SOURCES: Partial<Record<SettingsTab, Record<string, re
       },
     ],
     'prompt-library': LAYER_SCOPE_SOURCES,
+    'system-prompt': [
+      ...LAYER_SCOPE_SOURCES,
+      {
+        id: 'session',
+        label: () => st('Current session'),
+        description: () => st('Arrange the prompts selected for this session.'),
+      },
+    ],
     'session-behavior': SESSION_SETTINGS_SCOPE_SOURCES,
   },
   diagnostics: {

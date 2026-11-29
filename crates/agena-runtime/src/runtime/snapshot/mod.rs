@@ -18,7 +18,7 @@ use crate::{
     session::{ContextGovernor, SessionManager, SessionProcessor},
     tool::ToolExecutor,
 };
-use agena_bundled_plugins::tool::{BrowserSessionPool, browser_plugin_id};
+use agena_bundled_plugins::tool::{BrowserSessionPool, DesktopWindowPool, browser_plugin_id};
 use agena_domain::ModelRef;
 use agena_plugin_host::PluginHost;
 use agena_provider::{ModelCatalogResponse, decorate_provider_models};
@@ -141,9 +141,10 @@ pub(crate) struct RuntimeSnapshot {
     global_plugins: Arc<PluginHost>,
     global_plugin_config: agena_plugin_host::PluginsConfig,
     browser_sessions: BrowserSessionPool,
+    desktop_windows: DesktopWindowPool,
     _global_mcp_manager: Option<Arc<agena_mcp_client::McpConnectionManager>>,
     _global_plugin_shutdown: Option<Arc<agena_runtime::CallbackOnDrop>>,
-    _global_lsp_registration: Option<Arc<agena_runtime::AbortOnDrop>>,
+    _global_lsp_maintenance: Option<Arc<agena_runtime::AbortOnDrop>>,
     state: SnapshotState,
     resolution_meta: ConfigResolutionMeta,
     pub(super) host_client: Arc<super::host_client::RuntimeHostClient>,
@@ -344,6 +345,10 @@ impl RuntimeSnapshot {
             || BrowserSessionPool::new(host_client.clone()),
             |previous| previous.browser_sessions.clone(),
         );
+        let desktop_windows = previous
+            .as_ref()
+            .map(|previous| previous.desktop_windows.clone())
+            .unwrap_or_default();
         let plugins = build_plugin_services(
             agena_runtime::PluginCompositionInputs {
                 sandbox_enabled: resolution.config.sandbox,
@@ -367,6 +372,7 @@ impl RuntimeSnapshot {
                     state: kernel.instance_state.clone(),
                 }),
             browser_sessions.clone(),
+            desktop_windows.clone(),
         )
         .await?;
         // Own successful plugin initialization across every later service
@@ -407,6 +413,7 @@ impl RuntimeSnapshot {
                     state: kernel.instance_state.clone(),
                 }),
             browser_sessions.clone(),
+            desktop_windows.clone(),
         )
         .await?;
         let global_plugin_shutdown =
@@ -471,14 +478,14 @@ impl RuntimeSnapshot {
         if let Ok(value) = agena_runtime::config_resolution_json_value(&global_resolution) {
             agena_runtime::dispatch_config_if_nonempty(Arc::clone(&global_plugins), value).await;
         }
-        let (global_lsp_registry, global_lsp_registration) = agena_runtime::compose_lsp_services(
+        let (global_lsp_registry, global_lsp_maintenance) = agena_runtime::compose_lsp_services(
             &global_resolution.config.plugins,
             &global_internal_root,
             agena_runtime::RUNTIME_CODEX_ORIGINATOR,
             client_identity.codex_package_version(),
         )
         .map_err(AppError::Config)?;
-        let (lsp_registry, lsp_registration) = agena_runtime::compose_lsp_services(
+        let (lsp_registry, lsp_maintenance) = agena_runtime::compose_lsp_services(
             &resolution.config.plugins,
             workspace_root,
             agena_runtime::RUNTIME_CODEX_ORIGINATOR,
@@ -540,7 +547,7 @@ impl RuntimeSnapshot {
             session_manager,
             mcp_manager,
             lsp_registry,
-            lsp_registration,
+            lsp_maintenance,
             None,
             plugin_shutdown,
         );
@@ -553,9 +560,10 @@ impl RuntimeSnapshot {
             global_plugins,
             global_plugin_config: global_resolution.config.plugins,
             browser_sessions,
+            desktop_windows,
             _global_mcp_manager: global_mcp_manager,
             _global_plugin_shutdown: global_plugin_shutdown,
-            _global_lsp_registration: global_lsp_registration,
+            _global_lsp_maintenance: global_lsp_maintenance,
             state: agena_runtime::compose_runtime_snapshot_state(
                 agena_runtime::RuntimeSnapshotCompositionInputs {
                     generation,
@@ -1079,6 +1087,7 @@ mod global_plugin_tests {
             },
             None,
             BrowserSessionPool::default(),
+            DesktopWindowPool::default(),
         )
         .await
         .unwrap();
@@ -1096,6 +1105,7 @@ mod global_plugin_tests {
             },
             None,
             BrowserSessionPool::default(),
+            DesktopWindowPool::default(),
         )
         .await
         .unwrap();

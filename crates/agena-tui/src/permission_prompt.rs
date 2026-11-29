@@ -22,7 +22,6 @@ use ratatui::{
 
 use crate::i18n::I18n;
 use crate::keymap::{KeyAction, KeyContext, resolve};
-use tui_markdown::from_str as markdown_to_text;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Decision of a permission prompt.
@@ -420,21 +419,7 @@ fn content_lines(content: &[PermissionPromptLine]) -> Vec<Line<'static>> {
     let mut lines = Vec::with_capacity(content.len());
     for line in content {
         if let Some(markdown) = line.markdown.as_deref() {
-            let markdown = markdown.trim();
-            if markdown.is_empty() {
-                lines.push(Line::from(""));
-                continue;
-            }
-            let rendered = markdown_to_text(markdown);
-            lines.extend(rendered.lines.into_iter().map(|md_line| {
-                Line::from(
-                    md_line
-                        .spans
-                        .into_iter()
-                        .map(|span| Span::styled(sanitize_display_text(&span.content), span.style))
-                        .collect::<Vec<_>>(),
-                )
-            }));
+            lines.extend(crate::user_input::markdown_lines(markdown));
             continue;
         }
         lines.push(Line::from(Span::styled(

@@ -3,9 +3,10 @@ import { useI18n } from 'vue-i18n'
 import { RiCommandLine, RiFlashlightLine } from '@remixicon/vue'
 
 import { readPluginCommandCatalog } from '../../lib/pluginCommandRead'
-import { isImeComposing } from '@/lib/imeKeyboard'
+import { isPlainNavigationKey } from '@/lib/keyboardNavigation'
 import { getComposerInput, type ComposerExpose } from './composerInput'
 import type { ComposerPickerKind } from './composerPickerTypes'
+import type { ExternalAgentCommand } from '@/types/chat'
 import {
   clientCommandsFromCatalog,
   commandAppliesToSession,
@@ -13,6 +14,7 @@ import {
   parseSlashInvocation,
   shouldResetCommandPaletteSelection,
   type ClientCommand,
+  type ClientCommandAction,
 } from './chatCommandsCatalog'
 import {
   executePluginSlashCommand,
@@ -48,7 +50,36 @@ export type PluginCommand = {
   arguments: string
 }
 
-export type Command = BuiltInCommand | PluginCommand
+type LocalCommand = BuiltInCommand | PluginCommand
+
+type NativeCommand = {
+  kind: 'external'
+  sessionId: string
+  name: string
+  description: string
+  scope: string
+  aliases: string[]
+  arguments: string
+  requiresArguments: boolean
+}
+
+export type Command = LocalCommand | NativeCommand
+
+const externalCommandPrefix = 'agent:'
+const agenaSessionActions = new Set<ClientCommandAction>([
+  'rewind', 'rename', 'integrations', 'assistant', 'model', 'compact', 'clear',
+  'favorite', 'hub', 'lineage', 'fork', 'side', 'btw', 'children', 'parent', 'schedules',
+])
+
+function isQualifiedAgentName(name: string): boolean {
+  const bare = name.slice(externalCommandPrefix.length)
+  return name.toLowerCase().startsWith(externalCommandPrefix) && !!bare && !bare.startsWith('/') && !/\p{Cc}/u.test(bare)
+}
+
+export function isExternalAgentCommandInvocation(text: string): boolean {
+  const invocation = parseSlashInvocation(text)
+  return !!invocation && isQualifiedAgentName(invocation.name)
+}
 
 type PluginSlashAction =
   | { kind: 'prompt'; command: SessionPromptCommand }
@@ -110,11 +141,35 @@ export function useChatCommands(opts: {
   /** Whether the rendered conversation is the operator Bot. */
   isBotSession: Ref<boolean>
   onSend: () => Promise<void>
-  onCommandSelected: (command: Command) => void | Promise<void>
+  externalAgent?: Ref<{ sessionId: string; label: string; commands: readonly ExternalAgentCommand[] } | null>
+  onCommandSelected: (command: LocalCommand) => void | Promise<void>
 }) {
-  const { draft, composerRef, composerPickerOpen, sessionId, isBotSession, onSend, onCommandSelected } = opts
+  const { draft, composerRef, composerPickerOpen, sessionId, isBotSession, externalAgent, onSend, onCommandSelected } =
+    opts
   const { t } = useI18n()
-  const commands = ref<Command[]>([])
+  const localCommands = ref<LocalCommand[]>([])
+  const commands = computed<Command[]>(() => {
+    const agent = externalAgent?.value
+    if (!agent) return localCommands.value
+    return [
+      ...localCommands.value
+        .filter((command) => command.kind !== 'builtin' || !agenaSessionActions.has(command.action))
+        .map((command) => ({
+          ...command,
+          aliases: command.aliases.filter((alias) => !isQualifiedAgentName(alias)),
+        })),
+      ...agent.commands.map((command): NativeCommand => ({
+        kind: 'external',
+        sessionId: agent.sessionId,
+        name: `${externalCommandPrefix}${command.name}`,
+        description: command.description,
+        scope: command.skill ? `${agent.label} · ${t('chat.skills.title')}` : agent.label,
+        aliases: [],
+        arguments: command.argument_hint ?? '',
+        requiresArguments: command.skill === true || command.argument_hint != null,
+      })),
+    ]
+  })
   const commandsLoading = ref(false)
   const commandQuery = ref('')
   const commandOpen = ref(false)
@@ -166,7 +221,6 @@ export function useChatCommands(opts: {
    * the server did not publish.
    */
   function pluginCommandFromCatalog(command: PluginCommandCatalogItem): PluginCommand | null {
-    if (command.category?.trim().toLowerCase() === 'skill') return null
     const pluginId = text(command.plugin_id)
     const commandId = text(command.id)
     const slash = text(command.slash)
@@ -206,7 +260,7 @@ export function useChatCommands(opts: {
       }
 
       if (targetSession !== sessionId.value || targetIsBot !== isBotSession.value) return
-      const next = new Map<string, Command>()
+      const next = new Map<string, LocalCommand>()
       for (const command of clientCommandsFromCatalog(catalogCommands, targetIsBot)) {
         const builtIn = builtInFromCatalog(command)
         if (builtIn && !next.has(builtIn.name)) next.set(builtIn.name, builtIn)
@@ -223,7 +277,7 @@ export function useChatCommands(opts: {
         command.aliases = command.aliases.filter((alias) => !next.has(alias))
         next.set(command.name, command)
       }
-      commands.value = [...next.values()]
+      localCommands.value = [...next.values()]
     } finally {
       if (targetSession === sessionId.value && targetIsBot === isBotSession.value) {
         commandsLoading.value = false
@@ -250,10 +304,19 @@ export function useChatCommands(opts: {
     }
   }
 
+  async function ensureLocalCommands() {
+    if (localCommands.value.length === 0) await loadCommands()
+  }
+
+  // Switching between a project conversation and the Bot changes which
+  // declarations belong in the palette. Keep the rows honest without asking
+  // the server again: the catalog itself is session-agnostic, applicability is
+  // part of each declaration.
   watch(
     [sessionId, isBotSession],
     () => {
-      commands.value = []
+      if (localCommands.value.length === 0) return
+      localCommands.value = []
       void loadCommands()
     },
     { flush: 'sync' },
@@ -278,14 +341,16 @@ export function useChatCommands(opts: {
   const filteredCommands = computed(() => {
     const query = commandQuery.value.trim().toLowerCase()
     if (!query) return commands.value
+    const onlyExternal = externalAgent?.value && query.startsWith(externalCommandPrefix)
     return commands.value
       .map((command) => {
+        if (onlyExternal && command.kind !== 'external') return null
         const candidate = `${command.name} ${command.description || ''} ${(command.aliases || []).join(' ')} ${commandArguments(command)}`
         const score = commandScore(query, candidate)
-        return score == null ? null : { command, score }
+        return score == null ? null : { command, score, exact: commandMatches(command, query) }
       })
-      .filter((item): item is { command: Command; score: number } => Boolean(item))
-      .sort((left, right) => right.score - left.score || left.command.name.localeCompare(right.command.name))
+      .filter((item) => item !== null)
+      .sort((left, right) => Number(right.exact) - Number(left.exact) || right.score - left.score || left.command.name.localeCompare(right.command.name))
       .map((item) => item.command)
   })
 
@@ -308,6 +373,7 @@ export function useChatCommands(opts: {
 
   async function selectCommand(command: Command | null | undefined) {
     if (!command) return
+    if (command.kind === 'external' && !commands.value.includes(command)) return
     if (commandNeedsArguments(command) || (command.kind === 'plugin' && command.command.accepts_attachments)) {
       // TUI displays the required placeholder in the palette, but inserts
       // only the command name into the composer. Copying "<message>" into a
@@ -323,6 +389,13 @@ export function useChatCommands(opts: {
       return
     }
     closeCommandPalette()
+    if (command.kind === 'external') {
+      const invocation = `/${command.name}`
+      draft.value = invocation
+      await nextTick()
+      if (command.sessionId === externalAgent?.value?.sessionId && draft.value === invocation) await onSend()
+      return
+    }
     draft.value = ''
     await onCommandSelected(command)
   }
@@ -335,7 +408,8 @@ export function useChatCommands(opts: {
     // practical on touch keyboards. Keep the textarea focused here: the
     // command query is the text after the slash, so unknown slash commands
     // can still fall through to ordinary message sending.
-    if (/^\/[^\s/]*$/.test(trimmed)) {
+    const isQualifiedName = externalAgent?.value && !/\s/.test(trimmed) && isExternalAgentCommandInvocation(trimmed)
+    if (/^\/[^\s/]*$/.test(trimmed) || isQualifiedName) {
       openCommandPalette(trimmed.slice(1), { focusSearch: false })
       return
     }
@@ -347,7 +421,7 @@ export function useChatCommands(opts: {
     // The palette is opened from the composer while the user is typing. An IME
     // confirm must never pick the highlighted command, close the palette, or
     // move the selection: those keys belong to the candidate window.
-    if (isImeComposing(event)) return
+    if (!isPlainNavigationKey(event) || event.shiftKey) return
     if (event.key === 'Escape') {
       event.preventDefault()
       closeCommandPalette()
@@ -363,7 +437,7 @@ export function useChatCommands(opts: {
       moveCommandSelection(-1)
       return
     }
-    if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+    if (event.key === 'Enter') {
       event.preventDefault()
       const command = filteredCommands.value[commandIndex.value] || null
       if (command) {
@@ -376,7 +450,8 @@ export function useChatCommands(opts: {
       // that is not present in the current catalog.
       const typed = draft.value.trim()
       const fallback = typed.startsWith('/') && !typed.startsWith('//') ? typed : `/${commandQuery.value.trim()}`
-      if (/^\/[^\s/]+(?:\s|$)/.test(fallback)) {
+      const isQualified = externalAgent?.value && isExternalAgentCommandInvocation(fallback)
+      if (/^\/[^\s/]+(?:\s|$)/.test(fallback) || isQualified) {
         closeCommandPalette()
         draft.value = fallback
         void onSend()
@@ -402,7 +477,7 @@ export function useChatCommands(opts: {
     targetSession: string,
     hasAttachments = false,
   ): Promise<PluginSlashAction | null> {
-    if (commands.value.length === 0) await loadCommands()
+    await ensureLocalCommands()
     let matched = matchPluginSlashCommand(commands.value, raw)
     if (!matched && targetSession) {
       await loadCommands()
@@ -450,6 +525,7 @@ export function useChatCommands(opts: {
     commandFocusSearch,
     filteredCommands,
     loadCommands,
+    ensureLocalCommands,
     openCommandPalette,
     closeCommandPalette,
     handleDraftInput,

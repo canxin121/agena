@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { RiFolder6Line, RiSettings3Line } from '@remixicon/vue'
-import { computed, defineAsyncComponent, isRef, onScopeDispose, provide, ref, unref, useId, watch } from 'vue'
+import { RiEditLine, RiFolder6Line, RiSettings3Line } from '@remixicon/vue'
+import { computed, defineAsyncComponent, onScopeDispose, provide, ref, unref, useId, watch } from 'vue'
 import { useResizeObserver, useWindowSize } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import {
@@ -16,18 +16,21 @@ import {
   RiSpeedUpLine,
   RiSearchLine,
   RiCloseLine,
+  RiCheckLine,
   RiCommandLine,
+  RiCornerDownRightLine,
   RiBookOpenLine,
+  RiErrorWarningLine,
   RiGitBranchLine,
-  RiGlobalLine,
+  RiSparklingLine,
 } from '@remixicon/vue'
 
 import BotWelcome from './BotWelcome.vue'
 import BotAvatar from '@/features/bots/BotAvatar.vue'
 import { useWorkspacePaneContext } from '@/app/workspace/workspacePaneContext'
+import { compactPathLabel, useMobileHeaderSlot } from '@/layout/mobileHeaderHost'
 import { readServerAuthTokenVersion, subscribeServerAuthTokenVersion } from '@/lib/serverAuthToken'
 import { openBrowserKey } from '@/features/browser/api'
-import { useBrowserCopy } from '@/features/browser/copy'
 import VerticalSplitPane from '@/components/ui/VerticalSplitPane.vue'
 import MessageList from '@/components/chat/MessageList.vue'
 import QueuedMessages from '@/components/chat/QueuedMessages.vue'
@@ -45,12 +48,18 @@ import Button from '@/components/ui/Button.vue'
 import OptionMenu from '@/components/ui/OptionMenu.vue'
 import ToolbarChipButton from '@/components/ui/ToolbarChipButton.vue'
 import ContextUsageChip from '@/components/chat/ContextUsageChip.vue'
+import ExternalAgentComposerChips from '@/components/chat/ExternalAgentComposerChips.vue'
+import ExternalAgentDetailsChip from '@/components/chat/ExternalAgentDetailsChip.vue'
 import AgentProfileChip from '@/components/settings/AgentProfileChip.vue'
 import type { ChatPageViewContext } from './chatPageViewContext'
+import { externalAgentSuggestionLabel } from './acpSessionControls'
 import type { OptionMenuItem } from '@/components/ui/optionMenu.types'
 import { resolveComposerToolbarLayout } from './composerToolbarLayout'
 import { useBtwStore } from '@/stores/btw'
 import { skillCatalogKey } from './skillReferences'
+import type { ComposerPickerKind } from './composerPickerTypes'
+import { optionOpenEdge } from '@/lib/keyboardNavigation'
+import { resolveOverlayAnchorElement, type OverlayAnchor } from '@/lib/overlayAnchor'
 
 const SessionOperationFooter = defineAsyncComponent(() => import('@/components/chat/SessionOperationFooter.vue'))
 const WorkspaceChangesSection = defineAsyncComponent(() => import('@/components/chat/WorkspaceChangesSection.vue'))
@@ -70,7 +79,6 @@ const paneVisible = computed(() => pane?.isVisible.value ?? true)
 const browserOpen = ref(false)
 const browserMounted = ref(false)
 const browserPageId = ref<string>()
-const browserText = useBrowserCopy()
 const browserRequestId = computed(() => ctx.chat.getBrowserTakeoverRequestId(ctx.chat.selectedSessionId || ''))
 const browserSessionId = ref('')
 const authVersion = ref(readServerAuthTokenVersion())
@@ -117,6 +125,8 @@ const {
   composerRef,
   composerControlsRef,
   composerPickerRef,
+  transcriptSearchInputRef,
+  externalAgentLabel,
   modelTriggerRef,
   profileTriggerRef,
   thinkingTriggerRef,
@@ -299,12 +309,11 @@ const {
   handleCopyMessage,
 } = ctx
 
-type TooltipAnchorLike = { triggerEl?: unknown; $el?: unknown } | HTMLElement | null
-
-const attachmentsTriggerRef = ref<TooltipAnchorLike>(null)
-const skillTriggerRef = ref<TooltipAnchorLike>(null)
+const attachmentsTriggerRef = ref<OverlayAnchor>(null)
+const skillTriggerRef = ref<OverlayAnchor>(null)
 const skillPickerOpen = ref(false)
 const skillPickerQuery = ref('')
+const pickerOpenAt = ref<'first' | 'last'>()
 const { width: viewportWidth } = useWindowSize()
 // The composer's context chip owns its popover, like the other session chips.
 const contextUsageOpen = ref(false)
@@ -342,10 +351,15 @@ function handleAttachProjectFromPanel() {
 
 const splitMinHeight = computed(() => (ui.isCompactLayout ? 128 : 112))
 const splitMaxHeight = computed(() => {
+  if (unref(composerFullscreenActive)) return undefined
   const max = unref(composerMaxHeight)
   return max === undefined ? undefined : Math.max(splitMinHeight.value, max)
 })
-const splitHeight = computed(() => Math.min(unref(composerTargetHeight), splitMaxHeight.value ?? Infinity))
+const splitHeight = computed(() =>
+  unref(composerFullscreenActive)
+    ? unref(composerTargetHeight)
+    : Math.min(unref(composerTargetHeight), splitMaxHeight.value ?? Infinity),
+)
 
 // Match the space a classic scrollbar reserves beside the transcript.
 const scrollbarGutter = ref(0)
@@ -354,46 +368,17 @@ useResizeObserver(scrollEl, () => {
   scrollbarGutter.value = element ? Math.max(0, element.offsetWidth - element.clientWidth) : 0
 })
 
-// Resolve popover anchors to the trigger button element.
-// This keeps desktop popups aligned with the button that opened them.
-function unwrapAnchorCandidate(value: unknown): unknown {
-  let current = value
-  for (let i = 0; i < 4; i += 1) {
-    if (!isRef(current)) return current
-    current = current.value
-  }
-  return current
-}
-
-function resolveAnchorEl(target: TooltipAnchorLike): HTMLElement | null {
-  const raw = unwrapAnchorCandidate(target)
-  if (raw instanceof HTMLElement) return raw
-  if (!raw || typeof raw !== 'object') return null
-
-  const triggerEl = unwrapAnchorCandidate((raw as { triggerEl?: unknown }).triggerEl)
-  if (triggerEl instanceof HTMLElement) return triggerEl
-
-  if (triggerEl && typeof triggerEl === 'object') {
-    const triggerHostEl = unwrapAnchorCandidate((triggerEl as { $el?: unknown }).$el)
-    if (triggerHostEl instanceof HTMLElement) return triggerHostEl
-  }
-
-  const rootEl = unwrapAnchorCandidate((raw as { $el?: unknown }).$el)
-  if (rootEl instanceof HTMLElement) return rootEl
-  return null
-}
-
 const activePickerAnchor = computed(() => {
   const mode = unref(composerPickerOpen)
-  if (mode === 'model') return resolveAnchorEl(unref(modelTriggerRef) as TooltipAnchorLike)
-  if (mode === 'profile') return resolveAnchorEl(unref(profileTriggerRef) as TooltipAnchorLike)
-  if (mode === 'thinking') return resolveAnchorEl(unref(thinkingTriggerRef) as TooltipAnchorLike)
-  if (mode === 'speed') return resolveAnchorEl(unref(speedTriggerRef) as TooltipAnchorLike)
+  if (mode === 'model') return resolveOverlayAnchorElement(unref(modelTriggerRef))
+  if (mode === 'profile') return resolveOverlayAnchorElement(unref(profileTriggerRef))
+  if (mode === 'thinking') return resolveOverlayAnchorElement(unref(thinkingTriggerRef))
+  if (mode === 'speed') return resolveOverlayAnchorElement(unref(speedTriggerRef))
   return null
 })
 
-const activeAttachmentsAnchor = computed(() => resolveAnchorEl(unref(attachmentsTriggerRef) as TooltipAnchorLike))
-const activeSkillAnchor = computed(() => resolveAnchorEl(unref(skillTriggerRef) as TooltipAnchorLike))
+const activeAttachmentsAnchor = computed(() => resolveOverlayAnchorElement(unref(attachmentsTriggerRef)))
+const activeSkillAnchor = computed(() => resolveOverlayAnchorElement(unref(skillTriggerRef)))
 const skillPickerGroups = computed(() => [
   {
     id: 'skills',
@@ -411,6 +396,7 @@ const skillPickerGroups = computed(() => [
 function setSkillPickerOpen(open: boolean) {
   skillPickerOpen.value = open
   if (open) {
+    setComposerPickerOpen(false)
     closeAttachmentsPanel()
     closePromptHistory()
     closeCommandPalette()
@@ -419,6 +405,26 @@ function setSkillPickerOpen(open: boolean) {
     skillPickerQuery.value = ''
   }
 }
+
+function toggleFooterPicker(kind: ComposerPickerKind | 'skills', event?: KeyboardEvent) {
+  const open = kind === 'skills' ? skillPickerOpen.value : unref(composerPickerOpen) === kind
+  const edge = event && optionOpenEdge(event)
+  if (event) {
+    if (!edge || open) return
+    event.preventDefault()
+    event.stopPropagation()
+  }
+  pickerOpenAt.value = edge
+  if (kind === 'skills') setSkillPickerOpen(!open)
+  else {
+    if (skillPickerOpen.value) setSkillPickerOpen(false)
+    void toggleComposerPicker(kind)
+  }
+}
+
+watch([() => unref(composerPickerOpen), skillPickerOpen], ([composerOpen, skillsOpen]) => {
+  if (!composerOpen && !skillsOpen) pickerOpenAt.value = undefined
+})
 
 watch(
   () => unref(sessionDirectory),
@@ -441,19 +447,63 @@ void composerBarRef
 void composerRef
 void composerControlsRef
 void composerPickerRef
+void transcriptSearchInputRef
 void modelTriggerRef
 void profileTriggerRef
 void thinkingTriggerRef
 void speedTriggerRef
 const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
+const mobileHeader = useMobileHeaderSlot(() => ui.isCompactLayout && paneVisible.value && !ui.isSessionSwitcherOpen)
+const mobileHeaderTitle = computed(() =>
+  unref(isBot)
+    ? String(unref(botName) || '')
+    : String(unref(sessionTitle) || (chat.selectedSessionId ? `Session ${chat.selectedSessionId}` : t('nav.chat'))),
+)
+const mobileHeaderSubtitle = computed(() => {
+  const parts: string[] = []
+  const phase = String(unref(currentPhase) || '')
+  if (phase && phase !== 'idle') parts.push(phase)
+  if (!unref(isBot)) {
+    const dirLabel = compactPathLabel(unref(sessionDirectory))
+    if (dirLabel) parts.push(dirLabel)
+  }
+  return parts.join(' · ')
+})
 </script>
 
 <template>
   <section ref="pageRef" class="h-full min-h-0 flex flex-col overflow-hidden relative">
+    <Teleport v-if="mobileHeader.titleTarget.value" :to="mobileHeader.titleTarget.value">
+      <div class="min-w-0">
+        <div class="flex items-center gap-1.5 truncate text-[13px] font-semibold leading-tight">
+          <BotAvatar v-if="isBot" :name="botName" :avatar="botAvatar" size="xs" data-testid="bot-header-avatar" />
+          <span v-if="isBot" data-testid="bot-name" class="truncate">{{ botName }}</span>
+          <span v-else class="truncate">{{ mobileHeaderTitle }}</span>
+        </div>
+        <div v-if="mobileHeaderSubtitle" class="truncate font-mono text-[10px] leading-3 text-muted-foreground">
+          {{ mobileHeaderSubtitle }}
+        </div>
+      </div>
+    </Teleport>
+
+    <Teleport v-if="mobileHeader.actionsTarget.value && isBot" :to="mobileHeader.actionsTarget.value">
+      <IconButton
+        data-testid="bot-settings"
+        size="sm"
+        class="h-8 w-8 shrink-0"
+        :tooltip="String(t('bot.settings'))"
+        :aria-label="String(t('bot.settings'))"
+        :is-touch-pointer="ui.isTouchPointer"
+        @click="openBotEditor"
+      >
+        <RiEditLine class="h-4 w-4" />
+      </IconButton>
+    </Teleport>
+
     <VerticalSplitPane
       :model-value="splitHeight"
       :collapse-top="composerSplitTopCollapsed"
-      @update:model-value="handleComposerResize($event - extraHeight)"
+      @update:model-value="handleComposerResize"
       @dblclick="resetComposerHeight"
       :min-height="splitMinHeight"
       :max-height="splitMaxHeight"
@@ -461,8 +511,11 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
     >
       <template #top>
         <div class="relative flex h-full min-h-0 flex-col" data-vim-chat-surface="true">
-          <header class="shrink-0 border-b border-border/70 bg-background/92 backdrop-blur">
-            <div class="chat-message-column flex min-h-10 items-center gap-3 py-1">
+          <header
+            v-if="!mobileHeader.active.value || transcriptSearchOpen"
+            class="shrink-0 border-b border-border/70 bg-background/92 backdrop-blur"
+          >
+            <div v-if="!mobileHeader.active.value" class="chat-message-column flex min-h-10 items-center gap-3 py-1">
               <div class="min-w-0 flex-1">
                 <div class="flex items-center gap-2 truncate text-sm font-semibold">
                   <BotAvatar
@@ -484,16 +537,6 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
               </div>
               <div class="flex shrink-0 items-center gap-2 font-mono text-[10px] text-muted-foreground">
                 <span v-if="currentPhase !== 'idle'">{{ currentPhase }}</span>
-                <IconButton
-                  v-if="chat.selectedSessionId"
-                  class="h-8 w-8"
-                  :class="browserRequestId ? 'bg-primary/10 text-primary' : ''"
-                  :tooltip="browserRequestId ? browserText('requested') : browserText('browser')"
-                  :aria-label="browserRequestId ? browserText('requested') : browserText('browser')"
-                  data-testid="open-session-browser"
-                  @click="showBrowser()"
-                  ><RiGlobalLine class="h-4 w-4"
-                /></IconButton>
                 <template v-if="transcriptVimEnabled">
                   <span v-if="transcriptVimCommandLabel" class="text-foreground">{{ transcriptVimCommandLabel }}</span>
                   <span
@@ -525,32 +568,13 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
                     ><RiFolder6Line class="h-4 w-4"
                   /></IconButton>
                 </template>
-                <IconButton
-                  v-if="chat.selectedSessionId"
-                  class="h-6 w-6"
-                  :tooltip="t('chat.page.transcriptSearch.open')"
-                  :is-touch-pointer="ui.isTouchPointer"
-                  :aria-label="t('chat.page.transcriptSearch.open')"
-                  @click="openTranscriptSearch(true)"
-                >
-                  <RiSearchLine class="h-3.5 w-3.5" />
-                </IconButton>
               </div>
             </div>
 
-            <TranscriptKeyboardToolbar
-              v-if="chat.selectedSessionId && !transcriptVimEnabled && (!isBot || chat.messages.length)"
-              :root="pageRef"
-              :has-older="!chat.selectedHistory.exhausted"
-              :load-older="ctx.loadOlderHistory"
-              :copy-message="copyKeyboardMessage"
-              :search="() => openTranscriptSearch(true)"
-              :input="() => getComposerInput(composerRef)?.focus()"
-            />
-
             <div
               v-if="transcriptSearchOpen"
-              class="chat-message-column flex items-center gap-2 border-t border-border/50 py-1.5"
+              class="chat-message-column flex items-center gap-2 py-1.5"
+              :class="{ 'border-t border-border/50': !mobileHeader.active.value }"
             >
               <RiSearchLine class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
               <span v-if="transcriptVimEnabled" class="font-mono text-xs text-primary">{{
@@ -596,6 +620,16 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
               </button>
             </div>
           </header>
+
+          <TranscriptKeyboardToolbar
+            v-if="chat.selectedSessionId && !transcriptVimEnabled && (!isBot || chat.messages.length)"
+            :root="pageRef"
+            :has-older="!chat.selectedHistory.exhausted"
+            :load-older="ctx.loadOlderHistory"
+            :copy-message="copyKeyboardMessage"
+            :search="() => openTranscriptSearch(true)"
+            :input="() => getComposerInput(composerRef)?.focus()"
+          />
 
           <div class="relative min-h-0 flex-1">
             <div
@@ -668,6 +702,9 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
                     :is-node-search-match="isTranscriptNodeSearchMatch"
                     :pending-attention="chat.selectedAttention"
                     :open-mobile-sidebar="openMobileSidebar"
+                    :can-fork-message="ctx.canForkMessage"
+                    :can-revert-message="ctx.canRevertMessage"
+                    :revert-in-place-only="ctx.revertInPlaceOnly.value"
                     @fork="handleForkFromMessage"
                     @revert="handleRevertFromMessage"
                     @copy="handleCopyMessage"
@@ -744,6 +781,50 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
           </div>
           <div class="shrink-0" :style="{ paddingInlineEnd: `${scrollbarGutter}px` }">
             <div class="chat-column">
+              <div
+                v-if="externalAgentLabel && ctx.acpIsReadOnly.value"
+                role="status"
+                class="mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200"
+              >
+                <span class="flex min-w-0 items-center gap-1.5">
+                  <RiErrorWarningLine class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span class="break-words">{{ t('chat.nativeAgent.readOnlyHistory') }}</span>
+                </span>
+                <Button
+                  v-if="ctx.acpCanForkSession.value"
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  class="h-7 shrink-0 border-amber-500/40 bg-background/80 px-2.5 text-xs text-foreground hover:bg-background"
+                  :disabled="ctx.acpForkBusy.value"
+                  @click="ctx.forkAcpSession()"
+                >
+                  <RiLoader4Line v-if="ctx.acpForkBusy.value" class="mr-1 h-3.5 w-3.5 animate-spin" />
+                  <RiGitBranchLine v-else class="mr-1 h-3.5 w-3.5" />
+                  {{ t('chat.nativeAgent.forkToContinue') }}
+                </Button>
+              </div>
+              <div
+                v-if="
+                  externalAgentLabel &&
+                  ctx.canFillExternalAgentSuggestion.value &&
+                  ctx.externalAgentSuggestions.value.length > 0
+                "
+                class="mb-1.5 flex flex-wrap items-center gap-1.5"
+                :aria-label="t('chat.externalAgentDetails.suggestions')"
+              >
+                <RiSparklingLine class="h-3.5 w-3.5 shrink-0 text-primary/80" aria-hidden="true" />
+                <button
+                  v-for="(suggestion, index) in ctx.externalAgentSuggestions.value.slice(0, 4)"
+                  :key="index"
+                  type="button"
+                  class="max-w-full truncate rounded-full border border-border/75 bg-muted/25 px-2.5 py-1 text-xs text-foreground/90 transition-colors hover:border-primary/40 hover:bg-primary/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  :title="externalAgentSuggestionLabel(suggestion)"
+                  @click="ctx.fillExternalAgentSuggestion(suggestion)"
+                >
+                  {{ externalAgentSuggestionLabel(suggestion) }}
+                </button>
+              </div>
               <QueuedMessages
                 :messages="queuedMessages"
                 :session-id="chat.selectedSessionId"
@@ -836,7 +917,20 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
                       </button>
                       <span class="text-muted-foreground/50">|</span>
                     </template>
+                    <ExternalAgentComposerChips
+                      v-if="externalAgentLabel && chat.selectedSessionId"
+                      :key="`${authVersion}:${chat.selectedSessionId}`"
+                      :session-id="chat.selectedSessionId"
+                      :label="externalAgentLabel"
+                      :agent="chat.selectedSession?.external_agent"
+                      :live-options="chat.selectedSessionExecution?.external_agent_options"
+                      :execution-ready="Boolean(chat.selectedSessionExecution)"
+                      :model-chip-text-class="modelChipTextClass"
+                      :mode-chip-text-class="modeChipTextClass"
+                      :guard-option-change="ctx.guardAcpOptionChange"
+                    />
                     <button
+                      v-else
                       ref="modelTriggerRef"
                       type="button"
                       data-oc-keyboard-tap="blur"
@@ -844,21 +938,39 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
                       :class="composerPickerOpen === 'model' ? 'bg-secondary/60 text-foreground' : ''"
                       :title="modelHint"
                       :aria-label="t('chat.composer.picker.modelTitle')"
+                      aria-haspopup="dialog"
+                      :aria-expanded="composerPickerOpen === 'model'"
                       @mousedown.prevent
-                      @click.stop="toggleComposerPicker('model')"
+                      @click.stop="toggleFooterPicker('model')"
+                      @keydown="toggleFooterPicker('model', $event)"
                     >
                       <RiStackLine class="h-3 w-3" />
                       <span :class="modelChipTextClass">{{ modelStatusLabel }}</span>
                     </button>
-                    <span v-if="chat.selectedSessionId" ref="profileTriggerRef" class="inline-flex">
+                    <ExternalAgentDetailsChip
+                      v-if="externalAgentLabel && chat.selectedSessionId"
+                      :key="chat.selectedSessionId"
+                      :session-id="chat.selectedSessionId"
+                      :label="externalAgentLabel"
+                      :details="chat.selectedSessionExecution?.external_agent_details"
+                      :suggestion-enabled="ctx.canFillExternalAgentSuggestion.value"
+                      :busy="currentPhase !== 'idle'"
+                      @suggestion="ctx.fillExternalAgentSuggestion"
+                    />
+                    <span
+                      v-if="(!externalAgentLabel || ctx.acpSupportsSystemPrompt.value) && chat.selectedSessionId"
+                      ref="profileTriggerRef"
+                      class="inline-flex"
+                    >
                       <AgentProfileChip
                         :profile="chat.selectedSessionExecution?.profile"
                         :profile-is-default="chat.selectedSessionExecution?.profile_is_default"
                         :open="composerPickerOpen === 'profile'"
-                        @select="toggleComposerPicker('profile')"
+                        @select="toggleFooterPicker('profile')"
+                        @keydown="toggleFooterPicker('profile', $event)"
                       />
                     </span>
-                    <template v-if="hasThinkingModesForSelection">
+                    <template v-if="!externalAgentLabel && hasThinkingModesForSelection">
                       <span class="text-muted-foreground/50">|</span>
                       <button
                         ref="thinkingTriggerRef"
@@ -868,14 +980,17 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
                         :class="composerPickerOpen === 'thinking' ? 'bg-secondary/60 text-foreground' : ''"
                         :title="thinkingModeHint"
                         :aria-label="t('chat.composer.picker.thinkingTitle')"
+                        aria-haspopup="dialog"
+                        :aria-expanded="composerPickerOpen === 'thinking'"
                         @mousedown.prevent
-                        @click.stop="toggleComposerPicker('thinking')"
+                        @click.stop="toggleFooterPicker('thinking')"
+                        @keydown="toggleFooterPicker('thinking', $event)"
                       >
                         <RiBrainAi3Line class="h-3 w-3" />
                         <span :class="modeChipTextClass">{{ thinkingModeChipLabel }}</span>
                       </button>
                     </template>
-                    <template v-if="hasSpeedModesForSelection">
+                    <template v-if="!externalAgentLabel && hasSpeedModesForSelection">
                       <span class="text-muted-foreground/50">|</span>
                       <button
                         ref="speedTriggerRef"
@@ -885,8 +1000,11 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
                         :class="composerPickerOpen === 'speed' ? 'bg-secondary/60 text-foreground' : ''"
                         :title="speedModeHint"
                         :aria-label="t('chat.composer.picker.speedTitle')"
+                        aria-haspopup="dialog"
+                        :aria-expanded="composerPickerOpen === 'speed'"
                         @mousedown.prevent
-                        @click.stop="toggleComposerPicker('speed')"
+                        @click.stop="toggleFooterPicker('speed')"
+                        @keydown="toggleFooterPicker('speed', $event)"
                       >
                         <RiSpeedUpLine class="h-3 w-3" />
                         <span :class="modeChipTextClass">{{ speedModeChipLabel || t('common.default') }}</span>
@@ -899,7 +1017,11 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
                         :usage="sessionUsage"
                         :open="contextUsageOpen"
                         :busy="currentPhase === 'busy'"
+                        :context-only="Boolean(externalAgentLabel)"
+                        :can-compact="ctx.canCompactSession.value"
+                        :compacting="ctx.compactingSession.value"
                         @update:open="contextUsageOpen = $event"
+                        @compact="ctx.handleCompactCurrentSession"
                       />
                     </template>
                     <template v-if="composerStatusExtra">
@@ -983,6 +1105,7 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
                   <div ref="composerControlsRef" class="relative">
                     <OptionMenu
                       :open="skillPickerOpen"
+                      :open-at="pickerOpenAt"
                       :query="skillPickerQuery"
                       :groups="skillPickerGroups"
                       :title="t('chat.skills.title')"
@@ -1004,6 +1127,7 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
                     <OptionMenu
                       ref="composerPickerRef"
                       :open="Boolean(composerPickerOpen)"
+                      :open-at="pickerOpenAt"
                       :close-on-select="composerPickerOpen !== 'profile'"
                       :query="composerPickerQuery"
                       :groups="composerPickerGroups"
@@ -1062,8 +1186,11 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
                           :is-touch-pointer="ui.isTouchPointer"
                           :title="t('chat.skills.attach')"
                           :aria-label="t('chat.skills.attach')"
+                          aria-haspopup="dialog"
+                          :aria-expanded="skillPickerOpen"
                           @mousedown.prevent
-                          @click.stop="setSkillPickerOpen(!skillPickerOpen)"
+                          @click.stop="toggleFooterPicker('skills')"
+                          @keydown="toggleFooterPicker('skills', $event)"
                         >
                           <RiBookOpenLine class="h-4 w-4" />
                         </IconButton>
@@ -1079,6 +1206,8 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
                           :is-touch-pointer="ui.isTouchPointer"
                           :title="t('chat.page.attachments')"
                           :aria-label="t('chat.page.attachments')"
+                          aria-haspopup="dialog"
+                          :aria-expanded="attachmentsPanelOpen"
                           @mousedown.prevent
                           @click.stop="toggleAttachmentsPanel"
                         >
@@ -1102,6 +1231,43 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
 
                       <!-- Region 3: Stop & Send Actions -->
                       <div class="flex-none flex items-center gap-1.5">
+                        <button
+                          v-if="
+                            ctx.composerCompactionChip.value.visible &&
+                            !ctx.canSteerExternalAgent.value &&
+                            currentPhase === 'idle'
+                          "
+                          type="button"
+                          data-oc-keyboard-tap="blur"
+                          class="inline-flex h-8 max-w-[13rem] items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          :class="
+                            ctx.compactBeforeNextSend.value
+                              ? 'border-primary/50 bg-primary/10 text-primary hover:bg-primary/15'
+                              : 'border-amber-500/40 bg-amber-500/10 text-amber-700 hover:bg-amber-500/15 dark:text-amber-300'
+                          "
+                          :title="ctx.composerCompactionChipTooltip.value"
+                          :aria-label="ctx.composerCompactionChipTooltip.value"
+                          :aria-pressed="ctx.compactBeforeNextSend.value"
+                          :disabled="sending || ctx.compactingSession.value"
+                          @mousedown.prevent
+                          @click="ctx.toggleCompactBeforeNextSend"
+                        >
+                          <RiCheckLine v-if="ctx.compactBeforeNextSend.value" class="h-3.5 w-3.5 shrink-0" />
+                          <RiSparklingLine v-else class="h-3.5 w-3.5 shrink-0" />
+                          <span class="truncate">{{ ctx.composerCompactionChipLabel.value }}</span>
+                        </button>
+                        <button
+                          v-if="ctx.canSteerExternalAgent.value"
+                          type="button"
+                          class="inline-flex h-8 items-center gap-1 rounded-md border border-primary/40 bg-primary/10 px-2.5 text-xs font-medium text-primary transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          :title="t('chat.page.primary.steerTooltip')"
+                          :aria-label="t('chat.page.primary.steer')"
+                          aria-keyshortcuts="Alt+Enter"
+                          @click="ctx.steerExternalAgent"
+                        >
+                          <RiCornerDownRightLine class="h-3.5 w-3.5 shrink-0" />
+                          <span>{{ t('chat.page.primary.steer') }}</span>
+                        </button>
                         <IconButton
                           v-if="showComposerStopAction"
                           variant="outline"
@@ -1209,6 +1375,8 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
   overflow-anchor: none;
   /* Avoid width reflow when the vertical scrollbar appears. */
   scrollbar-gutter: stable;
+  /* Contain vertical overscroll so scrolling to the top does not trigger mobile pull-to-refresh. */
+  overscroll-behavior-y: contain;
 }
 
 /* List motion (subtle reveal). */

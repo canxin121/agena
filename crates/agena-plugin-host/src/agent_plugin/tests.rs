@@ -1597,7 +1597,6 @@ async fn imported_tasks_and_hooks_call_agena_without_a_source_process() {
         [
             "agena.fs.grep",
             "agena.fs.read",
-            "agena.notebook.read",
             "agena.task.todo_write"
         ]
     );
@@ -2420,6 +2419,8 @@ async fn imported_subagent_hooks_inject_context_and_continue_the_child() {
                 name: "generated-task-name".into(),
                 agent_type: Some("review:reviewer".into()),
                 model: Some("fixture".into()),
+                profile: None,
+                profile_read_only: false,
             })
             .await
             .unwrap();

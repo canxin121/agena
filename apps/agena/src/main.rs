@@ -49,6 +49,9 @@ fn main() -> ExitCode {
     if let Some(code) = agena_process::sandbox_file::try_run_worker() {
         std::process::exit(code);
     }
+    if let Some(code) = agena_mcp_server::stdio_relay::try_run_worker() {
+        std::process::exit(code);
+    }
     if let Some(code) = agena_bundled_plugins::worker::try_run_worker() {
         std::process::exit(code);
     }
@@ -57,7 +60,7 @@ fn main() -> ExitCode {
         std::process::exit(code);
     }
     if let Some(code) = agena_runtime_tools::sandbox_worker::try_run_worker(
-        agena_bundled_plugins::execute_sandbox_tool_with_read_filter,
+        agena_bundled_plugins::execute_sandbox_tool,
     ) {
         std::process::exit(code);
     }

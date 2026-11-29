@@ -7,6 +7,7 @@ import CodeBlock from '@/components/ui/CodeBlock.vue'
 import BrailleSpinner from '@/components/ui/BrailleSpinner.vue'
 import AgenaAttachmentPreview from '@/components/chat/AgenaAttachmentPreview.vue'
 import AgenaOperationPart from '@/components/chat/AgenaOperationPart.vue'
+import AgenaOperationBlock from '@/components/chat/AgenaOperationBlock.vue'
 import AgenaContentText from '@/components/chat/AgenaContentText.vue'
 import DeferredPartBody from './DeferredPartBody.vue'
 import type { ContentRef } from '@/lib/content'
@@ -18,7 +19,9 @@ import {
   errorPresentation,
   partStatusPresentation,
   prettyJson,
-  commandPresentations,
+  jsonArray,
+  jsonRecord,
+  skillPresentations,
 } from '@/pages/chat/transcriptPartPresentation'
 import { workspaceAttachmentPath } from '@/lib/attachmentLinks'
 import { openResource } from '@/lib/authenticatedResources'
@@ -57,11 +60,14 @@ const errorHeadline = props.part.kind === 'error' ? useErrorPartHeadline(toRef(p
 const status = computed(() => errorHeadline.value?.status ?? partStatusPresentation(props.part.status))
 const body = computed(() => transcriptPartText(props.part.source))
 const content = computed(() => durablePartContent(props.part.source))
+const assistantBlocks = computed(() => content.value.external_agent_document === true
+  ? jsonArray(jsonRecord(props.part.source.agenaPresentation).blocks).map(jsonRecord)
+  : [])
 const resources = computed(() =>
   Array.isArray(content.value.resources) ? (content.value.resources as unknown as ContentRef[]) : [],
 )
 const attachments = computed(() => attachmentPresentations(props.part))
-const commands = computed(() => commandPresentations(props.part))
+const skills = computed(() => skillPresentations(props.part))
 const failure = computed(() => errorPresentation(props.part))
 
 function toggle() {
@@ -223,7 +229,27 @@ async function openAttachment(attachment: AttachmentPresentation, path: string, 
       class="transcript-content bg-muted/[0.08]"
       :class="part.role === 'user' ? 'border-primary/35' : ''"
     >
-      <div v-if="part.kind === 'answer' || part.kind === 'text_segment'" class="py-0.5 text-sm leading-snug">
+      <div v-if="assistantBlocks.length" class="space-y-2 py-0.5 text-sm leading-snug">
+        <template v-for="(block, index) in assistantBlocks" :key="String(block.id ?? index)">
+          <MarkdownRenderer
+            v-if="block.type === 'markdown' && part.kind !== 'reasoning'"
+            :content="String(block.text ?? '')"
+            mode="markdown"
+            :stream="Boolean(streaming)"
+            :source-path="sourcePath || ''"
+            :allow-inline-ui="true"
+            :inline-documents="part.source.agenaInlineUi"
+            :inline-session-id="sessionId || ''"
+          />
+          <pre
+            v-else-if="block.type === 'markdown'"
+            class="overflow-x-auto whitespace-pre-wrap break-words font-mono text-xs text-muted-foreground"
+          >{{ block.text }}</pre>
+          <AgenaOperationBlock v-else :block="block" :session-id="sessionId" />
+        </template>
+      </div>
+
+      <div v-else-if="part.kind === 'answer' || part.kind === 'text_segment'" class="py-0.5 text-sm leading-snug">
         <template v-if="resources.length && sessionId">
           <AgenaContentText
             v-for="resource in resources"
@@ -273,8 +299,8 @@ async function openAttachment(attachment: AttachmentPresentation, path: string, 
         />
       </div>
 
-      <div v-else-if="part.kind === 'command'" class="divide-y divide-border/50 py-1">
-        <section v-for="entry in commands" :key="entry.name" class="py-2 first:pt-1 last:pb-1">
+      <div v-else-if="part.kind === 'skill'" class="divide-y divide-border/50 py-1">
+        <section v-for="entry in skills" :key="entry.name" class="py-2 first:pt-1 last:pb-1">
           <div class="font-mono text-xs font-semibold">{{ entry.name }}</div>
           <div v-if="entry.description" class="mt-1 text-xs text-muted-foreground">{{ entry.description }}</div>
           <div v-if="entry.source || entry.contentHash" class="mt-2 font-mono text-[10px] text-muted-foreground">

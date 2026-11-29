@@ -162,7 +162,10 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <main class="h-full min-h-0 overflow-y-auto bg-background p-4 sm:p-6" data-testid="integrations-page">
+  <main
+    class="h-full min-h-0 overflow-y-auto overscroll-y-contain bg-background p-4 sm:p-6"
+    data-testid="integrations-page"
+  >
     <header class="mx-auto max-w-6xl">
       <div class="flex flex-wrap justify-between items-center gap-3">
         <h1 class="text-xl font-semibold">{{ t('integrations.title') }}</h1>

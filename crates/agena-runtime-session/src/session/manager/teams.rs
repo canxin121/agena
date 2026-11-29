@@ -213,10 +213,10 @@ impl SessionManager {
             .as_ref()
             .and_then(|cfg| cfg.profile.clone())
             .or_else(|| Some("main".into()));
-        let lead_worktree = lead_cfg
-            .as_ref()
-            .and_then(|cfg| cfg.worktree.as_ref())
-            .map(|wt| wt.path.to_string_lossy().into_owned());
+        let lead_worktree = match lead_cfg.as_ref() {
+            Some(cfg) => super::worktrees::active_session_worktree_path(cfg).await,
+            None => None,
+        };
         let mut members = vec![AgentTeamMemberSnapshot {
             name: "lead".into(),
             agent_id: lead.get(),
@@ -256,10 +256,10 @@ impl SessionManager {
             let profile = stored
                 .and_then(|entry| entry.profile.clone())
                 .or_else(|| child_cfg.as_ref().and_then(|cfg| cfg.profile.clone()));
-            let worktree_path = child_cfg
-                .as_ref()
-                .and_then(|cfg| cfg.worktree.as_ref())
-                .map(|wt| wt.path.to_string_lossy().into_owned());
+            let worktree_path = match child_cfg.as_ref() {
+                Some(cfg) => super::worktrees::active_session_worktree_path(cfg).await,
+                None => None,
+            };
             members.push(AgentTeamMemberSnapshot {
                 name: name.clone(),
                 agent_id: child.id.get(),
@@ -479,10 +479,7 @@ impl SessionManager {
             .configuration(child)
             .await
             .map_err(kernel_error)?;
-        let previous_path = cfg
-            .worktree
-            .as_ref()
-            .map(|wt| wt.path.to_string_lossy().into_owned());
+        let previous_path = super::worktrees::active_session_worktree_path(&cfg).await;
         if previous_path.is_none() {
             return Ok(AgentTeamWorktreeDiscardResult {
                 member_name,
@@ -793,13 +790,13 @@ impl SessionManager {
                     name: member_name.clone(),
                     prompt,
                     profile: req.profile,
-                    commands: Vec::new(),
                     selection: req.selection,
                     timeout_ms: req.timeout_ms,
                     max_tokens: req.max_tokens,
                     max_cost_microusd: req.max_cost_microusd,
                     inherit_parent_context: req.inherit_parent_context,
                     isolation: req.isolation,
+                    ..Default::default()
                 },
             )
             .await?;

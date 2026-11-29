@@ -18,12 +18,12 @@ pub mod transport;
 
 pub use client::{
     DiagnosticReport, DocumentReceipt, DocumentSyncStatus, LspClient, LspClientOptions,
-    ServerNotification,
+    ServerNotification, valid_position,
 };
 pub use error::{LspError, LspResult};
 pub use registry::{
-    LspRegistry, LspSandboxPolicyBuilder, LspScopedSandboxBuilder, PluginLspLaunch,
-    PluginLspResolver, ResolveError,
+    LspClientMode, LspConnection, LspRegistry, LspSandboxPolicyBuilder, LspScopedSandboxBuilder,
+    PluginLspLaunch, PluginLspResolver, ResolveError,
 };
 pub use server_spec::LspServerSpec;
 pub use transport::{LspTransport, StdioTransport};

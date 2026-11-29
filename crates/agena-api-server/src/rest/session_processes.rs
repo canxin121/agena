@@ -1,10 +1,7 @@
 use agena_domain::ProcessSummary;
-use axum::{
-    Json,
-    extract::{Path, State},
-};
+use axum::{Json, extract::Path};
 
-use crate::{AppState, error::ServerError};
+use crate::error::ServerError;
 
 fn process_response(process: Option<ProcessSummary>) -> Result<Json<ProcessSummary>, ServerError> {
     process
@@ -13,21 +10,21 @@ fn process_response(process: Option<ProcessSummary>) -> Result<Json<ProcessSumma
 }
 
 pub async fn list_shell_processes(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
 ) -> Json<Vec<ProcessSummary>> {
     Json(state.runtime_control().session_processes(session_id))
 }
 
 pub async fn get_shell_process(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, id)): Path<(i64, String)>,
 ) -> Result<Json<ProcessSummary>, ServerError> {
     process_response(state.runtime_control().session_process(session_id, &id))
 }
 
 pub async fn stop_shell_process(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, id)): Path<(i64, String)>,
 ) -> Result<Json<ProcessSummary>, ServerError> {
     let process = state

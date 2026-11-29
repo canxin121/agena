@@ -28,6 +28,46 @@ export function movedSettingsPage(
   return undefined
 }
 
+export function acpAgentsSettingsDestination(query: LocationQuery = {}, agentId?: string) {
+  const nextQuery = settingsQueryForDestination(
+    { section: 'runtime-session', view: 'acp-agents', scope: 'global' },
+    'runtime-session',
+    query,
+  )
+  const trimmed = agentId?.trim()
+  if (trimmed) {
+    nextQuery.acpAgent = trimmed
+  }
+  return {
+    path: '/settings/runtime-session',
+    query: nextQuery,
+  }
+}
+
+export function sessionPermissionsSettingsDestination(
+  sessionId: string,
+  query: LocationQuery = {},
+  workspaceId?: number | string | null,
+) {
+  const nextQuery = settingsQueryForDestination(
+    { section: 'permissions', view: 'access', scope: 'session' },
+    'permissions',
+    query,
+  )
+  const trimmed = sessionId.trim()
+  if (trimmed) {
+    nextQuery.targetSessionId = trimmed
+  }
+  const normalizedWorkspace = Number(String(workspaceId ?? '').trim())
+  if (Number.isSafeInteger(normalizedWorkspace) && normalizedWorkspace > 0) {
+    nextQuery.targetWorkspaceId = String(normalizedWorkspace)
+  }
+  return {
+    path: '/settings/permissions',
+    query: nextQuery,
+  }
+}
+
 export function agentProfileDefaultsDestination(scope: 'global' | 'workspace', query: LocationQuery) {
   return {
     path: '/settings/runtime-session',
@@ -51,6 +91,7 @@ export function settingsQueryForDestination(
     view: _view,
     scope: _scope,
     sessionId: _sessionId,
+    acpAgent: _acpAgent,
     plugin,
     pluginTab: _pluginTab,
     ...restQuery

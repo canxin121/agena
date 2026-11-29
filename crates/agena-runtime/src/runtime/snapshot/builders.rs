@@ -80,6 +80,7 @@ pub(super) fn build_or_prepare_session_manager(
         auto_title: build_config.auto_title.clone(),
         permission: claude_instruction_settings.apply_permissions(&build_config.permission),
         access_control: global_build_config.access_control.clone(),
+        acp: global_build_config.acp.clone(),
         sandbox_enabled: build_config.sandbox,
         auto_compaction: build_config.auto_compaction,
         max_concurrent_tools: build_config.max_concurrent_tools,
@@ -97,6 +98,7 @@ pub(super) fn build_or_prepare_session_manager(
         auto_title: global_build_config.auto_title.clone(),
         permission: global_build_config.permission.clone(),
         access_control: global_build_config.access_control.clone(),
+        acp: global_build_config.acp.clone(),
         sandbox_enabled: global_build_config.sandbox,
         auto_compaction: global_build_config.auto_compaction,
         max_concurrent_tools: global_build_config.max_concurrent_tools,
@@ -281,11 +283,13 @@ pub(super) async fn build_plugin_services(
     >,
     notification_source: Option<agena_bundled_plugins::tool::NotificationSource>,
     browser: agena_bundled_plugins::tool::BrowserSessionPool,
+    desktop: agena_bundled_plugins::tool::DesktopWindowPool,
 ) -> Result<Arc<PluginHost>, crate::AppError> {
     let static_plugins = agena_bundled_plugins::plugins::sources::static_plugin_registrations(
         inputs.mcp_manager.clone(),
         notification_source,
         browser,
+        desktop,
     );
     let plugins =
         agena_runtime::compose_plugin_host(static_plugins, inputs, env!("CARGO_PKG_VERSION"))

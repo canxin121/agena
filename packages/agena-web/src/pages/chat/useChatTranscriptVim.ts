@@ -16,6 +16,7 @@ import { syncKeySet } from '@/lib/reactiveKeySet'
 import type { RenderBlock, TranscriptDisplayPart } from '@/components/chat/messageList.types'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { isImeComposing } from '@/lib/imeKeyboard'
+import { hasOpenKeyboardOverlay } from '@/lib/keyboardNavigation'
 import { getComposerInput, type ComposerExpose } from './composerInput'
 import {
   lastTranscriptMessagePart,
@@ -184,8 +185,7 @@ export function useChatTranscriptVim(opts: {
   let mouseSelectionPointerStart: { x: number; y: number } | null = null
   let mouseSelectionMoved = false
   let suppressMouseClickUntil = 0
-  let mountedRoot: HTMLElement | null = null
-  let mountedScroll: HTMLElement | null = null
+  const mounted = ref(false)
   let transcriptResizeObserver: ResizeObserver | null = null
   let cachedTextModel: TextModel | null = null
   let textProjections = new WeakMap<HTMLElement, TranscriptTextProjection>()
@@ -194,7 +194,11 @@ export function useChatTranscriptVim(opts: {
     let projection = textProjections.get(element)
     if (!projection) {
       projection = transcriptTextProjection(element)
-      textProjections.set(element, projection)
+      // Do not cache an empty projection when the node actually holds text
+      // (e.g. skipped layout under content-visibility: auto while offscreen).
+      if (projection.text || !element.textContent?.trim()) {
+        textProjections.set(element, projection)
+      }
     }
     return projection
   }
@@ -1296,6 +1300,7 @@ export function useChatTranscriptVim(opts: {
 
   function followCursorAfterScroll() {
     scrollFollowFrame = 0
+    if (!vimActive()) return
     if (mouseSelecting) return
     if (scrollFollowSuppressed) {
       scheduleCursorPlacement()
@@ -1333,6 +1338,7 @@ export function useChatTranscriptVim(opts: {
     }
 
     if (!cursorScreenAnchor) {
+      ensureActive(true)
       syncNativeSelection()
       return
     }
@@ -1528,6 +1534,10 @@ export function useChatTranscriptVim(opts: {
     if (mode.value.startsWith('VISUAL')) cancelVisual()
     if (mode.value === 'INSERT') mode.value = 'NAVIGATE'
     installCursorWithoutReveal(point, { updatePreferredX: true })
+    const targetElement = elementForKey(point.key)
+    if (targetElement && document.activeElement !== targetElement) {
+      targetElement.focus({ preventScroll: true })
+    }
     clearMouseSelection()
     mouseSelection = { anchor: point, head: point }
     mouseSelecting = true
@@ -1954,6 +1964,7 @@ export function useChatTranscriptVim(opts: {
     selectSearchMatch(match, true)
     if (searchOpen.value) {
       void nextTick(() => {
+        if (!searchOpen.value) return
         opts.searchInputRef.value?.focus()
         opts.searchInputRef.value?.setSelectionRange(searchQuery.value.length, searchQuery.value.length)
       })
@@ -2034,7 +2045,9 @@ export function useChatTranscriptVim(opts: {
     pendingCommand.value = ''
     pendingFind.value = null
     countPrefix.value = ''
-    ensureActive()?.focus({ preventScroll: true })
+    const active = ensureActive()
+    if (active) active.focus({ preventScroll: true })
+    else getComposerInput(opts.composerRef.value)?.blur()
     syncNativeSelection()
   }
 
@@ -2358,7 +2371,8 @@ export function useChatTranscriptVim(opts: {
     const textarea = getComposerInput(opts.composerRef.value)?.element
 
     if (target === opts.searchInputRef.value) return
-    if (target === textarea) {
+    const inComposer = Boolean(textarea && target instanceof Node && (target === textarea || textarea.contains(target)))
+    if (inComposer) {
       mode.value = 'INSERT'
       if (event.key === 'Escape') {
         event.preventDefault()
@@ -2410,12 +2424,17 @@ export function useChatTranscriptVim(opts: {
         return
       }
       const transcriptTarget = target.closest('[data-transcript-root="true"], [data-transcript-node]')
+      const page = opts.pageRef.value
+      const scroll = opts.scrollEl.value
       const passiveSurfaceTarget =
-        target === opts.pageRef.value ||
-        target === opts.scrollEl.value ||
+        target === page ||
+        target === scroll ||
         target === document.body ||
-        target === document.documentElement
+        target === document.documentElement ||
+        Boolean(page && target.contains(page)) ||
+        Boolean(page && page.contains(target) && target.closest('[data-vim-chat-surface="true"]'))
       if (!transcriptTarget && !passiveSurfaceTarget) return
+      if (!transcriptTarget && hasOpenKeyboardOverlay()) return
     }
 
     if (mode.value === 'INSERT') mode.value = 'NAVIGATE'
@@ -2473,6 +2492,45 @@ export function useChatTranscriptVim(opts: {
     scheduleCursorPlacement()
   }
 
+  function onPageFocusIn(event: FocusEvent) {
+    if (!vimActive()) return
+    const target = event.target
+    if (!(target instanceof Node)) return
+    const textarea = getComposerInput(opts.composerRef.value)?.element
+    if (textarea && (target === textarea || textarea.contains(target))) {
+      if (mode.value !== 'INSERT') {
+        mode.value = 'INSERT'
+        pendingCommand.value = ''
+        pendingFind.value = null
+        countPrefix.value = ''
+        commandEcho.value = ''
+        removeCursorOverlay()
+      }
+      return
+    }
+    if (target === opts.searchInputRef.value) return
+    if (target instanceof Element && target.closest(NODE_SELECTOR) && mode.value === 'INSERT') {
+      mode.value = 'NAVIGATE'
+      scheduleCursorPlacement()
+    }
+  }
+
+  function restoreCursorOnActivation() {
+    nextTick(() => {
+      if (!vimActive() || !opts.pageRef.value?.isConnected) return
+      const textarea = getComposerInput(opts.composerRef.value)?.element
+      const active = document.activeElement
+      if (textarea && active instanceof Node && (active === textarea || textarea.contains(active))) {
+        mode.value = 'INSERT'
+        return
+      }
+      if (mode.value === 'SEARCH' || active === opts.searchInputRef.value) return
+      if (mode.value === 'INSERT') mode.value = 'NAVIGATE'
+      ensureActive(true)
+      syncNativeSelection({ updatePreferredX: true })
+    })
+  }
+
   watch(
     () => opts.selectedSessionId.value,
     () => {
@@ -2519,7 +2577,10 @@ export function useChatTranscriptVim(opts: {
   watch(
     () => (opts.enabled ? opts.enabled.value : true),
     (enabled) => {
-      if (enabled) return
+      if (enabled) {
+        restoreCursorOnActivation()
+        return
+      }
       // Switching the mode off leaves no modal chrome behind: the transcript
       // returns to plain browser scrolling and selection.
       removeCursorOverlay()
@@ -2537,78 +2598,124 @@ export function useChatTranscriptVim(opts: {
     },
   )
 
-  onMounted(() => {
-    const root = opts.pageRef.value
-    mountedRoot = root
-    mountedScroll = opts.scrollEl.value
-    if (root && typeof MutationObserver !== 'undefined') {
-      searchHighlightObserver = new MutationObserver((records) => {
-        if (records.every((record) => record.type === 'attributes' && record.attributeName === 'data-near-viewport')) {
-          if (searchQuery.value.trim()) scheduleSearchHighlight()
-          return
-        }
-        let changed = false
-        for (const record of records) {
-          if (record.type === 'attributes' && record.attributeName === 'data-near-viewport') continue
-          const parent = record.target instanceof HTMLElement ? record.target : record.target.parentElement
-          if (!parent) continue
-          if (record.type === 'attributes') {
-            // Selection/search colors on row wrappers and excluded chrome
-            // do not affect the laid-out text or its cursor coordinates.
-            if (record.attributeName === 'class' && parent.matches(NODE_SELECTOR)) continue
-            if (parent.closest('[data-transcript-chrome="true"]')) continue
+  const stopRootWatch = watch(
+    [mounted, () => opts.pageRef.value],
+    ([isMounted, root], _previous, onCleanup) => {
+      if (!isMounted || !root) return
+      textProjections = new WeakMap()
+      invalidateTextModel()
+      let observer: MutationObserver | null = null
+      if (typeof MutationObserver !== 'undefined') {
+        observer = new MutationObserver((records) => {
+          if (
+            records.every((record) => record.type === 'attributes' && record.attributeName === 'data-near-viewport')
+          ) {
+            for (const record of records) {
+              if (record.target instanceof HTMLElement) invalidateElementTextProjection(record.target)
+            }
+            if (vimActive()) scheduleCursorPlacement()
+            if (searchQuery.value.trim()) scheduleSearchHighlight()
+            return
           }
-          invalidateElementTextProjection(parent)
-          changed = true
-        }
-        if (!changed || applyingSearchHighlight) return
-        scheduleSearchRefresh()
+          let changed = false
+          for (const record of records) {
+            if (record.type === 'attributes' && record.attributeName === 'data-near-viewport') {
+              if (record.target instanceof HTMLElement) invalidateElementTextProjection(record.target)
+              continue
+            }
+            const parent = record.target instanceof HTMLElement ? record.target : record.target.parentElement
+            if (!parent) continue
+            if (record.type === 'attributes') {
+              // Selection/search colors on row wrappers and excluded chrome
+              // do not affect the laid-out text or its cursor coordinates.
+              if (record.attributeName === 'class' && parent.matches(NODE_SELECTOR)) continue
+              if (parent.closest('[data-transcript-chrome="true"]')) continue
+            }
+            invalidateElementTextProjection(parent)
+            changed = true
+          }
+          if (!changed || applyingSearchHighlight) return
+          scheduleSearchRefresh()
+          if (vimActive()) scheduleCursorPlacement()
+        })
+        observer.observe(root, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+          attributes: true,
+          attributeFilter: ['data-near-viewport', 'class', 'style', 'hidden', 'aria-hidden', 'open'],
+        })
+        searchHighlightObserver = observer
+      }
+      root.addEventListener('pointerdown', onTranscriptPointerDown, true)
+      root.addEventListener('load', onTranscriptMediaLoad, true)
+      root.addEventListener('focusin', onPageFocusIn, true)
+      if (vimActive()) restoreCursorOnActivation()
+      onCleanup(() => {
+        observer?.disconnect()
+        if (searchHighlightObserver === observer) searchHighlightObserver = null
+        root.removeEventListener('pointerdown', onTranscriptPointerDown, true)
+        root.removeEventListener('load', onTranscriptMediaLoad, true)
+        root.removeEventListener('focusin', onPageFocusIn, true)
+        removeSearchHighlights(root)
+        removeCursorOverlay()
       })
-      searchHighlightObserver.observe(root, {
-        childList: true,
-        subtree: true,
-        characterData: true,
-        attributes: true,
-        attributeFilter: ['data-near-viewport', 'class', 'style', 'hidden', 'aria-hidden', 'open'],
+    },
+    { flush: 'post' },
+  )
+
+  const stopScrollWatch = watch(
+    [mounted, () => opts.scrollEl.value],
+    ([isMounted, scroll], _previous, onCleanup) => {
+      if (!isMounted || !scroll) return
+      let resizeObserver: ResizeObserver | null = null
+      if (typeof ResizeObserver !== 'undefined') {
+        resizeObserver = new ResizeObserver(onTranscriptResize)
+        resizeObserver.observe(scroll)
+        transcriptResizeObserver = resizeObserver
+      }
+      scroll.addEventListener('focusin', onActionFocus)
+      scroll.addEventListener('scroll', onTranscriptScroll, { passive: true })
+      scroll.addEventListener('wheel', onTranscriptWheel, { passive: false })
+      if (vimActive()) restoreCursorOnActivation()
+      onCleanup(() => {
+        resizeObserver?.disconnect()
+        if (transcriptResizeObserver === resizeObserver) transcriptResizeObserver = null
+        scroll.removeEventListener('focusin', onActionFocus)
+        scroll.removeEventListener('scroll', onTranscriptScroll)
+        scroll.removeEventListener('wheel', onTranscriptWheel)
       })
-    }
-    if (mountedScroll && typeof ResizeObserver !== 'undefined') {
-      transcriptResizeObserver = new ResizeObserver(onTranscriptResize)
-      transcriptResizeObserver.observe(mountedScroll)
-    }
-    root?.addEventListener('pointerdown', onTranscriptPointerDown, true)
-    root?.addEventListener('load', onTranscriptMediaLoad, true)
+    },
+    { flush: 'post' },
+  )
+
+  onMounted(() => {
     window.addEventListener('keydown', onActionCursorKeydown, true)
-    mountedScroll?.addEventListener('focusin', onActionFocus)
     window.addEventListener('keydown', onKeydown)
     window.addEventListener('resize', onTranscriptResize)
     document.addEventListener('copy', onTranscriptCopy)
     document.addEventListener('click', onTranscriptClickCapture, true)
-    mountedScroll?.addEventListener('scroll', onTranscriptScroll, { passive: true })
-    mountedScroll?.addEventListener('wheel', onTranscriptWheel, { passive: false })
+    mounted.value = true
   })
   onBeforeUnmount(() => {
+    mounted.value = false
+    stopRootWatch()
+    stopScrollWatch()
     if (searchRefreshTimer !== undefined) clearTimeout(searchRefreshTimer)
     searchHighlightObserver?.disconnect()
     searchHighlightObserver = null
     transcriptResizeObserver?.disconnect()
     transcriptResizeObserver = null
-    mountedRoot?.removeEventListener('pointerdown', onTranscriptPointerDown, true)
-    mountedRoot?.removeEventListener('load', onTranscriptMediaLoad, true)
     window.removeEventListener('keydown', onActionCursorKeydown, true)
-    mountedScroll?.removeEventListener('focusin', onActionFocus)
     window.removeEventListener('keydown', onKeydown)
     window.removeEventListener('resize', onTranscriptResize)
     document.removeEventListener('copy', onTranscriptCopy)
     document.removeEventListener('click', onTranscriptClickCapture, true)
-    mountedScroll?.removeEventListener('scroll', onTranscriptScroll)
-    mountedScroll?.removeEventListener('wheel', onTranscriptWheel)
     if (placementFrame) window.cancelAnimationFrame(placementFrame)
     if (scrollFollowFrame) window.cancelAnimationFrame(scrollFollowFrame)
     if (scrollSuppressionFrame) window.cancelAnimationFrame(scrollSuppressionFrame)
     clearMouseSelection()
     clearVisualBlockHighlight()
-    if (mountedRoot) removeSearchHighlights(mountedRoot)
     document.getElementById(highlightStyleId)?.remove()
     removeCursorOverlay()
     if (ownsNativeSelection) window.getSelection()?.removeAllRanges()

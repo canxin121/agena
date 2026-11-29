@@ -57,6 +57,7 @@ impl Fixture {
                     parent_session_id: Some(fixture.session),
                     relation_kind: agena_domain::SessionRelationKind::Subagent,
                     agent: Some(SessionAgentConfiguration {
+                        assignment: Default::default(),
                         origin_message_id: None,
                         workflow: None,
                         cordis: None,
@@ -125,6 +126,7 @@ impl Fixture {
                 (self.session.get(), tool.id().get()),
                 LiveTool {
                     tool: tool.clone(),
+                    cancel: control.cancel.clone(),
                     control: control.clone(),
                     permit: Default::default(),
                     permissions: Default::default(),

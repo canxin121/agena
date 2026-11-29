@@ -29,7 +29,8 @@ mod history_views;
 mod prompt;
 mod read;
 pub use history_views::{
-    MessageHistoryPage, MessageHistorySummary, OwnedToolCursor, OwnedToolPage,
+    MessageHistoryPage, MessageHistorySummary, OwnedToolCursor, OwnedToolPage, TranscriptPage,
+    TranscriptPosition,
 };
 mod snapshot;
 pub use prompt::{PromptEntry, PromptReplay, PromptTool, PromptView};
@@ -57,8 +58,9 @@ pub use activity_output::{
 pub use blob::{BlobDescriptor, BlobRange, BlobReader, PreparedBlob};
 mod output;
 pub use events::{
-    DocumentOutput, EventCursor, EventKind, EventPage, EventPayload, EventProjection, EventRecord,
-    EventSnapshot, LogOutput, MixedOutput, TerminalOutput,
+    AssistantDocumentKey, AssistantDocumentUpdate, DocumentOutput, EventCursor, EventKind,
+    EventPage, EventPayload, EventProjection, EventRecord, EventSnapshot, LogOutput, MixedOutput,
+    TerminalOutput,
 };
 pub(crate) mod watch;
 pub use output::{
@@ -190,6 +192,8 @@ pub struct SessionSummaryView {
     pub id: SessionId,
     pub workspace_id: Option<i64>,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agent: Option<agena_domain::ExternalAgent>,
     /// Bot this conversation belongs to, when any.
     pub owner_bot_id: Option<String>,
     /// Entrance shape of a Bot conversation: `local`, `direct`, `group`, `broadcast`.
@@ -233,6 +237,9 @@ pub struct MetadataChange {
     pub title: Option<String>,
     pub favorite: Option<bool>,
     pub pinned: Option<bool>,
+    /// A protocol acknowledgement also updates the observed Agent title.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sync_external_agent_title: bool,
     /// Absent leaves the session layer unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompts: Option<agena_prompt_layers::PromptLayer>,
@@ -433,6 +440,8 @@ pub struct EntryView {
     /// a running attempt alone does not.
     #[serde(default)]
     pub content_state: Option<CaptureState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_kind: Option<agena_domain::ContentKind>,
     /// The summary stream and checkpoint of a maintenance compaction round
     /// must not be presented as ordinary assistant answers.
     #[serde(default)]
@@ -657,6 +666,16 @@ pub struct AttemptHandle {
 pub struct RoundHandle {
     pub(crate) attempt: AttemptHandle,
     pub(crate) id: RoundId,
+}
+
+pub struct ExternalAgentRoundStart {
+    pub round: RoundHandle,
+    pub previous: Option<ExternalAgentResume>,
+    pub link: Option<ExternalAgentLink>,
+    pub pending: Option<ExternalAgentPendingTurn>,
+    pub selection: agena_domain::ExternalAgentSelection,
+    pub state: ExternalAgentState,
+    pub continuity: Option<ExternalAgentRoundContinuity>,
 }
 
 #[derive(Clone)]
@@ -1136,8 +1155,58 @@ impl AttemptHandle {
         &self,
         request: RequestId,
     ) -> Result<CommitReceipt<RoundHandle>> {
-        self.round_command(request, Command::BeginCurrentRound { scope: self.scope })
-            .await
+        self.round_command(
+            request,
+            Command::BeginCurrentRound {
+                scope: self.scope,
+                take_external_agent_resume: false,
+            },
+        )
+        .await
+    }
+
+    /// Capture the prior continuation while this attempt opens the peer.
+    /// Binding the active native conversation consumes it before prompting.
+    pub async fn begin_external_agent_round(
+        &self,
+        request: RequestId,
+    ) -> Result<CommitReceipt<ExternalAgentRoundStart>> {
+        let receipt = self
+            .inner
+            .command(
+                request,
+                Command::BeginCurrentRound {
+                    scope: self.scope,
+                    take_external_agent_resume: true,
+                },
+            )
+            .await?;
+        match receipt.value {
+            Mutation::ExternalAgentRound {
+                round,
+                previous,
+                link,
+                pending,
+                selection,
+                state,
+                continuity,
+            } => Ok(CommitReceipt {
+                position: receipt.position,
+                value: ExternalAgentRoundStart {
+                    round: RoundHandle {
+                        attempt: self.clone(),
+                        id: round,
+                    },
+                    previous,
+                    link,
+                    pending,
+                    selection,
+                    state: *state,
+                    continuity,
+                },
+            }),
+            _ => Err(unexpected()),
+        }
     }
 
     /// Capture a bounded prefix of the current window for incremental
@@ -1204,6 +1273,24 @@ impl AttemptHandle {
         request: RequestId,
         phase: ExecutionPhase,
     ) -> Result<CommitReceipt<ExecutionView>> {
+        self.finish_with_resume(request, phase, None).await
+    }
+
+    pub async fn finish_external_agent(
+        &self,
+        request: RequestId,
+        resume: ExternalAgentResume,
+    ) -> Result<CommitReceipt<ExecutionView>> {
+        self.finish_with_resume(request, ExecutionPhase::Succeeded, Some(resume))
+            .await
+    }
+
+    async fn finish_with_resume(
+        &self,
+        request: RequestId,
+        phase: ExecutionPhase,
+        external_agent_resume: Option<ExternalAgentResume>,
+    ) -> Result<CommitReceipt<ExecutionView>> {
         execution_receipt(
             self.inner
                 .command(
@@ -1211,6 +1298,7 @@ impl AttemptHandle {
                     Command::Finish {
                         scope: self.scope,
                         phase,
+                        external_agent_resume,
                     },
                 )
                 .await?,
@@ -1218,7 +1306,157 @@ impl AttemptHandle {
     }
 }
 
+impl ExecutorCommands {
+    pub async fn set_external_agent_input(
+        &self,
+        request: RequestId,
+        session: SessionId,
+        input: RequestId,
+        scope: Option<ExternalAgentInputScope>,
+    ) -> Result<()> {
+        self.0
+            .command(
+                request,
+                Command::SetExternalAgentInput {
+                    session,
+                    epoch: self.0.epoch,
+                    input,
+                    scope,
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn refresh_idle_external_agent_state(
+        &self,
+        request: RequestId,
+        resume: &ExternalAgentResume,
+        state: ExternalAgentState,
+    ) -> Result<()> {
+        self.0
+            .command(
+                request,
+                Command::RefreshIdleExternalAgentState {
+                    session: resume.session,
+                    round: resume.round,
+                    native_id: resume.native_id.clone(),
+                    state,
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn update_idle_external_agent_cursor(
+        &self,
+        request: RequestId,
+        resume: &ExternalAgentResume,
+        change: ExternalAgentCursorChange,
+    ) -> Result<()> {
+        self.0
+            .command(
+                request,
+                Command::UpdateExternalAgentCursor {
+                    session: resume.session,
+                    round: resume.round,
+                    active: None,
+                    native_id: resume.native_id.clone(),
+                    change,
+                },
+            )
+            .await?;
+        Ok(())
+    }
+}
+
 impl RoundHandle {
+    pub async fn update_external_agent_cursor(
+        &self,
+        request: RequestId,
+        native_id: &str,
+        change: ExternalAgentCursorChange,
+    ) -> Result<()> {
+        self.attempt
+            .inner
+            .command(
+                request,
+                Command::UpdateExternalAgentCursor {
+                    session: self.session_id(),
+                    round: self.id,
+                    active: Some(self.attempt.scope),
+                    native_id: native_id.to_owned(),
+                    change,
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Bind the connected native peer before it can publish message updates.
+    pub async fn bind_external_agent_link(
+        &self,
+        request: RequestId,
+        link: ExternalAgentLink,
+        pending: ExternalAgentPendingTurn,
+    ) -> Result<()> {
+        let receipt = self
+            .attempt
+            .inner
+            .command(
+                request,
+                Command::BindExternalAgentLink {
+                    scope: self.attempt.scope,
+                    round: self.id,
+                    link,
+                    pending,
+                },
+            )
+            .await?;
+        match receipt.value {
+            Mutation::Round(round) if round == self.id => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub async fn record_external_agent_prompt_delivery(
+        &self,
+        request: RequestId,
+        delivery: ExternalAgentPromptDelivery,
+    ) -> Result<()> {
+        self.attempt
+            .inner
+            .command(
+                request,
+                Command::RecordExternalAgentPromptDelivery {
+                    scope: self.attempt.scope,
+                    round: self.id,
+                    delivery,
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn record_external_agent_state(
+        &self,
+        request: RequestId,
+        state: ExternalAgentState,
+    ) -> Result<()> {
+        self.attempt
+            .inner
+            .command(
+                request,
+                Command::RecordExternalAgentState {
+                    scope: self.attempt.scope,
+                    round: self.id,
+                    state,
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
     pub fn id(&self) -> RoundId {
         self.id
     }
@@ -1377,6 +1615,7 @@ impl ToolHandle {
     pub fn session_id(&self) -> SessionId {
         self.round.session_id()
     }
+
     pub async fn request_interaction(
         &self,
         request: RequestId,

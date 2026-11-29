@@ -441,14 +441,7 @@ impl SessionManager {
         let invocation = agent_invocation(&AgentSpawnRequest {
             name: "cordis_workflow".into(),
             prompt: format!("Delegate tasks for Cordis workflow {name}."),
-            profile: None,
-            commands: Vec::new(),
-            selection: None,
-            timeout_ms: None,
-            max_tokens: None,
-            max_cost_microusd: None,
-            inherit_parent_context: false,
-            isolation: None,
+            ..Default::default()
         })?;
         let checks = executor
             .collect_permission_checks_for_invocation_in_session(&invocation, Some(session.get()))

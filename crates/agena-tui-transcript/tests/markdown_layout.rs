@@ -642,3 +642,40 @@ fn table_cells_reflow_without_losing_content_at_multiple_widths() {
     let emoji = "👩\u{200d}💻🇨🇳e\u{301}👩\u{200d}💻";
     assert_eq!(wrap_table_cell(emoji, 3).concat(), emoji);
 }
+
+#[test]
+fn file_links_cjk_emphasis_bare_filenames_and_math_tables_render_cleanly() {
+    let source = concat!(
+        "查看 [stdio.rs](file:///tmp/my dir/stdio.rs#L54-L66) 与 ",
+        "[a.rs](file:///tmp/my (dir)/a.rs#L1 \"说明\") 以及 `[raw.rs](file:///tmp/my dir/raw.rs)`。\n\n",
+        "**中文（括号）**测试 **第一步：**打开 `stdio.rs`、README.md、script.py。\n\n",
+        "| Expr | Value |\n| --- | --- |\n| $|x| + |y|$ | 1 |"
+    );
+    let lines = render_markdown_document(source, 160);
+    let rendered = lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(
+        rendered.contains("stdio.rs (file:///tmp/my dir/stdio.rs#L54-L66)"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("a.rs (file:///tmp/my (dir)/a.rs#L1 — 说明)"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("[raw.rs](file:///tmp/my dir/raw.rs)"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("[stdio.rs]("), "{rendered}");
+    assert!(!rendered.contains("[a.rs]("), "{rendered}");
+    assert!(rendered.contains("中文（括号）测试 第一步：打开"), "{rendered}");
+    assert!(!rendered.contains("**中文"), "{rendered}");
+    assert!(!rendered.contains("**第一步"), "{rendered}");
+    assert!(!rendered.contains("http://stdio.rs"), "{rendered}");
+    assert!(!rendered.contains("http://README.md"), "{rendered}");
+    assert!(rendered.contains("|x| + |y|"), "{rendered}");
+}

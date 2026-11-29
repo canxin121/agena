@@ -15,10 +15,12 @@ Plugin authorship metadata refers to the plugin implementation, independently of
 | agena.bot | RiRobot2Line |
 | agena.chatgpt | RiOpenaiLine |
 | agena.claude | RiClaudeLine |
-| agena.code | RiCodeSSlashLine |
 | agena.commands | RiCommandLine |
 | agena.companion | RiSparkling2Line |
 | agena.cron | RiCalendarScheduleLine |
+| agena.desktop | RiComputerLine |
+| agena.discord | RiDiscordLine |
+| agena.feishu | RiChat3Line |
 | agena.fs | RiFolder3Line |
 | agena.gemini | RiGeminiLine |
 | agena.inline_ui | RiLayoutMasonryLine |
@@ -26,7 +28,6 @@ Plugin authorship metadata refers to the plugin implementation, independently of
 | agena.lsp | RiCodeBoxLine |
 | agena.mcp | RiPlugLine |
 | agena.memory | RiBrainLine |
-| agena.notebook | RiBook2Line |
 | agena.notifications | RiNotification3Line |
 | agena.plan | RiListCheck3 |
 | agena.provider | RiServerLine |
@@ -35,5 +36,8 @@ Plugin authorship metadata refers to the plugin implementation, independently of
 | agena.settings | RiSettings3Line |
 | agena.shell | RiTerminalBoxLine |
 | agena.skills | RiGraduationCapLine |
+| agena.slack | RiSlackLine |
 | agena.telegram | RiTelegramLine |
+| agena.tool_script | RiJavascriptLine |
 | agena.web | RiGlobalLine |
+| agena.whatsapp | RiWhatsappLine |

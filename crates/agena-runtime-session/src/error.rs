@@ -60,6 +60,20 @@ pub enum AppError {
     },
     #[error("execution cancelled")]
     Cancelled,
+    #[error(
+        "The external agent could not resume the linked conversation. Check the agent and retry this message."
+    )]
+    ExternalAgentResumeUnavailable,
+    #[error(
+        "The external agent may already have received this message. Reopen its native history to check, or send a new message to continue the same conversation."
+    )]
+    ExternalAgentPromptUncertain,
+    #[error(
+        "The external agent already accepted this message. Reopen its native history to see any saved output, or send a new message to continue the same conversation."
+    )]
+    ExternalAgentPromptAlreadyAccepted,
+    #[error("{agent} sent no ACP prompt progress for {seconds} seconds")]
+    ExternalAgentPromptInactive { agent: String, seconds: u64 },
     #[error("operation blocked by permission policy: {}", .0.reason)]
     PolicyDenied(Box<agena_domain::PolicyDeniedResult>),
     #[error("permission request declined by user")]
@@ -105,6 +119,8 @@ pub enum AppError {
     NoActiveExecution(i64),
     #[error("{0}")]
     BotNotFound(String),
+    #[error("{0}")]
+    NotFound(String),
     /// Controlled registry reasons are safe to show directly; never raw DB diagnostics.
     #[error("{0}")]
     BotConflict(&'static str),
@@ -195,6 +211,18 @@ impl AppError {
                 "The session changed while the request was running. Refresh and try again."
             }
             Self::Cancelled => "Response cancelled.",
+            Self::ExternalAgentResumeUnavailable => {
+                "The external agent could not resume the linked conversation. Check the agent and retry this message."
+            }
+            Self::ExternalAgentPromptUncertain => {
+                "The external agent may already have received this message. Reopen its native history to check, or send a new message to continue the same conversation."
+            }
+            Self::ExternalAgentPromptAlreadyAccepted => {
+                "The external agent already accepted this message. Reopen its native history to see any saved output, or send a new message to continue the same conversation."
+            }
+            Self::ExternalAgentPromptInactive { .. } => {
+                "The external agent stopped sending updates. Reopen the native conversation to check its latest state."
+            }
             Self::AutoApproveClassifyFailed(_) => {
                 "Automatic approval could not classify this request. Choose an option below."
             }
@@ -218,6 +246,7 @@ impl AppError {
             Self::PromptSubmitBlocked(_) => "A plugin hook dropped the prompt.",
             Self::NoActiveExecution(_) => "This session has no active response.",
             Self::BotNotFound(_) => "No active Bot; select a Bot or create one.",
+            Self::NotFound(_) => "The requested resource was not found.",
             Self::BotConflict(reason) => reason,
             Self::BotLocalHistory { .. } => {
                 "This local Bot conversation is preserved history. Open the Bot's current local conversation to continue."
@@ -533,6 +562,34 @@ impl AppError {
                 Retry::AfterUserAction,
                 Recovery::ChooseAlternative,
             ),
+            Self::ExternalAgentResumeUnavailable => (
+                "external_agent.resume_unavailable",
+                Category::DependencyUnavailable,
+                Responsibility::Dependency,
+                Retry::Backoff,
+                Recovery::Retry,
+            ),
+            Self::ExternalAgentPromptUncertain => (
+                "external_agent.prompt_uncertain",
+                Category::DependencyUnavailable,
+                Responsibility::Dependency,
+                Retry::Never,
+                Recovery::Refresh,
+            ),
+            Self::ExternalAgentPromptAlreadyAccepted => (
+                "external_agent.prompt_accepted",
+                Category::Conflict,
+                Responsibility::Dependency,
+                Retry::Never,
+                Recovery::Refresh,
+            ),
+            Self::ExternalAgentPromptInactive { .. } => (
+                "external_agent.prompt_inactive",
+                Category::Timeout,
+                Responsibility::Dependency,
+                Retry::AfterRefresh,
+                Recovery::Refresh,
+            ),
             Self::Cancelled => (
                 // Cancellation is a terminal outcome. If it reaches a
                 // failure-only boundary, report the invariant violation
@@ -559,6 +616,13 @@ impl AppError {
             ),
             Self::BotNotFound(_) => (
                 "bot.not_found",
+                Category::NotFound,
+                Responsibility::Caller,
+                Retry::AfterRefresh,
+                Recovery::Refresh,
+            ),
+            Self::NotFound(_) => (
+                "resource.not_found",
                 Category::NotFound,
                 Responsibility::Caller,
                 Retry::AfterRefresh,
@@ -710,7 +774,7 @@ impl AppError {
             // Manager-level configuration stops carry the actionable reason
             // (repeat guard, continuation limit, turn cap). Keep the generic
             // static prose for settings-validation errors only.
-            Self::Config(detail) | Self::BotNotFound(detail) => {
+            Self::Config(detail) | Self::BotNotFound(detail) | Self::NotFound(detail) => {
                 UserPresentation::validated_with_context(code, detail)
             }
             Self::BotConflict(reason) => UserPresentation::validated_with_context(code, *reason),
@@ -791,6 +855,7 @@ impl AppError {
                 *retryable
             }
             Self::Http(err) => err.is_timeout() || err.is_connect(),
+            Self::ExternalAgentResumeUnavailable => true,
             _ => false,
         }
     }

@@ -740,6 +740,9 @@ impl App {
                     );
                 }
             }
+            ConfirmAction::NativeAgentChange { session_id, action } => {
+                self.change_native_management(session_id, action, None)
+            }
             ConfirmAction::Rewind {
                 session_id,
                 at_message_id,

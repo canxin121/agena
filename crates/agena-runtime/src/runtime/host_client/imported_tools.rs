@@ -23,6 +23,20 @@ impl RuntimeHostClient {
     ) -> Result<ToolInvokeOutput, PluginError> {
         let caller = self.callback_context()?;
         let plugin_id = tool.plugin_full_name();
+        let tool_script_id = agena_bundled_plugins::tool::tool_script_plugin_id();
+        if plugin_id == tool_script_id
+            || (caller.plugin_id.as_deref() == Some(tool_script_id)
+                && !super::tool_script_can_invoke(tool))
+        {
+            return Err(PluginError::from_kind_with_public_detail(
+                PluginErrorKind::CapabilityUnavailable,
+                format!(
+                    "Tool script cannot delegate to {}",
+                    tool.canonical_name()
+                ),
+                "This tool needs its own invocation. Call it directly.",
+            ));
+        }
         let cycle = || {
             PluginError::internal(format!(
                 "host->plugin invoke would re-enter plugin `{plugin_id}` (cycle detected)"
@@ -184,10 +198,7 @@ fn visible_name(tool: &RegisteredTool) -> String {
         return name.into();
     }
     let (name, _) = project_transcript_tool(&canonical, Value::Null, HookTranscriptFormat::Claude);
-    if name == tool.tool_name()
-        || canonical == "agena.shell.spawn"
-        || canonical == "agena.notebook.edit_cell"
-    {
+    if name == tool.tool_name() || canonical == "agena.shell.spawn" {
         canonical
     } else {
         name

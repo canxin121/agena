@@ -144,11 +144,29 @@ impl App {
             search_text: "file folder path attachment document image".to_owned(),
             current: false,
         };
+        let mut builtin_items = vec![file];
+        if let Some((_, agent, commands)) = self.external_agent_commands() {
+            let label = ui_text::t(&self.i18n, "insert-content-skill-label");
+            builtin_items.extend(commands.iter().filter(|command| command.skill_inline).map(
+                |command| ChoiceItem {
+                    label: format!("{label}: {}", command.name),
+                    detail: format!("{} · {}", agent.label(), command.description),
+                    value: format!("native-skill:{}", command.name),
+                    search_text: format!(
+                        "{} {} {}",
+                        command.name,
+                        agent.label(),
+                        command.description
+                    ),
+                    current: false,
+                },
+            ));
+        }
         let mut dialog = self.build_choice_overlay(
             ui_text::t(&self.i18n, "overlay-insert-content-title"),
             ui_text::t(&self.i18n, "overlay-insert-content-prompt"),
             None,
-            vec![file.clone()],
+            builtin_items.clone(),
             ChoiceOverlayAction::InsertContent {
                 workspace_id,
                 draft_slot,
@@ -201,7 +219,7 @@ impl App {
                             left.name.cmp(&right.name).then(left.id.cmp(&right.id))
                         });
                         let label = ui_text::t(&app.i18n, "insert-content-skill-label");
-                        let mut items = vec![file];
+                        let mut items = builtin_items;
                         items.extend(catalog.skills.iter().map(|skill| {
                             let scope = match skill.scope {
                                 agena_api::skills::SkillScope::Workspace => "Workspace",
@@ -355,6 +373,12 @@ impl App {
         if composer_key == Some(KeyAction::EnterView) {
             self.focus = Focus::Transcript;
             self.sync_composer_suggestions();
+            return;
+        }
+        if key.code == KeyCode::Enter
+            && key.modifiers == KeyModifiers::ALT
+            && self.steer_external_agent_from_composer()
+        {
             return;
         }
         // Configurable bindings define the composer map. The defaults preserve
@@ -558,8 +582,8 @@ impl App {
             agena_domain::ActivityPayload::TextArtifact(_) => {
                 self.flash_info(ui_text::t(&self.i18n, "flash-large-paste-no-file-view"));
             }
-            agena_domain::ActivityPayload::CommandReference(_) => {
-                self.flash_info(ui_text::t(&self.i18n, "flash-command-no-file-view"));
+            agena_domain::ActivityPayload::SkillReference(_) => {
+                self.flash_info(ui_text::t(&self.i18n, "flash-skill-no-file-view"));
             }
             _ => self.flash_info(ui_text::t(&self.i18n, "flash-large-paste-no-file-view")),
         }
@@ -825,6 +849,16 @@ impl App {
         let Some(mut state) = self.slash_command_suggestions.take() else {
             return false;
         };
+        if resolve_tui_key(KeyContext::Suggestion, key) == Some(KeyAction::Accept)
+            && self.external_agent_commands().is_some()
+            && agena_domain::external_agent_command_input(self.composer.text()).is_some()
+            && !state
+                .selected_item()
+                .is_some_and(|row| row.key.starts_with("external:"))
+        {
+            self.slash_command_suggestion_actions.clear();
+            return false;
+        }
 
         match agena_tui::slash_commands::handle_key(&mut state, key) {
             agena_tui::slash_commands::SlashCommandSuggestionEffect::KeepOpen => {
@@ -872,15 +906,21 @@ impl App {
             return;
         };
 
-        self.apply_slash_command_completion(&action);
-        if submit && action.can_submit_without_arguments {
+        let submit = submit && action.can_submit_without_arguments;
+        let needs_space = !submit || !key.starts_with("external:");
+        self.apply_slash_command_completion(&action, needs_space);
+        if submit {
             self.submit_composer();
         } else {
             self.sync_composer_suggestions();
         }
     }
 
-    pub(crate) fn apply_slash_command_completion(&mut self, action: &SlashCommandSuggestionAction) {
+    fn apply_slash_command_completion(
+        &mut self,
+        action: &SlashCommandSuggestionAction,
+        needs_space: bool,
+    ) {
         let Some(context) = self.slash_command_suggestion_context() else {
             return;
         };
@@ -899,7 +939,7 @@ impl App {
             .chars()
             .next()
             .is_some_and(char::is_whitespace);
-        if !after_cursor_is_space {
+        if needs_space && !after_cursor_is_space {
             self.composer.insert_char(' ');
         }
         self.after_composer_text_mutated();
@@ -919,6 +959,7 @@ impl App {
             return;
         }
 
+        self.load_external_agent_command_preview();
         if self
             .slash_command_suggestions
             .as_ref()
@@ -952,6 +993,17 @@ impl App {
         self.slash_command_suggestion_actions = actions;
     }
 
+    pub(crate) fn refresh_slash_command_suggestions(&mut self) {
+        if let Some(mut suggestions) = self.slash_command_suggestions.take() {
+            let (items, actions) = self.slash_command_suggestion_items("");
+            suggestions.replace_items(items);
+            self.slash_command_suggestions = Some(suggestions);
+            self.slash_command_suggestion_actions = actions;
+        } else {
+            self.sync_slash_command_suggestions();
+        }
+    }
+
     pub(crate) fn slash_command_suggestion_context(&self) -> Option<SlashCommandSuggestionContext> {
         if self.focus != Focus::Composer || self.overlay.is_some() || !self.current_route_is_main()
         {
@@ -975,11 +1027,16 @@ impl App {
         let query = query.trim().to_ascii_lowercase();
         let mut items = Vec::new();
         let mut actions = BTreeMap::new();
+        let external_agent = self.external_agent_commands().is_some();
         for command in commands::client_command_suggestions(
             self.application.plugin_catalog().as_ref(),
             query.as_str(),
             self.is_bot_session(),
-        ) {
+        )
+        .into_iter()
+        .filter(|command| {
+            !external_agent || commands::command_applies_to_external_agent(command.action())
+        }) {
             let name = command.name();
             let key = format!("command:{}", command.id());
             actions.insert(
@@ -1019,6 +1076,34 @@ impl App {
                 label: format!("/{slash_name}"),
                 detail: plugin_command_detail(&entry),
             });
+        }
+        if let Some((_, agent, commands)) = self.external_agent_command_catalog() {
+            for command in commands {
+                let slash_name = command.qualified_name();
+                let detail = crate::app_command_helpers::external_command_detail(
+                    &self.i18n, &agent, command,
+                );
+                if !format!("{slash_name} {detail}")
+                    .to_ascii_lowercase()
+                    .contains(&query)
+                {
+                    continue;
+                }
+                let key = format!("external:{slash_name}");
+                items.push(SlashCommandSuggestionItem {
+                    key: key.clone(),
+                    label: format!("/{slash_name}"),
+                    detail,
+                });
+                actions.insert(
+                    key,
+                    SlashCommandSuggestionAction {
+                        slash_name,
+                        can_submit_without_arguments: !command.skill
+                            && command.argument_hint.is_none(),
+                    },
+                );
+            }
         }
         (items, actions)
     }

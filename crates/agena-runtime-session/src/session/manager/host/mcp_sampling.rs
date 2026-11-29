@@ -776,6 +776,7 @@ fn sampling_dialog(server: &str, action: &str, preview: String) -> AskUserToolIn
                 .collect(),
             multiple: false,
             allow_custom: false,
+            optional: false,
         }],
     }
 }

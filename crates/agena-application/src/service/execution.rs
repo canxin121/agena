@@ -41,6 +41,19 @@ impl ApplicationService {
     ) -> ApplicationResult<agena_runtime::SessionRunOptions> {
         self.ensure_session_exists(session_id).await?;
 
+        let configuration = self
+            .session_kernel
+            .reader
+            .configuration(crate::kernel_session_id(session_id)?)
+            .await
+            .map_err(crate::kernel_error)?;
+        if let Some(agent) = configuration.external_agent.clone() {
+            return Ok(agena_runtime::SessionRunOptions {
+                system: request.system,
+                ..agena_runtime::SessionRunOptions::for_external_agent(agent)
+            });
+        }
+
         let inherited_selection = execution_control
             .selected_execution_selection(session_id)
             .await
@@ -332,6 +345,7 @@ impl ApplicationService {
             .map_err(crate::kernel_error)?;
         let mut context = session_queries
             .execution_context(&snapshot)
+            .await
             .map_err(session_query_error)?;
         if context.effective_workspace_root.is_none()
             && let Some(workspace_id) = snapshot.metadata.workspace_id
@@ -397,6 +411,24 @@ impl ApplicationService {
             })
             .collect::<Vec<_>>();
         queued_messages.sort_by_key(|message| message.message_id);
+        let configuration = &snapshot.configuration;
+        let native_linked = configuration.native_session_link().is_some();
+        let mut external_agent_commands = configuration.external_agent_state.commands.clone();
+        if configuration.external_agent == Some(agena_domain::ExternalAgent::Antigravity)
+            && native_linked
+            && !external_agent_commands
+                .iter()
+                .any(|command| command.name == "compact")
+        {
+            external_agent_commands.push(agena_domain::ExternalAgentCommand {
+                name: "compact".into(),
+                description: "Compact the native Antigravity conversation".into(),
+                argument_hint: None,
+                skill: false,
+                skill_inline: false,
+                skill_path: None,
+            });
+        }
         Ok(SessionExecutionResource {
             receipt: None,
             queued_messages,
@@ -416,6 +448,23 @@ impl ApplicationService {
                 provider_retry: execution_control.provider_retry(session_id).await,
                 conversation: context.conversation,
                 agent_id: context.agent_id,
+                external_agent_options: (!snapshot
+                    .configuration
+                    .external_agent_state
+                    .options
+                    .is_empty())
+                .then(|| agena_domain::ExternalAgentOptions {
+                    selection: snapshot.configuration.external_agent_selection.clone(),
+                    options: snapshot.configuration.external_agent_state.options.clone(),
+                    preview_commands: Vec::new(),
+                }),
+                external_agent_commands,
+                external_agent_command_preview: configuration.external_agent.is_some()
+                    && !native_linked,
+                external_agent_native_takeover_pending: configuration.external_agent.is_some()
+                    && configuration.external_agent_link.is_some()
+                    && configuration.external_agent_resume.is_none(),
+                external_agent_details: snapshot.configuration.external_agent_state.details.clone(),
                 selected_permission: agena_api::resource::PermissionConfigResource::from(
                     &context.selected_permission,
                 ),
@@ -496,6 +545,8 @@ async fn session_usage_resource(
         last_cache_read_tokens: usage.last_cache_read_tokens,
         last_cache_input_tokens: usage.last_cache_input_tokens,
         last_cache_hit_rate: usage.last_cache_hit_rate,
+        previous_cache_read_tokens: usage.previous_cache_read_tokens,
+        cache_reuse_drop_tokens: usage.cache_reuse_drop_tokens,
         last_performance: usage.last_performance,
     })
 }
@@ -784,6 +835,7 @@ pub(crate) fn pending_interactive_request_from_domain(
                                 .collect(),
                             multiple: question.multiple,
                             allow_custom: question.allow_custom,
+                            optional: question.optional,
                         })
                         .collect(),
                     created_at: request.created_at,

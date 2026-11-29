@@ -221,18 +221,14 @@ impl Request {
                 name: self.name.unwrap_or_default(),
                 prompt,
                 profile: self.agent_preset,
-                commands: Vec::new(),
                 selection: Some(AgentModelSelection {
                     provider: options.provider,
                     model: options.model,
                     thinking_mode: options.reasoning_effort,
                     ..Default::default()
                 }),
-                timeout_ms: None,
-                max_tokens: None,
-                max_cost_microusd: None,
                 inherit_parent_context: provider == SubagentProvider::Fork,
-                isolation: None,
+                ..Default::default()
             },
             label: self.label,
             reserved_id: self.child_id,

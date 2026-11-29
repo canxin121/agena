@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, watch } from 'vue'
 import { RiArrowDownSLine, RiChat3Line } from '@remixicon/vue'
 import GroupedPicker from '@/components/ui/GroupedPicker.vue'
-import { listSessions, getSession } from '@/stores/chat/api'
+import { listSessions, listAcpSessions, getSession } from '@/stores/chat/api'
 import { listBots } from '@/lib/bots'
 import { useChatStoreUnscoped } from '@/stores/chat'
 import { settingsText as st } from '@/i18n/settingsText'
@@ -13,6 +13,7 @@ const emit = defineEmits<{ select: [id: string] }>()
 const chat = useChatStoreUnscoped()
 const catalog = createSettingsSessionCatalog({
   listSessions,
+  listAcpSessions,
   getSession,
   listBots,
   cacheMetadata: (sessions) => chat.cacheSessionMetadata(sessions),
@@ -26,22 +27,25 @@ const label = computed(() => (id.value ? String(selected.value?.title || st('Ses
 const groups = computed(() =>
   settingsSessionGroups({
     sessions: catalog.sessions.value,
+    acpSessions: catalog.acpSessions.value,
     bots: catalog.bots.value,
     selectedId: id.value,
     selected: selected.value,
     query: catalog.query.value,
     labels: {
       projects: st('Project conversations'),
+      acp: st('ACP sessions'),
       bots: st('AI Bots'),
       selected: st('Selected conversation'),
       session: (id) => st('Session {id}', { id }),
     },
   }),
 )
-const busy = computed(() => catalog.loading.value || catalog.botsLoading.value)
+const busy = computed(() => catalog.loading.value || catalog.acpLoading.value || catalog.botsLoading.value)
 const errors = computed(() =>
   [
     catalog.error.value && st('Unable to load conversations.') + ' ' + catalog.error.value,
+    catalog.acpError.value && st('Unable to load ACP sessions.') + ' ' + catalog.acpError.value,
     catalog.botsError.value && st('Unable to load AI Bots.') + ' ' + catalog.botsError.value,
     catalog.selectedError.value && st('Unable to load the selected conversation.') + ' ' + catalog.selectedError.value,
   ]
@@ -54,12 +58,14 @@ function select(value: string) {
   const candidate = sessionCatalogId(value)
   if (props.disabled || !candidate || !groups.value.some((group) => group.items.some((item) => item.id === candidate)))
     return
-  const session = catalog.sessions.value.find((session) => session.id === candidate)
+  const session =
+    catalog.sessions.value.find((session) => session.id === candidate) ??
+    catalog.acpSessions.value.find((session) => session.id === candidate)
   if (session) chat.cacheSessionMetadata([session])
   emit('select', candidate)
 }
 function opened(open: boolean) {
-  if (open) void Promise.all([catalog.loadPage(), catalog.loadBots()])
+  if (open) void Promise.all([catalog.loadPage(), catalog.loadAcpSessions(), catalog.loadBots()])
 }
 watch(
   () => props.modelValue,

@@ -3,6 +3,14 @@ import texmath from 'markdown-it-texmath'
 import katex from 'katex'
 
 import { highlightCodeToHtml } from '@/lib/highlight'
+import {
+  applyCjkFriendlyEmphasis,
+  applyGfmAlerts,
+  applyInlineDollarGuard,
+  applyMathTablePipeProtection,
+  applyTaskLists,
+  protectFileLinkDestinations,
+} from '@/lib/markdownPlugins'
 import { mediaKindFromHref } from '@/lib/workspaceLinks'
 
 function safeLangClass(lang: string | undefined | null): string {
@@ -206,12 +214,29 @@ function renderEmbeddedMediaFromImage(kind: 'video' | 'audio', src: string, titl
   return `<audio class="oc-md-media oc-md-media--audio" controls preload="none"${titleAttr}${ariaAttr}><source data-oc-md-raw-src="${srcEsc}" /></audio>`
 }
 
+const BAD_LINK_PROTO_RE = /^(vbscript|javascript|file|data):/
+const GOOD_DATA_LINK_RE = /^data:image\/(gif|png|jpeg|webp);/
+const GOOD_FILE_LINK_RE = /^file:\/\/\S/
+
+export function validateMarkdownLink(url: string): boolean {
+  const normalized = String(url ?? '').trim().toLowerCase()
+  return BAD_LINK_PROTO_RE.test(normalized)
+    ? GOOD_DATA_LINK_RE.test(normalized) || GOOD_FILE_LINK_RE.test(normalized)
+    : true
+}
+
 const md = new MarkdownIt({
   html: false,
   breaks: true,
   linkify: true,
   typographer: true,
 })
+md.validateLink = validateMarkdownLink
+// Disable fuzzy domain linkification so bare filenames like `stdio.rs`, `README.md`,
+// `script.py`, or `run.sh` are not turned into fake `http://` links.
+md.linkify.set({ fuzzyLink: false })
+applyCjkFriendlyEmphasis(md)
+applyMathTablePipeProtection(md)
 
 // Math: render $...$ and $$...$$ using KaTeX.
 // Keep throwOnError disabled so partial/invalid math doesn't break rendering.
@@ -221,6 +246,9 @@ md.use(texmath, {
   delimiters: ['dollars', 'brackets'],
   katexOptions: { throwOnError: false },
 })
+applyInlineDollarGuard(md)
+applyTaskLists(md)
+applyGfmAlerts(md)
 
 // Render fenced/indented code blocks with a custom UI (lang label, copy, expand).
 // This returns fully-formed HTML (safe: markdown-it `html:false` prevents raw HTML injection).
@@ -321,7 +349,8 @@ export function renderMarkdown(
 ): string {
   currentLabels = { ...DEFAULT_LABELS, ...(labels || {}) }
   try {
-    return md.render(String(content ?? ''), references ? { references: { ...references } } : {})
+    const normalized = protectFileLinkDestinations(String(content ?? ''))
+    return md.render(normalized, references ? { references: { ...references } } : {})
   } finally {
     currentLabels = DEFAULT_LABELS
   }
@@ -391,7 +420,7 @@ export class MarkdownStreamRenderer {
 // Convert markdown into plain text for reasoning parts.
 // We intentionally drop fenced/code blocks and images to avoid noisy UI.
 export function stripMarkdownToText(content: string): string {
-  const src = String(content ?? '')
+  const src = protectFileLinkDestinations(String(content ?? ''))
   if (!src.trim()) return ''
 
   const tokens = md.parse(src, {})

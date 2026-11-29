@@ -24,6 +24,7 @@ use std::{
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
+mod acp_permissions;
 mod agents;
 mod auxiliary;
 mod bot;
@@ -36,7 +37,9 @@ pub(super) use cordis_workflows::cordis_job_capture_is_explicit;
 mod config_hooks;
 mod directory_hooks;
 mod deliveries;
+mod discovery_cursor;
 mod execution;
+mod external_agent;
 mod host;
 mod integration_execution;
 mod imported_skills;
@@ -45,6 +48,7 @@ mod media;
 mod memory;
 mod model_switch;
 mod permission_config;
+mod profile;
 mod queries;
 mod results;
 mod results_text;
@@ -54,7 +58,9 @@ mod session_start;
 mod titles;
 mod tool_api;
 mod teams;
+mod transcript;
 mod working_directories;
+mod workspace_permissions;
 mod worktrees;
 
 const MAX_ACTIVE_EXECUTIONS: usize = 128;
@@ -105,6 +111,7 @@ type ToolPermitSlot = Arc<tokio::sync::Mutex<Option<OwnedSemaphorePermit>>>;
 struct LiveTool {
     tool: ToolHandle,
     control: Arc<RunControl>,
+    cancel: CancellationToken,
     permit: ToolPermitSlot,
     /// One tool owns one interaction slot. Concurrent plugin callbacks must
     /// serialize approval and may reuse a grant only within this live call.
@@ -175,6 +182,9 @@ struct SessionDispatch {
     model_selection: tokio::sync::Mutex<()>,
     execution: tokio::sync::Mutex<()>,
     tail: StdMutex<std::sync::Weak<RunControl>>,
+    external_steering: external_agent::steering::Slot,
+    external_work: external_agent::cancellation::Slot,
+    external_auth: external_agent::auth::StatusSlot,
     title: StdMutex<titles::TitleWork>,
     memory: StdMutex<memory::MemoryWork>,
     memory_changed: Notify,
@@ -197,8 +207,12 @@ impl RunControl {
 #[derive(Clone)]
 pub struct SessionManager {
     kernel_runtime: Arc<agena_storage_sqlite::SqliteKernel>,
+    acp_scope: Arc<tokio::sync::OnceCell<Arc<Self>>>,
+    acp_workspace_source: Option<Arc<agena_storage_sqlite::SqliteKernel>>,
     state: Arc<ArcSwap<ExecutionState>>,
     global_state: Arc<ArcSwap<ExecutionState>>,
+    global_config_generation: Arc<std::sync::atomic::AtomicU64>,
+    workspace_security_cache: Arc<workspace_permissions::WorkspaceSecurityCache>,
     configuration_lock: Arc<parking_lot::Mutex<()>>,
     prompt_hydrator: KernelPromptHydrator,
     active: Arc<StdMutex<HashMap<ExecutionId, Arc<RunControl>>>>,
@@ -221,6 +235,9 @@ pub struct SessionManager {
     attempt_controls: AttemptControlOwners,
     /// Locks exist only while queued/running executions retain them.
     sessions: Arc<StdMutex<HashMap<SessionId, std::sync::Weak<SessionDispatch>>>>,
+    external_idle_peers: external_agent::idle::IdlePeers,
+    external_control_plane: external_agent::control_plane::ControlPlane,
+    external_agent_inputs: external_agent::input_requests::Inputs,
     tools: Arc<StdMutex<ActiveToolMap>>,
     operator_calls: Arc<StdMutex<OperatorInvocationMap>>,
     bot_operations: Arc<tokio::sync::Mutex<()>>,
@@ -269,8 +286,14 @@ impl SessionManager {
         });
         Self {
             kernel_runtime: kernel,
+            acp_scope: Default::default(),
+            acp_workspace_source: None,
             state: Arc::new(ArcSwap::from(initial.clone())),
             global_state: Arc::new(ArcSwap::from(initial)),
+            global_config_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            workspace_security_cache: Arc::new(
+                workspace_permissions::WorkspaceSecurityCache::default(),
+            ),
             configuration_lock: Default::default(),
             prompt_hydrator: KernelPromptHydrator::default(),
             active: Default::default(),
@@ -290,6 +313,9 @@ impl SessionManager {
             model_switches: Default::default(),
             attempt_controls: Default::default(),
             sessions: Default::default(),
+            external_idle_peers: Default::default(),
+            external_control_plane: Default::default(),
+            external_agent_inputs: Default::default(),
             tools: Default::default(),
             operator_calls: Default::default(),
             host_sequences: Default::default(),
@@ -354,6 +380,7 @@ impl SessionManager {
         config: RuntimeSessionManagerConfig,
     ) {
         let project = self.state.load_full();
+        let acp_changed = self.global_state.load().config.acp != config.acp;
         self.global_state.store(Arc::new(ExecutionState {
             providers,
             governor: project.governor.clone(),
@@ -362,6 +389,12 @@ impl SessionManager {
             tools: Arc::new(Semaphore::new(config.max_concurrent_tools.max(1))),
             config,
         }));
+        self.global_config_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.workspace_security_cache.clear();
+        if acp_changed {
+            self.invalidate_all_external_agent_control_planes();
+        }
     }
 
     async fn state_for_session(&self, session: SessionId) -> Result<Arc<ExecutionState>, AppError> {
@@ -430,6 +463,87 @@ impl SessionManager {
     pub fn session_kernel(&self) -> KernelPorts {
         self.kernel().clone()
     }
+
+    pub async fn enable_acp_scope(&self) -> Result<(), AppError> {
+        self.acp_scope
+            .get_or_try_init(|| async {
+                let kernel = agena_storage_sqlite::open_acp_kernel()
+                    .await
+                    .map_err(kernel_error)?;
+                let state = self.state.load_full();
+                let mut scope = Self::new(
+                    Arc::new(kernel),
+                    state.providers.clone(),
+                    state.governor.clone(),
+                    state.processor.clone(),
+                    state.executor.clone(),
+                    state.config.clone(),
+                );
+                scope.state = self.state.clone();
+                scope.global_state = self.global_state.clone();
+                scope.global_config_generation = self.global_config_generation.clone();
+                scope.workspace_security_cache = self.workspace_security_cache.clone();
+                scope.configuration_lock = self.configuration_lock.clone();
+                scope.external_control_plane = self.external_control_plane.clone();
+                scope.acp_workspace_source = Some(self.kernel_runtime.clone());
+                scope.shutdown = self.shutdown.child_token();
+                Ok::<_, AppError>(Arc::new(scope))
+            })
+            .await?;
+        Ok(())
+    }
+
+    pub fn acp_scope(&self) -> Option<Arc<Self>> {
+        self.acp_scope.get().cloned()
+    }
+
+    pub fn acp_permission_rules(&self) -> Arc<dyn agena_storage::PermissionRuleRepository> {
+        if self.is_acp_scope() {
+            Arc::new(acp_permissions::AcpSyncedPermissionRuleRepository::new(
+                self.clone(),
+            ))
+        } else {
+            self.kernel_runtime.permissions.clone()
+        }
+    }
+
+    pub(super) fn is_acp_scope(&self) -> bool {
+        self.acp_workspace_source.is_some()
+    }
+
+    async fn permission_rule_rows(
+        &self,
+        key: Option<&str>,
+        session: Option<i64>,
+        workspace: Option<i64>,
+    ) -> Result<
+        Vec<agena_storage::PersistedPermissionRule>,
+        agena_storage::PermissionRuleRepositoryError,
+    > {
+        let mut rules = match (&self.acp_workspace_source, key) {
+            (Some(source), Some(key)) => source.permissions.resolve(key, None, workspace).await?,
+            (Some(source), None) => source.permissions.resolve_snapshot(None, workspace).await?,
+            (None, _) => Vec::new(),
+        };
+        let local = &self.kernel_runtime.permissions;
+        let local_workspace = if self.acp_workspace_source.is_some() {
+            None
+        } else {
+            workspace
+        };
+        let mut local_rules = match key {
+            Some(key) => local.resolve(key, session, local_workspace).await?,
+            None => local.resolve_snapshot(session, local_workspace).await?,
+        };
+        if self.acp_workspace_source.is_some() {
+            // Persistent Global/Workspace rules are owned solely by
+            // `acp_workspace_source` so edits or deletions in Settings take
+            // effect immediately without being shadowed by ephemeral copies.
+            local_rules.retain(|rule| rule.scope == agena_domain::PermissionScope::Session);
+        }
+        rules.extend(local_rules);
+        Ok(rules)
+    }
     pub fn tool_executor(&self) -> ToolExecutor {
         self.state.load().executor.clone()
     }
@@ -478,6 +592,9 @@ impl SessionManager {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .retain(|_, weak| weak.strong_count() > 0);
+        if let Some(acp) = self.acp_scope.get() {
+            Box::pin(acp.maintenance_tick()).await?;
+        }
         Ok(())
     }
     pub fn broadcast_active_session_end(
@@ -529,6 +646,14 @@ impl SessionManager {
             shells.end_session(session_id);
         }
     }
+    async fn stop_session_lsp(&self, session: i64) {
+        let project = self.state.load().executor.lsp_registry().cloned();
+        let global = self.global_state.load().executor.lsp_registry().cloned();
+        for registry in [project, global].into_iter().flatten() {
+            registry.stop_session(session).await;
+        }
+    }
+
     /// Close admission and cancel owned work without dropping its supervisors.
     /// The asynchronous drain remains responsible for fencing/persisting it.
     pub fn request_shutdown(&self) {
@@ -536,6 +661,9 @@ impl SessionManager {
         self.mcp_app_views.shutdown();
         self.control_tasks.close();
         self.imported_file_watches.close();
+        if let Some(acp) = self.acp_scope.get() {
+            acp.request_shutdown();
+        }
     }
 
     pub fn imported_file_watches(&self) -> &agena_plugin_host::agent_plugin::FileWatches {
@@ -554,6 +682,16 @@ impl SessionManager {
 
     pub async fn drain_for_shutdown(&self) -> Result<(), AppError> {
         self.request_shutdown();
+        if let Some(acp) = self.acp_scope.get() {
+            let (main, external) = tokio::join!(self.drain_shutdown(), acp.drain_shutdown());
+            main?;
+            external?;
+            return acp.session_kernel().shutdown().await.map_err(kernel_error);
+        }
+        self.drain_shutdown().await
+    }
+
+    async fn drain_shutdown(&self) -> Result<(), AppError> {
         let active = self
             .active
             .lock()
@@ -596,6 +734,7 @@ impl SessionManager {
         // Preparation owns an execution permit before it can commit input;
         // agent settlement has a separate permit after the provider exits.
         let drain = async {
+            self.external_control_plane.shutdown_all().await;
             self.control_tasks.wait().await;
             let _executions = self
                 .admission
@@ -620,6 +759,11 @@ impl SessionManager {
         tokio::time::timeout(Duration::from_secs(5), drain)
             .await
             .map_err(|_| AppError::PersistenceBusy)??;
+        let project = self.state.load().executor.lsp_registry().cloned();
+        let global = self.global_state.load().executor.lsp_registry().cloned();
+        for registry in [project, global].into_iter().flatten() {
+            registry.shutdown_all().await;
+        }
         Ok(())
     }
 }
@@ -634,7 +778,7 @@ fn kernel_error(error: KernelError) -> AppError {
     match error {
         KernelError::Busy => AppError::PersistenceBusy,
         KernelError::Conflict(message) => AppError::Config(message),
-        KernelError::NotFound(message) => AppError::Internal(format!("{message} not found")),
+        KernelError::NotFound(message) => AppError::NotFound(format!("{message} not found")),
         other => AppError::Internal(other.to_string()),
     }
 }

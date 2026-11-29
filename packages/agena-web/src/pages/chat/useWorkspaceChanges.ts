@@ -1,4 +1,5 @@
 import { computed, ref, shallowRef, watch, type Ref } from 'vue'
+import { sessionApiPath } from '@/lib/acpSession'
 import { apiJson } from '@/lib/api'
 import { conditionalJsonObserved } from '@/lib/conditionalJson'
 import { captureResourceObservation } from '@/lib/resourceSync'
@@ -63,7 +64,7 @@ export function useWorkspaceChanges(options: { sessionId: Ref<string>; busy: Ref
       const [id, open, index] = JSON.parse(key) as [string, boolean, number]
       return request(
         `session:${id}:files`,
-        `/api/v1/sessions/${encodeURIComponent(id)}/file-changes?summary=${!open}&offset=${index * PAGE_SIZE}&limit=${PAGE_SIZE}`,
+        `${sessionApiPath(id)}/file-changes?summary=${!open}&offset=${index * PAGE_SIZE}&limit=${PAGE_SIZE}`,
         signal,
         force,
         observe,
@@ -128,7 +129,7 @@ export function useWorkspaceChanges(options: { sessionId: Ref<string>; busy: Ref
       const query = new URLSearchParams({ path, max_bytes: String(maxBytes) })
       const value = await request(
         `session:${id}:files`,
-        `/api/v1/sessions/${encodeURIComponent(id)}/file-changes?${query}`,
+        `${sessionApiPath(id)}/file-changes?${query}`,
         signal,
         force,
         observe,

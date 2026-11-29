@@ -39,12 +39,16 @@ use rmcp::model::{
     ServerInfo as RmcpServerInfo, Tool as RmcpTool,
 };
 use rmcp::service::{RequestContext, RoleServer};
+use tokio_util::sync::CancellationToken;
 
 mod stateless_tool_policy;
+pub mod stdio_relay;
+mod tool_api;
 
 pub use stateless_tool_policy::{
     McpToolAccess, StatelessMcpToolMetadata, is_stateless_mcp_tool_exposed, mcp_tool_access,
 };
+pub use tool_api::{ToolApiAction, dispatch_tool_api, tool_api_descriptors};
 
 const LIST_CACHE_TTL_MS: u64 = 30_000;
 static PROJECTIONS: agena_async::BlockingPool = agena_async::BlockingPool::new(2);
@@ -77,6 +81,8 @@ pub enum McpServerError {
     InvalidParams(String),
     #[error("not found: {0}")]
     NotFound(String),
+    #[error("tool request cancelled")]
+    Cancelled,
     #[error("backend error: {0}")]
     Backend(String),
     #[error("io error: {0}")]
@@ -110,6 +116,14 @@ impl Default for ServerInfo {
 pub trait McpServerBackend: Send + Sync + 'static {
     async fn list_tools(&self) -> Result<Vec<ToolDescriptor>, McpServerError>;
     async fn call_tool(&self, params: CallToolParams) -> Result<CallToolResult, McpServerError>;
+
+    async fn call_tool_with_cancellation(
+        &self,
+        params: CallToolParams,
+        _cancel: CancellationToken,
+    ) -> Result<CallToolResult, McpServerError> {
+        self.call_tool(params).await
+    }
 
     async fn list_resources(&self) -> Result<Vec<ResourceDescriptor>, McpServerError> {
         Ok(Vec::new())
@@ -174,18 +188,16 @@ impl<B> BackendHandler<B> {
 
 /// Build an Axum-compatible Streamable HTTP MCP service.
 ///
-/// The service creates one [`BackendHandler`] per request while sharing the
-/// supplied backend. The HTTP integration is intentionally stateless: the
-/// tunnel can forward each JSON-RPC request independently, and no
-/// `Mcp-Session-Id` is required. Authentication is intentionally left to the
-/// host application so it can attach an OAuth/resource-server middleware
-/// before mounting this service.
+/// Clients that negotiate an older MCP protocol can use an in-memory
+/// `Mcp-Session-Id` to route requests and their cancellation notifications.
+/// Modern stateless requests use the same backend. The mounting application
+/// supplies the authentication middleware.
 pub fn streamable_http_service<B>(
     backend: B,
     config: rmcp::transport::StreamableHttpServerConfig,
 ) -> rmcp::transport::StreamableHttpService<
     BackendHandler<B>,
-    rmcp::transport::streamable_http_server::session::never::NeverSessionManager,
+    rmcp::transport::streamable_http_server::session::local::LocalSessionManager,
 >
 where
     B: McpServerBackend,
@@ -197,9 +209,7 @@ where
                 &backend,
             )))
         },
-        Arc::new(
-            rmcp::transport::streamable_http_server::session::never::NeverSessionManager::default(),
-        ),
+        Arc::new(Default::default()),
         config,
     )
 }
@@ -256,7 +266,7 @@ where
     fn call_tool(
         &self,
         request: rmcp::model::CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> impl std::future::Future<Output = Result<CallToolResponse, ErrorData>> + Send + '_ {
         let backend = Arc::clone(&self.backend);
         async move {
@@ -264,7 +274,10 @@ where
                 name: request.name.to_string(),
                 arguments: request.arguments.map(serde_json::Value::Object),
             };
-            let result = backend.call_tool(params).await.map_err(to_rmcp_error)?;
+            let result = backend
+                .call_tool_with_cancellation(params, context.ct)
+                .await
+                .map_err(to_rmcp_error)?;
             project(move || convert_call_tool_result(result).map(Into::into)).await
         }
     }
@@ -412,18 +425,34 @@ pub async fn serve_tools_stdio<B>(backend: B) -> Result<(), McpServerError>
 where
     B: McpServerBackend,
 {
-    let running = match rmcp::serve_server(
+    serve_tools_transport(backend, rmcp::transport::stdio(), CancellationToken::new()).await
+}
+
+/// Serve only the MCP Tool API over a connection owned by the caller.
+pub async fn serve_tools_transport<B, T, E, A>(
+    backend: B,
+    transport: T,
+    closing: CancellationToken,
+) -> Result<(), McpServerError>
+where
+    B: McpServerBackend,
+    T: rmcp::transport::IntoTransport<RoleServer, E, A>,
+    E: std::error::Error + Send + Sync + 'static,
+{
+    let running = match rmcp::service::serve_server_with_ct(
         BackendHandler::new_tools_only(backend),
-        rmcp::transport::stdio(),
+        transport,
+        closing.clone(),
     )
     .await
     {
         Ok(running) => running,
         Err(rmcp::service::ServerInitializeError::ConnectionClosed(_)) => return Ok(()),
+        Err(_) if closing.is_cancelled() => return Ok(()),
         Err(error) => {
             return Err(McpServerError::Backend(
                 agena_failure::diagnostic::format_error_chain_with_context(
-                    "failed to initialize the tools-only MCP stdio server",
+                    "failed to initialize the tools-only MCP server",
                     &error,
                 ),
             ));
@@ -431,7 +460,7 @@ where
     };
     running.waiting().await.map_err(|error| {
         McpServerError::Backend(agena_failure::diagnostic::format_error_chain_with_context(
-            "tools-only MCP stdio server terminated with an error",
+            "tools-only MCP server terminated with an error",
             &error,
         ))
     })?;
@@ -471,6 +500,9 @@ fn to_rmcp_error(error: McpServerError) -> ErrorData {
         }
         McpServerError::NotFound(message) => {
             ErrorData::new(ErrorCode::METHOD_NOT_FOUND, message, None)
+        }
+        McpServerError::Cancelled => {
+            ErrorData::new(ErrorCode(-32800), "Tool request cancelled", None)
         }
         other => ErrorData::new(ErrorCode::INTERNAL_ERROR, other.to_string(), None),
     }

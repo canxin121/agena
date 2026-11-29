@@ -872,7 +872,7 @@ impl BuiltinHumanRenderer {
         })
     }
 
-    fn attachment_artifact(attachment: &agena_domain::AttachmentItem) -> ArtifactRef {
+    pub fn attachment_artifact(attachment: &agena_domain::AttachmentItem) -> ArtifactRef {
         let uri = match &attachment.source {
             AttachmentSource::Url { url } | AttachmentSource::DataUrl { url } => url.clone(),
             AttachmentSource::Base64 { data } | AttachmentSource::ProviderData { data, .. } => {
@@ -2678,6 +2678,25 @@ impl BuiltinHumanRenderer {
     fn specific_lsp_blocks(key: &str, object: &serde_json::Map<String, Value>) -> Vec<ViewBlock> {
         let mut blocks = Vec::new();
         match key {
+            "lsp.start" => blocks.extend(Self::details_block_if_nonempty(
+                "lsp-start",
+                "Language server running",
+                &[
+                    ("Server", Self::object_text(object, "server")),
+                    ("Root", Self::object_text(object, "root")),
+                ],
+            )),
+            "lsp.stop" => blocks.extend(Self::details_block_if_nonempty(
+                "lsp-stop",
+                "Language servers stopped",
+                &[
+                    ("Server", Self::object_text(object, "server")),
+                    (
+                        "Instances stopped",
+                        Self::object_text(object, "stopped_instances"),
+                    ),
+                ],
+            )),
             "lsp.servers" => {
                 if let Some(servers) = Self::object_array(object, "servers")
                     && let Some(table) = Self::scalar_table(
@@ -2703,27 +2722,57 @@ impl BuiltinHumanRenderer {
                     ));
                 }
             }
-            "lsp.definition" | "lsp.references" => {
-                let title = if key == "lsp.definition" {
-                    "Definitions"
-                } else {
-                    "References"
-                };
-                let empty = if key == "lsp.definition" {
-                    "No definitions found."
-                } else {
-                    "No references found."
+            "lsp.definition" | "lsp.references" | "lsp.implementation" => {
+                let (id, title, empty) = match key {
+                    "lsp.definition" => ("lsp-definitions", "Definitions", "No definitions found."),
+                    "lsp.implementation" => (
+                        "lsp-implementations",
+                        "Implementations",
+                        "No implementations found.",
+                    ),
+                    _ => ("lsp-references", "References", "No references found."),
                 };
                 blocks.push(Self::string_list_block(
-                    if key == "lsp.definition" {
-                        "lsp-definitions"
-                    } else {
-                        "lsp-references"
-                    },
+                    id,
                     title,
                     object.get("locations").and_then(Value::as_array),
                     empty,
                 ));
+            }
+            "lsp.symbols" => {
+                if let Some(symbols) = Self::object_array(object, "symbols")
+                    && let Some(table) = Self::scalar_table(
+                        "lsp-symbols",
+                        "Symbols",
+                        symbols,
+                        &[
+                            ("name", "Name"),
+                            ("path", "File"),
+                            ("container", "Container"),
+                        ],
+                    )
+                {
+                    blocks.push(table);
+                } else {
+                    blocks.push(Self::markdown_block("lsp-symbols", "No symbols found."));
+                }
+            }
+            "lsp.diagnostics_many" => {
+                if let Some(files) = Self::object_array(object, "files")
+                    && let Some(table) = Self::scalar_table(
+                        "lsp-diagnostics-many",
+                        "File diagnostics",
+                        files,
+                        &[
+                            ("file", "File"),
+                            ("state", "State"),
+                            ("total_diagnostics", "Diagnostics"),
+                            ("error", "Issue"),
+                        ],
+                    )
+                {
+                    blocks.push(table);
+                }
             }
             "lsp.hover" => {
                 if let Some(contents) = object.get("contents") {
@@ -3516,66 +3565,51 @@ impl BuiltinHumanRenderer {
                     ));
                 }
             }
-            "mcp.servers.status" => {
-                if let Some(block) = Self::details_block_if_nonempty(
-                    "mcp-status-meta",
-                    "MCP server check",
-                    &[("Checked at", Self::object_text(object, "checked_at"))],
-                ) {
-                    blocks.push(block);
-                }
-                if let Some(servers) = Self::object_array(object, "servers")
-                    && let Some(table) = Self::scalar_table(
-                        "mcp-servers",
-                        "MCP servers",
-                        servers,
+            "mcp.connections.list" => {
+                if let Some(connections) = Self::object_array(object, "connections") {
+                    if let Some(table) = Self::scalar_table(
+                        "mcp-connections",
+                        "MCP connections",
+                        connections,
                         &[
-                            ("name", "Server"),
-                            ("status", "Status"),
-                            ("connected", "Connected"),
+                            ("id", "ID"),
+                            ("name", "Name"),
+                            ("scope", "Scope"),
+                            ("state", "Status"),
                             ("tool_count", "Tools"),
-                            ("resource_count", "Resources"),
-                            ("prompt_count", "Prompts"),
-                            ("auth_mode", "Auth"),
-                            ("network_target", "Network"),
+                            ("error", "Error"),
                         ],
-                    )
-                {
-                    blocks.push(table);
-                    blocks.extend(Self::generic_array_nested_blocks(
-                        "mcp-server-details",
-                        servers,
-                        0,
-                    ));
-                } else if object
-                    .get("servers")
-                    .and_then(Value::as_array)
-                    .is_some_and(Vec::is_empty)
-                {
-                    blocks.push(Self::markdown_block(
-                        "mcp-servers",
-                        "### MCP servers\nNo MCP servers configured.",
-                    ));
+                    ) {
+                        blocks.push(table);
+                    } else if connections.is_empty() {
+                        blocks.push(Self::markdown_block(
+                            "mcp-connections",
+                            "### MCP connections\nNo MCP connections configured.",
+                        ));
+                    }
                 }
             }
-            "mcp.servers.reconnect" => {
+            "mcp.connections.get" | "mcp.connections.reconnect" => {
                 let fields = [
-                    ("Connected", Self::object_text(object, "connected")),
-                    ("Reconnected", Self::object_text(object, "reconnected")),
-                    ("Status", Self::object_text(object, "status")),
+                    ("Connection", Self::object_text(object, "id")),
+                    ("Status", Self::object_text(object, "state")),
                     ("Tools", Self::object_text(object, "tool_count")),
-                    ("Attempt", Self::object_text(object, "attempt")),
-                    ("Message", Self::object_text(object, "message")),
+                    ("Protocol", Self::object_text(object, "protocol_version")),
+                    ("Error", Self::object_text(object, "error")),
                 ];
                 if let Some(block) =
-                    Self::details_block_if_nonempty("mcp-reconnect", "Reconnect", &fields)
+                    Self::details_block_if_nonempty("mcp-connection", "MCP connection", &fields)
                 {
                     blocks.push(block);
-                } else {
-                    blocks.push(Self::markdown_block(
-                        "mcp-reconnect",
-                        "### Reconnect\nNo reconnect details returned.",
-                    ));
+                }
+                for (key, title) in [
+                    ("oauth_health", "OAuth health"),
+                    ("server_info", "Server"),
+                    ("capabilities", "Capabilities"),
+                ] {
+                    if let Some(value) = object.get(key).filter(|value| !value.is_null()) {
+                        blocks.extend(Self::generic_value_blocks(key, title, value, 0));
+                    }
                 }
             }
             _ => {}
@@ -4043,73 +4077,6 @@ impl BuiltinHumanRenderer {
         blocks
     }
 
-    fn specific_code_blocks(key: &str, object: &serde_json::Map<String, Value>) -> Vec<ViewBlock> {
-        let mut blocks = Vec::new();
-        match key {
-            "code.search_ast" => {
-                let fields = [
-                    ("Language", Self::object_text(object, "language")),
-                    ("Pattern", Self::object_text(object, "pattern")),
-                    ("Scanned files", Self::object_text(object, "scanned_files")),
-                    ("Skipped files", Self::object_text(object, "skipped_files")),
-                    ("Truncated", Self::object_text(object, "truncated")),
-                    ("Boundary", Self::object_text(object, "truncation_reason")),
-                ];
-                if let Some(block) =
-                    Self::details_block_if_nonempty("ast-search-meta", "AST search", &fields)
-                {
-                    blocks.push(block);
-                }
-                if let Some(matches) = Self::object_array(object, "matches")
-                    && let Some(table) = Self::scalar_table(
-                        "ast-matches",
-                        "Structural matches",
-                        matches,
-                        &[
-                            ("path", "Path"),
-                            ("start_line", "Line"),
-                            ("start_col", "Column"),
-                            ("text_truncated", "Shortened"),
-                            ("text", "Match"),
-                        ],
-                    )
-                {
-                    blocks.push(table);
-                }
-            }
-            "code.rewrite_ast" => {
-                blocks.extend(Self::file_mutation_blocks(
-                    "ast-rewrite",
-                    "AST rewrite",
-                    object,
-                    &[
-                        ("Applied", Self::object_text(object, "applied")),
-                        ("Language", Self::object_text(object, "language")),
-                        ("Replacements", Self::object_text(object, "replacements")),
-                    ],
-                ));
-            }
-            "code.syntax_tree" => {
-                let fields = [
-                    ("Path", Self::object_text(object, "path")),
-                    ("Language", Self::object_text(object, "language")),
-                    ("Root", Self::object_text(object, "root_kind")),
-                    ("Parse errors", Self::object_text(object, "has_error")),
-                ];
-                if let Some(block) =
-                    Self::details_block_if_nonempty("syntax-tree-meta", "Syntax tree", &fields)
-                {
-                    blocks.push(block);
-                }
-                if let Some(tree) = object.get("tree") {
-                    blocks.extend(Self::generic_value_blocks("syntax-tree", "Tree", tree, 0));
-                }
-            }
-            _ => {}
-        }
-        blocks
-    }
-
     fn specific_report_blocks(object: &serde_json::Map<String, Value>) -> Vec<ViewBlock> {
         let mut blocks = Vec::new();
         if let Some(summary) = Self::object_string(object, "summary") {
@@ -4333,192 +4300,6 @@ impl BuiltinHumanRenderer {
         Self::details_block_if_nonempty("agent", "Agent", &fields)
             .into_iter()
             .collect()
-    }
-
-    fn specific_command_blocks(
-        key: &str,
-        object: &serde_json::Map<String, Value>,
-    ) -> Vec<ViewBlock> {
-        let mut blocks = Vec::new();
-        match key {
-            "commands.list" => {
-                if let Some(packages) = Self::object_array(object, "packages") {
-                    if !packages.is_empty()
-                        && let Some(table) = Self::scalar_table(
-                            "commands",
-                            "Discovered commands",
-                            packages,
-                            &[
-                                ("name", "Name"),
-                                ("summary", "Summary"),
-                                ("source", "Source"),
-                                ("editable", "Editable"),
-                                ("content_hash", "Hash"),
-                            ],
-                        )
-                    {
-                        blocks.push(table);
-                    } else if !packages.is_empty() {
-                        blocks.extend(Self::generic_value_blocks(
-                            "commands",
-                            "Discovered commands",
-                            &Value::Array(packages.clone()),
-                            0,
-                        ));
-                    } else if packages.is_empty() {
-                        blocks.push(Self::markdown_block(
-                            "commands",
-                            "### Discovered commands\nNo commands found.",
-                        ));
-                    }
-                }
-                let fields = [
-                    ("Returned", Self::object_text(object, "returned")),
-                    ("Total", Self::object_text(object, "total")),
-                    ("Offset", Self::object_text(object, "offset")),
-                ];
-                if let Some(block) =
-                    Self::details_block_if_nonempty("commands-page", "Catalog page", &fields)
-                {
-                    blocks.push(block);
-                }
-                if let Some(diagnostics) = Self::object_array(object, "diagnostics") {
-                    if !diagnostics.is_empty()
-                        && let Some(table) = Self::scalar_table(
-                            "commands-diagnostics",
-                            "Discovery diagnostics",
-                            diagnostics,
-                            &[("problem", "Problem")],
-                        )
-                    {
-                        blocks.push(table);
-                    } else if !diagnostics.is_empty() {
-                        blocks.extend(Self::generic_value_blocks(
-                            "commands-diagnostics",
-                            "Discovery diagnostics",
-                            &Value::Array(diagnostics.clone()),
-                            0,
-                        ));
-                    } else if diagnostics.is_empty() {
-                        blocks.push(Self::markdown_block(
-                            "commands-diagnostics",
-                            "### Discovery diagnostics\nNo discovery diagnostics.",
-                        ));
-                    }
-                }
-            }
-            "commands.get" => {
-                let fields = [
-                    ("Name", Self::object_text(object, "name")),
-                    ("Source", Self::object_text(object, "source")),
-                    ("Source path", Self::object_text(object, "source_path")),
-                    ("Editable", Self::object_text(object, "editable")),
-                    ("Hash", Self::object_text(object, "content_hash")),
-                    ("Revision", Self::object_text(object, "revision")),
-                ];
-                if let Some(block) =
-                    Self::details_block_if_nonempty("command-meta", "Command", &fields)
-                {
-                    blocks.push(block);
-                }
-                if let Some(body) = Self::object_string(object, "body") {
-                    blocks.push(Self::markdown_block(
-                        "command-body",
-                        format!("### Body\n{}", Self::bounded_human_text(&body)),
-                    ));
-                }
-            }
-            "commands.install" | "commands.remove" => {
-                let fields = [
-                    ("Operation", Self::object_text(object, "operation")),
-                    ("Name", Self::object_text(object, "name")),
-                    ("Path", Self::object_text(object, "path")),
-                    (
-                        "Catalog generation",
-                        Self::object_text(object, "catalog_generation"),
-                    ),
-                    (
-                        "Catalog changed",
-                        Self::object_text(object, "catalog_changed"),
-                    ),
-                    ("Editable", Self::object_text(object, "editable")),
-                ];
-                if let Some(block) =
-                    Self::details_block_if_nonempty("command-write", "Command change", &fields)
-                {
-                    blocks.push(block);
-                }
-            }
-            "commands.read_resource" => {
-                let fields = [
-                    ("Command", Self::object_text(object, "name")),
-                    ("Path", Self::object_text(object, "path")),
-                    ("Source", Self::object_text(object, "source")),
-                    ("Source path", Self::object_text(object, "source_path")),
-                    ("Bytes", Self::object_text(object, "bytes")),
-                    ("Hash", Self::object_text(object, "content_hash")),
-                ];
-                if let Some(block) = Self::details_block_if_nonempty(
-                    "command-resource-meta",
-                    "Command resource",
-                    &fields,
-                ) {
-                    blocks.push(block);
-                }
-                if let Some(content) = object
-                    .get("content")
-                    .or_else(|| object.get("body"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                {
-                    blocks.push(Self::markdown_block(
-                        "command-resource-content",
-                        format!("### Content\n{}", Self::bounded_human_text(content)),
-                    ));
-                }
-            }
-            "commands.refresh" => {
-                let fields = [
-                    ("Changed", Self::object_text(object, "changed")),
-                    ("Generation", Self::object_text(object, "generation")),
-                    ("Declared", Self::object_text(object, "declared")),
-                    ("External", Self::object_text(object, "external")),
-                ];
-                if let Some(block) =
-                    Self::details_block_if_nonempty("commands-refresh", "Command catalog", &fields)
-                {
-                    blocks.push(block);
-                }
-                if let Some(watcher) = object.get("watcher") {
-                    blocks.extend(Self::generic_value_blocks(
-                        "commands-watcher",
-                        "Watcher",
-                        watcher,
-                        0,
-                    ));
-                }
-                if let Some(diagnostics) = Self::object_array(object, "diagnostics") {
-                    if let Some(table) = Self::scalar_table(
-                        "commands-refresh-diagnostics",
-                        "Discovery diagnostics",
-                        diagnostics,
-                        &[("problem", "Problem")],
-                    ) {
-                        blocks.push(table);
-                    } else if !diagnostics.is_empty() {
-                        blocks.extend(Self::generic_value_blocks(
-                            "commands-refresh-diagnostics",
-                            "Discovery diagnostics",
-                            &Value::Array(diagnostics.clone()),
-                            0,
-                        ));
-                    }
-                }
-            }
-            _ => {}
-        }
-        blocks
     }
 
     fn specific_settings_blocks(
@@ -5042,26 +4823,6 @@ impl BuiltinHumanRenderer {
         blocks
     }
 
-    fn specific_notebook_blocks(object: &serde_json::Map<String, Value>) -> Vec<ViewBlock> {
-        let mut blocks = Self::file_mutation_blocks(
-            "notebook-edit",
-            "Notebook cell",
-            object,
-            &[
-                ("Action", Self::object_text(object, "action")),
-                ("Cell", Self::object_text(object, "cell_index")),
-                ("Cells", Self::object_text(object, "cell_count")),
-            ],
-        );
-        if object.get("outputs_may_be_stale").and_then(Value::as_bool) == Some(true) {
-            blocks.push(Self::markdown_block(
-                "notebook-outputs",
-                "_Cell outputs were preserved and may be stale._",
-            ));
-        }
-        blocks
-    }
-
     fn file_mutation_blocks(
         id: &str,
         title: &str,
@@ -5183,9 +4944,6 @@ impl BuiltinHumanRenderer {
             value if value.starts_with("fs.") => {
                 blocks.extend(Self::specific_filesystem_blocks(value, &object));
             }
-            "code.search_ast" | "code.syntax_tree" | "code.rewrite_ast" => {
-                blocks.extend(Self::specific_code_blocks(key.as_str(), &object));
-            }
             "report.findings" => blocks.extend(Self::specific_report_blocks(&object)),
             value if value.starts_with("session.") => {
                 blocks.extend(Self::specific_session_blocks(value, &object));
@@ -5208,9 +4966,6 @@ impl BuiltinHumanRenderer {
             value if value.starts_with("agent.") => {
                 blocks.extend(Self::specific_agent_blocks(&object));
             }
-            value if value.starts_with("commands.") => {
-                blocks.extend(Self::specific_command_blocks(value, &object));
-            }
             value if value.starts_with("settings.") => {
                 blocks.extend(Self::specific_settings_blocks(value, &object));
             }
@@ -5223,15 +4978,228 @@ impl BuiltinHumanRenderer {
             "repo.status" | "snapshot.status" | "snapshot.enter" | "snapshot.exit" => {
                 blocks.extend(Self::specific_repository_blocks(key.as_str(), &object));
             }
-            "notebook.edit" | "notebook.edit_cell" => {
-                blocks.extend(Self::specific_notebook_blocks(&object))
-            }
             _ => {}
+        }
+        if let Some(files) = object
+            .get(super::POST_EDIT_VALIDATION)
+            .and_then(|validation| validation.get("files"))
+            .and_then(Value::as_array)
+            && let Some(table) = Self::scalar_table(
+                "post-edit-validation",
+                "Post-edit diagnostics",
+                files,
+                &[
+                    ("file", "File"),
+                    ("state", "State"),
+                    ("total_diagnostics", "Diagnostics"),
+                ],
+            )
+        {
+            blocks.push(table);
         }
         if blocks.is_empty() && raw.text_content().trim().is_empty() && object.is_empty() {
             blocks.push(Self::empty_state_block(&key));
         }
         blocks
+    }
+
+    /// Extract plain text from an ACP `rawOutput` value when it represents a
+    /// string, a single-field text wrapper (`{"output": "..."}` as emitted by
+    /// Antigravity), or MCP-style text content items.
+    pub fn external_agent_output_text(value: &Value) -> Option<String> {
+        match value {
+            Value::String(text) => (!text.trim().is_empty()).then(|| text.clone()),
+            Value::Object(map) => {
+                if map.len() == 1 {
+                    for key in ["output", "text", "result", "stdout"] {
+                        if let Some(text) = map
+                            .get(key)
+                            .and_then(Value::as_str)
+                            .filter(|text| !text.trim().is_empty())
+                        {
+                            return Some(text.to_owned());
+                        }
+                    }
+                }
+                if let Some(items) = map.get("content").and_then(Value::as_array) {
+                    let parts = items
+                        .iter()
+                        .filter_map(|item| {
+                            (item["type"] == "text")
+                                .then(|| item["text"].as_str())
+                                .flatten()
+                                .filter(|text| !text.trim().is_empty())
+                        })
+                        .collect::<Vec<_>>();
+                    if !parts.is_empty() {
+                        return Some(parts.join("\n"));
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    pub fn external_agent_blocks(raw: &RawOutput) -> Option<Vec<ViewBlock>> {
+        let result = raw
+            .payload
+            .as_ref()?
+            .get("external_agent")
+            .filter(|value| value.is_object())?;
+        let mut blocks = Vec::new();
+        let text = raw.text_content();
+        let mut has_result_text = false;
+        if !text.is_empty() {
+            blocks.push(ViewBlock::Text {
+                id: Some("acp-result".into()),
+                text: text.to_owned(),
+            });
+            has_result_text = true;
+        } else if let Some(output_text) = Self::external_agent_output_text(&result["output"]) {
+            blocks.push(ViewBlock::Text {
+                id: Some("acp-result".into()),
+                text: output_text,
+            });
+            has_result_text = true;
+        }
+        let locations = result["locations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|location| {
+                Some(vec![
+                    Value::String(location["path"].as_str()?.to_owned()),
+                    location["line"].clone(),
+                ])
+            })
+            .collect::<Vec<_>>();
+        if !locations.is_empty() {
+            blocks.push(ViewBlock::Table {
+                id: Some("acp-locations".into()),
+                columns: vec!["Path".into(), "Line".into()],
+                rows: locations,
+            });
+        }
+        for (index, item) in result["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let id = format!("acp-content-{index}");
+            match item["type"].as_str() {
+                Some("diff") if item["changes"].is_array() => {
+                    let rows = item["changes"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|change| {
+                            Some(vec![
+                                Value::String(change["operation"].as_str()?.to_owned()),
+                                Value::String(change["path"].as_str()?.to_owned()),
+                                change["old_path"].clone(),
+                            ])
+                        })
+                        .collect::<Vec<_>>();
+                    if !rows.is_empty() {
+                        blocks.push(ViewBlock::Table {
+                            id: Some(id.clone()),
+                            columns: vec!["Operation".into(), "Path".into(), "From".into()],
+                            rows,
+                        });
+                    }
+                    if let Some(diff) = item["patch"]
+                        .as_str()
+                        .filter(|diff| !diff.trim().is_empty())
+                    {
+                        blocks.push(ViewBlock::Diff {
+                            id: Some(format!("{id}-patch")),
+                            diff: diff.to_owned(),
+                            language: Some("diff".into()),
+                        });
+                    }
+                    if item["truncated"] == true {
+                        blocks.push(ViewBlock::Text {
+                            id: Some(format!("{id}-truncated")),
+                            text: "Diff preview truncated.".into(),
+                        });
+                    }
+                }
+                Some("diff") => {
+                    let Some(path) = item["path"].as_str() else {
+                        continue;
+                    };
+                    let path = path.replace(['\n', '\r', '\t'], " ");
+                    let preview = crate::file_diff_preview(
+                        &path,
+                        item["old_text"].as_str(),
+                        item["new_text"].as_str(),
+                    );
+                    if preview.diff.is_empty() {
+                        blocks.push(ViewBlock::Text {
+                            id: Some(id.clone()),
+                            text: format!("{path}: no text changes"),
+                        });
+                    } else {
+                        blocks.push(ViewBlock::Diff {
+                            id: Some(id.clone()),
+                            diff: preview.diff,
+                            language: Some("diff".into()),
+                        });
+                    }
+                    if preview.diff_truncated || item["truncated"] == true {
+                        blocks.push(ViewBlock::Text {
+                            id: Some(format!("{id}-truncated")),
+                            text: "Diff preview truncated.".into(),
+                        });
+                    }
+                }
+                Some("terminal") => {
+                    if let Some(terminal) = item["terminal_id"].as_str() {
+                        blocks.push(ViewBlock::Text {
+                            id: Some(id.clone()),
+                            text: format!("Terminal {terminal}"),
+                        });
+                        if let Some(output) =
+                            item["output"].as_str().filter(|text| !text.is_empty())
+                        {
+                            blocks.push(ViewBlock::Log {
+                                id: Some(format!("{id}-output")),
+                                stream: agena_domain::CommandOutputStream::Stdout,
+                                text: output.to_owned(),
+                            });
+                        }
+                    }
+                }
+                Some("session") => {
+                    if let Some(session) = item["session_id"].as_str() {
+                        blocks.push(ViewBlock::Text {
+                            id: Some(id),
+                            text: format!("Subagent {session}"),
+                        });
+                    }
+                }
+                Some("resource") => {
+                    if let Some(text) = item["text"].as_str() {
+                        blocks.push(ViewBlock::Text {
+                            id: Some(id),
+                            text: text.to_owned(),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !has_result_text && blocks.is_empty() && !result["output"].is_null() {
+            blocks.push(ViewBlock::Json {
+                id: Some("acp-raw-result".into()),
+                value: result["output"].clone(),
+            });
+        }
+        Self::raw_media_blocks(&mut blocks, raw);
+        Self::raw_attachment_blocks(&mut blocks, raw);
+        Some(blocks)
     }
 
     fn structured_blocks(
@@ -5916,7 +5884,9 @@ impl BuiltinHumanRenderer {
                         blocks.push(Self::markdown_block("cron-history", "No run history."));
                     }
                 }
-                ToolPayloadOutput::LspDefinition { locations } => {
+                ToolPayloadOutput::LspDefinition(result)
+                | ToolPayloadOutput::LspImplementation(result) => {
+                    let locations = result.locations;
                     let values = locations
                         .iter()
                         .map(|location| format!("`{location}`"))
@@ -5927,7 +5897,8 @@ impl BuiltinHumanRenderer {
                         blocks.push(Self::markdown_block("definitions", "No definitions found."));
                     }
                 }
-                ToolPayloadOutput::LspReferences { locations } => {
+                ToolPayloadOutput::LspReferences(result) => {
+                    let locations = result.locations;
                     let values = locations
                         .iter()
                         .map(|location| format!("`{location}`"))
@@ -5938,13 +5909,15 @@ impl BuiltinHumanRenderer {
                         blocks.push(Self::markdown_block("references", "No references found."));
                     }
                 }
-                ToolPayloadOutput::LspHover { contents } => {
+                ToolPayloadOutput::LspHover(result) => {
+                    let contents = result.contents;
                     blocks.push(Self::markdown_block(
                         "hover",
                         contents.unwrap_or_else(|| "No hover information.".into()),
                     ));
                 }
-                ToolPayloadOutput::LspDiagnostics { entries, state, .. } => {
+                ToolPayloadOutput::LspDiagnostics(result) => {
+                    let (entries, state) = (result.entries, result.state);
                     let values = entries
                         .iter()
                         .cloned()
@@ -5961,6 +5934,14 @@ impl BuiltinHumanRenderer {
                             "diagnostics",
                             if state=="current" {"### Diagnostics\nNo diagnostics for the synchronized version."} else {"### Diagnostics\nCurrent-version diagnostics are not confirmed; do not infer clean code."},
                         ));
+                    }
+                }
+                ToolPayloadOutput::LspStart(_)
+                | ToolPayloadOutput::LspStop(_)
+                | ToolPayloadOutput::LspSymbols { .. }
+                | ToolPayloadOutput::LspDiagnosticsMany { .. } => {
+                    if let Some(payload) = raw.payload.as_ref() {
+                        blocks.extend(Self::generic_payload_blocks(payload, "lsp-results", false));
                     }
                 }
             }
@@ -6038,6 +6019,9 @@ impl ToolHumanRenderer for BuiltinHumanRenderer {
                 id: Some("inline-ui-prepared".into()),
                 text: "Prepared rich content for a reference in the answer. No content is displayed by this tool call.".into(),
             }]);
+        }
+        if let Some(blocks) = Self::external_agent_blocks(raw) {
+            return Ok(blocks);
         }
         let output = match ToolOutput::from_json_payload(raw.payload.as_ref()) {
             Ok(output) => output,

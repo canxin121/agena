@@ -877,6 +877,7 @@ impl McpPlugin {
         tags(query, mcp, discovery, read_only),
         name = "tools.search",
         summary = "Search the current MCP tool index without expanding all schemas.",
+        help = "Matches server identifiers, tool names, and descriptions in the current session. Each item in `results` includes the server and tool name to pass to `mcp.tools.call`, plus the advertised schemas and annotations. `fingerprint` identifies the returned set of results.",
         translations(
             locale("zh-CN", summary = "搜索当前 MCP 工具索引，无需展开所有工具结构。"),
             locale("zh-TW", summary = "搜尋目前的 MCP 工具索引，不必展開所有工具結構。"),
@@ -1026,207 +1027,6 @@ impl McpPlugin {
     }
 
     #[tool(
-        tags(query, mcp, discovery, read_only),
-        name = "servers.status",
-        summary = "Inspect configured MCP connection health and discovered tool counts.",
-        translations(
-            locale("zh-CN", summary = "查看已配置 MCP 连接的健康状态和已发现工具数量。"),
-            locale("zh-TW", summary = "檢視已設定 MCP 連線的健康狀態與已探索工具數量。"),
-            locale(
-                "ja-JP",
-                summary = "設定済み MCP 接続の状態と検出済みツール数を確認します。"
-            ),
-            locale(
-                "ko-KR",
-                summary = "구성된 MCP 연결 상태와 검색된 도구 수를 확인합니다."
-            ),
-            locale(
-                "fr-FR",
-                summary = "Vérifier l’état des connexions MCP et le nombre d’outils détectés."
-            ),
-            locale(
-                "de-DE",
-                summary = "Status der MCP-Verbindungen und Anzahl gefundener Werkzeuge prüfen."
-            ),
-            locale(
-                "es-ES",
-                summary = "Consulta el estado de las conexiones MCP y el número de herramientas detectadas."
-            ),
-            locale(
-                "hi-IN",
-                summary = "कॉन्फ़िगर किए गए MCP कनेक्शन की स्थिति और मिले टूल की संख्या देखें।"
-            ),
-            locale(
-                "ar-SA",
-                summary = "افحص حالة اتصالات MCP المُهيأة وعدد الأدوات المكتشفة."
-            ),
-            locale(
-                "pt-BR",
-                summary = "Verifique a saúde das conexões MCP e a quantidade de ferramentas descobertas."
-            )
-        )
-    )]
-    async fn invoke_servers_status(&self) -> SdkResult<ToolInvokeOutput> {
-        let statuses = self.scoped_statuses().await?;
-        let text = if statuses.is_empty() {
-            "No MCP servers configured.".to_string()
-        } else {
-            statuses
-                .iter()
-                .map(|status| {
-                    format!(
-                        "- {}: {} ({} tools){}{}",
-                        status.name,
-                        if status.connected {
-                            "connected"
-                        } else {
-                            "disconnected"
-                        },
-                        status.tool_count,
-                        status
-                            .last_failure
-                            .as_ref()
-                            .map(|failure| format!(" — {}", failure.user.fallback))
-                            .or_else(|| {
-                                status
-                                    .last_refresh_failure
-                                    .as_ref()
-                                    .map(|failure| format!(" — {}", failure.user.fallback))
-                            })
-                            .unwrap_or_default(),
-                        status_summary_suffix(status)
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-        Ok(ToolInvokeOutput::from_parts(
-            "MCP server status",
-            format!(
-                "{} of {} connected · {} tools",
-                statuses.iter().filter(|status| status.connected).count(),
-                statuses.len(),
-                statuses
-                    .iter()
-                    .map(|status| status.tool_count)
-                    .sum::<usize>()
-            ),
-            text,
-            Some(
-                serde_json::json!({ "servers": statuses.iter().map(|status| serde_json::json!({
-                "name": status.name,
-                "connected": status.connected,
-                "tool_count": status.tool_count,
-                "network_target": status.network_target,
-                "last_failure": status.last_failure.as_ref().map(agena_failure::UserProblem::from),
-                "tool_generation": status.tool_generation,
-                "resource_generation": status.resource_generation,
-                "prompt_generation": status.prompt_generation,
-                "last_refresh_failure": status.last_refresh_failure.as_ref().map(agena_failure::UserProblem::from),
-                "reconnect_supervisor_running": status.reconnect_supervisor_running,
-                "auth_mode": status.auth_mode.as_str(),
-                "oauth_health": status.oauth_health.as_ref().map(|health| serde_json::json!({
-                    "credential_state": health.credential_state.as_str(),
-                    "expiry_state": health.expiry_state.map(|state| state.as_str()),
-                    "refresh_available": health.refresh_available,
-                    "recommendation": oauth_health_recommendation(health),
-                })),
-                "credential_conflict": status.credential_conflict.map(|conflict| serde_json::json!({
-                    "state": conflict.as_str(),
-                    "recommendation": conflict.recommendation(),
-                })),
-            })).collect::<Vec<_>>() }),
-            ),
-            std::collections::BTreeMap::new(),
-            Vec::new(),
-        ))
-    }
-
-    #[tool(
-        tags(mutate, mcp),
-        name = "servers.reconnect",
-        summary = "Reconnect one configured MCP server and refresh its tool cache.",
-        translations(
-            locale("zh-CN", summary = "重新连接一个已配置的 MCP 服务器并刷新工具缓存。"),
-            locale("zh-TW", summary = "重新連線至一個已設定的 MCP 伺服器並更新工具快取。"),
-            locale(
-                "ja-JP",
-                summary = "設定済み MCP サーバーに再接続し、ツールキャッシュを更新します。"
-            ),
-            locale(
-                "ko-KR",
-                summary = "구성된 MCP 서버 하나에 다시 연결하고 도구 캐시를 새로 고칩니다."
-            ),
-            locale(
-                "fr-FR",
-                summary = "Reconnecter un serveur MCP configuré et actualiser son cache d’outils."
-            ),
-            locale(
-                "de-DE",
-                summary = "Einen konfigurierten MCP-Server erneut verbinden und den Werkzeugcache aktualisieren."
-            ),
-            locale(
-                "es-ES",
-                summary = "Reconecta un servidor MCP configurado y actualiza su caché de herramientas."
-            ),
-            locale(
-                "hi-IN",
-                summary = "कॉन्फ़िगर किए गए MCP सर्वर से फिर जुड़ें और टूल कैश ताज़ा करें।"
-            ),
-            locale(
-                "ar-SA",
-                summary = "أعد الاتصال بخادم MCP مُهيأ وحدّث ذاكرة أدواته المؤقتة."
-            ),
-            locale(
-                "pt-BR",
-                summary = "Reconecte um servidor MCP configurado e atualize o cache de ferramentas."
-            )
-        )
-    )]
-    async fn invoke_servers_reconnect(
-        &self,
-        input: &McpServerNameInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        let manager = self.authorize_server(&input.server).await?;
-        manager
-            .reconnect(input.server.as_str())
-            .await
-            .map_err(|error| {
-                PluginError::internal(format!("mcp:{} reconnect failed: {error}", input.server))
-            })?;
-        let status = manager
-            .statuses()
-            .await
-            .into_iter()
-            .find(|status| status.name == input.server);
-        Ok(ToolInvokeOutput::from_parts(
-            format!("MCP reconnect {}", input.server),
-            status.as_ref().map_or_else(
-                || "Reconnected · status unavailable".to_string(),
-                |status| {
-                    format!(
-                        "{} · {} tools",
-                        if status.connected {
-                            "Connected"
-                        } else {
-                            "Disconnected"
-                        },
-                        status.tool_count
-                    )
-                },
-            ),
-            format!("Reconnected MCP server '{}'.", input.server),
-            Some(serde_json::json!({
-                "server": input.server,
-                "connected": status.as_ref().is_some_and(|status| status.connected),
-                "tool_count": status.as_ref().map_or(0, |status| status.tool_count),
-            })),
-            std::collections::BTreeMap::new(),
-            Vec::new(),
-        ))
-    }
-
-    #[tool(
         tags(query, mcp, read_only),
         name = "connections.list",
         summary = "List saved global and server-workspace MCP connections with live status."
@@ -1340,7 +1140,7 @@ impl McpPlugin {
     #[tool(
         tags(mcp, mutating),
         name = "connections.reconnect",
-        summary = "Reconnect the effective enabled connection and refresh capabilities."
+        summary = "Reconnect the effective enabled connection and return its live details for the current execution scope. Use the connection ID from connections.list."
     )]
     async fn invoke_connection_reconnect(
         &self,
@@ -1468,7 +1268,10 @@ impl McpPlugin {
         let statuses = self.manager.statuses().await;
         let tools = self.manager.all_tools().await;
         let server_count = servers.len();
-        let tool_count = tools.len();
+        let tool_count = tools
+            .iter()
+            .filter(|(_, tool)| agena_mcp_client::apps::tool_visible_to(tool, "model"))
+            .count();
         let mut lines = vec![
             "Use `resources.list` to list resources, `resources.templates.list` to list URI templates, `resources.read` to read a resource URI, `prompts.list` to list prompt templates, `prompts.get` to fetch a prompt template, and `tools.call` with `server`, `name`, and optional `arguments` to call a discovered MCP tool. Pass a returned cursor back to the corresponding list tool to continue pagination.".to_string(),
             format!("Currently configured servers: {server_count}."),
@@ -1519,41 +1322,6 @@ impl McpPlugin {
     }
 }
 
-/// Render only redacted operational state. Do not add credential values or
-/// secret-store errors here: this string is visible to the model and terminal UI.
-fn status_summary_suffix(status: &agena_mcp_client::McpServerStatus) -> String {
-    let mut parts = vec![format!("; auth={}", status.auth_mode.as_str())];
-    if let Some(health) = status.oauth_health.as_ref() {
-        parts.push(format!(
-            "; oauth={}{}",
-            health.credential_state.as_str(),
-            health
-                .expiry_state
-                .map(|state| format!("/{}", state.as_str()))
-                .unwrap_or_default()
-        ));
-    }
-    if let Some(conflict) = status.credential_conflict {
-        parts.push(format!("; credential_conflict={}", conflict.as_str()));
-    }
-    parts.concat()
-}
-
-fn oauth_health_recommendation(health: &agena_mcp_client::OAuthCredentialHealth) -> &'static str {
-    use agena_mcp_client::{OAuthCredentialState, OAuthExpiryState};
-
-    match (health.credential_state, health.expiry_state) {
-        (OAuthCredentialState::Missing, _) => "run_mcp_login",
-        (OAuthCredentialState::Unreadable, _) => "clear_or_reauthenticate",
-        (_, Some(OAuthExpiryState::Expired)) => "reconnect_or_reauthenticate",
-        (_, Some(OAuthExpiryState::Expiring)) if health.refresh_available == Some(false) => {
-            "reauthenticate_before_expiry"
-        }
-        (_, Some(OAuthExpiryState::Unknown)) => "reconnect_to_verify",
-        _ => "none",
-    }
-}
-
 /// Normalize advisory MCP tool annotations into a stable, non-authoritative
 /// risk projection. These hints are never used to relax the bridge's static
 /// `mutating` permission tag: third-party metadata may only inform UI,
@@ -1597,24 +1365,21 @@ fn mcp_annotation_risk(annotations: Option<&Value>) -> Value {
 #[input(trim("server"), non_empty("server"))]
 #[serde(deny_unknown_fields)]
 struct McpServerInput {
+    /// MCP server identifier in the current session's connection catalog.
     server: String,
+    /// Opaque next cursor returned by the same server and list operation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cursor: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, ToolInput, PartialEq, Eq)]
-#[input(trim("server"), non_empty("server"))]
-#[serde(deny_unknown_fields)]
-struct McpServerNameInput {
-    server: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, ToolInput, PartialEq, Eq)]
 #[input(trim("query"), minimum("limit", 1), maximum("limit", 100))]
 #[serde(deny_unknown_fields)]
 struct McpToolSearchInput {
+    /// Case-insensitive text matched against server IDs, tool names, and descriptions. An empty query lists the first results.
     #[serde(default)]
     query: String,
+    /// Maximum number of results to return.
     #[serde(default = "default_mcp_search_limit")]
     limit: u32,
     /// List raw on-demand tool names with short descriptions for use with the
@@ -1660,8 +1425,11 @@ struct CallAppToolInput {
 #[input(trim("server"), non_empty("server", "name"))]
 #[serde(deny_unknown_fields)]
 struct CallToolInput {
+    /// Server identifier returned by mcp.tools.search.
     server: String,
+    /// Exact tool name returned by the selected MCP server.
     name: String,
+    /// Input object matching the remote tool's advertised schema.
     #[serde(default)]
     arguments: Option<Value>,
 }
@@ -1670,7 +1438,9 @@ struct CallToolInput {
 #[input(trim("server", "uri"), non_empty("server", "uri"))]
 #[serde(deny_unknown_fields)]
 pub(super) struct ReadResourceInput {
+    /// MCP server that published the resource.
     server: String,
+    /// Exact resource URI, or an expanded resource template URI.
     uri: String,
 }
 
@@ -1678,8 +1448,11 @@ pub(super) struct ReadResourceInput {
 #[input(trim("server", "name"), non_empty("server", "name"))]
 #[serde(deny_unknown_fields)]
 pub(super) struct GetPromptInput {
+    /// MCP server that published the prompt.
     server: String,
+    /// Exact template name returned by mcp.prompts.list.
     name: String,
+    /// String arguments accepted by the named prompt template.
     #[serde(default)]
     arguments: Option<BTreeMap<String, String>>,
 }
@@ -1740,7 +1513,6 @@ fn invoke_tool_output(
         "tool": tool,
         "content": result.content,
         "structured_content": result.structured_content,
-        "mcp_meta": result.meta,
     });
 
     Ok(ToolInvokeOutput::from_parts(

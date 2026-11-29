@@ -90,7 +90,6 @@ mod process_state;
 mod provider_composition;
 mod refresh;
 mod refresh_policy;
-mod registration;
 mod reload;
 mod reload_gate;
 mod reload_watch;
@@ -119,10 +118,11 @@ pub(crate) use agena_runtime_config::project_config_path;
 pub use agena_runtime_config::runtime_config_settings_service::list_json_path;
 pub use agena_runtime_config::{
     AmazonBedrockProviderOptions, AnthropicProviderOptions, AppliedLayer, ConfigResolution,
-    ConfigResolutionMeta, ConfigSource, GeminiProviderOptions, GitlabProviderOptions,
-    HttpProviderAdapterConfig, OllamaProviderOptions, OpenAiChatCompletionsProviderOptions,
-    OpenAiResponsesProviderOptions, ProviderAdapterDefinition, ProviderApiAuthConfig,
-    ProviderAuthConfig, ProviderClientVersionSettings, ProviderGitlabAuthConfig, ResolvedConfig,
+    ConfigResolutionMeta, ConfigSource, GeminiInteractionsProviderOptions, GeminiProviderOptions,
+    GitlabProviderOptions, HttpProviderAdapterConfig, OllamaProviderOptions,
+    OpenAiChatCompletionsProviderOptions, OpenAiResponsesProviderOptions,
+    ProviderAdapterDefinition, ProviderApiAuthConfig, ProviderAuthConfig,
+    ProviderClientVersionSettings, ProviderGitlabAuthConfig, ResolvedConfig,
     ResolvedProviderAdapterConfig, ResolvedProviderConfig, RuntimeConfig, RuntimeProvidersConfig,
     SessionCompactionConfig, SessionConfig, SimpleHttpProviderOptions, UiConfig,
     config_resolution_json_value, resolved_config_json_value,
@@ -222,7 +222,9 @@ pub(crate) use agena_runtime_tools::{
 pub(crate) use agena_runtime_tools::{
     agena_home_dir, generated_image_artifact_path, project_state_dir,
 };
-pub use application_services::{RuntimeApplicationRepositories, RuntimeApplicationServices};
+pub use application_services::{
+    RuntimeAcpSessionServices, RuntimeApplicationRepositories, RuntimeApplicationServices,
+};
 pub(crate) use application_services::{
     RuntimeApplicationServiceCompositionInputs, compose_runtime_application_services,
 };
@@ -299,7 +301,6 @@ pub(crate) use provider_composition::{
 };
 pub(crate) use refresh::run_cancellable_refresh;
 pub(crate) use refresh_policy::should_refresh;
-pub(crate) use registration::spawn_registration_batch;
 pub use reload::{RuntimeReloadCause, RuntimeReloadReport, capture_deferred_reloads};
 pub(crate) use reload_gate::ReloadGate;
 pub(crate) use reload_watch::run_reload_watch_loop;

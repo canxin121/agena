@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Durable MCP App data for the authenticated transcript bridge.
+/// These tool result metadata fields are reserved for the authenticated UI.
 pub const APP_METADATA_KEY: &str = "agena.mcp.app";
 pub const APP_RESULT_METADATA_KEY: &str = "agena.mcp.app.result_meta";
 

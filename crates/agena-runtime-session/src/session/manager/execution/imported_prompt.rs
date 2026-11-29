@@ -492,7 +492,7 @@ impl SessionManager {
                 None => {
                     self.prepare_user_media_with_state(
                         session,
-                        &options.model,
+                        super::super::media::MediaTarget::Provider(options.model.clone()),
                         document,
                         send_id,
                         state,

@@ -16,6 +16,7 @@ type CatalogDependencies = {
     force: boolean
     signal: AbortSignal
   }) => Promise<SessionPage>
+  listAcpSessions?: (options: { limit: number; search?: string; signal: AbortSignal }) => Promise<Session[]>
   listBots: (signal: AbortSignal) => Promise<{ items: BotProfile[] }>
   getSession: (id: string, signal: AbortSignal) => Promise<Session>
   cacheMetadata: (sessions: Session[]) => void
@@ -34,6 +35,7 @@ function errorText(cause: unknown): string {
 /** A settings-only catalog. Browsing it never opens a chat or changes recents. */
 export function createSettingsSessionCatalog(dependencies: CatalogDependencies) {
   const sessions = shallowRef<Session[]>([])
+  const acpSessions = shallowRef<Session[]>([])
   const bots = shallowRef<BotProfile[]>([])
   const selected = shallowRef<Session | null>(null)
   const selectedId = ref('')
@@ -41,16 +43,20 @@ export function createSettingsSessionCatalog(dependencies: CatalogDependencies) 
   const page = ref(1)
   const total = ref(0)
   const loading = ref(false)
+  const acpLoading = ref(false)
   const botsLoading = ref(false)
   const selectedLoading = ref(false)
   const error = ref('')
+  const acpError = ref('')
   const botsError = ref('')
   const selectedError = ref('')
   const pageCount = computed(() => Math.max(1, page.value, Math.ceil(total.value / SETTINGS_SESSION_PAGE_SIZE)))
   let listGeneration = 0
+  let acpGeneration = 0
   let botGeneration = 0
   let selectedGeneration = 0
   let listController: AbortController | null = null
+  let acpController: AbortController | null = null
   let botController: AbortController | null = null
   let selectedController: AbortController | null = null
   let searchTimer: ReturnType<typeof setTimeout> | undefined
@@ -107,7 +113,35 @@ export function createSettingsSessionCatalog(dependencies: CatalogDependencies) 
     total.value = 0
     error.value = ''
     loading.value = true
-    searchTimer = setTimeout(() => void loadPage(1), 180)
+    searchTimer = setTimeout(() => {
+      void loadPage(1)
+      void loadAcpSessions()
+    }, 180)
+  }
+
+  async function loadAcpSessions() {
+    if (disposed || !dependencies.listAcpSessions) return
+    acpController?.abort()
+    const controller = new AbortController()
+    acpController = controller
+    const generation = ++acpGeneration
+    acpLoading.value = true
+    acpError.value = ''
+    try {
+      const result = await dependencies.listAcpSessions({
+        limit: 50,
+        search: query.value.trim() || undefined,
+        signal: controller.signal,
+      })
+      if (disposed || generation !== acpGeneration) return
+      acpSessions.value = result.filter(
+        (session) => sessionCatalogId(session.id) && session.relation_kind !== 'subagent',
+      )
+    } catch (cause) {
+      if (!disposed && generation === acpGeneration && !controller.signal.aborted) acpError.value = errorText(cause)
+    } finally {
+      if (!disposed && generation === acpGeneration) acpLoading.value = false
+    }
   }
 
   async function loadBots() {
@@ -156,22 +190,25 @@ export function createSettingsSessionCatalog(dependencies: CatalogDependencies) 
   }
 
   async function refresh() {
-    await Promise.all([loadPage(), loadBots(), loadSelected(selectedId.value)])
+    await Promise.all([loadPage(), loadAcpSessions(), loadBots(), loadSelected(selectedId.value)])
   }
 
   function dispose() {
     disposed = true
     listGeneration++
+    acpGeneration++
     botGeneration++
     selectedGeneration++
     clearTimeout(searchTimer)
     listController?.abort()
+    acpController?.abort()
     botController?.abort()
     selectedController?.abort()
   }
 
   return {
     sessions,
+    acpSessions,
     bots,
     selected,
     selectedId,
@@ -180,12 +217,15 @@ export function createSettingsSessionCatalog(dependencies: CatalogDependencies) 
     total,
     pageCount,
     loading,
+    acpLoading,
     botsLoading,
     selectedLoading,
     error,
+    acpError,
     botsError,
     selectedError,
     loadPage,
+    loadAcpSessions,
     search,
     loadBots,
     loadSelected,
@@ -196,14 +236,27 @@ export function createSettingsSessionCatalog(dependencies: CatalogDependencies) 
 
 export function settingsSessionGroups(options: {
   sessions: Session[]
+  acpSessions?: Session[]
   bots: BotProfile[]
   selectedId: string
   selected: Session | null
   query: string
-  labels: { projects: string; bots: string; selected: string; session: (id: string) => string }
+  labels: { projects: string; acp?: string; bots: string; selected: string; session: (id: string) => string }
 }): OptionMenuGroup[] {
   const groups: OptionMenuGroup[] = []
   const listed = new Set<string>()
+  const acpItems = (options.acpSessions ?? []).flatMap((session) => {
+    const id = sessionCatalogId(session.id)
+    if (!id || listed.has(id)) return []
+    listed.add(id)
+    const description = session.external_agent
+      ? `${session.external_agent} · ${options.labels.session(id)}`
+      : options.labels.session(id)
+    return [{ id, label: String(session.title || options.labels.session(id)), description }]
+  })
+  if (acpItems.length) {
+    groups.push({ id: 'acp-conversations', title: options.labels.acp || 'ACP sessions', items: acpItems })
+  }
   const projects = options.sessions.flatMap((session) => {
     const id = sessionCatalogId(session.id)
     if (!id || listed.has(id) || session.owner_bot_id) return []

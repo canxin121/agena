@@ -219,6 +219,26 @@ impl SessionManager {
             .await
             .map_err(kernel_error)?;
         let Some(mut worktree) = configuration.worktree.clone() else {
+            if let Some(agent_worktree) = configuration
+                .agent
+                .as_ref()
+                .and_then(|agent| agent.assignment.worktree.clone())
+            {
+                let path = agent_worktree.path.clone();
+                if !worktree_io(move || validate_checkout_if_present(&path)).await? {
+                    return Ok(());
+                }
+                super::agents::worktree::verify_async(agent_worktree.clone()).await?;
+                let worktree = agent_worktree_as_session_worktree(
+                    &agent_worktree,
+                    if force_override {
+                        SessionWorktreeCleanupPolicy::Force
+                    } else {
+                        SessionWorktreeCleanupPolicy::CleanIfUnmodified
+                    },
+                );
+                worktree_io(move || remove_git_worktree(&worktree)).await?;
+            }
             return Ok(());
         };
         if force_override {
@@ -279,6 +299,30 @@ impl SessionManager {
         Ok(())
     }
 
+    async fn resolve_child_worktree(
+        &self,
+        configuration: &SessionConfiguration,
+        member_name: &str,
+    ) -> Result<SessionWorktree, AppError> {
+        if let Some(worktree) = configuration.worktree.clone() {
+            return Ok(worktree);
+        }
+        if let Some(agent_worktree) = configuration
+            .agent
+            .as_ref()
+            .and_then(|agent| agent.assignment.worktree.clone())
+        {
+            super::agents::worktree::verify_async(agent_worktree.clone()).await?;
+            return Ok(agent_worktree_as_session_worktree(
+                &agent_worktree,
+                SessionWorktreeCleanupPolicy::Keep,
+            ));
+        }
+        Err(AppError::Config(format!(
+            "teammate `{member_name}` does not have an active or retained worktree"
+        )))
+    }
+
     pub(super) async fn inspect_child_worktree_diff(
         &self,
         child: SessionId,
@@ -290,11 +334,9 @@ impl SessionManager {
             .configuration(child)
             .await
             .map_err(kernel_error)?;
-        let worktree = configuration.worktree.clone().ok_or_else(|| {
-            AppError::Config(format!(
-                "teammate `{member_name}` does not have an active or retained worktree"
-            ))
-        })?;
+        let worktree = self
+            .resolve_child_worktree(&configuration, &member_name)
+            .await?;
         let worktree_path = worktree.path.to_string_lossy().into_owned();
         let diff = worktree_io(move || build_worktree_diff(&worktree)).await?;
         Ok(agena_domain::agent_teams::AgentTeamWorktreeDiff {
@@ -327,11 +369,9 @@ impl SessionManager {
             .configuration(child)
             .await
             .map_err(kernel_error)?;
-        let worktree = configuration.worktree.clone().ok_or_else(|| {
-            AppError::Config(format!(
-                "teammate `{member_name}` does not have an active or retained worktree"
-            ))
-        })?;
+        let worktree = self
+            .resolve_child_worktree(&configuration, &member_name)
+            .await?;
         let target_repo = match &worktree.provider {
             SessionWorktreeProvider::Git {
                 repository_paths: Some(paths),
@@ -395,6 +435,40 @@ impl SessionManager {
             message,
         })
     }
+}
+
+fn agent_worktree_as_session_worktree(
+    info: &agena_domain::AgentWorktree,
+    cleanup_policy: SessionWorktreeCleanupPolicy,
+) -> SessionWorktree {
+    SessionWorktree {
+        source: info.source_path.clone(),
+        path: info.path.clone(),
+        provider: SessionWorktreeProvider::Git {
+            name: info.branch.clone(),
+            start_commit: info.base_commit.clone(),
+            repository_paths: None,
+            included_files: std::collections::BTreeMap::new(),
+        },
+        cleanup_policy,
+    }
+}
+
+pub(super) async fn active_session_worktree_path(
+    configuration: &SessionConfiguration,
+) -> Option<String> {
+    if let Some(worktree) = configuration.worktree.as_ref() {
+        return Some(worktree.path.to_string_lossy().into_owned());
+    }
+    let agent_worktree = configuration
+        .agent
+        .as_ref()
+        .and_then(|agent| agent.assignment.worktree.as_ref())?;
+    let path = agent_worktree.path.clone();
+    let present = worktree_io(move || validate_checkout_if_present(&path))
+        .await
+        .unwrap_or(false);
+    present.then(|| agent_worktree.path.to_string_lossy().into_owned())
 }
 
 fn resolve_worktree_name(requested: Option<&str>) -> Result<String, AppError> {
@@ -701,7 +775,10 @@ fn remove_git_worktree(worktree: &SessionWorktree) -> Result<(), String> {
         SessionWorktreeProvider::Hook => git2::Worktree::open_from_repository(&repo)
             .map_err(|_| format!("Worktree {} needs a WorktreeRemove hook", path.display()))?,
     };
-    if tree.path() != path {
+    if tree.path() != path
+        && (!present
+            || tree.path().canonicalize().ok().as_deref() != path.canonicalize().ok().as_deref())
+    {
         return Err(format!(
             "Git worktree {} moved before removal",
             path.display()

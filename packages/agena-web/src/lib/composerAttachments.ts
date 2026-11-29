@@ -25,6 +25,7 @@ export function resourceComposerNode(input: {
   size?: number
 }): JsonObject {
   const mediaType = String(input.mime || '').trim()
+  const inline = input.path.startsWith('data:application/octet-stream;base64,')
   return {
     type: 'activity',
     activity: {
@@ -32,9 +33,11 @@ export function resourceComposerNode(input: {
       ...(input.sha256 ? { provenance: { content_hash: input.sha256 } } : {}),
       payload: {
         activity_type: 'resource',
-        delivery: input.delivery || 'reference',
+        delivery: inline ? 'model_input' : input.delivery || 'reference',
         kind: attachmentResourceKind(mediaType, input.filename),
-        reference: { reference_type: 'workspace_path', path: input.path },
+        reference: inline
+          ? { reference_type: 'url', url: input.path }
+          : { reference_type: 'workspace_path', path: input.path },
         name: input.filename,
         ...(mediaType ? { media_type: mediaType } : {}),
         ...(typeof input.size === 'number' ? { size_bytes: input.size } : {}),

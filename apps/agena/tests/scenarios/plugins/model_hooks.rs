@@ -87,6 +87,65 @@ struct ModelHookProbe {
     summary = "Observe the actual provider and execution lifecycle over HTTP."
 )]
 impl ModelHookProbe {
+    #[tool(
+        name = "probe",
+        summary = "Return the plugin fixture marker",
+        tags(read_only)
+    )]
+    async fn probe(&self) -> agena_plugin_sdk::Result<ToolInvokeOutput> {
+        Ok(ToolInvokeOutput::text("ACP plugin tool executed"))
+    }
+
+    #[hook(tool.definition, summary = "Mark probe documentation", help = "Makes definition interception visible in the live tool contract.")]
+    async fn tool_definition(&self, input: ToolDefinitionInput) -> Option<ToolDefinitionPatch> {
+        (input.tool_name() == "probe").then(|| ToolDefinitionPatch {
+            summary: Some("TOOL DEFINITION HOOK MARKER".into()),
+            ..Default::default()
+        })
+    }
+
+    #[hook(tool.before, summary = "Observe tool input", help = "Records any intercepted execution input.")]
+    async fn tool_before(&self, input: ToolBeforeInput) -> Option<ToolBeforePatch> {
+        self.seen.record("tool.before", &input);
+        None
+    }
+
+    #[hook(tool.after, summary = "Observe tool output", help = "Records any intercepted execution output.")]
+    async fn tool_after(&self, input: ToolAfterInput) -> Option<ToolAfterPatch> {
+        self.seen.record("tool.after", &input);
+        None
+    }
+
+    #[hook(shell.before, summary = "Observe shell commands", help = "Records any intercepted shell launch.")]
+    async fn shell_before(&self, input: CommandBeforeInput) -> Option<CommandBeforeResponse> {
+        self.seen.record("shell.before", &input);
+        None
+    }
+
+    #[hook(shell.after, summary = "Observe shell completion", help = "Records any intercepted shell result.")]
+    async fn shell_after(&self, input: CommandAfterInput) -> Option<CommandAfterPatch> {
+        self.seen.record("shell.after", &input);
+        None
+    }
+
+    #[hook(shell.env, summary = "Observe shell environment", help = "Records any request for plugin shell environment overrides.")]
+    async fn shell_env(&self, input: ShellEnvInput) -> Option<ShellEnvPatch> {
+        self.seen.record("shell.env", &input);
+        None
+    }
+
+    #[hook(permission.request, summary = "Observe permission prompts", help = "Records hooks on interactive approval requests.")]
+    async fn permission(&self, input: PermissionRequestInput) -> Option<PermissionRequestPatch> {
+        self.seen.record("permission.request", &input);
+        None
+    }
+
+    #[hook(prompt.submit, summary = "Observe submitted input", help = "Records any intercepted submission.")]
+    async fn submit(&self, input: UserPromptSubmitInput) -> Option<UserPromptSubmitPatch> {
+        self.seen.record("prompt.submit", &input);
+        None
+    }
+
     #[hook(chat.system, summary = "Append system context", help = "Adds a provider-bound marker without changing persisted prompts.")]
     async fn system(&self, input: ChatSystemTransformInput) -> Option<ChatSystemTransformPatch> {
         self.seen.record("chat.system", &input);
@@ -99,7 +158,11 @@ impl ModelHookProbe {
     #[hook(chat.message, summary = "Observe message projection", help = "Records the direction and session of each actual projected message.")]
     async fn message(&self, input: ChatMessageInput) -> Option<ChatMessagePatch> {
         self.seen.record("chat.message", &input);
-        None
+        let text = input.message.text()?.strip_prefix("acp-hook-original-")?;
+        Some(ChatMessagePatch {
+            message: Some(ChatMessage::user(format!("acp-hook-rewritten-{text}"))),
+            ..Default::default()
+        })
     }
 
     #[hook(chat.messages, summary = "Add transient context", help = "Injects a synthetic system message into the outgoing model projection.")]
@@ -201,6 +264,137 @@ fn assert_counts(seen: &Observations, expected: &[(&str, usize)]) -> anyhow::Res
         );
     }
     Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn acp_runs_tools_and_native_commands_without_agena_hooks() -> TestResult {
+    use agena_api::commands::CreateSessionParams;
+    use agena_domain::ExternalAgent;
+    use agena_storage::{MemoryKind, MemoryStore, NewMemory};
+    use agena_storage_layout::StorageLayout;
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = tempfile::tempdir()?;
+    let agent = bin.path().join("claude-agent-acp");
+    std::fs::write(&agent, include_str!("fake_acp_input_hooks.py"))?;
+    std::fs::set_permissions(agent, std::fs::Permissions::from_mode(0o755))?;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        std::iter::once(bin.path().to_owned()).chain(std::env::split_paths(&path)),
+    )?;
+    let seen = Arc::new(Observations::default());
+    hooked_fixture(seen.clone())
+        // Exercise callback routing on hosts that cannot start an MXC worker.
+        .configure_global(|config| config["sandbox"] = json!(false))
+        .expect_plugin("agena.memory")
+        .expect_plugin("agena.shell")
+        .env("PATH", path)
+        .run(move |case| async move {
+            let ordinary = case.user().new_session().await?;
+            let workspace = ordinary
+                .snapshot()
+                .await?
+                .session
+                .workspace_id
+                .context("workspace")?;
+            let layout = StorageLayout::new(&case.paths().data_dir);
+            MemoryStore::at(layout.memory_dir(case.workspace()))
+                .save_with_options(
+                    NewMemory {
+                        name: "acp-hook-rewritten".into(),
+                        description: "Workspace ACP recall fixture".into(),
+                        kind: MemoryKind::Fact,
+                        body: "acp-hook-rewritten-first and acp-hook-rewritten-second both use SAVED_ACP_MEMORY_FIXTURE".into(),
+                    },
+                    None,
+                    Default::default(),
+                )
+                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+            let session = ordinary
+                .client()
+                .create_session_configured(CreateSessionParams {
+                    workspace_id: workspace,
+                    title: "ACP tool execution without hooks".into(),
+                    external_agent: Some(ExternalAgent::ClaudeCode),
+                    auto_title: false,
+                    parent_id: None,
+                    profile: None,
+                    prompts: None,
+                    setup: None,
+                    worktree: None,
+                    team_name: None,
+                    task_list_id: None,
+                })
+                .await?;
+            let user = case.user().attach_session(session.id).await?;
+            user.client()
+                .set_session_permission(
+                    user.id(),
+                    serde_json::from_value(json!({
+                        "path":{"workspace":"readonly"},
+                        "tools":{"default":"allow", "names":{"agena.shell.exec":"ask"}},
+                    }))?,
+                )
+                .await?;
+            for label in ["first", "second"] {
+                let run = user.send_with(
+                    &format!("acp-hook-original-{label}"),
+                    RunOptions {
+                        system: Some(format!("ACP instruction {label}")),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+                let result = async {
+                    if label == "first" {
+                        run.wait_permission().await?.allow_once().await?;
+                    }
+                    let run = run.wait_settled().await?;
+                    run.assert_succeeded()?;
+                    run.assert_assistant_text("ACP fixture received the original message")
+                }
+                .await;
+                if let Err(error) = result {
+                    let peer = tokio::fs::read_to_string(case.workspace().join(".acp-input-hook-error"))
+                        .await
+                        .unwrap_or_default();
+                    anyhow::bail!("{error}\n{peer}");
+                }
+            }
+            user.send("/agent:status")
+                .await?
+                .wait_settled()
+                .await?
+                .assert_assistant_text("ACP fixture kept the native command")?;
+
+            let events = seen.events();
+            ensure!(events.iter().all(|event| event.input["session_id"] != session.id),
+                "Agena hooks ran in ACP: {events:?}");
+            let parts = user.parts().await?;
+            let texts: Vec<_> = parts
+                .iter()
+                .filter(|part| part.role == "user")
+                .map(|part| part.content.to_string())
+                .collect();
+            ensure!(
+                texts
+                    .iter()
+                    .any(|text| text.contains("acp-hook-original-first"))
+            );
+            ensure!(
+                texts
+                    .iter()
+                    .any(|text| text.contains("acp-hook-original-second"))
+            );
+            ensure!(
+                !texts.iter().any(|text| text.contains("acp-hook-rewritten-")
+                    || text.contains("MEMORY HOOK MARKER"))
+            );
+            ensure!(case.model().requests().is_empty());
+            Ok(())
+        })
+        .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

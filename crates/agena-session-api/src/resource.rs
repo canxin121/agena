@@ -34,6 +34,8 @@ pub struct SessionResource {
     pub root_id: i64,
     pub workspace_id: Option<i64>,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agent: Option<agena_domain::ExternalAgent>,
     /// Bot this conversation belongs to, when any. Clients use it to place the
     /// conversation under the Bot instead of a project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -88,6 +90,7 @@ impl Default for SessionResource {
             root_id: 0,
             workspace_id: None,
             title: String::new(),
+            external_agent: None,
             owner_bot_id: None,
             owner_surface: None,
             favorite: false,
@@ -381,8 +384,8 @@ pub enum PartLoadMode {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-/// Reference to a command attached to a message.
-pub struct PartCommandReference {
+/// Reference to a skill attached to a message.
+pub struct PartSkillReference {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
@@ -638,6 +641,25 @@ pub struct SessionExecutionContextResource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<agena_domain::SessionConversation>,
     pub agent_id: String,
+    /// Settings published by the active or most recently completed native conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agent_options: Option<agena_domain::ExternalAgentOptions>,
+    /// The native slash commands last advertised by this external agent session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_agent_commands: Vec<agena_domain::ExternalAgentCommand>,
+    /// A fresh ACP view can query an advisory list before opening a native session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub external_agent_command_preview: bool,
+    /// True when an ACP view is linked to an existing native conversation that
+    /// has not yet executed a turn through Agena, so the first turn will attach
+    /// Agena's prompt and MCP context.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub external_agent_native_takeover_pending: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "agena_domain::ExternalAgentDetails::is_empty"
+    )]
+    pub external_agent_details: agena_domain::ExternalAgentDetails,
     #[serde(default, skip_serializing_if = "PermissionConfigResource::is_empty")]
     pub selected_permission: PermissionConfigResource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -717,6 +739,13 @@ pub struct SessionUsageResource {
     /// `last_cache_read_tokens / last_cache_input_tokens` (0.0–1.0).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_cache_hit_rate: Option<f64>,
+    /// Prompt tokens read from cache by the preceding completed request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_cache_read_tokens: Option<u64>,
+    /// Significant drop in cached prompt tokens between consecutive requests
+    /// (excluding deliberate context compaction shrinks).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_reuse_drop_tokens: Option<u64>,
     /// Local timing for the latest completed provider request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_performance: Option<agena_domain::RequestPerformance>,
@@ -1456,6 +1485,8 @@ pub struct UserInputQuestion {
     pub multiple: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub allow_custom: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

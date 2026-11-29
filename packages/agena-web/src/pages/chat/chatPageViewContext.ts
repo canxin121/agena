@@ -4,7 +4,7 @@ import type { RenderBlock, TranscriptDisplayPart } from '@/components/chat/messa
 import type { OptionMenuGroup, OptionMenuItem } from '@/components/ui/optionMenu.types'
 import type { AttachedFile, PendingAttachment } from '@/pages/chat/useChatAttachments'
 import type { ComposerAttachment } from '@/pages/chat/attachmentIngestion'
-import type { AttentionEvent, MessageEntry, MessageFold } from '@/types/chat'
+import type { AttentionEvent, ExternalAgentSuggestion, MessageEntry, MessageFold } from '@/types/chat'
 import type { Command } from './useChatCommands'
 import type { SkillCatalogEntry } from './skillReferences'
 import type { ComposerExpose } from './composerInput'
@@ -13,6 +13,7 @@ import type { RequestPerformance } from '@/types/usage'
 import type { usePlanViewer } from './usePlanViewer'
 import type { QueuedMessagePreview } from './queuedMessages'
 import type { ComposerPickerKind } from './composerPickerTypes'
+import type { ComposerCompactionChipState } from '@/lib/cacheBustGuard'
 
 type DynamicRecord = JsonObject
 
@@ -42,6 +43,8 @@ type SessionUsageLike = {
   lastCacheReadTokens?: number | null
   lastCacheInputTokens?: number | null
   lastCacheHitRate?: number | null
+  previousCacheReadTokens?: number | null
+  cacheReuseDropTokens?: number | null
   lastPerformance?: RequestPerformance | null
 }
 
@@ -52,6 +55,37 @@ export type ChatPageViewContext = {
   openBotEditor: () => void
   openBotProjects: () => void
   fillBotSuggestion: (text: string) => void
+  canFillExternalAgentSuggestion: ComputedRef<boolean>
+  fillExternalAgentSuggestion: (suggestion: ExternalAgentSuggestion) => void
+  externalAgentSuggestions: ComputedRef<ExternalAgentSuggestion[]>
+  acpIsReadOnly: ComputedRef<boolean>
+  acpCanForkSession: ComputedRef<boolean>
+  acpForkBusy: Ref<boolean>
+  forkAcpSession: () => Promise<void>
+  acpSupportsDirectories: ComputedRef<boolean>
+  acpAdditionalDirectories: ComputedRef<string[]>
+  acpDirectoriesSaving: Ref<boolean>
+  updateAcpDirectories: (directories: string[]) => Promise<string[]>
+  refreshAcpStatus: () => Promise<unknown>
+  acpSupportsSystemPrompt: ComputedRef<boolean>
+  guardAcpOptionChange: (change: {
+    kind: string
+    label: string
+    fromLabel: string
+    toLabel: string
+    apply: () => Promise<void>
+  }) => Promise<void>
+  canCompactSession: ComputedRef<boolean>
+  compactingSession: ComputedRef<boolean>
+  handleCompactCurrentSession: () => Promise<void>
+  composerCompactionChip: ComputedRef<ComposerCompactionChipState>
+  compactBeforeNextSend: Ref<boolean>
+  toggleCompactBeforeNextSend: () => void
+  composerCompactionChipLabel: ComputedRef<string>
+  composerCompactionChipTooltip: ComputedRef<string>
+  canForkMessage: (messageId: string) => boolean
+  canRevertMessage: (messageId: string) => boolean
+  revertInPlaceOnly: ComputedRef<boolean>
   pageRef: Ref<HTMLElement | null>
   scrollEl: Ref<HTMLElement | null>
   contentEl: Ref<HTMLElement | null>
@@ -60,6 +94,7 @@ export type ChatPageViewContext = {
   composerRef: Ref<ComposerExpose | null>
   composerControlsRef: Ref<HTMLElement | null>
   composerPickerRef: Ref<ContainsTargetExpose | null>
+  externalAgentLabel: ComputedRef<string | undefined>
   modelTriggerRef: Ref<HTMLElement | null>
   profileTriggerRef: Ref<HTMLElement | null>
   thinkingTriggerRef: Ref<HTMLElement | null>
@@ -245,6 +280,8 @@ export type ChatPageViewContext = {
   composerPrimaryDisabled: MaybeRef<boolean>
   handleComposerPrimaryAction: () => void
   handleComposerStopAction: () => void
+  canSteerExternalAgent: ComputedRef<boolean>
+  steerExternalAgent: () => Promise<void>
   aborting: MaybeRef<boolean>
   sending: MaybeRef<boolean>
 

@@ -1,3 +1,4 @@
+import { setupSettingsDraftGuard } from './setupSettingsDraftGuard'
 import { readFileSync } from 'node:fs'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { transformSync } from 'esbuild'
@@ -5,10 +6,12 @@ import * as vue from 'vue'
 
 import * as permissionConfig from '../../src/lib/permissionConfig'
 import * as permissionProfiles from '../../src/lib/permissionProfiles'
+import * as keyboardNavigation from '../../src/lib/keyboardNavigation'
 import * as pluginHub from '../../src/features/pluginWeb/hub'
 import { runtimeSettingBaseValue } from '../../src/lib/runtimeSettingLayer'
 import * as permissionNavigation from '../../src/components/settings/permissions/permissionNavigation'
 import { resolveSettingsSessionId } from '../../src/components/settings/settingsSessionScope'
+import { isAcpSessionId, sessionApiPath } from '../../src/lib/acpSession'
 
 // Exercise the component's actual save/draft handlers with Vue reactivity and
 // isolated transport dependencies. No live settings service or browser is used.
@@ -139,6 +142,7 @@ export async function createPermissionEditor(
       PopoverTrigger: { name: 'PopoverTrigger' },
     },
     '@/components/settings/settingsScopeCatalog': { findSettingsScope: () => ({ label: 'Permissions' }) },
+    '@/lib/acpSession': { isAcpSessionId, sessionApiPath },
     '@/lib/api': {
       apiJson: async (url: string, init?: RequestInit) => {
         if (init?.method === 'PUT' || init?.method === 'DELETE') {
@@ -249,8 +253,19 @@ export async function createPermissionEditor(
     '@/i18n/settingsText': { settingsText: translate },
     '@/lib/permissionConfig': permissionConfig,
     '@/lib/permissionProfiles': permissionProfiles,
+    '@/lib/keyboardNavigation': keyboardNavigation,
     '@/features/pluginWeb/hub': pluginHub,
     '@/lib/runtimeSettingLayer': { runtimeSettingBaseValue },
+    '@/lib/cacheBustGuard': {
+      async guardSessionMutationFromSettings(opts: { applyMutation: () => Promise<void> | void }) {
+        await opts.applyMutation()
+        return 'applied'
+      },
+      async guardActiveSessionForSharedConfigChange(opts: { applyMutation: () => Promise<void> | void }) {
+        await opts.applyMutation()
+        return 'applied'
+      },
+    },
     './permissions/permissionNavigation': permissionNavigation,
     './settingsSessionScope': { resolveSettingsSessionId },
   }
@@ -278,6 +293,7 @@ export async function createPermissionEditor(
     if (!(id in modules)) throw new Error('Unexpected component dependency: ' + id)
     return modules[id]
   }
+  setupSettingsDraftGuard(modules)
   new Function('require', 'module', 'exports', compiled)(require, module, module.exports)
   const scope = vue.effectScope()
   scopes.push(scope)

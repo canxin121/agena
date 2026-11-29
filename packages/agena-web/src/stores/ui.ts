@@ -4,6 +4,8 @@ import { computed, ref, watch } from 'vue'
 import { isMainTabId, mainTabPath, normalizeMainTabPath, type MainTabId } from '@/app/navigation/mainTabs'
 import { getLocalJson, getLocalString, setLocalJson, setLocalString } from '@/lib/persist'
 import { localStorageKeys } from '@/lib/persistence/storageKeys'
+import { isAcpSessionId } from '@/lib/acpSession'
+import { hasAcpViewBinding, subscribeAcpViewBindings } from '@/lib/acpViewRecovery'
 
 export type MainTab = MainTabId
 export type WorkspaceDockPanel = 'chat' | 'git' | 'files' | 'terminal' | 'preview'
@@ -145,6 +147,7 @@ function readMatchQueryValue(record: Record<string, string> | null | undefined, 
 
 function defaultMatchKeysForMainTab(tab: MainTab): string[] {
   if (tab === 'chat') return ['sessionId']
+  if (tab === 'acp') return ['sessionId']
   if (tab === 'bot') return ['botId']
   if (tab === 'plugins') return ['sessionId']
   return []
@@ -248,6 +251,12 @@ function arePaneRatiosEqualByIds(
 
 const STORAGE_SIDEBAR_OPEN = localStorageKeys.ui.sidebarOpen
 const STORAGE_SIDEBAR_WIDTH = localStorageKeys.ui.sidebarWidth
+export const DESKTOP_SIDEBAR_MIN_WIDTH = 280
+export const DESKTOP_SIDEBAR_MAX_WIDTH = 520
+
+export function clampDesktopSidebarWidth(width: number): number {
+  return Math.min(DESKTOP_SIDEBAR_MAX_WIDTH, Math.max(DESKTOP_SIDEBAR_MIN_WIDTH, width))
+}
 const STORAGE_GIT_HISTORY_SEARCH_EXPANDED = localStorageKeys.ui.gitHistorySearchExpanded
 const STORAGE_ACTIVE_TAB = localStorageKeys.ui.activeMainTab
 const STORAGE_WORKSPACE_GROUPS = localStorageKeys.ui.workspaceGroups
@@ -279,7 +288,7 @@ export const useUiStore = defineStore('ui', () => {
     (() => {
       const raw = getLocalString(STORAGE_SIDEBAR_WIDTH)
       const n = raw ? Number(raw) : NaN
-      return Number.isFinite(n) ? Math.min(520, Math.max(280, n)) : 320
+      return Number.isFinite(n) ? clampDesktopSidebarWidth(n) : 320
     })(),
   )
   const hasManuallyResizedLeftSidebar = ref(false)
@@ -359,9 +368,13 @@ export const useUiStore = defineStore('ui', () => {
     const mainTabRaw = String(source.mainTab || '').trim()
     if (!isMainTabId(mainTabRaw)) return null
     const mainTab: MainTab = mainTabRaw
-    const title = String(source.title || '').trim()
     const routePath = normalizeMainTabPath(mainTab, String(source.routePath || ''))
     const routeQuery = normalizeRouteQueryRecord(source.routeQuery)
+    const acpSid = String(routeQuery.sessionId || '').trim()
+    const recoverableAcp = mainTab === 'acp' && isAcpSessionId(acpSid) && hasAcpViewBinding(acpSid)
+    const title = mainTab === 'acp' && !recoverableAcp ? '' : String(source.title || '').trim()
+    if (mainTab === 'acp' && !recoverableAcp) delete routeQuery.sessionId
+    if (mainTab !== 'acp' && isAcpSessionId(routeQuery.sessionId)) delete routeQuery.sessionId
     // A chat workspace is a persisted view of a real session. Chat tabs without
     // a session id are invalid persisted workspace state and are discarded.
     if (mainTab === 'chat' && !readMatchQueryValue(routeQuery, 'sessionId')) return null
@@ -640,15 +653,31 @@ export const useUiStore = defineStore('ui', () => {
     globalSelectionByWindow.value = next
   }
 
+  const acpBindingVersion = ref(0)
+  subscribeAcpViewBindings(() => {
+    acpBindingVersion.value++
+  })
+
   watch(
-    workspaceWindows,
-    (list) => {
+    [workspaceWindows, acpBindingVersion],
+    ([list]) => {
       ensureWorkspaceWindows()
       if (workspaceWindowDragId.value && !list.some((item) => item.id === workspaceWindowDragId.value)) {
         workspaceWindowDragId.value = ''
       }
       retainGlobalSelectionsForWindows(list.map((item) => item.id))
-      setLocalJson(STORAGE_WORKSPACE_WINDOWS, list)
+      let keptAcpPlaceholder = false
+      const persistedWindows = list.flatMap((tab) => {
+        if (tab.mainTab !== 'acp') return [tab]
+        const acpSid = String(tab.routeQuery?.sessionId || '').trim()
+        if (isAcpSessionId(acpSid) && hasAcpViewBinding(acpSid)) {
+          return [{ ...tab, routeQuery: { sessionId: acpSid }, routeHash: '' }]
+        }
+        if (keptAcpPlaceholder) return []
+        keptAcpPlaceholder = true
+        return [{ ...tab, title: undefined, routeQuery: {}, routeHash: '' }]
+      })
+      setLocalJson(STORAGE_WORKSPACE_WINDOWS, persistedWindows)
     },
     { deep: true },
   )
@@ -1325,7 +1354,7 @@ export const useUiStore = defineStore('ui', () => {
     if (isSidebarOpen.value && typeof window !== 'undefined') {
       // When opening and not manually resized, use proportional width.
       if (!hasManuallyResizedLeftSidebar.value) {
-        sidebarWidth.value = Math.min(520, Math.max(280, Math.floor(window.innerWidth * 0.24)))
+        sidebarWidth.value = clampDesktopSidebarWidth(Math.floor(window.innerWidth * 0.24))
       }
     }
   }
@@ -1335,7 +1364,7 @@ export const useUiStore = defineStore('ui', () => {
     isSidebarOpen.value = open
     if (!open || opts?.preserveWidth || wasOpen) return
     if (typeof window !== 'undefined' && !hasManuallyResizedLeftSidebar.value) {
-      sidebarWidth.value = Math.min(520, Math.max(280, Math.floor(window.innerWidth * 0.24)))
+      sidebarWidth.value = clampDesktopSidebarWidth(Math.floor(window.innerWidth * 0.24))
     }
   }
 
@@ -1762,6 +1791,11 @@ export const useUiStore = defineStore('ui', () => {
       setWorkspaceWindowRoutePath(routeWindowId, routePath)
       setWorkspaceWindowRouteQuery(routeWindowId, normalizedQuery)
       setWorkspaceWindowRouteHash(routeWindowId, routeHash)
+      return
+    }
+
+    if (tab === 'acp') {
+      openWorkspaceWindow(tab, { activate: true, path: routePath, query: normalizedQuery, hash: routeHash })
       return
     }
 

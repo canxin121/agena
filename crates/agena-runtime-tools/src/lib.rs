@@ -21,6 +21,7 @@ pub use fs_broker::{
 pub mod media_input;
 mod monitor;
 mod process_output;
+mod profile_skills;
 mod project_instructions;
 pub use project_instructions::{
     ClaudeInstructionSettings, claude_project_settings_paths, claude_settings_paths,
@@ -31,7 +32,9 @@ pub mod shell_sandbox;
 mod terminal;
 pub mod tool;
 
-pub use terminal::{TerminalOwner, TerminalRead, TerminalRegistry, TerminalStartParams};
+pub use terminal::{
+    TerminalOwner, TerminalRead, TerminalRegistry, TerminalStartParams, display_terminal_contents,
+};
 
 pub use atomic_file::{
     atomic_create_file, atomic_replace_file, atomic_replace_file_with_check, atomic_write_file,

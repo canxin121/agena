@@ -179,12 +179,124 @@ export function sessionStateNeedsAttention(state: SessionState | null | undefine
   )
 }
 
+export type ExternalAgent = string
+
+export type ExternalAgentCatalogEntry = {
+  id: ExternalAgent
+  name: string
+  builtin: boolean
+  command: string
+  args?: string[]
+  available?: boolean
+}
+
+export const externalAgentLabels: Record<string, string> = {
+  antigravity: 'Antigravity',
+  'claude-code': 'Claude Code',
+}
+
+export function formatExternalAgentLabel(
+  agent: ExternalAgent,
+  catalog?: readonly ExternalAgentCatalogEntry[],
+): string {
+  return catalog?.find((entry) => entry.id === agent)?.name || externalAgentLabels[agent] || agent
+}
+
+export type ExternalAgentOptions = {
+  selection: Record<string, string | undefined>
+  preview_commands?: ExternalAgentCommand[]
+  options: {
+    id: string
+    kind: string
+    name: string
+    description?: string
+    category?: string
+    type?: 'select' | 'boolean'
+    current_value: string
+    choices: { value: string; name: string; description?: string }[]
+  }[]
+}
+
+export type ExternalAgentCommand = {
+  name: string
+  description: string
+  argument_hint?: string | null
+  skill?: boolean
+  skill_inline?: boolean
+  skill_path?: string | null
+}
+
+export type ExternalAgentMessage = {
+  id: string
+  role: string
+  text: string
+  sender_id?: string
+  recipient_id?: string
+}
+
+export type ExternalAgentSuggestion = {
+  prompt: (
+    | { type: 'text'; text: string }
+    | { type: 'resource_link'; uri: string; name: string; mimeType?: string; size?: number }
+  )[]
+}
+
+export type ExternalAgentWorkItem = {
+  cancel_id: string
+  kind: 'tool_call' | 'terminal' | 'subagent' | 'async_task'
+  session_id: string
+  target_id: string
+  title?: string
+}
+
+export type ExternalAgentAuthStatus = {
+  state: 'authenticated' | 'unauthenticated' | 'not_required' | 'unknown'
+  accounts?: {
+    label: string
+    active: boolean
+    description?: string
+    name?: string
+    email?: string
+    organization?: string
+  }[]
+}
+
+export type ExternalAgentDetails = {
+  cost?: { amount: number; currency: string }
+  notices?: { severity: string; title: string; description?: string; session_id?: string }[]
+  compactions?: { id: string; status: string; summary?: string; error?: string }[]
+  subagents?: Record<string, {
+    parent_id: string
+    title?: string
+    description?: string
+    state?: string
+    stop_reason?: string
+    error?: string
+    cwd?: string
+    additional_directories?: string[]
+    messages?: ExternalAgentMessage[]
+  }>
+  messages?: ExternalAgentMessage[]
+  suggestions?: ExternalAgentSuggestion[]
+  terminals?: {
+    id: string
+    session_id: string
+    command?: string
+    cwd?: string
+    output?: string
+    exited: boolean
+    exit_code?: number
+    signal?: string
+  }[]
+}
+
 export type Session = {
   id: string
   title?: string
   // Agena fields (kept on the open signature as well; listed for docs).
   state?: SessionState
   relation_kind?: SessionRelationKind
+  external_agent?: ExternalAgent
   favorite?: boolean
   pinned?: boolean
   version?: number
@@ -324,6 +436,10 @@ export type SessionUsage = {
   last_cache_input_tokens?: number | null
   /** last_cache_read_tokens / last_cache_input_tokens (0.0–1.0). */
   last_cache_hit_rate?: number | null
+  /** Prompt tokens read from cache by the preceding completed request. */
+  previous_cache_read_tokens?: number | null
+  /** Significant drop in cached prompt tokens between consecutive requests. */
+  cache_reuse_drop_tokens?: number | null
 }
 
 // ---------------------------------------------------------------------------

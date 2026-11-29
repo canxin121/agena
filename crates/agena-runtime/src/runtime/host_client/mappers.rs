@@ -68,6 +68,22 @@ pub(super) fn render_tool_descriptor(
     }
 }
 
+pub(super) fn tool_script_can_invoke(tool: &agena_plugin_host::registry::RegisteredTool) -> bool {
+    use agena_plugin_sdk::{ToolStreamingMode, ToolTag};
+
+    // Delegations share the originating transcript call. Interactive and
+    // streamed results, UI cards, and long-lived processes need to own theirs.
+    let plugin = tool.plugin_full_name();
+    plugin != agena_bundled_plugins::tool::tool_script_plugin_id()
+        && plugin != agena_bundled_plugins::tool::inline_ui_plugin_id()
+        && tool.definition().runtime.streaming == ToolStreamingMode::Buffered
+        && !tool.effective_tags().iter().any(|tag| match tag {
+            ToolTag::Interactive | ToolTag::Agent => true,
+            ToolTag::Custom(tag) => tag == "background",
+            _ => false,
+        })
+}
+
 pub(super) fn join_monitor_command(command: &[String]) -> Result<String, PluginError> {
     if command.is_empty() {
         return Err(PluginError::invalid_params(
@@ -96,6 +112,7 @@ pub(super) fn ask_user_tool_input(req: AskUserRequest) -> Result<AskUserToolInpu
                     .collect(),
                 multiple: question.multiple,
                 allow_custom: question.allow_custom,
+                optional: false,
             })
             .collect();
         let input = AskUserToolInput {
@@ -131,6 +148,7 @@ pub(super) fn ask_user_tool_input(req: AskUserRequest) -> Result<AskUserToolInpu
             options,
             multiple: false,
             allow_custom: req.allow_free_text,
+            optional: false,
         }],
     };
     AskUserToolInput::parse_input(
@@ -159,6 +177,7 @@ pub(super) fn session_resource_from_session(
         version: session.version,
         relation_kind: session.relation_kind,
         lifecycle_state: session.lifecycle_state,
+        external_agent: session.external_agent.clone(),
         state: agena_session_api::resource::SessionState::default(),
         source_cutoff_seq_global: None,
         source_message_id: None,

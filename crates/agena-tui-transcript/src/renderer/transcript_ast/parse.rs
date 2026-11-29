@@ -98,7 +98,9 @@ fn parse_sanitized_markdown(markdown: &str) -> Vec<MarkdownBlock> {
     let arena = Arena::new();
     let options = markdown_options();
     let protected_display_math = protect_multiline_display_math(markdown);
-    let protected_markdown = protect_inline_math_table_pipes(protected_display_math.as_ref());
+    let protected_file_links =
+        agena_tui::markdown::protect_file_link_destinations(protected_display_math.as_ref());
+    let protected_markdown = protect_inline_math_table_pipes(protected_file_links.as_ref());
     let root = parse_document(&arena, protected_markdown.as_ref(), &options);
     let source_lines = markdown.lines().collect::<Vec<_>>();
     let mut previous_end_line = 0_usize;

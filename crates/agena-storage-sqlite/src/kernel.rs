@@ -26,6 +26,7 @@ mod branches;
 
 mod commands;
 mod content;
+mod external_agent;
 
 mod control_snapshot;
 
@@ -67,10 +68,34 @@ mod usage;
 const MAX_PENDING_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CONTENT_PENDING_BYTES: usize = 14 * 1024 * 1024;
 const MAX_COMMAND_BYTES: usize = 1024 * 1024;
+const MAX_ACP_IMPORT_COMMAND_BYTES: usize = MAX_EXTERNAL_AGENT_HISTORY_METADATA_BYTES + 128 * 1024;
 const MAX_BATCH_COMMANDS: usize = 64;
 const MAX_BATCH_BYTES: usize = 512 * 1024;
 
 type Reply = Result<CommitReceipt<Mutation>>;
+
+#[derive(Default)]
+struct AcpImportDigest {
+    hash: Sha256,
+    bytes: usize,
+}
+
+impl std::io::Write for AcpImportDigest {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.bytes + bytes.len() + 512 > MAX_ACP_IMPORT_COMMAND_BYTES {
+            return Err(std::io::Error::other(
+                "ACP history exceeds the import byte limit",
+            ));
+        }
+        self.hash.update(bytes);
+        self.bytes += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 struct Pending {
     request: RequestId,
@@ -80,6 +105,7 @@ struct Pending {
     response: oneshot::Sender<Reply>,
     _permit: OwnedSemaphorePermit,
     _retention_read: Option<OwnedSemaphorePermit>,
+    _bulk_import: Option<OwnedSemaphorePermit>,
 }
 
 struct Backend {
@@ -102,6 +128,7 @@ struct Backend {
     snapshot_opens: Arc<Semaphore>,
     exports: archive::Exports,
     imports: Arc<Semaphore>,
+    acp_views: bool,
     storage_inventory: session_storage::InventoryCache,
 }
 
@@ -152,10 +179,69 @@ pub struct SqliteKernel {
 /// data directory for this baseline.
 pub async fn open_kernel_runtime(url: &str) -> Result<SqliteKernel> {
     let database = KernelDatabase::open(url).await.map_err(storage)?;
-    compose_kernel_runtime(database).await
+    compose_kernel_runtime(database, false).await
 }
 
-async fn compose_kernel_runtime(database: KernelDatabase) -> Result<SqliteKernel> {
+/// A process-local runtime for live ACP views. A new ID range on restart keeps
+/// obsolete clients from opening an unrelated view with the same numeric ID.
+pub async fn open_acp_kernel() -> Result<SqliteKernel> {
+    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+
+    let database = KernelDatabase::open("sqlite::memory:")
+        .await
+        .map_err(storage)?;
+    let kernel = compose_kernel_runtime(database, true).await?;
+    let epoch = (uuid::Uuid::new_v4().as_u128() as i64) & ((1 << 30) - 1);
+    let first = agena_domain::ACP_SESSION_ID_START + (epoch << 22);
+    kernel
+        .database
+        .execute(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "INSERT INTO sqlite_sequence(name, seq)
+             VALUES('agena_sessions', ?1),('agena_entries', ?1)",
+            [first.into()],
+        ))
+        .await
+        .map_err(storage)?;
+    Ok(kernel)
+}
+
+impl SqliteKernel {
+    pub async fn acp_view(
+        &self,
+        workspace: i64,
+        agent: agena_domain::ExternalAgent,
+        link: &ExternalAgentLink,
+    ) -> Result<Option<SessionId>> {
+        let mut connection = self
+            .reader_database
+            .get_sqlite_connection_pool()
+            .acquire()
+            .await
+            .map_err(sql_error)?;
+        external_agent::existing_link(&mut connection, workspace, agent, link).await
+    }
+
+    /// Reflect the existing project identity in the ACP kernel so foreign keys
+    /// and workspace permission scopes use the same ID as the instance.
+    pub async fn register_acp_workspace(&self, id: i64, path: &str) -> Result<()> {
+        use sea_orm::{ConnectionTrait, DbBackend, Statement};
+
+        self.database
+            .execute(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "INSERT INTO agena_workspaces(id,path,created_at_ms,updated_at_ms)
+                 VALUES(?,?,0,0) ON CONFLICT(id) DO UPDATE SET path=excluded.path
+                 WHERE path!=excluded.path",
+                [id.into(), path.into()],
+            ))
+            .await
+            .map_err(storage)?;
+        Ok(())
+    }
+}
+
+async fn compose_kernel_runtime(database: KernelDatabase, acp_views: bool) -> Result<SqliteKernel> {
     let writer = database.writer.clone();
     let reader = database.reader.clone();
     let workspaces = Arc::new(crate::SeaWorkspaceRepository::with_reader(
@@ -181,7 +267,7 @@ async fn compose_kernel_runtime(database: KernelDatabase) -> Result<SqliteKernel
         reader.clone(),
     ));
     let diagnostics = KernelDiagnostics::default();
-    let (ports, maintenance) = compose_database(database, diagnostics.clone()).await?;
+    let (ports, maintenance) = compose_database(database, diagnostics.clone(), acp_views).await?;
     Ok(SqliteKernel {
         database: writer,
         reader_database: reader,
@@ -200,6 +286,7 @@ async fn compose_kernel_runtime(database: KernelDatabase) -> Result<SqliteKernel
 async fn compose_database(
     database: KernelDatabase,
     diagnostics: KernelDiagnostics,
+    acp_views: bool,
 ) -> Result<(KernelPorts, port::KernelMaintenance)> {
     commands::recover(&database.writer).await?;
     let (sender, receiver) = mpsc::channel(1024);
@@ -234,6 +321,7 @@ async fn compose_database(
         snapshot_opens: Arc::new(Semaphore::new(8)),
         exports: archive::Exports::default(),
         imports: Arc::new(Semaphore::new(2)),
+        acp_views,
         storage_inventory: Default::default(),
     });
     let maintenance = port::KernelMaintenance::new(backend.clone());
@@ -246,6 +334,7 @@ async fn compose_database(
         cache,
         history_pins,
         frame_reads,
+        acp_views,
     ));
     Ok((port::session_kernel(backend, epoch), maintenance))
 }
@@ -692,6 +781,52 @@ impl KernelBackend for Backend {
         session: SessionId,
     ) -> Result<ReadView<Option<SessionResumeFacts>>> {
         lifecycle::session_resume_facts(self, session).await
+    }
+    async fn recent_usage_rounds(
+        &self,
+        session: SessionId,
+        limit: usize,
+    ) -> Result<ReadView<Vec<ProviderRoundView>>> {
+        self.cache.ensure_open()?;
+        let _read = self
+            .control_reads
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| KernelError::Busy)?;
+        let limit = limit.clamp(1, 8) as i64;
+        let ids: Vec<i64> = sqlx::query_scalar(
+            "SELECT r.id FROM agena_rounds r JOIN agena_executions e ON e.id=r.execution_id WHERE r.session_id=? AND r.phase!='running' AND json_extract(r.provider_state_json,'$.usage') IS NOT NULL AND (json_extract(r.provider_state_json,'$.usage.request_performance') IS NULL OR json_extract(r.provider_state_json,'$.usage.request_performance.generated_tokens') IS NOT NULL) AND EXISTS(SELECT 1 FROM agena_segment_entries m JOIN agena_session_segments s ON s.segment_id=m.segment_id WHERE s.session_id=? AND m.entry_id=e.message_id AND m.ordinal>=s.first_ordinal AND m.ordinal<s.end_ordinal) ORDER BY r.id DESC LIMIT ?",
+        )
+        .bind(session.get())
+        .bind(session.get())
+        .bind(limit)
+        .fetch_all(self.reader.get_sqlite_connection_pool())
+        .await
+        .map_err(sql_error)?;
+        let mut rounds = Vec::with_capacity(ids.len());
+        if ids.is_empty() {
+            let mut conn = self
+                .reader
+                .get_sqlite_connection_pool()
+                .acquire()
+                .await
+                .map_err(storage)?;
+            reads::metadata(&mut conn, session).await?;
+        } else {
+            for id in ids {
+                rounds.push(
+                    reads::round(
+                        self.reader.get_sqlite_connection_pool(),
+                        session,
+                        RoundId::try_from(id).map_err(storage)?,
+                        self.live.diagnostics(),
+                    )
+                    .await?,
+                );
+            }
+        }
+        let bytes = modeled_read_bytes(&rounds)?;
+        self.wrap_read(session, rounds, bytes)
     }
     async fn configuration(&self, session: SessionId) -> Result<ReadView<SessionConfiguration>> {
         self.cached_read(
@@ -1430,6 +1565,28 @@ impl KernelBackend for Backend {
         let bytes = modeled_read_bytes(&value)?;
         self.wrap_read(session, value, bytes)
     }
+    async fn external_agent_fork_points(
+        &self,
+        session: SessionId,
+        link: &ExternalAgentLink,
+        message: Option<EntryId>,
+    ) -> Result<Vec<(ExternalAgentForkCursor, String)>> {
+        let mut tx = self
+            .reader
+            .get_sqlite_connection_pool()
+            .begin()
+            .await
+            .map_err(sql_error)?;
+        if lifecycle::configuration(&mut tx, session)
+            .await?
+            .native_session_link()
+            .as_ref()
+            != Some(link)
+        {
+            return Ok(Vec::new());
+        }
+        external_agent::fork_points(&mut tx, session, link, message).await
+    }
     async fn has_failure_notice(
         &self,
         session: SessionId,
@@ -1459,6 +1616,30 @@ impl KernelBackend for Backend {
         receiver.await.map_err(|_| KernelError::Closed)?
     }
     async fn commit(&self, request: RequestId, command: Command) -> Reply {
+        let _bulk_import = if let Command::ImportExternalAgent { turns, .. } = &command {
+            if !self.acp_views {
+                return Err(invalid("native history requires an in-memory ACP view"));
+            }
+            let media_bytes = turns
+                .iter()
+                .flat_map(ExternalAgentHistoryTurn::blobs)
+                .fold(0_usize, |total, blob| {
+                    total.saturating_add(blob.bytes.len())
+                });
+            if media_bytes > MAX_EXTERNAL_AGENT_HISTORY_MEDIA_BYTES {
+                return Err(invalid("ACP history exceeds the 8 MiB attachment limit"));
+            }
+            // Admit one bounded projection per bulk slot independently of
+            // the regular command queue's byte budget.
+            Some(
+                self.imports
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| KernelError::Busy)?,
+            )
+        } else {
+            None
+        };
         let _retention_read = if matches!(command, Command::PruneContent { .. }) {
             Some(
                 self.frame_reads
@@ -1469,8 +1650,13 @@ impl KernelBackend for Backend {
         } else {
             None
         };
-        let (digest, bytes) = if let Command::AppendActivityOutput { chunks, .. } = &command {
-            activity_output::command_admission(&command, chunks)?
+        let (digest, bytes, queue_charge) = if _bulk_import.is_some() {
+            let mut encoded = AcpImportDigest::default();
+            serde_json::to_writer(&mut encoded, &command).map_err(invalid)?;
+            (encoded.hash.finalize().into(), encoded.bytes + 512, 512)
+        } else if let Command::AppendActivityOutput { chunks, .. } = &command {
+            let (digest, bytes) = activity_output::command_admission(&command, chunks)?;
+            (digest, bytes, bytes)
         } else {
             let encoded = blobs::command_bytes(&command)?;
             let bytes = encoded.len() + 512;
@@ -1479,12 +1665,12 @@ impl KernelBackend for Backend {
                     "command exceeds 1 MiB; large output needs a content stream",
                 ));
             }
-            (Sha256::digest(&encoded).into(), bytes)
+            (Sha256::digest(encoded).into(), bytes, bytes)
         };
         let permit = self
             .budget
             .clone()
-            .try_acquire_many_owned(bytes as u32)
+            .try_acquire_many_owned(queue_charge as u32)
             .map_err(|_| KernelError::Busy)?;
         let (response, receive) = oneshot::channel();
         let pending = Pending {
@@ -1495,6 +1681,7 @@ impl KernelBackend for Backend {
             response,
             _permit: permit,
             _retention_read,
+            _bulk_import,
         };
         self.sender
             .try_send(Work::Command(Box::new(pending)))
@@ -1631,6 +1818,14 @@ impl KernelBackend for Backend {
         let bytes = modeled_read_bytes(&value)?;
         self.wrap_read(session, value, bytes)
     }
+    async fn transcript_page(
+        &self,
+        session: SessionId,
+        position: TranscriptPosition,
+        limit: usize,
+    ) -> Result<ReadView<TranscriptPage>> {
+        history_views::transcript_page(self, session, position, limit).await
+    }
     async fn history_by_ids(
         &self,
         session: SessionId,
@@ -1706,6 +1901,7 @@ async fn writer(
     cache: Arc<read_cache::ReadCache>,
     history_pins: Arc<snapshots::Pins>,
     frame_reads: Arc<Semaphore>,
+    acp_views: bool,
 ) {
     let mut shutdown = Vec::new();
     let mut carry = None;
@@ -1884,6 +2080,13 @@ async fn writer(
                     receiver.close();
                     cache.close();
                     live.fail_closed("history snapshot collection outcome is unknown");
+                } else if acp_views && result.is_ok() {
+                    if let Err(error) =
+                        session_storage::collect_acp_views(&database, &feed, &cache, &blob_pins)
+                            .await
+                    {
+                        tracing::warn!(%error, "ephemeral ACP view collection failed");
+                    }
                 }
                 let _ = response.send(result);
                 continue;
@@ -1977,17 +2180,18 @@ async fn writer(
                 continue;
             }
         };
+        let bulk = first._bulk_import.is_some();
         let mut bytes = first.bytes;
         let mut batch = vec![first];
         // A short bounded collection window permits real group commit while
         // keeping send/cancel/interaction latency independent of providers.
         tokio::time::sleep(Duration::from_millis(1)).await;
-        while batch.len() < MAX_BATCH_COMMANDS && bytes < MAX_BATCH_BYTES {
+        while !bulk && batch.len() < MAX_BATCH_COMMANDS && bytes < MAX_BATCH_BYTES {
             let Ok(next) = receiver.try_recv() else {
                 break;
             };
             let next = match next {
-                Work::Command(next) => *next,
+                Work::Command(next) if next._bulk_import.is_none() => *next,
                 other => {
                     // Never batch across an append or another FIFO boundary.
                     carry = Some(other);
@@ -2200,17 +2404,21 @@ async fn commit_batch(
             }
         })
         .collect::<Vec<_>>();
-    // Agent settlement updates the child and a different session's mailbox in
-    // one transaction. A reset makes both observers take a consistent snapshot.
-    let agent_handoff = batch.iter().zip(&results).any(|(pending, result)| {
+    // These commands can change another view in the same transaction.
+    let scope_reset = batch.iter().zip(&results).any(|(pending, result)| {
         matches!(
             pending.command,
-            Command::FinishAgent { .. } | Command::DetachGlobal { .. }
+            Command::FinishAgent { .. }
+                | Command::DetachGlobal { .. }
+                | Command::ImportExternalAgent {
+                    replace_view: Some(_),
+                    ..
+                }
         ) && result
             .as_ref()
             .is_ok_and(|r| r.position.sequence == sequence)
     });
-    let shared_family = if agent_handoff {
+    let shared_family = if scope_reset {
         true
     } else if shared_entries.is_empty() && shared_sessions.is_empty() {
         false
@@ -2431,6 +2639,7 @@ fn aborted_batch(
 fn previous_list_session(command: &Command) -> Option<SessionId> {
     Some(match command {
         Command::CreateConfigured { .. }
+        | Command::ImportExternalAgent { .. }
         | Command::CreateGlobal { .. }
         | Command::CreateSession { .. }
         | Command::CreateSeededAgent { .. }
@@ -2441,10 +2650,12 @@ fn previous_list_session(command: &Command) -> Option<SessionId> {
             return None;
         }
         Command::PresentInteraction { session, .. }
+        | Command::SetExternalAgentInput { session, .. }
         | Command::DetachGlobal { session, .. }
         | Command::Configure { session, .. }
         | Command::RegisterWorkingDirectory { session, .. }
         | Command::RemoveWorkingDirectory { session, .. }
+        | Command::DetachExternalAgent { session, .. }
         | Command::RecoverChannelAuthority { session, .. }
         | Command::FinishAgent { session, .. }
         | Command::Withdraw { session, .. }
@@ -2476,11 +2687,14 @@ fn previous_list_session(command: &Command) -> Option<SessionId> {
         | Command::Reply { session, .. }
         | Command::PrepareBlob { session, .. }
         | Command::PinBlob { session, .. }
+        | Command::RefreshIdleExternalAgentState { session, .. }
+        | Command::UpdateExternalAgentCursor { session, .. }
         | Command::PruneContent { session, .. } => *session,
         Command::Notice { scope, .. }
         | Command::RecordCompaction { scope, .. }
         | Command::BeginRound { scope, .. }
-        | Command::BeginCurrentRound { scope }
+        | Command::BeginCurrentRound { scope, .. }
+        | Command::RecordExternalAgentState { scope, .. }
         | Command::BeginCompactionRound { scope, .. }
         | Command::FinishRound { scope, .. }
         | Command::CommitCompaction { scope, .. }
@@ -2489,6 +2703,8 @@ fn previous_list_session(command: &Command) -> Option<SessionId> {
         | Command::RequestInteraction { scope, .. }
         | Command::OpenText { scope, .. }
         | Command::OpenEvents { scope, .. }
+        | Command::BindExternalAgentLink { scope, .. }
+        | Command::RecordExternalAgentPromptDelivery { scope, .. }
         | Command::BeginActivity { scope, .. }
         | Command::BeginPluginCommandActivity { scope, .. }
         | Command::CompleteTool { scope, .. }
@@ -2500,6 +2716,7 @@ fn previous_list_session(command: &Command) -> Option<SessionId> {
             scope.session
         }
         Command::SealContent { scope, .. } => scope.session(),
+        Command::WriteAssistantDocument { target, .. } => target.session(),
         Command::PinSnapshotBlob { snapshot, .. } => snapshot.session,
         Command::WriteBlob { lease, .. } | Command::ReadyBlob { lease, .. } => lease.session,
     })
@@ -2559,8 +2776,16 @@ pub(super) async fn list_state(
 
 fn change_target(command: &Command, mutation: &Mutation) -> (SessionId, ChangeKind) {
     match command {
+        Command::RefreshIdleExternalAgentState { session, .. }
+        | Command::UpdateExternalAgentCursor { session, .. } => {
+            (*session, ChangeKind::ExternalAgentState)
+        }
+        Command::RecordExternalAgentState { scope, .. } => {
+            (scope.session, ChangeKind::ExternalAgentState)
+        }
         Command::RecordCompaction { scope, .. } => (scope.session, ChangeKind::Round),
         Command::CreateConfigured { .. }
+        | Command::ImportExternalAgent { .. }
         | Command::CreateGlobal { .. }
         | Command::CreateSession { .. } => match mutation {
             Mutation::Session(metadata) => (metadata.id, ChangeKind::Metadata),
@@ -2570,7 +2795,8 @@ fn change_target(command: &Command, mutation: &Mutation) -> (SessionId, ChangeKi
             Mutation::Session(metadata) => (metadata.id, ChangeKind::Metadata),
             _ => unreachable!("validated local Bot session result"),
         },
-        Command::PresentInteraction { session, .. } => (*session, ChangeKind::Interaction),
+        Command::PresentInteraction { session, .. }
+        | Command::SetExternalAgentInput { session, .. } => (*session, ChangeKind::Interaction),
         Command::Fork { session, .. }
         | Command::CreateSeededAgent {
             parent: session, ..
@@ -2588,6 +2814,7 @@ fn change_target(command: &Command, mutation: &Mutation) -> (SessionId, ChangeKi
         Command::Withdraw { session, .. }
         | Command::Truncate { session, .. }
         | Command::Clear { session, .. }
+        | Command::DetachExternalAgent { session, .. }
         | Command::DeleteSession { session, .. }
         | Command::CancelNext { session, .. }
         | Command::ConsumeDelivery { session, .. } => (*session, ChangeKind::Membership),
@@ -2621,7 +2848,7 @@ fn change_target(command: &Command, mutation: &Mutation) -> (SessionId, ChangeKi
         | Command::ClearQueued { session }
         | Command::Retry { session, .. } => (*session, ChangeKind::Execution),
         Command::BeginRound { scope, .. }
-        | Command::BeginCurrentRound { scope }
+        | Command::BeginCurrentRound { scope, .. }
         | Command::BeginCompactionRound { scope, .. }
         | Command::FinishRound { scope, .. } => (scope.session, ChangeKind::Round),
         Command::CommitCompaction { scope, .. } => (scope.session, ChangeKind::Membership),
@@ -2637,6 +2864,18 @@ fn change_target(command: &Command, mutation: &Mutation) -> (SessionId, ChangeKi
             },
         ),
         Command::OpenEvents { scope, .. } => (scope.session, ChangeKind::Content),
+        Command::WriteAssistantDocument { target, update, .. } => (
+            target.session(),
+            if update.previous.is_some() {
+                ChangeKind::Content
+            } else {
+                ChangeKind::Membership
+            },
+        ),
+        Command::BindExternalAgentLink { scope, .. }
+        | Command::RecordExternalAgentPromptDelivery { scope, .. } => {
+            (scope.session, ChangeKind::ExternalAgentState)
+        }
         Command::SealContent { scope, .. } => (scope.session(), ChangeKind::Content),
         Command::BeginActivity { scope, .. } => (scope.session, ChangeKind::Activity),
         Command::BeginPluginCommandActivity { scope, .. } => (scope.session, ChangeKind::Membership),
@@ -2777,6 +3016,7 @@ async fn entry_changes(
     match command {
         Command::Fork { .. }
         | Command::CreateSeededAgent { .. }
+        | Command::ImportExternalAgent { .. }
         | Command::Withdraw { .. }
         | Command::Truncate { .. }
         | Command::Clear { .. }

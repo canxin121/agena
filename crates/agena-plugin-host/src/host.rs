@@ -698,6 +698,7 @@ fn tool_hook_context(
     workspace_root: Option<String>,
 ) -> HostCallbackContext {
     HostCallbackContext {
+        mcp_app: None,
         caller: None,
         plugin_id: Some(plugin.key().to_string()),
         session_id,
@@ -711,7 +712,6 @@ fn tool_hook_context(
         authority_token: None,
         http_binding_id: None,
         sandbox_enabled: None,
-        mcp_app: None,
         plugin_command: None,
     }
 }

@@ -62,6 +62,11 @@ impl SessionManager {
         session: i64,
         call: i64,
     ) -> Result<(ToolHandle, Arc<RunControl>), AppError> {
+        let live = self.live_tool_scope(session, call)?;
+        Ok((live.tool, live.control))
+    }
+
+    fn live_tool_scope(&self, session: i64, call: i64) -> Result<LiveTool, AppError> {
         let live = self
             .tools
             .lock()
@@ -71,10 +76,10 @@ impl SessionManager {
             .ok_or_else(|| {
                 AppError::Config("the host callback has no active tool authority".into())
             })?;
-        if live.control.cancel.is_cancelled() {
+        if live.cancel.is_cancelled() {
             return Err(AppError::Cancelled);
         }
-        Ok((live.tool, live.control))
+        Ok(live)
     }
     pub async fn require_host_invocation_permission(
         &self,
@@ -94,14 +99,19 @@ impl SessionManager {
                 .await
                 .map_err(tool_error);
         }
-        let (tool, control) = self.live_tool(session, call)?;
+        let LiveTool {
+            tool,
+            control,
+            cancel,
+            ..
+        } = self.live_tool_scope(session, call)?;
         let state = control.state.clone();
         let context = self.execution_context_value(session_id(session)?).await?;
         let executor = state
             .executor
             .for_session_context_async(&context)
             .await
-            .with_cancellation_token(Some(control.cancel.clone()));
+            .with_cancellation_token(Some(cancel));
         self.authorize_tool(
             &tool,
             PermissionInvocation {
@@ -147,9 +157,7 @@ impl SessionManager {
             ));
         }
         let rules = self
-            .kernel_runtime
-            .permissions
-            .resolve(&key, session, workspace)
+            .permission_rule_rows(Some(&key), session, workspace)
             .await
             .map_err(|error| AppError::Internal(error.to_string()))?;
         let rules = rules
@@ -199,6 +207,18 @@ impl SessionManager {
     ) -> Result<(), AppError> {
         self.require_host_network_check(session, call, move |executor| async move {
             executor.network_permission_check_async(&target).await
+        })
+        .await
+    }
+
+    pub async fn require_host_instance_config_read(
+        &self,
+        session: i64,
+        call: i64,
+        path: std::path::PathBuf,
+    ) -> Result<(), AppError> {
+        self.require_host_permission(session, call, move |executor| async move {
+            Ok(executor.instance_config_read_permission_check(&path))
         })
         .await
     }
@@ -277,7 +297,12 @@ impl SessionManager {
                 .authorize_session_scoped_checks(session, &executor, vec![check])
                 .await;
         }
-        let (tool, control) = self.live_tool(session, call)?;
+        let LiveTool {
+            tool,
+            control,
+            cancel,
+            ..
+        } = self.live_tool_scope(session, call)?;
         let state = control.state.clone();
         let context = self
             .execution_context_for_execution(session_id(session)?, &state, Some(control.execution))
@@ -285,7 +310,7 @@ impl SessionManager {
         let executor = state
             .executor
             .for_session_resource_context(&context)
-            .with_cancellation_token(Some(control.cancel.clone()));
+            .with_cancellation_token(Some(cancel));
         let executor = self
             .sandbox_executor_for_session(&executor, session)
             .await
@@ -335,7 +360,12 @@ impl SessionManager {
         input: crate::part::AskUserToolInput,
         cancellation: Option<CancellationToken>,
     ) -> Result<AskUserResponse, AppError> {
-        let (tool, control) = self.live_tool(session, call)?;
+        let LiveTool {
+            tool,
+            control,
+            cancel,
+            ..
+        } = self.live_tool_scope(session, call)?;
         let configuration = self
             .kernel()
             .reader
@@ -349,9 +379,10 @@ impl SessionManager {
                 ),
             ));
         }
-        if cancellation
-            .as_ref()
-            .is_some_and(CancellationToken::is_cancelled)
+        if cancel.is_cancelled()
+            || cancellation
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
         {
             return Ok(AskUserResponse {
                 cancelled: true,
@@ -369,11 +400,35 @@ impl SessionManager {
             result
         };
         let command = request_key("host-input", &format!("{session}:{call}:{sequence}"));
+        let combined = cancellation.map(|extra| {
+            let child = cancel.child_token();
+            let linked = child.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = extra.cancelled() => linked.cancel(),
+                    _ = linked.cancelled() => {}
+                }
+            });
+            child
+        });
+        let withdrawal = combined.as_ref().unwrap_or(&cancel);
+        self.request_input_for_tool(&tool, &control, command, input, Some(withdrawal))
+            .await
+    }
+
+    pub(super) async fn request_input_for_tool(
+        &self,
+        tool: &ToolHandle,
+        control: &RunControl,
+        command: RequestId,
+        input: crate::part::AskUserToolInput,
+        withdrawal: Option<&CancellationToken>,
+    ) -> Result<AskUserResponse, AppError> {
         let timeout =
             Duration::from_millis(input.auto_resolution_ms.unwrap_or(600_000).min(86_400_000));
         let request = UserInputRequest {
             request_id: command.to_string(),
-            session_id: Some(session),
+            session_id: Some(control.session.get()),
             title: input.title,
             body_markdown: input.body_markdown,
             kind: input.kind.into(),
@@ -391,18 +446,19 @@ impl SessionManager {
             .map_err(kernel_error)?
             .value;
         control.phase(agena_domain::ExecutionPhase::AwaitingInteraction);
-        let wait = tokio::time::timeout(
-            timeout,
-            self.wait_interaction(control.session, id, Some(&control.cancel)),
-        );
-        let decision = if let Some(cancellation) = cancellation {
-            tokio::select! {
-                biased;
-                _ = cancellation.cancelled() => None,
-                result = wait => Some(result),
+        let withdrawn = async {
+            match withdrawal {
+                Some(token) => token.cancelled().await,
+                None => std::future::pending().await,
             }
-        } else {
-            Some(wait.await)
+        };
+        let decision = tokio::select! {
+            biased;
+            () = withdrawn => None,
+            result = tokio::time::timeout(
+                timeout,
+                self.wait_interaction(control.session, id, Some(&control.cancel)),
+            ) => Some(result),
         };
         control.phase(agena_domain::ExecutionPhase::ExecutingTools);
         let decision = match decision {
@@ -483,7 +539,12 @@ impl SessionManager {
                 .await
                 .map_err(tool_error);
         }
-        let (tool, control) = self.live_tool(session, call)?;
+        let LiveTool {
+            tool,
+            control,
+            cancel,
+            ..
+        } = self.live_tool_scope(session, call)?;
         let key = session_id(session)?;
         let state = if run_mod_hooks {
             control.state.clone()
@@ -497,7 +558,7 @@ impl SessionManager {
             .executor
             .for_session_context_async(&context)
             .await
-            .with_cancellation_token(Some(control.cancel.clone()));
+            .with_cancellation_token(Some(cancel));
         let manager = self.clone();
         let authorizer = executor.clone();
         let authority_tool = tool.clone();
@@ -525,7 +586,7 @@ impl SessionManager {
             .prepare_shell_invocation(&prepared.invocation, session, call)
             .await
             .map_err(tool_error)?;
-        self.authorize_tool(
+        agena_async::permission_wait::waiting(self.authorize_tool(
             &tool,
             PermissionInvocation {
                 tool: &invocation,
@@ -535,7 +596,7 @@ impl SessionManager {
             &executor,
             &control,
             &state,
-        )
+        ))
         .await
         .map_err(tool_error)?;
         let executor = self
@@ -620,6 +681,17 @@ impl crate::SessionToolExecutionService for SessionManager {
         Some(self.mcp_app_views.clone())
     }
 
+    async fn execute_authorized_session_tool(
+        &self,
+        id: i64,
+        invocation: ToolInvocation,
+    ) -> Result<agena_tool::ToolExecutionSummary, crate::SessionToolExecutionError> {
+        self.execute_session_scoped_tool(id, invocation)
+            .await
+            .map(|execution| execution.summary())
+            .map_err(|error| crate::SessionToolExecutionError::Execution(error.to_string()))
+    }
+
     async fn execute_mcp_app_tool(
         &self,
         id: i64,
@@ -639,7 +711,6 @@ impl crate::SessionToolExecutionService for SessionManager {
     ) -> agena_mcp_client::McpResult<serde_json::Value> {
         self.sample_from_mcp_app(scope, params, cancellation).await
     }
-
     async fn execute_session_tool(
         &self,
         id: i64,

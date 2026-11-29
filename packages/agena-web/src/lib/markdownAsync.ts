@@ -14,8 +14,9 @@ let sequence = 0
 let streamSequence = 0
 let running: Work | undefined
 const pending = new Map<number, Work>()
-// One expensive Markdown body must not hold every Part's renderer forever.
-const WORK_BUDGET_MS = 250
+// One expensive Markdown body must not hold every Part's renderer forever,
+// while leaving enough headroom for long code-highlighted or KaTeX messages.
+const WORK_BUDGET_MS = 2000
 const STARTUP_BUDGET_MS = 5000
 let deadline: ReturnType<typeof setTimeout> | undefined
 

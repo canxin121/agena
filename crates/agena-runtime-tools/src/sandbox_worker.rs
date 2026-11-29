@@ -1,4 +1,4 @@
-//! Isolated workers for native filesystem and syntax tools. Parent-side code
+//! Isolated workers for native filesystem tools. Parent-side code
 //! owns approval, cross-process mutation locks and exact-path publication.
 //! Workers receive only the invocation and its resource snapshot, never the
 //! application configuration, model credentials or a live storage handle.
@@ -32,16 +32,10 @@ pub use media::{inspect_media_bytes_with_policy, read_media_with_policy};
 const WORKER_ARGUMENT: &str = "--agena-tool-worker";
 const MAX_TRANSFER: usize = 96 * 1024 * 1024;
 const MAX_FILE: usize = 16 * 1024 * 1024;
-const MAX_NOTEBOOK_FILE: usize = 32 * 1024 * 1024;
 const MAX_TRANSACTION: usize = 64 * 1024 * 1024;
 static WORKERS: agena_async::BlockingPool = agena_async::BlockingPool::new(8);
 
-pub type BundledWorker = fn(
-    &str,
-    Value,
-    &Path,
-    Option<agena_tool::path_filter::PathPredicate>,
-) -> agena_plugin_sdk::Result<ToolInvokeOutput>;
+pub type BundledWorker = fn(&str, Value, &Path) -> agena_plugin_sdk::Result<ToolInvokeOutput>;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -57,8 +51,15 @@ struct Request {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum Response {
-    Ok { result: ToolInvokeOutput },
-    Error { message: String },
+    Ok {
+        result: ToolInvokeOutput,
+    },
+    PolicyDenied {
+        denial: agena_domain::PolicyDeniedResult,
+    },
+    Error {
+        message: String,
+    },
 }
 
 #[derive(Clone)]
@@ -83,13 +84,8 @@ fn required_string<'a>(input: &'a Value, name: &str) -> Result<&'a str, ToolErro
 fn path_field(operation: &str) -> &'static str {
     match operation {
         "read" => "file_path",
-        "notebook.read" | "notebook.edit" => "notebook_path",
         _ => "path",
     }
-}
-
-fn notebook_edit(operation: &str) -> bool {
-    matches!(operation, "notebook.edit" | "notebook.edit_cell")
 }
 
 pub(crate) fn plan(
@@ -109,12 +105,6 @@ pub(crate) fn plan(
         ("fs", "replace") => "fs.replace",
         ("fs", "read_many") => "fs.read_many",
         ("fs", "stat") => "fs.stat",
-        ("code", "search_ast") => "code.search_ast",
-        ("code", "syntax_tree") => "code.syntax_tree",
-        ("code", "rewrite_ast") => "code.rewrite_ast",
-        ("notebook", "read") => "notebook.read",
-        ("notebook", "edit") => "notebook.edit",
-        ("notebook", "edit_cell") => "notebook.edit_cell",
         _ => return Ok(None),
     };
     let mut input = Value::from(invocation.input.clone());
@@ -182,7 +172,7 @@ pub(crate) fn plan(
             let field = path_field(operation);
             let label = match input.get(field).and_then(Value::as_str) {
                 Some(value) if !value.trim().is_empty() => value.to_owned(),
-                _ if matches!(operation, "glob" | "grep" | "code.search_ast") => {
+                _ if matches!(operation, "glob" | "grep") => {
                     if workspace_root.as_os_str().is_empty() {
                         return Err(ToolError::invalid_input(
                             "global search requires a path or folder",
@@ -199,11 +189,7 @@ pub(crate) fn plan(
             let path = resolve(&label)?;
             input[field] = Value::String(path.to_string_lossy().into_owned());
             reads.push(path.clone());
-            if matches!(operation, "fs.write" | "fs.replace")
-                || notebook_edit(operation)
-                || (operation == "code.rewrite_ast"
-                    && input.get("apply").and_then(Value::as_bool).unwrap_or(false))
-            {
+            if matches!(operation, "fs.write" | "fs.replace") {
                 writes.push(path.clone());
             }
             labels.push((label, path));
@@ -273,6 +259,8 @@ pub(crate) async fn read_media(
                 &[],
                 &[],
             )?;
+            let authorized_reads = policy.readonly_paths.clone();
+            let authorized_writes = policy.readwrite_paths.clone();
             let scratch = tempfile::Builder::new()
                 .prefix("agena-media-worker-")
                 .tempdir()?;
@@ -284,8 +272,8 @@ pub(crate) async fn read_media(
                 input: serde_json::json!({"path": target, "expected_sha256": expected_sha256}),
                 workspace_root: executor.workspace_root().to_path_buf(),
                 snapshot: executor.sandbox_permission_snapshot(),
-                read_paths: policy.readonly_paths.clone(),
-                write_paths: policy.readwrite_paths.clone(),
+                read_paths: authorized_reads,
+                write_paths: authorized_writes,
             };
             let result =
                 runtime.block_on(run_worker(&executor, &request, &scratch_path, &policy))?;
@@ -327,11 +315,6 @@ fn execute_locked(
 ) -> Result<ToolInvocationExecution, ToolError> {
     executor.ensure_not_cancelled()?;
     executor.authorize_sandbox_paths(&plan.reads, &plan.writes)?;
-    let max_file = if notebook_edit(&plan.operation) {
-        MAX_NOTEBOOK_FILE
-    } else {
-        MAX_FILE
-    };
     let mut policy =
         crate::shell_sandbox::policy_for_paths(executor, &plan.reads, &plan.writes, &[])?;
     // Kernel mount policies resolve symlinks. Preserve lstat's lexical-link
@@ -392,7 +375,7 @@ fn execute_locked(
             // Keep the same directory object from the initial read through
             // publication and rollback, even if its ambient path is replaced.
             let capability = FileCapability::open(&path, create_parents)?;
-            let (original, permissions) = match capability.read_existing(max_file)? {
+            let (original, permissions) = match capability.read_existing(MAX_FILE)? {
                 Some((bytes, permissions)) => (Some(bytes), Some(permissions)),
                 None => (None, None),
             };
@@ -466,9 +449,9 @@ fn execute_locked(
         // writable directory is mounted; exact publication happens below.
         policy.readonly_paths.clear();
         policy.readwrite_paths = vec![scratch_path.clone()];
-    } else {
-        policy.readwrite_paths.push(scratch_path.clone());
     }
+    let (request_read_paths, request_write_paths) =
+        prepare_worker_request_paths(&mut policy, &scratch_path, !staged.is_empty());
     // Private copies have already passed the host's original-path authority.
     // The worker filter must use their new locations; applying host path rules
     // to random staging names would reject valid workspace-only policies.
@@ -486,13 +469,8 @@ fn execute_locked(
         input: plan.input,
         workspace_root: plan.workspace_root,
         snapshot,
-        read_paths: policy
-            .readonly_paths
-            .iter()
-            .chain(&policy.readwrite_paths)
-            .cloned()
-            .collect(),
-        write_paths: policy.readwrite_paths.clone(),
+        read_paths: request_read_paths,
+        write_paths: request_write_paths,
     };
     let mut response = runtime.block_on(run_worker(executor, &request, &scratch_path, &policy))?;
     executor.ensure_not_cancelled()?;
@@ -502,7 +480,7 @@ fn execute_locked(
         for file in &staged {
             let updated = file
                 .output_capability
-                .read_existing(max_file)?
+                .read_existing(MAX_FILE)?
                 .map(|(bytes, _)| bytes);
             if plan.operation != "apply_patch" && updated.is_none() {
                 return Err(ToolError::invalid_input(
@@ -546,13 +524,7 @@ fn execute_locked(
             .map(|file| file.capability.clone())
             .zip(changes)
             .collect();
-        if notebook_edit(&plan.operation) {
-            // Carry the same trusted notebook limit through the final revision
-            // check and atomic publication, including the original snapshot.
-            crate::fs_broker::commit_with_file_limit(changes, max_file)?;
-        } else {
-            crate::fs_broker::commit(changes)?;
-        }
+        crate::fs_broker::commit(changes)?;
         let mut value = serde_json::to_value(response)
             .map_err(|error| ToolError::invalid_input_error(&error))?;
         for file in &staged {
@@ -568,6 +540,37 @@ fn execute_locked(
             .insert("sandbox_publication".into(), "approved_paths_only".into());
     }
     from_response(response)
+}
+
+fn prepare_worker_request_paths(
+    policy: &mut SandboxPolicy,
+    scratch_path: &Path,
+    staged: bool,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    if staged {
+        return (
+            policy
+                .readonly_paths
+                .iter()
+                .chain(&policy.readwrite_paths)
+                .cloned()
+                .collect(),
+            policy.readwrite_paths.clone(),
+        );
+    }
+    // Capture authorized host paths before mounting the worker's private
+    // scratch directory into the OS sandbox policy. Otherwise the worker's
+    // PathFilter validates `scratch_path` against the user's host policy
+    // (where `external` defaults to `deny`), breaking every read-only tool.
+    let authorized_reads = policy
+        .readonly_paths
+        .iter()
+        .chain(&policy.readwrite_paths)
+        .cloned()
+        .collect();
+    let authorized_writes = policy.readwrite_paths.clone();
+    policy.readwrite_paths.push(scratch_path.to_path_buf());
+    (authorized_reads, authorized_writes)
 }
 
 fn replace_strings(value: &mut Value, source: &str, target: &str) {
@@ -645,7 +648,124 @@ async fn run_worker_request(
         .map_err(|error| ToolError::plugin(format!("invalid sandbox worker response: {error}")))?
     {
         Response::Ok { result } => Ok(result),
+        Response::PolicyDenied { denial } => Err(ToolError::PolicyDenied(Box::new(denial))),
         Response::Error { message } => Err(ToolError::invalid_input(message)),
+    }
+}
+
+fn execute_worker_request(
+    request: Request,
+    bundled: BundledWorker,
+) -> Result<ToolInvokeOutput, ToolError> {
+    let snapshot = request.snapshot.clone();
+    let reads = request.read_paths.clone();
+    let writes = request.write_paths.clone();
+    let filter_workspace = request.workspace_root.clone();
+    let filter = agena_tool::path_filter::PathFilter::<ToolError>::new(move |path| {
+        match snapshot.check_granted_path(AccessKind::Read, path, &reads, &writes) {
+            PermissionDecision::Allow => Ok(()),
+            PermissionDecision::Deny { reason }
+            | PermissionDecision::Ask { reason }
+            | PermissionDecision::Auto { reason } => {
+                let action = agena_domain::PermissionAction::PathAccess {
+                    access_kind: "read".to_owned(),
+                    workspace_root: filter_workspace.to_string_lossy().into_owned(),
+                    target_path: path.to_string_lossy().into_owned(),
+                };
+                Err(ToolError::PolicyDenied(Box::new(
+                    agena_domain::PolicyDeniedResult {
+                        action: action.clone(),
+                        related_actions: Vec::new(),
+                        denied_actions: vec![action],
+                        explanation: reason.clone(),
+                        reason,
+                        source: Some("sandbox_policy".into()),
+                        scope: None,
+                        operator: None,
+                        authority: agena_domain::PermissionAuthorityKind::StaticPolicy,
+                        rule_id: None,
+                        rule_revision_ms: None,
+                        trace: Vec::new(),
+                    },
+                )))
+            }
+        }
+    });
+    let predicate = filter.predicate();
+    let executor = ToolExecutor::new(
+        &request.workspace_root,
+        ExecutionPrincipal::new(
+            PermissionPolicy::allow_all(),
+            ToolPermissionPolicy::allow_all(),
+        ),
+        PluginHost::new_empty(),
+        None,
+        None,
+    )
+    .with_read_path_authorizer(Arc::new({
+        let predicate = predicate.clone();
+        move |path| {
+            if predicate.allows(path) {
+                Ok(())
+            } else {
+                Err(ToolError::invalid_input(format!(
+                    "sandbox read is outside approved paths: {}",
+                    path.display()
+                )))
+            }
+        }
+    }));
+    let result = if request.operation == "media_read" {
+        let path = required_string(&request.input, "path")?;
+        if !predicate.allows(Path::new(path)) {
+            Err(ToolError::invalid_input(
+                "sandbox media path is outside approved reads",
+            ))
+        } else {
+            let prepared = crate::media_input::read_local(
+                Path::new(""),
+                path,
+                request.input.get("expected_sha256").and_then(Value::as_str),
+            )
+            .map_err(ToolError::invalid_input)?;
+            let transfer = crate::media_input::PreparedMediaTransfer::from(prepared);
+            let mut result = ToolInvokeOutput::text("Media prepared in MXC sandbox");
+            result.payload = Some(
+                serde_json::to_value(transfer)
+                    .map_err(|error| ToolError::invalid_input_error(&error))?,
+            );
+            Ok(result)
+        }
+    } else if request.operation == "media_inspect" {
+        media::inspect_in_worker(request.input)
+    } else if matches!(
+        request.operation.as_str(),
+        "read" | "glob" | "grep" | "apply_patch"
+    ) {
+        crate::tool::orchestrator::execute_tool(
+            &executor,
+            &request.operation,
+            request.input,
+            ToolRuntimeContext::default(),
+        )
+        .map(crate::tool::router::tool_execution_to_invoke_output)
+    } else {
+        bundled(&request.operation, request.input, &request.workspace_root)
+            .map_err(ToolError::from_plugin_error)
+    };
+    filter.finish(result)
+}
+
+fn encode_worker_response(result: Result<ToolInvokeOutput, ToolError>) -> Response {
+    match result {
+        Ok(result) => Response::Ok { result },
+        Err(ToolError::PolicyDenied(denial)) => Response::PolicyDenied { denial: *denial },
+        Err(ToolError::InvalidInput { diagnostic, .. }) => Response::Error {
+            message: diagnostic.to_string(),
+        },
+        Err(error) => Response::Error {
+            message: error.to_string(),
+        },
     }
 }
 
@@ -673,7 +793,7 @@ fn from_response(response: ToolInvokeOutput) -> Result<ToolInvocationExecution, 
 
 /// Called by the executable before normal CLI parsing or runtime initialization.
 /// Return None for ordinary invocations. The bundled handler contains only pure
-/// native filesystem/syntax operations, with no model or plugin bootstrap.
+/// native file operations, with no model or plugin bootstrap.
 pub fn try_run_worker(bundled: BundledWorker) -> Option<i32> {
     if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new(WORKER_ARGUMENT)) {
         return None;
@@ -695,92 +815,9 @@ pub fn try_run_worker(bundled: BundledWorker) -> Option<i32> {
             .enable_all()
             .build()?;
         let _guard = runtime.enter();
-        let snapshot = request.snapshot.clone();
-        let reads = request.read_paths.clone();
-        let writes = request.write_paths.clone();
-        let filter = agena_tool::path_filter::PathFilter::<ToolError>::new(move |path| {
-            match snapshot.check_granted_path(AccessKind::Read, path, &reads, &writes) {
-                PermissionDecision::Allow => Ok(()),
-                other => Err(ToolError::invalid_input(format!(
-                    "sandbox read denied for {}: {other:?}",
-                    path.display()
-                ))),
-            }
-        });
-        let predicate = filter.predicate();
-        let executor = ToolExecutor::new(
-            &request.workspace_root,
-            ExecutionPrincipal::new(
-                PermissionPolicy::allow_all(),
-                ToolPermissionPolicy::allow_all(),
-            ),
-            PluginHost::new_empty(),
-            None,
-            None,
-        )
-        .with_read_path_authorizer(Arc::new({
-            let predicate = predicate.clone();
-            move |path| {
-                if predicate.allows(path) {
-                    Ok(())
-                } else {
-                    Err(ToolError::invalid_input(format!(
-                        "sandbox read is outside approved paths: {}",
-                        path.display()
-                    )))
-                }
-            }
-        }));
-        let result = if request.operation == "media_read" {
-            let path = required_string(&request.input, "path")?;
-            if !predicate.allows(Path::new(path)) {
-                return Err(ToolError::invalid_input(
-                    "sandbox media path is outside approved reads",
-                ));
-            }
-            let prepared = crate::media_input::read_local(
-                Path::new(""),
-                path,
-                request.input.get("expected_sha256").and_then(Value::as_str),
-            )
-            .map_err(ToolError::invalid_input)?;
-            let transfer = crate::media_input::PreparedMediaTransfer::from(prepared);
-            let mut result = ToolInvokeOutput::text("Media prepared in MXC sandbox");
-            result.payload = Some(
-                serde_json::to_value(transfer)
-                    .map_err(|error| ToolError::invalid_input_error(&error))?,
-            );
-            Ok(result)
-        } else if request.operation == "media_inspect" {
-            media::inspect_in_worker(request.input)
-        } else if matches!(
-            request.operation.as_str(),
-            "read" | "glob" | "grep" | "apply_patch"
-        ) {
-            crate::tool::orchestrator::execute_tool(
-                &executor,
-                &request.operation,
-                request.input,
-                ToolRuntimeContext::default(),
-            )
-            .map(crate::tool::router::tool_execution_to_invoke_output)
-        } else {
-            bundled(
-                &request.operation,
-                request.input,
-                &request.workspace_root,
-                Some(predicate),
-            )
-            .map_err(ToolError::from_plugin_error)
-        };
-        filter.finish(result)
+        execute_worker_request(request, bundled)
     })();
-    let response = match result {
-        Ok(result) => Response::Ok { result },
-        Err(error) => Response::Error {
-            message: error.to_string(),
-        },
-    };
+    let response = encode_worker_response(result);
     let result = serde_json::to_writer(std::io::stdout().lock(), &response);
     match result {
         Ok(()) => {
@@ -875,80 +912,6 @@ mod tests {
         assert_eq!(fs::read_to_string(readonly).unwrap(), "unchanged");
     }
 
-    #[cfg(unix)]
-    #[test]
-    #[ignore = "requires AGENA_TEST_SANDBOX_LAUNCHER and native MXC prerequisites"]
-    fn native_notebook_worker_preserves_large_notebooks_and_revision_checks() {
-        use sha2::Digest;
-
-        let launcher = std::env::var_os("AGENA_TEST_SANDBOX_LAUNCHER")
-            .expect("set AGENA_TEST_SANDBOX_LAUNCHER to an existing Agena executable");
-        agena_process::sandbox::configure_launcher(PathBuf::from(launcher)).unwrap();
-        let directory = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(directory.path()).unwrap();
-        let path = root.join("notebook.ipynb");
-        let original = serde_json::to_vec(&serde_json::json!({
-            "nbformat": 4, "nbformat_minor": 5,
-            "metadata": {"large": "x".repeat(17 * 1024 * 1024)},
-            "cells": [{"id": "cell-one", "cell_type": "code", "metadata": {},
-                "source": ["print(1)"], "execution_count": 1,
-                "outputs": [{"output_type": "stream", "name": "stdout", "text": ["1"]}]}]
-        }))
-        .unwrap();
-        assert!(original.len() > MAX_FILE && original.len() < MAX_NOTEBOOK_FILE);
-        fs::write(&path, &original).unwrap();
-        let executor = ToolExecutor::new(
-            &root,
-            ExecutionPrincipal::new(
-                PermissionPolicy::allow_all(),
-                ToolPermissionPolicy::allow_all(),
-            ),
-            PluginHost::new_empty(),
-            None,
-            None,
-        )
-        .with_permission_config(
-            &serde_json::from_value(serde_json::json!({
-                "path": {"workspace":"readonly", "external":"deny",
-                    "rules":{"<workspace>/notebook.ipynb":"readwrite"}},
-                "network":{"default":"deny"}
-            }))
-            .unwrap(),
-        );
-        let plan = Plan {
-            operation: "notebook.edit_cell".into(),
-            input: serde_json::json!({
-                "path":path, "expected_sha256":hex::encode(sha2::Sha256::digest(&original)),
-                "action":"replace", "cell_index":0, "source":"print(2)"
-            }),
-            workspace_root: root,
-            reads: vec![path.clone()],
-            writes: vec![path.clone()],
-            labels: vec![("notebook.ipynb".into(), path.clone())],
-            moves: vec![],
-        };
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(execute(&executor, plan.clone())).unwrap();
-        let updated = fs::read(&path).unwrap();
-        let document: Value = serde_json::from_slice(&updated).unwrap();
-        assert_eq!(
-            document["metadata"]["large"].as_str().unwrap().len(),
-            17 * 1024 * 1024
-        );
-        assert!(
-            document["cells"][0]["outputs"]
-                .as_array()
-                .unwrap()
-                .is_empty()
-        );
-        assert!(document["cells"][0]["execution_count"].is_null());
-        assert!(runtime.block_on(execute(&executor, plan)).is_err());
-        assert_eq!(fs::read(&path).unwrap(), updated);
-    }
-
     #[test]
     fn sandbox_mutation_rechecks_write_before_reading_or_starting_worker() {
         let directory = tempfile::tempdir().unwrap();
@@ -1007,5 +970,212 @@ mod tests {
         assert_eq!(value["diff"], "--- src/a.rs\n+x");
         assert_eq!(value["count"], 2);
         assert_eq!(value["ok"], true);
+    }
+
+    #[test]
+    fn read_only_worker_request_excludes_scratch_path_under_external_deny() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(directory.path()).unwrap();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::create_dir_all(root.join("secret")).unwrap();
+        fs::write(root.join("docs/guide.md"), "# Guide\n").unwrap();
+        fs::write(root.join("secret/token.txt"), "top-secret").unwrap();
+
+        let scratch = tempfile::Builder::new()
+            .prefix("agena-tool-worker-test-")
+            .tempdir()
+            .unwrap();
+        let scratch_path = fs::canonicalize(scratch.path()).unwrap();
+        let scratch_probe = scratch_path.join("probe.txt");
+        fs::write(&scratch_probe, "private").unwrap();
+
+        let permission: agena_domain::PermissionConfig = serde_json::from_value(serde_json::json!({
+            "path": {
+                "workspace": "readwrite",
+                "external": "deny",
+                "rules": {
+                    "<workspace>/secret": "deny"
+                }
+            }
+        }))
+        .unwrap();
+        let executor = ToolExecutor::new(
+            &root,
+            ExecutionPrincipal::new(
+                PermissionPolicy::allow_all(),
+                ToolPermissionPolicy::allow_all(),
+            ),
+            PluginHost::new_empty(),
+            None,
+            None,
+        )
+        .with_permission_config(&permission);
+
+        let mut policy = crate::shell_sandbox::policy_for_paths(
+            &executor,
+            std::slice::from_ref(&root),
+            &[],
+            &[],
+        )
+        .unwrap();
+        policy.private_paths.push(scratch_path.clone());
+        let (request_reads, request_writes) =
+            prepare_worker_request_paths(&mut policy, &scratch_path, false);
+
+        assert!(policy.readwrite_paths.contains(&scratch_path));
+        assert!(!request_reads.contains(&scratch_path));
+        assert!(request_writes.is_empty());
+
+        let snapshot = executor.sandbox_permission_snapshot();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+
+        let unused_bundled: BundledWorker = |_, _, _| {
+            Err(agena_plugin_sdk::PluginError::internal(
+                "unexpected bundled call",
+            ))
+        };
+
+        // 1. Default global permissions (workspace: readwrite, external: deny):
+        //    glob at workspace root must succeed without being tripped by scratch_path.
+        let default_executor = ToolExecutor::new(
+            &root,
+            ExecutionPrincipal::new(
+                PermissionPolicy::allow_all(),
+                ToolPermissionPolicy::allow_all(),
+            ),
+            PluginHost::new_empty(),
+            None,
+            None,
+        )
+        .with_permission_config(&agena_domain::PermissionConfig::global_default());
+        let mut default_policy = crate::shell_sandbox::policy_for_paths(
+            &default_executor,
+            std::slice::from_ref(&root),
+            &[],
+            &[],
+        )
+        .unwrap();
+        default_policy.private_paths.push(scratch_path.clone());
+        let (default_reads, default_writes) =
+            prepare_worker_request_paths(&mut default_policy, &scratch_path, false);
+        assert!(default_policy.readwrite_paths.contains(&scratch_path));
+        assert!(!default_reads.contains(&scratch_path));
+        assert!(default_writes.is_empty());
+
+        let default_glob = Request {
+            operation: "glob".into(),
+            input: serde_json::json!({
+                "pattern": "**/*.md",
+                "path": root,
+            }),
+            workspace_root: root.clone(),
+            snapshot: default_executor.sandbox_permission_snapshot(),
+            read_paths: default_reads,
+            write_paths: default_writes,
+        };
+        let default_glob_output = execute_worker_request(default_glob, unused_bundled).unwrap();
+        assert!(
+            default_glob_output.output_text.contains("guide.md"),
+            "expected guide.md in glob output, got: {}",
+            default_glob_output.output_text
+        );
+
+        // 2. Scoped glob with a sibling denied subtree must succeed inside docs/
+        let glob_request = Request {
+            operation: "glob".into(),
+            input: serde_json::json!({
+                "pattern": "**/*.md",
+                "path": root.join("docs"),
+            }),
+            workspace_root: root.clone(),
+            snapshot: snapshot.clone(),
+            read_paths: request_reads.clone(),
+            write_paths: request_writes.clone(),
+        };
+        let glob_output = execute_worker_request(glob_request, unused_bundled).unwrap();
+        assert!(
+            glob_output.output_text.contains("guide.md"),
+            "expected guide.md in glob output, got: {}",
+            glob_output.output_text
+        );
+
+        // 2. read inside workspace must succeed
+        let read_request = Request {
+            operation: "read".into(),
+            input: serde_json::json!({
+                "file_path": root.join("docs/guide.md"),
+            }),
+            workspace_root: root.clone(),
+            snapshot: snapshot.clone(),
+            read_paths: request_reads.clone(),
+            write_paths: request_writes.clone(),
+        };
+        let read_output = execute_worker_request(read_request, unused_bundled).unwrap();
+        assert!(read_output.output_text.contains("# Guide"));
+
+        // 3. glob hitting a denied subtree fails as clean PolicyDenied (not garbled InvalidInput)
+        let denied_request = Request {
+            operation: "glob".into(),
+            input: serde_json::json!({
+                "pattern": "**/*",
+                "path": root,
+            }),
+            workspace_root: root.clone(),
+            snapshot: snapshot.clone(),
+            read_paths: request_reads.clone(),
+            write_paths: request_writes.clone(),
+        };
+        let denied_err = execute_worker_request(denied_request, unused_bundled).unwrap_err();
+        match &denied_err {
+            ToolError::PolicyDenied(denial) => {
+                assert!(!denial.reason.contains("Deny {"), "{}", denial.reason);
+                assert_eq!(denial.source.as_deref(), Some("sandbox_policy"));
+            }
+            other => panic!("expected PolicyDenied, got {other:?}"),
+        }
+        assert!(matches!(
+            encode_worker_response(Err(denied_err)),
+            Response::PolicyDenied { .. }
+        ));
+
+        // 4. walking private scratch dir is also blocked by the read-only worker filter
+        let scratch_request = Request {
+            operation: "glob".into(),
+            input: serde_json::json!({
+                "pattern": "**/*",
+                "path": scratch_path,
+            }),
+            workspace_root: root.clone(),
+            snapshot: snapshot.clone(),
+            read_paths: request_reads,
+            write_paths: request_writes,
+        };
+        assert!(matches!(
+            execute_worker_request(scratch_request, unused_bundled),
+            Err(ToolError::PolicyDenied(_))
+        ));
+
+        // 5. read_media authorization check passes without scratch_path in write_paths
+        let media_target = root.join("docs/guide.md");
+        let media_policy = crate::shell_sandbox::policy_for_paths(
+            &executor,
+            std::slice::from_ref(&media_target),
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert!(matches!(
+            snapshot.check_granted_path(
+                AccessKind::Read,
+                &media_target,
+                &media_policy.readonly_paths,
+                &media_policy.readwrite_paths,
+            ),
+            PermissionDecision::Allow
+        ));
     }
 }

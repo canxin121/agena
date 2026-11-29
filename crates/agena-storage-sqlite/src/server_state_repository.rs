@@ -85,6 +85,22 @@ impl InstanceStateRepository for ServerStateRepository {
             .map_err(backend_error)?;
         Ok(())
     }
+
+    async fn delete_payload(&self, key: &str) -> Result<(), InstanceStateError> {
+        let key = normalize_key(key)?;
+        let _permit = crate::acquire_write_permit(&self.database)
+            .await
+            .map_err(backend_error)?;
+        self.database
+            .execute(Statement::from_sql_and_values(
+                DatabaseBackend::Sqlite,
+                "DELETE FROM agena_server_state WHERE key=?",
+                [key.into()],
+            ))
+            .await
+            .map_err(backend_error)?;
+        Ok(())
+    }
 }
 
 fn normalize_key(key: &str) -> Result<&str, InstanceStateError> {

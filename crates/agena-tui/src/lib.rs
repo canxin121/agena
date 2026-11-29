@@ -31,6 +31,7 @@ pub mod input;
 pub mod keymap;
 pub mod link;
 pub mod main_focus;
+pub mod markdown;
 pub mod model_catalog;
 pub mod model_chooser;
 pub mod path_browser;

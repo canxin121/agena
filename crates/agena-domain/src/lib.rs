@@ -106,6 +106,9 @@ mod user_input_events;
 
 pub mod activity_view;
 pub mod agent_teams;
+mod external_agent;
+mod external_agent_details;
+mod external_agent_lifecycle;
 pub mod mcp_app_tools;
 pub mod mcp_connections;
 pub mod mcp_elicitation;
@@ -118,16 +121,16 @@ pub use access_control::{
 };
 pub use activity::{
     ActivityPayload, ActivityProvenance, ActivityState, CancellationOutcome, CancellationResult,
-    CommandReferenceActivity, ComposerActivity, ComposerDocument, ComposerNode, ErrorActivity,
-    ExecutionTarget, InteractionActivity, NoticeActivity, OperationAuthorization,
-    OperationPermission, ReasoningActivity, ResourceActivity, ResourceDelivery, ResourceKind,
-    ResourceReference, TextArtifactActivity, TextSegmentActivity,
+    ComposerActivity, ComposerDocument, ComposerNode, ErrorActivity, ExecutionTarget,
+    InteractionActivity, NoticeActivity, OperationAuthorization, OperationPermission,
+    ReasoningActivity, ResourceActivity, ResourceDelivery, ResourceKind, ResourceReference,
+    SkillReferenceActivity, TextArtifactActivity, TextSegmentActivity,
 };
 pub use activity_kind::{
-    ACTIVITY_KIND_COMMAND_REFERENCE, ACTIVITY_KIND_ERROR, ACTIVITY_KIND_HOOK,
-    ACTIVITY_KIND_INTERACTION, ACTIVITY_KIND_NOTICE, ACTIVITY_KIND_OPERATION,
-    ACTIVITY_KIND_REASONING, ACTIVITY_KIND_RESOURCE, ACTIVITY_KIND_TEXT, ActivityKind,
-    ActivityKindCategory, ActivityKindId, builtin_activity_kind_defaults, builtin_activity_kinds,
+    ACTIVITY_KIND_ERROR, ACTIVITY_KIND_HOOK, ACTIVITY_KIND_INTERACTION, ACTIVITY_KIND_NOTICE,
+    ACTIVITY_KIND_OPERATION, ACTIVITY_KIND_REASONING, ACTIVITY_KIND_RESOURCE,
+    ACTIVITY_KIND_SKILL_REFERENCE, ACTIVITY_KIND_TEXT, ActivityKind, ActivityKindCategory,
+    ActivityKindId, builtin_activity_kind_defaults, builtin_activity_kinds,
 };
 pub use activity_view::{ActivityView, DeltaMode, PartDocument, RawOutput, RenderDelta, ViewBlock};
 pub use attachment::{
@@ -159,6 +162,32 @@ pub use execution_events::{ExecutionFinishedEvent, ExecutionStartedEvent};
 pub use execution_lifecycle::{ExecutionLifecycle, ExecutionTransitionError};
 pub use execution_selection::ExecutionSelection;
 pub use execution_status::{ExecutionStatus, ExecutionStatusTransitionError};
+pub use external_agent::{
+    ACP_INLINE_ATTACHMENT_PREFIX, ACP_SESSION_ID_START, AcpConfig, EXTERNAL_AGENT_COMMAND_PREFIX,
+    EXTERNAL_AGENT_URL_INPUT_KIND, EXTERNAL_AGENT_URL_OPEN_OPTION, ExternalAgent,
+    ExternalAgentAuth, ExternalAgentAuthAccount, ExternalAgentAuthAction, ExternalAgentAuthFlow,
+    ExternalAgentAuthMethod, ExternalAgentAuthStatus, ExternalAgentCatalogEntry,
+    ExternalAgentCommand, ExternalAgentConfig, ExternalAgentOption, ExternalAgentOptionChange,
+    ExternalAgentOptionKind, ExternalAgentOptionType, ExternalAgentOptionValue,
+    ExternalAgentOptions, ExternalAgentProvider, ExternalAgentProviderTarget,
+    ExternalAgentProviders, ExternalAgentSelection, ResolvedExternalAgent,
+    external_agent_authorization_url, external_agent_command_input, is_acp_session_id,
+    valid_external_agent_id, valid_terminal_environment_name,
+    validate_external_agent_terminal_launch,
+};
+pub use external_agent_details::{
+    ExternalAgentCompaction, ExternalAgentCost, ExternalAgentDetails, ExternalAgentMessage,
+    ExternalAgentNotice, ExternalAgentSubagent, ExternalAgentSuggestion,
+    ExternalAgentSuggestionBlock, ExternalAgentTerminal, ExternalAgentWorkItem,
+    ExternalAgentWorkKind,
+};
+pub use external_agent_lifecycle::{
+    ExternalAgentArchiveFilter, ExternalAgentForkPoint, ExternalAgentHistoryPreview,
+    ExternalAgentHistoryPreviewTurn, ExternalAgentIndexCapabilities, ExternalAgentIndexedSession,
+    ExternalAgentSessionAction, ExternalAgentSessionCapabilities, ExternalAgentSessionInfo,
+    ExternalAgentSessionMetadata, ExternalAgentSessionResult, ExternalAgentWorkspaceAction,
+    ExternalAgentWorkspaceResult,
+};
 pub use finish_reason::{FinishReason, RunAbortReason};
 pub use ids::{
     ActivityId, AssistantReplyId, BlobId, CommandId, ContentEpoch, ContentId, ExecutionId,
@@ -245,8 +274,8 @@ pub use role::Role;
 pub use session_conversation::{ConversationMode, SessionConversation};
 pub use session_cost::{ModelCostBreakdown, SessionCostSummary};
 pub use session_state::{
-    AgentStatus, RewindMode, SessionLifecycleState, SessionRelationKind, SessionStateKind,
-    WorkflowState,
+    AgentAssignment, AgentIsolation, AgentStatus, AgentWorktree, RewindMode, SessionLifecycleState,
+    SessionRelationKind, SessionStateKind, WorkflowState,
 };
 pub use session_summary::{SessionListRequest, SessionSummary};
 pub use session_working_directories::{

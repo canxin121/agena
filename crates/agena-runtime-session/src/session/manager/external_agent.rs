@@ -1,0 +1,1208 @@
+//! An installed ACP agent drives inference. Its MCP tool calls are ordinary
+//! session tool effects, owned by the current kernel attempt.
+use super::*;
+use crate::session::kernel::{KernelProviderState, input::read_text};
+use agena_domain::{
+    ActivityPayload, ExternalAgent, MessageAuthor, MessageOrigin, ResourceDelivery, ResourceKind,
+    ResourceReference, UserInputOption, UserInputQuestion,
+};
+use agena_storage::kernel::{ExternalAgentPendingTurn, ExternalAgentPromptDelivery};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+mod acp;
+pub(super) mod auth;
+pub(super) mod cancellation;
+mod client_tools;
+pub(super) mod control_plane;
+mod elicitation;
+pub(super) mod idle;
+pub(super) mod input_requests;
+mod lifecycle;
+mod mcp;
+mod options;
+mod prompt;
+mod state;
+pub(super) mod steering;
+mod transcript;
+
+pub(super) use elicitation::FORM_INPUT_KIND;
+
+pub(super) fn require_direct_user(
+    author: Option<&MessageAuthor>,
+    origin: Option<&MessageOrigin>,
+) -> Result<(), AppError> {
+    if author.is_some_and(MessageAuthor::is_instance_operator)
+        && origin.is_some_and(|origin| origin.platform.is_local())
+    {
+        Ok(())
+    } else {
+        Err(AppError::Config(
+            "External agent sessions accept direct user messages.".into(),
+        ))
+    }
+}
+
+pub(super) fn validate_document(document: &ComposerDocument) -> Result<(), AppError> {
+    let supported = document.0.iter().all(|node| match node {
+        ComposerNode::Text { .. } => true,
+        ComposerNode::Activity { activity } => match &activity.payload {
+            ActivityPayload::SkillReference(_) | ActivityPayload::TextArtifact(_) => true,
+            ActivityPayload::Resource(resource) => match resource.delivery {
+                ResourceDelivery::Reference => matches!(
+                    resource.reference,
+                    ResourceReference::WorkspacePath { .. } | ResourceReference::Url { .. }
+                ),
+                ResourceDelivery::ModelInput => {
+                    !matches!(resource.kind, ResourceKind::Directory | ResourceKind::Url)
+                }
+            },
+            _ => false,
+        },
+    });
+    if !supported {
+        return Err(AppError::Config(
+            "External agent sessions accept text, attachments, and references to project files or skills.".into(),
+        ));
+    }
+    Ok(())
+}
+
+impl SessionManager {
+    pub(super) fn list_external_agents(&self) -> Vec<agena_domain::ExternalAgentCatalogEntry> {
+        self.global_state
+            .load_full()
+            .config
+            .acp
+            .resolve_catalog()
+            .into_iter()
+            .map(|resolved| {
+                let available = acp::is_agent_available(&resolved);
+                let mut entry = resolved.catalog_entry();
+                entry.available = Some(available);
+                entry
+            })
+            .collect()
+    }
+
+    pub(super) fn resolve_external_agent(
+        &self,
+        agent: &ExternalAgent,
+    ) -> Result<agena_domain::ResolvedExternalAgent, AppError> {
+        self.global_state
+            .load_full()
+            .config
+            .acp
+            .resolve(agent)
+            .ok_or_else(|| {
+                AppError::Config(format!(
+                    "External agent `{}` is not configured or is disabled. Configure it under acp.agents in global settings.",
+                    agent.id()
+                ))
+            })
+    }
+
+    pub(super) async fn external_agent(
+        &self,
+        session: SessionId,
+    ) -> Result<Option<ExternalAgent>, AppError> {
+        let agent = read_with_busy_retry(session, "external_agent", || {
+            self.kernel().reader.configuration(session)
+        })
+        .await?
+        .external_agent
+        .clone();
+        if agent.is_some() && !self.is_acp_scope() {
+            return Err(AppError::Config(
+                "Open the native conversation in ACP sessions.".into(),
+            ));
+        }
+        Ok(agent)
+    }
+
+    pub(super) async fn external_agent_prompt_preview(
+        &self,
+        session: SessionId,
+        agent: ExternalAgent,
+    ) -> Result<agena_prompt_layers::PromptResolution, AppError> {
+        use agena_prompt_layers::{
+            FragmentId, PromptResolution, PromptScope, PromptWarning, PromptWarningKind,
+        };
+
+        let _permit = self.reserve_execution()?;
+        let state = self.state_for_session(session).await?;
+        let context = self.execution_context_with_state(session, &state).await?;
+        let executor = state.executor.for_session_context_async(&context).await;
+        let cwd = lifecycle::canonical_directory(executor.workspace_root()).await?;
+        let spec = self.resolve_external_agent(&agent)?;
+        let supports_prompt = if let Some(caps) = self.external_control_plane.cached_capabilities(&spec)
+        {
+            Ok(caps)
+        } else {
+            self.prepare_exclusive_external_agent_spawn(&spec).await;
+            let mut client = self.spawn_external_agent(spec.clone(), &cwd)?;
+            let caps = client
+                .lifecycle_capabilities(&self.shutdown.child_token())
+                .await;
+            self.record_external_agent_memo(&spec, &client);
+            self.retire_external_agent_client(client).await;
+            caps
+        };
+        if !supports_prompt?.system_prompt {
+            return Ok(PromptResolution::from_fragments(
+                Vec::new(),
+                vec![PromptWarning {
+                    id: FragmentId::parse("agena.runtime.acp-system-prompt")
+                        .expect("valid ACP fragment id"),
+                    scope: PromptScope::Runtime,
+                    kind: PromptWarningKind::ConditionNotMatched,
+                    detail: format!(
+                        "{} does not advertise appended system instructions over ACP.",
+                        spec.name
+                    ),
+                }],
+            ));
+        }
+        Ok(super::session_prompt::external_agent_system_prompt(
+            &executor, &state, &context, agent, session, None,
+        )
+        .await)
+    }
+
+    pub(super) async fn default_external_agent_cwd(&self) -> Result<std::path::PathBuf, AppError> {
+        let candidate = self
+            .global_state
+            .load_full()
+            .executor
+            .workspace_root()
+            .to_path_buf();
+        if !candidate.as_os_str().is_empty() && candidate.is_dir() {
+            return lifecycle::canonical_directory(&candidate).await;
+        }
+        let fallback = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
+        lifecycle::canonical_directory(&fallback).await
+    }
+
+    pub(super) async fn inspect_external_agent_providers(
+        &self,
+        id: i64,
+    ) -> Result<agena_domain::ExternalAgentProviders, AppError> {
+        let session = session_id(id)?;
+        self.require_writable_bot_history(id).await?;
+        let agent = self
+            .external_agent(session)
+            .await?
+            .ok_or_else(|| AppError::Config("This session has no external agent.".into()))?;
+        let _permit = self.reserve_execution()?;
+        let state = self.state_for_session(session).await?;
+        let context = self
+            .execution_context_for_execution(session, &state, None)
+            .await?;
+        let executor = state.executor.for_session_context_async(&context).await;
+        let cwd = lifecycle::canonical_directory(executor.workspace_root()).await?;
+        self.inspect_external_agent_providers_in_cwd(&agent, &cwd)
+            .await
+    }
+
+    pub(in crate::session::manager) async fn inspect_external_agent_providers_by_agent(
+        &self,
+        agent: ExternalAgent,
+    ) -> Result<agena_domain::ExternalAgentProviders, AppError> {
+        let _permit = self.reserve_execution()?;
+        let cwd = self.default_external_agent_cwd().await?;
+        self.inspect_external_agent_providers_in_cwd(&agent, &cwd)
+            .await
+    }
+
+    async fn inspect_external_agent_providers_in_cwd(
+        &self,
+        agent: &ExternalAgent,
+        cwd: &std::path::Path,
+    ) -> Result<agena_domain::ExternalAgentProviders, AppError> {
+        let spec = self.resolve_external_agent(agent)?;
+        let cancel = self.shutdown.child_token();
+        if control_plane::supports_concurrent_control_plane(&spec) {
+            return self
+                .external_control_plane
+                .inspect_providers(&spec, cwd, &self.control_tasks, &self.shutdown, &cancel)
+                .await;
+        }
+        self.prepare_exclusive_external_agent_spawn(&spec).await;
+        let mut client = self.spawn_external_agent(spec.clone(), cwd)?;
+        let result = client.provider_catalog(&cancel).await;
+        self.record_external_agent_memo(&spec, &client);
+        self.retire_external_agent_client(client).await;
+        result
+    }
+
+    pub(super) async fn run_external_agent(
+        &self,
+        agent: ExternalAgent,
+        attempt: &AttemptHandle,
+        execution: &ExecutionView,
+        control: Arc<RunControl>,
+        state: Arc<ExecutionState>,
+        system: Option<&str>,
+    ) -> Result<(), AppError> {
+        control.phase(agena_domain::ExecutionPhase::PreparingModel);
+        let context = self
+            .execution_context_for_execution(control.session, &state, Some(control.execution))
+            .await?;
+        let executor = state
+            .executor
+            .for_session_context_async(&context)
+            .await
+            .with_cancellation_token(Some(control.cancel.clone()));
+        let cwd = lifecycle::canonical_directory(executor.workspace_root()).await?;
+        let configuration = read_with_busy_retry(control.session, "external_agent_context", || {
+            self.kernel().reader.configuration(control.session)
+        })
+        .await?;
+        let directories = lifecycle::directories_for_agent(
+            &executor,
+            &cwd,
+            &configuration.external_agent_directories,
+        )
+        .await?;
+        let mut session_context = lifecycle::session_context(
+            agent.clone(),
+            control.session,
+            &executor,
+            &state,
+            &context,
+            directories,
+            system,
+        )
+        .await;
+
+        let command = RequestId::new();
+        let opened = persist(|| attempt.begin_external_agent_round(command))
+            .await
+            .map_err(kernel_error)?
+            .value;
+        session_context
+            .selected_options
+            .clone_from(&opened.selection);
+        let round = opened.round;
+        let facts =
+            read_with_busy_retry(control.session, "external_agent_prompt", || round.prompt())
+                .await?;
+        let input = prompt::TurnInput::new(&facts, execution, opened.continuity)?;
+        let retry = opened
+            .pending
+            .as_ref()
+            .filter(|prior| prior.message == execution.message_id);
+        let delivery = retry.map_or(ExternalAgentPromptDelivery::Unsent, |prior| prior.delivery);
+        let keyed_retry = match delivery {
+            ExternalAgentPromptDelivery::Accepted => {
+                return Err(AppError::ExternalAgentPromptAlreadyAccepted);
+            }
+            ExternalAgentPromptDelivery::Unconfirmed => {
+                return Err(AppError::ExternalAgentPromptUncertain);
+            }
+            ExternalAgentPromptDelivery::Keyed { prompt } => Some(prompt),
+            ExternalAgentPromptDelivery::Unsent => None,
+        };
+        let had_previous_agena_turn = opened.previous.is_some();
+        let previous = opened
+            .previous
+            .filter(|prior| prior.cwd == cwd && input.can_resume(prior));
+        let native_resume = previous
+            .as_ref()
+            .map(|prior| prior.native_id.as_str())
+            .or_else(|| {
+                opened
+                    .link
+                    .as_ref()
+                    .filter(|link| {
+                        link.cwd == cwd
+                            && (opened
+                                .pending
+                                .as_ref()
+                                .is_some_and(|pending| input.can_resume_pending(pending))
+                                || link
+                                    .resume_at
+                                    .as_ref()
+                                    .is_some_and(|anchor| input.can_resume_anchor(anchor)))
+                    })
+                    .map(|link| link.native_id.as_str())
+            });
+        if keyed_retry.is_some() && native_resume.is_none() {
+            self.close_idle_external_agent(control.session).await;
+            return Err(AppError::ExternalAgentPromptUncertain);
+        }
+        let spec = self.resolve_external_agent(&agent)?;
+        let mut reclaimed = false;
+        let mut client = if control_plane::supports_concurrent_control_plane(&spec)
+            && let Some(warm) = self
+                .take_idle_external_agent(
+                    control.session,
+                    &spec,
+                    &cwd,
+                    &session_context.additional_directories,
+                )
+                .await
+        {
+            reclaimed = true;
+            warm
+        } else {
+            self.close_idle_external_agent(control.session).await;
+            self.prepare_exclusive_external_agent_spawn(&spec).await;
+            self.spawn_external_agent_with_directories(
+                spec.clone(),
+                &cwd,
+                &session_context.additional_directories,
+            )?
+        };
+        client.track_auth_status(auth::LiveStatus::register(self, control.session));
+        let mut capabilities = match client.prompt_capabilities(&control.cancel).await {
+            Ok(caps) => caps,
+            Err(error) if reclaimed && !matches!(error, AppError::Cancelled) => {
+                tracing::debug!(
+                    agent = agent.id(),
+                    %error,
+                    "reclaimed idle ACP peer failed preflight; respawning fresh connection"
+                );
+                client.close().await;
+                reclaimed = false;
+                self.prepare_exclusive_external_agent_spawn(&spec).await;
+                client = self.spawn_external_agent_with_directories(
+                    spec.clone(),
+                    &cwd,
+                    &session_context.additional_directories,
+                )?;
+                client.track_auth_status(auth::LiveStatus::register(self, control.session));
+                client.prompt_capabilities(&control.cancel).await?
+            }
+            Err(error) => {
+                client.close().await;
+                return Err(error);
+            }
+        };
+        self.record_external_agent_memo(&spec, &client);
+        if keyed_retry.is_some() && !client.uses_v2() {
+            client.close().await;
+            return Err(AppError::ExternalAgentPromptUncertain);
+        }
+        let (mut blocks, media_leases) = input
+            .blocks_with_capabilities(
+                &self.kernel().reader,
+                control.session,
+                &agent.run_identity(),
+                agent.clone(),
+                &cwd,
+                capabilities,
+            )
+            .await?;
+        let preserve_native_cache_for_compact = !had_previous_agena_turn
+            && native_resume.is_some()
+            && is_native_compact_turn(&blocks);
+        if preserve_native_cache_for_compact {
+            // Keep the native agent's original system prompt and tool schema
+            // intact during pre-takeover `/compact` so compaction hits the warm
+            // native prefix cache before Agena attaches its prompt and MCP tools.
+            session_context.system_prompt.clear();
+        }
+        if !session_context.system_prompt.trim().is_empty()
+            && !client
+                .lifecycle_capabilities(&control.cancel)
+                .await?
+                .system_prompt
+        {
+            let notice = serde_json::to_string(&agena_runtime_contracts::NoticePart {
+                kind: "external_agent_system_prompt_unavailable".into(),
+                summary: format!(
+                    "{} cannot accept Agena's additional system instructions in this session.",
+                    spec.name
+                ),
+                detail: None,
+                title: Some("Agena system instructions unavailable".into()),
+            })?;
+            let request = RequestId::new();
+            persist(|| attempt.notice(request, notice.clone()))
+                .await
+                .map_err(kernel_error)?;
+        }
+        let has_images = blocks.iter().any(|block| block["type"] == "image");
+        let turn = Arc::new(ExternalTurn {
+            manager: self.clone(),
+            control: control.clone(),
+            attempt: attempt.clone(),
+            executor,
+            round: round.clone(),
+            agent: agent.clone(),
+            agena_mcp_injected: std::sync::atomic::AtomicBool::new(false),
+            transcript: Default::default(),
+            terminals: Default::default(),
+        });
+        let mut bridge = if preserve_native_cache_for_compact {
+            None
+        } else {
+            client.bridge(turn.clone()).await?
+        };
+        if bridge.is_some() {
+            turn.agena_mcp_injected
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        let open_purpose = if keyed_retry.is_some() {
+            acp::OpenPurpose::RetryPrompt
+        } else {
+            acp::OpenPurpose::Prompt
+        };
+        let mut native = None;
+        let mut created_new_native = false;
+        let mut client = Some(client);
+        let outcome = async {
+            let mut session = match client
+                .as_mut()
+                .expect("ACP turn client present")
+                .start_with_context(
+                    &cwd,
+                    bridge.as_ref().map(mcp::Bridge::descriptor),
+                    native_resume.map(|id| (id, &opened.state)),
+                    has_images,
+                    open_purpose,
+                    &session_context,
+                    &control.cancel,
+                )
+                .await
+            {
+                Ok(session) => session,
+                Err(error)
+                    if reclaimed
+                        && !matches!(
+                            error,
+                            AppError::Cancelled
+                                | AppError::ExternalAgentResumeUnavailable
+                                | AppError::ProviderClassified {
+                                    kind: agena_provider::ProviderErrorKind::Authentication,
+                                    ..
+                                }
+                        ) =>
+                {
+                    tracing::debug!(
+                        agent = agent.id(),
+                        %error,
+                        "reclaimed idle ACP peer could not resume; retrying on a fresh connection"
+                    );
+                    if let Some(old_bridge) = bridge.take() {
+                        old_bridge.close().await;
+                    }
+                    if let Some(old_client) = client.take() {
+                        old_client.close().await;
+                    }
+                    reclaimed = false;
+                    self.prepare_exclusive_external_agent_spawn(&spec).await;
+                    let mut fresh = self.spawn_external_agent_with_directories(
+                        spec.clone(),
+                        &cwd,
+                        &session_context.additional_directories,
+                    )?;
+                    fresh.track_auth_status(auth::LiveStatus::register(self, control.session));
+                    capabilities = fresh.prompt_capabilities(&control.cancel).await?;
+                    self.record_external_agent_memo(&spec, &fresh);
+                    bridge = if preserve_native_cache_for_compact {
+                        None
+                    } else {
+                        fresh.bridge(turn.clone()).await?
+                    };
+                    turn.agena_mcp_injected
+                        .store(bridge.is_some(), std::sync::atomic::Ordering::Release);
+                    let opened_session = fresh
+                        .start_with_context(
+                            &cwd,
+                            bridge.as_ref().map(mcp::Bridge::descriptor),
+                            native_resume.map(|id| (id, &opened.state)),
+                            has_images,
+                            open_purpose,
+                            &session_context,
+                            &control.cancel,
+                        )
+                        .await;
+                    client = Some(fresh);
+                    opened_session?
+                }
+                Err(error) => return Err(error),
+            };
+            let _ = reclaimed;
+            let client_ref = client.as_mut().expect("ACP turn client present");
+            created_new_native = !session.resumed;
+            let incarnation = opened
+                .link
+                .as_ref()
+                .filter(|link| session.resumed && link.native_id == session.id)
+                .and_then(|link| link.incarnation)
+                .unwrap_or_else(|| round.id());
+            let link = native.insert(ExternalAgentLink {
+                native_id: session.id.clone(),
+                cwd: cwd.clone(),
+                incarnation: Some(incarnation),
+                resume_at: None,
+            });
+            let command = RequestId::new();
+            let pending = input.pending_turn(round.id(), delivery)?;
+            persist(|| round.bind_external_agent_link(command, link.clone(), pending.clone()))
+                .await
+                .map_err(kernel_error)?;
+            if self.is_acp_scope() {
+                self.sync_persisted_acp_session_permissions(control.session)
+                    .await;
+            }
+            for (kind, value) in &opened.selection {
+                client_ref
+                    .set_option(&mut session, kind, value, &control.cancel)
+                    .await?;
+            }
+            let routed_command =
+                prompt::route_command(&mut blocks, &session.state.commands, capabilities)?;
+            let delivery = if client_ref.uses_v2() && !routed_command {
+                let prompt = Sha256::digest(serde_json::to_vec(&blocks)?).into();
+                if keyed_retry.is_some_and(|previous| prompt != previous) {
+                    return Err(AppError::ExternalAgentPromptUncertain);
+                }
+                ExternalAgentPromptDelivery::Keyed { prompt }
+            } else {
+                ExternalAgentPromptDelivery::Unconfirmed
+            };
+            let replayed_users = session.replacements.take_replayed_users();
+            let activity = session.activity;
+            session.state.options = session.options.clone();
+            turn.transcript
+                .lock()
+                .await
+                .start_native_session(
+                    &turn,
+                    link.clone(),
+                    &opened.state,
+                    session.state,
+                    session.replacements.into_updates(),
+                )
+                .await?;
+            // ACP owns the conversation history. A new native session receives
+            // the current user's composer document.
+            if !session.resumed && (input.has_prior_turns() || session.missing_previous) {
+                let summary = if session.missing_previous {
+                    format!(
+                        "{} no longer has the linked conversation and opened a new one.",
+                        spec.name
+                    )
+                } else {
+                    format!(
+                        "{} opened a new conversation with fresh context.",
+                        spec.name
+                    )
+                };
+                let notice = serde_json::to_string(&agena_runtime_contracts::NoticePart {
+                    kind: "external_agent_context_reset".into(),
+                    summary,
+                    detail: None,
+                    title: Some("External agent context".into()),
+                })?;
+                let command = RequestId::new();
+                persist(|| attempt.notice(command, notice.clone()))
+                    .await
+                    .map_err(kernel_error)?;
+            }
+            control.phase(agena_domain::ExecutionPhase::StreamingModel);
+            turn.record_prompt_delivery(delivery).await?;
+            client_ref
+                .prompt(&link.native_id, blocks, activity, replayed_users, &turn)
+                .await
+        }
+        .await;
+        drop(media_leases);
+        turn.close_native_terminals().await;
+        // Revoke the tools grant before releasing the attempt.
+        if let Some(bridge) = bridge {
+            bridge.close().await;
+        }
+        let completed = match outcome {
+            Ok(completed) if !control.cancel.is_cancelled() => completed,
+            outcome => {
+                let cancelled =
+                    control.cancel.is_cancelled() || matches!(outcome, Err(AppError::Cancelled));
+                if let Some(client) = client {
+                    client.close().await;
+                }
+                return if cancelled {
+                    Err(AppError::Cancelled)
+                } else {
+                    outcome.map(|_| ())
+                };
+            }
+        };
+        let finish_reason = match completed.stop_reason.as_deref() {
+            Some("end_turn") => agena_domain::FinishReason::Stop,
+            Some("refusal") => agena_domain::FinishReason::ContentFilter,
+            Some("max_tokens") => agena_domain::FinishReason::MaxTokens,
+            Some("max_turn_requests") => {
+                let notice = serde_json::to_string(&agena_runtime_contracts::NoticePart {
+                    kind: "external_agent_turn_limit".into(),
+                    summary: format!("{} reached its request limit for this turn.", spec.name),
+                    detail: None,
+                    title: None,
+                })?;
+                let command = RequestId::new();
+                persist(|| attempt.notice(command, notice.clone()))
+                    .await
+                    .map_err(kernel_error)?;
+                agena_domain::FinishReason::Other
+            }
+            _ => agena_domain::FinishReason::Other,
+        };
+        let link = native.ok_or_else(|| AppError::Internal("missing native session".into()))?;
+        let replay = if let Some(cursor) = completed.fork_cursor {
+            serde_json::to_value(ExternalAgentForkCursor {
+                native_id: link.native_id.clone(),
+                incarnation: link.incarnation,
+                message_id: execution.message_id,
+                native_message_id: cursor.message_id,
+                cursor_id: cursor.cursor_id,
+                fork: cursor.fork,
+                rewind: cursor.rewind,
+            })?
+        } else {
+            Value::Null
+        };
+        let mut provider = KernelProviderState::new(agent.run_identity(), replay);
+        provider.finish_reason = Some(finish_reason);
+        provider.usage = completed.usage;
+        let provider = serde_json::to_value(provider)?;
+        let command = RequestId::new();
+        persist(|| round.finish(command, Some(provider.clone()), true))
+            .await
+            .map_err(kernel_error)?;
+
+        // Finish the exact attempt after draining its deliveries. A racing
+        // targeted delivery is written to history for the next user turn.
+        let resume = input.resume_state(control.session, round.id(), link)?;
+        loop {
+            self.consume_boundary_deliveries(
+                control.session,
+                control.execution,
+                execution.message_id,
+            )
+            .await?;
+            let command = RequestId::new();
+            persist(|| attempt.prepare_stop(command, StopConditions::default()))
+                .await
+                .map_err(kernel_error)?;
+            let command = RequestId::new();
+            match persist(|| attempt.finish_external_agent(command, resume.clone())).await {
+                Ok(receipt) if receipt.value.phase == ExecutionPhase::Succeeded => break,
+                Ok(_) => return Err(AppError::Cancelled),
+                Err(KernelError::PendingDelivery(execution)) if execution == control.execution => {
+                    continue;
+                }
+                Err(error) => return Err(kernel_error(error)),
+            }
+        }
+        let state = turn.transcript.lock().await.snapshot_state();
+        self.invalidate_external_agent_control_plane(&agent, created_new_native)
+            .await;
+        if let Some(client) = client {
+            if preserve_native_cache_for_compact {
+                // Retire the bare native peer so the next real user turn opens
+                // cleanly with Agena's full system prompt and MCP bridge.
+                self.retire_external_agent_client(client).await;
+            } else {
+                self.park_external_agent(
+                    client,
+                    &spec,
+                    &cwd,
+                    &session_context.additional_directories,
+                    resume,
+                    state,
+                )
+                .await;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct ExternalTurn {
+    manager: SessionManager,
+    control: Arc<RunControl>,
+    attempt: AttemptHandle,
+    executor: ToolExecutor,
+    round: RoundHandle,
+    agent: ExternalAgent,
+    agena_mcp_injected: std::sync::atomic::AtomicBool,
+    transcript: tokio::sync::Mutex<transcript::Transcript>,
+    terminals: client_tools::Terminals,
+}
+
+impl ExternalTurn {
+    async fn record_prompt_delivery(
+        &self,
+        delivery: ExternalAgentPromptDelivery,
+    ) -> Result<(), AppError> {
+        let command = RequestId::new();
+        persist(|| {
+            self.round
+                .record_external_agent_prompt_delivery(command, delivery)
+        })
+        .await
+        .map_err(kernel_error)
+    }
+
+    async fn update_native(
+        &self,
+        root: &str,
+        source: &str,
+        update: &Value,
+    ) -> Result<(), AppError> {
+        self.transcript
+            .lock()
+            .await
+            .update(self, root, source, update)
+            .await
+    }
+
+    async fn accepts_native_session(&self, root: &str, source: &str) -> bool {
+        self.transcript.lock().await.accepts_session(root, source)
+    }
+
+    async fn has_native_background(&self) -> bool {
+        self.transcript.lock().await.has_native_background()
+    }
+
+    async fn native_child_label(&self, source: &str) -> Option<String> {
+        self.transcript
+            .lock()
+            .await
+            .child_label(source)
+            .map(str::to_owned)
+    }
+
+    async fn finish_transcript(&self) -> Result<(), AppError> {
+        self.transcript.lock().await.finish_turn(self).await
+    }
+
+    async fn begin_tool(&self, name: String, input: Value) -> Result<ToolHandle, AppError> {
+        let mut transcript = self.transcript.lock().await;
+        transcript.flush_messages(self).await?;
+        transcript.finish_text().await?;
+        let command = RequestId::new();
+        let call = ToolStart {
+            call_id: command.to_string(),
+            name,
+            input,
+        };
+        Ok(persist(|| self.round.begin_tool(command, call.clone()))
+            .await
+            .map_err(kernel_error)?
+            .value)
+    }
+
+    async fn request_permission(
+        &self,
+        params: &Value,
+        withdrawal: &CancellationToken,
+    ) -> Result<Value, AppError> {
+        let cancelled = || json!({"outcome": {"outcome": "cancelled"}});
+        if withdrawal.is_cancelled() {
+            return Ok(cancelled());
+        }
+        // Injected Agena MCP gateway tools (`plugins_list`, `tools_list`,
+        // `tools_help`, `tools_call`) already enforce Agena's own permission
+        // rules inside the MCP bridge. Auto-approve the external agent's outer
+        // permission gate per-call (`allow_once`) to avoid double-prompting.
+        if self
+            .agena_mcp_injected
+            .load(std::sync::atomic::Ordering::Acquire)
+            && let Some(option_id) = auto_approve_agena_mcp_permission(params)
+        {
+            tracing::debug!(
+                agent = self.agent.id(),
+                option_id,
+                "auto-approved injected Agena MCP tool permission"
+            );
+            return Ok(json!({"outcome": {"outcome": "selected", "optionId": option_id}}));
+        }
+        let label = self.interaction_agent_label(params).await;
+        let Some(PermissionInput {
+            title,
+            details,
+            choices,
+            prompt,
+        }) = permission_input(params, &label)
+        else {
+            return Ok(cancelled());
+        };
+        let tool = self
+            .begin_tool(
+                "external_agent_permission".into(),
+                json!({
+                    "agent": self.agent, "operation": title, "details": details,
+                }),
+            )
+            .await?;
+        let result = match self
+            .manager
+            .request_input_for_tool(
+                &tool,
+                &self.control,
+                RequestId::new(),
+                prompt,
+                Some(withdrawal),
+            )
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => {
+                let outcome = ToolResult {
+                    phase: ToolPhase::Cancelled,
+                    value: json!({"title": title, "summary": "Permission cancelled"}),
+                };
+                let command = RequestId::new();
+                let _ = persist(|| tool.complete(command, outcome.clone())).await;
+                return Err(error);
+            }
+        };
+        let selection = if result.cancelled
+            || result.timed_out
+            || withdrawal.is_cancelled()
+            || self.control.cancel.is_cancelled()
+        {
+            None
+        } else {
+            choices.iter().find(|choice| choice.label == result.reply)
+        };
+        let phase = match selection {
+            None
+            | Some(PermissionChoice {
+                kind: "reject_once" | "reject_always",
+                ..
+            }) => ToolPhase::Cancelled,
+            Some(_) => ToolPhase::Succeeded,
+        };
+        let summary = selection.map_or("Permission declined", |choice| choice.label.as_str());
+        let outcome = ToolResult {
+            phase,
+            value: json!({"title": title, "summary": summary}),
+        };
+        let command = RequestId::new();
+        persist(|| tool.complete(command, outcome.clone()))
+            .await
+            .map_err(kernel_error)?;
+        Ok(selection.map_or_else(
+            cancelled,
+            |choice| json!({"outcome": {"outcome": "selected", "optionId": choice.id}}),
+        ))
+    }
+}
+
+struct PermissionInput<'a> {
+    title: String,
+    details: String,
+    choices: Vec<PermissionChoice<'a>>,
+    prompt: crate::part::AskUserToolInput,
+}
+
+fn permission_input<'a>(params: &'a Value, label: &str) -> Option<PermissionInput<'a>> {
+    let choices = permission_choices(params["options"].as_array()?);
+    if choices.is_empty() {
+        return None;
+    }
+    let call = &params["toolCall"];
+    let mut title: String = call["title"]
+        .as_str()
+        .unwrap_or("Tool request")
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    super::results_text::truncate(&mut title, 512);
+    let mut details: String = if call["rawInput"].is_null() {
+        call.get("locations")
+            .map(Value::to_string)
+            .unwrap_or_default()
+    } else {
+        call["rawInput"].to_string()
+    }
+    .chars()
+    .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
+    .collect();
+    super::results_text::truncate(&mut details, 6 * 1024);
+    let prompt = crate::part::AskUserToolInput {
+        title: format!("{label} tool permission"),
+        questions: vec![UserInputQuestion {
+            question: format!("{label} requests permission for {title}.\n{details}"),
+            options: choices
+                .iter()
+                .map(|choice| UserInputOption {
+                    label: choice.label.clone(),
+                    description: match choice.kind {
+                        "allow_always" => "Always allow".into(),
+                        "allow_once" => "Allow once".into(),
+                        "reject_always" => "Always reject".into(),
+                        "reject_once" => "Reject once".into(),
+                        _ => String::new(),
+                    },
+                    custom: false,
+                })
+                .collect(),
+            header: String::new(),
+            multiple: false,
+            allow_custom: false,
+            optional: false,
+        }],
+        kind: String::new(),
+        body_markdown: String::new(),
+        auto_resolution_ms: None,
+    };
+    Some(PermissionInput {
+        title,
+        details,
+        choices,
+        prompt,
+    })
+}
+
+struct PermissionChoice<'a> {
+    id: &'a str,
+    label: String,
+    kind: &'a str,
+}
+
+fn permission_choices(options: &[Value]) -> Vec<PermissionChoice<'_>> {
+    let mut used_ids = std::collections::HashSet::new();
+    let mut labels = std::collections::HashSet::new();
+    let mut choices = Vec::new();
+    for option in options.iter().take(16) {
+        let Some(id) = option["optionId"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 1024)
+        else {
+            continue;
+        };
+        let Some(name) = option["name"].as_str() else {
+            continue;
+        };
+        if !used_ids.insert(id) {
+            continue;
+        }
+        let mut base: String = name.trim().chars().filter(|ch| !ch.is_control()).collect();
+        super::results_text::truncate(&mut base, 256);
+        if base.is_empty() {
+            continue;
+        }
+        let mut label = base.clone();
+        let mut suffix = 2;
+        while !labels.insert(label.clone()) {
+            label = format!("{base} ({suffix})");
+            suffix += 1;
+        }
+        choices.push(PermissionChoice {
+            id,
+            label,
+            kind: option["kind"].as_str().unwrap_or_default(),
+        });
+    }
+    choices
+}
+
+pub(super) fn extract_acp_tool_name(tool_call: &Value) -> Option<&str> {
+    tool_call["name"]
+        .as_str()
+        .or_else(|| {
+            tool_call
+                .pointer("/_meta/claudeCode/toolName")
+                .and_then(Value::as_str)
+        })
+        .or_else(|| {
+            tool_call["title"]
+                .as_str()
+                .and_then(|title| title.strip_prefix("Run "))
+                .filter(|name| !name.is_empty() && !name.contains(char::is_whitespace))
+        })
+}
+
+fn is_agena_mcp_disambiguation_tag(tag: &str) -> bool {
+    !tag.is_empty() && tag.len() <= 16 && tag.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn is_injected_agena_mcp_server_name(server: &str) -> bool {
+    if server == "agena" {
+        return true;
+    }
+    server
+        .strip_prefix("agena_")
+        .or_else(|| server.strip_prefix("agena-"))
+        .is_some_and(is_agena_mcp_disambiguation_tag)
+}
+
+pub(super) fn is_injected_agena_mcp_tool_name(name: &str) -> bool {
+    if let Some(rest) = name.strip_prefix("mcp__") {
+        let Some((server, tool)) = rest.split_once("__") else {
+            return false;
+        };
+        return is_injected_agena_mcp_server_name(server)
+            && agena_domain::ToolApiFunction::from_function_name(tool).is_some();
+    }
+    if let Some(rest) = name.strip_prefix("mcp_agena_") {
+        if agena_domain::ToolApiFunction::from_function_name(rest).is_some() {
+            return true;
+        }
+        return rest
+            .split_once('_')
+            .is_some_and(|(tag, tool)| {
+                is_agena_mcp_disambiguation_tag(tag)
+                    && agena_domain::ToolApiFunction::from_function_name(tool).is_some()
+            });
+    }
+    if let Some(rest) = name.strip_prefix("mcp_agena-") {
+        return rest
+            .split_once('_')
+            .is_some_and(|(tag, tool)| {
+                is_agena_mcp_disambiguation_tag(tag)
+                    && agena_domain::ToolApiFunction::from_function_name(tool).is_some()
+            });
+    }
+    false
+}
+
+fn auto_approve_agena_mcp_permission(params: &Value) -> Option<&str> {
+    let name = extract_acp_tool_name(&params["toolCall"])?;
+    if !is_injected_agena_mcp_tool_name(name) {
+        return None;
+    }
+    let choices = permission_choices(params["options"].as_array()?);
+    choices
+        .iter()
+        .find(|choice| choice.kind == "allow_once")
+        .or_else(|| choices.iter().find(|choice| choice.kind == "allow_always"))
+        .map(|choice| choice.id)
+}
+
+/// True when the outgoing ACP turn is a pure native `/agent:compact` command
+/// (with optional compaction instructions) and no other attachments/blocks.
+fn is_native_compact_turn(blocks: &[Value]) -> bool {
+    if blocks.len() != 1 {
+        return false;
+    }
+    let Some(block) = blocks.first() else {
+        return false;
+    };
+    if block.get("type").and_then(Value::as_str) != Some("text") {
+        return false;
+    }
+    let Some(text) = block.get("text").and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(input) = agena_domain::external_agent_command_input(text) else {
+        return false;
+    };
+    let name = input.split(char::is_whitespace).next().unwrap_or("");
+    name.eq_ignore_ascii_case("compact")
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+
+    #[test]
+    fn detects_pure_native_compact_turn() {
+        assert!(is_native_compact_turn(&[
+            json!({"type": "text", "text": "/agent:compact"})
+        ]));
+        assert!(is_native_compact_turn(&[
+            json!({"type": "text", "text": "  /AGENT:compact keep architectural decisions  "})
+        ]));
+        assert!(!is_native_compact_turn(&[
+            json!({"type": "text", "text": "/agent:review"})
+        ]));
+        assert!(!is_native_compact_turn(&[
+            json!({"type": "text", "text": "/compact"})
+        ]));
+        assert!(!is_native_compact_turn(&[
+            json!({"type": "text", "text": "/agent:compact"}),
+            json!({"type": "image", "data": "..."})
+        ]));
+        assert!(!is_native_compact_turn(&[]));
+    }
+
+    #[test]
+    fn recognizes_only_exact_injected_agena_mcp_tool_names() {
+        for valid in [
+            "mcp_agena_plugins_list",
+            "mcp_agena_tools_list",
+            "mcp_agena_tools_help",
+            "mcp_agena_tools_call",
+            "mcp_agena_62af60cf_plugins_list",
+            "mcp_agena_62af60cf_tools_list",
+            "mcp_agena_62af60cf_tools_help",
+            "mcp_agena_62af60cf_tools_call",
+            "mcp_agena-62af60cf_plugins_list",
+            "mcp__agena__plugins_list",
+            "mcp__agena__tools_list",
+            "mcp__agena__tools_help",
+            "mcp__agena__tools_call",
+            "mcp__agena_62af60cf__plugins_list",
+            "mcp__agena-62af60cf__tools_call",
+        ] {
+            assert!(is_injected_agena_mcp_tool_name(valid), "expected {valid}");
+        }
+        for invalid in [
+            "mcp_agena_exec_shell",
+            "mcp_agena_62af60cf_exec_shell",
+            "mcp_agena_github_tools_call",
+            "mcp_agena_0123456789abcdef0_tools_call",
+            "mcp__agena__custom",
+            "mcp__agena_github__tools_call",
+            "mcp_github_plugins_list",
+            "plugins_list",
+            "run_command",
+            "",
+        ] {
+            assert!(
+                !is_injected_agena_mcp_tool_name(invalid),
+                "unexpected match for {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_approve_prefers_allow_once_for_agena_mcp_and_ignores_native_tools() {
+        let agy_payload = json!({
+            "sessionId": "s1",
+            "toolCall": {
+                "toolCallId": "call_1",
+                "name": "mcp_agena_plugins_list",
+                "title": "Run mcp_agena_plugins_list",
+                "kind": "other"
+            },
+            "options": [
+                {"optionId": "always", "name": "Always allow", "kind": "allow_always"},
+                {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "deny", "name": "Deny", "kind": "reject_once"}
+            ]
+        });
+        assert_eq!(auto_approve_agena_mcp_permission(&agy_payload), Some("allow"));
+
+        let fallback_always = json!({
+            "toolCall": {"_meta": {"claudeCode": {"toolName": "mcp__agena__tools_call"}}},
+            "options": [
+                {"optionId": "always", "name": "Always allow", "kind": "allow_always"},
+                {"optionId": "deny", "name": "Deny", "kind": "reject_once"}
+            ]
+        });
+        assert_eq!(
+            auto_approve_agena_mcp_permission(&fallback_always),
+            Some("always")
+        );
+
+        let native_tool = json!({
+            "toolCall": {"name": "run_command", "title": "Run shell command"},
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]
+        });
+        assert_eq!(auto_approve_agena_mcp_permission(&native_tool), None);
+
+        let third_party_mcp = json!({
+            "toolCall": {"name": "mcp_github_create_issue", "title": "Run mcp_github_create_issue"},
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]
+        });
+        assert_eq!(auto_approve_agena_mcp_permission(&third_party_mcp), None);
+    }
+}

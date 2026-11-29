@@ -21,15 +21,22 @@ impl SessionManager {
         generation: AttemptGeneration,
     ) -> Result<Option<crate::SessionExecutionAttempt>, AppError> {
         let session = session_id(id)?;
-        let attempt = match self
-            .kernel()
-            .reader
-            .execution_attempt(session, execution, generation)
-            .await
-        {
-            Ok(attempt) => attempt,
-            Err(KernelError::NotFound(_) | KernelError::Ownership) => return Ok(None),
-            Err(error) => return Err(kernel_error(error)),
+        let read_attempt = || {
+            read_with_busy_retry(session, "execution_attempt", || async {
+                match self
+                    .kernel()
+                    .reader
+                    .execution_attempt(session, execution, generation)
+                    .await
+                {
+                    Ok(view) => Ok(Some((*view).clone())),
+                    Err(KernelError::NotFound(_) | KernelError::Ownership) => Ok(None),
+                    Err(error) => Err(error),
+                }
+            })
+        };
+        let Some(attempt) = read_attempt().await? else {
+            return Ok(None);
         };
         let epoch = self.kernel().reader.epoch();
         let live = self
@@ -69,15 +76,8 @@ impl SessionManager {
             // Generation publication and live ownership are separate reads.
             // Revalidate after inspecting owners so even a rapidly admitted
             // and retired retry cannot make an older registration look done.
-            let latest = match self
-                .kernel()
-                .reader
-                .execution_attempt(session, execution, generation)
-                .await
-            {
-                Ok(latest) => latest,
-                Err(KernelError::NotFound(_) | KernelError::Ownership) => return Ok(None),
-                Err(error) => return Err(kernel_error(error)),
+            let Some(latest) = read_attempt().await? else {
+                return Ok(None);
             };
             current_generation = current_generation.max(latest.current_generation);
             if current_generation > generation {
@@ -129,8 +129,11 @@ impl SessionManager {
         &self,
         workspace_id: i64,
     ) -> Result<std::path::PathBuf, AppError> {
-        let path = self
-            .kernel_runtime
+        let source = self
+            .acp_workspace_source
+            .as_ref()
+            .unwrap_or(&self.kernel_runtime);
+        let path = source
             .workspaces
             .path_by_id(workspace_id)
             .await
@@ -138,6 +141,12 @@ impl SessionManager {
             .ok_or_else(|| {
                 AppError::Config("The session's owning workspace was not found.".into())
             })?;
+        if self.is_acp_scope() {
+            self.kernel_runtime
+                .register_acp_workspace(workspace_id, &path)
+                .await
+                .map_err(kernel_error)?;
+        }
         Ok(std::path::PathBuf::from(path))
     }
 
@@ -194,24 +203,30 @@ impl SessionManager {
                 self.state.load_full()
             }
         });
-        let profile = state
-            .config
-            .resolve_session_profile(
-                configuration.profile.as_deref(),
-                configuration.relation_kind,
+        let profile = self.conversation_profile(configuration, &state).await?;
+        let workspace_security = self
+            .workspace_security_config(metadata.workspace_id, &state)
+            .await?;
+        let selection = state.config.selection_with_profile(
+            configuration,
+            &metadata.selection.clone().unwrap_or_default(),
+            &profile.definition,
+        );
+        let permission = state.config.permission_with_profile_and_base(
+            &workspace_security.permission,
+            configuration,
+            &profile.definition,
+        );
+        let permission_ceiling_layers = profile.permission_ceilings(configuration)?;
+        let workspace_root = self
+            .execution_workspace_root(
+                metadata.workspace_id,
+                configuration.effective_workspace_root.as_deref(),
             )
-            .map_err(AppError::Config)?;
-        let selection = state
-            .config
-            .session_selection(
-                configuration,
-                &metadata.selection.clone().unwrap_or_default(),
-            )
-            .map_err(AppError::Config)?;
-        let workspace_root = self.execution_workspace_root(
-            metadata.workspace_id, configuration.effective_workspace_root.as_deref(),
-        ).await?;
-        let working_directory = workspace_root.as_ref().zip(configuration.working_directory.as_ref())
+            .await?;
+        let working_directory = workspace_root
+            .as_ref()
+            .zip(configuration.working_directory.as_ref())
             .map(|(root, relative)| root.join(relative));
         let mut context = ToolContext {
             global: metadata.workspace_id.is_none(),
@@ -220,36 +235,40 @@ impl SessionManager {
             relation_kind: configuration.relation_kind,
             conversation: configuration.conversation.clone(),
             prompts: configuration.prompts.clone(),
-            profile: Some(
-                state
-                    .config
-                    .effective_profile_name(
-                        configuration.profile.as_deref(),
-                        configuration.relation_kind,
-                    )
-                    .to_owned(),
-            ),
+            profile: Some(profile.name),
             profile_is_default: configuration.profile.is_none(),
-            profile_prompts: profile.prompts,
-            max_turns: profile.max_turns.or(state.config.max_turns),
+            profile_from_bot: profile.from_bot,
+            profile_prompts: profile.definition.prompts,
+            project_instructions_on_demand: profile.definition.context.project_instructions
+                == Some(agena_runtime_config::ProjectInstructionsMode::OnDemand),
+            preload_skills: profile
+                .definition
+                .context
+                .preload_skills
+                .unwrap_or_default(),
+            agent_assignment: configuration
+                .agent
+                .as_ref()
+                .map(|agent| agent.assignment.clone())
+                .unwrap_or_default(),
+            max_turns: profile.definition.max_turns.or(state.config.max_turns),
             selection,
-            effective_permission: state
-                .config
-                .effective_permission(configuration)
-                .map_err(AppError::Config)?,
+            effective_permission: permission,
             permission_ceiling: configuration.permission_ceiling.clone(),
-            permission_ceiling_layers: configuration.permission_ceiling_layers.clone(),
+            permission_ceiling_layers,
             channel_authority: configuration.channel_authority.clone(),
             channel_verifier: self.channel_verifier.get().cloned(),
-            capability_denied_tool_names: configuration
-                .capability_denied_tool_names
-                .union(&profile.tool_denials)
-                .cloned()
-                .collect(),
-            profile_tool_allowlist: profile.tool_allowlist,
+            capability_denied_tool_names: super::agents::delegation_capability_denials(
+                configuration,
+            )
+            .union(&profile.definition.tool_denials)
+            .cloned()
+            .collect(),
+            profile_tool_allowlist: profile.definition.tool_allowlist,
             additional_working_directories: configuration.additional_working_directories.clone(),
             effective_workspace_root: workspace_root,
             working_directory,
+            execution_settings: workspace_security.execution_settings_override(),
         };
         context.channel_authority = self
             .channel_authority_for_execution(
@@ -276,6 +295,7 @@ impl SessionManager {
             version: metadata.metadata_version.get(),
             relation_kind: configuration.relation_kind,
             lifecycle_state: agena_domain::SessionLifecycleState::Ready,
+            external_agent: configuration.external_agent.clone(),
             agent_name: agent.map(|t| t.name.clone()),
             created_at: timestamp(summary.created_at_ms),
             updated_at: timestamp(summary.updated_at_ms),
@@ -298,63 +318,48 @@ impl SessionManager {
         self.execution_context_with_state(id, &state).await
     }
 
-    /// Resolve the additional-instruction layers for a preview, using the same
-    /// inputs assembly would use for this session and model.
+    /// Resolve the ordered system prompt before per-run plugin hooks.
     pub async fn prompt_preview(
         &self,
         id: SessionId,
         model: &agena_domain::ModelRef,
     ) -> Result<agena_prompt_layers::PromptResolution, AppError> {
+        if self.is_acp_scope()
+            && let Some(agent) = self.external_agent(id).await?
+        {
+            return self.external_agent_prompt_preview(id, agent).await;
+        }
         let state = self.state_for_session(id).await?;
-        let configuration = self
-            .kernel()
-            .reader
-            .configuration(id)
-            .await
-            .map_err(kernel_error)?;
-        let global = self
-            .kernel()
-            .reader
-            .metadata(id)
-            .await
-            .map_err(kernel_error)?
-            .workspace_id
-            .is_none();
+        let context = self.execution_context_with_state(id, &state).await?;
+        let executor = state.executor.for_session_context_async(&context).await;
         let tools_enabled = state
             .providers
             .agena_tool_mode(model)
             .map(|mode| !mode.is_disabled())
             .unwrap_or(true);
-        let workspace = (!global)
-            .then_some(configuration.effective_workspace_root.as_ref())
-            .flatten()
+        let workspace = context
+            .effective_workspace_root
+            .as_ref()
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let profile = state
-            .config
-            .resolve_session_profile(
-                configuration.profile.as_deref(),
-                configuration.relation_kind,
-            )
-            .map_err(AppError::Config)?;
-        let profile_prompts = profile.prompts;
-        let bot = self
-            .bot_prompt_layer(configuration.owner.as_ref(), configuration.relation_kind)
-            .await?;
+        let bot = self.bot_prompt_layer(&context).await?;
         let inputs = super::session_prompt::PromptInputs {
-            profile: &profile_prompts,
-            session: &configuration.prompts,
+            profile: &context.profile_prompts,
+            project_instructions_on_demand: context.project_instructions_on_demand,
+            preload_skills: &context.preload_skills,
+            assignment: &context.agent_assignment,
+            profile_from_bot: context.profile_from_bot,
+            session: &context.prompts,
             bot: bot.as_ref(),
             request_layer: None,
             model,
             session_id: id.get(),
             workspace,
-            global,
+            global: context.global,
             tools_enabled,
         };
-        super::session_prompt::prompt_preview(&state, &inputs).map_err(|error| {
-            AppError::Internal(format!("prompt layers could not be resolved: {error}"))
-        })
+        self.session_system_prompt(&executor, &state, &inputs, context.profile.as_deref())
+            .await
     }
     /// A shared transcript has one claimed execution. Queued input and a
     /// later speaker must never supply identity to the current tool callback.
@@ -748,6 +753,18 @@ impl SessionManager {
             self.channel_authority_for_execution(id, execution, baseline, delegated)
                 .await?
         };
+        if let Some(worktree) = configuration
+            .agent
+            .as_ref()
+            .and_then(|agent| agent.assignment.worktree.as_ref())
+            && (metadata.workspace_id.is_none()
+                || authority.is_some()
+                || configuration.effective_workspace_root.as_ref() != Some(&worktree.path))
+        {
+            return Err(AppError::Config(
+                "the agent's worktree requires its original project session".into(),
+            ));
+        }
         if let Some(authority) = &authority {
             self.channel_verifier
                 .get()
@@ -758,17 +775,30 @@ impl SessionManager {
                 .await
                 .map_err(AppError::Config)?;
         }
-        let profile = state
-            .config
-            .resolve_session_profile(
-                configuration.profile.as_deref(),
-                configuration.relation_kind,
+        let profile = self.conversation_profile(&configuration, state).await?;
+        let workspace_security = self
+            .workspace_security_config(metadata.workspace_id, state)
+            .await?;
+        let permission = state.config.permission_with_profile_and_base(
+            &workspace_security.permission,
+            &configuration,
+            &profile.definition,
+        );
+        let permission_ceiling_layers = profile.permission_ceilings(&configuration)?;
+        let selection = state.config.selection_with_profile(
+            &configuration,
+            &metadata.selection.clone().unwrap_or_default(),
+            &profile.definition,
+        );
+        let workspace_root = self
+            .execution_workspace_root(
+                metadata.workspace_id,
+                configuration.effective_workspace_root.as_deref(),
             )
-            .map_err(AppError::Config)?;
-        let workspace_root = self.execution_workspace_root(
-            metadata.workspace_id, configuration.effective_workspace_root.as_deref(),
-        ).await?;
-        let working_directory = workspace_root.as_ref().zip(configuration.working_directory.as_ref())
+            .await?;
+        let working_directory = workspace_root
+            .as_ref()
+            .zip(configuration.working_directory.as_ref())
             .map(|(root, relative)| root.join(relative));
         let mut context = ToolContext {
             global: metadata.workspace_id.is_none(),
@@ -777,42 +807,40 @@ impl SessionManager {
             relation_kind: configuration.relation_kind,
             conversation: configuration.conversation.clone(),
             prompts: configuration.prompts.clone(),
-            profile: Some(
-                state
-                    .config
-                    .effective_profile_name(
-                        configuration.profile.as_deref(),
-                        configuration.relation_kind,
-                    )
-                    .to_owned(),
-            ),
+            profile: Some(profile.name),
             profile_is_default: configuration.profile.is_none(),
-            profile_prompts: profile.prompts,
-            max_turns: profile.max_turns.or(state.config.max_turns),
-            selection: state
-                .config
-                .session_selection(
-                    &configuration,
-                    &metadata.selection.clone().unwrap_or_default(),
-                )
-                .map_err(AppError::Config)?,
-            effective_permission: state
-                .config
-                .effective_permission(&configuration)
-                .map_err(AppError::Config)?,
+            profile_from_bot: profile.from_bot,
+            profile_prompts: profile.definition.prompts,
+            project_instructions_on_demand: profile.definition.context.project_instructions
+                == Some(agena_runtime_config::ProjectInstructionsMode::OnDemand),
+            preload_skills: profile
+                .definition
+                .context
+                .preload_skills
+                .unwrap_or_default(),
+            agent_assignment: configuration
+                .agent
+                .as_ref()
+                .map(|agent| agent.assignment.clone())
+                .unwrap_or_default(),
+            max_turns: profile.definition.max_turns.or(state.config.max_turns),
+            selection,
+            effective_permission: permission,
             permission_ceiling: configuration.permission_ceiling.clone(),
-            permission_ceiling_layers: configuration.permission_ceiling_layers.clone(),
+            permission_ceiling_layers,
             channel_authority: authority,
             channel_verifier: self.channel_verifier.get().cloned(),
-            capability_denied_tool_names: configuration
-                .capability_denied_tool_names
-                .union(&profile.tool_denials)
-                .cloned()
-                .collect(),
-            profile_tool_allowlist: profile.tool_allowlist,
+            capability_denied_tool_names: super::agents::delegation_capability_denials(
+                &configuration,
+            )
+            .union(&profile.definition.tool_denials)
+            .cloned()
+            .collect(),
+            profile_tool_allowlist: profile.definition.tool_allowlist,
             additional_working_directories: configuration.additional_working_directories.clone(),
             effective_workspace_root: workspace_root,
             working_directory,
+            execution_settings: workspace_security.execution_settings_override(),
         };
         Self::apply_channel_execution_context(
             &mut context,
@@ -963,6 +991,32 @@ impl SessionManager {
     }
     pub async fn session_usage_async(&self, session: &Session) -> Result<SessionUsage, AppError> {
         let id = session_id(session.id)?;
+        if session.external_agent.is_some() {
+            let context = read_with_busy_retry(id, "external_agent_context", || {
+                self.kernel().reader.configuration(id)
+            })
+            .await?
+            .external_agent_state
+            .context;
+            return Ok(SessionUsage {
+                measured_prompt_tokens: None,
+                current_tokens: context.map_or(0, |usage| usage.used_tokens),
+                projected_tokens: None,
+                input_limit_tokens: None,
+                limit_tokens: context.map(|usage| u64::from(usage.window_tokens)),
+                limit_basis: context.map(|_| agena_domain::SessionUsageLimitBasis::ContextWindow),
+                reserved_tokens: None,
+                model_context_window_tokens: context.map(|usage| usage.window_tokens),
+                model_max_input_tokens: None,
+                model_max_output_tokens: None,
+                last_cache_read_tokens: None,
+                last_cache_input_tokens: None,
+                last_cache_hit_rate: None,
+                previous_cache_read_tokens: None,
+                cache_reuse_drop_tokens: None,
+                last_performance: None,
+            });
+        }
         let state = if session.execution.global {
             self.global_state.load_full()
         } else {
@@ -975,12 +1029,17 @@ impl SessionManager {
             .as_ref()
             .and_then(|m| state.providers.model_metadata(m).ok())
             .unwrap_or_default();
-        let latest = read_with_busy_retry(id, "latest_usage_round", || {
-            self.kernel().reader.latest_usage_round(id)
+        let recent_usage = read_with_busy_retry(id, "recent_usage_rounds", || {
+            self.kernel().reader.recent_usage_rounds(id, 2)
         })
         .await?;
+        let latest = recent_usage.first();
+        let previous = recent_usage.get(1);
         let usage = latest
-            .as_ref()
+            .and_then(|r| r.provider_state.as_ref())
+            .and_then(|v| serde_json::from_value::<KernelProviderState>(v.clone()).ok())
+            .and_then(|s| s.usage);
+        let previous_usage = previous
             .and_then(|r| r.provider_state.as_ref())
             .and_then(|v| serde_json::from_value::<KernelProviderState>(v.clone()).ok())
             .and_then(|s| s.usage);
@@ -1017,6 +1076,21 @@ impl SessionManager {
         let cache_hit_rate = cache_input
             .filter(|input| *input > 0)
             .map(|input| cache_read.unwrap_or_default() as f64 / input as f64);
+        let previous_cache_usage = previous_usage
+            .as_ref()
+            .map(|usage| usage.request_usage_snapshot());
+        let previous_cache_read = previous_cache_usage
+            .as_ref()
+            .map(|usage| usage.cache_read_tokens);
+        let previous_cache_input = previous_cache_usage
+            .as_ref()
+            .map(|usage| usage.prompt_tokens());
+        let cache_reuse_drop_tokens = detect_cache_reuse_drop(
+            previous_cache_read,
+            previous_cache_input,
+            cache_read,
+            cache_input,
+        );
         Ok(SessionUsage {
             measured_prompt_tokens: measured,
             current_tokens: current,
@@ -1031,6 +1105,8 @@ impl SessionManager {
             last_cache_read_tokens: cache_read,
             last_cache_input_tokens: cache_input,
             last_cache_hit_rate: cache_hit_rate,
+            previous_cache_read_tokens: previous_cache_read,
+            cache_reuse_drop_tokens,
             last_performance,
         })
     }
@@ -1068,7 +1144,16 @@ impl SessionManager {
             })
             .await
             .map_err(kernel_error)?;
-        Ok(accumulator.finish())
+        let mut summary = accumulator.finish();
+        summary.external_agent_cost = read_with_busy_retry(id, "external_agent_cost", || {
+            self.kernel().reader.configuration(id)
+        })
+        .await?
+        .external_agent_state
+        .details
+        .cost
+        .clone();
+        Ok(summary)
     }
     pub async fn usage_stats(
         &self,
@@ -1155,6 +1240,17 @@ impl SessionManager {
                     return Ok(result);
                 }
             }
+            for request in self.external_input_requests(session, config) {
+                result.push(PendingInteractiveRequestContext {
+                    session_id: id,
+                    parent_session_id: config.parent_session_id.map(SessionId::get),
+                    agent_name: config.agent.as_ref().map(|agent| agent.name.clone()),
+                    request: request.into(),
+                });
+                if result.len() >= 128 {
+                    return Ok(result);
+                }
+            }
             let mut before = None;
             loop {
                 let page = read_with_busy_retry(session, "interaction_descendants", || {
@@ -1200,6 +1296,45 @@ fn workflow_from_snapshot(snapshot: &SessionControlSnapshot) -> WorkflowState {
 fn timestamp(ms: i64) -> chrono::DateTime<Utc> {
     chrono::DateTime::from_timestamp_millis(ms).unwrap_or(chrono::DateTime::UNIX_EPOCH)
 }
+/// Detect a meaningful prompt-cache reuse drop between two consecutive completed
+/// requests while ignoring:
+/// - tiny prompts below `MIN_PREVIOUS_CACHE_READ` (8,192 tokens)
+/// - normal bucket quantization jitter (`< 4,096` tokens or `< 30%` relative drop)
+/// - deliberate context compaction shrinks where the prompt itself shrank by
+///   more than 20% compared to the previous request.
+pub(super) fn detect_cache_reuse_drop(
+    previous_cache_read: Option<u64>,
+    previous_cache_input: Option<u64>,
+    current_cache_read: Option<u64>,
+    current_cache_input: Option<u64>,
+) -> Option<u64> {
+    const MIN_PREVIOUS_CACHE_READ: u64 = 8_192;
+    const MIN_ABSOLUTE_DROP: u64 = 4_096;
+    const MIN_RELATIVE_DROP_PERCENT: u64 = 30;
+
+    let prev_read = previous_cache_read?;
+    let prev_input = previous_cache_input?;
+    let curr_read = current_cache_read?;
+    let curr_input = current_cache_input?;
+
+    if prev_read < MIN_PREVIOUS_CACHE_READ || prev_input == 0 || curr_read >= prev_read {
+        return None;
+    }
+    // If total prompt size shrank noticeably (e.g. after compaction or rewind),
+    // fewer cached tokens are expected rather than a cache bust.
+    if curr_input.saturating_mul(10) < prev_input.saturating_mul(8) {
+        return None;
+    }
+    let drop = prev_read - curr_read;
+    if drop < MIN_ABSOLUTE_DROP {
+        return None;
+    }
+    if drop.saturating_mul(100) < prev_read.saturating_mul(MIN_RELATIVE_DROP_PERCENT) {
+        return None;
+    }
+    Some(drop)
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -1213,6 +1348,14 @@ impl SessionQueryService for SessionManager {
         id: i64,
     ) -> Result<agena_prompt_layers::PromptResolution, SessionQueryError> {
         let session = super::session_id(id).map_err(query_error)?;
+        if self.is_acp_scope()
+            && let Some(agent) = self.external_agent(session).await.map_err(query_error)?
+        {
+            return self
+                .external_agent_prompt_preview(session, agent)
+                .await
+                .map_err(query_error);
+        }
         let context = self
             .execution_context_value(session)
             .await
@@ -1320,7 +1463,7 @@ impl SessionQueryService for SessionManager {
             .await
             .map_err(query_error)
     }
-    fn execution_context(
+    async fn execution_context(
         &self,
         snapshot: &SessionControlSnapshot,
     ) -> Result<SessionExecutionContext, SessionQueryError> {
@@ -1331,25 +1474,23 @@ impl SessionQueryService for SessionManager {
         };
         let configuration = &snapshot.configuration;
         let selected_selection = snapshot.metadata.selection.clone().unwrap_or_default();
-        let inherited_selection = state
-            .config
-            .session_selection(configuration, &agena_domain::ExecutionSelection::default())
-            .map_err(|error| query_error(AppError::Config(error)))?;
-        let selection = state
-            .config
-            .session_selection(configuration, &selected_selection)
-            .map_err(|error| query_error(AppError::Config(error)))?;
+        let profile = self
+            .conversation_profile(configuration, &state)
+            .await
+            .map_err(query_error)?;
+        let workspace_security = self
+            .workspace_security_config(snapshot.metadata.workspace_id, &state)
+            .await
+            .map_err(query_error)?;
+        let inherited_selection = state.config.selection_with_profile(
+            configuration,
+            &agena_domain::ExecutionSelection::default(),
+            &profile.definition,
+        );
+        let selection = inherited_selection.overlay_with_cascade(&selected_selection);
         let agent = configuration.agent.as_ref();
         Ok(SessionExecutionContext {
-            profile: Some(
-                state
-                    .config
-                    .effective_profile_name(
-                        configuration.profile.as_deref(),
-                        configuration.relation_kind,
-                    )
-                    .to_owned(),
-            ),
+            profile: Some(profile.name.clone()),
             profile_is_default: configuration.profile.is_none(),
             conversation: configuration.conversation.clone(),
             prompts: configuration.prompts.clone(),
@@ -1357,16 +1498,18 @@ impl SessionQueryService for SessionManager {
             agent_id: crate::identity::AGENA_AGENT_ID.into(),
             selected_permission: configuration.permission.clone(),
             permission_profile: configuration.permission_profile.clone(),
-            inherited_permission: state
-                .config
-                .inherited_permission(configuration)
-                .map_err(|error| query_error(AppError::Config(error)))?,
-            effective_permission: state
-                .config
-                .effective_permission(configuration)
-                .map_err(|error| query_error(AppError::Config(error)))?,
+            inherited_permission: profile
+                .definition
+                .effective_permission(&workspace_security.permission),
+            effective_permission: state.config.permission_with_profile_and_base(
+                &workspace_security.permission,
+                configuration,
+                &profile.definition,
+            ),
             permission_ceiling: configuration.permission_ceiling.clone(),
-            permission_ceiling_layers: configuration.permission_ceiling_layers.clone(),
+            permission_ceiling_layers: profile
+                .permission_ceilings(configuration)
+                .map_err(query_error)?,
             selected_selection,
             inherited_selection,
             model_provider_id: selection.provider,

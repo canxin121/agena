@@ -389,6 +389,7 @@ fn dialog(server: &str, question: String, options: Vec<UserInputOption>) -> AskU
             options,
             multiple: false,
             allow_custom: false,
+            optional: false,
         }],
     }
 }

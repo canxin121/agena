@@ -536,6 +536,7 @@ async fn tool_authorization_uses_session_workspace_rules_without_default_fallbac
                 (session.get(), tool.id().get()),
                 LiveTool {
                     tool: tool.clone(),
+                    cancel: control.cancel.clone(),
                     control: control.clone(),
                     permit: Arc::new(tokio::sync::Mutex::new(None)),
                     permissions: Default::default(),
@@ -663,8 +664,9 @@ async fn prompt_projection_preserves_the_session_layer_without_a_usable_provider
                 .control_snapshot(session, 1)
                 .await
                 .unwrap();
-            let context =
-                crate::SessionQueryService::execution_context(&manager, &snapshot).unwrap();
+            let context = crate::SessionQueryService::execution_context(&manager, &snapshot)
+                .await
+                .unwrap();
             assert_eq!(context.prompts, layer);
             assert_eq!(
                 manager

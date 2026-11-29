@@ -5,8 +5,8 @@ use std::sync::Arc;
 pub use agena_runtime_tools::tool::*;
 
 use crate::plugins::provided::{
-    agent, bot, code, commands, cron, fs, interaction, lsp, mcp, notebook, notifications, planning,
-    report, session, settings, shell, skills, team, telegram,
+    agent, bot, commands, cron, fs, interaction, lsp, mcp, notifications, planning, report,
+    session, settings, shell, skills, team, telegram, tool_script,
 };
 
 pub fn commands_plugin_id() -> &'static str {
@@ -14,7 +14,7 @@ pub fn commands_plugin_id() -> &'static str {
 }
 
 pub fn new_commands_plugin() -> impl agena_plugin_host::sdk::Plugin {
-    commands::CommandsPlugin::new()
+    commands::CommandsPlugin
 }
 
 pub fn skills_plugin_id() -> &'static str {
@@ -47,12 +47,12 @@ pub fn new_cron_plugin() -> impl agena_plugin_host::sdk::Plugin {
     cron::CronPlugin::new()
 }
 
-pub fn code_plugin_id() -> &'static str {
-    code::CODE_PLUGIN_ID
+pub fn tool_script_plugin_id() -> &'static str {
+    tool_script::TOOL_SCRIPT_PLUGIN_ID
 }
 
-pub fn new_code_plugin() -> impl agena_plugin_host::sdk::Plugin {
-    code::new_plugin()
+pub fn new_tool_script_plugin() -> impl agena_plugin_host::sdk::Plugin {
+    tool_script::ToolScriptPlugin::default()
 }
 
 pub fn fs_plugin_id() -> &'static str {
@@ -174,14 +174,6 @@ pub fn new_report_plugin() -> impl agena_plugin_host::sdk::Plugin {
     report::ReportPlugin::new()
 }
 
-pub fn notebook_plugin_id() -> &'static str {
-    notebook::NOTEBOOK_PLUGIN_ID
-}
-
-pub fn new_notebook_plugin() -> impl agena_plugin_host::sdk::Plugin {
-    notebook::NotebookPlugin::new()
-}
-
 pub fn mcp_plugin_id() -> &'static str {
     crate::MCP_PLUGIN_ID
 }
@@ -209,6 +201,13 @@ pub fn new_browser_plugin() -> impl agena_plugin_host::sdk::Plugin {
 }
 
 pub use crate::browser::BrowserSessionPool;
+pub use crate::plugins::provided::desktop::DesktopWindowPool;
+
+pub(crate) fn new_desktop_plugin() -> impl agena_plugin_host::sdk::Plugin {
+    crate::plugins::provided::desktop::DesktopPlugin::default()
+}
+
+pub(crate) use crate::plugins::provided::chat_channels::{CHAT_PLATFORM_PLUGINS, ChatChannel};
 
 pub fn memory_plugin_id() -> &'static str {
     crate::memory::MEMORY_PLUGIN_ID

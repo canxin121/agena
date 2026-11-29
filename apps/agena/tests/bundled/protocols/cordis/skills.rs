@@ -2,8 +2,8 @@ use std::path::Path;
 
 use agena_api::skills::SkillSummary;
 use agena_domain::{
-    ActivityId, ActivityPayload, ActivityProvenance, CommandReferenceActivity, ComposerActivity,
-    ComposerDocument, ComposerNode,
+    ActivityId, ActivityPayload, ActivityProvenance, ComposerActivity, ComposerDocument,
+    ComposerNode, SkillReferenceActivity,
 };
 use agena_plugin_sdk::CommandStatus;
 use agena_testkit::{Reply, RequestMatch, TestCase, TestResult, UserSession};
@@ -176,11 +176,12 @@ fn selected(text: &str, skill: &SkillSummary, provider: &str) -> ComposerDocumen
             activity: Box::new(ComposerActivity {
                 id: ActivityId::new(),
                 provenance: ActivityProvenance::default(),
-                payload: ActivityPayload::CommandReference(CommandReferenceActivity {
+                payload: ActivityPayload::SkillReference(SkillReferenceActivity {
                     name: skill.name.clone(),
                     description: skill.description.clone(),
                     content_hash: skill.revision.clone(),
                     source: provider.to_owned(),
+                    external_agent: None,
                     skill_id: Some(skill.id.clone()),
                     aliases: Vec::new(),
                 }),

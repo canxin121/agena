@@ -49,12 +49,113 @@ use agena_api::{
 };
 use agena_application::dto::{MemoryResource, OperatorToolResource};
 use agena_client::{AgenaClient, ClientError};
-use agena_mcp_server::{StatelessMcpToolMetadata, is_stateless_mcp_tool_exposed};
+use agena_domain::ToolApiFunction;
+use agena_mcp_server::{ToolApiAction, dispatch_tool_api, tool_api_descriptors};
 
 pub(super) struct ServerSessionClient {
     pub(super) client: AgenaClient,
     workspace_id: i64,
     workspace_root: std::path::PathBuf,
+}
+
+async fn run_external_agent_auth(
+    client: &AgenaClient,
+    args: &super::SessionAgentAuthArgs,
+) -> Result<agena_domain::ExternalAgentAuth, AppError> {
+    use agena_domain::{
+        ExternalAgentAuthAction as Action, ExternalAgentAuthFlow,
+        validate_external_agent_terminal_launch,
+    };
+    use std::io::IsTerminal;
+
+    let call = |action| async move {
+        client
+            .external_agent_auth(args.session_id, action)
+            .await
+            .map_err(|error| client_error("external agent authentication failed", error))
+    };
+    if args.logout {
+        return call(Action::Logout).await;
+    }
+    if args.terminal
+        && !client.base_url().host().is_some_and(|host| match host {
+            url::Host::Domain(host) => host == "localhost",
+            url::Host::Ipv4(host) => host.is_loopback(),
+            url::Host::Ipv6(host) => host.is_loopback(),
+        })
+    {
+        return Err(AppError::Config(
+            "Use --terminal under the Agena server's system account and connect to its loopback address."
+                .into(),
+        ));
+    }
+    let inspection = call(Action::Inspect {
+        terminal: args.terminal,
+    })
+    .await?;
+    let Some(id) = &args.login else {
+        return Ok(inspection);
+    };
+    let method = inspection
+        .methods
+        .iter()
+        .find(|method| &method.id == id)
+        .ok_or_else(|| {
+            AppError::Config(
+                "Choose a method listed by sessions agent-auth. Use --terminal on the server host to list terminal methods."
+                    .into(),
+            )
+        })?;
+    let ExternalAgentAuthFlow::Terminal { args: extra, env } = &method.flow else {
+        return call(Action::Login {
+            method_id: id.clone(),
+        })
+        .await;
+    };
+    if !args.terminal || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Err(AppError::Config(
+            "Use --terminal in an interactive terminal on the Agena server host.".into(),
+        ));
+    }
+    if !inspection.cwd.is_absolute() {
+        return Err(AppError::Config(
+            "Terminal login requires an absolute workspace path.".into(),
+        ));
+    }
+    validate_external_agent_terminal_launch(extra, env)
+        .map_err(|error| AppError::Config(error.into()))?;
+
+    let (program, base_args): (String, Vec<String>) = match inspection.command.as_deref() {
+        Some(command) => (command.to_owned(), inspection.base_args.clone()),
+        None => {
+            let (program, args) = inspection.agent.builtin_command().ok_or_else(|| {
+                AppError::Config(format!(
+                    "Server did not report a launch command for external agent `{}`.",
+                    inspection.agent.id()
+                ))
+            })?;
+            (
+                program.to_owned(),
+                args.iter().map(|arg| (*arg).to_owned()).collect(),
+            )
+        }
+    };
+    let status = tokio::process::Command::new(&program)
+        .args(&base_args)
+        .args(extra)
+        .envs(env)
+        .current_dir(&inspection.cwd)
+        .kill_on_drop(true)
+        .status()
+        .await
+        .map_err(|error| AppError::Config(format!("Could not start {program}: {error}")))?;
+    if !status.success() {
+        return Err(AppError::Config(format!(
+            "{program} sign-in ended with {status}."
+        )));
+    }
+    // The follow-up initializes a new ACP connection and reads the native store.
+    call(Action::Inspect { terminal: true }).await
 }
 
 #[derive(serde::Deserialize)]
@@ -75,73 +176,45 @@ pub(super) struct ServerMcpBackend {
     workspace_id: i64,
 }
 
-fn mcp_tool_is_exposed(tool: &OperatorToolResource) -> bool {
-    is_stateless_mcp_tool_exposed(StatelessMcpToolMetadata {
-        name: tool.name.as_str(),
-        plugin_id: tool.plugin_id.as_str(),
-        interactive: tool.interactive,
-        agent: tool.agent,
-    })
-}
-
-fn mcp_tool_is_callable(tools: &[OperatorToolResource], name: &str) -> bool {
-    tools
-        .iter()
-        .any(|tool| tool.name == name && mcp_tool_is_exposed(tool))
-}
-
 #[async_trait]
 impl McpServerBackend for ServerMcpBackend {
     async fn list_tools(&self) -> Result<Vec<ToolDescriptor>, McpServerError> {
-        let value = self
-            .client
-            .operator_tools()
-            .await
-            .map_err(|error| McpServerError::Backend(error.user_message()))?;
-        let tools: Vec<OperatorToolResource> = serde_json::from_value(value)?;
-        Ok(tools
-            .into_iter()
-            .filter(mcp_tool_is_exposed)
-            .map(|tool| ToolDescriptor {
-                name: tool.name,
-                title: None,
-                aliases: Vec::new(),
-                description: tool.summary,
-                before_help: tool.before_help,
-                after_help: tool.after_help,
-                input_schema: Some(tool.input_schema),
-                output_schema: None,
-                annotations: None,
-                execution: None,
-                icons: Vec::new(),
-                meta: None,
-            })
-            .collect())
+        Ok(tool_api_descriptors())
     }
 
     async fn call_tool(&self, params: CallToolParams) -> Result<CallToolResult, McpServerError> {
-        // Re-read the live catalog for every call. Besides handling runtime
-        // reloads, this closes the gap where a client skips tools/list and
-        // guesses the name of an interactive or provider-owned tool.
         let value = self
             .client
             .operator_tools()
             .await
             .map_err(|error| McpServerError::Backend(error.user_message()))?;
-        let tools: Vec<OperatorToolResource> = serde_json::from_value(value)?;
-        if !mcp_tool_is_callable(&tools, params.name.as_str()) {
-            return Err(McpServerError::NotFound(format!(
-                "tool '{}' is not exposed by the Agena MCP server",
-                params.name
-            )));
-        }
+        let tools = serde_json::from_value(value)?;
+        let plugins = if params.name == ToolApiFunction::PluginsList.function_name() {
+            self.client
+                .plugin_statuses()
+                .await
+                .map_err(|error| McpServerError::Backend(error.user_message()))?
+                .items
+        } else {
+            Vec::new()
+        };
+        let catalog = OperatorToolResource::stateless_mcp_catalog(tools, plugins);
+        let request = match dispatch_tool_api(&catalog, params)? {
+            ToolApiAction::Respond(response) => {
+                return Ok(agena_mcp_server::text_result(response.output_text));
+            }
+            ToolApiAction::Execute(request) => request,
+        };
+        let tool = catalog
+            .resolve_tool(&request.tool)
+            .ok_or(McpServerError::NotFound(request.tool))?;
 
         let result = self
             .client
             .invoke_operator_tool_with_sandbox(
                 self.workspace_id,
-                params.name.as_str(),
-                params.arguments,
+                &tool.canonical_name,
+                Some(serde_json::Value::from(request.input)),
                 false,
             )
             .await;
@@ -1547,6 +1620,7 @@ impl AgenaCli {
     ) -> Result<(), AppError> {
         let workspace = match command.command.as_ref() {
             Some(SessionsSubcommand::Create(args)) => args.workspace.as_deref(),
+            Some(SessionsSubcommand::AgentSessions(args)) => args.workspace.as_deref(),
             _ => None,
         };
         let server = ServerSessionClient::connect(self, workspace).await?;
@@ -1590,7 +1664,7 @@ impl AgenaCli {
                 });
                 let session = server
                     .client
-                    .create_session_with_options(agena_api::commands::CreateSessionParams {
+                    .create_session_configured(agena_api::commands::CreateSessionParams {
                         workspace_id: server.workspace_id,
                         title: args.title,
                         parent_id: args.parent,
@@ -1601,6 +1675,7 @@ impl AgenaCli {
                         worktree,
                         team_name: args.team,
                         task_list_id: args.task_list,
+                        external_agent: args.external_agent,
                     })
                     .await
                     .map_err(|error| {
@@ -1774,6 +1849,205 @@ impl AgenaCli {
                         .map_err(|error| client_error("failed to list session checkpoints", error))?;
                     render_serialized(OutputFormat::Json, &list)
                 }
+            }
+            SessionsSubcommand::AgentOptions(args) => {
+                use agena_domain::{ExternalAgentOptionChange, ExternalAgentOptionKind};
+                let generic = args
+                    .option
+                    .map(|argument| {
+                        let Some((key, value)) = argument.split_once('=') else {
+                            return Err(AppError::Config(
+                                "Use --option KEY=VALUE with an advertised option key.".into(),
+                            ));
+                        };
+                        let kind = ExternalAgentOptionKind::try_from(key.to_owned())
+                            .map_err(|error| AppError::Config(error.into()))?;
+                        Ok((kind, value.to_owned()))
+                    })
+                    .transpose()?;
+                let change = args
+                    .model
+                    .map(|value| (ExternalAgentOptionKind::Model, value))
+                    .or_else(|| {
+                        args.thinking
+                            .map(|value| (ExternalAgentOptionKind::ThoughtLevel, value))
+                    })
+                    .or_else(|| args.mode.map(|value| (ExternalAgentOptionKind::Mode, value)))
+                    .or(generic)
+                    .map(|(kind, value)| ExternalAgentOptionChange {
+                        kind,
+                        value: (!value.is_empty()).then_some(value),
+                    });
+                let options = if args.preview {
+                    server
+                        .client
+                        .preview_external_agent_options(args.session_id)
+                        .await
+                } else {
+                    server
+                        .client
+                        .external_agent_options(args.session_id, change)
+                        .await
+                }
+                .map_err(|error| {
+                    client_error("failed to read or change external agent options", error)
+                })?;
+                render_serialized(args.format, &options)
+            }
+            SessionsSubcommand::AgentAuth(args) => {
+                if args.live {
+                    let status = server
+                        .client
+                        .external_agent_live_auth(args.session_id)
+                        .await
+                        .map_err(|error| {
+                            client_error("could not read external agent connection status", error)
+                        })?;
+                    render_serialized(args.format, &status)
+                } else {
+                    let mut auth = run_external_agent_auth(&server.client, &args).await?;
+                    for method in &mut auth.methods {
+                        if let agena_domain::ExternalAgentAuthFlow::Terminal { env, .. } =
+                            &mut method.flow
+                        {
+                            env.clear();
+                        }
+                    }
+                    render_serialized(args.format, &auth)
+                }
+            }
+            SessionsSubcommand::AgentProviders(args) => {
+                let providers = server
+                    .client
+                    .external_agent_providers(args.session_id)
+                    .await
+                    .map_err(|error| {
+                        client_error("could not read external agent provider routing", error)
+                    })?;
+                render_serialized(args.format, &providers)
+            }
+            SessionsSubcommand::AgentSteer(args) => {
+                server
+                    .client
+                    .steer_external_agent(args.session_id, &args.text)
+                    .await
+                    .map_err(|error| client_error("failed to steer the external agent", error))?;
+                render_serialized(args.format, &serde_json::json!({"accepted": true}))
+            }
+            SessionsSubcommand::AgentWork(args) => {
+                let cancel_id = args
+                    .cancel
+                    .map(|id| {
+                        id.parse().map_err(|_| {
+                            AppError::Config("Choose a cancel_id from sessions agent-work.".into())
+                        })
+                    })
+                    .transpose()?;
+                let items = server
+                    .client
+                    .external_agent_work(args.session_id, cancel_id)
+                    .await
+                    .map_err(|error| client_error("failed to manage external agent work", error))?;
+                render_serialized(args.format, &items)
+            }
+            SessionsSubcommand::AgentSessions(args) => {
+                use super::AgentSessionsAction as Action;
+                use agena_domain::ExternalAgentWorkspaceAction as Request;
+                if matches!(args.action, Action::Agents) {
+                    let agents = server
+                        .client
+                        .list_external_agents()
+                        .await
+                        .map_err(|error| client_error("failed to list ACP agents", error))?;
+                    render_serialized(args.format, &agents)
+                } else {
+                    let action = match args.action {
+                        Action::Agents => unreachable!(),
+                        Action::List {
+                            agent,
+                            cursor,
+                            archived: Some(archived),
+                        } => Request::IndexList {
+                            agent,
+                            cursor,
+                            archived: archived.into(),
+                        },
+                        Action::List {
+                            agent,
+                            cursor,
+                            archived: None,
+                        } => Request::List { agent, cursor },
+                        Action::Open { agent, native_id } => Request::Open { agent, native_id },
+                        Action::Import { agent, native_id } => Request::Import { agent, native_id },
+                        Action::BatchGet { agent, native_ids } => {
+                            Request::BatchGet { agent, native_ids }
+                        }
+                        Action::Archive { agent, native_id } => Request::SetArchived {
+                            agent,
+                            native_id,
+                            archived: true,
+                        },
+                        Action::Unarchive { agent, native_id } => Request::SetArchived {
+                            agent,
+                            native_id,
+                            archived: false,
+                        },
+                        Action::Watch {
+                            agent,
+                            wait_seconds,
+                        } => Request::Watch {
+                            agent,
+                            wait_seconds,
+                        },
+                        Action::PreviewHistory {
+                            agent,
+                            native_id,
+                            before_turn,
+                        } => Request::PreviewHistory {
+                            agent,
+                            native_id,
+                            before_turn,
+                        },
+                    };
+                    let result = server
+                        .client
+                        .external_agent_workspace(server.workspace_id, action)
+                        .await
+                        .map_err(|error| {
+                            client_error("failed to manage native conversations", error)
+                        })?;
+                    render_serialized(args.format, &result)
+                }
+            }
+            SessionsSubcommand::AgentSession(args) => {
+                use agena_domain::ExternalAgentSessionAction;
+                let action = match args.action {
+                    super::AgentSessionAction::Status => ExternalAgentSessionAction::Status,
+                    super::AgentSessionAction::Rename { title } => {
+                        ExternalAgentSessionAction::SetTitle { title }
+                    }
+                    super::AgentSessionAction::SetDirectories { directories } => {
+                        ExternalAgentSessionAction::SetDirectories { directories }
+                    }
+                    super::AgentSessionAction::Close => ExternalAgentSessionAction::Close,
+                    super::AgentSessionAction::Delete => ExternalAgentSessionAction::Delete,
+                    super::AgentSessionAction::Fork {
+                        title,
+                        before_message_id,
+                    } => ExternalAgentSessionAction::Fork {
+                        title,
+                        before_message_id,
+                    },
+                    super::AgentSessionAction::Rewind { before_message_id } => {
+                        ExternalAgentSessionAction::Rewind { before_message_id }
+                    }
+                };
+                let result = server
+                    .client
+                    .external_agent_session(args.session_id, action)
+                    .await
+                    .map_err(|error| client_error("failed to manage native conversation", error))?;
+                render_serialized(args.format, &result)
             }
             SessionsSubcommand::Import(args) => {
                 let source: Box<dyn tokio::io::AsyncRead + Unpin + Send> = match args.path {
@@ -2009,6 +2283,7 @@ impl AgenaCli {
                 worktree,
                 team_name,
                 task_list_id,
+                external_agent: None,
             })
             .await
             .map_err(|error| client_error("failed to create session through server", error))?;

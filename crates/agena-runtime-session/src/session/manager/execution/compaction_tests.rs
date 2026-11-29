@@ -648,3 +648,344 @@ async fn manual_compaction_has_one_run_lifecycle_and_its_own_compaction_hooks() 
         "{events:?}"
     );
 }
+
+struct RecordingCompactionProvider {
+    model: ModelId,
+    requests: Arc<std::sync::Mutex<Vec<agena_provider::CompletionRequest>>>,
+    empty_first_response: bool,
+}
+
+#[async_trait::async_trait]
+impl ModelRuntime for RecordingCompactionProvider {
+    fn id(&self) -> &str {
+        "warm-compaction-test"
+    }
+
+    fn default_model(&self) -> &ModelId {
+        &self.model
+    }
+
+    fn prompt_cache_shape(&self, _: &ModelId) -> Option<agena_provider::PromptCacheShape> {
+        Some(agena_provider::PromptCacheShape::from_fields(
+            self.id(),
+            [("destination_revision", "warm-compaction-test")],
+        ))
+    }
+
+    fn model_metadata(&self, _: &ModelId) -> ModelMetadata {
+        let mut metadata = ModelMetadata::default();
+        metadata.limits.context_window_tokens = Some(128_000);
+        metadata.limits.max_input_tokens = Some(120_000);
+        metadata.limits.max_output_tokens = Some(8_192);
+        metadata
+    }
+
+    async fn list_models(&self) -> Result<Vec<Model>, ProviderError> {
+        Ok(Vec::new())
+    }
+
+    async fn complete(
+        &self,
+        request: agena_provider::CompletionRequest,
+    ) -> Result<CompletionResponse, ProviderError> {
+        let mut recorded = self.requests.lock().unwrap();
+        let attempt = recorded.len();
+        recorded.push(request);
+        let text = if self.empty_first_response && attempt == 0 {
+            String::new()
+        } else {
+            "Compacted summary checkpoint.".to_owned()
+        };
+        Ok(CompletionResponse {
+            provider_id: agena_domain::ProviderId::new("warm-compaction-test"),
+            model: self.model.clone(),
+            text,
+            reasoning_text: None,
+            finish_reason: Some(agena_provider::CompletionFinishReason::Stop),
+            tool_calls: Vec::new(),
+            usage: None,
+            provider_metadata: None,
+        })
+    }
+}
+
+async fn recording_fixture(
+    empty_first_response: bool,
+) -> (
+    SessionManager,
+    SessionId,
+    Arc<std::sync::Mutex<Vec<agena_provider::CompletionRequest>>>,
+) {
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kernel = Arc::new(
+        agena_storage_sqlite::open_kernel_runtime("sqlite::memory:")
+            .await
+            .unwrap(),
+    );
+    let workspace = kernel
+        .workspaces
+        .ensure_id("/warm-compaction-tests")
+        .await
+        .unwrap();
+    let session = kernel
+        .ports
+        .sessions
+        .create_configured(
+            RequestId::new(),
+            workspace,
+            "Warm compaction test".into(),
+            Default::default(),
+        )
+        .await
+        .unwrap()
+        .value
+        .id;
+    let plugins = agena_plugin_host::PluginHost::new(PluginHostBuildConfig {
+        static_plugins: Vec::new(),
+        config: PluginsConfig::default(),
+        workspace_root: "/warm-compaction-tests".into(),
+        agena_version: "test".into(),
+        callback_base_url: None,
+        host_client: None,
+        previous: None,
+        previous_plugins: Default::default(),
+    })
+    .await
+    .unwrap();
+    let executor = ToolExecutor::new(
+        "/warm-compaction-tests",
+        crate::authorization::ExecutionPrincipal::new(
+            crate::permission::PermissionPolicy::allow_all(),
+            crate::permission::ToolPermissionPolicy::allow_all(),
+        ),
+        plugins.clone(),
+        None,
+        None,
+    );
+    let mut providers = ProviderRegistry::new();
+    providers.register(RecordingCompactionProvider {
+        model: ModelId::new("warm-model"),
+        requests: requests.clone(),
+        empty_first_response,
+    });
+    let manager = SessionManager::new(
+        kernel,
+        Arc::new(providers),
+        ContextGovernor::new(Default::default()),
+        SessionProcessor::new(plugins),
+        executor,
+        Default::default(),
+    );
+    (manager, session, requests)
+}
+
+#[tokio::test]
+async fn local_compaction_preserves_prefix_tools_and_cache_key_for_warm_cache_hit() {
+    let (manager, session, requests) = recording_fixture(false).await;
+    let seed = manager
+        .kernel()
+        .sessions
+        .send(
+            RequestId::new(),
+            session,
+            ComposerDocument(vec![ComposerNode::Text {
+                text: "Remember project architecture decisions.".into(),
+            }]),
+        )
+        .await
+        .unwrap()
+        .value;
+    manager
+        .kernel()
+        .executor
+        .claim_next(RequestId::new(), session, seed.id)
+        .await
+        .unwrap()
+        .value
+        .finish(RequestId::new(), ExecutionPhase::Succeeded)
+        .await
+        .unwrap();
+
+    let compact = manager
+        .kernel()
+        .sessions
+        .start_control_execution(
+            RequestId::new(),
+            session,
+            ControlExecutionPurpose::Compaction,
+        )
+        .await
+        .unwrap()
+        .value;
+    let attempt = manager
+        .kernel()
+        .executor
+        .claim_next(RequestId::new(), session, compact.id)
+        .await
+        .unwrap()
+        .value;
+    let options = SessionRunOptions {
+        selection_override: None,
+        model: ModelRef::new("warm-compaction-test", "warm-model"),
+        thinking_mode: None,
+        speed_mode: None,
+        verbosity: None,
+        model_supports_parallel_tool_calls: None,
+        thinking: None,
+        request_override: Default::default(),
+        system: None,
+        temperature: None,
+        max_output_tokens: None,
+    };
+    let state = manager.state.load_full();
+    let control = RunControl {
+        session,
+        execution: compact.id,
+        generation: compact.generation,
+        model: options.model.clone(),
+        state: state.clone(),
+        cordis_child_jobs: cordis_workflows::ChildCordisJobs::new(CancellationToken::new()),
+        cancel: CancellationToken::new(),
+        phase: StdMutex::new(agena_domain::ExecutionPhase::PreparingModel),
+        done: Notify::new(),
+        budget: None,
+        failure: Default::default(),
+        settled: std::sync::atomic::AtomicBool::new(false),
+    };
+    let committed = manager
+        .perform_compaction(&attempt, &control, &options, &state, None, false)
+        .await
+        .unwrap();
+    assert!(matches!(committed, CompactionProgress::Committed));
+
+    let recorded = requests.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
+    let req = &recorded[0];
+    assert!(
+        !req.disable_tools,
+        "warm-cache compaction should preserve tool declarations instead of rewriting history"
+    );
+    assert!(
+        !req.tool_api_functions.is_empty(),
+        "warm-cache compaction should include the same Tool API bindings as normal turns"
+    );
+    assert_eq!(
+        req.prompt_cache_key.as_deref(),
+        Some(session_prompt_cache_key(session).as_str())
+    );
+    assert!(
+        req.system
+            .as_deref()
+            .is_some_and(|sys| !sys.starts_with("Summarize the conversation")),
+        "warm-cache compaction must not overwrite the cached system prompt"
+    );
+    let last_turn = req.turns.last().expect("trailing compaction prompt turn");
+    assert_eq!(last_turn.role, agena_domain::Role::User);
+    assert!(
+        last_turn.as_text_lossy().contains("Summarize the conversation"),
+        "compaction instruction should be appended as the final user turn"
+    );
+    drop(recorded);
+    attempt
+        .finish(RequestId::new(), ExecutionPhase::Succeeded)
+        .await
+        .unwrap();
+    manager.kernel_runtime.ports.clone().shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn local_compaction_falls_back_to_disabled_tools_if_warm_request_returns_empty_text() {
+    let (manager, session, requests) = recording_fixture(true).await;
+    let seed = manager
+        .kernel()
+        .sessions
+        .send(
+            RequestId::new(),
+            session,
+            ComposerDocument(vec![ComposerNode::Text {
+                text: "First turn".into(),
+            }]),
+        )
+        .await
+        .unwrap()
+        .value;
+    manager
+        .kernel()
+        .executor
+        .claim_next(RequestId::new(), session, seed.id)
+        .await
+        .unwrap()
+        .value
+        .finish(RequestId::new(), ExecutionPhase::Succeeded)
+        .await
+        .unwrap();
+
+    let compact = manager
+        .kernel()
+        .sessions
+        .start_control_execution(
+            RequestId::new(),
+            session,
+            ControlExecutionPurpose::Compaction,
+        )
+        .await
+        .unwrap()
+        .value;
+    let attempt = manager
+        .kernel()
+        .executor
+        .claim_next(RequestId::new(), session, compact.id)
+        .await
+        .unwrap()
+        .value;
+    let options = SessionRunOptions {
+        selection_override: None,
+        model: ModelRef::new("warm-compaction-test", "warm-model"),
+        thinking_mode: None,
+        speed_mode: None,
+        verbosity: None,
+        model_supports_parallel_tool_calls: None,
+        thinking: None,
+        request_override: Default::default(),
+        system: None,
+        temperature: None,
+        max_output_tokens: None,
+    };
+    let state = manager.state.load_full();
+    let control = RunControl {
+        session,
+        execution: compact.id,
+        generation: compact.generation,
+        model: options.model.clone(),
+        state: state.clone(),
+        cordis_child_jobs: cordis_workflows::ChildCordisJobs::new(CancellationToken::new()),
+        cancel: CancellationToken::new(),
+        phase: StdMutex::new(agena_domain::ExecutionPhase::PreparingModel),
+        done: Notify::new(),
+        budget: None,
+        failure: Default::default(),
+        settled: std::sync::atomic::AtomicBool::new(false),
+    };
+    let committed = manager
+        .perform_compaction(&attempt, &control, &options, &state, None, false)
+        .await
+        .unwrap();
+    assert!(matches!(committed, CompactionProgress::Committed));
+
+    let recorded = requests.lock().unwrap();
+    assert_eq!(recorded.len(), 2);
+    assert!(!recorded[0].disable_tools);
+    assert!(recorded[1].disable_tools);
+    assert!(
+        recorded[1]
+            .system
+            .as_deref()
+            .is_some_and(|sys| sys.starts_with("Summarize the conversation"))
+    );
+    drop(recorded);
+    attempt
+        .finish(RequestId::new(), ExecutionPhase::Succeeded)
+        .await
+        .unwrap();
+    manager.kernel_runtime.ports.clone().shutdown().await.unwrap();
+}

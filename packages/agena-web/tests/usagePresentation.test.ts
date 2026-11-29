@@ -7,6 +7,8 @@ import * as vue from 'vue'
 import { settingsTextForLocale } from '../src/i18n/settingsTextCatalog'
 import * as usageFormatting from '../src/lib/usageFormatting'
 import * as performanceFormatting from '../src/lib/usagePerformance'
+import { isAcpSessionId, sessionApiPath } from '../src/lib/acpSession'
+import { sessionContextUsage } from '../src/pages/chat/contextUsage'
 import type { UsagePerformanceTotals } from '../src/types/usage'
 
 const performance: UsagePerformanceTotals = {
@@ -52,6 +54,7 @@ async function renderComponent(
   const modules: Record<string, unknown> = {
     vue,
     '@remixicon/vue': new Proxy({}, { get: () => icon }),
+    '@/lib/acpSession': { isAcpSessionId, sessionApiPath },
     '@/lib/api': { apiJson: async () => ({}) },
     '@/lib/usagePerformance': performanceFormatting,
     '@/lib/usageFormatting': usageFormatting,
@@ -184,5 +187,38 @@ describe('usage performance presentation', () => {
     expect(html).toContain('Performance appears after a completed model request.')
     expect(html).not.toContain('NaN')
     expect(html).not.toContain('tok/s')
+  })
+
+  it('uses the reported ACP window to show context occupancy', async () => {
+    const usage = sessionContextUsage({ current_tokens: 400, limit_tokens: 2000, limit_basis: 'context_window' })
+    expect(usage.percentUsed).toBe(20)
+    const html = await renderComponent('chat/ContextUsageChip', {
+      props: { sessionId: '1', open: false, contextOnly: true, usage },
+    })
+    expect(html).toContain('20%')
+    expect(html).toContain('Current context')
+    expect(html).not.toContain('Conversation totals')
+    expect(html).not.toContain('Last completed request')
+  })
+
+  it('shows the prompt cache bust warning when cacheReuseDropTokens is reported', async () => {
+    const html = await renderComponent('chat/ContextUsageChip', {
+      locale: 'zh-CN',
+      props: {
+        sessionId: '1',
+        open: false,
+        usage: {
+          tokensValue: 180_000,
+          tokensLabel: '180K',
+          percentUsed: 90,
+          lastCacheReadTokens: 2_000,
+          lastCacheInputTokens: 180_000,
+          lastCacheHitRate: 0.011,
+          cacheReuseDropTokens: 150_000,
+        },
+      },
+    })
+    expect(html).toContain('疑似提示词缓存失效')
+    expect(html).toContain('150k')
   })
 })

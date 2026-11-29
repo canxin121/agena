@@ -7,6 +7,7 @@ import IconButton from '@/components/ui/IconButton.vue'
 import { useVisibleResource } from '@/pages/chat/useVisibleResource'
 import type { MessageEntry } from '@/types/chat'
 import { readBrowserState } from '@/features/browser/api'
+import { isAcpSessionId } from '@/lib/acpSession'
 import { useBrowserCopy } from '@/features/browser/copy'
 import BrowserTabChip from '@/features/browser/BrowserTabChip.vue'
 import AgentTeamSection from './AgentTeamSection.vue'
@@ -85,6 +86,7 @@ watch(tabsOpen, (open) => {
     </p>
     <Button
       v-if="browserRequested && !tabs.some((tab) => tab.page_id === helpPage)"
+      data-keyboard-option
       size="sm"
       variant="ghost"
       class="text-primary"
@@ -106,5 +108,5 @@ watch(tabsOpen, (open) => {
       @open="openPage"
     />
   </SessionChip>
-  <SessionSchedules v-model:open="schedulesOpen" :session-id="sessionId" />
+  <SessionSchedules v-if="!isAcpSessionId(sessionId)" v-model:open="schedulesOpen" :session-id="sessionId" />
 </template>

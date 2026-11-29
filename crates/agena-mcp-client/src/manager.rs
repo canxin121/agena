@@ -1680,6 +1680,16 @@ impl McpConnectionManager {
             })
     }
 
+    pub async fn tool_descriptor(
+        &self,
+        server: &str,
+        name: &str,
+    ) -> McpResult<Option<ToolDescriptor>> {
+        let server = self.get(server).await?;
+        let tools = server.events.tools.read().await;
+        Ok(tools.iter().find(|tool| tool.name == name).cloned())
+    }
+
     /// Non-blocking risk lookup for the execution permission path. A cache
     /// miss is deliberately conservative (`Medium`); callers may convert
     /// high-risk values into an additional approval without trusting input.

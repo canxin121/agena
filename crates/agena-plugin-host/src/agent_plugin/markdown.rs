@@ -629,24 +629,17 @@ impl Reader<'_> {
             let tools: &[&str] = match name {
                 "Glob" | "LS" => &["agena.fs.glob"],
                 "Grep" => &["agena.fs.grep"],
-                "Read" if denying => {
-                    &["agena.fs.read", "agena.fs.read_many", "agena.notebook.read"]
-                }
-                "Read" => &["agena.fs.read", "agena.notebook.read"],
-                "NotebookRead" | "ReadNotebook" => &["agena.notebook.read"],
+                "Read" if denying => &["agena.fs.read", "agena.fs.read_many"],
+                "Read" => &["agena.fs.read"],
+                "NotebookRead" | "ReadNotebook" => &["agena.fs.read"],
                 "Write" if denying => &["agena.fs.write", "agena.fs.apply_patch"],
                 "Write" => &["agena.fs.write"],
-                "Edit" | "MultiEdit" if denying => &[
-                    "agena.fs.replace",
-                    "agena.fs.apply_patch",
-                    "agena.notebook.edit",
-                    "agena.notebook.edit_cell",
-                ],
+                "Edit" | "MultiEdit" if denying => &["agena.fs.replace", "agena.fs.apply_patch"],
                 "Edit" | "MultiEdit" => &["agena.fs.replace"],
                 "NotebookEdit" | "NotebookEditCell" if denying => {
-                    &["agena.notebook.edit", "agena.notebook.edit_cell"]
+                    &["agena.fs.replace", "agena.fs.write", "agena.fs.apply_patch"]
                 }
-                "NotebookEdit" | "NotebookEditCell" => &["agena.notebook.edit"],
+                "NotebookEdit" | "NotebookEditCell" => &["agena.fs.replace", "agena.fs.write"],
                 "Bash" | "PowerShell" if denying => &[
                     "agena.shell.exec",
                     "agena.shell.spawn",
@@ -655,7 +648,7 @@ impl Reader<'_> {
                     "agena.shell.write",
                 ],
                 "Bash" => &["agena.shell.exec", "agena.shell.spawn"],
-                "BashOutput" => &["agena.shell.read", "agena.shell.logs"],
+                "BashOutput" => &["agena.shell.read"],
                 "KillShell" => &["agena.shell.stop"],
                 "WebFetch" => &["agena.web.fetch"],
                 "WebSearch" => &["agena.web.search"],

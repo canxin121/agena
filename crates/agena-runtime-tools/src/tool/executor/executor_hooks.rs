@@ -154,12 +154,8 @@ impl ToolExecutor {
         };
         let paths: Vec<_> = match tool {
             "agena.fs.read" => path_arg("file_path").into_iter().collect(),
-            "agena.fs.read_media"
-            | "agena.fs.write"
-            | "agena.fs.replace"
-            | "agena.notebook.edit_cell" => path_arg("path").into_iter().collect(),
-            "agena.notebook.read" | "agena.notebook.edit" => {
-                path_arg("notebook_path").into_iter().collect()
+            "agena.fs.read_media" | "agena.fs.write" | "agena.fs.replace" => {
+                path_arg("path").into_iter().collect()
             }
             "agena.fs.read_many" => original_payload
                 .and_then(|payload| payload.get("files")?.as_array())
@@ -497,7 +493,25 @@ fn raw_model_fallback(output: &agena_domain::RawOutput) -> String {
             output.text_content().to_owned()
         }
         Some(payload) => match serde_json::to_string(payload) {
-            Ok(payload) => payload,
+            Ok(text) => {
+                if text.len() > 40 * 1024
+                    && let Some(validation) = payload.get(crate::tool::POST_EDIT_VALIDATION)
+                {
+                    let preview = crate::tool::bounded_model_output_preview(
+                        &text,
+                        "[Write result preview limited.]",
+                        200,
+                        12 * 1024,
+                    );
+                    serde_json::json!({
+                        "post_edit_validation": validation,
+                        "write_result_preview": preview,
+                    })
+                    .to_string()
+                } else {
+                    text
+                }
+            }
             Err(error) => {
                 tracing::error!(
                     diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(

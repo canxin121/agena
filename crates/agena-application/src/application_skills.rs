@@ -25,7 +25,11 @@ impl Application {
         }
     }
 
-    fn skill_manager(&self, workspace: PathBuf, mut declared: Vec<DeclaredSkill>) -> SkillManager {
+    fn skill_manager(
+        &self,
+        workspace: PathBuf,
+        mut declared: Vec<DeclaredSkill>,
+    ) -> agena_skills::Result<SkillManager> {
         let global_root = agena_storage_layout::StorageLayout::current()
             .root()
             .join("skills");
@@ -53,25 +57,22 @@ impl Application {
                 }
             }
         }
-        let additional = self
+        let discovery: agena_skills::SkillDiscoverySettings = self
             .plugin_runtime()
-            .plugin_inspect("agena.commands")
+            .plugin_inspect("agena.skills")
             .filter(|plugin| plugin.authority.is_some())
             .and_then(|plugin| plugin.configured_plugin)
-            .and_then(|plugin| plugin.settings.get("additional_roots").cloned())
-            .and_then(|roots| serde_json::from_value::<Vec<std::path::PathBuf>>(roots).ok())
+            .and_then(|plugin| serde_json::from_value(plugin.settings).ok())
             .unwrap_or_default();
-        let disabled = self.disabled_skill_names();
         SkillManager::new(workspace, global_root)
-            .with_additional_roots(additional)
             .with_exact_skill_dirs(self.plugin_runtime().agent_plugin_skill_dirs())
             .with_declared_skills(declared)
-            .with_disabled_names(disabled)
+            .with_discovery_settings(discovery)
     }
 
     fn disabled_skill_names(&self) -> Vec<String> {
         self.plugin_runtime()
-            .plugin_inspect("agena.commands")
+            .plugin_inspect("agena.skills")
             .filter(|plugin| plugin.authority.is_some())
             .and_then(|plugin| plugin.configured_plugin)
             .and_then(|plugin| plugin.settings.get("disabled").cloned())
@@ -79,9 +80,15 @@ impl Application {
             .unwrap_or_default()
     }
 
-    async fn workspace_skill_manager(&self, workspace: PathBuf) -> SkillManager {
-        let provided = self.plugin_runtime().agent_plugin_provided_skills(&workspace).await;
-        self.skill_manager(workspace, provided)
+    async fn workspace_skill_manager(
+        &self,
+        workspace: PathBuf,
+    ) -> Result<SkillManager, ApplicationError> {
+        let provided = self
+            .plugin_runtime()
+            .agent_plugin_provided_skills(&workspace)
+            .await;
+        self.skill_manager(workspace, provided).map_err(skill_error)
     }
 
     async fn merge_connected_mcp_skills(&self, catalog: &mut SkillCatalog) {
@@ -98,7 +105,7 @@ impl Application {
         workspace_id: Option<i64>,
     ) -> Result<SkillCatalog, ApplicationError> {
         let workspace = self.skills_workspace_root(workspace_id).await?;
-        let manager = self.workspace_skill_manager(workspace).await;
+        let manager = self.workspace_skill_manager(workspace).await?;
         let mut catalog = self
             .run_blocking(move |_| manager.list())
             .await?
@@ -113,7 +120,9 @@ impl Application {
             .map_err(ApplicationError::from_failure)?;
         let is_project = scope.is_some();
         let manager = match scope {
-            Some((workspace, provided)) => self.skill_manager(workspace, provided),
+            Some((workspace, provided)) => self
+                .skill_manager(workspace, provided)
+                .map_err(skill_error)?,
             None => {
                 let root = agena_storage_layout::StorageLayout::current().root().to_path_buf();
                 SkillManager::new(root.join("global-skill-workspace"), root.join("skills"))
@@ -151,7 +160,7 @@ impl Application {
                 });
         }
         let workspace = self.skills_workspace_root(workspace_id).await?;
-        let manager = self.workspace_skill_manager(workspace).await;
+        let manager = self.workspace_skill_manager(workspace).await?;
         self.run_blocking(move |_| manager.get(&id))
             .await?
             .map_err(skill_error)
@@ -163,10 +172,10 @@ impl Application {
         request: SkillCreateRequest,
     ) -> Result<SkillDetail, ApplicationError> {
         let workspace = self.skills_workspace_root(workspace_id).await?;
-        let manager = self.workspace_skill_manager(workspace).await;
+        let manager = self.workspace_skill_manager(workspace).await?;
         self.run_blocking(move |_| manager.create(request.scope, &request.document))
-        .await?
-        .map_err(skill_error)
+            .await?
+            .map_err(skill_error)
     }
 
     pub async fn update_skill(
@@ -177,7 +186,7 @@ impl Application {
     ) -> Result<SkillDetail, ApplicationError> {
         let workspace = self.skills_workspace_root(workspace_id).await?;
         require_revision(&request.expected_revision)?;
-        let manager = self.workspace_skill_manager(workspace).await;
+        let manager = self.workspace_skill_manager(workspace).await?;
         self.run_blocking(move |_| {
             manager.update(
                 &id,
@@ -197,14 +206,14 @@ impl Application {
     ) -> Result<SkillDeleteResult, ApplicationError> {
         let workspace = self.skills_workspace_root(workspace_id).await?;
         require_revision(&expected_revision)?;
-        let manager = self.workspace_skill_manager(workspace).await;
+        let manager = self.workspace_skill_manager(workspace).await?;
         self.run_blocking(move |_| manager.remove(&id, Some(&expected_revision)))
-        .await?
-        .map(|skill| SkillDeleteResult {
-            id: skill.id,
-            removed: true,
-        })
-        .map_err(skill_error)
+            .await?
+            .map(|skill| SkillDeleteResult {
+                id: skill.id,
+                removed: true,
+            })
+            .map_err(skill_error)
     }
 
     pub async fn set_skill_enabled(
@@ -215,7 +224,7 @@ impl Application {
     ) -> Result<SkillDetail, ApplicationError> {
         let workspace = self.skills_workspace_root(workspace_id).await?;
         require_revision(&request.expected_revision)?;
-        let manager = self.workspace_skill_manager(workspace).await;
+        let manager = self.workspace_skill_manager(workspace).await?;
         self.run_blocking(move |_| {
             manager.set_enabled(
                 &id,
@@ -258,7 +267,7 @@ impl Application {
                 });
         }
         let workspace = self.skills_workspace_root(workspace_id).await?;
-        let manager = self.workspace_skill_manager(workspace).await;
+        let manager = self.workspace_skill_manager(workspace).await?;
         self.run_blocking(move |_| manager.read_resource(&id, &path))
             .await?
             .map_err(skill_error)
@@ -334,7 +343,7 @@ impl Application {
         request: SkillResourceWriteRequest,
     ) -> Result<SkillResource, ApplicationError> {
         let workspace = self.skills_workspace_root(workspace_id).await?;
-        let manager = self.workspace_skill_manager(workspace).await;
+        let manager = self.workspace_skill_manager(workspace).await?;
         self.run_blocking(move |_| {
             manager.write_resource(
                 &id,
@@ -356,10 +365,10 @@ impl Application {
     ) -> Result<SkillDetail, ApplicationError> {
         let workspace = self.skills_workspace_root(workspace_id).await?;
         require_revision(&expected_revision)?;
-        let manager = self.workspace_skill_manager(workspace).await;
+        let manager = self.workspace_skill_manager(workspace).await?;
         self.run_blocking(move |_| manager.remove_resource(&id, &path, Some(&expected_revision)))
-        .await?
-        .map_err(skill_error)
+            .await?
+            .map_err(skill_error)
     }
 
     pub async fn validate_skill(
@@ -386,10 +395,10 @@ impl Application {
             skill_error,
         )
         .await?;
-        let manager = self.workspace_skill_manager(workspace).await;
+        let manager = self.workspace_skill_manager(workspace).await?;
         self.run_blocking(move |_| manager.preview_install(&loaded.package, request.scope))
-        .await?
-        .map_err(skill_error)
+            .await?
+            .map_err(skill_error)
     }
 
     pub async fn install_skills(
@@ -408,7 +417,7 @@ impl Application {
         loaded
             .verify_revision(request.expected_source_revision.as_deref())
             .map_err(skill_error)?;
-        let manager = self.workspace_skill_manager(workspace).await;
+        let manager = self.workspace_skill_manager(workspace).await?;
         self.run_blocking(move |_| {
             manager.install(
                 &loaded.package,

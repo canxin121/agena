@@ -188,6 +188,7 @@ async fn live_channel_tool(
         (source.get(), tool.id().get()),
         LiveTool {
             tool: tool.clone(),
+            cancel: control.cancel.clone(),
             control,
             permit: Default::default(),
             permissions: Default::default(),
@@ -913,6 +914,7 @@ async fn shared_channel_child_continuation_keeps_alice_after_bob_speaks() {
         inputs.push(input);
     }
     let mut agent = SessionAgentConfiguration {
+        assignment: Default::default(),
         origin_message_id: Some(inputs[0].message_id),
         workflow: None,
         cordis: None,

@@ -102,6 +102,7 @@ pub(crate) fn protect_with_files(
             policy.readonly_paths.push(file.path);
         }
     }
+    policy.inherit_path_runtimes = true;
     executor.ensure_not_cancelled()?;
     policy.timeout_ms = input.timeout_ms.map(|timeout| {
         timeout.saturating_sub(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX))

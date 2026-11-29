@@ -17,6 +17,7 @@ pub struct RuntimeSessionManagerConfig {
     pub auto_title: agena_runtime_config::SessionAutoTitleConfig,
     pub permission: PermissionConfig,
     pub access_control: agena_domain::AccessControlConfig,
+    pub acp: agena_domain::AcpConfig,
     /// Resolved settings flag used for configuration validation, independent
     /// of trusted invocation bypasses and task-local execution scopes.
     pub sandbox_enabled: bool,
@@ -43,6 +44,7 @@ impl Default for RuntimeSessionManagerConfig {
             auto_title: Default::default(),
             permission: Default::default(),
             access_control: Default::default(),
+            acp: Default::default(),
             sandbox_enabled: true,
             auto_compaction: Default::default(),
             max_concurrent_tools: 32,
@@ -96,6 +98,17 @@ impl RuntimeSessionManagerConfig {
             .with_permission_profile(&self.access_control)
     }
 
+    pub(crate) fn visible_subagent_profiles(
+        &self,
+    ) -> impl Iterator<Item = (&str, agena_runtime_config::ResolvedAgentProfile)> {
+        self.profiles.keys().filter_map(|name| {
+            let profile = self
+                .validate_session_profile(Some(name), SessionRelationKind::Subagent)
+                .ok()?;
+            (!profile.hidden).then_some((name.as_str(), profile))
+        })
+    }
+
     /// Mode controls new explicit selections, not already saved identities.
     /// Forks and restored sessions retain their selected role after branching.
     pub fn validate_session_profile(
@@ -138,16 +151,40 @@ impl RuntimeSessionManagerConfig {
         &self,
         configuration: &SessionConfiguration,
     ) -> Result<PermissionConfig, String> {
+        self.effective_permission_with_base(&self.permission, configuration)
+    }
+
+    pub(crate) fn effective_permission_with_base(
+        &self,
+        base_permission: &PermissionConfig,
+        configuration: &SessionConfiguration,
+    ) -> Result<PermissionConfig, String> {
+        let profile = match configuration.permission_profile {
+            Some(_) => Default::default(),
+            None => self.resolve_session_profile(
+                configuration.profile.as_deref(),
+                configuration.relation_kind,
+            )?,
+        };
+        Ok(self.permission_with_profile_and_base(base_permission, configuration, &profile))
+    }
+
+    pub(crate) fn permission_with_profile_and_base(
+        &self,
+        base_permission: &PermissionConfig,
+        configuration: &SessionConfiguration,
+        profile: &agena_runtime_config::ResolvedAgentProfile,
+    ) -> PermissionConfig {
         match configuration.permission_profile.as_deref() {
             // A stored reference may outlive a catalog entry. Keep it visible
             // and deny by default until the operator selects a new policy.
-            Some(id) => Ok(self
+            Some(id) => self
                 .access_control
                 .standalone_permission(id)
-                .unwrap_or_else(|_| PermissionConfig::default().standalone())),
-            None => Ok(self
-                .inherited_permission(configuration)?
-                .merged_with(&configuration.permission)),
+                .unwrap_or_else(|_| PermissionConfig::default().standalone()),
+            None => profile
+                .effective_permission(base_permission)
+                .merged_with(&configuration.permission),
         }
     }
 
@@ -156,15 +193,22 @@ impl RuntimeSessionManagerConfig {
         configuration: &SessionConfiguration,
         selected: &ExecutionSelection,
     ) -> Result<ExecutionSelection, String> {
-        let inherited = self
-            .default_selection
-            .overlay_with_cascade(&configuration.selection_defaults);
         let profile = self.resolve_session_profile(
             configuration.profile.as_deref(),
             configuration.relation_kind,
         )?;
-        Ok(inherited
+        Ok(self.selection_with_profile(configuration, selected, &profile))
+    }
+
+    pub(crate) fn selection_with_profile(
+        &self,
+        configuration: &SessionConfiguration,
+        selected: &ExecutionSelection,
+        profile: &agena_runtime_config::ResolvedAgentProfile,
+    ) -> ExecutionSelection {
+        self.default_selection
+            .overlay_with_cascade(&configuration.selection_defaults)
             .overlay_with_cascade(&profile.selection)
-            .overlay_with_cascade(selected))
+            .overlay_with_cascade(selected)
     }
 }

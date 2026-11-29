@@ -26,7 +26,9 @@ function openSessionSidebar() {
 </script>
 
 <template>
-  <section class="flex h-full min-h-0 items-center justify-center overflow-auto bg-background px-4">
+  <section
+    class="flex h-full min-h-0 items-center justify-center overflow-auto overscroll-y-contain bg-background px-4"
+  >
     <div class="w-full max-w-sm text-center">
       <AgenaLogo class="mx-auto h-12 w-12" aria-hidden="true" />
       <h1 class="typography-ui-label mt-3 font-semibold">{{ t('chat.messages.empty.title') }}</h1>

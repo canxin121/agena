@@ -1,3 +1,4 @@
+import { sessionApiPath } from '@/lib/acpSession'
 import { apiFetch, apiUrl } from '@/lib/api'
 import { SseFrames } from '@/lib/sseFrames'
 import { parseInlineDocument, type InlineDocument } from './model'
@@ -13,7 +14,7 @@ export type InlineSnapshot = {
 }
 const snapshots = new Map<string, InlineSnapshot>()
 export const inlineScope = (session: string, reference: string) =>
-  apiUrl(`/api/v1/sessions/${encodeURIComponent(session)}/inline-ui/${encodeURIComponent(reference)}`)
+  apiUrl(`${sessionApiPath(session)}/inline-ui/${encodeURIComponent(reference)}`)
 export function currentInlineSnapshot(session: string, reference: string) {
   return snapshots.get(inlineScope(session, reference))
 }

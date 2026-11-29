@@ -371,6 +371,15 @@ impl McpConnectionManager {
             .map(|(manager, _)| manager)
     }
 
+    /// Refresh the live connection for this exact authorized process scope.
+    pub async fn reconnect_in_sandbox_scope(
+        self: &Arc<Self>,
+        name: &str,
+        context: McpSandboxContext,
+    ) -> McpResult<Arc<Self>> {
+        self.restart_sandbox_scope(name, context).await
+    }
+
     /// Return the configured identity for the exact session-scoped process
     /// that rendered an App. Call-owned processes expire with their approval.
     pub async fn app_stdio_spec(

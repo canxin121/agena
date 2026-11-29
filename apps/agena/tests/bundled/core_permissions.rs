@@ -16,7 +16,7 @@ use anyhow::{Result, ensure};
 use axum::{Router, routing::get};
 use serde_json::{Value, json};
 
-use super::{call, fixture, string, user};
+use super::{call, fixture, user};
 
 async fn user_in(case: &TestCase, workspace: &Path) -> Result<UserSession> {
     tokio::fs::create_dir_all(workspace).await?;
@@ -60,10 +60,9 @@ async fn path_rules(user: &UserSession, rules: &[(PathBuf, &str, &str)]) -> Resu
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn filesystem_and_notebook_denials_precede_io_and_leave_no_side_effects() -> TestResult {
+async fn filesystem_denials_precede_io_and_leave_no_side_effects() -> TestResult {
     fixture()
         .expect_plugin("agena.fs")
-        .expect_plugin("agena.notebook")
         .run(|case| async move {
             let user = user(&case).await?;
             path_rules(
@@ -73,7 +72,6 @@ async fn filesystem_and_notebook_denials_precede_io_and_leave_no_side_effects() 
                     (case.workspace().join("missing.txt"), "deny", "deny"),
                     (case.workspace().join("other.txt"), "deny", "deny"),
                     (case.workspace().join("missing.pdf"), "deny", "deny"),
-                    (case.workspace().join("missing.ipynb"), "allow", "deny"),
                 ],
             )
             .await?;
@@ -85,72 +83,18 @@ async fn filesystem_and_notebook_denials_precede_io_and_leave_no_side_effects() 
             failure(&write, ModelFeedbackKind::PermissionDenied)?;
             ensure!(!case.workspace().join("blocked").exists());
 
-            // These files do not exist. A metadata/conversion/notebook error would
+            // These files do not exist. A metadata or conversion error would
             // prove that the product accessed them before checking permission.
             for (tool, input) in [
                 ("fs.stat", json!({"path":"missing.txt"})),
                 ("fs.read_many", json!({"paths":["missing.txt","other.txt"]})),
                 ("fs.document", json!({"path":"missing.pdf"})),
-                ("notebook.edit_cell", json!({
-                    "path":"missing.ipynb","action":"delete","cell_index":0,"expected_sha256":"abc"
-                })),
             ] {
                 failure(&user.call_tool(tool, input).await?, ModelFeedbackKind::PermissionDenied)?;
             }
-            for path in ["missing.txt", "other.txt", "missing.pdf", "missing.ipynb"] {
+            for path in ["missing.txt", "other.txt", "missing.pdf"] {
                 ensure!(!case.workspace().join(path).exists());
             }
-            Ok(())
-        })
-        .await
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn structural_search_checks_children_and_preview_respects_write_denial() -> TestResult {
-    const SOURCE: &str = "fn main() { let x = 1; }\n";
-    fixture()
-        .expect_plugin("agena.code")
-        .seed_file(
-            "workspace/search/secret.rs",
-            b"fn private_child_marker() {}\n".to_vec(),
-        )
-        .seed_file("workspace/source.rs", SOURCE.as_bytes().to_vec())
-        .run(|case| async move {
-            let user = user(&case).await?;
-            path_rules(
-                &user,
-                &[
-                    (case.workspace().join("search/secret.rs"), "deny", "deny"),
-                    (case.workspace().join("source.rs"), "allow", "deny"),
-                ],
-            )
-            .await?;
-            let search = user
-                .call_tool(
-                    "code.search_ast",
-                    json!({"path":"search","language":"rust","pattern":"fn $NAME() { $$$ }"}),
-                )
-                .await?;
-            failure(&search, ModelFeedbackKind::PermissionDenied)?;
-            ensure!(!search.text().contains("private_child_marker"));
-
-            let mut request = json!({
-                "path":"source.rs","pattern":"let $A = $B;","replacement":"let $A = 2;"
-            });
-            let preview = call(&user, "code.rewrite_ast", request.clone()).await?;
-            let revision = string(preview.data()?, "/before_sha256")?;
-            assert_eq!(
-                tokio::fs::read_to_string(case.workspace().join("source.rs")).await?,
-                SOURCE
-            );
-            request["apply"] = json!(true);
-            request["expected_sha256"] = json!(revision);
-            let denied = user.call_tool("code.rewrite_ast", request).await?;
-            failure(&denied, ModelFeedbackKind::PermissionDenied)?;
-            assert_eq!(
-                tokio::fs::read_to_string(case.workspace().join("source.rs")).await?,
-                SOURCE
-            );
             Ok(())
         })
         .await

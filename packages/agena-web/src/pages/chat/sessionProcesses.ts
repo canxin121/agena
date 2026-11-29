@@ -1,3 +1,4 @@
+import { sessionApiPath } from '@/lib/acpSession'
 import type { ContentRef } from '@/lib/content'
 import { toolInputRecord } from '@/lib/toolInput'
 import type { MessageEntry, MessagePart } from '@/types/chat'
@@ -25,7 +26,19 @@ export type ComposerProcess = {
 }
 
 export function processCollection(sessionId: string) {
-  return `/api/v1/sessions/${encodeURIComponent(sessionId)}/shell/processes`
+  return `${sessionApiPath(sessionId)}/shell/processes`
+}
+
+const ACTIVE_PART_STATES = new Set(['running', 'in_progress', 'pending', 'starting', 'queued', 'streaming'])
+
+/** True while a managed process or foreground shell tool call is still running / unfinished. */
+export function isComposerProcessRunning(row: ComposerProcess): boolean {
+  if (row.process) return row.process.status === 'running'
+  if (row.exitCode != null) return false
+  const state = String(row.part?.partState || '')
+    .trim()
+    .toLowerCase()
+  return ACTIVE_PART_STATES.has(state)
 }
 
 /** Foreground commands only have a Part. Managed output can also outlive the live registry. */
@@ -96,11 +109,7 @@ export function composerProcesses(
       })
     }
   }
-  const running = (row: ComposerProcess) =>
-    row.process
-      ? row.process.status === 'running'
-      : ['running', 'in_progress', 'pending'].includes(row.part?.partState || '')
-  return [...entries.values()].sort(
-    (a, b) => Number(running(b)) - Number(running(a)) || b.started - a.started || a.key.localeCompare(b.key),
-  )
+  return [...entries.values()]
+    .filter(isComposerProcessRunning)
+    .sort((a, b) => b.started - a.started || a.key.localeCompare(b.key))
 }

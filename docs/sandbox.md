@@ -127,7 +127,7 @@ AGENA_SANDBOX=disabled agena server start --workspace /path/to/project
 3. `SandboxPermissionSnapshot` 捕获生效的路径、网络策略，独立权限上限，以及本次调用可见的持久规则。
 4. Shell、PTY 和托管子进程直接从快照生成只读、读写、拒绝路径和完整网络策略，不要求模型重复声明资源。宿主控制的文件 worker 和固定辅助工具继续使用任务实际需要的最小资源范围。
 5. 统一 launcher 启动 MXC，再启动命令或 worker。后端和主机依赖无法落实策略时返回启动错误。
-6. 文件编辑和 Notebook worker 在私有暂存区生成结果，宿主验证修订和目标身份后发布到固定目标。技能与记忆沿用各自的修订检查、锁和事务，在获准目录内执行；取消技能写入时，工作进程退出后才释放宿主写锁。
+6. 文件编辑 worker 在私有暂存区生成结果，宿主验证修订和目标身份后发布到固定目标。技能与记忆沿用各自的修订检查、锁和事务，在获准目录内执行。取消技能写入时，工作进程退出后才释放宿主写锁。
 
 工具参数不能切换沙盒。模式由已保存的配置、服务启动环境与受信任 MCP 宿主入口共同决定。
 
@@ -268,7 +268,9 @@ Windows 使用对应 Shell 命令和实际路径。`workdir` 本身需要读取�
 
 launcher 另行加入程序和系统库所需的只读路径，以及任务私有临时目录。显式拒绝与必需运行时重叠会使启动失败。API key、凭证环境变量和用户整套配置目录不会因为启动命令而整体继承。
 
-自动加入的 PATH 目录只限系统程序目录。用户安装的程序默认只获得准确可执行文件；识别到的 Python 标准库、虚拟环境子树可以作为运行时加入。其他依赖通过受信任的 `runtime_paths` 声明。
+对于直接执行的内部 worker 与单程序探测，自动加入的 PATH 目录只限系统程序目录，用户安装的程序默认只获得准确可执行文件及识别到的语言运行时子树（Python 标准库/虚拟环境、Node `lib/node_modules`、Go、JDK 等）；其他依赖通过受信任的 `runtime_paths` 声明。
+
+对于 Shell、交互终端、LSP 与受管外部进程，launcher 还会从受信任的宿主 `PATH` 中按只读方式自动挂载用户安装的命令行工具目录（如 `~/.cargo/bin`、`~/.bun/bin`、`~/.cache/agena/toolchains/*/bin`、`~/.nvm/versions/node/*/bin`、`~/.local/bin`、`/opt/*/bin` 等）、目录内一级符号链接指向的具体可执行文件、已识别的语言工具链运行时（如 `RUSTUP_HOME`、`JAVA_HOME`、`GOROOT`、`DOTNET_ROOT`、Node `lib/node_modules`、`uv` 托管 Python 等），并将宿主的 Cargo crate 缓存（`registry/`、`git/`）以只读方式链接进沙盒私有的可写 `CARGO_HOME`。上述自动发现严格过滤显式 `denied_paths`、Agena 实例私有存储、共享临时目录、可写授权边界以及 `$HOME`、`~/.local/share`、`~/.cargo/credentials*`、`~/.local/share/uv/credentials` 等敏感路径，不会暴露宿主凭据或允许改写宿主工具链。
 
 显式设置 `LD_*`、`DYLD_*`、`GLIBC_TUNABLES`、`GCONV_PATH`、`LIBPATH` 或 `SHLIB_PATH` 会在启动前报错，错误只包含变量名。工作负载环境通过私有启动数据传递，外层 launcher 使用受信任环境。
 
@@ -537,8 +539,6 @@ Agena 不会为不支持的规则改用代理，也不会降级为不受沙盒�
 | `fs.read`、`fs.glob`、`fs.grep`、`fs.read_many`           | 独立 worker；目录遍历和文件读取同时受获准根、细粒度路径规则与 OS 文件系统策略约束                                    |
 | `fs.stat`                                                 | 普通文件在独立 worker 中查询；符号链接通过宿主已授权目标的元数据 broker 保留 `lstat` 语义，不读取链接目标内容        |
 | `fs.write`、`fs.replace`、`fs.apply_patch`                | worker 在私有暂存区运行；宿主只向固定、已授权的目标发布验证后的结果                                                  |
-| `code.search_ast`、`code.syntax_tree`、`code.rewrite_ast` | 语法解析在 worker 内；实际改写使用暂存和宿主发布流程                                                                 |
-| Notebook `edit_cell`                                      | 在文件 worker 内读取与编辑 notebook，保留修订校验；宿主向固定目标发布已验证结果                                      |
 | `fs.read_media`                                           | 本地读取、文件格式识别、图片解码和像素限制在离线 worker 内；宿主验证传输大小、哈希和元数据后绑定当前模型 route       |
 | LSP 子进程                                                | 根据实际项目根与会话权限构造只读项目策略，使用私有 HOME/cache；不同完整策略不会共用同一个服务进程                    |
 | MCP stdio 服务                                            | 配置按需启动；发现、调用、资源、提示与重连都选择当前宿主授权的 scope 和完整策略实例；连接测试使用独立沙盒进程        |
@@ -584,9 +584,17 @@ Skills 和 Memory 的工作进程直接操作当前授权的目标目录，保�
 
 记忆读写保留文件锁、事务日志、SHA-256、删除标记与恢复逻辑。搜索需要的派生索引在 worker 私有临时目录建立，读操作不因此获得宿主数据库或共享缓存目录的写权限。
 
-### LSP 服务复用
+### LSP 启动与回收
 
-LSP 缓存键包含会话身份、服务器名称、实际根目录和完整 `SandboxPolicy`，使用完整策略相等性。不同会话或不同权限策略不共用语言服务进程；只有已持久允许的项目读取范围才进入会话缓存。仅本次获批的 `ask`/`auto` 根目录以及没有持久会话身份的调用使用临时客户端，最后一个调用句柄释放时回收进程。
+`agena.lsp` 默认登记 Rust（`rust-analyzer`）、Go（`gopls`）、Python（`pyright-langserver`）、JavaScript/TypeScript（`typescript-language-server`）和 C/C++（`clangd`）的路由。语言服务器由本机安装。`lsp.servers` 检查命令能否被找到，并列出当前会话中正在运行的项目根。
+
+在 `plugins.list["agena.lsp"].settings.servers` 可以添加自定义路由、用同名定义替换内置路由，或为指定服务器设置 `disabled: true` 将其从路由表移除。扩展名专用路由优先于通配路由，同类路由中自定义配置优先。`lsp.start` 和查询工具都可传入 `server` 选择匹配的路由。
+
+启动 Agena 和列出服务器都只读取配置与状态，语言服务器在第一次显式查询时按需启动。需要在连续编辑前准备诊断时，可以用 `lsp.start` 传入 `file_path` 提前启动。编辑后的自动诊断只借用当前会话中匹配项目根和权限的现有进程，回执带有限的诊断摘要和状态。`lsp.stop` 接受可选的服务器名，省略时会停止当前会话的全部缓存实例。显式查询可在之后重新启动服务。
+
+进程按会话、服务器、已解析的项目根和完整沙盒策略复用。`lsp.start` 需要持续读取项目根的权限。一次性获批的查询使用临时客户端，查询结束后释放进程。每个注册表最多保留四个实例，优先回收最久未使用且没有活跃调用的实例。显式调用续期，编辑后的自动诊断借用进程时保留原有到期时间。进程在约 60 秒空闲后由每 5 秒运行的清理任务回收。删除会话或关闭运行时也会释放对应进程。运行时重载后，旧实例随旧快照释放，新实例按需启动。
+
+模型可用 `lsp.symbols` 列出文件符号或搜索工作区符号，再把返回的零基 UTF-16 范围用于定义、实现和引用查询。导航结果带源码 SHA-256，可用 `expected_revision` 让后续查询拒绝已经变化的文件。用 `lsp.diagnostics_many` 一次检查最多 16 个文件。
 
 语言服务所需的程序和安装目录由受信任配置提供；当前工具接线保持项目只读，HOME、缓存和 `CARGO_TARGET_DIR` 写入进程私有目录。需要在项目内写缓存的语言服务，应配置为使用其私有缓存目录；当前接线不会自动授予项目写权限。
 
@@ -747,7 +755,7 @@ cargo run -p agena-process --example sandbox_io_smoke -- --files-only
 cargo run -p agena-bundled-plugins --example sandbox_local_smoke
 ```
 
-第一条检查真实文件读取与 MXC 对未授权文件的拒绝。第二条在临时目录检查 TAR 解析、技能安装与修订冲突、记忆读写和只读搜索、Notebook 编辑，以及越权访问失败。测试不会读取用户技能库、记忆库或修改实例配置。
+第一条检查真实文件读取与 MXC 对未授权文件的拒绝。第二条在临时目录检查 TAR 解析、技能安装与修订冲突、记忆读写和只读搜索，以及越权访问失败。测试不会读取用户技能库、记忆库或修改实例配置。
 
 在支持细粒度原生网络规则的宿主上，允许测试连接本机非回环 IPv4 后，运行完整 HTTP 检查：
 

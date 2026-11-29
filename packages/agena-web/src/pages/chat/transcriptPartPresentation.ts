@@ -73,7 +73,7 @@ export type AttachmentPresentation = {
   unavailableReason: string
 }
 
-export type CommandPresentation = {
+export type SkillPresentation = {
   name: string
   description: string
   source: string
@@ -87,6 +87,7 @@ export type InteractionQuestionPresentation = {
   question: string
   multiple: boolean
   allowCustom: boolean
+  optional: boolean
   options: InteractionOptionPresentation[]
 }
 
@@ -360,7 +361,7 @@ export function operationAttachmentPresentation(block: JsonRecord): AttachmentPr
   )
 }
 
-const COMMAND_INPUT_KEYS = ['command', 'cmd', 'script'] as const
+const COMMAND_INPUT_KEYS = ['command', 'CommandLine', 'cmd', 'script'] as const
 
 /**
  * The durable invocation already carries the command, but the collapsed
@@ -378,6 +379,10 @@ function commandMarkdownFromInput(input: JsonValue | null): string {
   for (const key of COMMAND_INPUT_KEYS) {
     const command = stringValue(record[key])
     if (command.trim()) return fencedCodeBlock(command, 'sh')
+  }
+  const rawInput = record.raw_input
+  if (rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)) {
+    return commandMarkdownFromInput(rawInput)
   }
   return ''
 }
@@ -543,21 +548,21 @@ export function attachmentPresentations(part: TranscriptDisplayPart): Attachment
     .filter((item): item is AttachmentPresentation => Boolean(item))
 }
 
-export function commandPresentations(part: TranscriptDisplayPart): CommandPresentation[] {
+export function skillPresentations(part: TranscriptDisplayPart): SkillPresentation[] {
   const content = jsonRecord(part.source.agenaContent)
-  return jsonArray(content.commands)
+  return jsonArray(content.skills ?? content.commands)
     .map((value) => {
-      const command = jsonRecord(value)
-      const name = stringValue(command.name)
+      const skill = jsonRecord(value)
+      const name = stringValue(skill.name)
       if (!name) return null
       return {
         name,
-        description: firstString(command, ['description']),
-        source: firstString(command, ['source']),
-        contentHash: firstString(command, ['content_hash']),
+        description: firstString(skill, ['description']),
+        source: firstString(skill, ['source']),
+        contentHash: firstString(skill, ['content_hash']),
       }
     })
-    .filter((item): item is CommandPresentation => Boolean(item))
+    .filter((item): item is SkillPresentation => Boolean(item))
 }
 
 function interactionQuestion(value: JsonValue, index: number): InteractionQuestionPresentation | null {
@@ -570,6 +575,7 @@ function interactionQuestion(value: JsonValue, index: number): InteractionQuesti
     question: label,
     multiple: booleanValue(question, ['multiple']),
     allowCustom: booleanValue(question, ['allow_custom']),
+    optional: booleanValue(question, ['optional']),
     options: jsonArray(question.options)
       .map((raw): InteractionOptionPresentation | null => {
         const option = jsonRecord(raw)

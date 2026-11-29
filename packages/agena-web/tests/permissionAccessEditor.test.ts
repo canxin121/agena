@@ -402,4 +402,28 @@ describe('unified access permission editor', () => {
     ).toBe(false)
     expect(editor.confirmations).toHaveLength(1)
   })
+
+  test('ACP session targets read state from the ACP session route', async () => {
+    const acpId = String(2 ** 52 + 42)
+    const editor = await createPermissionEditor(
+      { path: { workspace: 'readonly', external: 'deny' } },
+      undefined,
+      { scope: 'session', sessionId: acpId },
+    )
+    expect(editor.reads).toContain(`/api/v1/acp/sessions/${acpId}/state`)
+    expect(editor.reads).not.toContain(`/api/v1/sessions/${acpId}/state`)
+    expect(editor.panel.displayedPathMode('workspace')).toBe('readonly')
+  })
+
+  test('sessionPermissionsSettingsDestination preserves ACP targetSessionId and targetWorkspaceId', async () => {
+    const { sessionPermissionsSettingsDestination } = await import(
+      '../src/components/settings/settingsDestination'
+    )
+    const acpId = String(2 ** 52 + 99)
+    const dest = sessionPermissionsSettingsDestination(acpId, {}, 2)
+    expect(dest.path).toBe('/settings/permissions')
+    expect(dest.query.scope).toBe('session')
+    expect(dest.query.targetSessionId).toBe(acpId)
+    expect(dest.query.targetWorkspaceId).toBe('2')
+  })
 })

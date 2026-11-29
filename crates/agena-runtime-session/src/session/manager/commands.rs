@@ -20,6 +20,16 @@ impl SessionManager {
         requested: Option<String>,
         use_default: bool,
     ) -> Result<SessionConfiguration, AppError> {
+        if let Some(agent) = configuration.external_agent.as_ref() {
+            if !self.is_acp_scope() {
+                return Err(AppError::Config("Open this agent in ACP sessions.".into()));
+            }
+            self.resolve_external_agent(agent)?;
+            let workspace = workspace_id.ok_or_else(|| {
+                AppError::Config("ACP sessions require a project workspace.".into())
+            })?;
+            self.workspace_root_by_id(workspace).await?;
+        }
         let state = if workspace_id.is_some() {
             self.state.load_full()
         } else {
@@ -49,18 +59,25 @@ impl SessionManager {
             );
         }
         // Resolution fails closed when a saved profile was removed or renamed.
-        if validate_mode {
-            state.config.validate_session_profile(
-                configuration.profile.as_deref(),
-                configuration.relation_kind,
-            )
+        if configuration.profile.is_none() && configuration.owner.is_some() {
+            self.conversation_profile(&configuration, &state).await?;
+        } else if validate_mode {
+            state
+                .config
+                .validate_session_profile(
+                    configuration.profile.as_deref(),
+                    configuration.relation_kind,
+                )
+                .map_err(AppError::Config)?;
         } else {
-            state.config.resolve_session_profile(
-                configuration.profile.as_deref(),
-                configuration.relation_kind,
-            )
+            state
+                .config
+                .resolve_session_profile(
+                    configuration.profile.as_deref(),
+                    configuration.relation_kind,
+                )
+                .map_err(AppError::Config)?;
         }
-        .map_err(AppError::Config)?;
         self.validate_session_permission_configuration(workspace_id, &configuration)
             .await?;
         Ok(configuration)
@@ -101,6 +118,9 @@ impl SessionManager {
             )
             .await
             .map_err(kernel_error)?;
+        if self.is_acp_scope() {
+            self.sync_persisted_acp_session_permissions(session).await;
+        }
         Ok(())
     }
 
@@ -470,6 +490,7 @@ impl SessionManager {
             .map_err(kernel_error)?;
         self.get_session(id).await
     }
+
     /// Refuse a switch the conversation provably cannot fit.
     ///
     /// Every other difference between routes degrades gracefully — history
@@ -614,6 +635,9 @@ impl SessionManager {
             )
             .await
             .map_err(kernel_error)?;
+        if self.is_acp_scope() {
+            self.sync_persisted_acp_session_permissions(session).await;
+        }
         Ok(())
     }
     pub async fn fork_session(
@@ -863,6 +887,7 @@ impl SessionManager {
         persist(|| self.kernel().sessions.delete(command, session))
             .await
             .map_err(kernel_error)?;
+        self.stop_session_lsp(id).await;
         Ok(())
     }
     pub async fn withdraw_user_message(&self, id: i64, message: i64) -> Result<Session, AppError> {
@@ -1243,6 +1268,20 @@ impl SessionManager {
     }
 
     pub async fn steer_input(&self, id: i64, document: ComposerDocument) -> Result<(), AppError> {
+        let session = session_id(id)?;
+        if self.external_agent(session).await?.is_some() {
+            self.require_writable_bot_history(id).await?;
+            if document
+                .0
+                .iter()
+                .any(|node| !matches!(node, agena_domain::ComposerNode::Text { .. }))
+            {
+                return Err(AppError::Config(
+                    "Additional ACP instructions use text.".into(),
+                ));
+            }
+            return self.steer_external_agent(session, document.text()).await;
+        }
         // Steering is a committed input execution queued behind the current
         // owner. It has a stable identity and cannot mutate frozen input.
         let session = self.get_session(id).await?;
@@ -1321,6 +1360,33 @@ impl SessionManager {
             }
             _ => None,
         };
+        let persistent_acp_rule = if let (Some(_source), Some(remember)) =
+            (&self.acp_workspace_source, remember.as_ref())
+            && matches!(
+                remember.scope,
+                PermissionScope::Workspace | PermissionScope::Global
+            ) {
+            let action_key = persist(|| self.kernel().reader.interaction(session, interaction))
+                .await
+                .ok()
+                .and_then(|view| match &view.request {
+                    InteractionRequest::Permission { action_key, .. } => Some(action_key.clone()),
+                    _ => None,
+                });
+            let workspace_id = if remember.scope == PermissionScope::Workspace {
+                persist(|| self.kernel().reader.metadata(session))
+                    .await
+                    .ok()
+                    .and_then(|meta| meta.workspace_id)
+            } else {
+                None
+            };
+            action_key.map(|action_key| (action_key, remember.clone(), workspace_id))
+        } else {
+            None
+        };
+        let reply_reason = reply.reason.clone();
+        let operator = request.operator.clone();
         let command = RequestId::new();
         let decision = InteractionDecision::Permission {
             reply,
@@ -1362,6 +1428,54 @@ impl SessionManager {
             }
             return Err(interaction_error(error, "permission", interaction));
         }
+        if let (Some(source), Some((action_key, remember, workspace_id))) =
+            (&self.acp_workspace_source, persistent_acp_rule)
+        {
+            let persisted = agena_storage::PersistedPermissionRule {
+                id: None,
+                created_at_ms: None,
+                updated_at_ms: None,
+                action_key: action_key.clone(),
+                mode: remember.mode,
+                scope: remember.scope,
+                session_id: None,
+                workspace_id,
+                source: "interaction".to_owned(),
+                reason: reply_reason,
+                operator,
+                revoked_at_ms: None,
+                revoked_reason: None,
+                revoked_by: None,
+            };
+            if let Err(error) = source.permissions.upsert(&persisted).await {
+                tracing::warn!(
+                    session_id = id,
+                    scope = ?remember.scope,
+                    %error,
+                    "failed to persist ACP remembered workspace/global permission rule"
+                );
+            } else if let Ok(local_rules) = self
+                .kernel_runtime
+                .permissions
+                .resolve(&action_key, None, workspace_id)
+                .await
+            {
+                for rule in local_rules {
+                    if rule.scope == remember.scope
+                        && rule.workspace_id == workspace_id
+                        && let Some(rule_id) = rule.id
+                    {
+                        let _ = self.kernel_runtime.permissions.delete(rule_id).await;
+                    }
+                }
+            }
+        } else if self.is_acp_scope()
+            && remember
+                .as_ref()
+                .is_some_and(|rule| rule.scope == PermissionScope::Session)
+        {
+            self.sync_persisted_acp_session_permissions(session).await;
+        }
         // The committed decision is the acknowledgement. Its execution owner
         // can now advance independently; a later read is not part of deciding
         // whether this reply succeeded.
@@ -1375,6 +1489,9 @@ impl SessionManager {
             .await?;
         let session = session_id(request.session_id)?;
         let reply = request.reply;
+        if let Some(id) = super::external_agent::input_requests::input_id(&reply.request_id) {
+            return self.reply_external_agent_input(session, id, reply).await;
+        }
         let interaction = InteractionId::try_from(
             reply
                 .request_id
@@ -1392,11 +1509,19 @@ impl SessionManager {
             return Err(AppError::Config("this is not a user input request".into()));
         };
         validate_answers(input, &reply)?;
+        let form_tool = (input.kind.as_str() == super::external_agent::FORM_INPUT_KIND
+            && reply.kind == UserInputReplyKind::Submit)
+            .then_some(view.tool_id);
+        drop(view);
+        if let Some(tool) = form_tool {
+            self.validate_external_agent_form_reply(session, tool, &reply.answers)
+                .await?;
+        }
         let decision = match reply.kind {
-            UserInputReplyKind::Submit => {
+            UserInputReplyKind::Submit | UserInputReplyKind::Timeout => {
                 InteractionDecision::Input(serde_json::to_string(&reply)?)
             }
-            UserInputReplyKind::Cancel | UserInputReplyKind::Timeout => InteractionDecision::Cancel,
+            UserInputReplyKind::Cancel => InteractionDecision::Cancel,
         };
         self.kernel()
             .sessions
@@ -1410,6 +1535,11 @@ impl SessionManager {
         id: i64,
         request: String,
     ) -> Result<(), AppError> {
+        if let Some(input) = super::external_agent::input_requests::input_id(&request) {
+            return self
+                .present_external_agent_input(session_id(id)?, input)
+                .await;
+        }
         let interaction = InteractionId::try_from(
             request
                 .parse::<i64>()
@@ -1678,6 +1808,100 @@ impl SessionExecutionCommandService for SessionManager {
         .map_err(command_error)
     }
 
+    async fn list_external_agents(
+        &self,
+    ) -> Result<Vec<agena_domain::ExternalAgentCatalogEntry>, SessionExecutionCommandError> {
+        Ok(self.list_external_agents())
+    }
+
+    async fn external_agent_options(
+        &self,
+        session_id: i64,
+        change: Option<agena_domain::ExternalAgentOptionChange>,
+        preview: bool,
+    ) -> Result<agena_domain::ExternalAgentOptions, SessionExecutionCommandError> {
+        self.inspect_external_agent_options(session_id, change, preview)
+            .await
+            .map_err(command_error)
+    }
+
+    async fn external_agent_workspace(
+        &self,
+        workspace_id: i64,
+        action: agena_domain::ExternalAgentWorkspaceAction,
+    ) -> Result<agena_domain::ExternalAgentWorkspaceResult, SessionExecutionCommandError> {
+        self.manage_external_agent_workspace(workspace_id, action)
+            .await
+            .map_err(command_error)
+    }
+
+    async fn external_agent_session(
+        &self,
+        session_id: i64,
+        action: agena_domain::ExternalAgentSessionAction,
+    ) -> Result<agena_domain::ExternalAgentSessionResult, SessionExecutionCommandError> {
+        self.manage_external_agent_session(session_id, action)
+            .await
+            .map_err(command_error)
+    }
+
+    async fn external_agent_auth(
+        &self,
+        session_id: i64,
+        action: agena_domain::ExternalAgentAuthAction,
+    ) -> Result<agena_domain::ExternalAgentAuth, SessionExecutionCommandError> {
+        self.handle_external_agent_auth(session_id, action)
+            .await
+            .map_err(command_error)
+    }
+
+    async fn external_agent_auth_by_agent(
+        &self,
+        agent: agena_domain::ExternalAgent,
+        action: agena_domain::ExternalAgentAuthAction,
+    ) -> Result<agena_domain::ExternalAgentAuth, SessionExecutionCommandError> {
+        self.handle_external_agent_auth_by_agent(agent, action)
+            .await
+            .map_err(command_error)
+    }
+
+    async fn external_agent_live_auth(
+        &self,
+        session_id: i64,
+    ) -> Result<Option<agena_domain::ExternalAgentAuthStatus>, SessionExecutionCommandError> {
+        self.handle_external_agent_live_auth(session_id)
+            .await
+            .map_err(command_error)
+    }
+
+    async fn external_agent_providers(
+        &self,
+        session_id: i64,
+    ) -> Result<agena_domain::ExternalAgentProviders, SessionExecutionCommandError> {
+        self.inspect_external_agent_providers(session_id)
+            .await
+            .map_err(command_error)
+    }
+
+    async fn external_agent_providers_by_agent(
+        &self,
+        agent: agena_domain::ExternalAgent,
+    ) -> Result<agena_domain::ExternalAgentProviders, SessionExecutionCommandError> {
+        self.inspect_external_agent_providers_by_agent(agent)
+            .await
+            .map_err(command_error)
+    }
+
+    async fn external_agent_work(
+        &self,
+        session_id: i64,
+        cancel_id: Option<uuid::Uuid>,
+    ) -> Result<Vec<agena_domain::ExternalAgentWorkItem>, SessionExecutionCommandError> {
+        self.handle_external_agent_work(session_id, cancel_id)
+            .await
+            .map_err(command_error)
+    }
+
     async fn list_bots(
         &self,
         include_archived: bool,
@@ -1795,29 +2019,40 @@ impl SessionExecutionCommandService for SessionManager {
             }
         };
         let mut document = request.document;
-        use super::imported_skills::{has_declared_reference, selected_skill_context, typed_skill_names};
-        let typed = typed_skill_names(&document, false);
-        let model_context = if !typed.is_empty() || has_declared_reference(&document) {
-            let context = self
-                .execution_context_for_execution(session, &state, Some(request.execution_id))
-                .await
-                .map_err(command_error)?;
-            let executor = state.executor.for_session_resource_context(&context);
-            selected_skill_context(
-                &executor,
-                &mut document,
-                context.owner.is_none() && context.channel_authority.is_none(),
-                &typed,
-            )
-            .await
-            .map_err(command_error)?
-        } else {
-            Vec::new()
+        let (media_target, model_context) = match self.external_agent(session).await.map_err(command_error)? {
+            Some(agent) => {
+                super::external_agent::validate_document(&document).map_err(command_error)?;
+                (super::media::MediaTarget::ExternalAgent(agent), Vec::new())
+            }
+            None => {
+                use super::imported_skills::{
+                    has_declared_reference, selected_skill_context, typed_skill_names,
+                };
+                let typed = typed_skill_names(&document, false);
+                let model_context = if !typed.is_empty() || has_declared_reference(&document) {
+                    let context = self
+                        .execution_context_for_execution(session, &state, Some(request.execution_id))
+                        .await
+                        .map_err(command_error)?;
+                    let executor = state.executor.for_session_resource_context(&context);
+                    selected_skill_context(
+                        &executor,
+                        &mut document,
+                        context.owner.is_none() && context.channel_authority.is_none(),
+                        &typed,
+                    )
+                    .await
+                    .map_err(command_error)?
+                } else {
+                    Vec::new()
+                };
+                (super::media::MediaTarget::Provider(model), model_context)
+            }
         };
         let (document, blobs) = self
             .prepare_user_media_with_state(
                 session,
-                &model,
+                media_target,
                 document,
                 request.request_id,
                 state,
@@ -2019,6 +2254,16 @@ impl SessionExecutionCommandService for SessionManager {
             .map_err(command_error)?;
         Ok(SessionExecutionCommandOutcome::completed(id))
     }
+    async fn sync_acp_session_state(
+        &self,
+        session_id: i64,
+    ) -> Result<(), SessionExecutionCommandError> {
+        if self.is_acp_scope() {
+            self.sync_persisted_acp_session_permissions_by_id(session_id)
+                .await;
+        }
+        Ok(())
+    }
 }
 #[async_trait::async_trait]
 impl crate::SessionExecutionControl for SessionManager {
@@ -2176,15 +2421,19 @@ pub(super) fn validate_answers(
     if reply.kind != UserInputReplyKind::Submit {
         return Ok(());
     }
-    if reply.answers.len() != input.questions.len() {
+    if input.questions.iter().enumerate().any(|(index, question)| {
+        !question.optional && !reply.answers.contains_key(&index.to_string())
+    }) {
         return Err(AppError::Config(
-            "answer every question before submitting".into(),
+            "answer all required questions before submitting".into(),
         ));
     }
     for (key, answers) in &reply.answers {
         let index = key
             .parse::<usize>()
-            .map_err(|_| AppError::Config("answer references an unknown question".into()))?;
+            .ok()
+            .filter(|index| key == &index.to_string())
+            .ok_or_else(|| AppError::Config("answer references an unknown question".into()))?;
         let question = input
             .questions
             .get(index)

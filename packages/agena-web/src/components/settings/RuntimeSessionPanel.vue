@@ -1,23 +1,32 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useSettingsDraftGuard } from './useSettingsDraftGuard'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, type RouteLocationNormalized } from 'vue-router'
-import { RiRefreshLine, RiRefreshFill, RiCpuLine, RiStackLine } from '@remixicon/vue'
+import { useRoute } from 'vue-router'
+import { RiRefreshLine, RiRefreshFill, RiCpuLine, RiStackLine, RiShieldCheckLine } from '@remixicon/vue'
 
 import SettingsCard from './SettingsCard.vue'
+import SettingsRow from './SettingsRow.vue'
+import AcpAgentsPanel from './AcpAgentsPanel.vue'
 import AgentProfilesPanel from './AgentProfilesPanel.vue'
 import AgentProfileDefaultsPanel from './AgentProfileDefaultsPanel.vue'
 import ModelSettingsPanel from './ModelSettingsPanel.vue'
 import PromptLibraryPanel from './PromptLibraryPanel.vue'
+import SystemPromptPanel from './SystemPromptPanel.vue'
 import { resolveSettingsSessionId } from './settingsSessionScope'
 import ServerSettingField from '@/components/settings/ServerSettingField.vue'
 import SettingsSectionWorkbench from '@/components/settings/workbench/SettingsSectionWorkbench.vue'
 import { SETTINGS_DEFAULT_SUBPAGE, buildSettingsSubpages } from '@/components/settings/settingsNavigationCatalog'
 import Button from '@/components/ui/Button.vue'
-import { readWindowIdFromQuery } from '@/app/windowScope'
-import { useWorkspacePaneContext } from '@/app/workspace/workspacePaneContext'
+import OptionPicker from '@/components/ui/OptionPicker.vue'
 import { apiJson } from '@/lib/api'
-import { confirmAction } from '@/lib/appConfirm'
+import {
+  CACHE_BUST_THRESHOLD_PRESETS,
+  setCacheBustGuardPrefs,
+  useCacheBustGuardPrefs,
+  type CacheBustGuardPolicy,
+} from '@/lib/cacheBustGuard'
+import { formatUsageCount } from '@/lib/usageFormatting'
 import { lastSessionId } from '@/lib/lastSession'
 import { useChatStoreUnscoped } from '@/stores/chat'
 import { settingsText as st } from '@/i18n/settingsText'
@@ -25,7 +34,6 @@ import { settingsText as st } from '@/i18n/settingsText'
 const { t } = useI18n()
 const props = defineProps<{ activePage: string; scope: string; sessionId?: string }>()
 const route = useRoute()
-const pane = useWorkspacePaneContext()
 const chat = useChatStoreUnscoped()
 const configLayer = computed(() => (props.scope === 'global' || props.scope === 'workspace' ? props.scope : undefined))
 const defaultsScope = computed(() => (props.scope === 'effective' ? props.scope : configLayer.value))
@@ -38,50 +46,40 @@ const autoCompactionField = ref<InstanceType<typeof ServerSettingField> | null>(
 const tokensField = ref<InstanceType<typeof ServerSettingField> | null>(null)
 const titleFields = ref<InstanceType<typeof ServerSettingField>[]>([])
 const modelSettingsPanel = ref<InstanceType<typeof ModelSettingsPanel> | null>(null)
+const acpAgentsPanel = ref<InstanceType<typeof AcpAgentsPanel> | null>(null)
 const agentProfilesPanel = ref<InstanceType<typeof AgentProfilesPanel> | null>(null)
 const promptLibraryPanel = ref<InstanceType<typeof PromptLibraryPanel> | null>(null)
+const systemPromptPanel = ref<InstanceType<typeof SystemPromptPanel> | null>(null)
 const profileDefaultsPanel = ref<InstanceType<typeof AgentProfileDefaultsPanel> | null>(null)
-const saving = computed(() => modelSettingsPanel.value?.saving || Boolean(profileDefaultsPanel.value?.saving))
-const dirty = computed(() => modelSettingsPanel.value?.dirty || Boolean(profileDefaultsPanel.value?.dirty))
+const saving = computed(
+  () =>
+    modelSettingsPanel.value?.saving ||
+    profileDefaultsPanel.value?.saving ||
+    systemPromptPanel.value?.saving ||
+    acpAgentsPanel.value?.saving,
+)
+const dirty = computed(
+  () =>
+    modelSettingsPanel.value?.dirty ||
+    profileDefaultsPanel.value?.dirty ||
+    systemPromptPanel.value?.dirty ||
+    acpAgentsPanel.value?.dirty,
+)
 
-async function canLeave() {
-  if (saving.value) return false
-  if (!dirty.value) return true
-  return confirmAction({
-    title: profileDefaultsPanel.value?.dirty ? st('Discard unsaved changes?') : st('Discard unsaved model changes?'),
-    confirmText: st('Discard changes'),
-    cancelText: st('Keep editing'),
-  })
-}
-
-function ownsNavigation(to: RouteLocationNormalized) {
-  if (!pane) return true
-  const windowId = readWindowIdFromQuery(to.query)
-  return windowId ? windowId === pane.windowId.value : pane.isFocused.value
-}
-
-onBeforeRouteUpdate((to) => {
-  if (!ownsNavigation(to)) return true
-  if (
+useSettingsDraftGuard({
+  dirty: () => Boolean(dirty.value),
+  busy: () => Boolean(saving.value),
+  dialog: () => ({
+    title: modelSettingsPanel.value?.dirty ? st('Discard unsaved model changes?') : st('Discard unsaved changes?'),
+  }),
+  sameTarget: (to) =>
     to.path === route.path &&
     to.query.scope === route.query.scope &&
     to.query.view === route.query.view &&
     (props.scope !== 'session' ||
       resolveSettingsSessionId(to.query.targetSessionId, lastSessionId.value || chat.selectedSessionId) ===
-        props.sessionId)
-  )
-    return true
-  return canLeave()
+        props.sessionId),
 })
-onBeforeRouteLeave((to) => !ownsNavigation(to) || canLeave())
-
-function beforeUnload(event: BeforeUnloadEvent) {
-  if (!dirty.value && !saving.value) return
-  event.preventDefault()
-  event.returnValue = ''
-}
-onMounted(() => window.addEventListener('beforeunload', beforeUnload))
-onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
 
 const titleOptions = computed(() => [
   {
@@ -136,8 +134,10 @@ async function refresh() {
       autoCompactionField.value,
       tokensField.value,
       modelSettingsPanel.value,
+      acpAgentsPanel.value,
       agentProfilesPanel.value,
       promptLibraryPanel.value,
+      systemPromptPanel.value,
       profileDefaultsPanel.value,
     ].map((field) => field?.refresh()),
   )
@@ -145,6 +145,50 @@ async function refresh() {
 defineExpose({ refresh })
 
 const pages = computed(() => buildSettingsSubpages('runtime-session'))
+
+const cacheGuardPrefs = useCacheBustGuardPrefs()
+
+const cacheGuardPolicyOptions = computed(() => [
+  {
+    value: 'ask',
+    label: String(t('chat.cacheGuard.settings.policyAsk')),
+    description: String(t('chat.cacheGuard.settings.policyAskDesc')),
+  },
+  {
+    value: 'compact_first',
+    label: String(t('chat.cacheGuard.settings.policyCompactFirst')),
+    description: String(t('chat.cacheGuard.settings.policyCompactFirstDesc')),
+  },
+  {
+    value: 'apply_directly',
+    label: String(t('chat.cacheGuard.settings.policyApplyDirectly')),
+    description: String(t('chat.cacheGuard.settings.policyApplyDirectlyDesc')),
+  },
+])
+
+const cacheGuardThresholdOptions = computed(() =>
+  CACHE_BUST_THRESHOLD_PRESETS.map((tokens) => ({
+    value: String(tokens),
+    label: `${formatUsageCount(tokens)} tokens`,
+    description:
+      tokens === 50_000
+        ? String(t('chat.cacheGuard.settings.thresholdRecommended'))
+        : undefined,
+  })),
+)
+
+function updateCacheGuardPolicy(value: string) {
+  if (value === 'ask' || value === 'compact_first' || value === 'apply_directly') {
+    setCacheBustGuardPrefs({ policy: value as CacheBustGuardPolicy })
+  }
+}
+
+function updateCacheGuardThreshold(value: string) {
+  const num = Number(value)
+  if (Number.isFinite(num) && num > 0) {
+    setCacheBustGuardPrefs({ thresholdTokens: num })
+  }
+}
 
 async function refreshClientVersions() {
   if (refreshBusy.value) return
@@ -212,6 +256,7 @@ async function refreshClientVersions() {
         />
       </SettingsCard>
     </div>
+    <AcpAgentsPanel v-else-if="activePage === 'acp-agents'" ref="acpAgentsPanel" />
     <AgentProfilesPanel
       v-else-if="activePage === 'agent-profiles'"
       ref="agentProfilesPanel"
@@ -223,6 +268,13 @@ async function refreshClientVersions() {
       v-else-if="activePage === 'prompt-library'"
       ref="promptLibraryPanel"
       :scope="scope === 'workspace' ? 'workspace' : 'global'"
+      @workspace-config-path="workspaceConfigPath = $event"
+    />
+    <SystemPromptPanel
+      v-else-if="activePage === 'system-prompt'"
+      ref="systemPromptPanel"
+      :scope="scope === 'session' ? 'session' : configLayer || 'global'"
+      :session-id="sessionId"
       @workspace-config-path="workspaceConfigPath = $event"
     />
     <div v-else class="settings-stack">
@@ -272,6 +324,39 @@ async function refreshClientVersions() {
           />
         </SettingsCard>
       </div>
+      <SettingsCard
+        id="settings-prompt-cache-protection"
+        :title="String(t('chat.cacheGuard.settings.cardTitle'))"
+        :description="String(t('chat.cacheGuard.settings.cardDescription'))"
+        :icon="RiShieldCheckLine"
+      >
+        <SettingsRow
+          :title="String(t('chat.cacheGuard.settings.policyLabel'))"
+          :description="String(t('chat.cacheGuard.settings.policyDescription'))"
+        >
+          <OptionPicker
+            :model-value="cacheGuardPrefs.policy"
+            :options="cacheGuardPolicyOptions"
+            :title="String(t('chat.cacheGuard.settings.policyLabel'))"
+            :include-empty="false"
+            size="sm"
+            @update:model-value="updateCacheGuardPolicy"
+          />
+        </SettingsRow>
+        <SettingsRow
+          :title="String(t('chat.cacheGuard.settings.thresholdLabel'))"
+          :description="String(t('chat.cacheGuard.settings.thresholdDescription'))"
+        >
+          <OptionPicker
+            :model-value="String(cacheGuardPrefs.thresholdTokens)"
+            :options="cacheGuardThresholdOptions"
+            :title="String(t('chat.cacheGuard.settings.thresholdLabel'))"
+            :include-empty="false"
+            size="sm"
+            @update:model-value="updateCacheGuardThreshold"
+          />
+        </SettingsRow>
+      </SettingsCard>
     </div>
   </SettingsSectionWorkbench>
 </template>

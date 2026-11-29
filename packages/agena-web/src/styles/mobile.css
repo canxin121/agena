@@ -62,10 +62,19 @@
   }
 }
 
-/* Standalone PWA: ensure body doesn't scroll under keyboard/toolbars */
+/* Prevent mobile browser pull-to-refresh and overscroll history navigation
+   across regular browser tabs, in-app WebViews, and standalone PWAs. */
+:root.device-mobile,
+:root.device-mobile body,
+:root.mobile-pointer,
+:root.mobile-pointer body {
+  overscroll-behavior: none;
+}
+
 @media (display-mode: standalone) {
+  html,
   body {
-    overscroll-behavior-y: none;
+    overscroll-behavior: none;
   }
 }
 

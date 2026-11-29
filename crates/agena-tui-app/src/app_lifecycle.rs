@@ -105,6 +105,7 @@ impl App {
             composer_items: Vec::new(),
             composer_media_epoch: 0,
             slash_command_suggestions: None,
+            external_agent_command_preview: None,
             slash_command_suggestion_actions: BTreeMap::new(),
             dismissed_slash_command_suggestions_for: None,
             file_mention_suggestions: None,
@@ -410,6 +411,7 @@ impl App {
         self.tick_assistant();
         self.tick_integrations();
         let now = Instant::now();
+        self.poll_external_agent_auth(now);
         // Exit confirmation must revalidate the authoritative execution on
         // every tick, even if a server transition arrives without a keypress.
         // It is cheap; throttling it can leave a stale Stop action visible.

@@ -296,7 +296,7 @@ impl Application {
         };
         if layer != ConfigSettingsLayer::Workspace || !workspace_security_setting(path) {
             return Err(ApplicationError::bad_request(
-                "workspace_id is available for workspace permission, sandbox, and resource preflight settings",
+                "workspace_id is available for workspace permission, permission_profile, sandbox, and resource preflight settings",
             ));
         }
         if id <= 0 {
@@ -324,7 +324,10 @@ impl Application {
 }
 
 fn workspace_security_setting(path: Option<&str>) -> bool {
-    matches!(path, Some("permission" | "sandbox" | "resource_guard"))
+    matches!(
+        path,
+        Some("permission" | "permission_profile" | "sandbox" | "resource_guard")
+    )
 }
 
 fn settings_error(error: agena_runtime::RuntimeConfigSettingsError) -> ApplicationError {

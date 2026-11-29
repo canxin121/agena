@@ -10,7 +10,6 @@ description = "Builtin Agena tools and tool execution"
 cap-std = { workspace = true }
 cap-fs-ext = { workspace = true }
 agena-storage-layout = { workspace = true }
-agena-skills = { workspace = true }
 agena-async = { workspace = true }
 vt100 = "0.16.2"
 portable-atomic = { workspace = true }
@@ -21,6 +20,7 @@ agena-plugin-host = { workspace = true }
 agena-plugin-sdk = { workspace = true }
 agena-process = { workspace = true }
 agena-runtime-contracts = { workspace = true }
+agena-skills = { workspace = true }
 agena-storage = { workspace = true }
 agena-scheduler = { workspace = true }
 agena-lsp = { workspace = true }

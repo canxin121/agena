@@ -4,15 +4,20 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use agena_process::sandbox::SandboxPolicy;
 use thiserror::Error;
 use tokio::sync::{Mutex, RwLock};
+use tokio::time::Instant;
 
 use crate::client::{LspClient, LspClientOptions};
 use crate::error::{LspError, LspResult};
 use crate::server_spec::LspServerSpec;
 use crate::transport::StdioTransport;
+
+const MAX_CACHED_CLIENTS: usize = 4;
+const CLIENT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 static ROOT_RESOLVERS: agena_async::BlockingPool = agena_async::BlockingPool::new(8);
 
@@ -57,6 +62,159 @@ fn readonly_project_policy() -> LspSandboxPolicyBuilder {
     })
 }
 
+enum ExecutableLookup {
+    Found(PathBuf),
+    Missing,
+    Inconclusive,
+}
+
+fn effective_search_path(spec: &LspServerSpec) -> Option<std::ffi::OsString> {
+    spec.env
+        .get("PATH")
+        .map(std::ffi::OsString::from)
+        .or_else(|| std::env::var_os("PATH"))
+}
+
+fn lookup_server_executable(spec: &LspServerSpec, cwd: &Path) -> ExecutableLookup {
+    // which uses this process's PATHEXT on Windows. A per-server
+    // override makes that lookup inconclusive; do not guess.
+    let supported = !cfg!(windows) || !spec.env.contains_key("PATHEXT");
+    if !supported {
+        return ExecutableLookup::Inconclusive;
+    }
+    let path = effective_search_path(spec);
+    if let Ok(executable) = which::which_in(&spec.command, path.as_ref(), cwd) {
+        return ExecutableLookup::Found(executable);
+    }
+    if path.is_some() || Path::new(&spec.command).components().count() > 1 {
+        ExecutableLookup::Missing
+    } else {
+        ExecutableLookup::Inconclusive
+    }
+}
+
+fn push_unique(paths: &mut Vec<PathBuf>, candidate: PathBuf) {
+    if !paths.contains(&candidate) {
+        paths.push(candidate);
+    }
+}
+
+fn push_package_directory(path: &Path, paths: &mut Vec<PathBuf>) {
+    // Installed language-server packages import sibling modules. Restrict this
+    // convenience grant to the conventional package directory, never HOME or
+    // an arbitrary parent of a user-configured script.
+    if let Some(packages) = path.ancestors().find(|ancestor| {
+        ancestor.file_name().is_some_and(|name| {
+            name == "node_modules" || name == "site-packages" || name == "dist-packages"
+        })
+    }) {
+        push_unique(paths, packages.to_path_buf());
+    }
+}
+
+fn push_python_venv_paths(executable: &Path, paths: &mut Vec<PathBuf>) {
+    let Some(directory) = executable.parent() else {
+        return;
+    };
+    let prefix = if matches!(
+        directory.file_name().and_then(|name| name.to_str()),
+        Some("bin" | "Scripts")
+    ) {
+        directory.parent().unwrap_or(directory)
+    } else {
+        directory
+    };
+    let configuration = prefix.join("pyvenv.cfg");
+    if !configuration.is_file() {
+        return;
+    }
+    push_unique(paths, configuration);
+    for lib_dir in ["lib", "lib64"] {
+        let Ok(entries) = std::fs::read_dir(prefix.join(lib_dir)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if name.starts_with("python")
+                && path.is_dir()
+                && (path.join("os.py").is_file() || path.join("site-packages").is_dir())
+            {
+                push_unique(paths, path);
+            }
+        }
+    }
+}
+
+fn resolve_shebang_interpreter(
+    executable: &Path,
+    spec: &LspServerSpec,
+    root: &Path,
+) -> Option<PathBuf> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(executable).ok()?;
+    let mut header = [0u8; 512];
+    let read = file.read(&mut header).ok()?;
+    let slice = &header[..read];
+    if !slice.starts_with(b"#!") {
+        return None;
+    }
+    let line_end = slice
+        .iter()
+        .position(|byte| *byte == b'\n' || *byte == b'\r')
+        .unwrap_or(slice.len());
+    let line = std::str::from_utf8(&slice[2..line_end]).ok()?.trim();
+    let mut tokens = line.split_whitespace();
+    let first = tokens.next()?;
+    if Path::new(first)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name == "env")
+    {
+        let mut program = None;
+        for token in tokens {
+            if token == "--" {
+                continue;
+            }
+            if token.starts_with('-') || token.contains('=') {
+                continue;
+            }
+            program = Some(token);
+            break;
+        }
+        let program = program?;
+        let search_path = effective_search_path(spec);
+        which::which_in(program, search_path.as_ref(), root).ok()
+    } else {
+        let candidate = PathBuf::from(first);
+        (candidate.is_absolute() && candidate.is_file()).then_some(candidate)
+    }
+}
+
+fn command_runtime_paths(spec: &LspServerSpec, root: &Path) -> Vec<PathBuf> {
+    let ExecutableLookup::Found(executable) = lookup_server_executable(spec, root) else {
+        return Vec::new();
+    };
+    let mut paths = Vec::new();
+    push_package_directory(&executable, &mut paths);
+    if let Ok(canonical) = executable.canonicalize() {
+        push_package_directory(&canonical, &mut paths);
+    }
+    if let Some(interpreter) = resolve_shebang_interpreter(&executable, spec, root) {
+        push_unique(&mut paths, interpreter.clone());
+        push_package_directory(&interpreter, &mut paths);
+        push_python_venv_paths(&interpreter, &mut paths);
+        if let Ok(canonical) = interpreter.canonicalize() {
+            push_unique(&mut paths, canonical.clone());
+            push_package_directory(&canonical, &mut paths);
+            push_python_venv_paths(&canonical, &mut paths);
+        }
+    }
+    paths
+}
+
 /// Interpreter entry points come from trusted server configuration. Other
 /// arguments may name project data, so they never become runtime grants.
 fn configured_runtime_paths(spec: &LspServerSpec, root: &Path) -> Vec<PathBuf> {
@@ -68,12 +226,13 @@ fn configured_runtime_paths(spec: &LspServerSpec, root: &Path) -> Vec<PathBuf> {
     let python = program.starts_with("python");
     let node = matches!(program.as_str(), "node" | "nodejs");
     if !python && !node {
-        return Vec::new();
+        return command_runtime_paths(spec, root);
     }
+    let mut paths = Vec::new();
     let mut arguments = spec.args.iter();
     let entry = loop {
         let Some(argument) = arguments.next() else {
-            return Vec::new();
+            return paths;
         };
         if matches!(
             argument.as_str(),
@@ -81,7 +240,7 @@ fn configured_runtime_paths(spec: &LspServerSpec, root: &Path) -> Vec<PathBuf> {
         ) || argument.starts_with("--eval=")
             || argument.starts_with("--print=")
         {
-            return Vec::new();
+            return paths;
         }
         if argument == "--" {
             break arguments.next();
@@ -99,7 +258,7 @@ fn configured_runtime_paths(spec: &LspServerSpec, root: &Path) -> Vec<PathBuf> {
                 )
         {
             if arguments.next().is_none() {
-                return Vec::new();
+                return paths;
             }
             continue;
         }
@@ -135,30 +294,21 @@ fn configured_runtime_paths(spec: &LspServerSpec, root: &Path) -> Vec<PathBuf> {
                 ) || argument.contains('=')
             };
             if !known_flag {
-                return Vec::new();
+                return paths;
             }
             continue;
         }
         break Some(argument);
     };
     let Some(entry) = entry else {
-        return Vec::new();
+        return paths;
     };
     let path = root.join(entry);
     if !path.is_file() {
-        return Vec::new();
+        return paths;
     }
-    let mut paths = vec![path.clone()];
-    // Installed language-server packages import sibling modules. Restrict this
-    // convenience grant to the conventional package directory, never HOME or
-    // an arbitrary parent of a user-configured script.
-    if let Some(packages) = path.ancestors().find(|path| {
-        path.file_name().is_some_and(|name| {
-            name == "node_modules" || name == "site-packages" || name == "dist-packages"
-        })
-    }) {
-        paths.push(packages.to_path_buf());
-    }
+    push_unique(&mut paths, path.clone());
+    push_package_directory(&path, &mut paths);
     paths
 }
 
@@ -203,13 +353,53 @@ pub struct ServerStatus {
     pub running_roots: Vec<PathBuf>,
 }
 
+/// How a caller may acquire a language-server process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LspClientMode {
+    /// An explicit query may start a process for the duration of the call.
+    Query,
+    /// An explicit start must leave a process available to its owning session.
+    Start,
+    /// Automatic work can only borrow a process already running for this session.
+    RunningOnly(i64),
+}
+
+/// An authorized connection and the route that selected it.
+pub struct LspConnection {
+    pub client: Arc<LspClient>,
+    pub server: LspServerSpec,
+    pub root: PathBuf,
+}
+
+struct CachedClient {
+    client: Arc<LspClient>,
+    last_used: Instant,
+}
+
+impl CachedClient {
+    fn new(client: Arc<LspClient>) -> Self {
+        Self {
+            client,
+            last_used: Instant::now(),
+        }
+    }
+
+    fn has_callers(&self) -> bool {
+        Arc::strong_count(&self.client) > 1
+    }
+
+    fn expired(&self) -> bool {
+        !self.has_callers() && self.last_used.elapsed() >= CLIENT_IDLE_TIMEOUT
+    }
+}
+
 /// Registry of LSP servers.
 pub struct LspRegistry {
     workspace_root: PathBuf,
     client_name: String,
     client_version: String,
     servers: RwLock<BTreeMap<String, RegisteredServer>>,
-    spawned: RwLock<HashMap<ClientKey, Arc<LspClient>>>,
+    spawned: RwLock<HashMap<ClientKey, CachedClient>>,
     starting: Mutex<HashMap<ClientKey, Weak<Mutex<()>>>>,
     lifecycle: RwLock<()>,
 }
@@ -220,11 +410,26 @@ impl LspRegistry {
         client_name: impl Into<String>,
         client_version: impl Into<String>,
     ) -> Self {
+        Self::with_servers(workspace_root, client_name, client_version, BTreeMap::new())
+    }
+
+    /// Publish the full routing table before any request can start a server.
+    pub fn with_servers(
+        workspace_root: PathBuf,
+        client_name: impl Into<String>,
+        client_version: impl Into<String>,
+        servers: BTreeMap<String, LspServerSpec>,
+    ) -> Self {
         Self {
             workspace_root,
             client_name: client_name.into(),
             client_version: client_version.into(),
-            servers: RwLock::new(BTreeMap::new()),
+            servers: RwLock::new(
+                servers
+                    .into_iter()
+                    .map(|(name, spec)| (name, RegisteredServer { spec, plugin: None }))
+                    .collect(),
+            ),
             spawned: RwLock::new(HashMap::new()),
             starting: Mutex::new(HashMap::new()),
             lifecycle: RwLock::new(()),
@@ -266,10 +471,10 @@ impl LspRegistry {
                 .cloned()
                 .collect();
             keys.into_iter()
-                .filter_map(|key| spawned.remove(&key))
+                .filter_map(|key| spawned.remove(&key).map(|entry| entry.client))
                 .collect()
         };
-        shutdown_clients(clients).await;
+        let _ = shutdown_clients(clients).await;
     }
 
     pub async fn server_names(&self) -> Vec<String> {
@@ -293,39 +498,50 @@ impl LspRegistry {
     /// Relative command/PATH entries are inspected from the workspace root;
     /// individual project roots can have different relative executables.
     pub async fn server_statuses(&self) -> LspResult<Vec<ServerStatus>> {
+        self.server_statuses_filtered(None).await
+    }
+
+    /// Return running roots owned by the requesting session.
+    pub async fn server_statuses_for_session(
+        &self,
+        session: Option<i64>,
+    ) -> LspResult<Vec<ServerStatus>> {
+        let scope = session.map(session_scope).unwrap_or_default();
+        self.server_statuses_filtered(Some(&scope)).await
+    }
+
+    async fn server_statuses_filtered(&self, scope: Option<&str>) -> LspResult<Vec<ServerStatus>> {
         let specs = self.server_specs().await;
-        let running: Vec<_> = self.spawned.read().await.keys().cloned().collect();
+        let running: Vec<_> = self
+            .spawned
+            .read()
+            .await
+            .iter()
+            .filter(|(key, entry)| {
+                entry.client.is_alive() && scope.is_none_or(|scope| key.scope == scope)
+            })
+            .map(|(key, _)| (key.server.clone(), key.root.clone()))
+            .collect();
         let workspace_root = self.workspace_root.clone();
         tokio::task::spawn_blocking(move || {
             specs
                 .into_iter()
                 .map(|spec| {
-                    let path = spec
-                        .env
-                        .get("PATH")
-                        .map(std::ffi::OsString::from)
-                        .or_else(|| std::env::var_os("PATH"));
-                    // which uses this process's PATHEXT on Windows. A per-server
-                    // override makes that lookup inconclusive; do not guess.
-                    let supported = !cfg!(windows) || !spec.env.contains_key("PATHEXT");
-                    let executable = supported
-                        .then(|| {
-                            which::which_in(&spec.command, path.as_ref(), &workspace_root).ok()
-                        })
-                        .flatten();
-                    let inspected = supported
-                        && (executable.is_some()
-                            || path.is_some()
-                            || Path::new(&spec.command).components().count() > 1);
+                    let (executable, command_available) =
+                        match lookup_server_executable(&spec, &workspace_root) {
+                            ExecutableLookup::Found(path) => (Some(path), Some(true)),
+                            ExecutableLookup::Missing => (None, Some(false)),
+                            ExecutableLookup::Inconclusive => (None, None),
+                        };
                     let mut running_roots: Vec<_> = running
                         .iter()
-                        .filter(|key| key.server == spec.name)
-                        .map(|key| key.root.clone())
+                        .filter(|(server, _)| server == &spec.name)
+                        .map(|(_, root)| root.clone())
                         .collect();
                     running_roots.sort();
                     running_roots.dedup();
                     ServerStatus {
-                        command_available: inspected.then_some(executable.is_some()),
+                        command_available,
                         executable,
                         running_roots,
                         spec,
@@ -341,38 +557,56 @@ impl LspRegistry {
     /// client. Diagnostics only appear here after a tool has touched the file
     /// — this is a read-only observability hook, not a forced indexing pass.
     pub async fn collect_diagnostics(&self) -> Vec<(String, Vec<lsp_types::Diagnostic>)> {
-        let spawned: Vec<Arc<crate::client::LspClient>> =
-            self.spawned.read().await.values().cloned().collect();
-        let mut out = Vec::new();
+        let spawned: Vec<Arc<crate::client::LspClient>> = self
+            .spawned
+            .read()
+            .await
+            .values()
+            .map(|entry| Arc::clone(&entry.client))
+            .collect();
+        let mut by_uri = BTreeMap::<String, Vec<lsp_types::Diagnostic>>::new();
         for client in spawned {
             for (uri, diagnostics) in client.diagnostics_snapshot() {
-                if diagnostics.is_empty() {
-                    continue;
+                let entries = by_uri.entry(uri).or_default();
+                for diagnostic in diagnostics {
+                    if !entries.contains(&diagnostic) {
+                        entries.push(diagnostic);
+                    }
                 }
-                out.push((uri, diagnostics));
             }
         }
-        out
+        by_uri.into_iter().collect()
     }
 
-    /// Prefer an explicit extension match to a catch-all server. Ties are
-    /// resolved by server name, independent of registration/HashMap order.
+    /// Prefer explicit extensions to catch-all routes and custom servers to built-ins.
     pub async fn server_for_path(&self, path: &Path) -> Option<LspServerSpec> {
+        self.server_for_path_named(path, None).await
+    }
+
+    pub async fn server_for_path_named(
+        &self,
+        path: &Path,
+        name: Option<&str>,
+    ) -> Option<LspServerSpec> {
+        self.matching_servers(path, name).await.into_iter().next()
+    }
+
+    async fn matching_servers(&self, path: &Path, name: Option<&str>) -> Vec<LspServerSpec> {
         let ext = path
             .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default()
-            .to_string();
-        let g = self.servers.read().await;
-        g.values()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default();
+        let servers = self.servers.read().await;
+        let mut matches = servers
+            .values()
             .map(|server| &server.spec)
-            .find(|s| !s.file_extensions.is_empty() && s.handles_extension(&ext))
-            .or_else(|| {
-                g.values()
-                    .map(|server| &server.spec)
-                    .find(|s| s.file_extensions.is_empty())
+            .filter(|server| {
+                name.is_none_or(|name| name == server.name) && server.handles_extension(ext)
             })
             .cloned()
+            .collect::<Vec<_>>();
+        matches.sort_by_key(|server| (server.file_extensions.is_empty(), server.built_in));
+        matches
     }
 
     /// Get a client for the configured server and resolved project root, or
@@ -383,47 +617,73 @@ impl LspRegistry {
         server_name: &str,
         hint_dir: &Path,
     ) -> LspResult<Arc<LspClient>> {
-        self.client_for_with_fallback(
-            server_name,
-            hint_dir,
-            &self.workspace_root,
-            registry_policy(readonly_project_policy()),
-        )
-        .await
-    }
-
-    async fn client_for_with_fallback(
-        &self,
-        server_name: &str,
-        hint_dir: &Path,
-        fallback: &Path,
-        policy_builder: LspScopedSandboxBuilder,
-    ) -> LspResult<Arc<LspClient>> {
-        // A shutdown takes the write side of this gate. Holding a read permit
-        // makes spawn/initialize/insert one lifecycle transaction so shutdown
-        // cannot drain the map and then have an in-flight initializer insert
-        // a live child after shutdown has returned.
-        let _lifecycle_guard = self.lifecycle.read().await;
         let server = self
             .servers
             .read()
             .await
             .get(server_name)
             .cloned()
-            .ok_or_else(|| LspError::UnknownServer(server_name.to_string()))?;
+            .ok_or_else(|| LspError::UnknownServer(server_name.to_owned()))?;
+        self.client_for_with_fallback(
+            &server.spec,
+            hint_dir,
+            Some(&self.workspace_root),
+            registry_policy(readonly_project_policy()),
+            LspClientMode::Query,
+            None,
+        )
+        .await?
+        .map(|(client, _)| client)
+        .ok_or_else(|| LspError::TransportClosed("LSP connection unavailable".into()))
+    }
+
+    async fn client_for_with_fallback(
+        &self,
+        spec: &LspServerSpec,
+        hint_dir: &Path,
+        workspace_root: Option<&Path>,
+        policy_builder: LspScopedSandboxBuilder,
+        mode: LspClientMode,
+        running_roots: Option<Vec<PathBuf>>,
+    ) -> LspResult<Option<(Arc<LspClient>, PathBuf)>> {
+        let server_name = &spec.name;
+        let registered = self
+            .servers
+            .read()
+            .await
+            .get(server_name)
+            .cloned()
+            .ok_or_else(|| LspError::UnknownServer(server_name.to_owned()))?;
         let hint_dir = hint_dir.to_owned();
-        let fallback = fallback.to_owned();
-        let (spec, options, root_dir, sandbox, cache_scope, plugin_workspace) = ROOT_RESOLVERS
+        let workspace_root = workspace_root.map(Path::to_owned);
+        let resolved = ROOT_RESOLVERS
             .run(move || {
-                let plugin_workspace = server.plugin.as_ref().map(|_| fallback.clone());
-                let (spec, options, root, reads) = if let Some(resolve) = server.plugin {
-                    let launch = resolve(&fallback).map_err(std::io::Error::other)?;
+                let fallback = workspace_root.as_deref().unwrap_or(&hint_dir);
+                let plugin_workspace = registered.plugin.as_ref().map(|_| fallback.to_path_buf());
+                let (effective_spec, options, root, reads) = if let Some(resolve) = registered.plugin
+                {
+                    let launch = resolve(fallback).map_err(std::io::Error::other)?;
                     (launch.spec, launch.options, launch.root, launch.reads)
                 } else {
-                    let root = server.spec.resolve_root(&hint_dir, &fallback);
-                    (server.spec, LspClientOptions::default(), root, Vec::new())
+                    let root = registered.spec.resolve_root_with_boundary(
+                        &hint_dir,
+                        fallback,
+                        workspace_root.as_deref(),
+                    );
+                    (
+                        registered.spec,
+                        LspClientOptions::default(),
+                        root,
+                        Vec::new(),
+                    )
                 };
                 let root = std::fs::canonicalize(&root).unwrap_or(root);
+                if running_roots
+                    .as_ref()
+                    .is_some_and(|roots| !roots.contains(&root))
+                {
+                    return Ok(None);
+                }
                 let reads = reads
                     .into_iter()
                     .map(|path| path.canonicalize())
@@ -439,12 +699,38 @@ impl LspRegistry {
                 } else {
                     sandbox
                         .runtime_paths
-                        .extend(configured_runtime_paths(&spec, &root));
+                        .extend(configured_runtime_paths(&effective_spec, &root));
                 }
-                Ok::<_, std::io::Error>((spec, options, root, sandbox, scope, plugin_workspace))
+                Ok::<_, std::io::Error>(Some((
+                    effective_spec,
+                    options,
+                    root,
+                    sandbox,
+                    scope,
+                    plugin_workspace,
+                )))
             })
             .await
             .map_err(|error| LspError::transport_error(&error))??;
+        let Some((spec, options, root_dir, sandbox, cache_scope, plugin_workspace)) = resolved
+        else {
+            return Ok(None);
+        };
+        // Root authorization runs before entering the startup/shutdown gate.
+        let _lifecycle_guard = self.lifecycle.read().await;
+        if plugin_workspace.is_none()
+            && self
+                .servers
+                .read()
+                .await
+                .get(server_name)
+                .map(|entry| &entry.spec)
+                != Some(&spec)
+        {
+            return Err(LspError::Protocol(format!(
+                "LSP server `{server_name}` changed during lookup"
+            )));
+        }
         let cacheable = cache_scope.is_some();
         let key = ClientKey {
             server: server_name.to_owned(),
@@ -453,8 +739,20 @@ impl LspRegistry {
             plugin_workspace,
             sandbox: sandbox.clone(),
         };
-        if cacheable && let Some(client) = self.spawned.read().await.get(&key).cloned() {
-            return Ok(client);
+        if let LspClientMode::RunningOnly(session) = mode {
+            if key.scope != session_scope(session) {
+                return Ok(None);
+            }
+            return Ok(self
+                .cached_client(&key, false)
+                .await
+                .map(|client| (client, root_dir)));
+        }
+        if !cacheable && mode == LspClientMode::Start {
+            return Err(LspError::PersistentAccessRequired);
+        }
+        if cacheable && let Some(client) = self.cached_client(&key, true).await {
+            return Ok(Some((client, root_dir)));
         }
         // Only one task may perform the expensive spawn/initialize sequence
         // for a server/root pair. Without this keyed single-flight, concurrent first
@@ -474,8 +772,23 @@ impl LspRegistry {
             Arc::new(Mutex::new(()))
         };
         let _start_guard = start_lock.lock().await;
-        if cacheable && let Some(client) = self.spawned.read().await.get(&key).cloned() {
-            return Ok(client);
+        if cacheable && let Some(client) = self.cached_client(&key, true).await {
+            return Ok(Some((client, root_dir)));
+        }
+        if cacheable && let Some(dead) = self.spawned.write().await.remove(&key) {
+            retire_clients(vec![dead.client]);
+        }
+        let check_spec = spec.clone();
+        let check_root = root_dir.clone();
+        let lookup = ROOT_RESOLVERS
+            .run(move || lookup_server_executable(&check_spec, &check_root))
+            .await
+            .map_err(|error| LspError::transport_error(&error))?;
+        if matches!(lookup, ExecutableLookup::Missing) {
+            return Err(LspError::ExecutableNotFound {
+                server: server_name.to_owned(),
+                command: spec.command.clone(),
+            });
         }
         let env: HashMap<String, String> = spec
             .env
@@ -490,17 +803,28 @@ impl LspRegistry {
             Some(&root_dir),
             &sandbox,
         )
-        .await?;
+        .await
+        .map_err(|error| {
+            LspError::Transport(agena_failure::diagnostic::format_error_chain_with_context(
+                format!("start LSP server `{server_name}` using `{}`", spec.command),
+                &error,
+            ))
+        })?;
+        let settings = options
+            .settings
+            .clone()
+            .unwrap_or_else(|| spec.configuration.clone());
         let client = LspClient::with_options(transport, options);
         let root_uri = url::Url::from_directory_path(&root_dir)
             .ok()
             .and_then(|u| u.as_str().parse::<lsp_types::Uri>().ok());
         if let Err(error) = client
-            .initialize(
+            .initialize_with_configuration(
                 root_uri,
                 &self.client_name,
                 &self.client_version,
                 spec.initialization_options.clone(),
+                settings,
             )
             .await
         {
@@ -511,22 +835,28 @@ impl LspRegistry {
                     "LSP initialization failed and closing its transport also failed"
                 );
             }
-            return Err(error);
+            return Err(wrap_initialize_error(server_name, &spec.command, error));
         }
-        if cacheable {
-            self.spawned.write().await.insert(key, client.clone());
+        if cacheable
+            && !self.cache_client(key, Arc::clone(&client)).await
+            && mode == LspClientMode::Start
+        {
+            // A query may use an uncached process when all cached clients are
+            // busy. A start call promises an instance that can be reused.
+            let _ = shutdown_clients(vec![client]).await;
+            return Err(LspError::PoolBusy);
         }
-        Ok(client)
+        Ok(Some((client, root_dir)))
     }
 
     /// Convenience: spawn / fetch the right server for a file path.
     pub async fn client_for_path(&self, path: &Path) -> LspResult<Arc<LspClient>> {
-        let spec = self
-            .server_for_path(path)
-            .await
-            .ok_or_else(|| LspError::UnknownServer(path.display().to_string()))?;
-        let parent = path.parent().unwrap_or(&self.workspace_root);
-        self.client_for(&spec.name, parent).await
+        self.client_for_path_scoped(
+            path,
+            Some(&self.workspace_root),
+            registry_policy(readonly_project_policy()),
+        )
+        .await
     }
 
     /// Resolve an explicitly selected absolute file without using the registry's
@@ -558,37 +888,192 @@ impl LspRegistry {
         workspace_root: Option<&Path>,
         policy_builder: LspScopedSandboxBuilder,
     ) -> LspResult<Arc<LspClient>> {
-        if let Some(workspace_root) = workspace_root {
-            let spec = self
-                .server_for_path(file_path)
+        self.client_for_path_scoped_with_server(file_path, workspace_root, None, policy_builder)
+            .await
+            .map(|(client, _)| client)
+    }
+
+    /// Return the client and the exact routing configuration that owns it.
+    pub async fn client_for_path_scoped_with_server(
+        &self,
+        file_path: &Path,
+        workspace_root: Option<&Path>,
+        server: Option<&str>,
+        policy_builder: LspScopedSandboxBuilder,
+    ) -> LspResult<(Arc<LspClient>, LspServerSpec)> {
+        self.connection_for_path(
+            file_path,
+            workspace_root,
+            server,
+            policy_builder,
+            LspClientMode::Query,
+        )
+        .await?
+        .map(|connection| (connection.client, connection.server))
+        .ok_or_else(|| LspError::TransportClosed("LSP connection unavailable".into()))
+    }
+
+    /// Resolve a route and acquire a process under the caller's complete policy.
+    pub async fn connection_for_path(
+        &self,
+        file_path: &Path,
+        workspace_root: Option<&Path>,
+        server: Option<&str>,
+        policy_builder: LspScopedSandboxBuilder,
+        mode: LspClientMode,
+    ) -> LspResult<Option<LspConnection>> {
+        let parent = if let Some(root) = workspace_root {
+            file_path.parent().unwrap_or(root).to_owned()
+        } else {
+            let path = file_path.to_owned();
+            ROOT_RESOLVERS
+                .run(move || global_file_parent(&path))
                 .await
-                .ok_or_else(|| LspError::UnknownServer(file_path.display().to_string()))?;
-            let parent = file_path.parent().unwrap_or(workspace_root);
-            return self
-                .client_for_with_fallback(&spec.name, parent, workspace_root, policy_builder)
-                .await;
+                .map_err(|error| LspError::transport_error(&error))??
+        };
+        let servers = self.matching_servers(file_path, server).await;
+        if let LspClientMode::RunningOnly(session) = mode {
+            let scope = session_scope(session);
+            let mut roots = BTreeMap::<String, Vec<PathBuf>>::new();
+            for (key, entry) in self.spawned.read().await.iter() {
+                if key.scope == scope && entry.client.is_alive() && !entry.expired() {
+                    roots
+                        .entry(key.server.clone())
+                        .or_default()
+                        .push(key.root.clone());
+                }
+            }
+            for server in servers {
+                if let Some(roots) = roots.remove(&server.name)
+                    && let Some((client, root)) = self
+                        .client_for_with_fallback(
+                            &server,
+                            &parent,
+                            workspace_root,
+                            Arc::clone(&policy_builder),
+                            mode,
+                            Some(roots),
+                        )
+                        .await?
+                {
+                    return Ok(Some(LspConnection {
+                        client,
+                        server,
+                        root,
+                    }));
+                }
+            }
+            return Ok(None);
         }
-        if !file_path.is_absolute() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!(
-                    "LSP global target must be an absolute file path: {}",
-                    file_path.display()
-                ),
-            )
-            .into());
+        let server = servers.into_iter().next().ok_or_else(|| {
+            LspError::UnknownServer(server.map_or_else(
+                || file_path.display().to_string(),
+                |name| format!("{name} for {}", file_path.display()),
+            ))
+        })?;
+        Ok(self
+            .client_for_with_fallback(&server, &parent, workspace_root, policy_builder, mode, None)
+            .await?
+            .map(|(client, root)| LspConnection {
+                client,
+                server,
+                root,
+            }))
+    }
+
+    /// Whether an automatic check might have a running instance to reuse.
+    pub async fn has_running_session(&self, session: i64) -> bool {
+        let scope = session_scope(session);
+        self.spawned
+            .read()
+            .await
+            .iter()
+            .any(|(key, entry)| key.scope == scope && entry.client.is_alive() && !entry.expired())
+    }
+
+    async fn cached_client(&self, key: &ClientKey, touch: bool) -> Option<Arc<LspClient>> {
+        let mut clients = self.spawned.write().await;
+        let entry = clients
+            .get_mut(key)
+            .filter(|entry| entry.client.is_alive() && (touch || !entry.expired()))?;
+        if touch {
+            entry.last_used = Instant::now();
         }
-        let path = file_path.to_owned();
-        let parent = ROOT_RESOLVERS
-            .run(move || global_file_parent(&path))
+        Some(Arc::clone(&entry.client))
+    }
+
+    async fn cache_client(&self, key: ClientKey, client: Arc<LspClient>) -> bool {
+        let mut clients = self.spawned.write().await;
+        let mut retired: Vec<_> = clients
+            .extract_if(|_, entry| !entry.client.is_alive())
+            .map(|(_, entry)| entry.client)
+            .collect();
+        if clients.len() >= MAX_CACHED_CLIENTS {
+            let oldest = clients
+                .iter()
+                .filter(|(_, entry)| !entry.has_callers())
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest
+                && let Some(entry) = clients.remove(&oldest)
+            {
+                retired.push(entry.client);
+            }
+        }
+        let retained = clients.len() < MAX_CACHED_CLIENTS;
+        if retained {
+            clients.insert(key, CachedClient::new(client));
+        }
+        drop(clients);
+        retire_clients(retired);
+        retained
+    }
+
+    /// Drop unhealthy and idle clients without extending the lifetime of the registry.
+    pub async fn maintain(registry: Weak<Self>) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let Some(registry) = registry.upgrade() else {
+                return;
+            };
+            registry.reap_idle_clients().await;
+        }
+    }
+
+    async fn reap_idle_clients(&self) {
+        let expired = self
+            .spawned
+            .write()
             .await
-            .map_err(|error| LspError::transport_error(&error))??;
-        let spec = self
-            .server_for_path(file_path)
+            .extract_if(|_, entry| !entry.client.is_alive() || entry.expired())
+            .map(|(_, entry)| entry.client)
+            .collect();
+        let _ = shutdown_clients(expired).await;
+    }
+
+    /// Release every client owned by a deleted session.
+    pub async fn stop_session(&self, session: i64) {
+        let _ = self.stop_session_servers(session, None).await;
+    }
+
+    /// Stop the caller's cached instances, optionally limited to one configured server.
+    pub async fn stop_session_servers(
+        &self,
+        session: i64,
+        server: Option<&str>,
+    ) -> LspResult<usize> {
+        let scope = session_scope(session);
+        let _lifecycle = self.lifecycle.write().await;
+        let clients: Vec<_> = self
+            .spawned
+            .write()
             .await
-            .ok_or_else(|| LspError::UnknownServer(file_path.display().to_string()))?;
-        self.client_for_with_fallback(&spec.name, &parent, &parent, policy_builder)
-            .await
+            .extract_if(|key, _| key.scope == scope && server.is_none_or(|name| key.server == name))
+            .map(|(_, entry)| entry.client)
+            .collect();
+        let stopped = clients.iter().filter(|client| client.is_alive()).count();
+        shutdown_clients(clients).await?;
+        Ok(stopped)
     }
 
     pub async fn shutdown_all(&self) {
@@ -602,10 +1087,35 @@ impl LspRegistry {
             let mut spawned = self.spawned.write().await;
             spawned
                 .drain()
-                .map(|(_, client)| client)
+                .map(|(_, entry)| entry.client)
                 .collect::<Vec<_>>()
         };
-        shutdown_clients(clients).await;
+        let _ = shutdown_clients(clients).await;
+    }
+}
+
+fn session_scope(session: i64) -> String {
+    format!("session:{session}")
+}
+
+fn wrap_initialize_error(server_name: &str, command: &str, error: LspError) -> LspError {
+    let context = format!("initialize LSP server `{server_name}` using `{command}`");
+    match error {
+        LspError::TransportClosed(message) => {
+            LspError::TransportClosed(format!("{context}: {message}"))
+        }
+        LspError::Transport(message) => LspError::Transport(format!("{context}: {message}")),
+        LspError::Protocol(message) => LspError::Protocol(format!("{context}: {message}")),
+        LspError::Timeout {
+            operation,
+            timeout_ms,
+            source,
+        } => LspError::Timeout {
+            operation: format!("{context} ({operation})"),
+            timeout_ms,
+            source,
+        },
+        other => other,
     }
 }
 
@@ -631,25 +1141,40 @@ fn global_file_parent(path: &Path) -> std::io::Result<PathBuf> {
     })
 }
 
-async fn shutdown_clients(clients: Vec<Arc<LspClient>>) {
+fn retire_clients(clients: Vec<Arc<LspClient>>) {
+    if !clients.is_empty() {
+        tokio::spawn(shutdown_clients(clients));
+    }
+}
+
+async fn shutdown_clients(clients: Vec<Arc<LspClient>>) -> LspResult<()> {
     let mut shutdowns = tokio::task::JoinSet::new();
     for (index, client) in clients.into_iter().enumerate() {
         shutdowns.spawn(async move { (index, client.shutdown().await) });
     }
+    let mut first_error = None;
     while let Some(result) = shutdowns.join_next().await {
-        match result {
-            Ok((_, Ok(()))) => {}
-            Ok((index, Err(error))) => tracing::warn!(
-                client_index = index,
-                diagnostic = %agena_failure::diagnostic::format_error_chain(&error),
-                "failed to shut down an LSP client"
-            ),
-            Err(error) => tracing::error!(
-                diagnostic = %agena_failure::diagnostic::format_error_chain(&error),
-                "an LSP shutdown task failed"
-            ),
-        }
+        let error = match result {
+            Ok((_, Ok(()))) => continue,
+            Ok((index, Err(error))) => {
+                tracing::warn!(
+                    client_index = index,
+                    diagnostic = %agena_failure::diagnostic::format_error_chain(&error),
+                    "failed to shut down an LSP client"
+                );
+                error
+            }
+            Err(error) => {
+                tracing::error!(
+                    diagnostic = %agena_failure::diagnostic::format_error_chain(&error),
+                    "an LSP shutdown task failed"
+                );
+                LspError::transport_error(&error)
+            }
+        };
+        first_error.get_or_insert(error);
     }
+    first_error.map_or(Ok(()), Err)
 }
 
 #[cfg(test)]
@@ -664,20 +1189,31 @@ mod tests {
             env: Default::default(),
             file_extensions: vec![],
             root_markers: vec![],
-            initialization_options: None,
+            ..Default::default()
         }
     }
 
-    struct IdleTransport;
+    #[derive(Default)]
+    struct IdleTransport {
+        response: Mutex<Option<crate::protocol::InboundMessage>>,
+        ready: tokio::sync::Notify,
+    }
 
     #[async_trait::async_trait]
     impl crate::transport::LspTransport for IdleTransport {
-        async fn send(&self, _: serde_json::Value) -> LspResult<()> {
+        async fn send(&self, payload: serde_json::Value) -> LspResult<()> {
+            if payload["method"] == "shutdown" {
+                *self.response.lock().await = Some(crate::protocol::InboundMessage::from_value(
+                    serde_json::json!({"jsonrpc": "2.0", "id": payload["id"], "result": null}),
+                )?);
+                self.ready.notify_one();
+            }
             Ok(())
         }
 
         async fn recv(&self) -> LspResult<crate::protocol::InboundMessage> {
-            std::future::pending().await
+            self.ready.notified().await;
+            Ok(self.response.lock().await.take().unwrap())
         }
 
         async fn close(&self) -> LspResult<()> {
@@ -746,7 +1282,7 @@ mod tests {
             readonly_paths: vec![project.clone()],
             ..Default::default()
         };
-        let cached = LspClient::new(Arc::new(IdleTransport));
+        let cached = LspClient::new(Arc::new(IdleTransport::default()));
         registry.spawned.write().await.insert(
             ClientKey {
                 server: "sandbox-test".into(),
@@ -755,7 +1291,7 @@ mod tests {
                 plugin_workspace: None,
                 sandbox: policy.clone(),
             },
-            Arc::clone(&cached),
+            CachedClient::new(Arc::clone(&cached)),
         );
         let expected = project.clone();
         let allowed = policy.clone();
@@ -822,6 +1358,240 @@ mod tests {
         cached.close_transport().await.unwrap();
     }
 
+    #[tokio::test]
+    async fn specific_and_custom_routes_take_priority() {
+        let rust = |name: &str, built_in| LspServerSpec {
+            name: name.into(),
+            file_extensions: vec!["rs".into()],
+            built_in,
+            ..Default::default()
+        };
+        let registry = LspRegistry::new(PathBuf::new(), "test", "1");
+        registry.register(rust("a-built-in", true)).await;
+        registry.register(rust("z-custom", false)).await;
+        registry
+            .register(LspServerSpec {
+                name: "a-catch-all".into(),
+                ..Default::default()
+            })
+            .await;
+        let path = Path::new("main.RS");
+        assert_eq!(
+            registry.server_for_path(path).await.unwrap().name,
+            "z-custom"
+        );
+        assert_eq!(
+            registry
+                .server_for_path_named(path, Some("a-built-in"))
+                .await
+                .unwrap()
+                .name,
+            "a-built-in"
+        );
+        assert_eq!(
+            registry
+                .server_for_path(Path::new("another.txt"))
+                .await
+                .unwrap()
+                .name,
+            "a-catch-all"
+        );
+    }
+
+    #[tokio::test]
+    async fn automatic_checks_only_borrow_an_exact_match_without_refreshing_idle_time() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let file = root.join("main.rs");
+        let registry = LspRegistry::new(root.clone(), "test", "1");
+        registry
+            .register(test_spec("agena-test-missing-language-server", vec![]))
+            .await;
+        let missing_policy: LspScopedSandboxBuilder =
+            Arc::new(|_, _| panic!("no project to authorize"));
+        let mode = LspClientMode::RunningOnly(7);
+        assert!(
+            registry
+                .connection_for_path(&file, Some(&root), None, missing_policy, mode)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            registry
+                .connection_for_path(
+                    &file,
+                    Some(&root),
+                    None,
+                    Arc::new(|_, _| Ok((SandboxPolicy::default(), None))),
+                    LspClientMode::Start,
+                )
+                .await,
+            Err(LspError::PersistentAccessRequired)
+        ));
+
+        let sandbox = SandboxPolicy {
+            readonly_paths: vec![root.clone()],
+            ..Default::default()
+        };
+        let key = ClientKey {
+            server: "sandbox-test".into(),
+            root: root.clone(),
+            plugin_workspace: None,
+            scope: session_scope(7),
+            sandbox: sandbox.clone(),
+        };
+        let client = LspClient::new(Arc::new(IdleTransport::default()));
+        let entry = CachedClient::new(Arc::clone(&client));
+        let last_used = entry.last_used;
+        registry.spawned.write().await.insert(key.clone(), entry);
+        let exact: LspScopedSandboxBuilder =
+            Arc::new(move |_, _| Ok((sandbox.clone(), Some(session_scope(7)))));
+        let connection = registry
+            .connection_for_path(&file, Some(&root), None, Arc::clone(&exact), mode)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(Arc::ptr_eq(&connection.client, &client));
+        assert_eq!(registry.spawned.read().await[&key].last_used, last_used);
+
+        assert!(
+            registry
+                .connection_for_path(
+                    &file,
+                    Some(&root),
+                    None,
+                    exact,
+                    LspClientMode::RunningOnly(8)
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let broader: LspScopedSandboxBuilder =
+            Arc::new(|_, _| Ok((SandboxPolicy::default(), Some(session_scope(7)))));
+        assert!(
+            registry
+                .connection_for_path(&file, Some(&root), None, broader, mode)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let nested = root.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        assert!(
+            registry
+                .connection_for_path(
+                    &nested.join("main.rs"),
+                    Some(&nested),
+                    None,
+                    Arc::new(|_, _| panic!("different root")),
+                    mode,
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_filters_by_session_and_optional_server() {
+        let registry = LspRegistry::new(PathBuf::new(), "test", "1");
+        let mut tracked = Vec::new();
+        for (session, server, root) in [
+            (7, "a", "one"),
+            (7, "a", "two"),
+            (7, "b", "one"),
+            (8, "a", "one"),
+        ] {
+            let client = LspClient::new(Arc::new(IdleTransport::default()));
+            let key = ClientKey {
+                server: server.into(),
+                root: root.into(),
+                plugin_workspace: None,
+                scope: session_scope(session),
+                sandbox: SandboxPolicy::default(),
+            };
+            registry
+                .spawned
+                .write()
+                .await
+                .insert(key, CachedClient::new(Arc::clone(&client)));
+            tracked.push(client);
+        }
+        assert_eq!(
+            registry.stop_session_servers(7, Some("a")).await.unwrap(),
+            2
+        );
+        assert!(!tracked[0].is_alive() && !tracked[1].is_alive());
+        assert!(tracked[2].is_alive() && tracked[3].is_alive());
+        assert_eq!(registry.stop_session_servers(7, None).await.unwrap(), 1);
+        assert!(!registry.has_running_session(7).await);
+        assert!(registry.has_running_session(8).await);
+        assert_eq!(registry.stop_session_servers(7, None).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn idle_reaping_preserves_borrowed_clients() {
+        let registry = LspRegistry::new(PathBuf::new(), "test", "1");
+        let idle = LspClient::new(Arc::new(IdleTransport::default()));
+        let expired = Arc::downgrade(&idle);
+        let borrowed = LspClient::new(Arc::new(IdleTransport::default()));
+        for (root, client) in [("idle", idle), ("borrowed", Arc::clone(&borrowed))] {
+            let key = ClientKey {
+                server: "test".into(),
+                root: root.into(),
+                plugin_workspace: None,
+                scope: session_scope(7),
+                sandbox: SandboxPolicy::default(),
+            };
+            let mut entry = CachedClient::new(client);
+            entry.last_used -= CLIENT_IDLE_TIMEOUT;
+            registry.spawned.write().await.insert(key, entry);
+        }
+
+        registry.reap_idle_clients().await;
+        assert!(expired.upgrade().is_none());
+        assert!(borrowed.is_alive());
+        assert_eq!(registry.spawned.read().await.len(), 1);
+        drop(borrowed);
+        registry.reap_idle_clients().await;
+        assert!(registry.spawned.read().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cache_limit_leaves_busy_clients_in_place() {
+        let registry = LspRegistry::new(PathBuf::new(), "test", "1");
+        let key = |index: usize| ClientKey {
+            server: "test".into(),
+            root: index.to_string().into(),
+            plugin_workspace: None,
+            scope: session_scope(7),
+            sandbox: SandboxPolicy::default(),
+        };
+        let mut borrowed = Vec::new();
+        for index in 0..MAX_CACHED_CLIENTS {
+            let client = LspClient::new(Arc::new(IdleTransport::default()));
+            assert!(registry.cache_client(key(index), Arc::clone(&client)).await);
+            borrowed.push(client);
+        }
+        let next = LspClient::new(Arc::new(IdleTransport::default()));
+        let next_key = key(MAX_CACHED_CLIENTS);
+        assert!(
+            !registry
+                .cache_client(next_key.clone(), Arc::clone(&next))
+                .await
+        );
+        let reusable_slot = borrowed.len() - 1;
+        drop(borrowed.pop());
+        assert!(registry.cache_client(next_key.clone(), next).await);
+        let cache = registry.spawned.read().await;
+        assert_eq!(cache.len(), MAX_CACHED_CLIENTS);
+        assert!(!cache.contains_key(&key(reusable_slot)));
+        assert!(cache.contains_key(&next_key));
+        assert!(borrowed.iter().all(|client| client.is_alive()));
+    }
+
     #[test]
     fn interpreter_data_arguments_do_not_become_runtime_grants() {
         let directory = tempfile::tempdir().unwrap();
@@ -868,7 +1638,7 @@ mod tests {
             env: Default::default(),
             file_extensions: vec![],
             root_markers: vec!["missing-marker".into()],
-            initialization_options: None,
+            ..Default::default()
         };
         assert_eq!(spec.resolve_root(&parent, &parent), parent);
         assert_ne!(spec.resolve_root(&parent, &parent), registry.workspace_root);
@@ -897,5 +1667,65 @@ mod tests {
                 .is_err()
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn missing_server_executable_reports_clear_error_before_spawn() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(directory.path()).unwrap();
+        let file = root.join("main.ts");
+        std::fs::write(&file, "export const x = 1;\n").unwrap();
+        let registry = LspRegistry::new(root.clone(), "test", "1");
+        registry
+            .register(LspServerSpec {
+                name: "typescript".into(),
+                command: "agena-definitely-missing-ts-lsp".into(),
+                args: vec!["--stdio".into()],
+                file_extensions: vec!["ts".into()],
+                ..Default::default()
+            })
+            .await;
+        let error = registry.client_for_path(&file).await.err().unwrap();
+        assert!(
+            matches!(
+                error,
+                LspError::ExecutableNotFound {
+                    ref server,
+                    ref command,
+                } if server == "typescript" && command == "agena-definitely-missing-ts-lsp"
+            ),
+            "unexpected error: {error}"
+        );
+        assert!(error.to_string().contains("typescript"));
+        assert!(error.to_string().contains("agena-definitely-missing-ts-lsp"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn script_server_grants_package_directory_and_shebang_interpreter() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(directory.path()).unwrap();
+        let node_modules = root.join("prefix/lib/node_modules");
+        let cli = node_modules.join("typescript-language-server/lib/cli.mjs");
+        let bin_dir = root.join("prefix/bin");
+        let fake_node = bin_dir.join("node");
+        let cli_link = bin_dir.join("typescript-language-server");
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::write(&fake_node, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&fake_node, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&cli, "#!/usr/bin/env node\nconsole.log('ok')\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(&cli, &cli_link).unwrap();
+
+        let mut spec = test_spec("typescript-language-server", vec!["--stdio".into()]);
+        spec.env
+            .insert("PATH".into(), bin_dir.to_string_lossy().into_owned());
+        let paths = configured_runtime_paths(&spec, &root);
+        assert!(paths.contains(&node_modules), "paths: {paths:?}");
+        assert!(paths.contains(&fake_node), "paths: {paths:?}");
+        assert!(!paths.contains(&root), "paths: {paths:?}");
     }
 }

@@ -211,7 +211,7 @@ Claude 和 Codex 命令 hook 的 `async: true` 将结果中的上下文放入会
 - Claude 角色的 `skills` 按名称或 `插件名:技能名` 读取有权限的技能正文，并加入该角色的模型请求。`memory`（`user`、`project`、`local`）按会话路径读取权限与非符号链接校验预加载对应作用域的 `MEMORY.md`，`background: true` 使该角色在委派启动时默认进入后台运行并在完成后通知父会话。`effort` 选择目标模型支持的同名推理档位，`omitClaudeMd` 跳过初始 Claude 项目指令，`autoCompactWindow` 可以降低自动压缩阈值。按需读取目录中的指令继续沿用会话权限。包内子角色的 `permissionMode` 和 `mcpServers` 与 Claude 一样作为忽略字段处理。 [Claude 子角色字段](https://code.claude.com/docs/en/sub-agents#supported-frontmatter-fields)
 - Claude `userConfig` 自动投影为 Agena 插件 `SettingsContract` 表单，可通过 Web 插件设置面板（敏感字段自动掩码）和 CLI（`agena plugin settings`）配置；标注 `sensitive: true` 的凭据写入 `agena.plugin` 加密密钥存储，校验与渲染绝不回显明文。MCP、LSP 和 exec hooks 的 `${user_config.KEY}` 可以读取标量与 `multiple` 字符串数组值（模板中使用 JSON 数组），角色、技能和命令正文可展开公开选项，敏感选项显示为 `[redacted]`。Shell 片段保持自身环境与命令语义。
 - Claude 插件的 `evals/` 目录及 manifest `evals`（支持 `.json`、`.jsonl`、`.yaml`/`.yml` 套件与断言：`expected`、`contains`、`notContains`、`regex`、`maxChars`）会被发现并注册 `<插件 ID>.eval` 工具，支持 `action: "list"` 与 `action: "run"`，通过 Agena 提示词评估接口执行并返回结构化通过/失败报告。
-- Claude 的 `NotebookRead` 和 `NotebookEdit` 分别映射到 `agena.notebook.read` 和 `agena.notebook.edit`。读取支持单元格分页、已保存的输出和 PNG 或 JPEG 附件。编辑支持单元格 ID，旧版笔记本可用单元格序号。传入读取结果中的 `sha256` 可要求按指定版本编辑。
+- Claude 的 `NotebookRead` 映射到 `agena.fs.read`，`NotebookEdit` 映射到 `agena.fs.replace` 和 `agena.fs.write`（`agena.notebook` 已随主分支精简）。`BashOutput` 映射到 `agena.shell.read`。
 - LSP 从 `.lsp.json` 和 manifest 的 `lspServers` 合并读取，支持扩展名到语言 ID 的映射、stdio 启动、工作区配置、初始化参数和超时。Agena 授权路径并按需启动语言服务器。
 
 ### Claude Code 函数 hooks

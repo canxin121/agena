@@ -57,6 +57,21 @@ impl OutputScope {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AssistantDocumentTarget {
+    Round { scope: Scope, round: RoundId },
+    Parked(Box<ExternalAgentResume>),
+}
+
+impl AssistantDocumentTarget {
+    pub fn session(&self) -> SessionId {
+        match self {
+            Self::Round { scope, .. } => scope.session,
+            Self::Parked(resume) => resume.session,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Command {
     RecordCompaction {
@@ -67,6 +82,13 @@ pub enum Command {
     PresentInteraction {
         session: SessionId,
         interaction: InteractionId,
+    },
+    SetExternalAgentInput {
+        session: SessionId,
+        epoch: KernelEpoch,
+        input: RequestId,
+        /// A live scope publishes the input. Clearing removes only this token.
+        scope: Option<ExternalAgentInputScope>,
     },
     CreateConfigured {
         workspace_id: i64,
@@ -82,6 +104,20 @@ pub enum Command {
         parent: SessionId,
         title: String,
         configuration: SessionConfiguration,
+    },
+    ImportExternalAgent {
+        workspace_id: i64,
+        agent: agena_domain::ExternalAgent,
+        title: String,
+        link: ExternalAgentLink,
+        #[serde(with = "native_history_turns")]
+        turns: Arc<[ExternalAgentHistoryTurn]>,
+        state: ExternalAgentState,
+        replace_view: Option<SessionId>,
+    },
+    DetachExternalAgent {
+        session: SessionId,
+        expected: ExternalAgentLink,
     },
     /// Resolve or create the one local root of this Bot in one transaction.
     EnsureLocalBotSession {
@@ -127,6 +163,8 @@ pub enum Command {
         conversation_mode: Option<agena_domain::ConversationMode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         management: Option<ForkGuard>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        external_agent: Option<ExternalAgentFork>,
     },
     Withdraw {
         session: SessionId,
@@ -138,6 +176,8 @@ pub enum Command {
     Truncate {
         session: SessionId,
         message: EntryId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        external_agent: Option<Box<ExternalAgentRewind>>,
     },
     /// Start this conversation over without deleting its history.
     ///
@@ -285,6 +325,26 @@ pub enum Command {
     },
     BeginCurrentRound {
         scope: Scope,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        take_external_agent_resume: bool,
+    },
+    RecordExternalAgentState {
+        scope: Scope,
+        round: RoundId,
+        state: ExternalAgentState,
+    },
+    RefreshIdleExternalAgentState {
+        session: SessionId,
+        round: RoundId,
+        native_id: String,
+        state: ExternalAgentState,
+    },
+    UpdateExternalAgentCursor {
+        session: SessionId,
+        round: RoundId,
+        active: Option<Scope>,
+        native_id: String,
+        change: ExternalAgentCursorChange,
     },
     BeginCompactionRound {
         scope: Scope,
@@ -337,6 +397,8 @@ pub enum Command {
     Finish {
         scope: Scope,
         phase: ExecutionPhase,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        external_agent_resume: Option<ExternalAgentResume>,
     },
     PrepareStop {
         scope: Scope,
@@ -399,6 +461,22 @@ pub enum Command {
         tool: ToolId,
         kind: EventKind,
     },
+    WriteAssistantDocument {
+        target: AssistantDocumentTarget,
+        update: AssistantDocumentUpdate,
+        blobs: Vec<BlobLease>,
+    },
+    BindExternalAgentLink {
+        scope: Scope,
+        round: RoundId,
+        link: ExternalAgentLink,
+        pending: ExternalAgentPendingTurn,
+    },
+    RecordExternalAgentPromptDelivery {
+        scope: Scope,
+        round: RoundId,
+        delivery: ExternalAgentPromptDelivery,
+    },
     SealContent {
         scope: OutputScope,
         content: ContentId,
@@ -434,6 +512,23 @@ pub enum Command {
         content: ContentId,
         before: u64,
     },
+}
+
+mod native_history_turns {
+    use super::*;
+
+    pub(super) fn serialize<S: serde::Serializer>(
+        turns: &[ExternalAgentHistoryTurn],
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        turns.serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Arc<[ExternalAgentHistoryTurn]>, D::Error> {
+        Vec::<ExternalAgentHistoryTurn>::deserialize(deserializer).map(Arc::from)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -547,6 +642,20 @@ pub enum Mutation {
     ClearedQueued(u64),
     StopDecision(StopDecision),
     Round(RoundId),
+    ExternalAgentRound {
+        round: RoundId,
+        previous: Option<ExternalAgentResume>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link: Option<ExternalAgentLink>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pending: Option<ExternalAgentPendingTurn>,
+        #[serde(default)]
+        selection: agena_domain::ExternalAgentSelection,
+        #[serde(default, skip_serializing_if = "ExternalAgentState::is_empty")]
+        state: Box<ExternalAgentState>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        continuity: Option<ExternalAgentRoundContinuity>,
+    },
     Checkpoint(EntryId),
     Tool(ToolId),
     Activity(ActivityId),
@@ -683,6 +792,13 @@ pub trait KernelBackend: Send + Sync {
         &self,
         session: SessionId,
     ) -> Result<ReadView<Option<SessionResumeFacts>>>;
+    /// Up to `limit` most recent completed rounds that retained provider usage,
+    /// ordered newest-first. Used for consecutive cache-reuse comparison.
+    async fn recent_usage_rounds(
+        &self,
+        session: SessionId,
+        limit: usize,
+    ) -> Result<ReadView<Vec<ProviderRoundView>>>;
     /// Most recent visible failed round with provider state for an execution
     /// generation. Branches see the round state frozen in their history.
     async fn failed_round(
@@ -932,6 +1048,12 @@ pub trait KernelBackend: Send + Sync {
         session: SessionId,
         round: RoundId,
     ) -> Result<ReadView<ProviderRoundView>>;
+    async fn external_agent_fork_points(
+        &self,
+        session: SessionId,
+        link: &ExternalAgentLink,
+        message: Option<EntryId>,
+    ) -> Result<Vec<(ExternalAgentForkCursor, String)>>;
     fn watch(&self, session: SessionId, after: Option<WatchCursor>) -> Result<KernelWatch>;
     async fn shutdown(&self) -> Result<()>;
     async fn commit(&self, request: RequestId, command: Command)
@@ -955,6 +1077,12 @@ pub trait KernelBackend: Send + Sync {
         execution: ExecutionId,
         generation: Option<AttemptGeneration>,
     ) -> Result<ReadView<Vec<ContentId>>>;
+    async fn transcript_page(
+        &self,
+        session: SessionId,
+        position: TranscriptPosition,
+        limit: usize,
+    ) -> Result<ReadView<TranscriptPage>>;
     async fn history_window(
         &self,
         session: SessionId,

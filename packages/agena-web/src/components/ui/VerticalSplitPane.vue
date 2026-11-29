@@ -25,7 +25,7 @@ const startHeight = ref(0)
 const KEYBOARD_RESIZE_STEP_PX = 16
 
 function clampHeight(raw: number): number {
-  let next = raw
+  let next = Number.isFinite(raw) ? raw : (props.minHeight ?? 128)
   if (props.minHeight !== undefined) next = Math.max(props.minHeight, next)
   if (props.maxHeight !== undefined) next = Math.min(props.maxHeight, next)
   return next
@@ -42,7 +42,7 @@ function handlePointerDown(e: PointerEvent) {
 
   isDragging.value = true
   startY.value = e.clientY
-  startHeight.value = props.modelValue
+  startHeight.value = Number.isFinite(props.modelValue) ? props.modelValue : (props.minHeight ?? 128)
 
   emit('dragStart')
 
@@ -65,9 +65,10 @@ function handlePointerMove(e: PointerEvent) {
 function handleKeydown(event: KeyboardEvent) {
   if (props.disabled) return
 
+  const base = Number.isFinite(props.modelValue) ? props.modelValue : (props.minHeight ?? 128)
   let next: number | null = null
-  if (event.key === 'ArrowUp') next = props.modelValue + KEYBOARD_RESIZE_STEP_PX
-  if (event.key === 'ArrowDown') next = props.modelValue - KEYBOARD_RESIZE_STEP_PX
+  if (event.key === 'ArrowUp') next = base + KEYBOARD_RESIZE_STEP_PX
+  if (event.key === 'ArrowDown') next = base - KEYBOARD_RESIZE_STEP_PX
   if (event.key === 'Home' && props.minHeight !== undefined) next = props.minHeight
   if (event.key === 'End' && props.maxHeight !== undefined) next = props.maxHeight
   if (next === null) return

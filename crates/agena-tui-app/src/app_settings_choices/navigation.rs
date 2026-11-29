@@ -39,6 +39,38 @@ impl App {
     }
 
     pub(crate) fn open_command_palette(&mut self) {
+        self.load_external_agent_command_preview();
+        let (items, actions) = self.command_palette_items();
+        let presentation = agena_tui::command_palette::new_presentation(
+            ui_text::t(&self.i18n, "overlay-commands-title"),
+            ui_text::t(&self.i18n, "overlay-commands-prompt"),
+            ui_text::t(&self.i18n, "overlay-picker-footer"),
+            ui_text::t(&self.i18n, "overlay-picker-empty"),
+            items,
+        );
+        self.current_route = Route::CommandPalette(CommandPaletteOverlay {
+            presentation,
+            actions,
+        });
+    }
+
+    pub(crate) fn refresh_command_palette(&mut self) {
+        if !matches!(self.current_route, Route::CommandPalette(_)) {
+            return;
+        }
+        let (items, actions) = self.command_palette_items();
+        if let Route::CommandPalette(dialog) = &mut self.current_route {
+            dialog.presentation.replace_items(items);
+            dialog.actions = actions;
+        }
+    }
+
+    fn command_palette_items(
+        &self,
+    ) -> (
+        Vec<CommandPaletteItem>,
+        BTreeMap<String, CommandPaletteCommand>,
+    ) {
         let mut actions = BTreeMap::new();
         let mut items = Vec::new();
         for command in self.client_commands() {
@@ -72,17 +104,161 @@ impl App {
             ));
             actions.insert(key, CommandPaletteCommand::Plugin(Box::new(entry)));
         }
-        let presentation = agena_tui::command_palette::new_presentation(
-            ui_text::t(&self.i18n, "overlay-commands-title"),
-            ui_text::t(&self.i18n, "overlay-commands-prompt"),
-            ui_text::t(&self.i18n, "overlay-picker-footer"),
-            ui_text::t(&self.i18n, "overlay-picker-empty"),
-            items,
-        );
-        self.current_route = Route::CommandPalette(CommandPaletteOverlay {
-            presentation,
-            actions,
-        });
+        let key = "agena:native-agent-browser".to_owned();
+        let label = self.i18n.text("external-agent-browser");
+        items.push(CommandPaletteItem::new(
+            key.clone(),
+            label.clone(),
+            "ACP",
+            format!("{label} acp claude code antigravity"),
+        ));
+        actions.insert(key, CommandPaletteCommand::NativeAgentBrowser);
+        if let Some((session_id, agent, commands)) = self.external_agent_command_catalog() {
+            for (key, text, action) in [
+                (
+                    "agena:native-agent-manage",
+                    "external-agent-manage",
+                    CommandPaletteCommand::NativeAgentManagement { session_id },
+                ),
+                (
+                    "agena:native-agent-auth",
+                    "external-agent-auth",
+                    CommandPaletteCommand::NativeAgentAuth { session_id },
+                ),
+            ] {
+                let label = self.i18n.text(text);
+                items.push(CommandPaletteItem::new(
+                    key,
+                    label.clone(),
+                    agent.label(),
+                    format!("{label} {} acp", agent.label()),
+                ));
+                actions.insert(key.into(), action);
+            }
+            let key = "agena:external-agent-activity".to_owned();
+            let label = ui_text::t(&self.i18n, "external-agent-activity-title");
+            let detail = agent.label();
+            items.push(CommandPaletteItem::new(
+                key.clone(),
+                label.clone(),
+                detail,
+                format!("{label} {detail} acp"),
+            ));
+            actions.insert(
+                key,
+                CommandPaletteCommand::ExternalAgentActivity { session_id },
+            );
+            let key = "agena:external-agent-work".to_owned();
+            let label = ui_text::t(&self.i18n, "external-agent-work-cancel");
+            items.push(CommandPaletteItem::new(
+                key.clone(),
+                label.clone(),
+                detail,
+                format!("{label} {detail} acp"),
+            ));
+            actions.insert(key, CommandPaletteCommand::ExternalAgentWork { session_id });
+            for command in commands {
+                let name = command.qualified_name();
+                let key = format!("external:{name}");
+                let label = format!("/{name}");
+                let detail = crate::app_command_helpers::external_command_detail(
+                    &self.i18n, &agent, command,
+                );
+                items.push(CommandPaletteItem::new(
+                    key.clone(),
+                    label.clone(),
+                    detail.clone(),
+                    format!("{label} {detail}"),
+                ));
+                actions.insert(
+                    key,
+                    CommandPaletteCommand::External {
+                        session_id,
+                        command: command.clone(),
+                    },
+                );
+            }
+        }
+        if self.composer.text().is_empty()
+            && self.composer_items.is_empty()
+            && let Some((session_id, suggestions)) = self.external_agent_suggestions()
+        {
+            let label = ui_text::t(&self.i18n, "external-agent-use-suggestion");
+            for (index, suggestion) in suggestions.iter().enumerate() {
+                let key = format!("agena:external-agent-suggestion:{index}");
+                let text = suggestion.display_text();
+                let preview = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                items.push(CommandPaletteItem::new(
+                    key.clone(),
+                    label.clone(),
+                    preview,
+                    format!("{label} {text}"),
+                ));
+                actions.insert(
+                    key,
+                    CommandPaletteCommand::ExternalAgentSuggestion {
+                        session_id,
+                        suggestion: suggestion.clone(),
+                    },
+                );
+            }
+        }
+        (items, actions)
+    }
+
+    pub(crate) fn external_agent_suggestions(
+        &self,
+    ) -> Option<(i64, &[agena_domain::ExternalAgentSuggestion])> {
+        let (session_id, _, _) = self.external_agent_commands()?;
+        let execution = self.transcript.execution.as_ref()?;
+        Some((
+            session_id,
+            &execution.execution.external_agent_details.suggestions,
+        ))
+    }
+
+    pub(crate) fn external_agent_commands(
+        &self,
+    ) -> Option<(
+        i64,
+        agena_domain::ExternalAgent,
+        &[agena_domain::ExternalAgentCommand],
+    )> {
+        let execution = self.transcript.execution.as_ref()?;
+        let session_id = self.current_or_selected_session_id()?;
+        if execution.session.id != session_id {
+            return None;
+        }
+        Some((
+            session_id,
+            execution.session.external_agent.clone()?,
+            &execution.execution.external_agent_commands,
+        ))
+    }
+
+    pub(crate) fn can_preview_external_agent_commands(&self, session_id: i64) -> bool {
+        self.current_or_selected_session_id() == Some(session_id)
+            && self.transcript.execution.as_ref().is_some_and(|execution| {
+                execution.session.id == session_id
+                    && execution.execution.external_agent_command_preview
+            })
+    }
+
+    pub(crate) fn external_agent_command_catalog(
+        &self,
+    ) -> Option<(
+        i64,
+        agena_domain::ExternalAgent,
+        &[agena_domain::ExternalAgentCommand],
+    )> {
+        let (session_id, agent, commands) = self.external_agent_commands()?;
+        if self.can_preview_external_agent_commands(session_id)
+            && let Some((id, preview)) = &self.external_agent_command_preview
+            && *id == session_id
+        {
+            return Some((session_id, agent, preview));
+        }
+        Some((session_id, agent, commands))
     }
 
     /// The built-in commands this client runs, in catalog order.
@@ -91,19 +267,29 @@ impl App {
     /// surface snapshot arrives the list is empty rather than a hand-written
     /// fallback.
     pub(crate) fn client_commands(&self) -> Vec<commands::ClientCommand> {
+        let external_agent = self.external_agent_commands().is_some();
         commands::client_commands(
             self.application.plugin_catalog().as_ref(),
             self.is_bot_session(),
         )
+        .into_iter()
+        .filter(|command| {
+            !external_agent || commands::command_applies_to_external_agent(command.action())
+        })
+        .collect()
     }
 
     /// Resolve `/name` to a built-in command this client can run.
     pub(crate) fn find_client_command(&self, name: &str) -> Option<commands::ClientCommand> {
+        let external_agent = self.external_agent_commands().is_some();
         commands::find_client_command(
             self.application.plugin_catalog().as_ref(),
             name,
             self.is_bot_session(),
         )
+        .filter(|command| {
+            !external_agent || commands::command_applies_to_external_agent(command.action())
+        })
     }
 
     /// The commands a server-owned target resolves, i.e. everything that is not

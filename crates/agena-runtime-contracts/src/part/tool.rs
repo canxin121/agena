@@ -32,15 +32,19 @@ use agena_domain::TimeRange;
 #[serde(deny_unknown_fields)]
 /// Input of a shell command execution.
 pub struct ShellCommandInput {
+    /// Command text for the selected shell.
     pub command: String,
+    /// Short label shown with the command in the transcript.
     #[serde(default)]
     pub description: String,
+    /// Command timeout in milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
     /// Model output budget, including JSON escaping. Default/max 16384 bytes;
     /// minimum 1024. Capture and process lifetime are independent of this budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_bytes: Option<u32>,
+    /// Working directory. Relative paths use the session's effective base folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(trim, non_empty_if_present)]
     pub workdir: Option<String>,
@@ -204,8 +208,10 @@ pub struct ShellOpenInput {
     /// Maximum initial output wait, in milliseconds. This is not a timeout.
     #[serde(default = "default_terminal_yield_ms")]
     pub yield_time_ms: u64,
+    /// Initial terminal height in character rows.
     #[serde(default = "default_terminal_rows")]
     pub rows: u16,
+    /// Initial terminal width in character columns.
     #[serde(default = "default_terminal_cols")]
     pub cols: u16,
     /// Return the current rendered screen in addition to incremental output.
@@ -228,19 +234,25 @@ pub struct ShellOpenInput {
 )]
 #[serde(deny_unknown_fields)]
 pub struct ShellReadInput {
+    /// Agena process ID from the shell tool that started the process.
     pub process_id: String,
+    /// Replay output from the previous result's last_seq. Omit for unread output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_seq: Option<u64>,
     /// Resume within the next event using the previous next_event_offset.
     /// A nonzero value requires since_seq; omit both for automatic consumption.
     #[serde(default)]
     pub event_offset: u32,
+    /// Byte budget for the returned output preview.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_bytes: Option<u32>,
+    /// Maximum time in milliseconds to wait for new output.
     #[serde(default = "default_terminal_write_wait_ms")]
     pub wait_ms: u64,
+    /// Maximum number of output events in this read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Include the rendered screen of a terminal started with shell.open.
     #[serde(default)]
     pub include_screen: bool,
 }
@@ -271,6 +283,7 @@ pub fn default_terminal_write_wait_ms() -> u64 {
 )]
 #[serde(deny_unknown_fields)]
 pub struct ShellWriteInput {
+    /// Agena process ID of the terminal returned by shell.open.
     pub process_id: String,
     /// Nonempty exact UTF-8 text/control characters. Use shell.read to read. Use
     /// \r for Enter, \u0003 for Ctrl-C, \u0004 for Ctrl-D; at most 65536 bytes.
@@ -279,12 +292,16 @@ pub struct ShellWriteInput {
     /// unread output; explicit cursors permit replay without changing it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_seq: Option<u64>,
+    /// Resume a partial output event at the previous result's next_event_offset.
     #[serde(default)]
     pub event_offset: u32,
+    /// Byte budget for the output preview after writing input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_bytes: Option<u32>,
+    /// Maximum time in milliseconds to wait for output after writing input.
     #[serde(default = "default_terminal_write_wait_ms")]
     pub wait_ms: u64,
+    /// Include the currently rendered terminal screen.
     #[serde(default)]
     pub include_screen: bool,
     /// Optional fallback read paths, relative to the Agena workspace. Checked
@@ -630,31 +647,6 @@ pub enum ShellToolInput {
     /// List every active or recently-finished background process in this session.
     #[input(default_when_empty = true)]
     List {},
-    /// Read buffered logs from a background process; optionally block waiting for new events.
-    #[input(
-        non_empty("process_id"),
-        maximum("wait_ms", 30000),
-        minimum("limit", 1),
-        maximum("limit", 2000),
-        minimum("max_output_bytes", 1024),
-        maximum("max_output_bytes", 16384)
-    )]
-    Logs {
-        process_id: String,
-        /// Return only events with `seq > since_seq`. Default 0.
-        #[serde(default)]
-        since_seq: u64,
-        #[serde(default)]
-        event_offset: u32,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        max_output_bytes: Option<u32>,
-        /// Max events to return. Default 200, max 2000.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        limit: Option<u32>,
-        /// If positive, block up to this many ms waiting for new events when none are available.
-        #[serde(default)]
-        wait_ms: u64,
-    },
     /// Terminate a running background process.
     #[input(non_empty("process_id"))]
     Stop { process_id: String },
@@ -710,7 +702,6 @@ impl ShellToolInput {
             Self::Watch { .. } => "watch",
             Self::Open { .. } => "open",
             Self::List {} => "list",
-            Self::Logs { .. } => "logs",
             Self::Stop { .. } => "stop",
             Self::Read { .. } => "read",
             Self::Write { .. } => "write",
@@ -749,9 +740,7 @@ pub struct AskUserToolInput {
     pub title: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub kind: String,
-    /// Optional Markdown body shown in the review dialog. Only the plan
-    /// approval review (`kind == "review"`) sets it to the full plan document;
-    /// other ask_user requests leave it empty.
+    /// Optional Markdown body shown above the questions.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub body_markdown: String,
     /// Automatically continue without an answer after this many milliseconds.
@@ -1002,6 +991,14 @@ pub struct LspPositionToolInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(trim, non_empty_if_present)]
     pub folder: Option<String>,
+    /// A specific configured server when multiple servers handle the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(trim, non_empty_if_present)]
+    pub server: Option<String>,
+    /// Expected SHA-256 from an earlier LSP result for this file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(trim, non_empty_if_present)]
+    pub expected_revision: Option<String>,
     /// Zero-based source line.
     pub line: u32,
     /// Zero-based UTF-16 code-unit offset within the line (LSP default encoding).
@@ -1052,6 +1049,93 @@ pub struct LspDiagnosticsToolInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(trim, non_empty_if_present)]
     pub folder: Option<String>,
+    /// A specific configured server when multiple servers handle the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(trim, non_empty_if_present)]
+    pub server: Option<String>,
+    /// Expected SHA-256 from an earlier LSP result for this file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(trim, non_empty_if_present)]
+    pub expected_revision: Option<String>,
+}
+
+/// List document symbols, or search the selected server's workspace by name.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema, ToolInput)]
+pub struct LspSymbolsToolInput {
+    #[input(flatten_shape)]
+    #[serde(flatten)]
+    pub file: LspDiagnosticsToolInput,
+    /// With a query, search the workspace of the server selected by file_path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(trim, non_empty_if_present)]
+    pub query: Option<String>,
+}
+
+/// Read diagnostics for up to 16 files with a shared deadline.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema, ToolInput)]
+#[input(
+    trim("file_paths[]"),
+    non_empty("file_paths[]"),
+    min_items("file_paths", 1),
+    max_items("file_paths", 16)
+)]
+pub struct LspDiagnosticsManyToolInput {
+    /// One to sixteen source files. Use workspace-relative paths in project sessions.
+    pub file_paths: Vec<String>,
+    /// Absolute base folder for relative paths in a global (Bot) session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(trim, non_empty_if_present)]
+    pub folder: Option<String>,
+    /// Select a specific server for the given files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(trim, non_empty_if_present)]
+    pub server: Option<String>,
+}
+
+/// Start the language server selected by a source file.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema, ToolInput)]
+#[serde(deny_unknown_fields)]
+pub struct LspStartToolInput {
+    /// An existing source file used to select the server and resolve its project root.
+    #[arg(trim, non_empty)]
+    pub file_path: String,
+    /// Absolute base folder for relative paths in a global (Bot) session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(trim, non_empty_if_present)]
+    pub folder: Option<String>,
+    /// Select a specific server when several routes match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(trim, non_empty_if_present)]
+    pub server: Option<String>,
+}
+
+/// Stop language servers owned by the current session.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema, ToolInput)]
+#[serde(deny_unknown_fields)]
+pub struct LspStopToolInput {
+    /// Only stop this named server. Omit it to stop all servers in this session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(trim, non_empty_if_present)]
+    pub server: Option<String>,
+}
+
+/// The language server instance made available to the calling session.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct LspStartToolOutput {
+    /// The route name shown by the server inventory.
+    pub server: String,
+    /// The project root, workspace-relative in project sessions when possible.
+    pub root: String,
+}
+
+/// Result of stopping cached language server instances.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct LspStopToolOutput {
+    /// The selected server, if the caller limited the operation to one route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    /// The number of running instances stopped in the calling session.
+    pub stopped_instances: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

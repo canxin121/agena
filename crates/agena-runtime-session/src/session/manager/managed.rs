@@ -294,7 +294,7 @@ impl SessionManager {
         for layer in &mut layers {
             layer.plugins.clear();
         }
-        let configuration = SessionConfiguration {
+        let mut configuration = SessionConfiguration {
             prompts,
             permission,
             permission_ceiling: ceiling,
@@ -305,6 +305,10 @@ impl SessionManager {
             effective_workspace_root: (!global).then_some(root),
             ..Default::default()
         };
+        let inherits_bot_profile = self.inherited_bot_profile(&configuration).await?.is_some();
+        if inherits_bot_profile {
+            configuration.selection_defaults = source.execution.selection.clone();
+        }
         self.validate_session_permission_configuration(workspace, &configuration)
             .await?;
         let command = request_key("channel-principal-session", scope_key);
@@ -328,11 +332,13 @@ impl SessionManager {
         .map_err(kernel_error)?
         .value
         .id;
-        self.update_session_selection(
-            session.get(),
-            self.options_for_selection(&source.execution.selection)?,
-        )
-        .await?;
+        if !inherits_bot_profile {
+            self.update_session_selection(
+                session.get(),
+                self.options_for_selection(&source.execution.selection)?,
+            )
+            .await?;
+        }
         Ok(session.get())
     }
 
@@ -388,12 +394,9 @@ impl SessionManager {
             .await?;
         // An empty key must stay absent so a caller that cannot supply a
         // stable delivery identity is not silently deduplicated.
-        let request = crate::SessionUserRunRequest::new(id, options, document);
-        let request = if delivery_key.trim().is_empty() {
-            request
-        } else {
-            request.with_idempotency_key(delivery_key)
-        };
-        self.submit_with_identity(request, author, origin).await
+        let request = crate::SessionUserRunRequest::new(id, options, document)
+            .with_identity(author, origin)
+            .with_idempotency_key(delivery_key);
+        self.submit(request).await
     }
 }

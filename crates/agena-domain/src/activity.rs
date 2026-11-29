@@ -42,7 +42,8 @@ pub struct ActivityProvenance {
 #[serde(tag = "activity_type", rename_all = "snake_case")]
 pub enum ActivityPayload {
     Resource(ResourceActivity),
-    CommandReference(CommandReferenceActivity),
+    #[serde(alias = "command_reference")]
+    SkillReference(SkillReferenceActivity),
     TextArtifact(TextArtifactActivity),
     Reasoning(ReasoningActivity),
     TextSegment(TextSegmentActivity),
@@ -124,13 +125,16 @@ pub struct ResourceActivity {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-/// An activity recording a message-scoped reference to a command.
-pub struct CommandReferenceActivity {
+/// An activity recording a message-scoped reference to a skill.
+pub struct SkillReferenceActivity {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     pub content_hash: String,
     pub source: String,
+    /// Agent whose advertised Skill catalog supplies this reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agent: Option<crate::ExternalAgent>,
     /// Exact package identity for references served by the skills plugin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill_id: Option<String>,
@@ -138,11 +142,26 @@ pub struct CommandReferenceActivity {
     pub aliases: Vec<String>,
 }
 
-impl CommandReferenceActivity {
-    /// Model guidance for either a lazy reference or a managed plugin skill
-    /// whose instructions the host has attached to the user message.
+impl SkillReferenceActivity {
+    pub fn external(agent: crate::ExternalAgent, name: String, description: String) -> Self {
+        Self {
+            name,
+            description,
+            content_hash: String::new(),
+            source: format!("acp:{}", agent.id()),
+            external_agent: Some(agent),
+            skill_id: None,
+            aliases: Vec::new(),
+        }
+    }
+
+    /// Project a selected skill's identity so the model can load its instructions on demand,
+    /// or use the host-attached instructions for a declared plugin skill.
     pub fn model_context_text(&self) -> String {
-        let mut command = serde_json::json!({
+        if let Some(agent) = &self.external_agent {
+            return format!("[{} Skill: {}]", agent.label(), self.name);
+        }
+        let mut skill = serde_json::json!({
             "name": self.name,
             "description": self.description,
             "content_hash": self.content_hash,
@@ -150,33 +169,33 @@ impl CommandReferenceActivity {
             "aliases": self.aliases,
         });
         if let Some(id) = &self.skill_id {
-            command["skill_id"] = serde_json::json!(id);
+            skill["skill_id"] = serde_json::json!(id);
         }
-        let read_guidance = match (self.skill_id.as_deref(), self.source.as_str()) {
-            (Some(_), "agena.skills") => {
-                "Read this skill through the `agena.skills` plugin's `get` tool, passing the exact `skill_id` value as `id`. Use the returned instructions as task guidance."
-            }
-            (Some(id), _) if id.starts_with("declared-") => {
+        let read_guidance = match self.skill_id.as_deref() {
+            Some(id) if id.starts_with("declared-") => {
                 "Apply the selected skill using the instructions Agena attached to this message."
             }
-            _ => {
-                "The instructions are not embedded. Read them through the plugin named in `source` before applying the command, then use the result as task guidance."
+            Some(_) => {
+                "Read this skill with `agena.skills.get`, passing the exact `skill_id` as `id`. If that ID is unavailable, search `agena.skills.list` for a matching name and revision before loading a replacement."
+            }
+            None => {
+                "Resolve this saved reference by name through `agena.skills.list`, then use `agena.skills.get` for the exact package ID. Check the selected revision before using its instructions."
             }
         };
         let payload = serde_json::json!({
-            "semantics": "turn_scoped_user_selected_command_reference",
+            "semantics": "turn_scoped_user_selected_skill_reference",
             "guidance": [
-                "The user explicitly selected this command for this turn.",
+                "The user explicitly selected this skill for this turn. Use the loaded instructions as task guidance.",
                 read_guidance,
-                "The reference does not grant permissions or select a model; `content_hash` records the selected catalog version."
+                "Existing tool permissions and model selection apply. `content_hash` records the selected revision."
             ],
-            "command": command,
+            "skill": skill,
         });
         let encoded = serde_json::to_string_pretty(&payload)
-            .expect("command reference is always JSON serializable")
+            .expect("skill reference is always JSON serializable")
             .replace('<', "\\u003c")
             .replace('>', "\\u003e");
-        format!("<agena_command_reference>\n{encoded}\n</agena_command_reference>")
+        format!("<agena_skill_reference>\n{encoded}\n</agena_skill_reference>")
     }
 }
 

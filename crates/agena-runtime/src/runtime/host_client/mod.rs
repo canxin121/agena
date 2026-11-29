@@ -45,6 +45,7 @@ use agena_plugin_host::sdk::host_api::{
     SessionOpResponse, ToolDescriptor, current_host_callback_context,
 };
 
+use agena_plugin_host::sdk::host_api::{HostSessionReadRequest, HostSessionSearchRequest};
 use agena_plugin_host::{
     EventEnvelope, EventFilter as PluginEventFilter, PluginError, ToolInvokeOutput,
 };
@@ -98,6 +99,13 @@ fn bot_plugin_error(error: crate::AppError) -> PluginError {
         | crate::AppError::BotLocalHistory { .. }
         | crate::AppError::Conflict { .. } => PluginError::invalid_params_error(&error),
         _ => plugin_error_from_app(error),
+    }
+}
+
+fn transcript_plugin_error(error: crate::AppError) -> PluginError {
+    match error {
+        crate::AppError::Config(message) => PluginError::invalid_params(message),
+        other => plugin_error_from_app(other),
     }
 }
 
@@ -250,9 +258,19 @@ impl RuntimeHostClient {
     }
 
     fn session_manager(&self) -> Result<Arc<crate::session::SessionManager>, PluginError> {
-        self.snapshot()?
+        let manager = self
+            .snapshot()?
             .session_manager()
-            .ok_or_else(|| host_unavailable("session manager is not enabled in this runtime"))
+            .ok_or_else(|| host_unavailable("session manager is not enabled in this runtime"))?;
+        if current_host_callback_context()
+            .and_then(|context| context.session_id)
+            .is_some_and(agena_domain::is_acp_session_id)
+        {
+            return manager
+                .acp_scope()
+                .ok_or_else(|| host_unavailable("ACP sessions are unavailable"));
+        }
+        Ok(manager)
     }
 
     fn tool_executor(&self) -> Result<crate::tool::ToolExecutor, PluginError> {
@@ -270,16 +288,6 @@ impl RuntimeHostClient {
         use_manager(self.session_manager()?)
             .await
             .map_err(plugin_error)
-    }
-
-    fn executor_feature<T>(
-        &self,
-        feature: impl FnOnce(&crate::tool::ToolExecutor) -> Option<T>,
-        unavailable: &'static str,
-    ) -> Result<(crate::tool::ToolExecutor, T), PluginError> {
-        let executor = self.tool_executor()?;
-        let feature = feature(&executor).ok_or_else(|| host_unavailable(unavailable))?;
-        Ok((executor, feature))
     }
 
     async fn callback_scoped_tool_executor(
@@ -361,6 +369,21 @@ impl RuntimeHostClient {
     fn callback_context(&self) -> Result<HostCallbackContext, PluginError> {
         current_host_callback_context()
             .ok_or_else(|| host_unavailable("host callback context is not available"))
+    }
+
+    fn transcript_callback_session(&self, tool: &str) -> Result<i64, PluginError> {
+        let context = self.callback_context()?;
+        if context.plugin_id.as_deref() != Some("agena.session")
+            || context.tool_name.as_deref() != Some(tool)
+            || context.call_id.is_none()
+        {
+            return Err(host_unavailable(
+                "transcript access requires an active bundled session tool",
+            ));
+        }
+        context
+            .session_id
+            .ok_or_else(|| host_unavailable("transcript access requires a session"))
     }
 
     fn callback_session_and_call(&self) -> Result<(i64, i64), PluginError> {
@@ -715,6 +738,26 @@ impl HostClient for RuntimeHostClient {
     async fn read_config(&self, path: Option<String>) -> Result<serde_json::Value, PluginError> {
         agena_domain::get_json_path(&self.config, path.as_deref())
             .map_err(|e| PluginError::invalid_params_error(&e))
+    }
+
+    async fn require_mcp_global_config_read(&self) -> Result<(), PluginError> {
+        if self.callback_plugin_key()?.to_string() != agena_bundled_plugins::tool::mcp_plugin_id() {
+            return Err(PluginError::from_kind(
+                agena_plugin_host::sdk::PluginErrorKind::PolicyDenied,
+                "This configuration read belongs to the native MCP management plugin.",
+            ));
+        }
+        let path = self
+            .config
+            .pointer("/meta/config_path")
+            .and_then(serde_json::Value::as_str)
+            .map(PathBuf::from)
+            .ok_or_else(|| host_unavailable("Global configuration path is unavailable"))?;
+        let (session, call) = self.callback_scope()?;
+        self.session_manager()?
+            .require_host_instance_config_read(session, call, path)
+            .await
+            .map_err(plugin_error_from_app)
     }
 
     // ---------------- permission queries ----------------
@@ -1733,9 +1776,14 @@ impl HostClient for RuntimeHostClient {
         let (executor, _) = self.callback_scoped_tool_executor().await?;
         let tools = executor.detailed_execution_tools_async().await;
         let names = crate::tool::execution_tool_names(&tools);
+        let tool_script = current_host_callback_context()
+            .and_then(|context| context.plugin_id)
+            .as_deref()
+            == Some(agena_bundled_plugins::tool::tool_script_plugin_id());
         Ok(tools
             .into_iter()
             .zip(names)
+            .filter(|(tool, _)| !tool_script || tool_script_can_invoke(tool))
             .map(|(tool, name)| {
                 let mut descriptor = render_tool_descriptor(tool.into_registered());
                 descriptor.name = name;
@@ -1811,6 +1859,26 @@ impl HostClient for RuntimeHostClient {
         Ok(HostGetSessionResponse {
             session: session_resource_from_session(&session),
         })
+    }
+
+    async fn search_session_transcript(
+        &self,
+        req: HostSessionSearchRequest,
+    ) -> Result<serde_json::Value, PluginError> {
+        self.session_manager()?
+            .search_session_transcript(self.transcript_callback_session("search")?, req)
+            .await
+            .map_err(transcript_plugin_error)
+    }
+
+    async fn read_session_transcript(
+        &self,
+        req: HostSessionReadRequest,
+    ) -> Result<serde_json::Value, PluginError> {
+        self.session_manager()?
+            .read_session_transcript(self.transcript_callback_session("read")?, req)
+            .await
+            .map_err(transcript_plugin_error)
     }
 
     async fn rename_session(
@@ -2336,12 +2404,17 @@ impl HostClient for RuntimeHostClient {
     }
 
     async fn lsp_list_servers(&self) -> Result<HostLspListServersResponse, PluginError> {
-        let (_, registry) = self.executor_feature(
-            |executor| executor.lsp_registry().cloned(),
-            "lsp registry is not enabled in this runtime",
-        )?;
+        let session = current_host_callback_context().and_then(|context| context.session_id);
+        let executor = if session.is_some() {
+            self.callback_scoped_resource_executor().await?
+        } else {
+            self.tool_executor()?
+        };
+        let registry = executor
+            .lsp_registry()
+            .ok_or_else(|| host_unavailable("lsp registry is not enabled in this runtime"))?;
         let specs = registry
-            .server_statuses()
+            .server_statuses_for_session(session)
             .await
             .map_err(|error| PluginError::internal_error(&error))?;
         let servers = specs
@@ -2522,6 +2595,7 @@ mod agent_capability_tests {
                         finished_at_ms: None,
                         failure: None,
                         limits: Default::default(),
+                        assignment: Default::default(),
                     }),
                     ..Default::default()
                 },

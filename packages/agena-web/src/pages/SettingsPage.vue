@@ -36,7 +36,10 @@ import {
   settingsQueryForDestination,
 } from '@/components/settings/settingsDestination'
 import { pluginTabForSettingsView } from '@/components/settings/pluginSettingsNavigation'
-import { legacyPermissionAccessScope, permissionAccessHash } from '@/components/settings/permissions/permissionNavigation'
+import {
+  legacyPermissionAccessScope,
+  permissionAccessHash,
+} from '@/components/settings/permissions/permissionNavigation'
 import { settingsSessionId, useSettingsSessionTarget } from '@/components/settings/settingsSessionScope'
 import SettingsSectionWorkbench from '@/components/settings/workbench/SettingsSectionWorkbench.vue'
 import {
@@ -59,13 +62,12 @@ import {
   type SettingsSidebarDestination,
   type SettingsTab,
 } from '@/components/settings/sidebar/settingsSidebarNavigation'
-import { useDesktopSidebarResize } from '@/composables/useDesktopSidebarResize'
+import WorkspacePageSidebar from '@/layout/WorkspacePageSidebar.vue'
 import { localStorageKeys } from '@/lib/persistence/storageKeys'
 import { apiJson } from '@/lib/api'
 import { buildLocalePickerOptions } from '@/pages/loginLocaleOptions'
 import { useWorkspacePaneContext } from '@/app/workspace/workspacePaneContext'
 import { usePaneVisibility } from '@/composables/usePaneVisibility'
-import { WORKSPACE_SIDEBAR_PANEL_HOST_SELECTOR } from '@/layout/workspaceSidebarHost'
 import {
   BUILTIN_CHAT_ACTIVITY_KINDS,
   normalizeChatActivityKindCatalog,
@@ -98,7 +100,6 @@ const workspacePane = useWorkspacePaneContext()
 const visible = usePaneVisibility()
 const route = useRoute()
 const router = useRouter()
-const { startDesktopSidebarResize, resizeDesktopSidebarFromKeyboard } = useDesktopSidebarResize()
 const { t, te } = useI18n()
 
 const SETTINGS_LAST_SECTION_KEY = localStorageKeys.settings.lastRoute
@@ -144,7 +145,7 @@ const activeScopes = computed(() => buildSettingsScopes(activeSection.value, act
 // Runtime settings pages with distinct scope choices remember those choices independently.
 const scopeStorageKey = computed(() =>
   settingsScopeStorageKey(
-    ['session-behavior', 'prompt-library'].includes(activeView.value)
+    ['session-behavior', 'prompt-library', 'system-prompt'].includes(activeView.value)
       ? `${activeSection.value}.${activeView.value}`
       : activeSection.value,
   ),
@@ -179,9 +180,13 @@ const activeSubpageDefinition = computed(() => activePages.value.find((page) => 
 const contentFillsViewport = computed(() => activeSubpageDefinition.value?.fillsViewport === true)
 const settingsPane = ref<HTMLElement | null>(null)
 
-watch([activeSection, activeView], () => {
-  if (!route.hash) settingsPane.value?.scrollTo({ top: 0 })
-}, { flush: 'post' })
+watch(
+  [activeSection, activeView],
+  () => {
+    if (!route.hash) settingsPane.value?.scrollTo({ top: 0 })
+  },
+  { flush: 'post' },
+)
 
 function legacyViewAnchor(): string {
   if (activeSection.value === 'permissions') return permissionAccessHash(requestedView.value)
@@ -258,22 +263,6 @@ function goToSettingsDestination(destination: SettingsSidebarDestination) {
   void router.push({ path, query })
   if (ui.isCompactLayout) ui.setSessionSwitcherOpen(false)
 }
-
-const isFocusedWorkspacePane = computed(() => !workspacePane || workspacePane.isFocused.value)
-const useDesktopSidebarHost = computed(
-  () => Boolean(workspacePane) && !ui.isCompactLayout && isFocusedWorkspacePane.value,
-)
-const settingsSidebarClass = computed(() =>
-  ui.isCompactLayout || useDesktopSidebarHost.value
-    ? 'relative h-full w-full shrink-0 border-r border-border bg-sidebar'
-    : 'relative h-full w-full shrink-0 bg-sidebar',
-)
-
-const showSidebar = computed(() => {
-  if (ui.isCompactLayout) return ui.isSessionSwitcherOpen
-  if (workspacePane && !isFocusedWorkspacePane.value) return false
-  return true
-})
 
 const tabs = computed(() => buildSettingsNavigationCategories())
 
@@ -494,7 +483,9 @@ const toolCatalogError = ref('')
 const toolCatalogQuery = ref('')
 let toolCatalogLoaded = false
 let toolCatalogController: AbortController | undefined
-const needsChatToolCatalog = computed(() => activeSection.value === 'interface' && activeView.value === 'web-appearance')
+const needsChatToolCatalog = computed(
+  () => activeSection.value === 'interface' && activeView.value === 'web-appearance',
+)
 
 async function loadChatToolCatalog() {
   if (!visible.value || !needsChatToolCatalog.value || toolCatalogLoading.value) return
@@ -623,48 +614,26 @@ const dirtyHint = computed(
 <template>
   <div class="settings-page flex h-full flex-col overflow-hidden bg-background text-foreground">
     <div class="flex flex-1 overflow-hidden">
-      <Teleport :to="WORKSPACE_SIDEBAR_PANEL_HOST_SELECTOR" :disabled="!useDesktopSidebarHost">
-        <aside
-          v-if="showSidebar"
-          :class="settingsSidebarClass"
-          :style="ui.isCompactLayout || useDesktopSidebarHost ? undefined : { width: `${ui.sidebarWidth}px` }"
-        >
-          <div
-            v-if="!ui.isCompactLayout && !useDesktopSidebarHost"
-            class="absolute right-0 top-0 z-10 h-full w-1 cursor-col-resize hover:bg-primary/40"
-            @pointerdown="startDesktopSidebarResize"
-            role="separator"
-            aria-orientation="vertical"
-            :aria-label="String(t('header.windowTabs.resizingSidebar'))"
-            :aria-valuenow="Math.round(ui.sidebarWidth)"
-            :aria-valuemin="280"
-            :aria-valuemax="520"
-            tabindex="0"
-            @keydown="resizeDesktopSidebarFromKeyboard"
-          />
-          <SettingsSidebar
-            :tabs="tabs"
-            :active-tab="activeSection"
-            :active-view="activeView"
-            :active-scope="activeScope"
-            :loading="settings.loading"
-            :is-touch-pointer="ui.isTouchPointer"
-            @refresh="refreshSettingsSidebar"
-            @navigate="goToSettingsDestination"
-          />
-        </aside>
-      </Teleport>
+      <WorkspacePageSidebar panel="settings" :mode="workspacePane ? 'page' : 'local'" local-resizable>
+        <SettingsSidebar
+          :tabs="tabs"
+          :active-tab="activeSection"
+          :active-view="activeView"
+          :active-scope="activeScope"
+          :loading="settings.loading"
+          :is-touch-pointer="ui.isTouchPointer"
+          @refresh="refreshSettingsSidebar"
+          @navigate="goToSettingsDestination"
+        />
+      </WorkspacePageSidebar>
 
       <!-- Content -->
       <main
         ref="settingsPane"
-        class="settings-pane flex-1 min-w-0 overflow-y-auto bg-background"
+        class="settings-pane flex-1 min-w-0 overflow-y-auto overscroll-y-contain bg-background"
         v-show="!ui.isCompactLayout || !ui.isSessionSwitcherOpen"
       >
-        <div
-          class="w-full space-y-3 p-3 sm:p-4"
-          :class="{ 'settings-pane-fill': contentFillsViewport }"
-        >
+        <div class="w-full space-y-3 p-3 sm:p-4" :class="{ 'settings-pane-fill': contentFillsViewport }">
           <div
             v-if="dirtyHint"
             class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-destructive"
@@ -716,7 +685,9 @@ const dirtyHint = computed(
                 <SettingsCard :title="t('settings.appearance.fonts.label')" :icon="RiFontSize">
                   <div class="settings-control-grid">
                     <div class="min-w-0 space-y-1">
-                      <div class="text-xs font-medium text-muted-foreground">{{ t('settings.appearance.fonts.ui') }}</div>
+                      <div class="text-xs font-medium text-muted-foreground">
+                        {{ t('settings.appearance.fonts.ui') }}
+                      </div>
                       <OptionPicker
                         v-model="uiFont"
                         :options="uiFontPickerOptions"
@@ -751,7 +722,13 @@ const dirtyHint = computed(
                     </label>
                     <label class="grid min-w-0 gap-1 text-xs font-medium text-muted-foreground">
                       {{ t('settings.appearance.sizing.cornerRadius') }}
-                      <input v-model.number="cornerRadius" type="number" min="0" max="28" class="settings-number-input" />
+                      <input
+                        v-model.number="cornerRadius"
+                        type="number"
+                        min="0"
+                        max="28"
+                        class="settings-number-input"
+                      />
                     </label>
                     <label class="grid min-w-0 gap-1 text-xs font-medium text-muted-foreground">
                       {{ t('settings.appearance.sizing.inputBarOffset') }}
@@ -767,12 +744,22 @@ const dirtyHint = computed(
                 </SettingsCard>
               </div>
               <div class="settings-stack">
-                <SettingsCard id="settings-conversation" :title="t('settings.appearance.chat.label')" :icon="RiChat3Line">
+                <SettingsCard
+                  id="settings-conversation"
+                  :title="t('settings.appearance.chat.label')"
+                  :icon="RiChat3Line"
+                >
                   <SettingsRow :title="t('settings.appearance.chat.showTimestamps')" toggle>
-                    <SettingsToggle v-model="showChatTimestamps" :label="t('settings.appearance.chat.showTimestamps')" />
+                    <SettingsToggle
+                      v-model="showChatTimestamps"
+                      :label="t('settings.appearance.chat.showTimestamps')"
+                    />
                   </SettingsRow>
                   <SettingsRow :title="t('settings.appearance.chat.showReasoning')" toggle>
-                    <SettingsToggle v-model="showReasoningTraces" :label="t('settings.appearance.chat.showReasoning')" />
+                    <SettingsToggle
+                      v-model="showReasoningTraces"
+                      :label="t('settings.appearance.chat.showReasoning')"
+                    />
                   </SettingsRow>
                   <SettingsRow :title="t('settings.appearance.chat.autoCollapseActivity')" toggle>
                     <SettingsToggle
@@ -790,7 +777,10 @@ const dirtyHint = computed(
                 </SettingsCard>
                 <BrowserNotificationsPanel id="settings-notifications" />
                 <SettingsCard :title="t('settings.appearance.chat.activityDetails')" :icon="RiListCheck2">
-                  <SettingsRow :title="$st('Expand activity parts by default unless a type has its own setting')" toggle>
+                  <SettingsRow
+                    :title="$st('Expand activity parts by default unless a type has its own setting')"
+                    toggle
+                  >
                     <SettingsToggle
                       v-model="transcriptActivityDefaultExpanded"
                       :label="$st('Expand activity parts by default unless a type has its own setting')"
@@ -855,7 +845,10 @@ const dirtyHint = computed(
                 >
                   {{ t('settings.appearance.chat.loadingTools') }}
                 </p>
-                <div v-else-if="filteredToolActivityOptions.length" class="max-h-96 divide-y divide-border/50 overflow-y-auto">
+                <div
+                  v-else-if="filteredToolActivityOptions.length"
+                  class="max-h-96 divide-y divide-border/50 overflow-y-auto"
+                >
                   <div
                     v-for="opt in filteredToolActivityOptions"
                     :key="opt.id"

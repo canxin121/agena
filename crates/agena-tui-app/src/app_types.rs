@@ -545,6 +545,8 @@ pub struct App {
     pub(super) slash_command_suggestions: Option<SlashCommandSuggestionState>,
     pub(super) slash_command_suggestion_actions: BTreeMap<String, SlashCommandSuggestionAction>,
     pub(super) dismissed_slash_command_suggestions_for: Option<String>,
+    pub(super) external_agent_command_preview:
+        Option<(i64, Vec<agena_domain::ExternalAgentCommand>)>,
     pub(super) file_mention_suggestions: Option<FileMentionSuggestionState>,
     pub(super) file_index_refresh_in_flight: bool,
     pub(super) file_index_refreshed_at: Option<Instant>,
@@ -695,7 +697,7 @@ pub(super) enum AppMessage {
     SessionPlanLoaded {
         session_id: i64,
         request_id: u64,
-        result: UiResult<Option<String>>,
+        result: UiResult<PlanViewerData>,
     },
     PlanAutorunToggled {
         request_id: u64,
@@ -1111,6 +1113,10 @@ pub(super) enum Overlay {
     TranscriptSearch(LineInputOverlay),
     TranscriptFoldLoad(crate::app_transcript_fold::FoldLoadDialog),
     SessionRename(LineInputOverlay),
+    NativeAgentEdit(
+        Box<agena_tui_components::EditorDialogState<crate::app_native_agent::NativeAgentEdit>>,
+    ),
+    NativeAgentHistory(Box<crate::app_native_agent::NativeAgentHistory>),
     HubProject(crate::app_hub::HubProjectDialog),
     SettingsValueEdit(SettingsValueEditOverlay),
     PermissionRawEdit(crate::app_permission_raw::PermissionRawEditOverlay),
@@ -1236,6 +1242,9 @@ impl UsageDashboardState {
 #[derive(Debug, Clone)]
 pub(super) struct PlanViewerState {
     pub(super) session_id: i64,
+    pub(super) external_activity: bool,
+    pub(super) external_auth_status: Option<agena_domain::ExternalAgentAuthStatus>,
+    pub(super) external_auth_refresh_at: Option<Instant>,
     pub(super) presentation: agena_tui::plan_viewer::PlanViewerPresentation,
     pub(super) loading: bool,
     pub(super) error: Option<String>,
@@ -1250,6 +1259,9 @@ impl PlanViewerState {
     pub(super) fn new(session_id: i64) -> Self {
         Self {
             session_id,
+            external_activity: false,
+            external_auth_status: None,
+            external_auth_refresh_at: None,
             presentation: agena_tui::plan_viewer::PlanViewerPresentation::new(),
             loading: false,
             error: None,

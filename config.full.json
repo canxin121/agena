@@ -133,7 +133,7 @@
   "permission": {
     "path": {
       "workspace": "readwrite",
-      "external": "deny",
+      "external": "readonly",
       "rules": {
         "<state>": "readwrite"
       }

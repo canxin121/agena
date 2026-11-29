@@ -1033,7 +1033,7 @@ mod tests {
             ))
         };
 
-        // 1. Default global permissions (workspace: readwrite, external: deny):
+        // 1. Default global permissions (workspace: readwrite, external: readonly):
         //    glob at workspace root must succeed without being tripped by scratch_path.
         let default_executor = ToolExecutor::new(
             &root,

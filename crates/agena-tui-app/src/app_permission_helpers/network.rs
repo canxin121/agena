@@ -1436,7 +1436,7 @@ mod tests {
                 page.inherited_permission = PermissionConfig::global_default();
                 for (target, token) in [
                     (Target::PathWorkspace, "readwrite"),
-                    (Target::PathExternal, "deny"),
+                    (Target::PathExternal, "readonly"),
                     (Target::ToolDefault, "allow"),
                 ] {
                     let original = page.permission.clone();
@@ -1787,7 +1787,10 @@ mod tests {
             sections[0].items[0].value,
             i18n.text("permission-studio-path-readwrite-compact")
         );
-        assert_eq!(sections[0].items[1].value, i18n.text("value-deny"));
+        assert_eq!(
+            sections[0].items[1].value,
+            i18n.text("permission-studio-path-readonly")
+        );
         assert_eq!(
             sections[0].items[0].source,
             Some(crate::PermissionStudioValueSource::Default)

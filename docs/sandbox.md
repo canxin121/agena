@@ -6,7 +6,7 @@ Agena 默认使用 `mxc-sdk` 的原生进程沙盒执行模型触发的本地工
 
 ## 开箱即用的权限
 
-没有权限覆盖时，项目会话默认可以读取、创建、修改和删除当前项目中的文件，并允许出站网络连接。MXC 默认开启；普通工具在这些资源边界内直接执行，已有的危险命令拒绝规则继续生效。项目外的业务路径需要在设置中明确授权。
+没有权限覆盖时，项目会话默认可以读写当前工作区内的文件、只读访问工作区外的普通路径（包括用户只读配置，如 `~/.gitconfig`、工具链等，禁止写入工作区外路径），并允许出站网络连接。MXC 默认开启；普通工具在这些资源边界内直接执行，已有的危险命令拒绝规则、工作区外写保护与 Agena 实例私有存储隔离继续生效。需要写入项目外路径或进一步收紧外部读取（如 `external: "deny"`）时，可在设置中明确配置。
 
 默认的主要配置可以写成：
 
@@ -17,7 +17,7 @@ Agena 默认使用 `mxc-sdk` 的原生进程沙盒执行模型触发的本地工
   "permission": {
     "path": {
       "workspace": "readwrite",
-      "external": "deny"
+      "external": "readonly"
     },
     "network": {
       "default": "allow"
@@ -204,7 +204,7 @@ AGENA_SANDBOX=disabled agena server start --workspace /path/to/project
 | 设置                     | 默认模式    |
 | ------------------------ | ----------- |
 | 工作区路径               | `readwrite` |
-| 工作区之外的业务路径     | `deny`      |
+| 工作区之外的业务路径     | `readonly`  |
 | `<state>` 的具体目录规则 | `readwrite` |
 | 沙盒私有临时目录         | `readwrite` |
 | `<tmp>` 宿主临时目录根   | 按外部路径默认拒绝 |
@@ -264,13 +264,17 @@ Windows 使用对应 Shell 命令和实际路径。`workdir` 本身需要读取�
 - 不能显式整体开放共享临时根（例如 `/tmp`、`/var/tmp`）。授权这些目录的祖先或设置宽泛的 `external` 默认值时，launcher 会排除共享临时目录；可以另行授权自己使用的具体临时子目录。其他任务的 `agena-sandbox-*`、`agena-tool-worker-*`、`agena-media-worker-*`、`agena-native-worker-*` 保留目录继续受保护。
 - `external: "readonly"`、`"readwrite"` 均可在启用 MXC 时保存。launcher 按上述隔离边界分解实际挂载；工作区仍按 `workspace` 和具体路径规则执行。
 
-### 运行时依赖
+### 运行时依赖与环境变量
 
-launcher 另行加入程序和系统库所需的只读路径，以及任务私有临时目录。显式拒绝与必需运行时重叠会使启动失败。API key、凭证环境变量和用户整套配置目录不会因为启动命令而整体继承。
+launcher 另行加入程序和系统库所需的只读路径，以及任务私有临时目录。显式拒绝与必需运行时重叠会使启动失败。
 
-对于直接执行的内部 worker 与单程序探测，自动加入的 PATH 目录只限系统程序目录，用户安装的程序默认只获得准确可执行文件及识别到的语言运行时子树（Python 标准库/虚拟环境、Node `lib/node_modules`、Go、JDK 等）；其他依赖通过受信任的 `runtime_paths` 声明。
+对于直接执行的内部 worker 与单程序探测（`inherit_path_runtimes: false`），环境保持最小白名单清洗，并使用进程私有 `$HOME`；自动加入的 PATH 目录只限系统程序目录，用户安装的程序默认只获得准确可执行文件及识别到的语言运行时子树（Python 标准库/虚拟环境、Node `lib/node_modules`、Go、JDK 等）；其他依赖通过受信任的 `runtime_paths` 声明。
 
-对于 Shell、交互终端、LSP 与受管外部进程，launcher 还会从受信任的宿主 `PATH` 中按只读方式自动挂载用户安装的命令行工具目录（如 `~/.cargo/bin`、`~/.bun/bin`、`~/.cache/agena/toolchains/*/bin`、`~/.nvm/versions/node/*/bin`、`~/.local/bin`、`/opt/*/bin` 等）、目录内一级符号链接指向的具体可执行文件、已识别的语言工具链运行时（如 `RUSTUP_HOME`、`JAVA_HOME`、`GOROOT`、`DOTNET_ROOT`、Node `lib/node_modules`、`uv` 托管 Python 等），并将宿主的 Cargo crate 缓存（`registry/`、`git/`）以只读方式链接进沙盒私有的可写 `CARGO_HOME`。上述自动发现严格过滤显式 `denied_paths`、Agena 实例私有存储、共享临时目录、可写授权边界以及 `$HOME`、`~/.local/share`、`~/.cargo/credentials*`、`~/.local/share/uv/credentials` 等敏感路径，不会暴露宿主凭据或允许改写宿主工具链。
+对于 Shell、交互终端、LSP 与受管外部进程（`inherit_path_runtimes: true`）：
+
+- **宿主 `$HOME` 与缓存隔离**：当策略允许读取宿主 `$HOME`（包括默认的 `external: "readonly"`）时，进程保留真实 `$HOME` 与 `XDG_CONFIG_HOME`（即使 `$HOME` 因排除 Agena 私有存储被拆分为子挂载，仍保持真实 `$HOME`），使 `~/.gitconfig`、`~/.git-credentials`、`~/.ssh`、`~/.config/gh` 等用户配置开箱即用；已初始化的宿主 `CARGO_HOME`（存在 `.package-cache`）同样直接保留只读使用，避免每次命令切换随机 `CARGO_HOME` 导致 `target/` 缓存失效或丢失 `~/.cargo/config.toml`；在 Unix 上若存在当前用户拥有的 `SSH_AUTH_SOCK` 套接字，会按只读单文件挂载使其在沙盒内可连接；而 `TMPDIR`/`TMP`/`TEMP` 以及不可写的 `XDG_CACHE_HOME`、`XDG_STATE_HOME`（与 Linux 上不可写时的 `XDG_RUNTIME_DIR`）自动指向本次任务的可写私有 scratch 目录，防止工具写缓存触发 `EROFS`。若用户将外部路径收紧为 `external: "deny"` 等策略使宿主 `$HOME` 不可读，则回退到私有 `scratch/home`，并将 `$HOME`/`$XDG_CONFIG_HOME` 下被显式授权的子路径投影为符号链接。
+- **Shell 环境变量继承**：普通用户环境变量（如 `USER`、`LOGNAME`、`SHELL`、`SSH_AUTH_SOCK`、`GIT_*`、`GH_*`、语言工具链变量与非回环代理等）按主流 Agent 习惯直接继承；同时继续过滤动态链接器注入变量（`LD_*`、`DYLD_*` 等）、Agena 内部控制/凭据变量（`AGENA_SANDBOX*`、`AGENA_API_*`、`AGENA_AUTH_*`、`AGENA_TOKEN*`、`AGENA_SECRET*` 等）、常见模型供应商 API Key（`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY` 等），以及在 `hostLoopback: "deny"` 时指向本机回环的代理环境变量。
+- **工具链自动挂载**：launcher 还会从受信任的宿主 `PATH` 中按只读方式自动挂载用户安装的命令行工具目录（如 `~/.cargo/bin`、`~/.bun/bin`、`~/.cache/agena/toolchains/*/bin`、`~/.nvm/versions/node/*/bin`、`~/.local/bin`、`/opt/*/bin` 等）、目录内一级符号链接指向的具体可执行文件、以及已识别的语言工具链运行时（如 `RUSTUP_HOME`、`JAVA_HOME`、`GOROOT`、`DOTNET_ROOT`、Node `lib/node_modules`、`uv` 托管 Python 等），并严格避开显式 `denied_paths`、Agena 实例私有存储、共享临时目录与受写保护的工具链边界。
 
 显式设置 `LD_*`、`DYLD_*`、`GLIBC_TUNABLES`、`GCONV_PATH`、`LIBPATH` 或 `SHLIB_PATH` 会在启动前报错，错误只包含变量名。工作负载环境通过私有启动数据传递，外层 launcher 使用受信任环境。
 

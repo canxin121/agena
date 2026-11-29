@@ -161,10 +161,12 @@ impl PermissionConfig {
         let deny = PermissionMode::Deny;
         Self {
             path: Some(PathPermissionConfig {
-                // The project is writable by default; external paths still
-                // require an explicit grant. Approval remains a tool decision.
+                // The project is writable by default; external paths are
+                // read-only (matching mainstream agent sandboxes) so reads and
+                // user configs work out of the box while writes outside the
+                // workspace remain blocked unless explicitly granted.
                 workspace: Some(PathAccessModes::from_mode(PathPermissionMode::Readwrite)),
-                external: Some(PathAccessModes::from_mode(PathPermissionMode::Deny)),
+                external: Some(PathAccessModes::from_mode(PathPermissionMode::Readonly)),
                 // Shared OS temporary roots cannot be safely mounted into one
                 // sandbox. Each worker receives its own private temporary area.
                 rules: IndexMap::from([(RUNTIME_STATE_PATH.to_string(), allow_rw())]),
@@ -292,7 +294,7 @@ mod tests {
         let config = PermissionConfig::global_default();
         let value = serde_json::to_value(&config).unwrap();
         assert_eq!(value["path"]["workspace"], "readwrite");
-        assert_eq!(value["path"]["external"], "deny");
+        assert_eq!(value["path"]["external"], "readonly");
         assert_eq!(value["path"]["rules"][RUNTIME_STATE_PATH], "readwrite");
         assert_eq!(
             value["network"],
@@ -329,7 +331,7 @@ mod tests {
                 config.merge_from(overlay);
                 let value = serde_json::to_value(&config).unwrap();
                 assert_eq!(value["path"]["workspace"], mode);
-                assert_eq!(value["path"]["external"], "deny");
+                assert_eq!(value["path"]["external"], "readonly");
                 assert_eq!(config.network.unwrap(), NetworkPermissionConfig::offline());
             }
         }

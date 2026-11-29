@@ -27,6 +27,8 @@ pub(super) struct HostRuntimeContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cargo_home: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xdg_config_home: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xdg_data_home: Option<PathBuf>,
 }
 
@@ -43,11 +45,14 @@ impl HostRuntimeContext {
         };
         let home = lookup("HOME").or_else(|| lookup("USERPROFILE"));
         let cargo_home = lookup("CARGO_HOME").or_else(|| home.as_ref().map(|h| h.join(".cargo")));
+        let xdg_config_home =
+            lookup("XDG_CONFIG_HOME").or_else(|| home.as_ref().map(|h| h.join(".config")));
         let xdg_data_home =
             lookup("XDG_DATA_HOME").or_else(|| home.as_ref().map(|h| h.join(".local/share")));
         Self {
             home,
             cargo_home,
+            xdg_config_home,
             xdg_data_home,
         }
     }
@@ -68,6 +73,13 @@ impl HostRuntimeContext {
         self.cargo_home
             .clone()
             .or_else(|| self.resolved_home().map(|home| home.join(".cargo")))
+            .filter(|path| path.is_absolute())
+    }
+
+    pub(super) fn resolved_xdg_config_home(&self) -> Option<PathBuf> {
+        self.xdg_config_home
+            .clone()
+            .or_else(|| self.resolved_home().map(|home| home.join(".config")))
             .filter(|path| path.is_absolute())
     }
 
@@ -203,9 +215,7 @@ pub(super) fn discover_path_runtimes(
     // Pass 4: expose read-only host Cargo crate cache (`registry` and `git`)
     // via symlinks inside the private writable scratch CARGO_HOME.
     // `~/.cargo/credentials*` and `~/.cargo/config.toml` are never exposed.
-    if has_cargo_bin
-        && let Some(cargo_home) = host.resolved_cargo_home()
-    {
+    if has_cargo_bin && let Some(cargo_home) = host.resolved_cargo_home() {
         for name in ["registry", "git"] {
             let candidate = cargo_home.join(name);
             if candidate.is_dir()
@@ -242,6 +252,188 @@ pub(super) fn link_cargo_cache(scratch_cargo: &Path, links: &[(&'static str, Pat
         let _ = std::os::unix::fs::symlink(target, &link);
         #[cfg(windows)]
         let _ = std::os::windows::fs::symlink_dir(target, &link);
+    }
+}
+
+/// Check whether `path` is covered by at least one readable grant and not masked
+/// by an explicit denial.
+pub(super) fn path_is_readable(
+    path: &Path,
+    readonly_paths: &[PathBuf],
+    readwrite_paths: &[PathBuf],
+    denied_paths: &[PathBuf],
+) -> bool {
+    let Ok(target_ids) = identities(&[path.to_path_buf()]) else {
+        return false;
+    };
+    let Ok(denied_ids) = identities(denied_paths) else {
+        return false;
+    };
+    if target_ids
+        .iter()
+        .any(|id| denied_ids.iter().any(|denied| identity_within(id, denied)))
+    {
+        return false;
+    }
+    let Ok(ro_ids) = identities(readonly_paths) else {
+        return false;
+    };
+    let Ok(rw_ids) = identities(readwrite_paths) else {
+        return false;
+    };
+    target_ids.iter().any(|id| {
+        ro_ids
+            .iter()
+            .chain(&rw_ids)
+            .any(|grant| identity_within(id, grant))
+    })
+}
+
+/// Check whether `path` is covered by a writable grant and not masked by an
+/// explicit denial.
+pub(super) fn path_is_writable(
+    path: &Path,
+    readwrite_paths: &[PathBuf],
+    denied_paths: &[PathBuf],
+) -> bool {
+    let Ok(target_ids) = identities(&[path.to_path_buf()]) else {
+        return false;
+    };
+    let Ok(denied_ids) = identities(denied_paths) else {
+        return false;
+    };
+    if target_ids
+        .iter()
+        .any(|id| denied_ids.iter().any(|denied| identity_within(id, denied)))
+    {
+        return false;
+    }
+    let Ok(rw_ids) = identities(readwrite_paths) else {
+        return false;
+    };
+    target_ids
+        .iter()
+        .any(|id| rw_ids.iter().any(|grant| identity_within(id, grant)))
+}
+
+/// Validate a user's `SSH_AUTH_SOCK` path before exposing that single socket
+/// file inside a sandboxed shell. Only an existing Unix socket owned by the
+/// current user outside denied paths, Agena private storage, and reserved
+/// sandbox temporary directories is accepted.
+#[cfg(unix)]
+pub(super) fn safe_ssh_auth_sock_paths(
+    sock: &Path,
+    policy: &SandboxPolicy,
+    temporary_root: &Path,
+) -> Option<Vec<PathBuf>> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+    if !sock.is_absolute() || sock.as_os_str().is_empty() {
+        return None;
+    }
+    let metadata = std::fs::metadata(sock).ok()?;
+    if !metadata.file_type().is_socket() {
+        return None;
+    }
+    // SAFETY: geteuid has no preconditions.
+    if metadata.uid() != unsafe { libc::geteuid() } {
+        return None;
+    }
+    let canonical = sock.canonicalize().ok()?;
+    let denied = identities(&policy.denied_paths).ok()?;
+    let private_storage = identities(&policy.private_storage_roots).ok()?;
+    for candidate in [sock, canonical.as_path()] {
+        if denied.iter().any(|root| identity_within(candidate, root))
+            || private_storage
+                .iter()
+                .any(|root| identity_within(candidate, root))
+        {
+            return None;
+        }
+    }
+    let shared_roots = shared_temporary_roots(temporary_root).ok()?;
+    if shared_roots.iter().any(|root| {
+        identity_within(root, &canonical)
+            || identity_within(root, sock)
+            || reserved_temporary_child(&canonical, root)
+            || reserved_temporary_child(sock, root)
+    }) {
+        return None;
+    }
+    let mut paths = vec![sock.to_path_buf()];
+    if canonical != sock {
+        paths.push(canonical);
+    }
+    Some(paths)
+}
+
+/// When the workload uses a private scratch `HOME` (for example under
+/// `external: deny`), project any explicitly authorized descendants of the
+/// host's `$HOME` / `$XDG_CONFIG_HOME` (such as `~/.gitconfig` or
+/// `~/.config/gh`) into the private scratch directories as symlinks so tools
+/// reading relative to `$HOME` / `$XDG_CONFIG_HOME` honor the user's grants.
+pub(super) fn link_authorized_home_paths(
+    scratch_home: &Path,
+    scratch_config: &Path,
+    host: &HostRuntimeContext,
+    readonly_paths: &[PathBuf],
+    readwrite_paths: &[PathBuf],
+    denied_paths: &[PathBuf],
+) {
+    let Some(host_home) = host
+        .resolved_home()
+        .and_then(|home| home.canonicalize().ok())
+    else {
+        return;
+    };
+    let host_xdg_config = host
+        .resolved_xdg_config_home()
+        .and_then(|dir| dir.canonicalize().ok());
+    let denied_ids = identities(denied_paths).unwrap_or_default();
+    for grant in readonly_paths.iter().chain(readwrite_paths) {
+        let Ok(canonical) = grant.canonicalize() else {
+            continue;
+        };
+        if denied_ids
+            .iter()
+            .any(|denied| identity_within(&canonical, denied))
+        {
+            continue;
+        }
+        if canonical != host_home
+            && let Ok(rel) = canonical.strip_prefix(&host_home)
+            && !rel.as_os_str().is_empty()
+        {
+            create_projected_symlink(&scratch_home.join(rel), &canonical);
+        }
+        if let Some(xdg_config) = &host_xdg_config
+            && canonical != *xdg_config
+            && let Ok(rel) = canonical.strip_prefix(xdg_config)
+            && !rel.as_os_str().is_empty()
+        {
+            create_projected_symlink(&scratch_config.join(rel), &canonical);
+        }
+    }
+}
+
+fn create_projected_symlink(link: &Path, target: &Path) {
+    if link.exists() || link.symlink_metadata().is_ok() {
+        return;
+    }
+    if let Some(parent) = link.parent()
+        && std::fs::create_dir_all(parent).is_err()
+    {
+        return;
+    }
+    #[cfg(unix)]
+    let _ = std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    {
+        if target.is_dir() {
+            let _ = std::os::windows::fs::symlink_dir(target, link);
+        } else {
+            let _ = std::os::windows::fs::symlink_file(target, link);
+        }
     }
 }
 
@@ -384,9 +576,10 @@ impl RuntimeFilter {
                 return Ok(CandidateAccess::Skip);
             }
             // Never overlap Agena private storage unless explicitly approved.
-            let overlaps_private = self.private_storage.iter().any(|root| {
-                identity_within(spelling, root) || identity_within(root, spelling)
-            });
+            let overlaps_private = self
+                .private_storage
+                .iter()
+                .any(|root| identity_within(spelling, root) || identity_within(root, spelling));
             if overlaps_private
                 && !self
                     .approved_explicit
@@ -558,7 +751,9 @@ fn bin_prefix(directory: &Path) -> Option<&Path> {
         name.to_ascii_lowercase().as_str(),
         "bin" | "sbin" | "scripts"
     ) {
-        directory.parent().filter(|parent| parent.parent().is_some())
+        directory
+            .parent()
+            .filter(|parent| parent.parent().is_some())
     } else {
         None
     }
@@ -760,11 +955,7 @@ fn add_python_site_packages(prefix: &Path, state: &mut Collector) -> io::Result<
             let Some(version) = name.strip_prefix("python") else {
                 continue;
             };
-            if !version.is_empty()
-                && version
-                    .chars()
-                    .all(|ch| ch.is_ascii_digit() || ch == '.')
-            {
+            if !version.is_empty() && version.chars().all(|ch| ch.is_ascii_digit() || ch == '.') {
                 let site_packages = path.join("site-packages");
                 if site_packages.is_dir() {
                     let _ = state.add_path_and_alias(&site_packages)?;
@@ -800,9 +991,7 @@ fn add_venv_paths(prefix: &Path, state: &mut Collector) -> io::Result<()> {
                 continue;
             };
             if !version.is_empty()
-                && version
-                    .chars()
-                    .all(|ch| ch.is_ascii_digit() || ch == '.')
+                && version.chars().all(|ch| ch.is_ascii_digit() || ch == '.')
                 && path.is_dir()
                 && (path.join("os.py").is_file() || path.join("site-packages").is_dir())
             {
@@ -861,8 +1050,8 @@ fn add_environment_runtimes(
     }
 
     // Version managers whose shims in PATH dispatch into a sibling store.
-    let volta_home = env_path("VOLTA_HOME")
-        .or_else(|| host.resolved_home().map(|home| home.join(".volta")));
+    let volta_home =
+        env_path("VOLTA_HOME").or_else(|| host.resolved_home().map(|home| home.join(".volta")));
     if let Some(volta) = volta_home
         && volta.is_dir()
         && (env_path("VOLTA_HOME").is_some() || path_under(&volta))
@@ -875,8 +1064,8 @@ fn add_environment_runtimes(
         }
     }
 
-    let pyenv_root = env_path("PYENV_ROOT")
-        .or_else(|| host.resolved_home().map(|home| home.join(".pyenv")));
+    let pyenv_root =
+        env_path("PYENV_ROOT").or_else(|| host.resolved_home().map(|home| home.join(".pyenv")));
     if let Some(pyenv) = pyenv_root
         && pyenv.is_dir()
         && (env_path("PYENV_ROOT").is_some() || path_under(&pyenv))
@@ -1133,6 +1322,7 @@ mod tests {
         let host = HostRuntimeContext {
             home: Some(home.clone()),
             cargo_home: Some(home.join(".cargo")),
+            xdg_config_home: Some(home.join(".config")),
             xdg_data_home: Some(home.join(".local/share")),
         };
         let policy = SandboxPolicy {
@@ -1218,6 +1408,7 @@ mod tests {
         let host = HostRuntimeContext {
             home: Some(root.clone()),
             cargo_home: None,
+            xdg_config_home: None,
             xdg_data_home: None,
         };
         let policy = SandboxPolicy {
@@ -1257,6 +1448,7 @@ mod tests {
         let host = HostRuntimeContext {
             home: Some(root.clone()),
             cargo_home: None,
+            xdg_config_home: None,
             xdg_data_home: None,
         };
         let policy = SandboxPolicy {
@@ -1297,6 +1489,7 @@ mod tests {
         let host = HostRuntimeContext {
             home: Some(root.clone()),
             cargo_home: None,
+            xdg_config_home: None,
             xdg_data_home: None,
         };
         let policy = SandboxPolicy {
@@ -1327,6 +1520,7 @@ mod tests {
         let host = HostRuntimeContext {
             home: Some(root.clone()),
             cargo_home: Some(cargo_home.clone()),
+            xdg_config_home: None,
             xdg_data_home: None,
         };
         // Simulate external: readwrite where cargo_registry is already writable,
@@ -1375,6 +1569,7 @@ mod tests {
         let host_runtime = HostRuntimeContext {
             home: Some(home.clone()),
             cargo_home: Some(home.join(".cargo")),
+            xdg_config_home: Some(home.join(".config")),
             xdg_data_home: Some(home.join(".local/share")),
         };
 
@@ -1388,6 +1583,8 @@ mod tests {
             environment: environment.clone(),
             policy: SandboxPolicy::default(),
             host_runtime: host_runtime.clone(),
+            host_home_readable: false,
+            host_cargo_readable: false,
         };
         let worker_request = mxc_request(&worker_payload, worker_scratch.path()).unwrap();
         let worker_ro = worker_request.filesystem.unwrap().readonly_paths;
@@ -1407,6 +1604,8 @@ mod tests {
                 ..Default::default()
             },
             host_runtime,
+            host_home_readable: false,
+            host_cargo_readable: false,
         };
         let shell_request = mxc_request(&shell_payload, scratch.path()).unwrap();
         let shell_ro = shell_request.filesystem.unwrap().readonly_paths;

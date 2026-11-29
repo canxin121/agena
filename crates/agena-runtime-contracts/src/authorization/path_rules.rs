@@ -284,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn shipped_resource_defaults_are_concrete_and_do_not_approve_external_access() {
+    fn shipped_resource_defaults_allow_external_reads_and_block_external_writes() {
         let config = PermissionConfig::global_default();
         validate_permission_config(&config).unwrap();
         serde_json::to_value(&config).unwrap();
@@ -304,6 +304,14 @@ mod tests {
         assert!(matches!(
             principal.authorize_path_access(
                 AccessKind::Read,
+                &root,
+                &volume.join("agena-default-policy-external/data")
+            ),
+            PermissionDecision::Allow
+        ));
+        assert!(matches!(
+            principal.authorize_path_access(
+                AccessKind::Write,
                 &root,
                 &volume.join("agena-default-policy-external/data")
             ),

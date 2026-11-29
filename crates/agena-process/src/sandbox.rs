@@ -31,6 +31,12 @@ mod path_aliases;
 mod runtime;
 
 const LAUNCH_ARGUMENT: &str = "--agena-sandbox-launch";
+const LAUNCH_ENV_SENTINEL: &str = "@env";
+const LAUNCH_REQUEST_COUNT_ENV: &str = "AGENA_SANDBOX_LAUNCH_REQUEST_COUNT";
+const LAUNCH_REQUEST_CHUNK_PREFIX: &str = "AGENA_SANDBOX_LAUNCH_REQUEST_";
+const LAUNCH_INLINE_ARG_MAX: usize = 20_000;
+const LAUNCH_ENV_CHUNK_BYTES: usize = 24_000;
+const LAUNCH_MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
 const PAYLOAD_ARGUMENT: &str = "--agena-sandbox-payload";
 const PAYLOAD_ENV_PREFIX: &str = "AGENA_SANDBOX_PAYLOAD_ENV_";
 const LAUNCH_FAILURE: i32 = 125;
@@ -142,6 +148,10 @@ struct LauncherRequest {
     policy: SandboxPolicy,
     #[serde(default)]
     host_runtime: runtime::HostRuntimeContext,
+    #[serde(default)]
+    host_home_readable: bool,
+    #[serde(default)]
+    host_cargo_readable: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -190,6 +200,116 @@ pub fn sanitize_environment(environment: &HashMap<String, String>) -> HashMap<St
         .filter(|(name, _)| safe_environment_name(name))
         .map(|(name, value)| (environment_key(name), value.clone()))
         .collect()
+}
+
+/// Retain the user's normal shell environment for interactive shells,
+/// terminals, and developer tools (matching mainstream agent sandboxes such as
+/// Codex and Claude Code), while stripping dynamic loader hooks, Agena's own
+/// internal control/secret variables, ambient LLM provider API keys, and
+/// unreachable proxy settings.
+pub fn sanitize_shell_environment(
+    environment: &HashMap<String, String>,
+    network: &SandboxNetwork,
+) -> HashMap<String, String> {
+    let allow_loopback = network_allows_host_loopback(network);
+    let allow_network = !matches!(network, SandboxNetwork::Disabled);
+    environment
+        .iter()
+        .filter(|(name, value)| {
+            if is_shell_excluded_env_name(name) {
+                return false;
+            }
+            if is_proxy_env_name(name) {
+                if !allow_network {
+                    return false;
+                }
+                if !name.eq_ignore_ascii_case("NO_PROXY")
+                    && !allow_loopback
+                    && proxy_targets_loopback(value)
+                {
+                    return false;
+                }
+            }
+            true
+        })
+        .map(|(name, value)| (environment_key(name), value.clone()))
+        .collect()
+}
+
+fn network_allows_host_loopback(network: &SandboxNetwork) -> bool {
+    match network {
+        SandboxNetwork::Disabled => false,
+        SandboxNetwork::Native { policy } => {
+            policy
+                .resolved()
+                .ingress
+                .and_then(|ingress| ingress.host_loopback)
+                == Some(ConfigNetworkAction::Allow)
+        }
+    }
+}
+
+fn is_proxy_env_name(name: &str) -> bool {
+    matches!(
+        name.to_ascii_uppercase().as_str(),
+        "HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY" | "FTP_PROXY" | "NO_PROXY"
+    )
+}
+
+fn proxy_targets_loopback(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let without_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed);
+    let authority = without_scheme.split('/').next().unwrap_or(without_scheme);
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, rest)| rest)
+        .unwrap_or(authority);
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    host.eq_ignore_ascii_case("localhost")
+        || host.starts_with("127.")
+        || host == "0.0.0.0"
+        || host == "::1"
+        || host == "::"
+}
+
+fn is_shell_excluded_env_name(name: &str) -> bool {
+    if reject_loader_environment(name).is_err() {
+        return true;
+    }
+    let upper = name.to_ascii_uppercase();
+    upper.starts_with("AGENA_SANDBOX")
+        || upper.starts_with("AGENA_API_")
+        || upper.starts_with("AGENA_AUTH_")
+        || upper.starts_with("AGENA_TOKEN")
+        || upper.starts_with("AGENA_SECRET")
+        || upper.starts_with("AGENA_SERVER_")
+        || upper.starts_with("AGENA_DATABASE_")
+        || upper.starts_with("AGENA_MASTER_")
+        || matches!(
+            upper.as_str(),
+            "AGENA_SHELL_SANDBOX"
+                | "OPENAI_API_KEY"
+                | "ANTHROPIC_API_KEY"
+                | "GEMINI_API_KEY"
+                | "GOOGLE_API_KEY"
+                | "AZURE_OPENAI_API_KEY"
+                | "OPENROUTER_API_KEY"
+                | "DEEPSEEK_API_KEY"
+                | "XAI_API_KEY"
+                | "MISTRAL_API_KEY"
+                | "COHERE_API_KEY"
+                | "GROQ_API_KEY"
+        )
 }
 
 fn environment_key(name: &str) -> String {
@@ -255,12 +375,15 @@ pub fn wrap_argv(
         return Ok(argv.to_vec());
     }
     let host_runtime = runtime::HostRuntimeContext::capture(environment);
-    let mut safe = sanitize_environment(environment);
+    let mut safe = if policy.inherit_path_runtimes {
+        sanitize_shell_environment(environment, &policy.network)
+    } else {
+        sanitize_environment(environment)
+    };
     // Rustup's shims find installed toolchains through RUSTUP_HOME even though
     // the workload's HOME and CARGO_HOME are private.
     capture_rustup_home(environment, &mut safe);
-    let (wrapped, launcher_environment) =
-        launcher_argv(argv, cwd, &safe, policy, &host_runtime)?;
+    let (wrapped, launcher_environment) = launcher_argv(argv, cwd, &safe, policy, &host_runtime)?;
     *environment = launcher_environment;
     Ok(wrapped)
 }
@@ -360,7 +483,11 @@ fn capture_command(
         .unwrap_or_else(std::env::current_dir)?;
     let ambient = ambient_environment();
     let host_runtime = runtime::HostRuntimeContext::capture(&ambient);
-    let mut environment = sanitize_environment(&ambient);
+    let mut environment = if policy.inherit_path_runtimes {
+        sanitize_shell_environment(&ambient, &policy.network)
+    } else {
+        sanitize_environment(&ambient)
+    };
     capture_rustup_home(&ambient, &mut environment);
     for (name, value) in command.get_envs() {
         let name = environment_key(utf8(name, "environment name")?);
@@ -374,6 +501,8 @@ fn capture_command(
             }
         }
     }
+    let host_home_readable = resolve_host_home_readable(policy, &host_runtime);
+    let host_cargo_readable = resolve_host_cargo_readable(policy, &host_runtime);
     Ok(LauncherRequest {
         argv,
         cwd,
@@ -382,7 +511,102 @@ fn capture_command(
         environment,
         policy: policy.clone(),
         host_runtime,
+        host_home_readable,
+        host_cargo_readable,
     })
+}
+
+fn resolve_host_dir_readable(policy: &SandboxPolicy, dir: Option<PathBuf>) -> bool {
+    if !policy.inherit_path_runtimes || policy.workload_home.is_some() {
+        return false;
+    }
+    let Some(dir) = dir else {
+        return false;
+    };
+    if !dir.is_dir() {
+        return false;
+    }
+    let mut excluded = policy.denied_paths.clone();
+    excluded.extend(policy.default_denied_paths.iter().cloned());
+    excluded.extend(policy.private_storage_roots.iter().cloned());
+    runtime::path_is_readable(
+        &dir,
+        &policy.readonly_paths,
+        &policy.readwrite_paths,
+        &excluded,
+    )
+}
+
+fn resolve_host_home_readable(
+    policy: &SandboxPolicy,
+    host_runtime: &runtime::HostRuntimeContext,
+) -> bool {
+    resolve_host_dir_readable(policy, host_runtime.resolved_home())
+}
+
+fn resolve_host_cargo_readable(
+    policy: &SandboxPolicy,
+    host_runtime: &runtime::HostRuntimeContext,
+) -> bool {
+    resolve_host_dir_readable(policy, host_runtime.resolved_cargo_home())
+}
+
+fn encode_launch_request_transport(
+    encoded: String,
+    launcher_environment: &mut HashMap<String, String>,
+) -> io::Result<String> {
+    if encoded.len() > LAUNCH_MAX_REQUEST_BYTES {
+        return Err(invalid(
+            "sandbox launch request exceeds the maximum supported size",
+        ));
+    }
+    if encoded.len() <= LAUNCH_INLINE_ARG_MAX {
+        return Ok(encoded);
+    }
+    let chunks: Vec<&str> = encoded
+        .as_bytes()
+        .chunks(LAUNCH_ENV_CHUNK_BYTES)
+        .map(|chunk| std::str::from_utf8(chunk).expect("base64 output is ASCII"))
+        .collect();
+    launcher_environment.insert(
+        LAUNCH_REQUEST_COUNT_ENV.to_owned(),
+        chunks.len().to_string(),
+    );
+    for (index, chunk) in chunks.into_iter().enumerate() {
+        launcher_environment.insert(
+            format!("{LAUNCH_REQUEST_CHUNK_PREFIX}{index}"),
+            chunk.to_owned(),
+        );
+    }
+    Ok(LAUNCH_ENV_SENTINEL.to_owned())
+}
+
+fn decode_launch_request_transport(argument: &str) -> io::Result<String> {
+    if argument != LAUNCH_ENV_SENTINEL {
+        return Ok(argument.to_owned());
+    }
+    let count_raw = std::env::var(LAUNCH_REQUEST_COUNT_ENV)
+        .map_err(|_| invalid("sandbox launch request environment transport is incomplete"))?;
+    let count: usize = count_raw
+        .parse()
+        .map_err(|_| invalid("invalid sandbox launch request chunk count"))?;
+    if count == 0 || count > (LAUNCH_MAX_REQUEST_BYTES / LAUNCH_ENV_CHUNK_BYTES) + 2 {
+        return Err(invalid(
+            "sandbox launch request chunk count is out of range",
+        ));
+    }
+    let mut encoded = String::new();
+    for index in 0..count {
+        let chunk = std::env::var(format!("{LAUNCH_REQUEST_CHUNK_PREFIX}{index}"))
+            .map_err(|_| invalid("sandbox launch request environment transport is incomplete"))?;
+        if encoded.len().saturating_add(chunk.len()) > LAUNCH_MAX_REQUEST_BYTES {
+            return Err(invalid(
+                "sandbox launch request exceeds the maximum supported size",
+            ));
+        }
+        encoded.push_str(&chunk);
+    }
+    Ok(encoded)
 }
 
 fn launcher_argv(
@@ -395,6 +619,11 @@ fn launcher_argv(
     let temporary_root = capture_temporary_root()?;
     let executable = launcher_executable()?;
     let mut launcher_environment = trusted_launcher_environment();
+    // Evaluate whether the configured policy covers the host HOME and CARGO_HOME
+    // before `configured::prepare` partitions broad roots (such as `/` or `$HOME`)
+    // around Agena's private storage and writable workspaces.
+    let host_home_readable = resolve_host_home_readable(policy, host_runtime);
+    let host_cargo_readable = resolve_host_cargo_readable(policy, host_runtime);
     let policy = configured::prepare(
         policy,
         &temporary_root,
@@ -419,24 +648,13 @@ fn launcher_argv(
         environment: environment.clone(),
         policy: policy.clone(),
         host_runtime: host_runtime.clone(),
+        host_home_readable,
+        host_cargo_readable,
     };
     let bytes = serde_json::to_vec(&request).map_err(invalid)?;
     let encoded = URL_SAFE_NO_PAD.encode(bytes);
-    // CreateProcess has a 32,767 UTF-16 command-line limit. Fail before spawn
-    // instead of truncating a policy or silently dropping arguments.
-    #[cfg(windows)]
-    if encoded.len() > 28_000 {
-        return Err(invalid(
-            "sandbox launch request exceeds the Windows command-line limit",
-        ));
-    }
-    #[cfg(not(windows))]
-    if encoded.len() > 120_000 {
-        return Err(invalid(
-            "sandbox launch request is too large for one command-line argument",
-        ));
-    }
     reject_writable_launcher_paths(&policy, &executable, cwd, &launcher_environment)?;
+    let transport_arg = encode_launch_request_transport(encoded, &mut launcher_environment)?;
     for (index, name) in request.environment_keys.iter().enumerate() {
         reject_loader_environment(name)?;
         launcher_environment.insert(
@@ -448,7 +666,7 @@ fn launcher_argv(
         vec![
             utf8(executable.as_os_str(), "launcher path")?.to_owned(),
             LAUNCH_ARGUMENT.to_owned(),
-            encoded,
+            transport_arg,
         ],
         launcher_environment,
     ))
@@ -650,9 +868,8 @@ pub fn try_run_launcher() -> Option<i32> {
         if is_payload {
             return run_workload_payload(Path::new(&encoded));
         }
-        let decoded = URL_SAFE_NO_PAD
-            .decode(utf8(&encoded, "sandbox launch request")?)
-            .map_err(invalid)?;
+        let encoded = decode_launch_request_transport(utf8(&encoded, "sandbox launch request")?)?;
+        let decoded = URL_SAFE_NO_PAD.decode(encoded).map_err(invalid)?;
         let request: LauncherRequest = serde_json::from_slice(&decoded).map_err(invalid)?;
         run_launcher(request)
     })();
@@ -805,8 +1022,97 @@ fn mxc_request(payload: &LauncherRequest, scratch: &Path) -> io::Result<Containe
     reject_denied_runtime(&payload.policy, &readonly_paths)?;
     reject_denied_runtime(&payload.policy, &[scratch.to_path_buf()])?;
     let mut environment = payload.environment.clone();
-    private_environment(&mut environment, scratch)?;
-    if !discovered.cargo_cache_links.is_empty() {
+    let host_home = payload.host_runtime.resolved_home();
+    let host_home_readable = payload.policy.inherit_path_runtimes
+        && payload.policy.workload_home.is_none()
+        && host_home.as_deref().is_some_and(|home| {
+            home.is_dir()
+                && (payload.host_home_readable
+                    || runtime::path_is_readable(
+                        home,
+                        &readonly_paths,
+                        &payload.policy.readwrite_paths,
+                        &payload.policy.denied_paths,
+                    ))
+        });
+    let host_home_writable = host_home_readable
+        && host_home.as_deref().is_some_and(|home| {
+            runtime::path_is_writable(
+                home,
+                &payload.policy.readwrite_paths,
+                &payload.policy.denied_paths,
+            )
+        });
+    let host_cargo = payload.host_runtime.resolved_cargo_home();
+    let host_cargo_writable = payload.policy.inherit_path_runtimes
+        && host_cargo.as_deref().is_some_and(|cargo| {
+            cargo.is_dir()
+                && runtime::path_is_writable(
+                    cargo,
+                    &payload.policy.readwrite_paths,
+                    &payload.policy.denied_paths,
+                )
+        });
+    let host_cargo_readable = payload.policy.inherit_path_runtimes
+        && payload.policy.workload_home.is_none()
+        && host_cargo.as_deref().is_some_and(|cargo| {
+            cargo.is_dir()
+                && (payload.host_cargo_readable
+                    || runtime::path_is_readable(
+                        cargo,
+                        &readonly_paths,
+                        &payload.policy.readwrite_paths,
+                        &payload.policy.denied_paths,
+                    ))
+        });
+    // Preserve host CARGO_HOME whenever it is writable, OR when it is readable
+    // and already initialized (`.package-cache` exists) under a readable host
+    // HOME. This avoids replacing CARGO_HOME with a fresh random scratch path
+    // on every command, which would invalidate Cargo's `target/` fingerprints
+    // and discard `~/.cargo/config.toml`.
+    let keep_host_cargo = host_cargo_writable
+        || (host_home_readable
+            && host_cargo_readable
+            && host_cargo
+                .as_deref()
+                .is_some_and(|cargo| cargo.join(".package-cache").is_file()));
+    if host_home_readable {
+        let home = host_home.as_deref().expect("checked host_home_readable");
+        apply_shell_home_environment(
+            &mut environment,
+            scratch,
+            home,
+            host_home_writable,
+            keep_host_cargo,
+        )?;
+        #[cfg(unix)]
+        if let Some(sock) = environment.get("SSH_AUTH_SOCK")
+            && let Some(sock_paths) = runtime::safe_ssh_auth_sock_paths(
+                Path::new(sock),
+                &payload.policy,
+                &payload.temporary_root,
+            )
+        {
+            readonly_paths.extend(sock_paths);
+        }
+    } else {
+        private_environment_with_options(
+            &mut environment,
+            scratch,
+            !payload.policy.inherit_path_runtimes,
+        )?;
+        if payload.policy.inherit_path_runtimes && payload.policy.workload_home.is_none() {
+            runtime::link_authorized_home_paths(
+                &scratch.join("home"),
+                &scratch.join("config"),
+                &payload.host_runtime,
+                &readonly_paths,
+                &payload.policy.readwrite_paths,
+                &payload.policy.denied_paths,
+            );
+        }
+    }
+    if !keep_host_cargo && !discovered.cargo_cache_links.is_empty() {
         runtime::link_cargo_cache(&scratch.join("cargo"), &discovered.cargo_cache_links);
     }
     for (name, value) in discovered.extra_env {
@@ -854,6 +1160,13 @@ fn mxc_request(payload: &LauncherRequest, scratch: &Path) -> io::Result<Containe
         PAYLOAD_ARGUMENT.to_owned(),
         utf8(payload_path.as_os_str(), "payload path")?.to_owned(),
     ];
+    // Non-existent paths (and dangling symlinks) cannot be bind-mounted read-only
+    // and can never be read anyway. Omitting them here lets tool workers
+    // (fs.read, fs.grep, fs.glob, fs.read_many) start cleanly and report normal
+    // per-target NotFound errors instead of crashing the sandbox launcher.
+    readonly_paths.retain(|path| {
+        !matches!(std::fs::metadata(path), Err(err) if err.kind() == io::ErrorKind::NotFound)
+    });
     let mut readwrite_paths = payload.policy.readwrite_paths.clone();
     readwrite_paths.push(scratch.to_path_buf());
     let mut request = ContainerRequest::new(command_line(&bootstrap_argv)?);
@@ -1301,10 +1614,18 @@ fn private_environment(
     environment: &mut HashMap<String, String>,
     scratch: &Path,
 ) -> io::Result<()> {
+    private_environment_with_options(environment, scratch, true)
+}
+
+fn private_environment_with_options(
+    environment: &mut HashMap<String, String>,
+    scratch: &Path,
+    strip_proxies: bool,
+) -> io::Result<()> {
     // Windows environment names are case-insensitive. Remove aliases before
     // installing private values so HashMap iteration cannot restore host paths.
     environment.retain(|name, _| {
-        !matches!(
+        let is_private_dir = matches!(
             name.to_ascii_uppercase().as_str(),
             "HOME"
                 | "USERPROFILE"
@@ -1319,12 +1640,8 @@ fn private_environment(
                 | "APPDATA"
                 | "LOCALAPPDATA"
                 | "PYTHONDONTWRITEBYTECODE"
-                | "HTTP_PROXY"
-                | "HTTPS_PROXY"
-                | "ALL_PROXY"
-                | "FTP_PROXY"
-                | "NO_PROXY"
-        )
+        );
+        !(is_private_dir || (strip_proxies && is_proxy_env_name(name)))
     });
     for (name, directory) in [
         ("HOME", "home"),
@@ -1344,6 +1661,83 @@ fn private_environment(
         std::fs::create_dir_all(&path)?;
         environment.insert(
             name.to_owned(),
+            utf8(path.as_os_str(), "private directory")?.to_owned(),
+        );
+    }
+    environment.insert("PYTHONDONTWRITEBYTECODE".to_owned(), "1".to_owned());
+    Ok(())
+}
+
+/// Keep the real host `HOME` (and user config paths like `~/.gitconfig` and
+/// `~/.config/gh`) readable while routing temporary files and unwritable cache
+/// directories into the sandbox's private writable scratch tree so tools never
+/// fail with EROFS when writing temp/cache state.
+fn apply_shell_home_environment(
+    environment: &mut HashMap<String, String>,
+    scratch: &Path,
+    host_home: &Path,
+    host_home_writable: bool,
+    keep_host_cargo: bool,
+) -> io::Result<()> {
+    let home_str = utf8(host_home.as_os_str(), "host home")?.to_owned();
+    let had_xdg_runtime_dir = environment
+        .keys()
+        .any(|name| name.eq_ignore_ascii_case("XDG_RUNTIME_DIR"));
+    environment.retain(|name, _| {
+        let upper = name.to_ascii_uppercase();
+        !matches!(
+            upper.as_str(),
+            "HOME" | "USERPROFILE" | "TMPDIR" | "TMP" | "TEMP" | "PYTHONDONTWRITEBYTECODE"
+        ) && (host_home_writable
+            || !matches!(
+                upper.as_str(),
+                "XDG_CACHE_HOME" | "XDG_STATE_HOME" | "LOCALAPPDATA"
+            ))
+            && (host_home_writable || !cfg!(target_os = "linux") || upper != "XDG_RUNTIME_DIR")
+            && (keep_host_cargo || upper != "CARGO_HOME")
+    });
+    environment.insert("HOME".to_owned(), home_str.clone());
+    environment.insert("USERPROFILE".to_owned(), home_str);
+    for (name, directory) in [("TMPDIR", "tmp"), ("TMP", "tmp"), ("TEMP", "tmp")] {
+        let path = scratch.join(directory);
+        std::fs::create_dir_all(&path)?;
+        environment.insert(
+            name.to_owned(),
+            utf8(path.as_os_str(), "private directory")?.to_owned(),
+        );
+    }
+    if !host_home_writable {
+        for (name, directory) in [
+            ("XDG_CACHE_HOME", "cache"),
+            ("XDG_STATE_HOME", "state"),
+            ("LOCALAPPDATA", "data"),
+        ] {
+            let path = scratch.join(directory);
+            std::fs::create_dir_all(&path)?;
+            environment.insert(
+                name.to_owned(),
+                utf8(path.as_os_str(), "private directory")?.to_owned(),
+            );
+        }
+        #[cfg(target_os = "linux")]
+        if had_xdg_runtime_dir {
+            use std::os::unix::fs::PermissionsExt;
+            let run_dir = scratch.join("run");
+            std::fs::create_dir_all(&run_dir)?;
+            let _ = std::fs::set_permissions(&run_dir, std::fs::Permissions::from_mode(0o700));
+            environment.insert(
+                "XDG_RUNTIME_DIR".to_owned(),
+                utf8(run_dir.as_os_str(), "private runtime directory")?.to_owned(),
+            );
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = had_xdg_runtime_dir;
+    if !keep_host_cargo {
+        let path = scratch.join("cargo");
+        std::fs::create_dir_all(&path)?;
+        environment.insert(
+            "CARGO_HOME".to_owned(),
             utf8(path.as_os_str(), "private directory")?.to_owned(),
         );
     }
@@ -2197,6 +2591,8 @@ mod tests {
                 ..Default::default()
             },
             host_runtime: runtime::HostRuntimeContext::default(),
+            host_home_readable: false,
+            host_cargo_readable: false,
         };
         let transported = serde_json::to_string(&payload).unwrap();
         assert!(!transported.contains("trusted-override-secret"));
@@ -2334,5 +2730,377 @@ mod tests {
         assert!(Path::new(&environment["HOME"]).starts_with(directory.path()));
         assert!(Path::new(&environment["TMPDIR"]).starts_with(directory.path()));
         assert!(Path::new(&environment["CARGO_HOME"]).starts_with(directory.path()));
+    }
+
+    #[test]
+    fn shell_environment_keeps_user_git_and_ssh_vars_while_stripping_provider_keys_and_loopback_proxies()
+     {
+        let input = HashMap::from([
+            ("PATH".into(), "/usr/bin".into()),
+            ("USER".into(), "alice".into()),
+            ("HOME".into(), "/home/alice".into()),
+            ("SSH_AUTH_SOCK".into(), "/run/user/1000/ssh.sock".into()),
+            ("GIT_AUTHOR_NAME".into(), "Alice".into()),
+            ("GH_HOST".into(), "github.com".into()),
+            ("OPENAI_API_KEY".into(), "sk-secret".into()),
+            ("ANTHROPIC_API_KEY".into(), "sk-ant-secret".into()),
+            ("AGENA_AUTH_TOKEN".into(), "internal-token".into()),
+            ("LD_PRELOAD".into(), "/tmp/inject.so".into()),
+            ("HTTP_PROXY".into(), "http://127.0.0.1:7890".into()),
+            (
+                "HTTPS_PROXY".into(),
+                "http://proxy.corp.example:8080".into(),
+            ),
+        ]);
+        let online = SandboxNetwork::Native {
+            policy: NetworkPermissionConfig::allow_all(),
+        };
+        let sanitized = sanitize_shell_environment(&input, &online);
+        assert_eq!(sanitized.get("USER").map(String::as_str), Some("alice"));
+        assert_eq!(
+            sanitized.get("SSH_AUTH_SOCK").map(String::as_str),
+            Some("/run/user/1000/ssh.sock")
+        );
+        assert_eq!(
+            sanitized.get("GIT_AUTHOR_NAME").map(String::as_str),
+            Some("Alice")
+        );
+        assert_eq!(
+            sanitized.get("GH_HOST").map(String::as_str),
+            Some("github.com")
+        );
+        assert_eq!(
+            sanitized.get("HTTPS_PROXY").map(String::as_str),
+            Some("http://proxy.corp.example:8080")
+        );
+        assert!(!sanitized.contains_key("HTTP_PROXY"));
+        assert!(!sanitized.contains_key("OPENAI_API_KEY"));
+        assert!(!sanitized.contains_key("ANTHROPIC_API_KEY"));
+        assert!(!sanitized.contains_key("AGENA_AUTH_TOKEN"));
+        assert!(!sanitized.contains_key("LD_PRELOAD"));
+
+        let offline = sanitize_shell_environment(&input, &SandboxNetwork::Disabled);
+        assert!(!offline.contains_key("HTTPS_PROXY"));
+        assert!(!offline.contains_key("HTTP_PROXY"));
+    }
+
+    #[test]
+    fn shell_home_environment_preserves_readable_host_home_and_routes_unwritable_caches_to_scratch()
+    {
+        let scratch = tempfile::tempdir().unwrap();
+        let host_home = tempfile::tempdir().unwrap();
+        let mut env = HashMap::from([
+            (
+                "HOME".into(),
+                host_home.path().to_string_lossy().into_owned(),
+            ),
+            (
+                "XDG_CONFIG_HOME".into(),
+                host_home
+                    .path()
+                    .join(".config")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            (
+                "XDG_CACHE_HOME".into(),
+                host_home
+                    .path()
+                    .join(".cache")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            (
+                "CARGO_HOME".into(),
+                host_home
+                    .path()
+                    .join(".cargo")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            ("TMPDIR".into(), "/tmp".into()),
+        ]);
+        apply_shell_home_environment(&mut env, scratch.path(), host_home.path(), false, false)
+            .unwrap();
+        assert_eq!(Path::new(&env["HOME"]), host_home.path());
+        assert_eq!(
+            Path::new(&env["XDG_CONFIG_HOME"]),
+            host_home.path().join(".config")
+        );
+        assert!(Path::new(&env["TMPDIR"]).starts_with(scratch.path()));
+        assert!(Path::new(&env["XDG_CACHE_HOME"]).starts_with(scratch.path()));
+        assert!(Path::new(&env["XDG_STATE_HOME"]).starts_with(scratch.path()));
+        assert!(Path::new(&env["CARGO_HOME"]).starts_with(scratch.path()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn explicit_home_grants_are_projected_into_private_scratch_home() {
+        let fixture = tempfile::tempdir().unwrap();
+        let host_home = fixture.path().join("home");
+        let gh_dir = host_home.join(".config/gh");
+        std::fs::create_dir_all(&gh_dir).unwrap();
+        let gitconfig = host_home.join(".gitconfig");
+        std::fs::write(&gitconfig, "[user]\n\tname = Alice\n").unwrap();
+
+        let scratch = tempfile::tempdir().unwrap();
+        let scratch_home = scratch.path().join("home");
+        let scratch_config = scratch.path().join("config");
+        std::fs::create_dir_all(&scratch_home).unwrap();
+        std::fs::create_dir_all(&scratch_config).unwrap();
+
+        let host = runtime::HostRuntimeContext {
+            home: Some(host_home.clone()),
+            cargo_home: None,
+            xdg_config_home: Some(host_home.join(".config")),
+            xdg_data_home: None,
+        };
+        runtime::link_authorized_home_paths(
+            &scratch_home,
+            &scratch_config,
+            &host,
+            &[gitconfig.clone(), gh_dir.clone()],
+            &[],
+            &[],
+        );
+        assert_eq!(
+            std::fs::read_to_string(scratch_home.join(".gitconfig")).unwrap(),
+            "[user]\n\tname = Alice\n"
+        );
+        assert!(scratch_home.join(".config/gh").is_dir());
+        assert!(scratch_config.join("gh").is_dir());
+    }
+
+    #[test]
+    fn partitioned_broad_home_keeps_real_host_home_after_prepare() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let host_home = root.join("home");
+        let private_storage = host_home.join(".local/share/agena");
+        let workspace = host_home.join("project");
+        let temp_root = root.join("tmp");
+        std::fs::create_dir_all(&private_storage).unwrap();
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&temp_root).unwrap();
+        std::fs::write(host_home.join(".gitconfig"), "[user]\n\tname = Alice\n").unwrap();
+
+        let policy = SandboxPolicy {
+            readonly_paths: vec![root.clone()],
+            readwrite_paths: vec![workspace.clone()],
+            default_denied_paths: vec![private_storage.clone()],
+            private_storage_roots: vec![private_storage.clone()],
+            configured_filesystem: true,
+            inherit_path_runtimes: true,
+            ..Default::default()
+        };
+        let host = runtime::HostRuntimeContext {
+            home: Some(host_home.clone()),
+            cargo_home: None,
+            xdg_config_home: Some(host_home.join(".config")),
+            xdg_data_home: None,
+        };
+        // Pre-prepare policy covers host HOME even though private storage lives inside it.
+        assert!(resolve_host_home_readable(&policy, &host));
+
+        // After `configured::prepare`, host HOME itself is partitioned into sibling entries
+        // so private storage is excluded, meaning a naive post-prepare check returns false.
+        let prepared = configured::prepare(
+            &policy,
+            &temp_root,
+            &std::env::current_exe().unwrap(),
+            &workspace,
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert!(
+            !runtime::path_is_readable(
+                &host_home,
+                &prepared.readonly_paths,
+                &prepared.readwrite_paths,
+                &prepared.denied_paths,
+            ),
+            "expected configured::prepare to partition host_home around private storage"
+        );
+        assert!(
+            prepared
+                .readonly_paths
+                .iter()
+                .any(|path| path.ends_with(".gitconfig")),
+            "expected sibling .gitconfig to remain mounted read-only"
+        );
+
+        let scratch = tempfile::tempdir().unwrap();
+        let environment = HashMap::from([
+            ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
+            (
+                "XDG_CONFIG_HOME".into(),
+                host_home.join(".config").display().to_string(),
+            ),
+        ]);
+        let payload = LauncherRequest {
+            argv: vec![std::env::current_exe().unwrap().display().to_string()],
+            cwd: workspace,
+            temporary_root: temp_root,
+            environment_keys: environment.keys().cloned().collect(),
+            environment,
+            policy: prepared,
+            host_runtime: host,
+            host_home_readable: true,
+            host_cargo_readable: false,
+        };
+        let _ = mxc_request(&payload, scratch.path()).unwrap();
+        let workload: WorkloadPayload =
+            serde_json::from_slice(&std::fs::read(scratch.path().join("workload.json")).unwrap())
+                .unwrap();
+        assert_eq!(Path::new(&workload.environment["HOME"]), host_home);
+        assert_eq!(
+            Path::new(&workload.environment["XDG_CONFIG_HOME"]),
+            host_home.join(".config")
+        );
+        assert_eq!(
+            Path::new(&workload.environment["XDG_CACHE_HOME"]),
+            scratch.path().join("cache")
+        );
+        assert_eq!(
+            Path::new(&workload.environment["TMPDIR"]),
+            scratch.path().join("tmp")
+        );
+    }
+
+    #[test]
+    fn large_launch_request_uses_chunked_env_transport_and_round_trips() {
+        let big = "a".repeat(LAUNCH_INLINE_ARG_MAX + LAUNCH_ENV_CHUNK_BYTES + 123);
+        let mut env = HashMap::new();
+        let arg = encode_launch_request_transport(big.clone(), &mut env).unwrap();
+        assert_eq!(arg, LAUNCH_ENV_SENTINEL);
+        let count: usize = env[LAUNCH_REQUEST_COUNT_ENV].parse().unwrap();
+        assert!(count >= 2);
+        let mut reassembled = String::new();
+        for index in 0..count {
+            reassembled.push_str(&env[&format!("{LAUNCH_REQUEST_CHUNK_PREFIX}{index}")]);
+        }
+        assert_eq!(reassembled, big);
+
+        let small = "abc123".to_owned();
+        let mut small_env = HashMap::new();
+        let inline = encode_launch_request_transport(small.clone(), &mut small_env).unwrap();
+        assert_eq!(inline, small);
+        assert!(!small_env.contains_key(LAUNCH_REQUEST_COUNT_ENV));
+    }
+
+    #[test]
+    fn initialized_readable_host_cargo_home_is_preserved_in_shell_sandbox() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let host_home = root.join("home");
+        let host_cargo = host_home.join(".cargo");
+        std::fs::create_dir_all(&host_cargo).unwrap();
+        std::fs::write(host_cargo.join(".package-cache"), b"").unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let environment = HashMap::from([
+            ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
+            ("CARGO_HOME".into(), host_cargo.display().to_string()),
+        ]);
+        let payload = LauncherRequest {
+            argv: vec![std::env::current_exe().unwrap().display().to_string()],
+            cwd: root.clone(),
+            temporary_root: capture_temporary_root().unwrap(),
+            environment_keys: environment.keys().cloned().collect(),
+            environment,
+            policy: SandboxPolicy {
+                readonly_paths: vec![root],
+                inherit_path_runtimes: true,
+                ..Default::default()
+            },
+            host_runtime: runtime::HostRuntimeContext {
+                home: Some(host_home),
+                cargo_home: Some(host_cargo.clone()),
+                xdg_config_home: None,
+                xdg_data_home: None,
+            },
+            host_home_readable: true,
+            host_cargo_readable: true,
+        };
+        let _ = mxc_request(&payload, scratch.path()).unwrap();
+        let workload: WorkloadPayload =
+            serde_json::from_slice(&std::fs::read(scratch.path().join("workload.json")).unwrap())
+                .unwrap();
+        assert_eq!(Path::new(&workload.environment["CARGO_HOME"]), host_cargo);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn user_owned_ssh_auth_sock_is_mounted_readonly_when_host_home_readable() {
+        use std::os::unix::net::UnixListener;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let host_home = root.join("home");
+        std::fs::create_dir_all(&host_home).unwrap();
+        let sock_dir = root.join("run-user");
+        std::fs::create_dir_all(&sock_dir).unwrap();
+        let sock_path = sock_dir.join("ssh-agent.sock");
+        let _listener = UnixListener::bind(&sock_path).unwrap();
+
+        let scratch = tempfile::tempdir().unwrap();
+        let environment = HashMap::from([
+            ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
+            ("SSH_AUTH_SOCK".into(), sock_path.display().to_string()),
+        ]);
+        let payload = LauncherRequest {
+            argv: vec![std::env::current_exe().unwrap().display().to_string()],
+            cwd: host_home.clone(),
+            temporary_root: capture_temporary_root().unwrap(),
+            environment_keys: environment.keys().cloned().collect(),
+            environment,
+            policy: SandboxPolicy {
+                readonly_paths: vec![host_home.clone()],
+                inherit_path_runtimes: true,
+                ..Default::default()
+            },
+            host_runtime: runtime::HostRuntimeContext {
+                home: Some(host_home),
+                cargo_home: None,
+                xdg_config_home: None,
+                xdg_data_home: None,
+            },
+            host_home_readable: true,
+            host_cargo_readable: false,
+        };
+        let request = mxc_request(&payload, scratch.path()).unwrap();
+        let ro = request.filesystem.unwrap().readonly_paths;
+        assert!(
+            ro.contains(&sock_path.display().to_string()),
+            "expected SSH_AUTH_SOCK to be mounted readonly, got: {ro:?}"
+        );
+    }
+
+    #[test]
+    fn missing_readonly_paths_are_omitted_from_mxc_request() {
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("present.txt");
+        let missing = dir.path().join("absent.txt");
+        std::fs::write(&existing, b"ok").unwrap();
+        let existing = existing.canonicalize().unwrap();
+        let missing = dir.path().canonicalize().unwrap().join("absent.txt");
+        let payload = LauncherRequest {
+            argv: vec![std::env::current_exe().unwrap().display().to_string()],
+            cwd: dir.path().canonicalize().unwrap(),
+            temporary_root: capture_temporary_root().unwrap(),
+            environment_keys: Vec::new(),
+            environment: HashMap::new(),
+            policy: SandboxPolicy {
+                readonly_paths: vec![existing.clone(), missing.clone()],
+                ..Default::default()
+            },
+            host_runtime: runtime::HostRuntimeContext::default(),
+            host_home_readable: false,
+            host_cargo_readable: false,
+        };
+        let request = mxc_request(&payload, scratch.path()).unwrap();
+        let ro = request.filesystem.unwrap().readonly_paths;
+        assert!(ro.contains(&existing.display().to_string()), "got: {ro:?}");
+        assert!(!ro.contains(&missing.display().to_string()), "got: {ro:?}");
     }
 }

@@ -132,7 +132,7 @@ fn empty_raw_config_resolves_to_a_writable_project_and_outbound_network() {
             .unwrap();
         let permission = serde_json::to_value(&resolved.permission).unwrap();
         assert_eq!(permission["path"]["workspace"], "readwrite");
-        assert_eq!(permission["path"]["external"], "deny");
+        assert_eq!(permission["path"]["external"], "readonly");
         assert_eq!(
             permission["network"],
             json!({"version":2,"default":"allow","allow":[],"deny":[],"inbound":"deny","hostLoopback":"deny"})
@@ -154,7 +154,7 @@ fn partial_permission_overlay_keeps_unset_resource_defaults() {
     .unwrap();
     let permission = serde_json::to_value(resolved.permission).unwrap();
     assert_eq!(permission["path"]["workspace"], "readwrite");
-    assert_eq!(permission["path"]["external"], "deny");
+    assert_eq!(permission["path"]["external"], "readonly");
     assert_eq!(permission["path"]["rules"]["<workspace>/secrets"], "deny");
     assert_eq!(
         permission["network"],
@@ -182,7 +182,7 @@ fn project_overrides_preserve_explicit_parent_readonly_deny_and_offline_rules() 
             global.merge_project_from_with_keys(project, Default::default());
             let permission = serde_json::to_value(global.resolve().unwrap().permission).unwrap();
             assert_eq!(permission["path"]["workspace"], mode);
-            assert_eq!(permission["path"]["external"], "deny");
+            assert_eq!(permission["path"]["external"], "readonly");
             assert_eq!(
                 permission["network"],
                 json!({"version":2,"default":"deny","allow":[],"deny":[],"inbound":"deny","hostLoopback":"deny"})
@@ -212,7 +212,7 @@ fn shipped_defaults_can_be_saved_in_global_and_workspace_layers() {
             .unwrap();
         let saved = serde_json::to_value(resolved.permission).unwrap();
         assert_eq!(saved["path"]["workspace"], "readwrite");
-        assert_eq!(saved["path"]["external"], "deny");
+        assert_eq!(saved["path"]["external"], "readonly");
         assert_eq!(
             saved["network"],
             json!({"version":2,"default":"allow","allow":[],"deny":[],"inbound":"deny","hostLoopback":"deny"})
@@ -461,7 +461,7 @@ fn missing_path_layer_exposes_writable_project_defaults_without_creating_files()
     assert!(response.value.is_null());
     let inherited = response.inherited_value.unwrap();
     assert_eq!(inherited["workspace"], "readwrite");
-    assert_eq!(inherited["external"], "deny");
+    assert_eq!(inherited["external"], "readonly");
     assert!(!global.exists());
     assert!(!workspace.exists());
 }

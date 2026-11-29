@@ -14,7 +14,7 @@ fn assert_supported_defaults(name: &str, text: &str) {
         .unwrap();
     let permission = serde_json::to_value(config.permission).unwrap();
     assert_eq!(permission["path"]["workspace"], "readwrite", "{name}");
-    assert_eq!(permission["path"]["external"], "deny", "{name}");
+    assert_eq!(permission["path"]["external"], "readonly", "{name}");
     assert_eq!(
         permission["network"],
         json!({"version":2,"default":"allow","allow":[],"deny":[],"inbound":"deny","hostLoopback":"deny"}),

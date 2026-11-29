@@ -292,7 +292,14 @@ async function create(composition: boolean, promptCategory = filter.value) {
   await openEditor()
 }
 
-async function persist(next: PromptScopeConfig, errorTarget = error, options?: { guardSummary?: string }) {
+async function persist(
+  next: PromptScopeConfig,
+  errorTarget = error,
+  options?: {
+    guardSummary?: string
+    affectsSession?: Parameters<typeof guardActiveSessionForSharedConfigChange>[0]['affectsSession']
+  },
+) {
   const token = generation
   const scope = props.scope
   const base = sources.value?.[scope]
@@ -317,8 +324,10 @@ async function persist(next: PromptScopeConfig, errorTarget = error, options?: {
     if (options?.guardSummary) {
       const outcome = await guardActiveSessionForSharedConfigChange({
         scope,
+        workspaceId: scope === 'workspace' ? base.workspace_id : undefined,
         mutationKind: 'prompts',
         changeSummary: options.guardSummary,
+        affectsSession: options.affectsSession,
         notify: (kind, message) => toasts.push(kind, message),
         applyMutation: apply,
       })
@@ -345,9 +354,24 @@ async function savePrompt() {
   const entry = normalizePromptFragment({ ...draft.value, title: draft.value.title.trim() })
   const revealEntry = isNew.value || entry.category !== saved.value?.category
   const list = current.value[field.value]
-  const guardSummary = !isNew.value
+  const contentChanged =
+    !isNew.value &&
+    (saved.value?.body !== entry.body ||
+      JSON.stringify(saved.value?.parts ?? []) !== JSON.stringify(entry.parts ?? []) ||
+      JSON.stringify(saved.value?.when ?? {}) !== JSON.stringify(entry.when ?? {}))
+  const guardSummary = contentChanged
     ? `${st('Prompt library')}: ${savedPromptDisplayName(entry)}`
     : undefined
+  const affectsSession: Parameters<typeof guardActiveSessionForSharedConfigChange>[0]['affectsSession'] =
+    contentChanged
+      ? (state) => {
+          const sessionPrompts = state.execution?.prompts
+          if (sessionPrompts?.disabled?.includes(entry.id)) return false
+          if (sessionPrompts?.order?.includes(entry.id)) return true
+          if (scopeUsesPrompt(global.value, entry.id)) return true
+          return state.session?.workspace_id != null && scopeUsesPrompt(workspace.value, entry.id)
+        }
+      : undefined
   if (
     await persist(
       {
@@ -355,7 +379,7 @@ async function savePrompt() {
         [field.value]: isNew.value ? [...list, entry] : list.map((prompt) => (prompt.id === entry.id ? entry : prompt)),
       },
       error,
-      { guardSummary },
+      { guardSummary, affectsSession },
     )
   ) {
     builtinOnly.value = false

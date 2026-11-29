@@ -20,7 +20,6 @@ import OptionPicker from '@/components/ui/OptionPicker.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import { settingsText as st } from '@/i18n/settingsText'
 import { confirmAction } from '@/lib/appConfirm'
-import { guardActiveSessionForSharedConfigChange } from '@/lib/cacheBustGuard'
 import {
   createSkillsClient,
   type SkillCatalog,
@@ -284,25 +283,12 @@ async function save() {
   const version = revision.value
   const key = currentKey.value
   const requestedContext = context.value
-  const skillName = detail.value?.name || id
-  const skillScope: 'global' | 'workspace' = detail.value?.scope === 'global' ? 'global' : 'workspace'
   const succeeded = await runAction('save', async () => {
-    let updated: { revision: string } | null = null
-    const outcome = await guardActiveSessionForSharedConfigChange({
-      scope: skillScope,
-      mutationKind: 'skill',
-      changeSummary: `Skill: ${skillName}`,
-      notify: (kind, message) => toasts.push(kind, message),
-      applyMutation: async () => {
-        const api = await scopedApi(requestedContext)
-        updated =
-          filePath === 'SKILL.md'
-            ? await api.updateSkill(id, text, version)
-            : await api.writeSkillResource(id, filePath, text, version)
-      },
-    })
-    if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
-    if (!updated) return
+    const api = await scopedApi(requestedContext)
+    const updated =
+      filePath === 'SKILL.md'
+        ? await api.updateSkill(id, text, version)
+        : await api.writeSkillResource(id, filePath, text, version)
     const nextDrafts = new Map(cachedDrafts.value)
     nextDrafts.delete(key)
     cachedDrafts.value = nextDrafts
@@ -311,7 +297,7 @@ async function save() {
     if (loadedKey.value === key) {
       saved.value = text
       content.value = text
-      revision.value = (updated as { revision: string }).revision
+      revision.value = updated.revision
       if (key !== currentKey.value) loadedKey.value = ''
     }
     if (key === currentKey.value) await loadDetail(id, filePath)
@@ -356,19 +342,9 @@ async function toggleEnabled() {
   if (!detail.value || dirty.value || !canManage.value) return
   const current = detail.value
   const requestedContext = context.value
-  const skillScope: 'global' | 'workspace' = current.scope === 'global' ? 'global' : 'workspace'
   const succeeded = await runAction('toggle', async () => {
-    const outcome = await guardActiveSessionForSharedConfigChange({
-      scope: skillScope,
-      mutationKind: 'skill',
-      changeSummary: `Skill: ${current.name}`,
-      notify: (kind, message) => toasts.push(kind, message),
-      applyMutation: async () => {
-        const api = await scopedApi(requestedContext)
-        await api.setSkillEnabled(current.id, !current.enabled, current.revision)
-      },
-    })
-    if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
+    const api = await scopedApi(requestedContext)
+    await api.setSkillEnabled(current.id, !current.enabled, current.revision)
     if (requestedContext === context.value) await loadDetail(current.id, path.value)
   })
   if (succeeded) await refresh()

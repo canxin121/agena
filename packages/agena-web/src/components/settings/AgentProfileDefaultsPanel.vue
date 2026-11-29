@@ -147,9 +147,11 @@ async function saveDefault(kind: Kind) {
         layer,
       )
     }
-    if (kind === 'primary') {
+    const nextEffective = selected === inherit ? row.inherited : selected || row.fallback
+    if (kind === 'primary' && nextEffective !== row.name) {
       const outcome = await guardActiveSessionForSharedConfigChange({
         scope: layer,
+        workspaceId: layer === 'workspace' ? bundle[layer].workspace_id : undefined,
         mutationKind: 'profile',
         changeSummary: `${st('Agent profiles')}: ${selected === inherit ? st('Default') : selected}`,
         affectsSession: (state) => Boolean(state.execution?.profile_is_default),

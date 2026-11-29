@@ -9,6 +9,7 @@ import {
   guardActiveSessionForSharedConfigChange,
   guardContextMutation,
   guardInPlaceRewind,
+  guardSessionMutationFromSettings,
   hasCompletedAssistantTurn,
   resetCacheBustGuardPrefsForTest,
   setCacheBustGuardPrefs,
@@ -374,6 +375,7 @@ describe('guardActiveSessionForSharedConfigChange and guardInPlaceRewind', () =>
 
     const unaffected = await guardActiveSessionForSharedConfigChange({
       scope: 'workspace',
+      workspaceId: 1,
       mutationKind: 'profile',
       changeSummary: 'Agent profiles: reviewer',
       activeSessionId: '100',
@@ -395,6 +397,87 @@ describe('guardActiveSessionForSharedConfigChange and guardInPlaceRewind', () =>
     expect(unaffected).toBe('applied')
     expect(prompted).toBe(false)
     expect(applied).toBe(2)
+
+    const otherWorkspace = await guardActiveSessionForSharedConfigChange({
+      scope: 'workspace',
+      workspaceId: 2,
+      mutationKind: 'prompts',
+      changeSummary: 'System prompt',
+      activeSessionId: '100',
+      fetchState: async () =>
+        ({
+          session: { id: '100', title: 'Coding session', workspace_id: 1, state: { kind: 'ready', data: {} } },
+          usage: { current_tokens: 180_000, last_cache_read_tokens: 160_000 },
+          execution: { profile: 'main' },
+        }) as never,
+      promptDecision: async () => {
+        prompted = true
+        return null
+      },
+      applyMutation: () => {
+        applied += 1
+      },
+    })
+    expect(otherWorkspace).toBe('applied')
+    expect(prompted).toBe(false)
+    expect(applied).toBe(3)
+
+    const externalAcp = await guardActiveSessionForSharedConfigChange({
+      scope: 'global',
+      mutationKind: 'model',
+      changeSummary: 'Default model: gpt-5',
+      activeSessionId: '102',
+      fetchState: async () =>
+        ({
+          session: {
+            id: '102',
+            title: 'Claude Code session',
+            workspace_id: 1,
+            external_agent: 'claude-code',
+            state: { kind: 'ready', data: {} },
+          },
+          usage: { current_tokens: 180_000, last_cache_read_tokens: 160_000 },
+          execution: {},
+        }) as never,
+      promptDecision: async () => {
+        prompted = true
+        return null
+      },
+      applyMutation: () => {
+        applied += 1
+      },
+    })
+    expect(externalAcp).toBe('applied')
+    expect(prompted).toBe(false)
+    expect(applied).toBe(4)
+
+    const externalSessionSetting = await guardSessionMutationFromSettings({
+      sessionId: '102',
+      mutationKind: 'model',
+      changeSummary: 'Default model: gpt-5',
+      fetchState: async () =>
+        ({
+          session: {
+            id: '102',
+            title: 'Claude Code session',
+            workspace_id: 1,
+            external_agent: 'claude-code',
+            state: { kind: 'ready', data: {} },
+          },
+          usage: { current_tokens: 180_000, last_cache_read_tokens: 160_000 },
+          execution: {},
+        }) as never,
+      promptDecision: async () => {
+        prompted = true
+        return null
+      },
+      applyMutation: () => {
+        applied += 1
+      },
+    })
+    expect(externalSessionSetting).toBe('applied')
+    expect(prompted).toBe(false)
+    expect(applied).toBe(5)
   })
 
   test('guards affected large active session on shared workspace config change and compacts before applying', async () => {
@@ -402,8 +485,9 @@ describe('guardActiveSessionForSharedConfigChange and guardInPlaceRewind', () =>
     let capturedSummary = ''
     const outcome = await guardActiveSessionForSharedConfigChange({
       scope: 'workspace',
-      mutationKind: 'mcp',
-      changeSummary: 'MCP: github',
+      workspaceId: 1,
+      mutationKind: 'prompts',
+      changeSummary: 'System prompt',
       activeSessionId: '101',
       fetchState: async () =>
         ({
@@ -426,7 +510,7 @@ describe('guardActiveSessionForSharedConfigChange and guardInPlaceRewind', () =>
     expect(outcome).toBe('compacted_and_applied')
     expect(order).toEqual(['compact', 'save'])
     expect(capturedSummary).toContain('Refactor ACP')
-    expect(capturedSummary).toContain('MCP: github')
+    expect(capturedSummary).toContain('System prompt')
   })
 
   test('guardInPlaceRewind offers fork_instead for multi-turn early rewind on large session and skips single-turn rewind', async () => {

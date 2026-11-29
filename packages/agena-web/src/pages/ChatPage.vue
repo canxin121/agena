@@ -1177,25 +1177,11 @@ function handleComposerPickerSelect(item: OptionMenuItem) {
     return
   }
   if (id === 'thinking:default') {
-    if (modelSelection.thinkingModeSource.value !== 'manual') {
-      void modelSelection.chooseThinkingModeDefault()
-      return
-    }
-    const summary = `${t('chat.composer.picker.thinkingTitle')}: ${modelSelection.thinkingModeChipLabel.value} → ${t('common.default')}`
-    void guardActiveSessionMutation('thinking', summary, async () => {
-      await modelSelection.chooseThinkingModeDefault()
-    })
+    void modelSelection.chooseThinkingModeDefault()
     return
   }
   if (id === 'speed:default') {
-    if (modelSelection.speedModeSource.value !== 'manual') {
-      void modelSelection.chooseSpeedModeDefault()
-      return
-    }
-    const summary = `${t('chat.composer.picker.speedTitle')}: ${modelSelection.speedModeChipLabel.value || t('common.default')} → ${t('common.default')}`
-    void guardActiveSessionMutation('speed', summary, async () => {
-      await modelSelection.chooseSpeedModeDefault()
-    })
+    void modelSelection.chooseSpeedModeDefault()
     return
   }
   if (id.startsWith('model:')) {
@@ -1212,26 +1198,12 @@ function handleComposerPickerSelect(item: OptionMenuItem) {
   }
   if (id.startsWith('thinking:')) {
     const mode = id.slice('thinking:'.length)
-    if (mode === modelSelection.selectedThinkingMode.value) {
-      void modelSelection.chooseThinkingMode(mode)
-      return
-    }
-    const summary = `${t('chat.composer.picker.thinkingTitle')}: ${modelSelection.thinkingModeChipLabel.value} → ${item.label || mode}`
-    void guardActiveSessionMutation('thinking', summary, () => {
-      modelSelection.chooseThinkingMode(mode)
-    })
+    void modelSelection.chooseThinkingMode(mode)
     return
   }
   if (id.startsWith('speed:')) {
     const mode = id.slice('speed:'.length)
-    if (mode === modelSelection.selectedSpeedMode.value) {
-      void modelSelection.chooseSpeedMode(mode)
-      return
-    }
-    const summary = `${t('chat.composer.picker.speedTitle')}: ${modelSelection.speedModeChipLabel.value || t('common.default')} → ${item.label || mode}`
-    void guardActiveSessionMutation('speed', summary, () => {
-      modelSelection.chooseSpeedMode(mode)
-    })
+    void modelSelection.chooseSpeedMode(mode)
   }
 }
 
@@ -1928,12 +1900,27 @@ async function guardAcpOptionChange(change: {
   toLabel: string
   apply: () => Promise<void>
 }) {
+  // Only switching the ACP serving model invalidates the prompt cache.
+  // Permission/approval modes, thought level, and other runtime options do not
+  // alter the cached conversation prefix.
+  if (change.kind !== 'model') {
+    await change.apply()
+    return
+  }
   const summary = `${change.label}: ${change.fromLabel} → ${change.toLabel}`
   await guardActiveSessionMutation('acp_option', summary, change.apply)
 }
 
 async function updateAcpDirectoriesGuarded(directories: string[]): Promise<string[]> {
-  let result = acpSessionStatus.additionalDirectories.value
+  const current = acpSessionStatus.additionalDirectories.value
+  const normalize = (list: readonly string[]) =>
+    [...new Set(list.map((item) => item.trim()).filter(Boolean))].sort()
+  const prevNorm = normalize(current)
+  const nextNorm = normalize(directories)
+  if (prevNorm.length === nextNorm.length && prevNorm.every((item, index) => item === nextNorm[index])) {
+    return current
+  }
+  let result = current
   const summary = `${t('chat.nativeAgent.directories')} (${directories.length})`
   await guardActiveSessionMutation('acp_directories', summary, async () => {
     result = await acpSessionStatus.updateDirectories(directories)

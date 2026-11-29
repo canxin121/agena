@@ -29,16 +29,8 @@ export type CacheBustGuardPrefs = {
 
 export type CacheBustMutationKind =
   | 'model'
-  | 'thinking'
-  | 'speed'
-  | 'verbosity'
   | 'profile'
   | 'prompts'
-  | 'permissions'
-  | 'mcp'
-  | 'plugin'
-  | 'skill'
-  | 'shared_config'
   | 'acp_option'
   | 'acp_directories'
   | 'acp_native_takeover'
@@ -529,12 +521,14 @@ function extractSessionRiskSnapshot(state: AgenaExecutionState) {
 
 /**
  * Guard helper for Settings panels (SystemPromptPanel, ModelSelectionSettings,
- * AgentProfilesPanel, PermissionStudioPanel) that operate on a specific sessionId.
+ * AgentProfilesPanel) that operate on a specific sessionId.
  */
 export async function guardSessionMutationFromSettings(opts: {
   sessionId: string
   mutationKind: CacheBustMutationKind
   changeSummary: string
+  /** Set true only if this setting actually affects external ACP agent sessions. */
+  appliesToExternalAgent?: boolean
   applyMutation: () => Promise<void> | void
   notify?: (kind: 'info' | 'success' | 'error', message: string) => void
   fetchState?: (sid: string) => Promise<AgenaExecutionState>
@@ -556,6 +550,10 @@ export async function guardSessionMutationFromSettings(opts: {
   }
 
   const snap = extractSessionRiskSnapshot(state)
+  if (!opts.appliesToExternalAgent && snap.isExternalAgent) {
+    await opts.applyMutation()
+    return 'applied'
+  }
 
   return guardContextMutation({
     sessionId: sid,
@@ -584,12 +582,15 @@ export async function guardSessionMutationFromSettings(opts: {
 
 /**
  * Guard helper for workspace/global Settings panels (system prompts, prompt
- * library, default model, active agent profile, permissions, MCP connections,
- * plugins, skills) that can invalidate the currently active large session's
- * prompt cache on its next turn.
+ * library, default model, active agent profile) that can invalidate the
+ * currently active large Agena session's prompt cache on its next turn.
  */
 export async function guardActiveSessionForSharedConfigChange(opts: {
   scope: 'global' | 'workspace'
+  /** Owning workspace ID when editing a workspace-scoped setting. */
+  workspaceId?: string | number | null
+  /** Set true only if this shared setting actually affects external ACP sessions. */
+  appliesToExternalAgent?: boolean
   mutationKind: CacheBustMutationKind
   changeSummary: string
   activeSessionId?: string | null
@@ -614,10 +615,25 @@ export async function guardActiveSessionForSharedConfigChange(opts: {
     return 'applied'
   }
 
-  // Workspace-scoped edits do not affect a global (unscoped) session.
-  if (opts.scope === 'workspace' && state.session?.workspace_id == null) {
+  // Agena shared model/profile/prompt settings do not rebuild an external ACP
+  // agent's prompt prefix unless explicitly marked as applicable.
+  if (!opts.appliesToExternalAgent && Boolean(state.session?.external_agent)) {
     await opts.applyMutation()
     return 'applied'
+  }
+
+  // Workspace-scoped edits do not affect a global (unscoped) session or a
+  // session belonging to a different workspace.
+  if (opts.scope === 'workspace') {
+    if (state.session?.workspace_id == null) {
+      await opts.applyMutation()
+      return 'applied'
+    }
+    const targetWorkspace = opts.workspaceId != null ? String(opts.workspaceId).trim() : ''
+    if (targetWorkspace && String(state.session.workspace_id) !== targetWorkspace) {
+      await opts.applyMutation()
+      return 'applied'
+    }
   }
 
   if (opts.affectsSession && !opts.affectsSession(state)) {

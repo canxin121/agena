@@ -50,10 +50,6 @@ import {
 import { sessionApiPath } from '@/lib/acpSession'
 import { apiJson } from '@/lib/api'
 import { confirmAction } from '@/lib/appConfirm'
-import {
-  guardActiveSessionForSharedConfigChange,
-  guardSessionMutationFromSettings,
-} from '@/lib/cacheBustGuard'
 import { deleteRuntimeSetting, setRuntimeSetting, type RuntimeSettingReadResponse } from '@/lib/runtimeSettings'
 import { runtimeSettingBaseValue } from '@/lib/runtimeSettingLayer'
 import {
@@ -1913,17 +1909,7 @@ async function save() {
     let savedPermission = snapshot
     let revision = configRevision.value
     if (source === 'session') {
-      let response: Awaited<ReturnType<typeof chat.setSessionPermission>> | null = null
-      const outcome = await guardSessionMutationFromSettings({
-        sessionId: String(sessionId),
-        mutationKind: 'permissions',
-        changeSummary: scopeLabel,
-        notify: (kind, message) => toasts.push(kind, message),
-        applyMutation: async () => {
-          response = await chat.setSessionPermission(String(sessionId), snapshot as JsonValue)
-        },
-      })
-      if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
+      const response = await chat.setSessionPermission(String(sessionId), snapshot as JsonValue)
       const execution = response?.execution as SessionStateResponse['execution']
       savedPermission = asConfig(
         execution?.execution?.selected_permission ||
@@ -1936,19 +1922,9 @@ async function save() {
         workspace_id: source === 'workspace' ? workspaceTarget || undefined : undefined,
         expected_revision: revision,
       }
-      let response: Awaited<ReturnType<typeof setRuntimeSetting>> | null = null
-      const outcome = await guardActiveSessionForSharedConfigChange({
-        scope: source as 'global' | 'workspace',
-        mutationKind: 'permissions',
-        changeSummary: scopeLabel,
-        notify: (kind, message) => toasts.push(kind, message),
-        applyMutation: async () => {
-          response = !Object.keys(snapshot).length
-            ? await deleteRuntimeSetting('permission', options, source as 'global' | 'workspace')
-            : await setRuntimeSetting('permission', snapshot as JsonValue, options, source as 'global' | 'workspace')
-        },
-      })
-      if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
+      const response = !Object.keys(snapshot).length
+        ? await deleteRuntimeSetting('permission', options, source as 'global' | 'workspace')
+        : await setRuntimeSetting('permission', snapshot as JsonValue, options, source as 'global' | 'workspace')
       // `current` is the persisted layer value even when runtime reload is
       // deferred. Do not replace it with a potentially older effective read.
       // Older response shapes must be confirmed by reading the same raw layer.
@@ -2000,32 +1976,14 @@ async function applyPermissionProfile() {
   saveError.value = ''
   try {
     if (source === 'session') {
-      const outcome = await guardSessionMutationFromSettings({
-        sessionId: String(activeSessionId.value),
-        mutationKind: 'permissions',
-        changeSummary: `${st('Permission profile')}: ${id || st('Default')}`,
-        notify: (kind, message) => toasts.push(kind, message),
-        applyMutation: async () => {
-          await chat.setSessionPermissionProfile(String(activeSessionId.value), id || null)
-        },
-      })
-      if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
+      await chat.setSessionPermissionProfile(String(activeSessionId.value), id || null)
     } else if (source === 'global' || source === 'workspace') {
       const options = {
         workspace_id: source === 'workspace' ? activeWorkspaceTarget.value || undefined : undefined,
         expected_revision: configRevision.value,
       }
-      const outcome = await guardActiveSessionForSharedConfigChange({
-        scope: source,
-        mutationKind: 'permissions',
-        changeSummary: `${st('Permission profile')}: ${id || st('Default')}`,
-        notify: (kind, message) => toasts.push(kind, message),
-        applyMutation: async () => {
-          if (id || source === 'global') await setRuntimeSetting('permission_profile', id, options, source)
-          else await deleteRuntimeSetting('permission_profile', options, source)
-        },
-      })
-      if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
+      if (id || source === 'global') await setRuntimeSetting('permission_profile', id, options, source)
+      else await deleteRuntimeSetting('permission_profile', options, source)
     }
     drafts.delete(key)
     if (key === contextKey.value) {

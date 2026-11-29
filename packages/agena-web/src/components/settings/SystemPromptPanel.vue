@@ -337,6 +337,7 @@ async function save() {
       let response: Awaited<ReturnType<typeof setRuntimeSetting>> | null = null
       const outcome = await guardActiveSessionForSharedConfigChange({
         scope,
+        workspaceId: scope === 'workspace' ? base.workspace_id : undefined,
         mutationKind: 'prompts',
         changeSummary: String(i18n.global.t('chat.cacheGuard.sharedSystemPrompt')),
         notify: (kind, message) => toasts.push(kind, message),

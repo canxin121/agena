@@ -528,16 +528,35 @@ async function save() {
         await setRuntimeSetting(settingPath, value, { reload: true }, layer)
       }
     }
-    if (props.purpose === 'default') {
+    const previousRecord = hasPersistedSetting(sources.value?.[layer])
+      ? record(sources.value?.[layer]?.value)
+      : inheritedSelection.value
+    const prevModelKey = selectionKey(previousRecord)
+    const nextModelKey =
+      mode === 'inherit'
+        ? inheritedModelKey.value
+        : selectionKey({
+            provider: selected.provider,
+            adapter: selected.adapter,
+            model: selected.model,
+          })
+    const modelIdentityChanged = prevModelKey !== nextModelKey
+    if (props.purpose === 'default' && modelIdentityChanged) {
       const summaryLabel =
         mode === 'local'
           ? `${title.value}: ${selected.model || modelName.value || st('Use inherited value')}`
           : `${title.value}: ${st('Use inherited value')}`
       const outcome = await guardActiveSessionForSharedConfigChange({
         scope: layer,
+        workspaceId: layer === 'workspace' ? sources.value?.[layer]?.workspace_id : undefined,
         mutationKind: 'model',
         changeSummary: summaryLabel,
-        affectsSession: (state) => !hasModelChoices(record(state.execution?.selected_selection)),
+        affectsSession: (state) => {
+          const selectedRoute = selectionKey(record(state.execution?.selected_selection))
+          if (selectedRoute) return false
+          const currentEffective = selectionKey(record(effectiveSessionRecord(state)))
+          return !currentEffective || currentEffective !== nextModelKey
+        },
         notify: (kind, message) => toasts.push(kind, message),
         applyMutation: applySharedModelChange,
       })
@@ -592,22 +611,33 @@ async function saveSessionSelection() {
         if (value || raw[key] !== undefined) options[key] = value
       }
     }
+    const prevRouteKey =
+      selectionKey(record(sessionSelection.value)) ||
+      inheritedModelKey.value ||
+      selectionKey(record(sessionEffectiveSelection.value))
+    const nextRouteKey = sourceMode.value === 'local' && modelKey.value ? modelKey.value : inheritedModelKey.value
+    const modelIdentityChanged = prevRouteKey !== nextRouteKey
     const summaryLabel =
       sourceMode.value === 'local'
         ? `${title.value}: ${selected.model || modelName.value || st('Use inherited value')}`
         : `${title.value}: ${st('Use inherited value')}`
     let updatedState: Awaited<ReturnType<typeof setSessionSelection>> | null = null
-    const outcome = await guardSessionMutationFromSettings({
-      sessionId: sid,
-      mutationKind: 'model',
-      changeSummary: summaryLabel,
-      notify: (kind, message) => toasts.push(kind, message),
-      applyMutation: async () => {
-        updatedState = await setSessionSelection(sid, options)
-      },
-    })
-    if (disposed || target !== targetIdentity.value) return
-    if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
+    if (modelIdentityChanged) {
+      const outcome = await guardSessionMutationFromSettings({
+        sessionId: sid,
+        mutationKind: 'model',
+        changeSummary: summaryLabel,
+        notify: (kind, message) => toasts.push(kind, message),
+        applyMutation: async () => {
+          updatedState = await setSessionSelection(sid, options)
+        },
+      })
+      if (disposed || target !== targetIdentity.value) return
+      if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
+    } else {
+      updatedState = await setSessionSelection(sid, options)
+      if (disposed || target !== targetIdentity.value) return
+    }
     if (updatedState) acceptSessionState(updatedState)
     syncEditor()
     toasts.push('success', st('Model settings saved'))

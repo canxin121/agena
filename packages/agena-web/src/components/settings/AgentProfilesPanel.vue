@@ -586,6 +586,24 @@ function definition(): AgentProfileConfig {
   return profile
 }
 
+function profileContextSignature(profile: AgentProfileConfig | undefined): string {
+  if (!profile) return ''
+  const model = profile.model && typeof profile.model === 'object' ? profile.model : undefined
+  return JSON.stringify({
+    extends: profile.extends ?? '',
+    read_only: profile.read_only ?? null,
+    prompts: profile.prompts ?? null,
+    context: profile.context ?? null,
+    model: model
+      ? {
+          provider: model.provider ?? '',
+          adapter: model.adapter ?? '',
+          model: model.model ?? '',
+        }
+      : null,
+  })
+}
+
 async function saveProfile() {
   if (saving.value || scope.value === 'session' || !sources.value) return
   if (permissionEditors.value[0]?.applyPendingRule() === false) {
@@ -600,21 +618,29 @@ async function saveProfile() {
   try {
     const profile = definition()
     const targetName = name.value
-    const outcome = await guardActiveSessionForSharedConfigChange({
-      scope: source,
-      mutationKind: 'profile',
-      changeSummary: `${st('Agent profiles')}: ${targetName}`,
-      affectsSession: (state) => state.execution?.profile === targetName,
-      applyMutation: async () => {
-        await setRuntimeSetting(
-          'profiles',
-          { ...rawCatalog.value, [targetName]: profile },
-          { expected_revision: sources.value![source].revision },
-          source,
-        )
-      },
-    })
-    if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
+    const previous = rawCatalog.value[targetName] ?? inheritedCatalog.value[targetName]
+    const contextChanged = !isNew.value && profileContextSignature(previous) !== profileContextSignature(profile)
+    const apply = async () => {
+      await setRuntimeSetting(
+        'profiles',
+        { ...rawCatalog.value, [targetName]: profile },
+        { expected_revision: sources.value![source].revision },
+        source,
+      )
+    }
+    if (contextChanged) {
+      const outcome = await guardActiveSessionForSharedConfigChange({
+        scope: source,
+        workspaceId: source === 'workspace' ? sources.value[source].workspace_id : undefined,
+        mutationKind: 'profile',
+        changeSummary: `${st('Agent profiles')}: ${targetName}`,
+        affectsSession: (state) => state.execution?.profile === targetName,
+        applyMutation: apply,
+      })
+      if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
+    } else {
+      await apply()
+    }
     if (props.createForBot) {
       emit('profile-created', targetName)
     } else if (context === contextKey.value) {
@@ -658,16 +684,25 @@ async function removeProfile() {
   try {
     const next = { ...rawCatalog.value }
     delete next[target]
-    const outcome = await guardActiveSessionForSharedConfigChange({
-      scope: source,
-      mutationKind: 'profile',
-      changeSummary: `${st('Agent profiles')}: ${target}`,
-      affectsSession: (state) => state.execution?.profile === target,
-      applyMutation: async () => {
-        await setRuntimeSetting('profiles', next, { expected_revision: sources.value![source].revision }, source)
-      },
-    })
-    if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
+    const contextChanged =
+      !restoresInherited.value ||
+      profileContextSignature(rawCatalog.value[target]) !== profileContextSignature(inheritedCatalog.value[target])
+    const apply = async () => {
+      await setRuntimeSetting('profiles', next, { expected_revision: sources.value![source].revision }, source)
+    }
+    if (contextChanged) {
+      const outcome = await guardActiveSessionForSharedConfigChange({
+        scope: source,
+        workspaceId: source === 'workspace' ? sources.value[source].workspace_id : undefined,
+        mutationKind: 'profile',
+        changeSummary: `${st('Agent profiles')}: ${target}`,
+        affectsSession: (state) => state.execution?.profile === target,
+        applyMutation: apply,
+      })
+      if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
+    } else {
+      await apply()
+    }
     if (context === contextKey.value) await load('')
   } catch (reason) {
     if (context === contextKey.value) error.value = reason instanceof Error ? reason.message : String(reason)
@@ -685,15 +720,21 @@ async function saveSession() {
     if (sessionProfile.value && !Object.hasOwn(sessionCatalog.value, sessionProfile.value))
       throw new Error(st('Choose a profile compatible with this session.'))
     const chosen = sessionProfile.value
-    const outcome = await guardSessionMutationFromSettings({
-      sessionId: target,
-      mutationKind: 'profile',
-      changeSummary: `${st('Agent profiles')}: ${chosen || st('Default')}`,
-      applyMutation: async () => {
-        await patchSessionMetadata(target, { profile: chosen })
-      },
-    })
-    if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
+    const nextEffective = chosen || primaryDefault.value
+    const apply = async () => {
+      await patchSessionMetadata(target, { profile: chosen })
+    }
+    if (chosen !== savedSessionProfile.value && nextEffective !== effectiveSessionProfile.value) {
+      const outcome = await guardSessionMutationFromSettings({
+        sessionId: target,
+        mutationKind: 'profile',
+        changeSummary: `${st('Agent profiles')}: ${chosen || st('Default')}`,
+        applyMutation: apply,
+      })
+      if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
+    } else {
+      await apply()
+    }
     if (context === contextKey.value) await load()
   } catch (reason) {
     if (context === contextKey.value) error.value = reason instanceof Error ? reason.message : String(reason)

@@ -13,6 +13,7 @@ import type { RequestPerformance } from '@/types/usage'
 import type { usePlanViewer } from './usePlanViewer'
 import type { QueuedMessagePreview } from './queuedMessages'
 import type { ComposerPickerKind } from './composerPickerTypes'
+import type { ComposerCompactionChipState } from '@/lib/cacheBustGuard'
 
 type DynamicRecord = JsonObject
 
@@ -42,6 +43,8 @@ type SessionUsageLike = {
   lastCacheReadTokens?: number | null
   lastCacheInputTokens?: number | null
   lastCacheHitRate?: number | null
+  previousCacheReadTokens?: number | null
+  cacheReuseDropTokens?: number | null
   lastPerformance?: RequestPerformance | null
 }
 
@@ -65,6 +68,21 @@ export type ChatPageViewContext = {
   updateAcpDirectories: (directories: string[]) => Promise<string[]>
   refreshAcpStatus: () => Promise<unknown>
   acpSupportsSystemPrompt: ComputedRef<boolean>
+  guardAcpOptionChange: (change: {
+    kind: string
+    label: string
+    fromLabel: string
+    toLabel: string
+    apply: () => Promise<void>
+  }) => Promise<void>
+  canCompactSession: ComputedRef<boolean>
+  compactingSession: ComputedRef<boolean>
+  handleCompactCurrentSession: () => Promise<void>
+  composerCompactionChip: ComputedRef<ComposerCompactionChipState>
+  compactBeforeNextSend: Ref<boolean>
+  toggleCompactBeforeNextSend: () => void
+  composerCompactionChipLabel: ComputedRef<string>
+  composerCompactionChipTooltip: ComputedRef<string>
   canForkMessage: (messageId: string) => boolean
   canRevertMessage: (messageId: string) => boolean
   revertInPlaceOnly: ComputedRef<boolean>

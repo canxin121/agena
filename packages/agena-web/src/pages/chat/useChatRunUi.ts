@@ -46,6 +46,8 @@ type SessionUsage = {
   lastCacheReadTokens?: number | null
   lastCacheInputTokens?: number | null
   lastCacheHitRate?: number | null
+  previousCacheReadTokens?: number | null
+  cacheReuseDropTokens?: number | null
   lastPerformance?: RequestPerformance | null
 }
 
@@ -59,6 +61,8 @@ type CanonicalSessionUsage = {
   last_cache_read_tokens?: number | null
   last_cache_input_tokens?: number | null
   last_cache_hit_rate?: number | null
+  previous_cache_read_tokens?: number | null
+  cache_reuse_drop_tokens?: number | null
   last_performance?: RequestPerformance | null
 }
 
@@ -223,6 +227,8 @@ export function useChatRunUi(opts: {
         lastCacheReadTokens: canonical.last_cache_read_tokens,
         lastCacheInputTokens: canonical.last_cache_input_tokens,
         lastCacheHitRate: canonical.last_cache_hit_rate,
+        previousCacheReadTokens: canonical.previous_cache_read_tokens,
+        cacheReuseDropTokens: canonical.cache_reuse_drop_tokens,
         lastPerformance: canonical.last_performance,
       }
     }

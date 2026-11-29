@@ -2,12 +2,12 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { RiArrowLeftSLine, RiPlayListAddLine, RiQuestionLine, RiMapPin2Line, RiSettings3Line } from '@remixicon/vue'
+import { RiArrowLeftSLine, RiPlayListAddLine, RiQuestionLine, RiSettings3Line } from '@remixicon/vue'
 import { cn } from '@/lib/utils'
 import { useWorkspaceNavigation } from '@/app/navigation/useWorkspaceNavigation'
 import { useUiStore } from '@/stores/ui'
 import { useHealthStore } from '@/stores/health'
-import { useChatStore } from '@/stores/chat'
+import { useMobileHeaderHost } from '@/layout/mobileHeaderHost'
 import { localStorageKeys } from '@/lib/persistence/storageKeys'
 import { normalizeRememberedSettingsRoute } from '@/components/settings/sidebar/settingsSidebarNavigation'
 
@@ -15,7 +15,7 @@ import IconButton from '@/components/ui/IconButton.vue'
 
 const ui = useUiStore()
 const health = useHealthStore()
-const chat = useChatStore()
+const mobileHeader = useMobileHeaderHost()
 const route = useRoute()
 const router = useRouter()
 const workspaceNavigation = useWorkspaceNavigation()
@@ -23,6 +23,23 @@ const { t } = useI18n()
 
 // -- Layout & Resizing --
 const headerRef = ref<HTMLElement | null>(null)
+const titleSlotEl = ref<HTMLElement | null>(null)
+const actionsSlotEl = ref<HTMLElement | null>(null)
+
+watch(
+  titleSlotEl,
+  (el) => {
+    if (mobileHeader) mobileHeader.titleEl.value = el
+  },
+  { immediate: true },
+)
+watch(
+  actionsSlotEl,
+  (el) => {
+    if (mobileHeader) mobileHeader.actionsEl.value = el
+  },
+  { immediate: true },
+)
 const updateHeaderHeight = () => {
   if (!headerRef.value) return
   const h = Math.round(headerRef.value.getBoundingClientRect().height)
@@ -41,6 +58,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (mobileHeader) {
+    if (mobileHeader.titleEl.value === titleSlotEl.value) mobileHeader.titleEl.value = null
+    if (mobileHeader.actionsEl.value === actionsSlotEl.value) mobileHeader.actionsEl.value = null
+  }
   ro?.disconnect()
   ro = null
   window.removeEventListener('resize', updateHeaderHeight)
@@ -89,6 +110,16 @@ const mobilePanelToggleLabel = computed(() => {
   return String(t('header.openSessions'))
 })
 
+const hasCustomHeader = computed(
+  () => !ui.isSessionSwitcherOpen && Boolean(mobileHeader && mobileHeader.customTitleCount.value > 0),
+)
+const isSettingsRoute = computed(() =>
+  String(route.path || '')
+    .trim()
+    .toLowerCase()
+    .startsWith('/settings'),
+)
+
 // -- Actions --
 function handleOpenSessionSwitcher() {
   if (ui.isCompactLayout) {
@@ -126,24 +157,6 @@ function openSettings() {
   }
 }
 
-function locateCurrentSessionInSidebar() {
-  const sid = (chat.selectedSessionId || '').trim()
-  if (!sid) return
-  ui.openAndLocateSessionInSidebar(sid)
-  if (
-    !String(route.path || '')
-      .trim()
-      .toLowerCase()
-      .startsWith('/chat')
-  ) {
-    if (ui.isCompactLayout) {
-      void router.push('/chat')
-    } else {
-      void workspaceNavigation.openMainTab('chat')
-    }
-  }
-}
-
 function openHelpDialog() {
   ui.toggleHelpDialog()
 }
@@ -160,10 +173,11 @@ function openHelpDialog() {
         : 'hidden'
     "
   >
-    <div class="app-region-no-drag flex items-center gap-2 px-3 h-12">
+    <div class="app-region-no-drag flex h-11 items-center gap-1.5 px-2">
       <!-- Sidebar Toggle / Mobile Back -->
       <IconButton
-        size="lg"
+        size="sm"
+        class="h-8 w-8 shrink-0"
         :tooltip="ui.isCompactLayout ? mobilePanelToggleLabel : String(t('header.toggleSidebar'))"
         :is-touch-pointer="ui.isTouchPointer"
         :aria-label="ui.isCompactLayout ? mobilePanelToggleLabel : String(t('header.toggleSidebar'))"
@@ -173,56 +187,56 @@ function openHelpDialog() {
       </IconButton>
 
       <div class="min-w-0 flex-1">
-        <div class="typography-ui-label font-semibold truncate">{{ mobileTitle }}</div>
+        <div ref="titleSlotEl" v-show="hasCustomHeader" class="min-w-0" />
+        <div v-if="!hasCustomHeader" class="flex min-w-0 items-center gap-1.5">
+          <div class="truncate text-sm font-semibold">{{ mobileTitle }}</div>
+          <span
+            class="inline-flex h-2 w-2 shrink-0 rounded-full"
+            :class="cn(health.serverConnected ? 'bg-emerald-500' : 'bg-rose-500 animate-pulse')"
+            :title="health.serverConnected ? String(t('header.status.online')) : String(t('header.status.offline'))"
+            :aria-label="String(t('header.connectionStatus'))"
+          />
+        </div>
       </div>
 
       <!-- Right Actions -->
-      <div class="flex items-center pr-1">
-        <!-- Connection Status -->
+      <div class="flex shrink-0 items-center gap-0.5">
+        <!-- Surface offline status immediately when a page header occupies the title slot -->
         <span
-          class="mr-2 inline-flex h-6 w-6 items-center justify-center rounded-full"
-          :title="health.serverConnected ? String(t('header.status.online')) : String(t('header.status.offline'))"
+          v-if="hasCustomHeader && !health.serverConnected"
+          class="inline-flex h-6 w-6 shrink-0 items-center justify-center"
+          :title="String(t('header.status.offline'))"
           :aria-label="String(t('header.connectionStatus'))"
         >
-          <span
-            :class="cn('inline-flex h-2 w-2 rounded-full', health.serverConnected ? 'bg-emerald-500' : 'bg-rose-500')"
-          />
+          <span class="inline-flex h-2 w-2 animate-pulse rounded-full bg-rose-500" />
         </span>
 
-        <div class="flex items-center gap-1">
-          <IconButton
-            size="lg"
-            :tooltip="String(t('header.help'))"
-            :is-touch-pointer="ui.isTouchPointer"
-            :aria-label="String(t('header.help'))"
-            :title="String(t('header.help'))"
-            @click="openHelpDialog"
-          >
-            <RiQuestionLine class="h-5 w-5" />
-          </IconButton>
+        <div ref="actionsSlotEl" v-show="hasCustomHeader" class="flex shrink-0 items-center gap-0.5" />
 
-          <IconButton
-            v-if="chat.selectedSessionId && route.path !== '/bot' && route.path !== '/acp'"
-            size="lg"
-            :tooltip="String(t('header.locateSession'))"
-            :is-touch-pointer="ui.isTouchPointer"
-            :aria-label="String(t('header.locateCurrentSession'))"
-            :title="String(t('header.locateSession'))"
-            @click="locateCurrentSessionInSidebar"
-          >
-            <RiMapPin2Line class="h-5 w-5" />
-          </IconButton>
+        <IconButton
+          v-if="!hasCustomHeader"
+          size="sm"
+          class="h-8 w-8 shrink-0"
+          :tooltip="String(t('header.help'))"
+          :is-touch-pointer="ui.isTouchPointer"
+          :aria-label="String(t('header.help'))"
+          :title="String(t('header.help'))"
+          @click="openHelpDialog"
+        >
+          <RiQuestionLine class="h-4 w-4" />
+        </IconButton>
 
-          <IconButton
-            size="lg"
-            :tooltip="String(t('nav.settings'))"
-            :is-touch-pointer="ui.isTouchPointer"
-            :aria-label="String(t('nav.settings'))"
-            @click="openSettings"
-          >
-            <RiSettings3Line class="h-5 w-5" />
-          </IconButton>
-        </div>
+        <IconButton
+          v-if="!isSettingsRoute"
+          size="sm"
+          class="h-8 w-8 shrink-0"
+          :tooltip="String(t('nav.settings'))"
+          :is-touch-pointer="ui.isTouchPointer"
+          :aria-label="String(t('nav.settings'))"
+          @click="openSettings"
+        >
+          <RiSettings3Line class="h-4 w-4" />
+        </IconButton>
       </div>
     </div>
   </header>

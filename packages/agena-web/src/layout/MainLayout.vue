@@ -14,6 +14,7 @@ import BottomNav from '@/layout/BottomNav.vue'
 import WorkspaceEditorGroupPane from '@/layout/WorkspaceEditorGroupPane.vue'
 import WorkspacePaneHost from '@/layout/WorkspacePaneHost.vue'
 import { provideWorkspacePaneHosts } from '@/layout/workspacePaneHosts'
+import { provideMobileHeaderHost } from '@/layout/mobileHeaderHost'
 import WorkspacePrimaryPaneView from '@/layout/WorkspacePrimaryPaneView.vue'
 import { useWorkspaceNavigation } from '@/app/navigation/useWorkspaceNavigation'
 import {
@@ -43,6 +44,7 @@ import type { DesktopSidebarResizeOptions } from '@/composables/useDesktopSideba
 const ui = useUiStore()
 provideWorkspacePaneHosts()
 provideWorkspaceSidebarHost()
+provideMobileHeaderHost()
 const toasts = useToastsStore()
 const route = useRoute()
 const router = useRouter()
@@ -706,7 +708,11 @@ watch(
           :style="{ width: `${desktopSidebarRenderWidth}px` }"
           :class="{ 'transition-[width,border-color] duration-200 ease-out': !isLeftSidebarResizing }"
         >
-          <DesktopSidebarResizeHandle v-if="desktopSidebarExpanded" class="z-30" :options="desktopSidebarResizeOptions" />
+          <DesktopSidebarResizeHandle
+            v-if="desktopSidebarExpanded"
+            class="z-30"
+            :options="desktopSidebarResizeOptions"
+          />
 
           <div
             :id="WORKSPACE_SIDEBAR_HOST_ID"

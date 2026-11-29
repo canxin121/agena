@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { composerProcesses, type SessionProcess } from '../src/pages/chat/sessionProcesses'
+import { composerProcesses, isComposerProcessRunning, type SessionProcess } from '../src/pages/chat/sessionProcesses'
 import type { MessageEntry, MessagePart } from '../src/types/chat'
 
 const process: SessionProcess = {
@@ -31,61 +31,87 @@ const message = (...parts: MessagePart[]): MessageEntry => ({
 })
 
 describe('composer process discovery', () => {
-  test('keeps an open foreground command anchored from invocation through streaming and exit', () => {
+  test('tracks an active foreground command through streaming and hides it once finished', () => {
     const initial = part({
       tool: 'shell.exec',
       partState: 'in_progress',
       agenaContent: { input: { command: 'bun test' } },
       agenaPresentation: {},
     })
-    const row = (p: MessagePart) => composerProcesses('7', [message(p)], [])[0]!
-    expect(row(initial).label).toBe('bun test')
+    const rows = (p: MessagePart) => composerProcesses('7', [message(p)], [])
+    const initialRow = rows(initial)[0]!
+    expect(initialRow.label).toBe('bun test')
+    expect(isComposerProcessRunning(initialRow)).toBe(true)
+
     const streaming = { ...initial, agenaContent: { resources: [process.output_resource!] } }
+    const streamingRow = rows(streaming)[0]!
+    expect(streamingRow.key).toBe(initialRow.key)
+
     const finished = {
       ...streaming,
       partState: 'completed',
       agenaPresentation: { blocks: [{ type: 'command', command: 'bun test', exit_code: 0 }] },
     }
-    expect(row(streaming).key).toBe(row(initial).key)
-    expect(row(finished).key).toBe(row(initial).key)
-    expect(row(finished).exitCode).toBe(0)
+    expect(rows(finished)).toEqual([])
+
+    const exitedEarly = {
+      ...initial,
+      partState: 'running',
+      agenaPresentation: { blocks: [{ type: 'command', command: 'bun test', exit_code: 0 }] },
+    }
+    expect(rows(exitedEarly)).toEqual([])
   })
-  test('deduplicates a managed command against its persisted stream before and after the launch returns', () => {
+
+  test('deduplicates a live managed command and excludes exited or retained historical processes', () => {
     const pending = part({ partState: 'running', agenaPresentation: { blocks: [] } })
     const rows = composerProcesses('7', [message(pending, part())], [process])
     expect(rows).toHaveLength(1)
     expect(rows[0]?.process).toBe(process)
     expect(composerProcesses('7', [message(pending)], [])[0]?.key).toBe(rows[0]?.key)
-    const retained = composerProcesses('7', [message(part())], [])[0]
-    expect(retained?.key).toBe(rows[0]?.key)
-    expect(retained?.part?.id).toBe('10')
-    expect(retained?.retained).toBe(true)
+
+    // Once the background process is no longer in live shells (retained output only), hide it.
+    expect(composerProcesses('7', [message(part())], [])).toEqual([])
+
+    // Live exited/stopped/failed/timed_out status overrides even a stale running part.
+    for (const status of ['exited', 'stopped', 'failed', 'timed_out'] as const) {
+      const doneProcess: SessionProcess = { ...process, status, exit_code: status === 'exited' ? 0 : 1 }
+      expect(composerProcesses('7', [message(pending, part())], [doneProcess])).toEqual([])
+    }
   })
-  test('shows a session-owned process even outside the loaded transcript and puts live work first', () => {
+
+  test('shows only running session-owned processes and excludes completed foreground commands', () => {
     const service = {
       ...process,
       process_id: 'service',
       command: 'bun run dev',
       output_resource: null,
     }
-    const foreground = part({
+    const olderService = {
+      ...process,
+      process_id: 'watcher',
+      command: 'bun run watch',
+      started_at_ms: 5,
+      output_resource: null,
+    }
+    const finishedForeground = part({
       id: '20',
       tool: 'agena_shell_exec',
+      partState: 'completed',
       createdAt: 100,
       agenaContent: {},
       agenaPresentation: { blocks: [{ type: 'command', command: 'bun test', exit_code: 17 }] },
     })
-    const rows = composerProcesses('7', [message(foreground)], [service])
-    expect(rows.map((row) => row.label)).toEqual(['bun run dev', 'bun test'])
-    expect(rows[1]?.exitCode).toBe(17)
+    const rows = composerProcesses('7', [message(finishedForeground)], [olderService, service])
+    expect(rows.map((row) => row.label)).toEqual(['bun run dev', 'bun run watch'])
   })
+
   test('ignores inherited or foreign parts, unrelated tools and watch updates with no stream', () => {
     const entries = message(
-      part({ originSessionId: 9 }),
-      part({ sessionID: '9' }),
-      part({ tool: 'other.exec' }),
-      part({ tool: 'agena.monitor.start' }),
-      part({ tool: 'shell.watch', agenaContent: {}, agenaPresentation: {} }),
+      part({ originSessionId: 9, partState: 'running' }),
+      part({ sessionID: '9', partState: 'running' }),
+      part({ tool: 'other.exec', partState: 'running' }),
+      part({ tool: 'agena.monitor.start', partState: 'running' }),
+      part({ tool: 'shell.watch', partState: 'running', agenaContent: {}, agenaPresentation: {} }),
     )
     expect(composerProcesses('7', [entries], [])).toEqual([])
   })

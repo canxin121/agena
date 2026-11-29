@@ -17,10 +17,7 @@ import { acpAgentsSettingsDestination } from '@/components/settings/settingsDest
 import Button from '@/components/ui/Button.vue'
 import OptionPicker from '@/components/ui/OptionPicker.vue'
 import type { PickerOption } from '@/components/ui/pickerOption.types'
-import {
-  listExternalAgents,
-  useExternalAgentCatalog,
-} from '@/features/sessions/api/nativeAgentSessions'
+import { listExternalAgents, useExternalAgentCatalog } from '@/features/sessions/api/nativeAgentSessions'
 import type { DirectoryEntry } from '@/features/sessions/model/types'
 import { formatAcpCommandPreview } from '@/lib/acpAgentsConfig'
 import { inferAcpAgentIdFromError, isMissingAcpCommandError } from '@/lib/acpInstallGuide'
@@ -174,7 +171,7 @@ onBeforeUnmount(() => lifetime.abort())
 
 <template>
   <section
-    class="flex h-full min-h-0 flex-col items-center justify-center overflow-y-auto px-4 py-8 sm:px-6"
+    class="flex h-full min-h-0 flex-col items-center justify-center overflow-y-auto overscroll-y-contain px-4 py-8 sm:px-6"
     data-testid="acp-empty-view"
   >
     <div class="w-full max-w-2xl space-y-5">

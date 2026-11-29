@@ -6,8 +6,11 @@ import { useI18n } from 'vue-i18n'
 import Button from '@/components/ui/Button.vue'
 import ConflictEditor from '@/components/ConflictEditor.vue'
 import GitEditorDiffViewer from '@/components/git/GitEditorDiffViewer.vue'
+import { compactPathLabel, useMobileHeaderSlot } from '@/layout/mobileHeaderHost'
+import { useUiStore } from '@/stores/ui'
 
 const { t } = useI18n()
+const ui = useUiStore()
 
 type DiffSource = 'working' | 'staged'
 
@@ -102,12 +105,41 @@ function handleResolved() {
 function close() {
   emit('update:selectedFile', null)
 }
+
+const mobileHeader = useMobileHeaderSlot(
+  () =>
+    props.isCompactLayout && props.visible && !ui.isSessionSwitcherOpen && Boolean((props.selectedFile || '').trim()),
+)
 </script>
 
 <template>
   <div class="flex flex-1 flex-col min-w-0 bg-background/30 relative h-full overflow-hidden">
+    <Teleport v-if="mobileHeader.titleTarget.value" :to="mobileHeader.titleTarget.value">
+      <div class="flex flex-col min-w-0 overflow-hidden">
+        <span class="truncate font-mono text-[13px] font-medium leading-tight">{{
+          compactPathLabel(selectedFile)
+        }}</span>
+        <span class="truncate text-[10px] leading-3 uppercase tracking-wide text-muted-foreground">{{
+          sourceLabel
+        }}</span>
+      </div>
+    </Teleport>
+
+    <Teleport v-if="mobileHeader.actionsTarget.value" :to="mobileHeader.actionsTarget.value">
+      <Button
+        variant="ghost"
+        size="sm"
+        class="h-8 w-8 shrink-0 p-0"
+        :aria-label="t('common.back')"
+        :title="t('common.back')"
+        @click="close"
+      >
+        <RiArrowGoBackLine class="h-4 w-4" />
+      </Button>
+    </Teleport>
+
     <div
-      v-if="isCompactLayout && selectedFile"
+      v-if="isCompactLayout && selectedFile && !mobileHeader.active.value"
       class="h-12 border-b border-border/40 flex items-center bg-background flex-shrink-0 px-4 select-none"
     >
       <Button

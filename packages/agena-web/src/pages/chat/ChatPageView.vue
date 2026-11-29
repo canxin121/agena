@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { RiFolder6Line, RiSettings3Line } from '@remixicon/vue'
+import { RiEditLine, RiFolder6Line, RiSettings3Line } from '@remixicon/vue'
 import { computed, defineAsyncComponent, onScopeDispose, provide, ref, unref, useId, watch } from 'vue'
 import { useResizeObserver, useWindowSize } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
@@ -16,21 +16,21 @@ import {
   RiSpeedUpLine,
   RiSearchLine,
   RiCloseLine,
+  RiCheckLine,
   RiCommandLine,
   RiCornerDownRightLine,
   RiBookOpenLine,
   RiErrorWarningLine,
   RiGitBranchLine,
-  RiGlobalLine,
   RiSparklingLine,
 } from '@remixicon/vue'
 
 import BotWelcome from './BotWelcome.vue'
 import BotAvatar from '@/features/bots/BotAvatar.vue'
 import { useWorkspacePaneContext } from '@/app/workspace/workspacePaneContext'
+import { compactPathLabel, useMobileHeaderSlot } from '@/layout/mobileHeaderHost'
 import { readServerAuthTokenVersion, subscribeServerAuthTokenVersion } from '@/lib/serverAuthToken'
 import { openBrowserKey } from '@/features/browser/api'
-import { useBrowserCopy } from '@/features/browser/copy'
 import VerticalSplitPane from '@/components/ui/VerticalSplitPane.vue'
 import MessageList from '@/components/chat/MessageList.vue'
 import QueuedMessages from '@/components/chat/QueuedMessages.vue'
@@ -78,7 +78,6 @@ const paneVisible = computed(() => pane?.isVisible.value ?? true)
 const browserOpen = ref(false)
 const browserMounted = ref(false)
 const browserPageId = ref<string>()
-const browserText = useBrowserCopy()
 const browserRequestId = computed(() => ctx.chat.getBrowserTakeoverRequestId(ctx.chat.selectedSessionId || ''))
 const browserSessionId = ref('')
 const authVersion = ref(readServerAuthTokenVersion())
@@ -125,6 +124,7 @@ const {
   composerRef,
   composerControlsRef,
   composerPickerRef,
+  transcriptSearchInputRef,
   externalAgentLabel,
   modelTriggerRef,
   profileTriggerRef,
@@ -350,10 +350,15 @@ function handleAttachProjectFromPanel() {
 
 const splitMinHeight = computed(() => (ui.isCompactLayout ? 128 : 112))
 const splitMaxHeight = computed(() => {
+  if (unref(composerFullscreenActive)) return undefined
   const max = unref(composerMaxHeight)
   return max === undefined ? undefined : Math.max(splitMinHeight.value, max)
 })
-const splitHeight = computed(() => Math.min(unref(composerTargetHeight), splitMaxHeight.value ?? Infinity))
+const splitHeight = computed(() =>
+  unref(composerFullscreenActive)
+    ? unref(composerTargetHeight)
+    : Math.min(unref(composerTargetHeight), splitMaxHeight.value ?? Infinity),
+)
 
 // Match the space a classic scrollbar reserves beside the transcript.
 const scrollbarGutter = ref(0)
@@ -441,19 +446,63 @@ void composerBarRef
 void composerRef
 void composerControlsRef
 void composerPickerRef
+void transcriptSearchInputRef
 void modelTriggerRef
 void profileTriggerRef
 void thinkingTriggerRef
 void speedTriggerRef
 const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
+const mobileHeader = useMobileHeaderSlot(() => ui.isCompactLayout && paneVisible.value && !ui.isSessionSwitcherOpen)
+const mobileHeaderTitle = computed(() =>
+  unref(isBot)
+    ? String(unref(botName) || '')
+    : String(unref(sessionTitle) || (chat.selectedSessionId ? `Session ${chat.selectedSessionId}` : t('nav.chat'))),
+)
+const mobileHeaderSubtitle = computed(() => {
+  const parts: string[] = []
+  const phase = String(unref(currentPhase) || '')
+  if (phase && phase !== 'idle') parts.push(phase)
+  if (!unref(isBot)) {
+    const dirLabel = compactPathLabel(unref(sessionDirectory))
+    if (dirLabel) parts.push(dirLabel)
+  }
+  return parts.join(' · ')
+})
 </script>
 
 <template>
   <section ref="pageRef" class="h-full min-h-0 flex flex-col overflow-hidden relative">
+    <Teleport v-if="mobileHeader.titleTarget.value" :to="mobileHeader.titleTarget.value">
+      <div class="min-w-0">
+        <div class="flex items-center gap-1.5 truncate text-[13px] font-semibold leading-tight">
+          <BotAvatar v-if="isBot" :name="botName" :avatar="botAvatar" size="xs" data-testid="bot-header-avatar" />
+          <span v-if="isBot" data-testid="bot-name" class="truncate">{{ botName }}</span>
+          <span v-else class="truncate">{{ mobileHeaderTitle }}</span>
+        </div>
+        <div v-if="mobileHeaderSubtitle" class="truncate font-mono text-[10px] leading-3 text-muted-foreground">
+          {{ mobileHeaderSubtitle }}
+        </div>
+      </div>
+    </Teleport>
+
+    <Teleport v-if="mobileHeader.actionsTarget.value && isBot" :to="mobileHeader.actionsTarget.value">
+      <IconButton
+        data-testid="bot-settings"
+        size="sm"
+        class="h-8 w-8 shrink-0"
+        :tooltip="String(t('bot.settings'))"
+        :aria-label="String(t('bot.settings'))"
+        :is-touch-pointer="ui.isTouchPointer"
+        @click="openBotEditor"
+      >
+        <RiEditLine class="h-4 w-4" />
+      </IconButton>
+    </Teleport>
+
     <VerticalSplitPane
       :model-value="splitHeight"
       :collapse-top="composerSplitTopCollapsed"
-      @update:model-value="handleComposerResize($event - extraHeight)"
+      @update:model-value="handleComposerResize"
       @dblclick="resetComposerHeight"
       :min-height="splitMinHeight"
       :max-height="splitMaxHeight"
@@ -461,8 +510,11 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
     >
       <template #top>
         <div class="relative flex h-full min-h-0 flex-col" data-vim-chat-surface="true">
-          <header class="shrink-0 border-b border-border/70 bg-background/92 backdrop-blur">
-            <div class="chat-message-column flex min-h-10 items-center gap-3 py-1">
+          <header
+            v-if="!mobileHeader.active.value || transcriptSearchOpen"
+            class="shrink-0 border-b border-border/70 bg-background/92 backdrop-blur"
+          >
+            <div v-if="!mobileHeader.active.value" class="chat-message-column flex min-h-10 items-center gap-3 py-1">
               <div class="min-w-0 flex-1">
                 <div class="flex items-center gap-2 truncate text-sm font-semibold">
                   <BotAvatar
@@ -484,16 +536,6 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
               </div>
               <div class="flex shrink-0 items-center gap-2 font-mono text-[10px] text-muted-foreground">
                 <span v-if="currentPhase !== 'idle'">{{ currentPhase }}</span>
-                <IconButton
-                  v-if="chat.selectedSessionId"
-                  class="h-8 w-8"
-                  :class="browserRequestId ? 'bg-primary/10 text-primary' : ''"
-                  :tooltip="browserRequestId ? browserText('requested') : browserText('browser')"
-                  :aria-label="browserRequestId ? browserText('requested') : browserText('browser')"
-                  data-testid="open-session-browser"
-                  @click="showBrowser()"
-                  ><RiGlobalLine class="h-4 w-4"
-                /></IconButton>
                 <template v-if="transcriptVimEnabled">
                   <span v-if="transcriptVimCommandLabel" class="text-foreground">{{ transcriptVimCommandLabel }}</span>
                   <span
@@ -525,32 +567,13 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
                     ><RiFolder6Line class="h-4 w-4"
                   /></IconButton>
                 </template>
-                <IconButton
-                  v-if="chat.selectedSessionId"
-                  class="h-6 w-6"
-                  :tooltip="t('chat.page.transcriptSearch.open')"
-                  :is-touch-pointer="ui.isTouchPointer"
-                  :aria-label="t('chat.page.transcriptSearch.open')"
-                  @click="openTranscriptSearch(true)"
-                >
-                  <RiSearchLine class="h-3.5 w-3.5" />
-                </IconButton>
               </div>
             </div>
 
-            <TranscriptKeyboardToolbar
-              v-if="chat.selectedSessionId && !transcriptVimEnabled && (!isBot || chat.messages.length)"
-              :root="pageRef"
-              :has-older="!chat.selectedHistory.exhausted"
-              :load-older="ctx.loadOlderHistory"
-              :copy-message="copyKeyboardMessage"
-              :search="() => openTranscriptSearch(true)"
-              :input="() => getComposerInput(composerRef)?.focus()"
-            />
-
             <div
               v-if="transcriptSearchOpen"
-              class="chat-message-column flex items-center gap-2 border-t border-border/50 py-1.5"
+              class="chat-message-column flex items-center gap-2 py-1.5"
+              :class="{ 'border-t border-border/50': !mobileHeader.active.value }"
             >
               <RiSearchLine class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
               <span v-if="transcriptVimEnabled" class="font-mono text-xs text-primary">{{
@@ -596,6 +619,16 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
               </button>
             </div>
           </header>
+
+          <TranscriptKeyboardToolbar
+            v-if="chat.selectedSessionId && !transcriptVimEnabled && (!isBot || chat.messages.length)"
+            :root="pageRef"
+            :has-older="!chat.selectedHistory.exhausted"
+            :load-older="ctx.loadOlderHistory"
+            :copy-message="copyKeyboardMessage"
+            :search="() => openTranscriptSearch(true)"
+            :input="() => getComposerInput(composerRef)?.focus()"
+          />
 
           <div class="relative min-h-0 flex-1">
             <div
@@ -893,6 +926,7 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
                       :execution-ready="Boolean(chat.selectedSessionExecution)"
                       :model-chip-text-class="modelChipTextClass"
                       :mode-chip-text-class="modeChipTextClass"
+                      :guard-option-change="ctx.guardAcpOptionChange"
                     />
                     <button
                       v-else
@@ -983,7 +1017,10 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
                         :open="contextUsageOpen"
                         :busy="currentPhase === 'busy'"
                         :context-only="Boolean(externalAgentLabel)"
+                        :can-compact="ctx.canCompactSession.value"
+                        :compacting="ctx.compactingSession.value"
                         @update:open="contextUsageOpen = $event"
+                        @compact="ctx.handleCompactCurrentSession"
                       />
                     </template>
                     <template v-if="composerStatusExtra">
@@ -1185,6 +1222,31 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
                       <!-- Region 3: Stop & Send Actions -->
                       <div class="flex-none flex items-center gap-1.5">
                         <button
+                          v-if="
+                            ctx.composerCompactionChip.value.visible &&
+                            !ctx.canSteerExternalAgent.value &&
+                            currentPhase === 'idle'
+                          "
+                          type="button"
+                          data-oc-keyboard-tap="blur"
+                          class="inline-flex h-8 max-w-[13rem] items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          :class="
+                            ctx.compactBeforeNextSend.value
+                              ? 'border-primary/50 bg-primary/10 text-primary hover:bg-primary/15'
+                              : 'border-amber-500/40 bg-amber-500/10 text-amber-700 hover:bg-amber-500/15 dark:text-amber-300'
+                          "
+                          :title="ctx.composerCompactionChipTooltip.value"
+                          :aria-label="ctx.composerCompactionChipTooltip.value"
+                          :aria-pressed="ctx.compactBeforeNextSend.value"
+                          :disabled="sending || ctx.compactingSession.value"
+                          @mousedown.prevent
+                          @click="ctx.toggleCompactBeforeNextSend"
+                        >
+                          <RiCheckLine v-if="ctx.compactBeforeNextSend.value" class="h-3.5 w-3.5 shrink-0" />
+                          <RiSparklingLine v-else class="h-3.5 w-3.5 shrink-0" />
+                          <span class="truncate">{{ ctx.composerCompactionChipLabel.value }}</span>
+                        </button>
+                        <button
                           v-if="ctx.canSteerExternalAgent.value"
                           type="button"
                           class="inline-flex h-8 items-center gap-1 rounded-md border border-primary/40 bg-primary/10 px-2.5 text-xs font-medium text-primary transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -1303,6 +1365,8 @@ const openMobileSidebar = () => ui.setSessionSwitcherOpen(true)
   overflow-anchor: none;
   /* Avoid width reflow when the vertical scrollbar appears. */
   scrollbar-gutter: stable;
+  /* Contain vertical overscroll so scrolling to the top does not trigger mobile pull-to-refresh. */
+  overscroll-behavior-y: contain;
 }
 
 /* List motion (subtle reveal). */

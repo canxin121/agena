@@ -70,13 +70,18 @@
     -webkit-app-region: drag;
   }
 
+  html {
+    @apply h-full w-full overflow-hidden;
+    overscroll-behavior-y: none;
+  }
+
   body {
     @apply antialiased bg-background text-foreground h-full overflow-hidden m-0 p-0 font-sans;
+    overscroll-behavior-y: none;
     font-size: var(--base-font-size, 14px);
     line-height: 1.5;
   }
 
-  html,
   #app {
     @apply h-full w-full;
   }
@@ -307,6 +312,9 @@
     word-break: break-all;
     overflow-wrap: anywhere;
   }
+  .prose :where(a[data-oc-resource-href]) {
+    @apply cursor-pointer;
+  }
 
   /* Inline code (but not fenced blocks). */
   .prose :where(:not(pre) > code) {
@@ -331,6 +339,52 @@
   }
   .prose :where(li)::marker {
     color: oklch(var(--muted-foreground));
+  }
+  .prose :where(ul.oc-md-task-list, ol.oc-md-task-list) {
+    list-style-type: none;
+    padding-left: 0.25rem;
+  }
+  .prose :where(li.oc-md-task-item) {
+    list-style-type: none;
+  }
+  .prose :where(.oc-md-task-checkbox) {
+    vertical-align: middle;
+    margin-right: 0.45rem;
+    accent-color: oklch(var(--primary));
+    pointer-events: none;
+  }
+  .prose :where(blockquote.oc-md-alert) {
+    @apply rounded-md border-l-4 px-3 py-2 not-italic;
+    background: oklch(var(--muted) / 0.25);
+    border-left-color: oklch(var(--primary));
+  }
+  .prose :where(blockquote.oc-md-alert) > :where(.oc-md-alert__title) {
+    @apply font-semibold text-xs uppercase tracking-wide mb-1;
+    color: oklch(var(--primary));
+  }
+  .prose :where(blockquote.oc-md-alert--tip) {
+    border-left-color: oklch(0.68 0.16 150);
+  }
+  .prose :where(blockquote.oc-md-alert--tip) > :where(.oc-md-alert__title) {
+    color: oklch(0.68 0.16 150);
+  }
+  .prose :where(blockquote.oc-md-alert--important) {
+    border-left-color: oklch(0.66 0.17 295);
+  }
+  .prose :where(blockquote.oc-md-alert--important) > :where(.oc-md-alert__title) {
+    color: oklch(0.66 0.17 295);
+  }
+  .prose :where(blockquote.oc-md-alert--warning) {
+    border-left-color: oklch(0.75 0.16 75);
+  }
+  .prose :where(blockquote.oc-md-alert--warning) > :where(.oc-md-alert__title) {
+    color: oklch(0.75 0.16 75);
+  }
+  .prose :where(blockquote.oc-md-alert--caution) {
+    border-left-color: oklch(var(--destructive));
+  }
+  .prose :where(blockquote.oc-md-alert--caution) > :where(.oc-md-alert__title) {
+    color: oklch(var(--destructive));
   }
 
   /* Code blocks */

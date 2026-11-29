@@ -185,6 +185,7 @@ export function useChatComposerLayout(opts: {
   )
 
   function persistUserHeight(h: number) {
+    if (!Number.isFinite(h) || h <= 0) return
     try {
       localStorage.setItem(STORAGE_COMPOSER_USER_HEIGHT, String(Math.round(h)))
     } catch {}
@@ -192,7 +193,7 @@ export function useChatComposerLayout(opts: {
 
   // Called when VerticalSplitPane updates the size (dragging)
   function handleComposerResize(newHeight: number) {
-    if (ui.isCompactLayout) return
+    if (ui.isCompactLayout || !Number.isFinite(newHeight)) return
 
     // If we are dragging, we update the target height immediately
     const maxHeight = regularComposerMaxHeight()

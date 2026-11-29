@@ -18,6 +18,7 @@ import type { SseClient, SseClientStats } from '@/lib/sse'
 import { subscribeAppBroadcast } from '@/lib/appBroadcast'
 import { installKeyboardInsets } from '@/lib/keyboardInsets'
 import { installKeyboardTapFix } from '@/lib/keyboardTapFix'
+import { installMobileOverscrollGuard } from '@/lib/mobileOverscrollGuard'
 import { installKeyboardShortcuts } from '@/app/runtime/installKeyboardShortcuts'
 import { readConversationSessionId } from '@/app/navigation/sessionQuery'
 
@@ -44,6 +45,7 @@ export function useAppRuntime() {
   let cleanupKeyboard: (() => void) | null = null
   let cleanupShortcuts: (() => void) | null = null
   let cleanupKeyboardTapFix: (() => void) | null = null
+  let cleanupMobileOverscrollGuard: (() => void) | null = null
   let cleanupBroadcast: (() => void) | null = null
   let cleanupResourceSync: (() => void) | null = null
   let sseDebugTimer: number | null = null
@@ -276,6 +278,7 @@ export function useAppRuntime() {
     cleanupKeyboard = installKeyboardInsets({ enabled: true })
     cleanupShortcuts = installKeyboardShortcuts()
     cleanupKeyboardTapFix = installKeyboardTapFix({ enabled: true })
+    cleanupMobileOverscrollGuard = installMobileOverscrollGuard({ enabled: true })
 
     await Promise.all([health.refresh().catch(() => {}), settings.refresh().catch(() => {})])
 
@@ -403,6 +406,8 @@ export function useAppRuntime() {
     cleanupShortcuts = null
     cleanupKeyboardTapFix?.()
     cleanupKeyboardTapFix = null
+    cleanupMobileOverscrollGuard?.()
+    cleanupMobileOverscrollGuard = null
     if (sseDebugTimer !== null) {
       window.clearInterval(sseDebugTimer)
       sseDebugTimer = null

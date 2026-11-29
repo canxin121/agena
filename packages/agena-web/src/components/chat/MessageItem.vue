@@ -208,10 +208,6 @@ function foldError(fold: MessageFold | null): string {
   return (key && props.foldErrorByKey?.[key]) || ''
 }
 
-function selected(key: string): boolean {
-  return props.isNodeSelected?.(key) === true
-}
-
 function searchMatch(key: string): boolean {
   return props.isNodeSearchMatch?.(key) === true
 }
@@ -359,10 +355,7 @@ function handlePartControlsKeydown(event: KeyboardEvent) {
     :id="`${pane?.windowId.value || 'page'}-msg-${messageId}`"
     class="group/message relative min-w-0 scroll-mt-16 rounded-lg px-1 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     style="content-visibility: auto; contain-intrinsic-size: auto 120px"
-    :class="[
-      selected(messageNodeKey) ? 'bg-primary/10' : '',
-      searchMatch(messageNodeKey) ? 'ring-1 ring-inset ring-amber-400/55' : '',
-    ]"
+    :class="[searchMatch(messageNodeKey) ? 'ring-1 ring-inset ring-amber-400/55' : '']"
     data-transcript-node="message"
     :data-transcript-key="messageNodeKey"
     :data-message-id="messageId"
@@ -523,10 +516,7 @@ function handlePartControlsKeydown(event: KeyboardEvent) {
         v-for="row in transcriptRows"
         :key="row.key"
         class="min-w-0 scroll-mt-20 rounded-md px-1"
-        :class="[
-          selected(row.key) ? 'bg-primary/10' : '',
-          searchMatch(row.key) ? 'ring-1 ring-inset ring-amber-400/55' : '',
-        ]"
+        :class="[searchMatch(row.key) ? 'ring-1 ring-inset ring-amber-400/55' : '']"
         data-transcript-node="part"
         :data-transcript-key="row.key"
         :data-message-id="messageId"

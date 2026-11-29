@@ -26,6 +26,8 @@ import Skeleton from '@/components/ui/Skeleton.vue'
 import type { OptionMenuGroup, OptionMenuItem } from '@/components/ui/optionMenu.types'
 import { buildUnifiedDiffModel, resolveInitialTopLineFromTextPair } from '@/features/git/diff/unifiedDiff'
 import { formatDateTimeYMDHM, formatDateYMDShort2DigitYear } from '@/i18n/intl'
+import { useWorkspacePaneContext } from '@/app/workspace/workspacePaneContext'
+import { useMobileHeaderSlot } from '@/layout/mobileHeaderHost'
 import { useUiStore, type ImageViewerItem } from '@/stores/ui'
 
 import { isImagePath, isMermaidPath } from '../fileKinds'
@@ -165,12 +167,36 @@ const shouldShowHeaderBackButton = computed(
   () => Boolean(props.showHeaderBackButton) || (props.isCompactLayout && showMobileViewer.value),
 )
 const showHeaderTitle = computed(() => props.hideHeaderTitle !== true)
+const workspacePane = useWorkspacePaneContext()
+const paneVisible = computed(() => workspacePane?.isVisible.value ?? true)
+const mobileHeader = useMobileHeaderSlot(
+  () =>
+    props.isCompactLayout &&
+    !props.showHeaderBackButton &&
+    paneVisible.value &&
+    !ui.isSessionSwitcherOpen &&
+    Boolean(props.selectedFile),
+)
+const showLocalViewerHeader = computed(() => {
+  if (mobileHeader.active.value) return false
+  if (props.isCompactLayout && !props.selectedFile && !props.showHeaderBackButton) return false
+  return true
+})
 
 const viewMenuGroups = computed<OptionMenuGroup[]>(() => [
   {
     id: 'view-options',
     title: t('files.viewer.viewMenu.groupTitle'),
     items: [
+      ...(props.isCompactLayout && supportsSourceEditor.value && props.displayedContent
+        ? [
+            {
+              id: 'copy-contents',
+              label: t('files.viewer.actions.copyContents'),
+              icon: RiClipboardLine,
+            },
+          ]
+        : []),
       {
         id: 'toggle-blame',
         label: props.blameEnabled ? t('files.viewer.viewMenu.blame.disable') : t('files.viewer.viewMenu.blame.enable'),
@@ -255,6 +281,10 @@ function openImageViewerFromFilePreview() {
 
 function runViewMenuAction(item: OptionMenuItem) {
   if (item.disabled) return
+  if (item.id === 'copy-contents') {
+    void props.copyToClipboard(props.displayedContent)
+    return
+  }
   if (item.id === 'toggle-blame') {
     void props.toggleBlame()
     return
@@ -1160,7 +1190,101 @@ function handleHeaderBackClick() {
 
 <template>
   <section class="flex min-h-0 h-full flex-col overflow-hidden bg-background">
-    <div class="flex min-w-0 items-center gap-2 border-b border-border/40 px-3 py-2">
+    <Teleport v-if="mobileHeader.titleTarget.value" :to="mobileHeader.titleTarget.value">
+      <div class="flex min-w-0 items-center gap-1.5">
+        <div class="truncate text-[13px] font-semibold leading-tight">
+          {{ selectedFile?.name || t('files.viewer.title.selectFile') }}
+        </div>
+        <span v-if="dirty" class="inline-flex h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" aria-hidden="true" />
+      </div>
+    </Teleport>
+
+    <Teleport v-if="mobileHeader.actionsTarget.value" :to="mobileHeader.actionsTarget.value">
+      <IconButton
+        v-if="supportsSourceEditor && canEdit && !autoSaveEnabled && dirty"
+        variant="ghost"
+        size="sm"
+        class="h-8 w-8 shrink-0"
+        :tooltip="t('files.viewer.save.titleDirty')"
+        :is-touch-pointer="isTouchPointer"
+        :disabled="isSaving"
+        :title="t('files.viewer.save.titleDirty')"
+        @click="() => save()"
+      >
+        <RiLoader4Line v-if="isSaving" class="h-4 w-4 animate-spin" />
+        <RiSave3Line v-else class="h-4 w-4" />
+      </IconButton>
+      <IconButton
+        v-if="selectedFile"
+        variant="ghost"
+        size="sm"
+        class="h-8 w-8 shrink-0"
+        :tooltip="
+          isRefreshingFile ? t('files.viewer.actions.refreshingContents') : t('files.viewer.actions.refreshContents')
+        "
+        :is-touch-pointer="isTouchPointer"
+        :disabled="fileLoading || isRefreshingFile"
+        :title="
+          isRefreshingFile ? t('files.viewer.actions.refreshingContents') : t('files.viewer.actions.refreshContents')
+        "
+        @click="() => refreshFile()"
+      >
+        <RiLoader4Line v-if="isRefreshingFile" class="h-4 w-4 animate-spin" />
+        <RiRefreshLine v-else class="h-4 w-4" />
+      </IconButton>
+      <IconButton
+        v-if="canShowViewMenu"
+        variant="ghost"
+        size="sm"
+        class="h-8 w-8 shrink-0"
+        :class="viewMenuOpen ? 'bg-secondary/60 text-foreground' : ''"
+        :tooltip="t('files.viewer.viewMenu.title')"
+        :is-touch-pointer="isTouchPointer"
+        :title="t('files.viewer.viewMenu.title')"
+        :aria-label="t('files.viewer.viewMenu.title')"
+        @mousedown.prevent
+        @click.stop="toggleViewMenu"
+      >
+        <RiMore2Line class="h-4 w-4" />
+      </IconButton>
+    </Teleport>
+
+    <OptionMenu
+      :open="viewMenuOpen"
+      :query="viewMenuQuery"
+      :groups="viewMenuGroups"
+      :title="t('files.viewer.viewMenu.title')"
+      :mobile-title="t('files.viewer.viewMenu.title')"
+      :searchable="true"
+      :is-compact-touch="isMobileFormFactor"
+      desktop-placement="bottom-end"
+      :desktop-fixed="true"
+      :desktop-anchor-el="viewMenuAnchorEl"
+      filter-mode="internal"
+      @update:open="
+        (v) => {
+          void setViewMenuOpen(v)
+        }
+      "
+      @update:query="(v) => (viewMenuQuery = v)"
+      @select="runViewMenuAction"
+    />
+
+    <div
+      v-if="mobileHeader.active.value && viewerMode === 'markdown'"
+      class="flex shrink-0 items-center justify-center border-b border-border/40 px-2 py-1"
+    >
+      <SegmentedControl class="grid-cols-2 max-w-[220px]">
+        <SegmentedButton :active="markdownViewMode === 'source'" size="xs" @click="markdownViewMode = 'source'">
+          {{ t('files.viewer.markdown.mode.source') }}
+        </SegmentedButton>
+        <SegmentedButton :active="markdownViewMode === 'preview'" size="xs" @click="markdownViewMode = 'preview'">
+          {{ t('files.viewer.markdown.mode.preview') }}
+        </SegmentedButton>
+      </SegmentedControl>
+    </div>
+
+    <div v-if="showLocalViewerHeader" class="flex min-w-0 items-center gap-2 border-b border-border/40 px-3 py-2">
       <IconButton
         v-if="shouldShowHeaderBackButton"
         size="lg"
@@ -1193,27 +1317,6 @@ function handleHeaderBackClick() {
           </SegmentedButton>
         </SegmentedControl>
       </div>
-
-      <OptionMenu
-        :open="viewMenuOpen"
-        :query="viewMenuQuery"
-        :groups="viewMenuGroups"
-        :title="t('files.viewer.viewMenu.title')"
-        :mobile-title="t('files.viewer.viewMenu.title')"
-        :searchable="true"
-        :is-compact-touch="isMobileFormFactor"
-        desktop-placement="bottom-end"
-        :desktop-fixed="true"
-        :desktop-anchor-el="viewMenuAnchorEl"
-        filter-mode="internal"
-        @update:open="
-          (v) => {
-            void setViewMenuOpen(v)
-          }
-        "
-        @update:query="(v) => (viewMenuQuery = v)"
-        @select="runViewMenuAction"
-      />
 
       <div class="flex items-center gap-1">
         <IconButton

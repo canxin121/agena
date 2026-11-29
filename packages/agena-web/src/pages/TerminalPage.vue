@@ -34,6 +34,8 @@ import { useUnifiedMultiSelect } from '@/composables/useUnifiedMultiSelect'
 import { consumeTrustedTerminalHandoffPayload, type TerminalHandoffTarget } from '@/lib/terminalHandoff'
 import { getLocalString, removeLocalKey, setLocalString } from '@/lib/persist'
 import { localStorageKeys } from '@/lib/persistence/storageKeys'
+import { useWorkspacePaneContext } from '@/app/workspace/workspacePaneContext'
+import { useMobileHeaderSlot } from '@/layout/mobileHeaderHost'
 import { ApiError } from '@/lib/api'
 import { connectSse } from '@/lib/sse'
 import {
@@ -224,7 +226,17 @@ function hydratePendingSendFromQuery() {
 }
 
 const isEmbeddedWorkspacePane = computed(() => isEmbeddedWorkspacePaneContext(route.query))
+const workspacePane = useWorkspacePaneContext()
+const paneVisible = computed(() => workspacePane?.isVisible.value ?? true)
 const sessionId = ref<string | null>(null)
+const mobileHeader = useMobileHeaderSlot(
+  () =>
+    ui.isCompactLayout &&
+    !isEmbeddedWorkspacePane.value &&
+    paneVisible.value &&
+    !ui.isSessionSwitcherOpen &&
+    Boolean(sessionId.value),
+)
 const sessionList = ref<string[]>([])
 const sessionMetaById = ref<Record<string, TerminalSessionMeta>>({})
 const streamSeqById = ref<Record<string, number>>({})
@@ -2072,8 +2084,13 @@ onBeforeUnmount(() => {
           />
         </div>
 
-        <div class="flex-1 min-h-0 overflow-x-hidden overflow-y-auto">
-          <div v-keyboard-collection role="group" :aria-label="t('terminal.sidebar.title')" class="space-y-1 pb-1 pl-2.5 pr-1">
+        <div class="flex-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-y-contain">
+          <div
+            v-keyboard-collection
+            role="group"
+            :aria-label="t('terminal.sidebar.title')"
+            class="space-y-1 pb-1 pl-2.5 pr-1"
+          >
             <div v-if="!visibleSidebarSessions.length" class="px-2 py-6 text-center text-muted-foreground">
               <div class="typography-ui-label font-semibold">{{ t('terminal.sidebar.emptyTitle') }}</div>
               <div class="typography-meta mt-1">{{ t('terminal.sidebar.emptyHint') }}</div>
@@ -2083,11 +2100,20 @@ onBeforeUnmount(() => {
               <ListItemFrame
                 :data-keyboard-item="item.id"
                 :data-keyboard-label="sidebarSessionLabel(item)"
-                :data-keyboard-selected="String(terminalMultiSelect.enabled.value ? terminalMultiSelect.isSelected(item.id) : sessionId === item.id)"
+                :data-keyboard-selected="
+                  String(
+                    terminalMultiSelect.enabled.value ? terminalMultiSelect.isSelected(item.id) : sessionId === item.id,
+                  )
+                "
                 :data-keyboard-multiselect="String(terminalMultiSelect.enabled.value)"
                 :primary-attrs="{
-                  'aria-pressed': terminalMultiSelect.enabled.value ? terminalMultiSelect.isSelected(item.id) : undefined,
-                  'aria-current': !terminalMultiSelect.enabled.value && sessionId === item.id && !isSessionRenaming(item.id) ? 'true' : undefined,
+                  'aria-pressed': terminalMultiSelect.enabled.value
+                    ? terminalMultiSelect.isSelected(item.id)
+                    : undefined,
+                  'aria-current':
+                    !terminalMultiSelect.enabled.value && sessionId === item.id && !isSessionRenaming(item.id)
+                      ? 'true'
+                      : undefined,
                 }"
                 :active="!terminalMultiSelect.enabled.value && sessionId === item.id"
                 :as="isSessionRenaming(item.id) ? 'div' : 'button'"
@@ -2159,7 +2185,9 @@ onBeforeUnmount(() => {
                     />
                   </template>
 
-                  <template v-if="!terminalMultiSelect.enabled.value && !ui.isCompactTouch && !isSessionRenaming(item.id)">
+                  <template
+                    v-if="!terminalMultiSelect.enabled.value && !ui.isCompactTouch && !isSessionRenaming(item.id)"
+                  >
                     <IconButton
                       size="xs"
                       class="text-muted-foreground hover:text-foreground hover:dark:bg-accent/40 hover:bg-primary/6"
@@ -2245,8 +2273,56 @@ onBeforeUnmount(() => {
       />
 
       <template v-else>
+        <Teleport v-if="mobileHeader.titleTarget.value" :to="mobileHeader.titleTarget.value">
+          <div class="truncate text-[13px] font-semibold leading-tight text-foreground" :title="activeSessionName">
+            {{ activeSessionName }}
+          </div>
+        </Teleport>
+
+        <Teleport v-if="mobileHeader.actionsTarget.value" :to="mobileHeader.actionsTarget.value">
+          <ConfirmPopover
+            v-if="connectionToggleMode === 'disconnect'"
+            :title="String(t('terminal.actions.disconnectConfirmTitle'))"
+            :description="String(t('terminal.connection.disconnectDescription'))"
+            :confirm-text="String(t('terminal.actions.disconnect'))"
+            :cancel-text="String(t('common.cancel'))"
+            variant="destructive"
+            :anchor-to-cursor="false"
+            @confirm="toggleConnection"
+          >
+            <IconButton
+              variant="destructive"
+              size="sm"
+              class="h-8 w-8 shrink-0"
+              :disabled="connectionToggleDisabled"
+              :tooltip="connectionToggleLabel"
+              :is-touch-pointer="ui.isTouchPointer"
+              :aria-label="connectionToggleLabel"
+              :title="connectionToggleLabel"
+            >
+              <RiStopCircleLine class="h-4 w-4" />
+            </IconButton>
+          </ConfirmPopover>
+
+          <IconButton
+            v-else
+            variant="outline"
+            size="sm"
+            class="h-8 w-8 shrink-0 border-emerald-500/45 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+            :disabled="connectionToggleDisabled"
+            :tooltip="connectionToggleLabel"
+            :is-touch-pointer="ui.isTouchPointer"
+            :aria-label="connectionToggleLabel"
+            :title="connectionToggleLabel"
+            @click="toggleConnection"
+          >
+            <RiPlugLine class="h-4 w-4" />
+          </IconButton>
+        </Teleport>
+
         <!-- Top bar: active session + connect toggle. -->
         <div
+          v-if="!mobileHeader.active.value"
           class="flex shrink-0 items-center gap-3 border-b border-border/60 bg-background/75 px-4 py-2.5 backdrop-blur"
         >
           <div v-if="!isEmbeddedWorkspacePane" class="min-w-0 flex-1">
@@ -2350,9 +2426,19 @@ onBeforeUnmount(() => {
       :open="sessionCreateOpen || Boolean(sessionRenamingId)"
       :model-value="sessionCreateOpen ? sessionCreateDraft : sessionRenameDraft"
       :title="t(sessionCreateOpen ? 'terminal.dialogs.newTerminal.title' : 'terminal.dialogs.renameTerminal.title')"
-      :description="t(sessionCreateOpen ? 'terminal.emptyState.description' : 'terminal.dialogs.renameTerminal.description')"
+      :description="
+        t(sessionCreateOpen ? 'terminal.emptyState.description' : 'terminal.dialogs.renameTerminal.description')
+      "
       :placeholder="t('terminal.session.namePlaceholder')"
-      :confirm-label="t(sessionCreateOpen ? (sessionCreateBusy ? 'terminal.session.creating' : 'terminal.session.create') : 'common.save')"
+      :confirm-label="
+        t(
+          sessionCreateOpen
+            ? sessionCreateBusy
+              ? 'terminal.session.creating'
+              : 'terminal.session.create'
+            : 'common.save',
+        )
+      "
       :busy="sessionCreateBusy"
       @update:model-value="sessionCreateOpen ? (sessionCreateDraft = $event) : (sessionRenameDraft = $event)"
       @submit="sessionCreateOpen ? saveSessionCreate() : saveSessionRename()"

@@ -8,6 +8,7 @@ Agena 独立完成安装和运行，无需安装 Codex、Claude Code 或 DeepSee
 agena plugin install codex:superpowers
 agena plugin install claude:feature-dev --enable-hooks
 agena plugin install deepseek:@hawk2048/oh-my-dsh
+agena plugin install ./local-node-plugin --js-runtime node
 agena plugin install codex:review@team --marketplace owner/codex-marketplace
 agena plugin install codex:review --package-source owner/review@v1.2.0
 agena plugin install ./local-plugin --enable-hooks
@@ -30,6 +31,7 @@ agena plugin upgrade claude.review-team
 agena plugin upgrade --all
 agena plugin validate ./local-plugin
 agena plugin inspect claude.review-team
+agena plugin runtime claude.review-team node
 agena plugin uninstall claude.review-team
 ```
 
@@ -363,7 +365,7 @@ Agena 读取 `engines.dsh`，缺少时检查 DeepSeek Harness 的 peer 依赖版
 
 Cordis 模块可以由包的 `exports`、patch 内的相对路径或 `dependencies` 中的包名声明。DeepSeek 安装器从同一 npm registry 获取普通依赖和可选依赖，校验 tarball 摘要及包名、版本，然后将依赖与主包一起发布到缓存。支持 npm alias、本地包内已有的 `node_modules` 和不同层级的依赖版本。安装或预览会报告无法获取的依赖。
 
-Agena 统一使用单一嵌入式 JavaScript 引擎（`rquickjs` / QuickJS-NG + `oxc`），在有执行时间和内存上限的隔离运行时中执行 Cordis 模块与 Claude 函数 hooks，支持 `apply`、默认导出的函数和类、数组及对象形式的 `inject`（含 `required` / `optional` 声明与 `optional_unavailable` 降级）以及 `ctx.intercept(serviceName, handler)` 方法拦截。模块可使用 `ctx.commands.register()` 并导入包内或依赖包 `exports` 提供的 ESM。`@deepseek-ai/dsh-llm` 的 `createUserMessage()`、`@deepseek-ai/dsh-commands/brand` 的命令标识构造函数以及 `@deepseek-ai/dsh-agent-teams`（`agentTeams` 协同团队服务，复用会话树共享任务与子代理控制）均可直接使用。`@hawk2048/oh-my-dsh` 安装后可输入 `/deepseek.hawk2048-oh-my-dsh.omd-plan <任务>`。
+Agena 默认使用内置的嵌入式 JavaScript 引擎（`rquickjs` / QuickJS-NG + `oxc`），并支持按单个插件独立切换到本机 `node` 运行时（见下文「双引擎 JavaScript 运行时」），在有执行时间和内存上限的隔离运行时中执行 Cordis 模块与 Claude 函数 hooks，支持 `apply`、默认导出的函数和类、数组及对象形式的 `inject`（含 `required` / `optional` 声明与 `optional_unavailable` 降级）以及 `ctx.intercept(serviceName, handler)` 方法拦截。模块可使用 `ctx.commands.register()` 并导入包内或依赖包 `exports` 提供的 ESM。`@deepseek-ai/dsh-llm` 的 `createUserMessage()`、`@deepseek-ai/dsh-commands/brand` 的命令标识构造函数以及 `@deepseek-ai/dsh-agent-teams`（`agentTeams` 协同团队服务，复用会话树共享任务与子代理控制）均可直接使用。`@hawk2048/oh-my-dsh` 安装后可输入 `/deepseek.hawk2048-oh-my-dsh.omd-plan <任务>`。
 
 含有 `skills` 注入的模块可以使用 `ctx.skills.registerProvider()` 注册提供者，或用 `ctx.skills.register()` 贡献内联技能。Agena 调用提供者的 `list()` 和 `get()`，传入查询工作区的 `cwd`，并按同一包内的 `rank` 处理重名技能。项目会话的技能选择器和模型工具查询与 Cordis 命令和工具共享模块状态，按会话隔离。技能库的工作区查询启动独立模块，适用于尚未选定会话时的浏览。模型通过 `agena.skills.list` 和 `agena.skills.get` 读取允许模型调用的条目。包内目录可用作技能资源目录，文本资源沿用 `agena.skills.read_resource` 的路径权限。URL 和 opaque 资源基准作为提示交给调用者。内置模块支持 `node:url`（含 `pathToFileURL`、`URLSearchParams`）、`node:path`、`node:buffer`（及全局 `Buffer`）、`node:crypto`（`randomUUID`、`randomBytes`、`createHash`、`timingSafeEqual`）、`node:events`（`EventEmitter`）、`node:util`、`node:assert` / `node:assert/strict`、`node:querystring`、`node:os`（受限静态平台信息）、`node:timers` / `node:timers/promises`、`TextEncoder`/`TextDecoder`、`structuredClone`，以及严格遵循 Agena 安全策略的沙盒化系统模块：受会话路径权限与保护路径约束的 `node:fs` / `node:fs/promises`（包内资源走包目录边界快路径）、受网络权限与 SSRF/DNS 钉扎约束的 `node:http` / `node:https`（及活跃执行期的 `fetch` / `Headers` / `Response`）、受 Agena 进程沙盒约束的 `node:child_process`（`execFile`、`exec`、`spawn`）以及仅暴露白名单环境变量的 `node:process`。
 
@@ -466,6 +468,44 @@ Cordis 代码可用 `ctx.jobs.list(owner)` 列出近期任务、用 `get(id, own
 声明 `dsh-tool-subagent` 和 `dsh-tool-subagent-control` 的包可以提供 `subagent`、`subagent_fork`、`list_agents`、`send_message`、`interrupt_agent` 和 `wait_agent`。`modelDiscovery: true` 启用 `list_subagent_models`，可列出当前会话可用的全部提供商、已配置模型及各模型推理档位。`modelSelection: true` 时，模型可以显式填写任意已发现的提供商、模型与推理档位路由。`wait_agent` 等待收件箱输入或用户排队消息，并让出工具并发槽。
 
 `subagent` 的 `maxActiveSubagents` 为整棵树设定并发上限，默认为八个。新委派与向空闲 Cordis 子代理发送收件箱消息（含重启恢复）都遵循该树配额；树配额已满时，空闲子代理的收件箱消息会保持待投递状态，待其他子代理结算释放名额后按投递顺序自动唤醒，`waitForTreeWork()` 会持续等待至所有延迟唤醒的后代一并完成。`capacityOf()` 提供当前调用开始时的树内占用和上限，并计入同次调用发起且尚未结束的委派。Cordis 子代理可以继续委派。`maxDepth` 校验从根会话起的绝对深度，`maxDepth: 0` 拒绝启动，`resolveMaxDepth()` 读取包配置的深度设置。[DeepSeek Harness Subagent Service](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/subagent/subagent)
+
+### 双引擎 JavaScript 运行时（QuickJS / 本机 Node.js）
+
+对于包含 JavaScript / TypeScript 代码的导入插件（Claude 函数 hooks / mods、Claude 与 Cordis workflows，以及 DeepSeek Cordis 模块），Agena 支持 **按单个插件独立选择** 执行引擎，同一会话中不同插件可以并存使用不同引擎：
+
+- **`quickjs`（默认）**：使用 Agena 内置的嵌入式 `rquickjs`（QuickJS-NG）+ `oxc` 引擎，零外部依赖、冷启动快、内存占用低，适合绝大多数纯 JS/TS 插件。
+- **`node`（按需启用本机 Node.js）**：使用本机安装的 Node.js（要求 Node.js 18+，推荐 22.15+/24+）作为隔离的 NDJSON 子进程 worker，完整支持原生 `.node` 扩展、CJS/ESM `node_modules` 解析以及 Node 专属内置模块（如 `node:zlib`、`node:worker_threads`、`node:vm`、`node:net`、`node:tls`、`node:sqlite` 等）。纯配置求值（`!!js`）继续在内置 `rquickjs` 中执行。
+
+配置与切换方式：
+
+```json
+{
+  "plugins": {
+    "host": {
+      "js_runtime": "quickjs",
+      "node_path": "/usr/local/bin/node"
+    },
+    "list": {
+      "claude.light-plugin": {
+        "package": { "kind": "agent_plugin", "path": "./light", "js_runtime": "quickjs" }
+      },
+      "deepseek.native-plugin": {
+        "package": { "kind": "agent_plugin", "path": "./native", "js_runtime": "node" }
+      }
+    }
+  }
+}
+```
+
+- **CLI 安装时指定**：`agena plugin install <来源> --js-runtime node`（或 `quickjs`）。
+- **CLI 查询与热切换**：`agena plugin runtime <插件 ID>` 查看当前生效引擎、宿主默认值、本机检测到的 Node.js 版本与静态兼容性建议；`agena plugin runtime <插件 ID> node` / `quickjs` / `default` 写入实例配置并自动热重载。
+- **Web 界面**：在「插件市场」安装 Agent 插件时可直接选择运行引擎；在「插件管理 → 设置」页可随时查看每个导入插件的生效引擎、本机 Node.js 版本和兼容性提示（当静态扫描发现 `.node` 原生模块或 Node 专属内置模块时会自动建议切换），并一键热切换。
+- **REST API**：`GET /api/v1/plugins/{plugin_id}/js-runtime` 与 `PUT /api/v1/plugins/{plugin_id}/js-runtime`（正文 `{"js_runtime": "quickjs" | "node" | null}`）。
+
+安全边界：
+
+- 与 `enable_hooks: true` 一致，项目级 `.agena/agena.json` **严格禁止** 设置 `plugins.host.js_runtime: "node"`、`plugins.host.node_path` 或任何插件的 `package.js_runtime: "node"`，仅允许在实例级配置中由操作者显式开启。
+- 本机 `node` worker 始终以经过清理的最小环境变量运行，在启用沙盒时包裹在 Agena 操作系统进程沙盒内，且所有 Agena 宿主桥接调用（工具、进程、网络、存储、MCP、子代理等）继续经过 `HostClient` 权限校验。
 
 ## 边界说明
 

@@ -53,8 +53,9 @@ pub use agent_plugin::{
     plugin_settings_secret_name,
 };
 pub use config::{
-    ConfiguredPlugin, HttpAuth, PluginActivationConfig, PluginHostConfig, PluginPackage,
-    PluginPolicyConfig, PluginSignature, PluginsConfig, RestartPolicy, TimeoutsConfig,
+    AgentJsRuntime, ConfiguredPlugin, HttpAuth, PluginActivationConfig, PluginHostConfig,
+    PluginPackage, PluginPolicyConfig, PluginSignature, PluginsConfig, ResolvedJsRuntime,
+    RestartPolicy, TimeoutsConfig,
 };
 pub use effect_scope::{
     PluginEffectDescriptor, PluginEffectDisposeReport, PluginEffectHandle, PluginEffectScope,

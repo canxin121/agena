@@ -255,7 +255,7 @@ impl PluginHost {
                 Arc::clone(&host_handle),
                 &workspace_root,
                 &env_lookup,
-                &config.host.trusted_keys,
+                &config.host,
             )
             .await
             {
@@ -500,7 +500,7 @@ impl PluginHost {
                         Arc::clone(&host_handle),
                         &workspace_root,
                         &env_lookup,
-                        &config.host.trusted_keys,
+                        &config.host,
                     )
                     .await
                     {

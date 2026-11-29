@@ -421,6 +421,7 @@ impl Application {
             dry_run: request.dry_run,
             refresh: request.refresh,
             enable_hooks: options.enable_hooks,
+            js_runtime: options.js_runtime,
             environment: options.environment,
             option_env: options.option_env,
             accept_command: options.accept_command,

@@ -63,6 +63,7 @@ const SCRIPT_TIMEOUT: Duration = Duration::from_secs(1);
 static WORKERS: agena_async::BlockingPool = agena_async::BlockingPool::new(8);
 const MCP_MANAGER: &str = include_str!("deepseek_commands/mcp.js");
 const NODE_BUILTINS: &str = include_str!("deepseek_commands/node_builtins.js");
+const NODE_WORKER: &str = include_str!("deepseek_commands/node_worker.mjs");
 const WORKFLOW_ENGINE: &str = include_str!("deepseek_commands/workflow.js");
 const WORKFLOW_TOOL_MODULE: &str = include_str!("deepseek_commands/tool_workflow.js");
 const JOBS_TOOL_MODULE: &str = include_str!("deepseek_commands/tool_jobs.js");
@@ -855,6 +856,7 @@ pub(super) struct Command {
 
 pub(super) struct Program {
     root: PathBuf,
+    js_runtime: crate::config::ResolvedJsRuntime,
     source: Vec<u8>,
     url: Url,
     config: Vec<u8>,
@@ -924,10 +926,16 @@ pub(super) fn discover(
     root: &Path,
     manifest: &Map<String, Value>,
     rows: &[(String, Yaml)],
+    js_runtime: &crate::config::ResolvedJsRuntime,
     watch: &mut BTreeSet<PathBuf>,
     diagnostics: &mut Vec<String>,
 ) -> Contributions {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now()
+        + if js_runtime.engine == crate::config::AgentJsRuntime::Node {
+            Duration::from_secs(15)
+        } else {
+            Duration::from_secs(2)
+        };
     let mut contributions = Contributions::default();
     let session_events = events::SessionEvents::default();
     let job_controllers = Arc::new(controllers::JobControllers::default());
@@ -936,7 +944,11 @@ pub(super) fn discover(
     let mut skill_names = BTreeSet::new();
     let storage = storage::Config::discover(rows, diagnostics);
     let workflow_config = match workflow::CordisConfig::discover(rows) {
-        Ok(config) => Some(config),
+        Ok(mut config) => {
+            config.root = root.to_path_buf();
+            config.js_runtime = js_runtime.clone();
+            Some(config)
+        }
         Err(error) => {
             diagnostics.push(format!("DeepSeek Harness workflow: {error}"));
             None
@@ -1019,6 +1031,7 @@ pub(super) fn discover(
             }
             let mut program = Program {
                 root: root.to_path_buf(),
+                js_runtime: js_runtime.clone(),
                 source,
                 url,
                 config: serde_json::to_vec(&config).map_err(|error| error.to_string())?,
@@ -1309,8 +1322,13 @@ struct ScriptBudget {
     cancellation: Option<CancellationToken>,
 }
 
+enum VmBackend {
+    QuickJs(Context),
+    Node(Mutex<super::node_runtime::SyncNodeWorker>),
+}
+
 struct Vm {
-    context: Context,
+    backend: VmBackend,
     budget: Arc<Mutex<Option<ScriptBudget>>>,
     package_files: Arc<Mutex<BTreeSet<PathBuf>>>,
     jobs: Arc<jobs::VmJobs>,
@@ -1411,6 +1429,20 @@ impl Program {
         cancellation: Option<CancellationToken>,
         discovery: Option<ModuleDiscovery<'_>>,
     ) -> Result<Vm, String> {
+        self.load_with_sandbox(initial, deadline, cancellation, discovery, None)
+    }
+
+    fn load_with_sandbox(
+        &self,
+        initial: &RuntimeSnapshot,
+        deadline: Instant,
+        cancellation: Option<CancellationToken>,
+        discovery: Option<ModuleDiscovery<'_>>,
+        sandbox_policy: Option<&agena_process::sandbox::SandboxPolicy>,
+    ) -> Result<Vm, String> {
+        if self.js_runtime.engine == crate::config::AgentJsRuntime::Node {
+            return self.load_node(initial, deadline, cancellation, discovery, sandbox_policy);
+        }
         let budget = Arc::new(Mutex::new(None::<ScriptBudget>));
         let interrupt = Arc::clone(&budget);
         let runtime = deepseek_js::create_runtime(move || {
@@ -1435,8 +1467,9 @@ impl Program {
                 paths: paths.clone(),
             },
         );
+        let context = Context::full(&runtime).map_err(|error| error.to_string())?;
         let vm = Vm {
-            context: Context::full(&runtime).map_err(|error| error.to_string())?,
+            backend: VmBackend::QuickJs(context),
             jobs: jobs::VmJobs::new(budget.clone(), self.job_controllers.clone()),
             budget,
             package_files: manifests.clone(),
@@ -1445,7 +1478,10 @@ impl Program {
         };
         let services = Rc::new(RefCell::new(Vec::new()));
         let result = vm.with_budget(deadline, cancellation, || {
-            vm.context.with(|ctx| {
+            let VmBackend::QuickJs(context) = &vm.backend else {
+                unreachable!()
+            };
+            context.with(|ctx| {
                 let error = |error: rquickjs::CaughtError<'_>| error.to_string();
                 deepseek_js::install_module_url(&ctx)?;
                 let node_platform = match std::env::consts::OS {
@@ -1730,6 +1766,111 @@ impl Program {
         result?;
         Ok(vm)
     }
+
+    fn load_node(
+        &self,
+        initial: &RuntimeSnapshot,
+        deadline: Instant,
+        cancellation: Option<CancellationToken>,
+        discovery: Option<ModuleDiscovery<'_>>,
+        sandbox_policy: Option<&agena_process::sandbox::SandboxPolicy>,
+    ) -> Result<Vm, String> {
+        let node = super::node_runtime::resolve_node(self.js_runtime.node_path.as_deref())?;
+        let mut worker = super::node_runtime::SyncNodeWorker::spawn(
+            &node,
+            NODE_WORKER,
+            &self.root,
+            &BTreeMap::new(),
+            sandbox_policy,
+        )?;
+        let mut virtual_modules = Map::new();
+        for (name, source) in [
+            ("@deepseek-ai/dsh-llm", MESSAGE_HELPERS),
+            ("@deepseek-ai/dsh-commands", COMMAND_IDENTITIES),
+            ("@deepseek-ai/dsh-commands/brand", COMMAND_IDENTITIES),
+            ("@deepseek-ai/dsh-tools", tools::MODULE),
+            ("@deepseek-ai/dsh-workflow", "export const WorkflowRunId = id => id;"),
+            ("@deepseek-ai/dsh-workflow/types", "export const WorkflowRunId = id => id;"),
+            ("@deepseek-ai/dsh-jobs", "export const JobId = id => id;"),
+            ("@deepseek-ai/dsh-jobs/brand", "export const JobId = id => id;"),
+            ("@deepseek-ai/dsh-jobs/types", "export const JobId = id => id;"),
+            (storage::HUB, storage::HUB_MODULE),
+            (storage::DOMAIN, storage::DOMAIN_MODULE),
+            ("@deepseek-ai/dsh-skill", skills::EXPORTS),
+            (SUBAGENT, subagents::EXPORTS),
+            (AGENT_TEAMS, teams::EXPORTS),
+        ] {
+            virtual_modules.insert(name.to_owned(), Value::String(source.to_owned()));
+        }
+        let workflow_config_json = self.workflow_config.as_ref().map(|config| {
+            let job_policy = self
+                .jobs_config
+                .as_deref()
+                .map(|jobs| {
+                    json!({
+                        "waitTimeoutMs": jobs.wait_timeout_ms,
+                        "maxWaitTimeoutMs": jobs.max_wait_timeout_ms.min(600_000),
+                    })
+                })
+                .unwrap_or(Value::Null);
+            json!({
+                "providers": subagents::providers(config),
+                "subagentMaxDepth": config.subagent_max_depth,
+                "subagentMaxActive": config.subagent_max_active,
+                "maxTotalAgents": config.max_total_agents,
+                "jobPolicy": job_policy,
+                "providerNames": config.provider_names(),
+            })
+        });
+        let config_value: Value =
+            serde_json::from_slice(&self.config).map_err(|error| error.to_string())?;
+        let source_text = String::from_utf8_lossy(&self.source).into_owned();
+        let effective_deadline = deadline.max(Instant::now() + Duration::from_secs(10));
+        worker.send_json(&json!({
+            "op": "init",
+            "url": self.url.as_str(),
+            "source": source_text,
+            "config": config_value,
+            "initialMcp": initial.mcp,
+            "initialStorage": initial.storage,
+            "storageBinding": self.storage.binding(),
+            "workflowConfig": workflow_config_json,
+            "virtualModules": virtual_modules,
+            "scripts": {
+                "moduleServices": MODULE_SERVICES,
+                "mcpManager": MCP_MANAGER,
+                "skillsService": skills::SERVICE,
+                "promptModule": prompt::MODULE,
+                "subagentsService": subagents::SERVICE,
+                "teamsService": teams::SERVICE,
+                "storageModule": storage::MODULE,
+                "workflowEngine": WORKFLOW_ENGINE,
+            },
+        }))?;
+        let reply = worker.recv_json_until(effective_deadline, cancellation.as_ref())?;
+        if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+            return Err(reply
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Cordis Node.js worker initialization failed")
+                .to_owned());
+        }
+        if let Some(discovery) = discovery
+            && let Some(services_val) = reply.get("services").cloned()
+        {
+            *discovery.services =
+                serde_json::from_value(services_val).map_err(|error| error.to_string())?;
+        }
+        let budget = Arc::new(Mutex::new(None::<ScriptBudget>));
+        Ok(Vm {
+            backend: VmBackend::Node(Mutex::new(worker)),
+            jobs: jobs::VmJobs::new(budget.clone(), self.job_controllers.clone()),
+            budget,
+            package_files: Arc::new(Mutex::new(BTreeSet::new())),
+            keeps_jobs: self.uses_jobs,
+            keeps_subagents: self.uses_subagents,
+        })
+    }
 }
 
 impl Vm {
@@ -1755,17 +1896,33 @@ impl Vm {
     }
 
     fn catalog(&self) -> Result<ModuleCatalog, String> {
-        self.with_budget(Instant::now() + SCRIPT_TIMEOUT, None, || {
-            self.context.with(|ctx| {
-                let error = |error: rquickjs::CaughtError<'_>| error.to_string();
-                let module: Object = ctx
-                    .globals()
-                    .get(MODULE_GLOBAL)
-                    .catch(&ctx)
-                    .map_err(error)?;
-                decode_js(&ctx, module.get("catalog").catch(&ctx).map_err(error)?)
-            })
-        })
+        match &self.backend {
+            VmBackend::QuickJs(context) => self.with_budget(Instant::now() + SCRIPT_TIMEOUT, None, || {
+                context.with(|ctx| {
+                    let error = |error: rquickjs::CaughtError<'_>| error.to_string();
+                    let module: Object = ctx
+                        .globals()
+                        .get(MODULE_GLOBAL)
+                        .catch(&ctx)
+                        .map_err(error)?;
+                    decode_js(&ctx, module.get("catalog").catch(&ctx).map_err(error)?)
+                })
+            }),
+            VmBackend::Node(worker) => {
+                let mut worker = worker.lock().unwrap_or_else(|poison| poison.into_inner());
+                worker.send_json(&json!({ "op": "catalog" }))?;
+                let reply = worker.recv_json_until(Instant::now() + Duration::from_secs(5), None)?;
+                if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+                    return Err(reply
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Cordis Node.js catalog failed")
+                        .to_owned());
+                }
+                let val = reply.get("value").cloned().unwrap_or(Value::Null);
+                serde_json::from_value(val).map_err(|error| error.to_string())
+            }
+        }
     }
 
     fn skill_snapshot(
@@ -1776,21 +1933,42 @@ impl Vm {
         cancellation: Option<CancellationToken>,
         storage: Option<&Value>,
     ) -> Result<skills::Snapshot, String> {
-        let mut observed = self.with_budget(deadline, cancellation, || {
-            self.context.with(|ctx| {
-                let error = |error: rquickjs::CaughtError<'_>| error.to_string();
-                let module: Object = ctx.globals().get(MODULE_GLOBAL).catch(&ctx).map_err(error)?;
-                if let Some(storage) = storage {
-                    Self::refresh_storage(&ctx, &module, storage)?;
+        let mut observed = match &self.backend {
+            VmBackend::QuickJs(context) => self.with_budget(deadline, cancellation, || {
+                context.with(|ctx| {
+                    let error = |error: rquickjs::CaughtError<'_>| error.to_string();
+                    let module: Object = ctx.globals().get(MODULE_GLOBAL).catch(&ctx).map_err(error)?;
+                    if let Some(storage) = storage {
+                        Self::refresh_storage(&ctx, &module, storage)?;
+                    }
+                    let snapshot: Function = module.get("skillSnapshot").catch(&ctx).map_err(error)?;
+                    let options = Object::new(ctx.clone()).catch(&ctx).map_err(error)?;
+                    options.set("cwd", cwd.to_string_lossy().as_ref()).catch(&ctx).map_err(error)?;
+                    let reply: Promise = snapshot.call((options,)).catch(&ctx).map_err(error)?;
+                    let value = reply.finish().catch(&ctx).map_err(error)?;
+                    decode_js::<skills::Snapshot>(&ctx, value)
+                })
+            })?,
+            VmBackend::Node(worker) => {
+                let mut worker = worker.lock().unwrap_or_else(|poison| poison.into_inner());
+                worker.send_json(&json!({
+                    "op": "skill_snapshot",
+                    "cwd": cwd.to_string_lossy(),
+                    "storage": storage,
+                }))?;
+                let effective_deadline = deadline.max(Instant::now() + Duration::from_secs(5));
+                let reply = worker.recv_json_until(effective_deadline, cancellation.as_ref())?;
+                if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+                    return Err(reply
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Cordis Node.js skill snapshot failed")
+                        .to_owned());
                 }
-                let snapshot: Function = module.get("skillSnapshot").catch(&ctx).map_err(error)?;
-                let options = Object::new(ctx.clone()).catch(&ctx).map_err(error)?;
-                options.set("cwd", cwd.to_string_lossy().as_ref()).catch(&ctx).map_err(error)?;
-                let reply: Promise = snapshot.call((options,)).catch(&ctx).map_err(error)?;
-                let value = reply.finish().catch(&ctx).map_err(error)?;
-                decode_js::<skills::Snapshot>(&ctx, value)
-            })
-        })?;
+                let val = reply.get("value").cloned().unwrap_or(Value::Null);
+                serde_json::from_value::<skills::Snapshot>(val).map_err(|error| error.to_string())?
+            }
+        };
         let mut watch = self.package_files.lock().unwrap_or_else(|error| error.into_inner());
         observed.skills.retain_mut(|skill| match skill.validate(root, &mut watch) {
             Ok(()) => true,
@@ -1803,18 +1981,34 @@ impl Vm {
     }
 
     fn storage_startup(&self) -> Result<Vec<storage::RecordMutation>, String> {
-        self.with_budget(Instant::now() + SCRIPT_TIMEOUT, None, || {
-            self.context.with(|ctx| {
-                let error = |error: rquickjs::CaughtError<'_>| error.to_string();
-                let module: Object = ctx
-                    .globals()
-                    .get(MODULE_GLOBAL)
-                    .catch(&ctx)
-                    .map_err(error)?;
-                let startup: Function = module.get("storageStartup").catch(&ctx).map_err(error)?;
-                decode_js(&ctx, startup.call(()).catch(&ctx).map_err(error)?)
-            })
-        })
+        match &self.backend {
+            VmBackend::QuickJs(context) => self.with_budget(Instant::now() + SCRIPT_TIMEOUT, None, || {
+                context.with(|ctx| {
+                    let error = |error: rquickjs::CaughtError<'_>| error.to_string();
+                    let module: Object = ctx
+                        .globals()
+                        .get(MODULE_GLOBAL)
+                        .catch(&ctx)
+                        .map_err(error)?;
+                    let startup: Function = module.get("storageStartup").catch(&ctx).map_err(error)?;
+                    decode_js(&ctx, startup.call(()).catch(&ctx).map_err(error)?)
+                })
+            }),
+            VmBackend::Node(worker) => {
+                let mut worker = worker.lock().unwrap_or_else(|poison| poison.into_inner());
+                worker.send_json(&json!({ "op": "storage_startup" }))?;
+                let reply = worker.recv_json_until(Instant::now() + Duration::from_secs(5), None)?;
+                if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+                    return Err(reply
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Cordis Node.js storage startup failed")
+                        .to_owned());
+                }
+                let val = reply.get("value").cloned().unwrap_or_else(|| json!([]));
+                serde_json::from_value(val).map_err(|error| error.to_string())
+            }
+        }
     }
 
     fn run<T: serde::de::DeserializeOwned>(
@@ -1825,6 +2019,12 @@ impl Vm {
         cancellation: CancellationToken,
         mut exchange: Option<WorkerHostBridge>,
     ) -> Result<Result<T, String>, String> {
+        let context = match &self.backend {
+            VmBackend::QuickJs(context) => context,
+            VmBackend::Node(worker) => {
+                return self.run_node(worker, method, invocation, initial, cancellation, exchange);
+            }
+        };
         let job_foreground = exchange.as_mut().and_then(|bridge| bridge.job_foreground.take());
         let subagents = exchange.as_ref().and_then(|bridge| bridge.subagents.clone());
         let pumps_jobs = job_foreground.is_some();
@@ -1833,7 +2033,7 @@ impl Vm {
             Instant::now() + SCRIPT_TIMEOUT,
             Some(cancellation.clone()),
             || {
-                self.context.with(|ctx| {
+                context.with(|ctx| {
                     let error = |error: rquickjs::CaughtError<'_>| error.to_string();
                     let manager: Object = ctx
                         .globals()
@@ -2004,27 +2204,52 @@ impl Vm {
         cancellation: CancellationToken,
         mut exchange: Option<WorkerHostBridge>,
     ) -> Result<(), String> {
-        self.with_budget(Instant::now() + SCRIPT_TIMEOUT, Some(cancellation.clone()), || {
-            self.context.with(|ctx| {
-                let error = |error: rquickjs::CaughtError<'_>| error.to_string();
-                let manager: Object = ctx.globals().get(MANAGER_GLOBAL).catch(&ctx).map_err(error)?;
-                let module = ctx.globals().get(MODULE_GLOBAL).catch(&ctx).map_err(error)?;
-                if exchange.is_some() {
-                    let enter: Function = manager.get("enterBackground").catch(&ctx).map_err(error)?;
-                    enter.call::<_, ()>(()).catch(&ctx).map_err(error)?;
+        match &self.backend {
+            VmBackend::QuickJs(context) => {
+                self.with_budget(Instant::now() + SCRIPT_TIMEOUT, Some(cancellation.clone()), || {
+                    context.with(|ctx| {
+                        let error = |error: rquickjs::CaughtError<'_>| error.to_string();
+                        let manager: Object = ctx.globals().get(MANAGER_GLOBAL).catch(&ctx).map_err(error)?;
+                        let module = ctx.globals().get(MODULE_GLOBAL).catch(&ctx).map_err(error)?;
+                        if exchange.is_some() {
+                            let enter: Function = manager.get("enterBackground").catch(&ctx).map_err(error)?;
+                            enter.call::<_, ()>(()).catch(&ctx).map_err(error)?;
+                        }
+                        let result = (|| {
+                            Self::settle_subagents(&ctx, &module, runs)?;
+                            self.pump_background_requests(&ctx, &manager, &cancellation, &mut exchange)
+                        })();
+                        if exchange.is_some()
+                            && let Ok(leave) = manager.get::<_, Function>("leaveBackground")
+                        {
+                            let _ = leave.call::<_, ()>(());
+                        }
+                        result
+                    })
+                })
+            }
+            VmBackend::Node(worker) => {
+                let outcomes: Vec<Value> = runs
+                    .take_completed()
+                    .into_iter()
+                    .map(|outcome| serde_json::to_value(outcome).map_err(|e| e.to_string()))
+                    .collect::<Result<_, _>>()?;
+                if outcomes.is_empty() {
+                    return Ok(());
                 }
-                let result = (|| {
-                    Self::settle_subagents(&ctx, &module, runs)?;
-                    self.pump_background_requests(&ctx, &manager, &cancellation, &mut exchange)
-                })();
-                if exchange.is_some()
-                    && let Ok(leave) = manager.get::<_, Function>("leaveBackground")
-                {
-                    let _ = leave.call::<_, ()>(());
-                }
-                result
-            })
-        })
+                self.pump_node_background(
+                    worker,
+                    json!({
+                        "op": "bg_begin",
+                        "kind": "advance_subagents",
+                        "hasExchange": exchange.is_some(),
+                        "subagentOutcomes": outcomes,
+                    }),
+                    cancellation,
+                    exchange,
+                )
+            }
+        }
     }
 
     fn update_status(
@@ -2033,34 +2258,47 @@ impl Vm {
         cancellation: CancellationToken,
         mut exchange: Option<WorkerHostBridge>,
     ) -> Result<(), String> {
-        self.with_budget(
-            Instant::now() + SCRIPT_TIMEOUT,
-            Some(cancellation.clone()),
-            || {
-                self.context.with(|ctx| {
-                    let error = |error: rquickjs::CaughtError<'_>| error.to_string();
-                    let manager: Object = ctx
-                        .globals()
-                        .get(MANAGER_GLOBAL)
-                        .catch(&ctx)
-                        .map_err(error)?;
-                    if exchange.is_some() {
-                        let enter: Function = manager.get("enterBackground").catch(&ctx).map_err(error)?;
-                        enter.call::<_, ()>(()).catch(&ctx).map_err(error)?;
-                    }
-                    let result = (|| {
-                        Self::update_manager(&ctx, &manager, snapshot)?;
-                        self.pump_background_requests(&ctx, &manager, &cancellation, &mut exchange)
-                    })();
-                    if exchange.is_some()
-                        && let Ok(leave) = manager.get::<_, Function>("leaveBackground")
-                    {
-                        let _ = leave.call::<_, ()>(());
-                    }
-                    result
-                })
-            },
-        )
+        match &self.backend {
+            VmBackend::QuickJs(context) => self.with_budget(
+                Instant::now() + SCRIPT_TIMEOUT,
+                Some(cancellation.clone()),
+                || {
+                    context.with(|ctx| {
+                        let error = |error: rquickjs::CaughtError<'_>| error.to_string();
+                        let manager: Object = ctx
+                            .globals()
+                            .get(MANAGER_GLOBAL)
+                            .catch(&ctx)
+                            .map_err(error)?;
+                        if exchange.is_some() {
+                            let enter: Function = manager.get("enterBackground").catch(&ctx).map_err(error)?;
+                            enter.call::<_, ()>(()).catch(&ctx).map_err(error)?;
+                        }
+                        let result = (|| {
+                            Self::update_manager(&ctx, &manager, snapshot)?;
+                            self.pump_background_requests(&ctx, &manager, &cancellation, &mut exchange)
+                        })();
+                        if exchange.is_some()
+                            && let Ok(leave) = manager.get::<_, Function>("leaveBackground")
+                        {
+                            let _ = leave.call::<_, ()>(());
+                        }
+                        result
+                    })
+                },
+            ),
+            VmBackend::Node(worker) => self.pump_node_background(
+                worker,
+                json!({
+                    "op": "bg_begin",
+                    "kind": "update_status",
+                    "hasExchange": exchange.is_some(),
+                    "snapshot": snapshot,
+                }),
+                cancellation,
+                exchange,
+            ),
+        }
     }
 
     fn session_event(
@@ -2069,28 +2307,245 @@ impl Vm {
         cancellation: CancellationToken,
         mut exchange: Option<WorkerHostBridge>,
     ) -> Result<(), String> {
-        self.with_budget(
-            Instant::now() + SCRIPT_TIMEOUT,
-            Some(cancellation.clone()),
-            || self.context.with(|ctx| {
-                let error = |error: rquickjs::CaughtError<'_>| error.to_string();
-                let manager: Object = ctx.globals().get(MANAGER_GLOBAL).catch(&ctx).map_err(error)?;
-                if exchange.is_some() {
-                    let enter: Function = manager.get("enterBackground").catch(&ctx).map_err(error)?;
-                    enter.call::<_, ()>(()).catch(&ctx).map_err(error)?;
+        match &self.backend {
+            VmBackend::QuickJs(context) => self.with_budget(
+                Instant::now() + SCRIPT_TIMEOUT,
+                Some(cancellation.clone()),
+                || context.with(|ctx| {
+                    let error = |error: rquickjs::CaughtError<'_>| error.to_string();
+                    let manager: Object = ctx.globals().get(MANAGER_GLOBAL).catch(&ctx).map_err(error)?;
+                    if exchange.is_some() {
+                        let enter: Function = manager.get("enterBackground").catch(&ctx).map_err(error)?;
+                        enter.call::<_, ()>(()).catch(&ctx).map_err(error)?;
+                    }
+                    let result = (|| {
+                        Self::emit_session_event(&ctx, &manager, event)?;
+                        self.pump_background_requests(&ctx, &manager, &cancellation, &mut exchange)
+                    })();
+                    if exchange.is_some()
+                        && let Ok(leave) = manager.get::<_, Function>("leaveBackground")
+                    {
+                        let _ = leave.call::<_, ()>(());
+                    }
+                    result
+                }),
+            ),
+            VmBackend::Node(worker) => self.pump_node_background(
+                worker,
+                json!({
+                    "op": "bg_begin",
+                    "kind": "session_event",
+                    "hasExchange": exchange.is_some(),
+                    "event": event.wire(),
+                }),
+                cancellation,
+                exchange,
+            ),
+        }
+    }
+
+    fn run_node<T: serde::de::DeserializeOwned>(
+        &self,
+        worker: &Mutex<super::node_runtime::SyncNodeWorker>,
+        method: &'static str,
+        invocation: &[u8],
+        initial: &RuntimeSnapshot,
+        cancellation: CancellationToken,
+        mut exchange: Option<WorkerHostBridge>,
+    ) -> Result<Result<T, String>, String> {
+        let subagents = exchange.as_ref().and_then(|bridge| bridge.subagents.clone());
+        let input: Value =
+            serde_json::from_slice(invocation).map_err(|error| error.to_string())?;
+        let outcomes = |runs: &Option<Arc<subagents::Runs>>| -> Result<Vec<Value>, String> {
+            let Some(runs) = runs else {
+                return Ok(Vec::new());
+            };
+            runs.take_completed()
+                .into_iter()
+                .map(|outcome| serde_json::to_value(outcome).map_err(|e| e.to_string()))
+                .collect()
+        };
+        let mut worker = worker.lock().unwrap_or_else(|poison| poison.into_inner());
+        let node_budget = Duration::from_secs(10);
+        let mut deadline = Instant::now() + node_budget;
+        let now_ms = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64
+        };
+        let wait_subagents = subagents.as_ref().is_some_and(|runs| runs.has_pending());
+        worker.send_json(&json!({
+            "op": "run_begin",
+            "method": method,
+            "input": input,
+            "scope": initial.subagent_scope,
+            "mcp": initial.mcp,
+            "storage": initial.storage,
+            "subagentOutcomes": outcomes(&subagents)?,
+            "allowWait": wait_subagents,
+            "deadline": now_ms() + node_budget.as_millis() as u64,
+        }))?;
+        loop {
+            let reply = worker.recv_json_until(deadline, Some(&cancellation))?;
+            if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+                return Err(reply
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Cordis Node.js invocation failed")
+                    .to_owned());
+            }
+            match reply.get("state").and_then(Value::as_str) {
+                Some("done") => {
+                    let val = reply.get("value").cloned().unwrap_or(Value::Null);
+                    return serde_json::from_value(val)
+                        .map(Ok)
+                        .map_err(|error| error.to_string());
                 }
-                let result = (|| {
-                    Self::emit_session_event(&ctx, &manager, event)?;
-                    self.pump_background_requests(&ctx, &manager, &cancellation, &mut exchange)
-                })();
-                if exchange.is_some()
-                    && let Ok(leave) = manager.get::<_, Function>("leaveBackground")
-                {
-                    let _ = leave.call::<_, ()>(());
+                Some("rejected") => {
+                    let err = reply
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Cordis Node.js rejected")
+                        .to_owned();
+                    return if (self.keeps_jobs || self.keeps_subagents)
+                        && !cancellation.is_cancelled()
+                    {
+                        Ok(Err(err))
+                    } else {
+                        Err(err)
+                    };
                 }
-                result
-            }),
-        )
+                Some("host") => {
+                    let exchange = exchange
+                        .as_mut()
+                        .ok_or("Cordis command is waiting on unavailable host work")?;
+                    let requests: Vec<HostOperation> = serde_json::from_value(
+                        reply.get("requests").cloned().unwrap_or_else(|| json!([])),
+                    )
+                    .map_err(|error| error.to_string())?;
+                    let host_pending = reply
+                        .get("hostPending")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    let wait_subagents =
+                        subagents.as_ref().is_some_and(|runs| runs.has_pending());
+                    let started = Instant::now();
+                    if !requests.is_empty() || wait_subagents {
+                        exchange
+                            .requests
+                            .blocking_send(WorkerBatch {
+                                requests,
+                                jobs: None,
+                                wait_subagents,
+                                host_pending,
+                            })
+                            .map_err(|_| "Cordis host callback has ended")?;
+                    }
+                    let host_reply = exchange
+                        .replies
+                        .blocking_recv()
+                        .ok_or("Cordis host callback has ended")?;
+                    deadline += started.elapsed();
+                    let mut resume = json!({
+                        "op": "run_resume",
+                        "subagentOutcomes": outcomes(&subagents)?,
+                        "allowWait": subagents.as_ref().is_some_and(|runs| runs.has_pending()),
+                        "deadline": now_ms() + deadline.saturating_duration_since(Instant::now()).as_millis() as u64,
+                    });
+                    match host_reply {
+                        WorkerReply::Response(bytes) => {
+                            let val: Value = serde_json::from_slice(&bytes)
+                                .map_err(|error| error.to_string())?;
+                            resume["reply"] = val;
+                        }
+                        WorkerReply::Workflow(event, _slot) => {
+                            resume["event"] = event.wire();
+                        }
+                        WorkerReply::Jobs(_) | WorkerReply::Subagents => {}
+                    }
+                    worker.send_json(&resume)?;
+                }
+                other => {
+                    return Err(format!("unexpected Cordis Node.js state: {other:?}"));
+                }
+            }
+        }
+    }
+
+    fn pump_node_background(
+        &self,
+        worker: &Mutex<super::node_runtime::SyncNodeWorker>,
+        mut begin_msg: Value,
+        cancellation: CancellationToken,
+        mut exchange: Option<WorkerHostBridge>,
+    ) -> Result<(), String> {
+        let mut worker = worker.lock().unwrap_or_else(|poison| poison.into_inner());
+        let bg_budget = Duration::from_secs(5);
+        let mut deadline = Instant::now() + bg_budget;
+        let now_ms = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64
+        };
+        begin_msg["deadline"] = json!(now_ms() + bg_budget.as_millis() as u64);
+        worker.send_json(&begin_msg)?;
+        loop {
+            let reply = worker.recv_json_until(deadline, Some(&cancellation))?;
+            if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+                return Err(reply
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Cordis Node.js background callback failed")
+                    .to_owned());
+            }
+            match reply.get("state").and_then(Value::as_str) {
+                Some("done") => return Ok(()),
+                Some("host") => {
+                    let Some(exchange) = exchange.as_mut() else {
+                        let _ = worker.send_json(&json!({ "op": "bg_end" }));
+                        let _ = worker.recv_json_until(Instant::now() + Duration::from_secs(1), None);
+                        return Ok(());
+                    };
+                    let requests: Vec<HostOperation> = serde_json::from_value(
+                        reply.get("requests").cloned().unwrap_or_else(|| json!([])),
+                    )
+                    .map_err(|error| error.to_string())?;
+                    let started = Instant::now();
+                    if !requests.is_empty() {
+                        exchange
+                            .requests
+                            .blocking_send(WorkerBatch {
+                                requests,
+                                jobs: None,
+                                wait_subagents: false,
+                                host_pending: true,
+                            })
+                            .map_err(|_| "Cordis background host callback ended")?;
+                    }
+                    let host_reply = exchange
+                        .replies
+                        .blocking_recv()
+                        .ok_or("Cordis background host callback ended")?;
+                    deadline += started.elapsed();
+                    let mut resume = json!({
+                        "op": "bg_resume",
+                        "hasExchange": true,
+                        "deadline": now_ms() + deadline.saturating_duration_since(Instant::now()).as_millis() as u64,
+                    });
+                    if let WorkerReply::Response(bytes) = host_reply {
+                        let val: Value =
+                            serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+                        resume["reply"] = val;
+                    }
+                    worker.send_json(&resume)?;
+                }
+                other => {
+                    return Err(format!("unexpected Cordis Node.js background state: {other:?}"));
+                }
+            }
+        }
     }
 
     fn emit_session_event<'js>(

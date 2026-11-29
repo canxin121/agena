@@ -17,6 +17,7 @@ mod markdown;
 mod mcp;
 mod mcp_bundle;
 mod memvault;
+pub mod node_runtime;
 pub(crate) mod tasks;
 #[cfg(test)]
 mod tests;
@@ -39,6 +40,7 @@ use serde_json::{Map, Value};
 pub use codex_apps::CodexAppConnector;
 pub use compatibility::{
     AgentPluginCompatibility, CordisDependency, CordisService, CordisServiceStatus,
+    detect_node_runtime_reasons,
 };
 pub use evals::{EvalCase, EvalSuite};
 pub(crate) use hooks::ToolProjection;
@@ -91,6 +93,7 @@ impl AgentPluginFormat {
 pub struct AgentPluginDescriptor {
     pub root: PathBuf,
     pub format: AgentPluginFormat,
+    pub js_runtime: crate::config::ResolvedJsRuntime,
     pub name: String,
     pub version: Option<String>,
     pub default_enabled: bool,
@@ -390,6 +393,29 @@ pub(crate) fn load_agent_plugin_config_with_settings(
     load_hook_modules: bool,
     ecosystem: Option<agena_plugin_sdk::configuration::AgentPluginEcosystem>,
 ) -> Result<AgentPluginDescriptor, String> {
+    load_agent_plugin_config_with_runtime(
+        path,
+        plugin_key,
+        persisted_settings,
+        environment,
+        user_config_env,
+        load_hook_modules,
+        ecosystem,
+        crate::config::ResolvedJsRuntime::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_agent_plugin_config_with_runtime(
+    path: &Path,
+    plugin_key: Option<&PluginKey>,
+    persisted_settings: &Value,
+    environment: &[String],
+    user_config_env: &BTreeMap<String, String>,
+    load_hook_modules: bool,
+    ecosystem: Option<agena_plugin_sdk::configuration::AgentPluginEcosystem>,
+    js_runtime: crate::config::ResolvedJsRuntime,
+) -> Result<AgentPluginDescriptor, String> {
     let metadata = std::fs::metadata(path)
         .map_err(|error| format!("cannot inspect the plugin directory: {error}"))?;
     if !metadata.is_dir() {
@@ -429,6 +455,7 @@ pub(crate) fn load_agent_plugin_config_with_settings(
         &root,
         &manifest.document,
         &deepseek_rows,
+        &js_runtime,
         &mut watch_paths,
         &mut diagnostics,
     );
@@ -528,6 +555,7 @@ pub(crate) fn load_agent_plugin_config_with_settings(
             &root,
             &module_paths,
             options,
+            &js_runtime,
             &mut watch_paths,
             &mut diagnostics,
         );
@@ -555,6 +583,7 @@ pub(crate) fn load_agent_plugin_config_with_settings(
         workflow::discover(
             &root,
             manifest.document.get("workflows"),
+            &js_runtime,
             &mut watch_paths,
             &mut diagnostics,
         )
@@ -624,6 +653,7 @@ pub(crate) fn load_agent_plugin_config_with_settings(
     Ok(AgentPluginDescriptor {
         root,
         format,
+        js_runtime,
         name: manifest.name,
         version: manifest.version,
         default_enabled: format != AgentPluginFormat::ClaudeCode

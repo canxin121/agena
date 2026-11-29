@@ -29,6 +29,10 @@ pub(super) fn routes() -> Router<AppState> {
             get(rest::get_plugin_settings).put(rest::update_plugin_settings),
         )
         .route(
+            "/api/v1/plugins/{plugin_id}/js-runtime",
+            get(rest::get_plugin_js_runtime).put(rest::update_plugin_js_runtime),
+        )
+        .route(
             "/api/v1/plugins/{plugin_id}/commands/{command_id}/invoke",
             post(rest::run_plugin_command),
         )

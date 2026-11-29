@@ -1,5 +1,5 @@
 use super::{
-    AppState, AxumQuery, Deserialize, IntoResponse, Json, Path,
+    AppState, AxumQuery, Deserialize, IntoResponse, Json, Path, PluginJsRuntimeUpdateRequest,
     PluginLogListQuery, PluginSettingsUpdateRequest, PluginToolInvokeRequest, ServerError, State,
     json_http, server_error_from_application,
 };
@@ -100,6 +100,34 @@ pub async fn update_plugin_settings(
             .command_plugin_management(PluginCommand::SetSettings {
                 plugin_id,
                 settings: request.value,
+            }),
+    )
+    .await
+}
+
+pub async fn get_plugin_js_runtime(
+    State(state): State<AppState>,
+    Path(plugin_id): Path<String>,
+) -> Result<impl IntoResponse, ServerError> {
+    json_http(
+        state
+            .application()
+            .query_plugin_management(PluginQuery::JsRuntime { plugin_id }),
+    )
+    .await
+}
+
+pub async fn update_plugin_js_runtime(
+    State(state): State<AppState>,
+    Path(plugin_id): Path<String>,
+    Json(request): Json<PluginJsRuntimeUpdateRequest>,
+) -> Result<impl IntoResponse, ServerError> {
+    json_http(
+        state
+            .application()
+            .command_plugin_management(PluginCommand::SetJsRuntime {
+                plugin_id,
+                js_runtime: request.js_runtime,
             }),
     )
     .await

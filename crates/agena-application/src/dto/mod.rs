@@ -23,9 +23,10 @@ pub use agena_api::resource::{
 };
 pub use agena_api::resource::{
     CommandRequestContext, HostNotification, PermissionToolCatalogResource, PluginInspectResponse,
-    PluginListItem, PluginLogListQuery, PluginLogListResponse, PluginSettingsDiagnostic,
-    PluginSettingsResponse, PluginSettingsUpdateRequest, PluginSettingsUpdateResponse,
-    PluginSummaryTranslation, PluginSurfaceCatalogResponse, PluginToolInvokeRequest,
+    PluginJsRuntimeResponse, PluginJsRuntimeUpdateRequest, PluginListItem, PluginLogListQuery,
+    PluginLogListResponse, PluginSettingsDiagnostic, PluginSettingsResponse,
+    PluginSettingsUpdateRequest, PluginSettingsUpdateResponse, PluginSummaryTranslation,
+    PluginSurfaceCatalogResponse, PluginToolInvokeRequest,
 };
 pub use marketplace::*;
 pub use memory::*;

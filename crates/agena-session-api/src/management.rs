@@ -408,6 +408,9 @@ pub enum PluginQuery {
     Settings {
         plugin_id: String,
     },
+    JsRuntime {
+        plugin_id: String,
+    },
     Architecture,
     Surface,
     SurfaceForSession {
@@ -441,12 +444,64 @@ pub struct PluginCommandComposer {
     pub options: crate::resource::RunOptions,
 }
 
+/// JavaScript execution engine for imported agent plugins (`claude_mods`,
+/// `workflow`, and DeepSeek Cordis modules).
+#[derive(
+    Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentJsRuntime {
+    /// Embedded `rquickjs` sandboxed engine (default, zero external dependencies).
+    #[default]
+    Quickjs,
+    /// Local host `node` subprocess managed under Agena's process sandbox and host bridge.
+    Node,
+}
+
+impl AgentJsRuntime {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Quickjs => "quickjs",
+            Self::Node => "node",
+        }
+    }
+
+    pub const fn is_quickjs(&self) -> bool {
+        matches!(self, Self::Quickjs)
+    }
+}
+
+impl std::fmt::Display for AgentJsRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for AgentJsRuntime {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "quickjs" | "rquickjs" => Ok(Self::Quickjs),
+            "node" | "nodejs" => Ok(Self::Node),
+            other => Err(format!(
+                "unsupported js_runtime `{other}`; expected `quickjs` or `node`"
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum PluginCommand {
     SetSettings {
         plugin_id: String,
         settings: Value,
+    },
+    SetJsRuntime {
+        plugin_id: String,
+        #[serde(default)]
+        js_runtime: Option<AgentJsRuntime>,
     },
     InvokeTool {
         plugin_id: String,

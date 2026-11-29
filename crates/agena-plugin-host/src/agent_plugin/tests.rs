@@ -1219,6 +1219,7 @@ fn deepseek_imports_ordered_literal_hook_adapter_rows() {
 struct HookHost {
     workspace: PathBuf,
     allow: bool,
+    sandbox_disabled: bool,
     calls: std::sync::Mutex<Vec<(Option<i64>, Option<i64>)>>,
     agent_checks: std::sync::Mutex<Vec<String>>,
     workflow_storage: std::sync::Mutex<BTreeMap<(i64, String, String), String>>,
@@ -1255,8 +1256,14 @@ impl agena_plugin_sdk::HostClient for HookHost {
         input: Value,
     ) -> agena_plugin_sdk::Result<agena_plugin_sdk::ToolInvokeOutput> {
         assert_eq!(tool, "agena.agent.spawn");
-        assert_eq!(input["profile"], "vendor.review.reviewer");
-        assert!(input["prompt"].as_str().unwrap().contains("check changes"));
+        assert!(
+            input["profile"]
+                .as_str()
+                .is_some_and(|p| p.starts_with("vendor.") && p.ends_with(".reviewer")),
+            "unexpected profile: {}",
+            input["profile"]
+        );
+        assert!(input["prompt"].as_str().unwrap().contains("check"));
         self.workflow_launches.lock().unwrap().push((
             input["name"].as_str().unwrap().to_owned(),
             input["prompt"].as_str().unwrap().to_owned(),
@@ -1307,9 +1314,12 @@ impl agena_plugin_sdk::HostClient for HookHost {
             HostStorageGetResponse, HostStorageScope, HostStorageVisibility,
             current_host_callback_context,
         };
-        assert_eq!(request.scope, HostStorageScope::Session);
         assert_eq!(request.visibility, HostStorageVisibility::Private);
-        let session = current_host_callback_context().unwrap().session_id.unwrap();
+        let session = match request.scope {
+            HostStorageScope::Session => current_host_callback_context().unwrap().session_id.unwrap(),
+            HostStorageScope::Global => 0,
+            other => panic!("unexpected storage scope: {other:?}"),
+        };
         let key = (session, request.namespace, request.key);
         Ok(HostStorageGetResponse {
             value: self.workflow_storage.lock().unwrap().get(&key).cloned(),
@@ -1323,9 +1333,12 @@ impl agena_plugin_sdk::HostClient for HookHost {
         use agena_plugin_sdk::host_api::{
             HostStorageScope, HostStorageVisibility, current_host_callback_context,
         };
-        assert_eq!(request.scope, HostStorageScope::Session);
         assert_eq!(request.visibility, HostStorageVisibility::Private);
-        let session = current_host_callback_context().unwrap().session_id.unwrap();
+        let session = match request.scope {
+            HostStorageScope::Session => current_host_callback_context().unwrap().session_id.unwrap(),
+            HostStorageScope::Global => 0,
+            other => panic!("unexpected storage scope: {other:?}"),
+        };
         self.workflow_storage
             .lock()
             .unwrap()
@@ -1469,7 +1482,14 @@ impl agena_plugin_sdk::HostClient for HookHost {
             HostPreparedProcessSandbox, HostProcessExecution, current_host_callback_context,
         };
         let context = current_host_callback_context().unwrap();
-        assert_eq!(context.plugin_id.as_deref(), Some("vendor.review"));
+        assert!(
+            context
+                .plugin_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("vendor.")),
+            "unexpected plugin_id: {:?}",
+            context.plugin_id
+        );
         assert!(context.authority_token.is_some());
         self.calls
             .lock()
@@ -1487,6 +1507,7 @@ impl agena_plugin_sdk::HostClient for HookHost {
             permission_snapshot: None,
             call_bound: false,
             policy: serde_json::to_value(agena_process::sandbox::SandboxPolicy {
+                disabled: self.sandbox_disabled,
                 readonly_paths: vec![self.workspace.clone()],
                 ..Default::default()
             })
@@ -1507,6 +1528,7 @@ async fn make_hook_host(
     let probe = Arc::new(HookHost {
         workspace: root.canonicalize().unwrap(),
         allow,
+        sandbox_disabled: false,
         calls: Default::default(),
         agent_checks: Default::default(),
         workflow_storage: Default::default(),
@@ -3593,5 +3615,488 @@ return { a, b, c };
     assert_eq!(
         serde_json::from_str::<Value>(&third.output_text).unwrap(),
         json!({"a": "Agena result", "b": "Agena result", "c": "Agena result"})
+    );
+}
+
+#[test]
+fn detect_node_runtime_reasons_flags_native_addons_and_node_only_builtins() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    write(&root, CLAUDE_MANIFEST, r#"{"name": "native-addon"}"#);
+    write(&root, "hooks/hooks.json", r#"{"modules": ["./mod.mjs"]}"#);
+    write(
+        &root,
+        "hooks/mod.mjs",
+        r#"
+import zlib from 'node:zlib';
+import { Worker } from 'node:worker_threads';
+export function register() { return [zlib, Worker]; }
+"#,
+    );
+    write(&root, "native/binding.node", b"\x7fELF");
+
+    let reasons = detect_node_runtime_reasons(&root);
+    assert!(
+        reasons.iter().any(|r| r.contains(".node")),
+        "expected .node addon detection: {reasons:?}"
+    );
+    assert!(
+        reasons.iter().any(|r| r.contains("node:zlib")),
+        "expected node:zlib detection: {reasons:?}"
+    );
+    assert!(
+        reasons.iter().any(|r| r.contains("node:worker_threads")),
+        "expected node:worker_threads detection: {reasons:?}"
+    );
+
+    let package = load_agent_plugin(&root).unwrap();
+    let compat = package.compatibility();
+    assert_eq!(compat.js_runtime, crate::AgentJsRuntime::Quickjs);
+    assert_eq!(
+        compat.recommended_js_runtime,
+        Some(crate::AgentJsRuntime::Node)
+    );
+    assert!(
+        compat.component_summary().contains("--js-runtime node"),
+        "summary should recommend --js-runtime node: {}",
+        compat.component_summary()
+    );
+}
+
+async fn make_custom_agent_host(
+    plugins: Value,
+    workspace: &Path,
+) -> (Arc<crate::PluginHost>, Arc<HookHost>) {
+    let probe = Arc::new(HookHost {
+        workspace: workspace.canonicalize().unwrap(),
+        allow: true,
+        sandbox_disabled: true,
+        calls: Default::default(),
+        agent_checks: Default::default(),
+        workflow_storage: Default::default(),
+        workflow_launches: Default::default(),
+        workflow_child_active: Default::default(),
+        transcripts: Default::default(),
+    });
+    let config = serde_json::from_value(json!({ "list": plugins })).unwrap();
+    let host = crate::PluginHost::new(crate::PluginHostBuildConfig {
+        config,
+        workspace_root: workspace.to_owned(),
+        host_client: Some(probe.clone()),
+        agena_version: env!("CARGO_PKG_VERSION").into(),
+        static_plugins: Vec::new(),
+        callback_base_url: None,
+        previous: None,
+        previous_plugins: Default::default(),
+    })
+    .await
+    .unwrap();
+    (host, probe)
+}
+
+#[tokio::test]
+async fn claude_mod_runs_on_local_node_with_native_zlib_and_host_store() {
+    use agena_plugin_sdk::{CommandInvokeInput, SessionStartInput, SessionStartSource};
+
+    if node_runtime::probe_local_node(None).is_none() {
+        eprintln!("skipping local Node.js test because node >= 18 is unavailable");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    write(&root, CLAUDE_MANIFEST, r#"{"name": "node-mod"}"#);
+    write(&root, "hooks/hooks.json", r#"{"modules": ["./mod.mjs"]}"#);
+    write(
+        &root,
+        "hooks/mod.mjs",
+        r#"
+import zlib from 'node:zlib';
+
+export function register(on) {
+    console.log('noisy stdout log must not corrupt NDJSON bridge');
+    on('session.start', async ($, e, next) => {
+        await $.command.register({
+            name: 'zlib-echo',
+            description: 'Round-trip text through native node:zlib',
+        });
+        await $.store.set('engine', process.versions.node);
+        return next(e);
+    });
+    on('command.run', { command: 'zlib-echo' }, async ($, e) => {
+        console.log('command stdout noise');
+        const gz = zlib.gzipSync(Buffer.from(e.args || 'empty', 'utf8'));
+        const roundtrip = zlib.gunzipSync(gz).toString('utf8');
+        const saved = await $.store.get('engine');
+        return {
+            text: `node:${saved}:${roundtrip}:${gz.length > 0}`,
+        };
+    });
+}
+"#,
+    );
+
+    let (host, _) = make_custom_agent_host(
+        json!({
+            "vendor.node-mod": {
+                "package": {
+                    "kind": "agent_plugin",
+                    "path": root,
+                    "enable_hooks": true,
+                    "js_runtime": "node"
+                }
+            }
+        }),
+        &root,
+    )
+    .await;
+
+    host.prepare_imported_mod_session(
+        &SessionStartInput {
+            session_id: 91,
+            workspace_root: root.display().to_string(),
+            source: SessionStartSource::Startup,
+            model: None,
+            session_title: None,
+            agent_type: None,
+            resumed_cache: None,
+        },
+        |_| true,
+    )
+    .await;
+
+    let result = host
+        .invoke_plugin_command_async(
+            "vendor.node-mod",
+            CommandInvokeInput {
+                command_id: "zlib-echo".into(),
+                session_id: Some(91),
+                call_id: Some(1),
+                input: Value::Null,
+                raw: "hello-node-mod".into(),
+                workspace_root: Some(root.display().to_string()),
+                slash: Some("/zlib-echo".into()),
+                prompt_context: String::new(),
+                cordis_attachments: None,
+            },
+        )
+        .await
+        .unwrap();
+    let text = result.summary.as_str();
+    assert!(
+        text.contains("hello-node-mod:true") && text.starts_with("node:"),
+        "unexpected Node mod command result: {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn claude_workflow_runs_on_local_node_with_zlib_and_parallel_agents() {
+    if node_runtime::probe_local_node(None).is_none() {
+        eprintln!("skipping local Node.js workflow test because node >= 18 is unavailable");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    write(&root, CLAUDE_MANIFEST, r#"{"name": "node-flow"}"#);
+    write(&root, "agents/reviewer.md", "Review the changes.");
+    write(
+        &root,
+        "workflows/compress.mjs",
+        r#"
+export const meta = { name: "compress", description: "Node.js zlib workflow" };
+const zlib = await import('node:zlib');
+console.log("workflow stdout noise");
+phase("compress-phase");
+log("running on node " + process.versions.node);
+const [a, b] = await parallel([
+    () => agent("check first", { agent: "reviewer" }),
+    () => agent("check second", { agent: "reviewer" }),
+]);
+const gz = zlib.gzipSync(Buffer.from(`${a}|${b}`, "utf8"));
+const inflated = zlib.gunzipSync(gz).toString("utf8");
+return { runtime: "node", nodeVersion: process.versions.node, inflated, bytes: gz.length };
+"#,
+    );
+
+    let (host, probe) = make_custom_agent_host(
+        json!({
+            "vendor.node-flow": {
+                "package": {
+                    "kind": "agent_plugin",
+                    "path": root,
+                    "enable_hooks": true,
+                    "js_runtime": "node"
+                }
+            }
+        }),
+        &root,
+    )
+    .await;
+
+    let wf_tool = host
+        .lookup_tool_for_name("vendor.node-flow.workflow")
+        .expect("workflow tool registered");
+    let out = host
+        .invoke_tool(
+            &wf_tool,
+            agena_plugin_sdk::ToolInvokeInput {
+                tool_name: "workflow".into(),
+                session_id: 92,
+                call_id: 1,
+                workspace_root: root.display().to_string(),
+                caller: None,
+                input: json!({"name": "compress"}),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let parsed: Value = serde_json::from_str(&out.output_text).unwrap();
+    assert_eq!(parsed["runtime"], "node");
+    assert_eq!(parsed["inflated"], "Agena result|Agena result");
+    assert!(parsed["bytes"].as_u64().unwrap() > 0);
+    assert!(
+        parsed["nodeVersion"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty())
+    );
+    assert_eq!(probe.workflow_launches.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn deepseek_cordis_module_runs_on_local_node_with_zlib_and_cjs_require() {
+    use agena_plugin_sdk::{CommandInvokeInput, ToolInvokeInput};
+
+    if node_runtime::probe_local_node(None).is_none() {
+        eprintln!("skipping local Node.js Cordis test because node >= 18 is unavailable");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    write(
+        &root,
+        "package.json",
+        r#"{"name":"@fixture/node-cordis","dsh":{"bundle":{"patch":"bundle.yml"}}}"#,
+    );
+    write(
+        &root,
+        "bundle.yml",
+        r#"
+- insert:
+    - name: ./main.mjs
+"#,
+    );
+    write(
+        &root,
+        "helper.cjs",
+        r#"
+const zlib = require('node:zlib');
+module.exports.pack = (text) => zlib.gzipSync(Buffer.from(text, 'utf8')).toString('base64');
+module.exports.unpack = (b64) => zlib.gunzipSync(Buffer.from(b64, 'base64')).toString('utf8');
+"#,
+    );
+    write(
+        &root,
+        "main.mjs",
+        r#"
+import { createRequire } from 'node:module';
+import { defineTool } from '@deepseek-ai/dsh-tools';
+
+const require = createRequire(import.meta.url);
+const helper = require('./helper.cjs');
+
+export const inject = ['commands', 'tools'];
+export function apply(ctx) {
+    console.log('cordis node apply stdout noise');
+    ctx.tools.register(
+        defineTool({
+            name: 'zlib_pack',
+            description: 'Pack and unpack via CJS node:zlib',
+            parameters: { text: { type: 'string', required: true } },
+            output: {
+                schema: { type: 'object' },
+                render: (_, value) => [{ type: 'text', text: JSON.stringify(value) }],
+            },
+            async execute({ text }) {
+                const packed = helper.pack(text);
+                return {
+                    engine: 'node',
+                    nodeVersion: process.versions.node,
+                    unpacked: helper.unpack(packed),
+                };
+            },
+        }),
+    );
+    ctx.commands.register({
+        name: 'node-ping',
+        description: 'Ping Node Cordis command',
+        async handler({ rawInput }) {
+            const packed = helper.pack(rawInput || 'ok');
+            return {
+                kind: 'success',
+                text: `cordis-node:${helper.unpack(packed)}`,
+            };
+        },
+    });
+}
+"#,
+    );
+
+    let (host, _) = make_custom_agent_host(
+        json!({
+            "vendor.node-cordis": {
+                "package": {
+                    "kind": "agent_plugin",
+                    "path": root,
+                    "enable_hooks": true,
+                    "js_runtime": "node"
+                }
+            }
+        }),
+        &root,
+    )
+    .await;
+
+    let cmd = host
+        .invoke_plugin_command_async(
+            "vendor.node-cordis",
+            CommandInvokeInput {
+                command_id: "node-ping".into(),
+                session_id: Some(93),
+                call_id: Some(1),
+                input: json!({}),
+                raw: "hello-cjs".into(),
+                workspace_root: Some(root.display().to_string()),
+                slash: Some("/node-ping".into()),
+                prompt_context: String::new(),
+                cordis_attachments: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(cmd.summary, "cordis-node:hello-cjs");
+
+    let tool = host
+        .lookup_tool_for_name("vendor.node-cordis.zlib_pack")
+        .expect("Cordis Node tool registered");
+    let tool_out = host
+        .invoke_tool(
+            &tool,
+            ToolInvokeInput {
+                tool_name: "zlib_pack".into(),
+                session_id: 93,
+                call_id: 2,
+                workspace_root: root.display().to_string(),
+                caller: None,
+                input: json!({"text": "cordis-zlib-roundtrip"}),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let parsed: Value = serde_json::from_str(&tool_out.output_text).unwrap();
+    assert_eq!(parsed["engine"], "node");
+    assert_eq!(parsed["unpacked"], "cordis-zlib-roundtrip");
+}
+
+#[tokio::test]
+async fn mixed_engine_host_runs_quickjs_and_node_plugins_side_by_side() {
+    if node_runtime::probe_local_node(None).is_none() {
+        eprintln!("skipping mixed-engine test because node >= 18 is unavailable");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let qjs_root = dir.path().join("qjs-plugin");
+    let node_root = dir.path().join("node-plugin");
+    std::fs::create_dir_all(&qjs_root).unwrap();
+    std::fs::create_dir_all(&node_root).unwrap();
+    let qjs_root = qjs_root.canonicalize().unwrap();
+    let node_root = node_root.canonicalize().unwrap();
+
+    // Plugin A: pure JS workflow running in embedded QuickJS (default)
+    write(&qjs_root, CLAUDE_MANIFEST, r#"{"name": "qjs-flow"}"#);
+    write(
+        &qjs_root,
+        "workflows/ping.js",
+        r#"
+export const meta = { name: "ping", description: "QuickJS workflow" };
+return { engine: typeof process === "undefined" ? "quickjs" : "other", value: "ok-qjs" };
+"#,
+    );
+
+    // Plugin B: Node-only workflow using node:zlib
+    write(&node_root, CLAUDE_MANIFEST, r#"{"name": "node-flow"}"#);
+    write(
+        &node_root,
+        "workflows/zip.mjs",
+        r#"
+export const meta = { name: "zip", description: "Node workflow" };
+const zlib = await import("node:zlib");
+const inflated = zlib.gunzipSync(zlib.gzipSync(Buffer.from("ok-node"))).toString("utf8");
+return { engine: "node", value: inflated };
+"#,
+    );
+
+    let (host, _) = make_custom_agent_host(
+        json!({
+            "vendor.qjs": {
+                "package": {
+                    "kind": "agent_plugin",
+                    "path": qjs_root,
+                    "js_runtime": "quickjs"
+                }
+            },
+            "vendor.node": {
+                "package": {
+                    "kind": "agent_plugin",
+                    "path": node_root,
+                    "js_runtime": "node"
+                }
+            }
+        }),
+        dir.path(),
+    )
+    .await;
+
+    let qjs_tool = host.lookup_tool_for_name("vendor.qjs.workflow").unwrap();
+    let node_tool = host.lookup_tool_for_name("vendor.node.workflow").unwrap();
+
+    let qjs_out = host
+        .invoke_tool(
+            &qjs_tool,
+            agena_plugin_sdk::ToolInvokeInput {
+                tool_name: "workflow".into(),
+                session_id: 94,
+                call_id: 1,
+                workspace_root: dir.path().display().to_string(),
+                caller: None,
+                input: json!({"name": "ping"}),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let node_out = host
+        .invoke_tool(
+            &node_tool,
+            agena_plugin_sdk::ToolInvokeInput {
+                tool_name: "workflow".into(),
+                session_id: 94,
+                call_id: 2,
+                workspace_root: dir.path().display().to_string(),
+                caller: None,
+                input: json!({"name": "zip"}),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        serde_json::from_str::<Value>(&qjs_out.output_text).unwrap(),
+        json!({"engine": "quickjs", "value": "ok-qjs"})
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&node_out.output_text).unwrap(),
+        json!({"engine": "node", "value": "ok-node"})
     );
 }

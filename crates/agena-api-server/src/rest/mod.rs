@@ -18,8 +18,9 @@ use agena_api::{
 use agena_application::dto::{
     GitCommitRequest, GitPullRequestCreateRequest, GitStageRequest,
     HealthResponse, ItemsResponse, MemoryWriteRequest, OperatorToolInvokeRequest,
-    PermissionRuleBatchRequest, PermissionRuleRevokeRequest, PluginLogListQuery,
-    PluginSettingsUpdateRequest, PluginToolInvokeRequest, RuntimeBackgroundTaskCancelResponse,
+    PermissionRuleBatchRequest, PermissionRuleRevokeRequest, PluginJsRuntimeUpdateRequest,
+    PluginLogListQuery, PluginSettingsUpdateRequest, PluginToolInvokeRequest,
+    RuntimeBackgroundTaskCancelResponse,
     RuntimeBackgroundTaskStartResponse, SearchPaginationQuery, SessionCreateRequest,
     SessionListQuery, SessionReplyRequestBody, SessionRewindRequestBody, SessionRunRequest,
     SessionRunRequestBody, SessionUpdateRequest, WorkspaceFileDownloadQuery,

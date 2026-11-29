@@ -76,3 +76,44 @@ fn existing_session_profile_changes_require_an_explicit_option() {
     assert_eq!(args.session_id, 42);
     assert_eq!(args.profile, "");
 }
+
+#[test]
+fn plugin_install_and_runtime_accept_js_runtime_choices() {
+    let install = AgenaCli::try_parse_from([
+        "agena",
+        "plugin",
+        "install",
+        "./local-plugin",
+        "--js-runtime",
+        "node",
+    ])
+    .unwrap();
+    let Some(AgenaCommand::Plugin(PluginCommand {
+        command: PluginSubcommand::Install(args),
+    })) = install.command
+    else {
+        panic!("expected plugin install");
+    };
+    assert_eq!(args.js_runtime, Some(PluginJsRuntimeArg::Node));
+
+    for (raw, expected) in [
+        (None, None),
+        (Some("quickjs"), Some(PluginJsRuntimeSettingArg::Quickjs)),
+        (Some("node"), Some(PluginJsRuntimeSettingArg::Node)),
+        (Some("default"), Some(PluginJsRuntimeSettingArg::Default)),
+    ] {
+        let mut argv = vec!["agena", "plugin", "runtime", "claude.demo"];
+        if let Some(value) = raw {
+            argv.push(value);
+        }
+        let parsed = AgenaCli::try_parse_from(argv).unwrap();
+        let Some(AgenaCommand::Plugin(PluginCommand {
+            command: PluginSubcommand::Runtime(args),
+        })) = parsed.command
+        else {
+            panic!("expected plugin runtime");
+        };
+        assert_eq!(args.plugin_id, "claude.demo");
+        assert_eq!(args.runtime, expected);
+    }
+}

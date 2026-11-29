@@ -64,6 +64,127 @@ impl Application {
         })
     }
 
+    fn plugin_host_config(&self) -> Result<agena_plugin_host::PluginHostConfig, ApplicationError> {
+        let config = self
+            .runtime_configuration()
+            .runtime_configuration()
+            .map_err(|error| ApplicationError::internal_error(&error))?;
+        Ok(config
+            .effective_config
+            .pointer("/plugins/host")
+            .cloned()
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default())
+    }
+
+    pub fn plugin_js_runtime(
+        &self,
+        plugin_id: &str,
+    ) -> Result<crate::dto::PluginJsRuntimeResponse, ApplicationError> {
+        let inspect = self
+            .plugin_runtime()
+            .plugin_inspect(plugin_id)
+            .ok_or_else(|| {
+                ApplicationError::not_found_with_diagnostic(
+                    "The plugin was not found.",
+                    format!("plugin not found: {plugin_id}"),
+                )
+            })?;
+        let Some(configured) = inspect.configured_plugin.as_ref() else {
+            return Err(ApplicationError::bad_request_with_diagnostic(
+                "Only imported agent plugins support per-plugin JavaScript runtime selection.",
+                format!("plugin `{plugin_id}` has no configured package"),
+            ));
+        };
+        let agena_plugin_host::PluginPackage::AgentPlugin {
+            path,
+            js_runtime,
+            bridge,
+            ..
+        } = &configured.package
+        else {
+            return Err(ApplicationError::bad_request_with_diagnostic(
+                "Only imported agent plugins support per-plugin JavaScript runtime selection.",
+                format!("plugin `{plugin_id}` is not an agent_plugin"),
+            ));
+        };
+        let host_cfg = self.plugin_host_config()?;
+        let resolved = host_cfg.resolve_js_runtime(*js_runtime);
+        let node_version = agena_plugin_host::agent_plugin::node_runtime::probe_local_node(
+            host_cfg.node_path.as_deref(),
+        )
+        .map(|exe| exe.version);
+        let resolved_root = agena_plugin_host::agent_plugin::resolve_agent_plugin_path(
+            path,
+            bridge.as_deref(),
+        )
+        .unwrap_or_else(|_| path.clone());
+        let node_runtime_reasons = if resolved_root.is_dir() {
+            agena_plugin_host::agent_plugin::detect_node_runtime_reasons(&resolved_root)
+        } else {
+            Vec::new()
+        };
+        let recommended_js_runtime =
+            (!node_runtime_reasons.is_empty()).then_some(agena_plugin_host::AgentJsRuntime::Node);
+        Ok(crate::dto::PluginJsRuntimeResponse {
+            plugin_id: plugin_id.to_owned(),
+            js_runtime: *js_runtime,
+            effective_js_runtime: resolved.engine,
+            host_default_js_runtime: host_cfg.js_runtime,
+            node_version,
+            recommended_js_runtime,
+            node_runtime_reasons,
+            reload_required: false,
+        })
+    }
+
+    pub async fn update_plugin_js_runtime(
+        &self,
+        plugin_id: &str,
+        js_runtime: Option<agena_plugin_host::AgentJsRuntime>,
+    ) -> Result<crate::dto::PluginJsRuntimeResponse, ApplicationError> {
+        let current = self.plugin_js_runtime(plugin_id)?;
+        let host_cfg = self.plugin_host_config()?;
+        let target_engine = js_runtime.unwrap_or(host_cfg.js_runtime);
+        if target_engine == agena_plugin_host::AgentJsRuntime::Node {
+            let node_path = host_cfg.node_path.clone();
+            self.run_blocking(move |_| {
+                agena_plugin_host::agent_plugin::node_runtime::resolve_node(node_path.as_deref())
+                    .map_err(|error| {
+                        ApplicationError::bad_request_with_diagnostic(
+                            "Local Node.js runtime is unavailable.",
+                            error,
+                        )
+                    })
+            })
+            .await??;
+        }
+        if current.js_runtime == js_runtime {
+            return Ok(current);
+        }
+        let config_path = self.config_path()?;
+        let plugin_id_owned = plugin_id.to_owned();
+        self.run_blocking(move |_| {
+            crate::agent_packages::set_js_runtime(&config_path, &plugin_id_owned, js_runtime)
+                .map_err(|error| {
+                    ApplicationError::bad_request_with_diagnostic(
+                        "Failed to update plugin JavaScript runtime.",
+                        error.to_string(),
+                    )
+                })
+        })
+        .await??;
+        self.runtime_control().reload().await.map_err(|error| {
+            ApplicationError::runtime_control_error_with_context(
+                "failed to reload runtime after plugin js_runtime change",
+                &error,
+            )
+        })?;
+        let mut updated = self.plugin_js_runtime(plugin_id)?;
+        updated.reload_required = true;
+        Ok(updated)
+    }
+
     pub fn plugin_web_settings(
         &self,
         plugin_id: &str,

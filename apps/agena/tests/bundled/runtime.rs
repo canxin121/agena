@@ -1736,3 +1736,155 @@ async fn session_file_checkpoints_and_synchronized_rewind_restore_workspace() ->
         })
         .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agent_plugins_coexist_with_mixed_quickjs_and_node_runtimes_and_hot_switch() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let qjs_root = dir.path().join("qjs-plugin");
+    let node_root = dir.path().join("node-plugin");
+    std::fs::create_dir_all(qjs_root.join(".claude-plugin"))?;
+    std::fs::create_dir_all(qjs_root.join("workflows"))?;
+    std::fs::create_dir_all(node_root.join(".claude-plugin"))?;
+    std::fs::create_dir_all(node_root.join("workflows"))?;
+
+    std::fs::write(
+        qjs_root.join(".claude-plugin/plugin.json"),
+        r#"{"name":"qjs-demo"}"#,
+    )?;
+    std::fs::write(
+        qjs_root.join("workflows/detect.js"),
+        r#"
+export const meta = { name: "detect", description: "Detect active JS runtime" };
+const engine = typeof process === "object" && process?.versions?.node ? "node" : "quickjs";
+return { plugin: "qjs-demo", engine };
+"#,
+    )?;
+
+    std::fs::write(
+        node_root.join(".claude-plugin/plugin.json"),
+        r#"{"name":"node-demo"}"#,
+    )?;
+    std::fs::write(
+        node_root.join("workflows/zip.mjs"),
+        r#"
+export const meta = { name: "zip", description: "Compress using native node:zlib" };
+const zlib = await import("node:zlib");
+const gz = zlib.gzipSync(Buffer.from("mixed-engine-ok", "utf8"));
+const text = zlib.gunzipSync(gz).toString("utf8");
+return { plugin: "node-demo", engine: "node", text, bytes: gz.length };
+"#,
+    )?;
+
+    let qjs_path = qjs_root.canonicalize()?;
+    let node_path = node_root.canonicalize()?;
+
+    fixture()
+        .env("AGENA_SANDBOX", "disabled")
+        .configure_global(move |config| {
+            config["plugins"]["list"]["vendor.qjs"] = json!({
+                "package": {
+                    "kind": "agent_plugin",
+                    "path": qjs_path,
+                    "js_runtime": "quickjs"
+                }
+            });
+            config["plugins"]["list"]["vendor.node"] = json!({
+                "package": {
+                    "kind": "agent_plugin",
+                    "path": node_path,
+                    "js_runtime": "node"
+                }
+            });
+        })
+        .expect_plugin("vendor.qjs")
+        .expect_plugin("vendor.node")
+        .run(|case| async move {
+            let user = case.user().new_session().await?;
+            allow_permissions(&user).await?;
+
+            // 1. Inspect both plugins via GET /api/v1/plugins/{id}/js-runtime.
+            let qjs_info = user.client().plugin_js_runtime("vendor.qjs").await?;
+            ensure!(qjs_info["effective_js_runtime"] == "quickjs", "{qjs_info}");
+            ensure!(qjs_info["js_runtime"] == "quickjs", "{qjs_info}");
+            ensure!(qjs_info["recommended_js_runtime"].is_null(), "{qjs_info}");
+            ensure!(
+                qjs_info["node_version"]
+                    .as_str()
+                    .is_some_and(|v| !v.is_empty()),
+                "expected local node_version detection: {qjs_info}"
+            );
+
+            let node_info = user.client().plugin_js_runtime("vendor.node").await?;
+            ensure!(node_info["effective_js_runtime"] == "node", "{node_info}");
+            ensure!(node_info["recommended_js_runtime"] == "node", "{node_info}");
+            ensure!(
+                node_info["node_runtime_reasons"]
+                    .as_array()
+                    .is_some_and(|reasons| reasons
+                        .iter()
+                        .any(|r| r.as_str().is_some_and(|s| s.contains("node:zlib")))),
+                "expected node:zlib recommendation reason: {node_info}"
+            );
+
+            let parse_workflow_result = |res: &agena_testkit::ToolResult| -> Result<Value> {
+                let envelope = res.json()?;
+                let inner = envelope["text"]
+                    .as_str()
+                    .context("missing workflow text payload")?;
+                Ok(serde_json::from_str(inner)?)
+            };
+
+            // 2. Execute both plugins side-by-side in the same session.
+            let qjs_res = user
+                .call_tool("vendor.qjs.workflow", json!({"name": "detect"}))
+                .await?;
+            qjs_res.assert_succeeded()?;
+            let qjs_payload = parse_workflow_result(&qjs_res)?;
+            ensure!(
+                qjs_payload == json!({"plugin": "qjs-demo", "engine": "quickjs"}),
+                "expected vendor.qjs on QuickJS: {qjs_payload}"
+            );
+
+            let node_res = user
+                .call_tool("vendor.node.workflow", json!({"name": "zip"}))
+                .await?;
+            node_res.assert_succeeded()?;
+            let node_payload = parse_workflow_result(&node_res)?;
+            ensure!(
+                node_payload["plugin"] == "node-demo"
+                    && node_payload["engine"] == "node"
+                    && node_payload["text"] == "mixed-engine-ok"
+                    && node_payload["bytes"].as_u64().unwrap_or(0) > 0,
+                "expected vendor.node on local Node.js: {node_payload}"
+            );
+
+            // 3. Hot-switch vendor.qjs from quickjs -> node via PUT /api/v1/plugins/{id}/js-runtime.
+            let switched = user
+                .client()
+                .update_plugin_js_runtime("vendor.qjs", Some("node"))
+                .await?;
+            ensure!(switched["effective_js_runtime"] == "node", "{switched}");
+            ensure!(switched["reload_required"] == true, "{switched}");
+
+            let qjs_after_switch = user
+                .call_tool("vendor.qjs.workflow", json!({"name": "detect"}))
+                .await?;
+            qjs_after_switch.assert_succeeded()?;
+            let switched_payload = parse_workflow_result(&qjs_after_switch)?;
+            ensure!(
+                switched_payload == json!({"plugin": "qjs-demo", "engine": "node"}),
+                "expected vendor.qjs to run on Node.js after hot-switch: {switched_payload}"
+            );
+
+            // 4. Reset vendor.qjs back to host default (null -> quickjs).
+            let reset = user
+                .client()
+                .update_plugin_js_runtime("vendor.qjs", None)
+                .await?;
+            ensure!(reset["js_runtime"].is_null(), "{reset}");
+            ensure!(reset["effective_js_runtime"] == "quickjs", "{reset}");
+
+            Ok(())
+        })
+        .await
+}

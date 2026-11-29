@@ -300,6 +300,17 @@ type PluginLog = {
 }
 
 type PluginLogsResponse = { plugin_id: string; logs?: PluginLog[] }
+type PluginJsRuntimeEngine = 'quickjs' | 'node'
+type PluginJsRuntimeState = {
+  plugin_id: string
+  js_runtime?: PluginJsRuntimeEngine | null
+  effective_js_runtime: PluginJsRuntimeEngine
+  host_default_js_runtime: PluginJsRuntimeEngine
+  node_version?: string | null
+  recommended_js_runtime?: PluginJsRuntimeEngine | null
+  node_runtime_reasons?: string[]
+  reload_required?: boolean
+}
 type PanelTab = PluginSettingsTab
 
 const props = defineProps<{ tab: PanelTab }>()
@@ -325,6 +336,9 @@ const detailError = ref('')
 const settingsState = ref<PluginSettingsState | null>(null)
 const settingsDraft = ref<JsonValue>({})
 const settingsSaving = ref(false)
+const jsRuntimeState = ref<PluginJsRuntimeState | null>(null)
+const jsRuntimeSaving = ref(false)
+const jsRuntimeError = ref('')
 const commandDrafts = ref<Record<string, JsonValue>>({})
 const busyCommandKey = ref('')
 const lastCommandResult = ref<PluginCommandResult | null>(null)
@@ -567,7 +581,10 @@ const overviewActions = computed(() => [
     tab: 'settings' as const,
     label: st('Settings'),
     icon: RiSettings3Line,
-    hint: selectedManifest.value?.settings ? st('Configure this plugin') : st('No editable settings'),
+    hint:
+      selectedManifest.value?.settings || jsRuntimeState.value
+        ? st('Configure this plugin')
+        : st('No editable settings'),
   },
   {
     tab: 'tools' as const,
@@ -810,6 +827,37 @@ async function saveSettings() {
   }
 }
 
+function jsRuntimeLabel(engine: PluginJsRuntimeEngine): string {
+  return engine === 'node' ? st('Node.js (local)') : st('QuickJS (built-in)')
+}
+
+async function updateJsRuntime(value: '' | PluginJsRuntimeEngine) {
+  const id = selectedPluginId.value
+  if (!id || jsRuntimeSaving.value) return
+  jsRuntimeSaving.value = true
+  jsRuntimeError.value = ''
+  try {
+    const response = await apiJson<PluginJsRuntimeState>(`/api/v1/plugins/${encodeURIComponent(id)}/js-runtime`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ js_runtime: value || null }),
+    })
+    jsRuntimeState.value = response
+    toasts.push('success', st('Plugin JavaScript runtime updated and Runtime reloaded'))
+    await refresh()
+  } catch (err) {
+    jsRuntimeError.value = err instanceof Error ? err.message : String(err)
+    toasts.push('error', jsRuntimeError.value)
+  } finally {
+    jsRuntimeSaving.value = false
+  }
+}
+
+function onJsRuntimeSelectChange(event: Event) {
+  const value = (event.target as HTMLSelectElement).value as '' | PluginJsRuntimeEngine
+  void updateJsRuntime(value)
+}
+
 function resetSettings() {
   if (settingsState.value) settingsDraft.value = clonePluginJson(settingsState.value.defaults)
 }
@@ -827,6 +875,7 @@ async function loadSelectedPlugin() {
   const preserveDraft = settingsState.value?.plugin_id === id && settingsDirty.value
   detailError.value = ''
   settingsError.value = ''
+  jsRuntimeError.value = ''
   if (!id) {
     detailLoading.value = false
     return
@@ -837,6 +886,20 @@ async function loadSelectedPlugin() {
     if (!isCurrent()) return
     if (!inspect.plugin) throw new Error(st('Plugin details are unavailable.'))
     selectedInspect.value = inspect
+    if (inspect.plugin.status?.kind === 'agent_plugin') {
+      try {
+        const runtime = await apiJson<PluginJsRuntimeState>(`/api/v1/plugins/${encodeURIComponent(id)}/js-runtime`)
+        if (!isCurrent()) return
+        jsRuntimeState.value = runtime
+      } catch (err) {
+        if (isCurrent()) {
+          jsRuntimeState.value = null
+          jsRuntimeError.value = err instanceof Error ? err.message : String(err)
+        }
+      }
+    } else {
+      jsRuntimeState.value = null
+    }
     if (inspect.plugin.manifest?.settings && !preserveDraft) {
       try {
         const loadedSettings = await apiJson<PluginSettingsState>(`/api/v1/plugins/${encodeURIComponent(id)}/settings`)
@@ -926,6 +989,8 @@ watch(selectedPluginId, () => {
   selectedInspect.value = null
   settingsState.value = null
   settingsDraft.value = {}
+  jsRuntimeState.value = null
+  jsRuntimeError.value = ''
   saveError.value = ''
   logs.value = []
   logsError.value = ''
@@ -1253,10 +1318,92 @@ defineExpose({ refresh })
                     {{ selectedActivation?.requires?.join(', ') || $st('None') }}
                   </dd>
                 </div>
+                <div v-if="jsRuntimeState">
+                  <dt class="text-muted-foreground">{{ $st('JavaScript runtime') }}</dt>
+                  <dd class="mt-1 break-words">
+                    {{ jsRuntimeLabel(jsRuntimeState.effective_js_runtime) }}
+                    <span
+                      v-if="jsRuntimeState.effective_js_runtime === 'node' && jsRuntimeState.node_version"
+                      class="ml-1 font-mono text-[11px] text-muted-foreground"
+                    >
+                      ({{ jsRuntimeState.node_version }})
+                    </span>
+                  </dd>
+                </div>
               </dl>
             </section>
 
             <section v-else-if="activeTab === 'settings'" class="min-w-0 space-y-4">
+              <div
+                v-if="jsRuntimeState"
+                class="space-y-3 rounded-lg border border-border/60 bg-muted/10 p-3.5"
+                data-plugin-js-runtime
+              >
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                  <div class="min-w-0 flex-1 space-y-1">
+                    <h3 class="text-sm font-medium">{{ $st('JavaScript runtime') }}</h3>
+                    <p class="text-xs leading-relaxed text-muted-foreground">
+                      {{
+                        $st(
+                          'Choose whether this imported agent plugin runs in Agena’s built-in QuickJS sandbox or your local Node.js runtime.',
+                        )
+                      }}
+                    </p>
+                  </div>
+                  <div class="flex shrink-0 items-center gap-2">
+                    <select
+                      class="h-8 rounded-md border border-input bg-background px-2.5 text-xs"
+                      :aria-label="$st('JavaScript runtime')"
+                      :value="jsRuntimeState.js_runtime || ''"
+                      :disabled="jsRuntimeSaving || settingsSaving"
+                      @change="onJsRuntimeSelectChange"
+                    >
+                      <option value="">
+                        {{
+                          $st('Inherit host default ({engine})', {
+                            engine: jsRuntimeLabel(jsRuntimeState.host_default_js_runtime),
+                          })
+                        }}
+                      </option>
+                      <option value="quickjs">{{ $st('QuickJS (built-in)') }}</option>
+                      <option value="node">{{ $st('Node.js (local)') }}</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                  <span class="rounded bg-muted px-2 py-0.5 font-mono">
+                    {{ jsRuntimeLabel(jsRuntimeState.effective_js_runtime) }}
+                  </span>
+                  <span v-if="jsRuntimeState.node_version">
+                    {{ $st('Node.js {version} detected', { version: jsRuntimeState.node_version }) }}
+                  </span>
+                  <span v-else>{{ $st('Local Node.js not detected') }}</span>
+                </div>
+                <div
+                  v-if="
+                    jsRuntimeState.recommended_js_runtime === 'node' && jsRuntimeState.effective_js_runtime !== 'node'
+                  "
+                  class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
+                >
+                  <div class="min-w-0 space-y-0.5">
+                    <p class="font-medium">{{ $st('Node.js recommended for this plugin') }}</p>
+                    <p v-if="jsRuntimeState.node_runtime_reasons?.length" class="font-mono text-[11px] opacity-90">
+                      {{ jsRuntimeState.node_runtime_reasons.join(', ') }}
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    :disabled="jsRuntimeSaving || !jsRuntimeState.node_version"
+                    @click="updateJsRuntime('node')"
+                  >
+                    {{ $st('Switch to Node.js') }}
+                  </Button>
+                </div>
+                <p v-if="jsRuntimeError" role="alert" class="text-xs text-destructive">
+                  {{ jsRuntimeError }}
+                </p>
+              </div>
               <PluginEmptyState
                 v-if="settingsError"
                 :title="$st('Could not load plugin settings.')"
@@ -1266,7 +1413,7 @@ defineExpose({ refresh })
                 <Button variant="outline" size="sm" @click="loadSelectedPlugin">{{ $st('Retry') }}</Button>
               </PluginEmptyState>
               <PluginEmptyState
-                v-else-if="!selectedManifest?.settings"
+                v-else-if="!selectedManifest?.settings && !jsRuntimeState"
                 :title="$st('No editable settings')"
                 :description="$st('This plugin does not expose editable settings.')"
                 :icon="RiSettings3Line"
@@ -1770,10 +1917,7 @@ defineExpose({ refresh })
                     </div>
                   </div>
 
-                  <div
-                    v-if="selectedServiceImports.length || selectedServiceExports.length"
-                    class="settings-columns"
-                  >
+                  <div v-if="selectedServiceImports.length || selectedServiceExports.length" class="settings-columns">
                     <div v-if="selectedServiceImports.length">
                       <h3 class="text-xs font-medium text-muted-foreground">{{ $st('Service imports') }}</h3>
                       <div class="mt-2 divide-y divide-border/50 rounded-md border border-border/60">

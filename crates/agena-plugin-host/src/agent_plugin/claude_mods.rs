@@ -38,6 +38,7 @@ use crate::host::ImportedPromptScope;
 pub(super) use modules::is_module;
 
 const BRIDGE: &str = include_str!("claude_mods/bridge.js");
+const NODE_WORKER: &str = include_str!("claude_mods/node_worker.mjs");
 pub(super) const MAX_ENTRIES: usize = 16;
 pub(crate) const COMMAND_HANDLER: &str = "claude_mod";
 const JS_BUDGET: Duration = Duration::from_secs(2);
@@ -53,6 +54,8 @@ tokio::task_local! {
 
 #[derive(Clone)]
 pub(super) struct Bundle {
+    root: PathBuf,
+    js_runtime: crate::config::ResolvedJsRuntime,
     sources: Arc<ModuleSources>,
     entries: Arc<[String]>,
     events: BTreeSet<String>,
@@ -75,45 +78,96 @@ impl Bundle {
         root: &Path,
         paths: &[PathBuf],
         options: Value,
+        js_runtime: &crate::config::ResolvedJsRuntime,
         watch: &mut BTreeSet<PathBuf>,
         diagnostics: &mut Vec<String>,
     ) -> Option<Self> {
         if paths.is_empty() {
             return None;
         }
-        let sources = Rc::new(RefCell::new(BTreeMap::new()));
-        let loader = PackageModules::Discover {
-            root: root.to_owned(),
-            sources: sources.clone(),
-        };
-        let vm = match Vm::new(loader.clone()) {
-            Ok(vm) => vm,
-            Err(error) => {
-                diagnostics.push(format!("Claude mod runtime: {error}"));
-                return None;
-            }
-        };
         let mut events = BTreeSet::new();
         let mut registrations = Vec::new();
         let mut entries = Vec::new();
-        for path in paths {
-            let result = (|| {
-                let url = Url::from_file_path(path).map_err(|()| "invalid hook module path")?;
-                let source = loader.source(url.as_str())?;
-                let hooks = vm.register(url.as_str(), &source, &options)?;
-                Ok::<_, String>((url, hooks))
-            })();
-            match result {
-                Ok((url, hooks)) => {
-                    for hook in hooks {
-                        events.insert(hook.event.clone());
-                        registrations.push(hook);
+        let sources = match js_runtime.engine {
+            crate::config::AgentJsRuntime::Quickjs => {
+                let sources = Rc::new(RefCell::new(BTreeMap::new()));
+                let loader = PackageModules::Discover {
+                    root: root.to_owned(),
+                    sources: sources.clone(),
+                };
+                let mut vm = match Vm::new_quickjs(loader.clone()) {
+                    Ok(vm) => vm,
+                    Err(error) => {
+                        diagnostics.push(format!("Claude mod runtime: {error}"));
+                        return None;
                     }
-                    entries.push(url.into());
+                };
+                for path in paths {
+                    let result = (|| {
+                        let url = Url::from_file_path(path).map_err(|()| "invalid hook module path")?;
+                        let source = loader.source(url.as_str())?;
+                        let hooks = vm.register(url.as_str(), Some(&source), &options)?;
+                        Ok::<_, String>((url, hooks))
+                    })();
+                    match result {
+                        Ok((url, hooks)) => {
+                            for hook in hooks {
+                                events.insert(hook.event.clone());
+                                registrations.push(hook);
+                            }
+                            entries.push(url.into());
+                        }
+                        Err(error) => {
+                            diagnostics.push(format!("Claude mod {}: {error}", path.display()));
+                        }
+                    }
                 }
-                Err(error) => diagnostics.push(format!("Claude mod {}: {error}", path.display())),
+                let sources = std::mem::take(&mut *sources.borrow_mut());
+                watch.extend(
+                    sources
+                        .keys()
+                        .filter_map(|name| Url::parse(name).ok()?.to_file_path().ok()),
+                );
+                sources
             }
-        }
+            crate::config::AgentJsRuntime::Node => {
+                let node = match super::node_runtime::resolve_node(js_runtime.node_path.as_deref()) {
+                    Ok(node) => node,
+                    Err(error) => {
+                        diagnostics.push(format!("Claude mod Node.js runtime: {error}"));
+                        return None;
+                    }
+                };
+                let mut vm = match Vm::new_node(&node, root, &BTreeMap::new(), None) {
+                    Ok(vm) => vm,
+                    Err(error) => {
+                        diagnostics.push(format!("Claude mod Node.js runtime: {error}"));
+                        return None;
+                    }
+                };
+                for path in paths {
+                    watch.insert(path.clone());
+                    let result = (|| {
+                        let url = Url::from_file_path(path).map_err(|()| "invalid hook module path")?;
+                        let hooks = vm.register(url.as_str(), None, &options)?;
+                        Ok::<_, String>((url, hooks))
+                    })();
+                    match result {
+                        Ok((url, hooks)) => {
+                            for hook in hooks {
+                                events.insert(hook.event.clone());
+                                registrations.push(hook);
+                            }
+                            entries.push(url.into());
+                        }
+                        Err(error) => {
+                            diagnostics.push(format!("Claude mod {}: {error}", path.display()));
+                        }
+                    }
+                }
+                BTreeMap::new()
+            }
+        };
         let mut tool_filters = BTreeMap::new();
         for event in ["tool.offer", "tool.describe"] {
             let mut matched_any = false;
@@ -143,13 +197,9 @@ impl Bundle {
                 tool_filters.insert(event.to_owned(), exact);
             }
         }
-        let sources = std::mem::take(&mut *sources.borrow_mut());
-        watch.extend(
-            sources
-                .keys()
-                .filter_map(|name| Url::parse(name).ok()?.to_file_path().ok()),
-        );
         (!entries.is_empty()).then(|| Self {
+            root: root.to_owned(),
+            js_runtime: js_runtime.clone(),
             sources: Arc::new(sources),
             entries: entries.into(),
             events,
@@ -182,13 +232,42 @@ impl Bundle {
         }
     }
 
-    fn new_session(&self) -> Result<Vm, String> {
-        let loader = PackageModules::Snapshot(self.sources.clone());
-        let vm = Vm::new(loader.clone())?;
-        for entry in self.entries.iter() {
-            vm.register(entry, &loader.source(entry)?, &self.options)?;
+    fn new_session(
+        &self,
+        node_launch: Option<NodeSessionLaunch>,
+    ) -> Result<Vm, String> {
+        match self.js_runtime.engine {
+            crate::config::AgentJsRuntime::Quickjs => {
+                let loader = PackageModules::Snapshot(self.sources.clone());
+                let mut vm = Vm::new_quickjs(loader.clone())?;
+                for entry in self.entries.iter() {
+                    vm.register(entry, Some(&loader.source(entry)?), &self.options)?;
+                }
+                Ok(vm)
+            }
+            crate::config::AgentJsRuntime::Node => {
+                let launch = match node_launch {
+                    Some(launch) => launch,
+                    None => NodeSessionLaunch {
+                        node: super::node_runtime::resolve_node(
+                            self.js_runtime.node_path.as_deref(),
+                        )?,
+                        env: BTreeMap::new(),
+                        sandbox_policy: None,
+                    },
+                };
+                let mut vm = Vm::new_node(
+                    &launch.node,
+                    &self.root,
+                    &launch.env,
+                    launch.sandbox_policy.as_ref(),
+                )?;
+                for entry in self.entries.iter() {
+                    vm.register(entry, None, &self.options)?;
+                }
+                Ok(vm)
+            }
         }
-        Ok(vm)
     }
 }
 
@@ -512,10 +591,46 @@ impl Mods {
             frame: Box::new(frame),
             input: input.clone(),
         };
-        let mut remaining = JS_BUDGET;
+        let mut remaining = if self.bundle.js_runtime.engine == crate::config::AgentJsRuntime::Node {
+            Duration::from_secs(10)
+        } else {
+            JS_BUDGET
+        };
         let mut terminal = Some(terminal);
         let mut answer = None;
         let result = loop {
+            let needs_node_launch = self.bundle.js_runtime.engine
+                == crate::config::AgentJsRuntime::Node
+                && slot
+                    .vm
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .is_none();
+            let node_launch = if needs_node_launch {
+                let node = match super::node_runtime::resolve_node(
+                    self.bundle.js_runtime.node_path.as_deref(),
+                ) {
+                    Ok(node) => node,
+                    Err(error) => break Err(error),
+                };
+                let sandbox_policy = match super::node_runtime::prepare_worker_sandbox_policy(
+                    host,
+                    &self.root,
+                    &node.path,
+                )
+                .await
+                {
+                    Ok(policy) => policy,
+                    Err(error) => break Err(error),
+                };
+                Some(NodeSessionLaunch {
+                    node,
+                    env: self.environment.clone(),
+                    sandbox_policy,
+                })
+            } else {
+                None
+            };
             let worker_slot = slot.clone();
             let bundle = self.bundle.clone();
             let worker_id = id.clone();
@@ -533,9 +648,9 @@ impl Mods {
                             .unwrap_or_else(|poison| poison.into_inner()),
                     );
                     if vm.is_none() {
-                        *vm = Some(bundle.new_session()?);
+                        *vm = Some(bundle.new_session(node_launch)?);
                     }
-                    let vm = vm.as_ref().expect("session context created");
+                    let vm = vm.as_mut().expect("session context created");
                     vm.step(&worker_id, closed, update, remaining, worker_cancel)
                 })
                 .await;
@@ -1156,12 +1271,154 @@ struct Budget {
     cancel: CancellationToken,
 }
 
-struct Vm {
+struct NodeSessionLaunch {
+    node: super::node_runtime::NodeExecutable,
+    env: BTreeMap<String, String>,
+    sandbox_policy: Option<agena_process::sandbox::SandboxPolicy>,
+}
+
+enum Vm {
+    QuickJs(QuickJsVm),
+    Node(NodeModVm),
+}
+
+struct QuickJsVm {
     context: Context,
     active: Arc<Mutex<Option<Budget>>>,
 }
 
+struct NodeModVm {
+    worker: super::node_runtime::SyncNodeWorker,
+}
+
 impl Vm {
+    fn new_quickjs(loader: PackageModules) -> Result<Self, String> {
+        Ok(Self::QuickJs(QuickJsVm::new(loader)?))
+    }
+
+    fn new_node(
+        node: &super::node_runtime::NodeExecutable,
+        cwd: &Path,
+        allowed_env: &BTreeMap<String, String>,
+        sandbox_policy: Option<&agena_process::sandbox::SandboxPolicy>,
+    ) -> Result<Self, String> {
+        let mut worker = super::node_runtime::SyncNodeWorker::spawn(
+            node,
+            NODE_WORKER,
+            cwd,
+            allowed_env,
+            sandbox_policy,
+        )?;
+        worker.send_json(&json!({ "op": "init", "bridge": BRIDGE }))?;
+        let reply = worker.recv_json_until(Instant::now() + Duration::from_secs(10), None)?;
+        if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+            return Err(reply
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Claude mod Node.js worker initialization failed")
+                .to_owned());
+        }
+        Ok(Self::Node(NodeModVm { worker }))
+    }
+
+    fn register(
+        &mut self,
+        url: &str,
+        source: Option<&str>,
+        options: &Value,
+    ) -> Result<Vec<RegisteredHook>, String> {
+        match self {
+            Self::QuickJs(vm) => {
+                let source = source.ok_or("QuickJS Claude mod requires module source")?;
+                vm.register(url, source, options)
+            }
+            Self::Node(vm) => {
+                vm.worker.send_json(&json!({
+                    "op": "register",
+                    "url": url,
+                    "options": options,
+                }))?;
+                let reply = vm
+                    .worker
+                    .recv_json_until(Instant::now() + Duration::from_secs(10), None)?;
+                if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+                    return Err(reply
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Claude mod Node.js register failed")
+                        .to_owned());
+                }
+                let hooks = reply
+                    .get("hooks")
+                    .cloned()
+                    .ok_or("Claude mod Node.js register missing hooks")?;
+                serde_json::from_value(hooks).map_err(|error| error.to_string())
+            }
+        }
+    }
+
+    fn step(
+        &mut self,
+        id: &str,
+        closed: Vec<String>,
+        update: Update,
+        remaining: Duration,
+        cancel: CancellationToken,
+    ) -> Result<(Step, Duration), String> {
+        match self {
+            Self::QuickJs(vm) => vm.step(id, closed, update, remaining, cancel),
+            Self::Node(vm) => {
+                let started = Instant::now();
+                if remaining.is_zero() {
+                    return Err("Claude mod timed out".into());
+                }
+                let deadline_instant = started + remaining;
+                let deadline_ms = millis_now() + remaining.as_millis() as u64;
+                let update_json = match update {
+                    Update::Begin { frame, input } => json!({
+                        "kind": "begin",
+                        "frame": frame,
+                        "input": input,
+                    }),
+                    Update::Resume(replies) => json!({
+                        "kind": "resume",
+                        "replies": replies,
+                    }),
+                };
+                vm.worker.send_json(&json!({
+                    "op": "step",
+                    "id": id,
+                    "closed": closed,
+                    "deadline": deadline_ms,
+                    "update": update_json,
+                }))?;
+                let reply = vm
+                    .worker
+                    .recv_json_until(deadline_instant, Some(&cancel))?;
+                if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+                    return Err(reply
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Claude mod Node.js step failed")
+                        .to_owned());
+                }
+                let step_val = reply
+                    .get("step")
+                    .cloned()
+                    .ok_or("Claude mod Node.js output is missing")?;
+                let encoded = serde_json::to_string(&step_val).map_err(|e| e.to_string())?;
+                if encoded.len() > MAX_FRAME_BYTES {
+                    return Err("Claude mod output exceeds its byte limit".into());
+                }
+                let step: Step =
+                    serde_json::from_value(step_val).map_err(|error| error.to_string())?;
+                Ok((step, started.elapsed()))
+            }
+        }
+    }
+}
+
+impl QuickJsVm {
     fn new(loader: PackageModules) -> Result<Self, String> {
         let active = Arc::new(Mutex::new(None::<Budget>));
         let interrupt = active.clone();

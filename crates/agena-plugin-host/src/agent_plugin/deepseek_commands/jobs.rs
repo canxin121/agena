@@ -817,11 +817,14 @@ impl Vm {
         cancellation: &CancellationToken,
         mut exchange: Option<WorkerHostBridge>,
     ) -> Result<Option<Duration>, String> {
+        let super::VmBackend::QuickJs(context) = &self.backend else {
+            return Ok(None);
+        };
         self.with_budget(
             Instant::now() + SCRIPT_TIMEOUT,
             Some(cancellation.clone()),
             || {
-                self.context.with(|ctx| {
+                context.with(|ctx| {
                     let error = |error: rquickjs::CaughtError<'_>| error.to_string();
                     let manager: Object = ctx
                         .globals()

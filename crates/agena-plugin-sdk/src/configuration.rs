@@ -58,6 +58,8 @@ fn default_plugin_enabled() -> bool {
     true
 }
 
+pub use agena_session_api::management::AgentJsRuntime;
+
 /// Generic plugin package/transport descriptor. Built-in plugins use the same
 /// `Static` package kind as any other in-process plugin available to the host.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -82,6 +84,10 @@ pub enum PluginPackage {
         /// Execute the package's supported lifecycle hooks in Agena sessions.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         enable_hooks: bool,
+        /// Optional per-plugin JavaScript engine override (`quickjs` or `node`).
+        /// Omit to inherit `plugins.host.js_runtime` (which defaults to `quickjs`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        js_runtime: Option<AgentJsRuntime>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bridge: Option<Box<AgentPluginBridgeConfig>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

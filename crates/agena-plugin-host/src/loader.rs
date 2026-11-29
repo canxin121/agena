@@ -108,8 +108,9 @@ pub async fn prepare_entry(
     host_handle: Arc<HostHandle>,
     workspace_root: &Path,
     env_lookup: &(dyn Fn(&str) -> Option<String> + Send + Sync),
-    trusted_keys: &std::collections::BTreeMap<String, String>,
+    host_config: &crate::config::PluginHostConfig,
 ) -> Result<PreparedPlugin, HostError> {
+    let trusted_keys = &host_config.trusted_keys;
     let mut agent_plugin = None;
     let raw_transport: Arc<dyn PluginTransport> = match &configured_plugin.package {
         PluginPackage::Static { .. } => {
@@ -133,6 +134,7 @@ pub async fn prepare_entry(
             user_config_env,
             bridge,
             enable_hooks,
+            js_runtime,
             source,
         } => {
             let resolved = if path.is_absolute() {
@@ -155,6 +157,7 @@ pub async fn prepare_entry(
             );
             let key_for_load = key.clone();
             let enable_hooks = *enable_hooks;
+            let resolved_js_runtime = host_config.resolve_js_runtime(*js_runtime);
             let ecosystem = source.as_ref().map(|source| source.ecosystem).or_else(|| {
                 use agena_plugin_sdk::configuration::{AgentPluginEcosystem, AgentPluginRuntime};
                 match &bridge.as_ref()?.runtime {
@@ -171,7 +174,7 @@ pub async fn prepare_entry(
                         &resolved,
                         bridge.as_deref(),
                     )?;
-                    let mut package = crate::agent_plugin::load_agent_plugin_config_with_settings(
+                    let mut package = crate::agent_plugin::load_agent_plugin_config_with_runtime(
                         &path,
                         Some(&key_for_load),
                         &persisted_settings,
@@ -179,6 +182,7 @@ pub async fn prepare_entry(
                         &user_config_env,
                         enable_hooks,
                         ecosystem,
+                        resolved_js_runtime,
                     )?;
                     let adapter = crate::agent_plugin::AgentPluginAdapter::new(
                         &key_for_load,
@@ -476,7 +480,7 @@ pub async fn load_entry(
     agena_version: &str,
     workspace_root: &Path,
     env_lookup: &(dyn Fn(&str) -> Option<String> + Send + Sync),
-    trusted_keys: &std::collections::BTreeMap<String, String>,
+    host_config: &crate::config::PluginHostConfig,
 ) -> Result<LoadedPlugin, HostError> {
     let prepared = prepare_entry(
         plugin_id,
@@ -485,7 +489,7 @@ pub async fn load_entry(
         Arc::clone(&host_handle),
         workspace_root,
         env_lookup,
-        trusted_keys,
+        host_config,
     )
     .await?;
     let transport = prepared.transport();

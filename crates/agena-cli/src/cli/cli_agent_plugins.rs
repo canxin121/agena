@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use agena_application::agent_packages::{AgentInstallOutcome, AgentInstallRequest};
 use agena_runtime::{ProcessEnvironment, default_config_path};
 
-use super::{AppError, PluginInstallArgs};
+use super::{AppError, PluginInstallArgs, PluginJsRuntimeArg};
 
 pub(super) use agena_application::agent_packages::{is_agent_source, list, uninstall};
 
@@ -15,6 +15,7 @@ pub(super) fn reject_agent_options(args: &PluginInstallArgs) -> Result<(), AppEr
         || args.profile.is_some()
         || args.installed
         || args.enable_hooks
+        || args.js_runtime.is_some()
         || !args.environment.is_empty()
         || !args.option_env.is_empty()
         || args.accept_command.is_some()
@@ -48,6 +49,10 @@ pub(super) async fn install(args: PluginInstallArgs) -> Result<(), AppError> {
             profile: args.profile,
             installed: args.installed,
             enable_hooks: args.enable_hooks,
+            js_runtime: args.js_runtime.map(|runtime| match runtime {
+                PluginJsRuntimeArg::Quickjs => agena_plugin_host::AgentJsRuntime::Quickjs,
+                PluginJsRuntimeArg::Node => agena_plugin_host::AgentJsRuntime::Node,
+            }),
             environment: args.environment,
             option_env: option_environment(&args.option_env)?,
             accept_command: args.accept_command,

@@ -122,6 +122,10 @@ impl AgenaCli {
                 println!("{}", self.render_server_plugin_settings(args).await?);
                 Ok(())
             }
+            PluginSubcommand::Runtime(args) => {
+                println!("{}", self.render_server_plugin_runtime(args).await?);
+                Ok(())
+            }
             PluginSubcommand::Architecture(args) => {
                 println!("{}", self.render_server_plugin_architecture(args).await?);
                 Ok(())

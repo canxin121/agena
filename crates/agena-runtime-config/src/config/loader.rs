@@ -168,6 +168,16 @@ fn validate_project_agent_hooks(config: &RawConfig) -> Result<(), ConfigError> {
     let Some(plugins) = &config.plugins else {
         return Ok(());
     };
+    if plugins.host.js_runtime == agena_plugin_host::AgentJsRuntime::Node {
+        return Err(ConfigError::Validation(
+            "plugins.host.js_runtime = \"node\" must be set in the instance configuration".into(),
+        ));
+    }
+    if plugins.host.node_path.is_some() {
+        return Err(ConfigError::Validation(
+            "plugins.host.node_path must be set in the instance configuration".into(),
+        ));
+    }
     for (id, entry) in &plugins.list {
         if matches!(
             entry.package,
@@ -178,6 +188,17 @@ fn validate_project_agent_hooks(config: &RawConfig) -> Result<(), ConfigError> {
         ) {
             return Err(ConfigError::Validation(format!(
                 "plugins.list.{id}.package.enable_hooks must be set in the instance configuration"
+            )));
+        }
+        if matches!(
+            entry.package,
+            PluginPackage::AgentPlugin {
+                js_runtime: Some(agena_plugin_host::AgentJsRuntime::Node),
+                ..
+            }
+        ) {
+            return Err(ConfigError::Validation(format!(
+                "plugins.list.{id}.package.js_runtime = \"node\" must be set in the instance configuration"
             )));
         }
     }
@@ -197,6 +218,17 @@ fn validate_project_agent_hooks(config: &RawConfig) -> Result<(), ConfigError> {
             ) {
                 return Err(ConfigError::Validation(format!(
                     "automatic hooks for {id} in profile {profile_id} must be set in the instance configuration"
+                )));
+            }
+            if matches!(
+                package,
+                Some(PluginPackage::AgentPlugin {
+                    js_runtime: Some(agena_plugin_host::AgentJsRuntime::Node),
+                    ..
+                })
+            ) {
+                return Err(ConfigError::Validation(format!(
+                    "Node.js runtime for {id} in profile {profile_id} must be set in the instance configuration"
                 )));
             }
         }

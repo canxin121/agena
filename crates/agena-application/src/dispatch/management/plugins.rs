@@ -34,6 +34,7 @@ impl Application {
                 wire(crate::dto::PluginInspectResponse { plugin })
             }
             PluginQuery::Settings { plugin_id } => wire(self.plugin_settings(&plugin_id)?),
+            PluginQuery::JsRuntime { plugin_id } => wire(self.plugin_js_runtime(&plugin_id)?),
             PluginQuery::Architecture => wire(runtime.plugin_architecture_catalog()),
             query @ (PluginQuery::Surface | PluginQuery::SurfaceForSession { .. }) => {
                 let catalog = if let PluginQuery::SurfaceForSession { session_id } = query {
@@ -117,6 +118,13 @@ impl Application {
                 plugin_id,
                 settings,
             } => wire(self.update_plugin_settings(&plugin_id, settings).await?),
+            PluginCommand::SetJsRuntime {
+                plugin_id,
+                js_runtime,
+            } => wire(
+                self.update_plugin_js_runtime(&plugin_id, js_runtime)
+                    .await?,
+            ),
             PluginCommand::InvokeTool {
                 plugin_id,
                 tool_id,

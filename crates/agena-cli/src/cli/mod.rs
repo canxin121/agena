@@ -581,6 +581,8 @@ pub enum PluginSubcommand {
     Inspect(PluginInspectArgs),
     /// View or update persisted settings and encrypted credentials for one plugin.
     Settings(PluginSettingsArgs),
+    /// Inspect or switch the per-plugin JavaScript runtime for an imported agent plugin.
+    Runtime(PluginRuntimeArgs),
     /// Show the resolved plugin architecture graph and lifecycle inventory.
     Architecture(PluginArchitectureArgs),
     /// Show recent retained logs for one plugin.
@@ -737,6 +739,32 @@ pub struct PluginSettingsArgs {
     pub format: OutputFormat,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+/// JavaScript runtime engine choice for an imported agent plugin.
+pub enum PluginJsRuntimeArg {
+    Quickjs,
+    Node,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+/// Target JavaScript runtime setting for `agena plugin runtime`.
+pub enum PluginJsRuntimeSettingArg {
+    Quickjs,
+    Node,
+    Default,
+}
+
+#[derive(Debug, Clone, Args)]
+/// Arguments for inspecting or switching an imported agent plugin's JavaScript runtime.
+pub struct PluginRuntimeArgs {
+    pub plugin_id: String,
+    /// Target engine (`quickjs`, `node`, or `default` to inherit `plugins.host.js_runtime`).
+    #[arg(value_enum)]
+    pub runtime: Option<PluginJsRuntimeSettingArg>,
+    #[arg(long, default_value = "json")]
+    pub format: OutputFormat,
+}
+
 #[derive(Debug, Clone, Args)]
 /// Arguments for plugin logs.
 pub struct PluginLogsArgs {
@@ -812,6 +840,9 @@ pub struct PluginInstallArgs {
     /// Run supported lifecycle hooks in Agena project sessions.
     #[arg(long)]
     pub enable_hooks: bool,
+    /// JavaScript runtime for this imported agent plugin (`quickjs` or `node`).
+    #[arg(long, value_enum)]
+    pub js_runtime: Option<PluginJsRuntimeArg>,
     /// Export this environment variable to the imported plugin. Repeatable.
     #[arg(long = "env", value_name = "NAME")]
     pub environment: Vec<String>,

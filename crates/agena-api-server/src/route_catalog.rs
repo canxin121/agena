@@ -23,11 +23,6 @@
 //!
 //! ## 当前路由
 //!
-//! ### `activities`
-//!
-//! | Method | Path | Handlers |
-//! |---|---|---|
-//!
 //! ### `auth`
 //!
 //! | Method | Path | Handlers |
@@ -96,6 +91,14 @@
 //! |---|---|---|
 //! | GET | `/api/v1/health` | `health()` |
 //!
+//! ### `mcp`
+//!
+//! | Method | Path | Handlers |
+//! |---|---|---|
+//! | GET | `/api/v1/mcp/tasks` | `list_mcp_tasks()` |
+//! | POST | `/api/v1/mcp/tasks/{local_id}/resume` | `resume_mcp_task()` |
+//! | POST | `/api/v1/mcp/tasks/{local_id}/cancel` | `cancel_mcp_task()` |
+//!
 //! ### `mcp-connections`
 //!
 //! | Method | Path | Handlers |
@@ -114,6 +117,8 @@
 //! | PUT,DELETE | `/api/v1/mcp-connections/{id}/credential` | `set_mcp_connection_credential()`, `clear_mcp_connection_credential()` |
 //! | POST | `/api/v1/mcp-connections/{id}/auth/start` | `start_mcp_connection_auth()` |
 //! | POST | `/api/v1/mcp-connections/{id}/auth/complete` | `complete_mcp_connection_auth()` |
+//! | POST | `/api/v1/mcp-connections/{id}/auth/device/start` | `start_mcp_connection_device_auth()` |
+//! | POST | `/api/v1/mcp-connections/{id}/auth/device/poll` | `poll_mcp_connection_device_auth()` |
 //! | DELETE | `/api/v1/mcp-connections/{id}/auth` | `clear_mcp_connection_auth()` |
 //!
 //! ### `memories`
@@ -186,6 +191,7 @@
 //! | POST | `/api/v1/plugins/tools/invoke` | `invoke_plugin_tool()` |
 //! | GET | `/api/v1/plugins/{plugin_id}` | `get_plugin()` |
 //! | GET,PUT | `/api/v1/plugins/{plugin_id}/settings` | `get_plugin_settings()`, `update_plugin_settings()` |
+//! | GET,PUT | `/api/v1/plugins/{plugin_id}/js-runtime` | `get_plugin_js_runtime()`, `update_plugin_js_runtime()` |
 //! | POST | `/api/v1/plugins/{plugin_id}/commands/{command_id}/invoke` | `run_plugin_command()` |
 //! | GET | `/api/v1/plugins/{plugin_id}/logs` | `list_plugin_logs()` |
 //! | POST | `/api/v1/plugins/marketplace/search` | `search_marketplace_plugins()` |
@@ -247,12 +253,24 @@
 //! | GET | `/api/v1/runtime/tasks/{task_id}` | `get_runtime_background_task()` |
 //! | POST | `/api/v1/runtime/tasks/{task_id}/cancel` | `cancel_runtime_background_task()` |
 //!
-//! ### `sessions`
+//! ### `session-storage`
 //!
 //! | Method | Path | Handlers |
 //! |---|---|---|
 //! | GET | `/api/v1/session-storage` | `list_session_storage()` |
 //! | POST | `/api/v1/session-storage/reclaim-database` | `reclaim_database_storage()` |
+//!
+//! ### `sessions`
+//!
+//! | Method | Path | Handlers |
+//! |---|---|---|
+//! | GET,POST | `/api/v1/sessions/{session_id}/parts/{part_id}/mcp-app` | `get_mcp_app_document()`, `request_mcp_app()` |
+//! | GET | `/api/v1/sessions/{session_id}/parts/{part_id}/mcp-app/{catalog}/changes` | `watch_mcp_app_catalog()` |
+//! | POST | `/api/v1/sessions/{session_id}/parts/{part_id}/mcp-app/views` | `open_mcp_app_view()` |
+//! | PUT,DELETE | `/api/v1/sessions/{session_id}/parts/{part_id}/mcp-app/views/{view}` | `update_mcp_app_view()`, `close_mcp_app_view()` |
+//! | GET | `/api/v1/sessions/{session_id}/parts/{part_id}/mcp-app/views/{view}/calls` | `poll_mcp_app_view_calls()` |
+//! | POST | `/api/v1/sessions/{session_id}/parts/{part_id}/mcp-app/views/{view}/calls/{call}` | `reply_mcp_app_view_call()` |
+//! | POST | `/api/v1/sessions/{session_id}/parts/{part_id}/mcp-app/views/{view}/server` | `request_mcp_app_server()` |
 //! | GET | `/api/v1/sessions/{session_id}/storage` | `session_storage()` |
 //! | GET | `/api/v1/sessions/{session_id}/storage/operation` | `session_storage_operation()` |
 //! | POST | `/api/v1/sessions/{session_id}/storage/preview` | `preview_session_storage()` |
@@ -267,6 +285,8 @@
 //! | POST | `/api/v1/sessions/{session_id}/assistant/memory` | `edit_assistant_memory()` |
 //! | GET,POST | `/api/v1/sessions/{session_id}/integrations` | `list_integrations()`, `create_integration()` |
 //! | GET,POST,DELETE | `/api/v1/sessions/{session_id}/working-directories` | `list_working_directories()`, `register_working_directory()`, `remove_working_directory()` |
+//! | GET,PUT | `/api/v1/sessions/{session_id}/claude-channels` | `list_claude_channels()`, `configure_claude_channel()` |
+//! | GET | `/api/v1/sessions/{session_id}/claude-channels/catalog` | `list_declared_claude_channels()` |
 //! | GET | `/api/v1/sessions/{session_id}/team` | `get_session_team()` |
 //! | POST | `/api/v1/sessions/{session_id}/team/shutdown` | `shutdown_session_team()` |
 //! | GET | `/api/v1/sessions/{session_id}/team/members/{target}/worktree/diff` | `get_session_team_worktree_diff()` |
@@ -300,13 +320,6 @@
 //! | GET | `/api/v1/sessions/{session_id}/inline-ui/{reference}/stream` | `stream_inline_ui()` |
 //! | GET | `/api/v1/sessions/{session_id}/inline-ui/{reference}` | `read_inline_ui_reference()` |
 //! | GET | `/api/v1/sessions/{session_id}/parts/{part_id}/tool-sections/{section}` | `get_session_tool_detail()` |
-//! | GET,POST | `/api/v1/sessions/{session_id}/parts/{part_id}/mcp-app` | `get_mcp_app_document()`, `request_mcp_app()` |
-//! | GET | `/api/v1/sessions/{session_id}/parts/{part_id}/mcp-app/{catalog}/changes` | `watch_mcp_app_catalog()` |
-//! | POST | `/api/v1/sessions/{session_id}/parts/{part_id}/mcp-app/views` | `open_mcp_app_view()` |
-//! | PUT,DELETE | `/api/v1/sessions/{session_id}/parts/{part_id}/mcp-app/views/{view}` | `update_mcp_app_view()`, `close_mcp_app_view()` |
-//! | GET | `/api/v1/sessions/{session_id}/parts/{part_id}/mcp-app/views/{view}/calls` | `poll_mcp_app_view_calls()` |
-//! | POST | `/api/v1/sessions/{session_id}/parts/{part_id}/mcp-app/views/{view}/calls/{call}` | `reply_mcp_app_view_call()` |
-//! | POST | `/api/v1/sessions/{session_id}/parts/{part_id}/mcp-app/views/{view}/server` | `request_mcp_app_server()` |
 //! | GET | `/api/v1/sessions/{session_id}/runs` | `read_session_runs()` |
 //! | GET | `/api/v1/sessions/{session_id}/changes/stream` | `stream_session_changes()` |
 //! | POST | `/api/v1/sessions/{session_id}/messages` | `submit_message()` |
@@ -346,6 +359,7 @@
 //! | POST | `/api/v1/skills/validate` | `validate_skill()` |
 //! | POST | `/api/v1/skills/install/preview` | `preview_skill_install()` |
 //! | POST | `/api/v1/skills/install` | `install_skills()` |
+//! | GET,PUT,DELETE | `/api/v1/skills/mcp-consents` | `list_mcp_skill_consents()`, `approve_mcp_skill_consent()`, `revoke_mcp_skill_consent()` |
 //! | GET,PUT,DELETE | `/api/v1/skills/{id}` | `get_skill()`, `update_skill()`, `delete_skill()` |
 //! | PUT | `/api/v1/skills/{id}/enabled` | `set_skill_enabled()` |
 //! | GET,PUT,DELETE | `/api/v1/skills/{id}/resource` | `get_skill_resource()`, `write_skill_resource()`, `delete_skill_resource()` |

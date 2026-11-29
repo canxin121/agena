@@ -48,6 +48,7 @@ pub struct AgentInstallRequest {
     pub profile: Option<String>,
     pub installed: bool,
     pub enable_hooks: bool,
+    pub js_runtime: Option<agena_plugin_host::AgentJsRuntime>,
     pub environment: Vec<String>,
     pub option_env: BTreeMap<String, String>,
     pub accept_command: Option<String>,
@@ -208,6 +209,7 @@ pub fn upgrade(
         environment,
         user_config_env,
         enable_hooks,
+        js_runtime,
         bridge,
     } = configured_entry(entry)?.package
     else {
@@ -245,6 +247,7 @@ pub fn upgrade(
         environment,
         option_env: user_config_env,
         enable_hooks,
+        js_runtime,
         ..AgentInstallRequest::default()
     };
     let AgentInstallOutcome::Package {
@@ -424,6 +427,7 @@ fn install_package(
             environment,
             user_config_env: options,
             enable_hooks: args.enable_hooks,
+            js_runtime: args.js_runtime,
             bridge,
             source,
         },
@@ -476,6 +480,7 @@ fn install_package(
                     environment: Vec::new(),
                     user_config_env: BTreeMap::new(),
                     enable_hooks: false,
+                    js_runtime: None,
                     bridge: None,
                     source,
                 },
@@ -996,12 +1001,14 @@ fn merge_options(previous: &PluginPackage, new: &mut PluginPackage) {
             environment: old_env,
             user_config_env: old_mapping,
             enable_hooks: old_hooks,
+            js_runtime: old_js_runtime,
             ..
         },
         PluginPackage::AgentPlugin {
             environment,
             user_config_env,
             enable_hooks,
+            js_runtime,
             ..
         },
     ) = (previous, new)
@@ -1017,6 +1024,9 @@ fn merge_options(previous: &PluginPackage, new: &mut PluginPackage) {
         mapping.append(user_config_env);
         *user_config_env = mapping;
         *enable_hooks |= *old_hooks;
+        if js_runtime.is_none() {
+            *js_runtime = *old_js_runtime;
+        }
     }
 }
 
@@ -1071,6 +1081,50 @@ pub fn uninstall(
         }
         write_config(path, &config)?;
         Ok(removed.into_iter().collect())
+    })
+}
+
+/// Persist or clear `plugins.list.<plugin_id>.package.js_runtime` in the
+/// instance `agena.json` configuration file.
+pub fn set_js_runtime(
+    config_path: &Path,
+    plugin_id: &str,
+    js_runtime: Option<agena_plugin_host::AgentJsRuntime>,
+) -> Result<Option<agena_plugin_host::AgentJsRuntime>, MarketplaceError> {
+    config_transaction(config_path, || {
+        let mut config = read_config(config_path)?;
+        let Some(entry) = config
+            .get_mut("plugins")
+            .and_then(Value::as_object_mut)
+            .and_then(|plugins| plugins.get_mut("list"))
+            .and_then(Value::as_object_mut)
+            .and_then(|list| list.get_mut(plugin_id))
+        else {
+            return Err(config_error(format!(
+                "plugin `{plugin_id}` is not configured in {}",
+                config_path.display()
+            )));
+        };
+        let Some(package) = entry.get_mut("package").and_then(Value::as_object_mut) else {
+            return Err(config_error(format!(
+                "plugin `{plugin_id}` does not declare an agent_plugin package"
+            )));
+        };
+        if package.get("kind").and_then(Value::as_str) != Some("agent_plugin") {
+            return Err(config_error(format!(
+                "plugin `{plugin_id}` is not an imported agent plugin (only agent_plugin supports js_runtime)"
+            )));
+        }
+        match js_runtime {
+            Some(engine) => {
+                package.insert("js_runtime".into(), Value::String(engine.as_str().into()));
+            }
+            None => {
+                package.remove("js_runtime");
+            }
+        }
+        write_config(config_path, &config)?;
+        Ok(js_runtime)
     })
 }
 
@@ -1232,6 +1286,7 @@ mod tests {
                 environment: vec![env],
                 user_config_env: BTreeMap::new(),
                 enable_hooks,
+                js_runtime: None,
             },
             ..ConfiguredPlugin::static_settings(Value::Null)
         };
@@ -1296,6 +1351,7 @@ mod tests {
                     environment: Vec::new(),
                     user_config_env: BTreeMap::new(),
                     enable_hooks: false,
+                    js_runtime: None,
                 },
                 ..ConfiguredPlugin::static_settings(Value::Null)
             },

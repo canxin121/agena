@@ -77,6 +77,14 @@ impl PluginPolicyConfig {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+/// Effective JavaScript engine configuration resolved for one imported agent plugin.
+pub struct ResolvedJsRuntime {
+    pub engine: AgentJsRuntime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_path: Option<std::path::PathBuf>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 /// Configuration of the plugin host.
@@ -94,15 +102,31 @@ pub struct PluginHostConfig {
     /// entries reference one of these keys.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub trusted_keys: BTreeMap<String, String>,
+    /// Default JavaScript engine for imported agent plugins without a per-plugin override.
+    #[serde(default, skip_serializing_if = "AgentJsRuntime::is_quickjs")]
+    pub js_runtime: AgentJsRuntime,
+    /// Optional explicit path to the local `node` executable used when an imported
+    /// agent plugin runs with `js_runtime: "node"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_path: Option<std::path::PathBuf>,
 }
 
 impl PluginHostConfig {
     pub fn is_default(&self) -> bool {
         self == &Self::default()
     }
+
+    /// Resolve the effective JS runtime for one imported agent plugin, honoring
+    /// a per-plugin override first and falling back to the host default.
+    pub fn resolve_js_runtime(&self, override_runtime: Option<AgentJsRuntime>) -> ResolvedJsRuntime {
+        ResolvedJsRuntime {
+            engine: override_runtime.unwrap_or(self.js_runtime),
+            node_path: self.node_path.clone(),
+        }
+    }
 }
 
 pub use agena_plugin_sdk::configuration::{
-    ConfiguredPlugin, DurationSpec, HttpAuth, PluginActivationConfig, PluginPackage,
-    PluginSignature, RestartMode, RestartPolicy, TimeoutsConfig,
+    AgentJsRuntime, ConfiguredPlugin, DurationSpec, HttpAuth, PluginActivationConfig,
+    PluginPackage, PluginSignature, RestartMode, RestartPolicy, TimeoutsConfig,
 };

@@ -18,8 +18,8 @@ use super::{
     MemoryListOutput, MemorySubcommand, MemorySummaryOutput, OutputFormat, PermissionModeArg,
     PermissionReplyKindArg, PermissionScopeArg, PermissionsArgs, PermissionsListArgs,
     PermissionsOutput, PermissionsSubcommand, PermissionsWriteArgs, PluginArchitectureArgs,
-    PluginInspectArgs, PluginLogOutputFormat, PluginLogsArgs, PluginSettingsArgs,
-    PluginStatusArgs, PluginStatusOutput,
+    PluginInspectArgs, PluginJsRuntimeSettingArg, PluginLogOutputFormat, PluginLogsArgs,
+    PluginRuntimeArgs, PluginSettingsArgs, PluginStatusArgs, PluginStatusOutput,
     PrArgs, PrOutput, ProviderCapabilitiesOutput, ProviderCommand, ProviderListArgs,
     ProviderListOutput, ProviderModelsOutput, ProviderSubcommand, ProviderSummary, ResumeArgs,
     ReviewArgs, SessionDetail, SessionForkOutput, SessionListArgs, SessionListOutput,
@@ -1220,6 +1220,38 @@ impl AgenaCli {
             .await
             .map_err(|error| client_error("failed to update plugin settings through server", error))?;
         render_serialized(args.format, &updated)
+    }
+
+    pub(super) async fn render_server_plugin_runtime(
+        &self,
+        args: PluginRuntimeArgs,
+    ) -> Result<String, AppError> {
+        let client = connect_server_client(self).await?;
+        let value = match args.runtime {
+            None => client
+                .plugin_js_runtime(args.plugin_id.as_str())
+                .await
+                .map_err(|error| {
+                    client_error("failed to read plugin JavaScript runtime from server", error)
+                })?,
+            Some(setting) => {
+                let target = match setting {
+                    PluginJsRuntimeSettingArg::Quickjs => Some("quickjs"),
+                    PluginJsRuntimeSettingArg::Node => Some("node"),
+                    PluginJsRuntimeSettingArg::Default => None,
+                };
+                client
+                    .update_plugin_js_runtime(args.plugin_id.as_str(), target)
+                    .await
+                    .map_err(|error| {
+                        client_error(
+                            "failed to update plugin JavaScript runtime through server",
+                            error,
+                        )
+                    })?
+            }
+        };
+        render_serialized(args.format, &value)
     }
 
     pub(super) async fn render_server_plugin_architecture(

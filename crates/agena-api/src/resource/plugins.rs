@@ -200,6 +200,37 @@ pub struct PluginSettingsUpdateResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Per-plugin JavaScript engine state for imported agent plugins.
+pub struct PluginJsRuntimeResponse {
+    pub plugin_id: String,
+    /// Per-plugin override (`None` inherits `plugins.host.js_runtime`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub js_runtime: Option<agena_plugin_sdk::configuration::AgentJsRuntime>,
+    /// Effective active engine for this plugin (`quickjs` or `node`).
+    pub effective_js_runtime: agena_plugin_sdk::configuration::AgentJsRuntime,
+    /// Host-wide default engine (`plugins.host.js_runtime`).
+    pub host_default_js_runtime: agena_plugin_sdk::configuration::AgentJsRuntime,
+    /// Detected local Node.js version string when a usable `node` binary (>= 18) is present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_version: Option<String>,
+    /// Compatibility recommendation when the package uses `.node` addons or Node-only built-ins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_js_runtime: Option<agena_plugin_sdk::configuration::AgentJsRuntime>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_runtime_reasons: Vec<String>,
+    #[serde(default)]
+    pub reload_required: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+/// Update the per-plugin JavaScript runtime override (`null` clears override and inherits host default).
+pub struct PluginJsRuntimeUpdateRequest {
+    #[serde(default)]
+    pub js_runtime: Option<agena_plugin_sdk::configuration::AgentJsRuntime>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 /// Log records of a plugin.
 pub struct PluginLogListResponse {
     pub plugin_id: String,

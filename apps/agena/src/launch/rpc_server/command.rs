@@ -45,6 +45,8 @@ pub(crate) async fn run_command(mut cli: AgenaCli) -> Result<(), AgenaProcessErr
                 &command.command,
                 PluginSubcommand::Status(_)
                     | PluginSubcommand::Inspect(_)
+                    | PluginSubcommand::Settings(_)
+                    | PluginSubcommand::Runtime(_)
                     | PluginSubcommand::Logs(_)
             )
     );

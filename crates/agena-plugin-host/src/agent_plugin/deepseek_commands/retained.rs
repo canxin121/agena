@@ -198,6 +198,22 @@ impl Program {
         mcp: Value,
         lifecycle: &CancellationToken,
     ) -> Result<Vm> {
+        let sandbox_policy =
+            if self.js_runtime.engine == crate::config::AgentJsRuntime::Node {
+                let node = crate::agent_plugin::node_runtime::resolve_node(
+                    self.js_runtime.node_path.as_deref(),
+                )
+                .map_err(PluginError::internal)?;
+                crate::agent_plugin::node_runtime::prepare_worker_sandbox_policy(
+                    host,
+                    &self.root,
+                    &node.path,
+                )
+                .await
+                .map_err(PluginError::internal)?
+            } else {
+                None
+            };
         for _ in 0..3 {
             let initial = RuntimeSnapshot {
                 mcp: mcp.clone(),
@@ -206,13 +222,15 @@ impl Program {
             };
             let cancellation = lifecycle.child_token();
             let program = self.clone();
+            let worker_policy = sandbox_policy.clone();
             let (vm, pending) = WORKERS
                 .run(move || {
-                    let vm = program.load(
+                    let vm = program.load_with_sandbox(
                         &initial,
                         Instant::now() + SCRIPT_TIMEOUT,
                         Some(cancellation),
                         None,
+                        worker_policy.as_ref(),
                     )?;
                     let pending = if program.uses_storage {
                         vm.storage_startup()?

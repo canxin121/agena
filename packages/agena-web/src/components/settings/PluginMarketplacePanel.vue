@@ -103,6 +103,7 @@ const query = ref('')
 const source = ref('')
 const ecosystem = ref('agena')
 const enableAgentHooks = ref(false)
+const agentJsRuntime = ref<'' | 'quickjs' | 'node'>('')
 const agentEnvironment = ref('')
 const directAgentSource = ref('')
 const agentOptions = ref('')
@@ -248,7 +249,11 @@ async function restoreOperation() {
   }
 }
 
-async function runTask(key: string, request: () => Promise<BackgroundTaskStart>, refreshAfter = true): Promise<boolean> {
+async function runTask(
+  key: string,
+  request: () => Promise<BackgroundTaskStart>,
+  refreshAfter = true,
+): Promise<boolean> {
   if (actionKey.value) return false
   actionKey.value = key
   error.value = ''
@@ -349,28 +354,31 @@ async function installPlugin(spec: string, dryRun = false, entry?: MarketplacePl
     error.value = st('Use KEY=NAME for each plugin option.')
     return
   }
-  await runTask(`${dryRun ? 'dry-run' : 'install'}:${trimmed}`, () =>
-    apiJson<BackgroundTaskStart>('/api/v1/plugins/marketplace/install', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        spec: trimmed,
-        ...registry,
-        dry_run: dryRun,
-        refresh: true,
-        require_signature: !agent && requireSignature.value,
-        allow_unverified: !agent && allowUnverified.value,
-        agent_options: agent
-          ? {
-              enable_hooks: enableAgentHooks.value,
-              environment: agentEnvironment.value.trim().split(/\s+/).filter(Boolean),
-              option_env: Object.fromEntries(optionPairs.map((pair) => pair.split('='))),
-              accept_command: agentCommandHash.value.trim() || null,
-              package_source: packageSource?.trim() || entry?.package_source,
-            }
-          : undefined,
+  await runTask(
+    `${dryRun ? 'dry-run' : 'install'}:${trimmed}`,
+    () =>
+      apiJson<BackgroundTaskStart>('/api/v1/plugins/marketplace/install', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          spec: trimmed,
+          ...registry,
+          dry_run: dryRun,
+          refresh: true,
+          require_signature: !agent && requireSignature.value,
+          allow_unverified: !agent && allowUnverified.value,
+          agent_options: agent
+            ? {
+                enable_hooks: enableAgentHooks.value,
+                js_runtime: agentJsRuntime.value || null,
+                environment: agentEnvironment.value.trim().split(/\s+/).filter(Boolean),
+                option_env: Object.fromEntries(optionPairs.map((pair) => pair.split('='))),
+                accept_command: agentCommandHash.value.trim() || null,
+                package_source: packageSource?.trim() || entry?.package_source,
+              }
+            : undefined,
+        }),
       }),
-    }),
     !dryRun,
   )
 }
@@ -489,7 +497,9 @@ onMounted(() => {
       class="rounded-lg border border-border/50 px-3 py-2 text-sm text-muted-foreground"
     >
       {{ latestOperation.title }} · {{ $t(`chat.sessionWork.status.${latestOperation.status}`) }}
-      <span v-if="taskFailure(latestOperation)" class="block whitespace-pre-wrap break-words">{{ taskFailure(latestOperation) }}</span>
+      <span v-if="taskFailure(latestOperation)" class="block whitespace-pre-wrap break-words">{{
+        taskFailure(latestOperation)
+      }}</span>
     </p>
     <p
       v-if="error"
@@ -574,6 +584,20 @@ onMounted(() => {
           <p v-if="ecosystem === 'agena'" class="text-xs leading-relaxed text-muted-foreground">
             {{ $st('Trusted signing keys are read from plugins.host.trusted_keys in your Agena config.') }}
           </p>
+          <div v-else class="settings-control-grid gap-2 text-xs">
+            <label class="space-y-1">
+              <span>{{ $st('JavaScript runtime') }}</span>
+              <select
+                v-model="agentJsRuntime"
+                class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
+                :disabled="loading || Boolean(actionKey)"
+              >
+                <option value="">{{ $st('Default (QuickJS)') }}</option>
+                <option value="quickjs">{{ $st('QuickJS (built-in)') }}</option>
+                <option value="node">{{ $st('Node.js (local)') }}</option>
+              </select>
+            </label>
+          </div>
           <div
             v-if="searchResponse?.marketplace"
             class="flex min-w-0 flex-wrap items-center gap-2 border-t border-border/50 pt-3 text-xs text-muted-foreground"
@@ -866,6 +890,18 @@ onMounted(() => {
           {{ $st('Enable plugin hooks') }}
         </label>
         <div class="settings-control-grid gap-2">
+          <label class="space-y-1 text-xs">
+            <span>{{ $st('JavaScript runtime') }}</span>
+            <select
+              v-model="agentJsRuntime"
+              class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
+              :disabled="Boolean(actionKey)"
+            >
+              <option value="">{{ $st('Default (QuickJS)') }}</option>
+              <option value="quickjs">{{ $st('QuickJS (built-in)') }}</option>
+              <option value="node">{{ $st('Node.js (local)') }}</option>
+            </select>
+          </label>
           <label class="space-y-1 text-xs">
             <span>{{ $st('Direct plugin package source') }}</span>
             <input

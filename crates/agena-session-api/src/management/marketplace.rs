@@ -157,6 +157,7 @@ pub struct MarketplaceInstallRequest {
 #[serde(default, deny_unknown_fields)]
 pub struct AgentMarketplaceInstallOptions {
     pub enable_hooks: bool,
+    pub js_runtime: Option<super::AgentJsRuntime>,
     pub environment: Vec<String>,
     pub option_env: std::collections::BTreeMap<String, String>,
     pub accept_command: Option<String>,

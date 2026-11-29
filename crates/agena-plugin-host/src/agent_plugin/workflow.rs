@@ -43,6 +43,7 @@ use super::{
 };
 
 pub(super) const TOOL_NAME: &str = "workflow";
+const NODE_WORKER: &str = include_str!("workflow/node_worker.mjs");
 const SCRIPT_BYTES: u64 = 256 * 1024;
 const WORKFLOW_TIMEOUT: Duration = Duration::from_secs(285);
 const MAX_WORKFLOW_ITEMS: usize = 4096;
@@ -133,6 +134,8 @@ pub(super) struct Metadata {
 pub(super) struct Workflow {
     pub meta: Metadata,
     pub source: String,
+    root: PathBuf,
+    js_runtime: crate::config::ResolvedJsRuntime,
     script: String,
     active_sessions: Arc<dashmap::DashSet<i64>>,
 }
@@ -358,6 +361,10 @@ pub(super) struct CordisConfig {
     max_items_per_call: usize,
     sync_timeout_ms: u64,
     #[serde(skip)]
+    pub root: PathBuf,
+    #[serde(skip)]
+    pub js_runtime: crate::config::ResolvedJsRuntime,
+    #[serde(skip)]
     pub subagent_max_depth: u64,
     #[serde(skip)]
     pub subagent_max_active: u64,
@@ -388,6 +395,8 @@ impl Default for CordisConfig {
             subagent_max_depth: 1,
             subagent_max_active: 8,
             providers: BTreeMap::new(),
+            js_runtime: crate::ResolvedJsRuntime::default(),
+            root: PathBuf::new(),
         }
     }
 }
@@ -664,6 +673,8 @@ fn prepare_cordis(
     let workflow = Workflow {
         meta: request.meta,
         source: "Cordis workflow tool".into(),
+        root: config.root.clone(),
+        js_runtime: config.js_runtime.clone(),
         script: request.script,
         active_sessions: Default::default(),
     };
@@ -678,6 +689,7 @@ fn prepare_cordis(
 pub(super) fn discover(
     root: &Path,
     declaration: Option<&Value>,
+    js_runtime: &crate::config::ResolvedJsRuntime,
     watch: &mut BTreeSet<PathBuf>,
     diagnostics: &mut Vec<String>,
 ) -> BTreeMap<String, Workflow> {
@@ -709,17 +721,23 @@ pub(super) fn discover(
                         .filter_map(Result::ok)
                         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
                         .map(|entry| entry.path())
-                        .filter(|path| path.extension().is_some_and(|ext| ext == "js")),
+                        .filter(|path| {
+                            path.extension()
+                                .is_some_and(|ext| ext == "js" || ext == "mjs")
+                        }),
                 ),
                 Err(error) => {
                     diagnostics.push(format!("workflow directory {}: {error}", path.display()))
                 }
             }
-        } else if path.extension().is_some_and(|extension| extension == "js") {
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension == "js" || extension == "mjs")
+        {
             files.insert(path);
         } else if declaration.is_some() {
             diagnostics.push(format!(
-                "workflow {} requires a .js file or directory",
+                "workflow {} requires a .js/.mjs file or directory",
                 path.display()
             ));
         }
@@ -738,6 +756,8 @@ pub(super) fn discover(
             let (meta, script) = parse(text)?;
             Ok::<_, String>(Workflow {
                 meta,
+                root: root.to_owned(),
+                js_runtime: js_runtime.clone(),
                 script: script.to_owned(),
                 source: source.clone(),
                 active_sessions: Default::default(),
@@ -1407,6 +1427,9 @@ async fn run_script(
     cordis: Option<&CordisExecution>,
     cancellation: CancellationToken,
 ) -> agena_plugin_sdk::Result<(String, usize)> {
+    if workflow.js_runtime.engine == crate::config::AgentJsRuntime::Node {
+        return run_script_node(workflow, agents, args, cordis, cancellation).await;
+    }
     let label = workflow.meta.name.clone();
     let is_cordis = cordis.is_some();
     let agents = Arc::new(agents);
@@ -1529,6 +1552,167 @@ async fn run_script(
     drop(context);
     drop(runtime);
     let output = output?.unwrap_or_else(|| "null".into());
+    if output.len() > 64 * 1024 {
+        return Err(PluginError::internal("workflow output exceeds 64 KiB"));
+    }
+    Ok((output, agents.started.load(Ordering::Relaxed)))
+}
+
+async fn run_script_node(
+    workflow: &Workflow,
+    agents: WorkflowAgents,
+    args: Option<String>,
+    cordis: Option<&CordisExecution>,
+    cancellation: CancellationToken,
+) -> agena_plugin_sdk::Result<(String, usize)> {
+    let label = workflow.meta.name.clone();
+    let is_cordis = cordis.is_some();
+    let agents = Arc::new(agents);
+    let node = super::node_runtime::resolve_node(workflow.js_runtime.node_path.as_deref())
+        .map_err(PluginError::internal)?;
+    let cwd = if workflow.root.is_dir() {
+        workflow.root.clone()
+    } else {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    };
+    let sandbox_policy = match &agents.delegation {
+        Delegation::Live { host, .. } => {
+            super::node_runtime::prepare_worker_sandbox_policy(host.as_ref(), &cwd, &node.path)
+                .await
+                .map_err(PluginError::internal)?
+        }
+        Delegation::Background(_) => None,
+    };
+    let mut worker = super::node_runtime::AsyncNodeWorker::spawn(
+        &node,
+        NODE_WORKER,
+        &cwd,
+        &BTreeMap::new(),
+        sandbox_policy.as_ref(),
+    )
+    .map_err(PluginError::internal)?;
+    let parsed_args = match args {
+        Some(raw) => Some(
+            serde_json::from_str::<Value>(&raw)
+                .map_err(|error| PluginError::invalid_params_error(&error))?,
+        ),
+        None => None,
+    };
+    let batch_limit = cordis
+        .as_ref()
+        .map_or(MAX_WORKFLOW_ITEMS, |run| run.config.max_items_per_call);
+    let combinators = if is_cordis {
+        CORDIS_COMBINATORS
+    } else {
+        CLAUDE_COMBINATORS
+    };
+    worker
+        .send_json(&json!({
+            "op": "run",
+            "prelude": PRELUDE,
+            "combinators": combinators,
+            "script": workflow.script,
+            "hasArgs": parsed_args.is_some(),
+            "args": parsed_args.unwrap_or(Value::Null),
+            "maxItems": batch_limit,
+            "isCordis": is_cordis,
+        }))
+        .await
+        .map_err(PluginError::internal)?;
+
+    let deadline = Instant::now() + WORKFLOW_TIMEOUT;
+    let mut inflight = futures_util::stream::FuturesUnordered::new();
+    let output = loop {
+        tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => {
+                worker.kill().await;
+                return Err(PluginError::from_kind(PluginErrorKind::Cancelled, "workflow cancelled"));
+            }
+            Some((req_id, payload)) = futures_util::StreamExt::next(&mut inflight), if !inflight.is_empty() => {
+                if let Err(error) = worker.send_json(&json!({
+                    "op": "agent_reply",
+                    "id": req_id,
+                    "payload": payload,
+                })).await {
+                    worker.kill().await;
+                    return Err(PluginError::internal(error));
+                }
+            }
+            incoming = worker.recv_json_until(deadline, &cancellation) => {
+                let message = match incoming {
+                    Ok(msg) => msg,
+                    Err(error) => {
+                        return Err(if cancellation.is_cancelled() {
+                            PluginError::from_kind(PluginErrorKind::Cancelled, "workflow cancelled")
+                        } else {
+                            PluginError::internal(error)
+                        });
+                    }
+                };
+                match message.get("op").and_then(Value::as_str) {
+                    Some("agent") => {
+                        let req_id = message.get("id").and_then(Value::as_u64).unwrap_or(0);
+                        let prompt = message
+                            .get("prompt")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        let options = message
+                            .get("options")
+                            .and_then(Value::as_str)
+                            .unwrap_or("{}")
+                            .to_owned();
+                        let task_agents = Arc::clone(&agents);
+                        inflight.push(async move {
+                            let value = match task_agents.agent(prompt, options).await {
+                                Ok(value) => json!({"value": value}),
+                                Err(error) => json!({"error": error.diagnostic_message()}),
+                            };
+                            (req_id, value.to_string())
+                        });
+                    }
+                    Some("log") => {
+                        let kind = message
+                            .get("kind")
+                            .and_then(Value::as_str)
+                            .unwrap_or("log");
+                        let raw_msg = message
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        let end = raw_msg.floor_char_boundary(raw_msg.len().min(4096));
+                        let msg = &raw_msg[..end];
+                        agents.progress(kind, msg);
+                        tracing::info!(workflow = %label, %kind, message = %msg, "imported workflow");
+                    }
+                    Some("done") => {
+                        let json_text = message
+                            .get("json")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| "null".to_owned());
+                        break json_text;
+                    }
+                    Some("error") => {
+                        let err = message
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Node.js workflow execution failed");
+                        worker.kill().await;
+                        return Err(PluginError::internal(err));
+                    }
+                    other => {
+                        worker.kill().await;
+                        return Err(PluginError::internal(format!(
+                            "unexpected Node.js workflow message: {other:?}"
+                        )));
+                    }
+                }
+            }
+        }
+    };
+    worker.kill().await;
     if output.len() > 64 * 1024 {
         return Err(PluginError::internal("workflow output exceeds 64 KiB"));
     }

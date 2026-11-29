@@ -52,6 +52,7 @@ mod session_prompt;
 mod session_start;
 mod titles;
 mod tool_api;
+mod teams;
 mod working_directories;
 mod worktrees;
 
@@ -225,6 +226,7 @@ pub struct SessionManager {
     agent_preparation: Arc<tokio::sync::Mutex<()>>,
     cordis_tree_work: Arc<parking_lot::Mutex<HashMap<SessionId, usize>>>,
     codex_rollout_budgets: Arc<parking_lot::Mutex<HashMap<SessionId, f64>>>,
+    team_locks: Arc<StdMutex<HashMap<SessionId, std::sync::Weak<tokio::sync::Mutex<()>>>>>,
     pending_agent_settlements: Arc<StdMutex<HashMap<SessionId, agents::PendingAgentSettlement>>>,
     delivery_scan: Arc<StdMutex<Option<SessionSummaryCursor>>>,
     host_sequences: Arc<StdMutex<HashMap<(i64, i64), u64>>>,
@@ -293,6 +295,7 @@ impl SessionManager {
             agent_preparation: Default::default(),
             cordis_tree_work: Default::default(),
             codex_rollout_budgets: Default::default(),
+            team_locks: Default::default(),
             pending_agent_settlements: Default::default(),
             delivery_scan: Default::default(),
             bot_operations: Default::default(),

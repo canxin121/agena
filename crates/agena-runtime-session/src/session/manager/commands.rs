@@ -1572,6 +1572,27 @@ impl SessionExecutionCommandService for SessionManager {
             .map_err(command_error)
     }
 
+    async fn session_team(
+        &self,
+        session: i64,
+    ) -> Result<Option<agena_domain::agent_teams::AgentTeamSnapshot>, SessionExecutionCommandError>
+    {
+        self.session_team_snapshot(session)
+            .await
+            .map_err(command_error)
+    }
+
+    async fn shutdown_session_team(
+        &self,
+        session: i64,
+        request: agena_domain::agent_teams::AgentTeamShutdownHttpRequest,
+    ) -> Result<Option<agena_domain::agent_teams::AgentTeamSnapshot>, SessionExecutionCommandError>
+    {
+        SessionManager::shutdown_session_team(self, session, request)
+            .await
+            .map_err(command_error)
+    }
+
     async fn prepare_session_profile(
         &self,
         workspace_id: Option<i64>,

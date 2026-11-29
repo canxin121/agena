@@ -1172,6 +1172,8 @@ pub enum SessionsSubcommand {
     Channels(SessionChannelsArgs),
     /// List, add, update, or remove working directories for one project session.
     WorkingDirectories(SessionWorkingDirectoriesArgs),
+    /// Inspect or shut down a session's native Agent Team and shared task board.
+    Team(SessionTeamArgs),
     /// Export a session to a JSONL bundle (stdout). Pipe to a file to keep.
     Export(SessionExportArgs),
     /// Replay a JSONL bundle (read from stdin) as a fresh session in the
@@ -1231,6 +1233,23 @@ pub struct SessionChannelsArgs {
     /// Relay one-time permission questions to this trusted channel.
     #[arg(long, requires = "enable")]
     pub permission_relay: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct SessionTeamArgs {
+    pub session_id: i64,
+    /// Stop active teammates (or one `--target`) and optionally `--disband` the team.
+    #[arg(long)]
+    pub shutdown: bool,
+    /// Specific teammate name or agent session ID to stop when `--shutdown` is set.
+    #[arg(long, requires = "shutdown", value_name = "TEAMMATE")]
+    pub target: Option<String>,
+    /// Disband the team after stopping teammates.
+    #[arg(long, requires = "shutdown")]
+    pub disband: bool,
+    /// Optional final summary recorded when disbanding.
+    #[arg(long, requires = "shutdown", value_name = "TEXT")]
+    pub summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

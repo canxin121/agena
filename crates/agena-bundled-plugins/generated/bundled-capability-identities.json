@@ -2,8 +2,8 @@
   "schema_version": 3,
   "snapshot_date": "2026-07-27",
   "counts": {
-    "plugins": 27,
-    "tools": 226,
+    "plugins": 28,
+    "tools": 237,
     "bundled_commands": 14
   },
   "plugins": [
@@ -2879,6 +2879,128 @@
           ],
           "definition_identity": "36e8cce0d24c8aef1d9c2181fd48c60fd423007c0060d7c475fa98d43fc93607",
           "input_schema_sha256": "1bec67888bdf516a2528fdc46e6c7c85919c0e02d59b263e4637addfaa09a28d",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        }
+      ],
+      "hooks": [
+        "init",
+        "tool.invoke"
+      ],
+      "conditional": null
+    },
+    {
+      "id": "agena.team",
+      "version": "0.1.0",
+      "tools": [
+        {
+          "canonical_name": "agena.team.assign",
+          "conditional": null,
+          "tags": [
+            "agent"
+          ],
+          "definition_identity": "8b207496516c809d3c54dfded3a0339289ad0dd7a234313a8f8ad2db3215af45",
+          "input_schema_sha256": "678b8aebc1e1202c0fd385743c781cc73ee7ffd614e594973c05e188b3ef6c3e",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.broadcast",
+          "conditional": null,
+          "tags": [
+            "agent"
+          ],
+          "definition_identity": "f4a06765222f283c1ad7eca3d17ad50652cf88778461c3d05c5f7b3d45a92b2e",
+          "input_schema_sha256": "597d043deb17d1e7098c0cfe9ca9d1a2e3b5a067677ed948076698ea1d7c4a85",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.create",
+          "conditional": null,
+          "tags": [
+            "agent"
+          ],
+          "definition_identity": "9e470450de4b18bf6e49a7bbdc2e37657d92d2d1868507092bad8aa204263a96",
+          "input_schema_sha256": "193d99b2a01c4864bb8bd46c212b944b4a008c4916c5ea13780a625273524cc7",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.message",
+          "conditional": null,
+          "tags": [
+            "agent"
+          ],
+          "definition_identity": "fe790bc5351d3511b3218ac96b6e640d821390c251f248bb264df07494837519",
+          "input_schema_sha256": "cad135b99f6b2bc16f86737f4cb5760747d7aff591557cdd2c38264a98eb416c",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.shutdown",
+          "conditional": null,
+          "tags": [
+            "agent"
+          ],
+          "definition_identity": "736e2fe1b219a950d974e061765d78194dd8814a6811d97e9a697588dc4238f2",
+          "input_schema_sha256": "85f78921608e270c708fc597b71b556ebce45d3a53eb2fa2f3fa00b42ae109ad",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.spawn",
+          "conditional": null,
+          "tags": [
+            "agent"
+          ],
+          "definition_identity": "b6e197789d9a81a0df4c0ea1eb2bbb14357b540c996218e69dee827c25d50e6d",
+          "input_schema_sha256": "c817fe2892e9ae1a7dd82320e632d8b7749fbaa8556a8e13aa3ed1b1bcc4ed94",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.status",
+          "conditional": null,
+          "tags": [
+            "agent",
+            "read_only"
+          ],
+          "definition_identity": "9cdbd98c4102bb96b3228821a593d5d9c66b95374cd3e05e56a802a991593ef0",
+          "input_schema_sha256": "985f1135dde71248f5567878ffc3e09c764d86a3950694ad76e462e38d5f6da8",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.task_claim",
+          "conditional": null,
+          "tags": [
+            "agent"
+          ],
+          "definition_identity": "4cc797a587f9924a87be0d016b2972411b0abdb9f21b8de364feb627ed91865f",
+          "input_schema_sha256": "04f9c06875b824319efdd72115793e00d9b747b95516f945e237fb37cfebe59d",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.task_create",
+          "conditional": null,
+          "tags": [
+            "agent"
+          ],
+          "definition_identity": "ca855fbd50f2221abd8272443a19838dc1222461089562c337a15e1e890772d3",
+          "input_schema_sha256": "80f2e90b21c2fbc1448f9a7586f4d1762744e57421c4986b3d61f89573034ccf",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.task_update",
+          "conditional": null,
+          "tags": [
+            "agent"
+          ],
+          "definition_identity": "b91057f908a85a6ebe07eccb88407c2996ac6dbe2597535a29cfb2d097b437f9",
+          "input_schema_sha256": "ebe7fd18d843984a5b9b1e4295828fbb6aaa781056413d56a33c2792c4bbeb56",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.wait",
+          "conditional": null,
+          "tags": [
+            "agent"
+          ],
+          "definition_identity": "285a22d983687e27bffd762668b73c421c70b789d659571a4352d95237f66987",
+          "input_schema_sha256": "6bbfd1ad3516e637142c41b76a30162042908ed87bebbd86d5bc6cf11010364a",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         }
       ],

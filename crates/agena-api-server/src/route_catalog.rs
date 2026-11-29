@@ -267,6 +267,8 @@
 //! | POST | `/api/v1/sessions/{session_id}/assistant/memory` | `edit_assistant_memory()` |
 //! | GET,POST | `/api/v1/sessions/{session_id}/integrations` | `list_integrations()`, `create_integration()` |
 //! | GET,POST,DELETE | `/api/v1/sessions/{session_id}/working-directories` | `list_working_directories()`, `register_working_directory()`, `remove_working_directory()` |
+//! | GET | `/api/v1/sessions/{session_id}/team` | `get_session_team()` |
+//! | POST | `/api/v1/sessions/{session_id}/team/shutdown` | `shutdown_session_team()` |
 //! | GET | `/api/v1/sessions/{session_id}/integrations/{binding_id}` | `integration_detail()` |
 //! | POST | `/api/v1/sessions/{session_id}/integrations/{binding_id}/control` | `control_integration()` |
 //! | PUT | `/api/v1/sessions/{session_id}/integrations/{binding_id}/access` | `update_channel_access()` |

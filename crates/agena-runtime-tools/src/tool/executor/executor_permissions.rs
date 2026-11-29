@@ -869,6 +869,10 @@ mod session_role_tests {
         ("agena.agent", "spawn"),
         ("agena.agent", "followup"),
         ("agena.agent", "cancel"),
+        ("agena.team", "create"),
+        ("agena.team", "spawn"),
+        ("agena.team", "assign"),
+        ("agena.team", "shutdown"),
     ];
 
     fn tool(plugin: &str, name: &str, tags: Vec<ToolTag>) -> RegisteredTool {
@@ -931,6 +935,13 @@ mod session_role_tests {
             tool("agena.plan", "edit", vec![ToolTag::Mutate]),
             tool("agena.agent", "message", vec![ToolTag::Agent]),
             tool("agena.agent", "wait", vec![ToolTag::Agent]),
+            tool("agena.team", "status", vec![ToolTag::Agent, ToolTag::ReadOnly]),
+            tool("agena.team", "task_create", vec![ToolTag::Agent]),
+            tool("agena.team", "task_claim", vec![ToolTag::Agent]),
+            tool("agena.team", "task_update", vec![ToolTag::Agent]),
+            tool("agena.team", "message", vec![ToolTag::Agent]),
+            tool("agena.team", "broadcast", vec![ToolTag::Agent]),
+            tool("agena.team", "wait", vec![ToolTag::Agent]),
             tool(
                 "agena.shell",
                 "open",
@@ -1162,6 +1173,13 @@ mod session_role_tests {
                 "agena.plan.edit",
                 "agena.agent.message",
                 "agena.agent.wait",
+                "agena.team.status",
+                "agena.team.task_create",
+                "agena.team.task_claim",
+                "agena.team.task_update",
+                "agena.team.message",
+                "agena.team.broadcast",
+                "agena.team.wait",
                 "agena.shell.open",
                 "agena.browser.open",
                 "agena.fs.read",

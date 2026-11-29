@@ -160,6 +160,23 @@ pub trait SessionExecutionCommandService: Send + Sync {
         request: agena_domain::RemoveSessionWorkingDirectory,
     ) -> Result<agena_domain::SessionWorkingDirectoryRemoval, SessionExecutionCommandError>;
 
+    async fn session_team(
+        &self,
+        _session: i64,
+    ) -> Result<Option<agena_domain::agent_teams::AgentTeamSnapshot>, SessionExecutionCommandError>
+    {
+        Ok(None)
+    }
+
+    async fn shutdown_session_team(
+        &self,
+        _session: i64,
+        _request: agena_domain::agent_teams::AgentTeamShutdownHttpRequest,
+    ) -> Result<Option<agena_domain::agent_teams::AgentTeamSnapshot>, SessionExecutionCommandError>
+    {
+        Ok(None)
+    }
+
     /// Delete through the runtime when it owns the session lifecycle.
     async fn delete_runtime_session(&self, _session: i64) -> Result<bool, SessionExecutionCommandError> {
         Ok(false)

@@ -62,5 +62,6 @@ pub const PROTOCOL_VERSION: u32 = 2;
 
 pub mod assistant;
 pub mod bot;
+pub use agena_domain::agent_teams;
 
 pub mod integrations;

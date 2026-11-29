@@ -1021,6 +1021,23 @@ impl AgenaClient {
         }
     }
 
+    pub async fn session_team(
+        &self,
+        session: i64,
+    ) -> Result<agena_domain::agent_teams::AgentTeamSessionResponse, ClientError> {
+        self.get_json(&format!("/api/v1/sessions/{session}/team"))
+            .await
+    }
+
+    pub async fn shutdown_session_team(
+        &self,
+        session: i64,
+        request: agena_domain::agent_teams::AgentTeamShutdownHttpRequest,
+    ) -> Result<agena_domain::agent_teams::AgentTeamSessionResponse, ClientError> {
+        self.post_json(&format!("/api/v1/sessions/{session}/team/shutdown"), request)
+            .await
+    }
+
     pub async fn claude_channel_catalog(
         &self,
         session: i64,

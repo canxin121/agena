@@ -6,7 +6,7 @@ pub use agena_runtime_tools::tool::*;
 
 use crate::plugins::provided::{
     agent, bot, code, commands, cron, fs, interaction, lsp, mcp, notebook, notifications, planning,
-    report, session, settings, shell, skills, telegram,
+    report, session, settings, shell, skills, team, telegram,
 };
 
 pub fn commands_plugin_id() -> &'static str {
@@ -156,6 +156,14 @@ pub fn agent_plugin_id() -> &'static str {
 
 pub fn new_agent_plugin() -> impl agena_plugin_host::sdk::Plugin {
     agent::AgentPlugin::new()
+}
+
+pub fn team_plugin_id() -> &'static str {
+    team::TEAM_PLUGIN_ID
+}
+
+pub fn new_team_plugin() -> impl agena_plugin_host::sdk::Plugin {
+    team::TeamPlugin::new()
 }
 
 pub fn report_plugin_id() -> &'static str {

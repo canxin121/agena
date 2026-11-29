@@ -1166,6 +1166,15 @@ impl HostHandle {
                         )
                         .await
                     }
+                    method::HOST_TEAM_OPERATION => {
+                        let p: HostRequestParams<crate::sdk::host_api::AgentTeamOperation> =
+                            parse(params)?;
+                        host_api::run_in_host_callback_context(
+                            scoped_context(plugin_id, None),
+                            inner.team_operation(p.request),
+                        )
+                        .await
+                    }
                     method::HOST_AGENT_SPAWN => {
                         let p: HostRequestParams<AgentSpawnRequest> = parse(params)?;
                         let out = host_api::run_in_host_callback_context(

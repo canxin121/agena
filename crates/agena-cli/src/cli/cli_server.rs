@@ -1668,6 +1668,29 @@ impl AgenaCli {
                     render_serialized(OutputFormat::Json, &channels)
                 }
             }
+            SessionsSubcommand::Team(args) => {
+                let response = if args.shutdown {
+                    server
+                        .client
+                        .shutdown_session_team(
+                            args.session_id,
+                            agena_domain::agent_teams::AgentTeamShutdownHttpRequest {
+                                target: args.target,
+                                disband: args.disband,
+                                summary: args.summary,
+                            },
+                        )
+                        .await
+                        .map_err(|error| client_error("failed to shut down session agent team", error))?
+                } else {
+                    server
+                        .client
+                        .session_team(args.session_id)
+                        .await
+                        .map_err(|error| client_error("failed to fetch session agent team", error))?
+                };
+                render_serialized(OutputFormat::Json, &response)
+            }
             SessionsSubcommand::Import(args) => {
                 let source: Box<dyn tokio::io::AsyncRead + Unpin + Send> = match args.path {
                     Some(path) => {

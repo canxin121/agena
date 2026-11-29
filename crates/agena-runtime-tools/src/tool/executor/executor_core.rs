@@ -586,6 +586,7 @@ impl ToolExecutor {
                 ("agena", "interaction", "ask" | "notify")
                     | ("agena", "plan", "set" | "review" | "phase" | "clear")
                     | ("agena", "bot", "profile")
+                    | ("agena", "team", "create" | "spawn" | "assign" | "shutdown")
             ) || matches!(identity, ("agena", "agent", "spawn" | "followup" | "cancel"))
                 && self.cordis_agent_permission != Some(entry.tool_name()))
         {

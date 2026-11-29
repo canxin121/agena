@@ -9,6 +9,7 @@ import type { MessageEntry } from '@/types/chat'
 import { readBrowserState } from '@/features/browser/api'
 import { useBrowserCopy } from '@/features/browser/copy'
 import BrowserTabChip from '@/features/browser/BrowserTabChip.vue'
+import AgentTeamSection from './AgentTeamSection.vue'
 import SessionChildrenSection from './SessionChildrenSection.vue'
 import SessionChip from './SessionChip.vue'
 import SessionSchedules from './SessionSchedules.vue'
@@ -51,6 +52,7 @@ watch(tabsOpen, (open) => {
 </script>
 
 <template>
+  <AgentTeamSection :session-id="sessionId" :busy="busy" />
   <SessionChildrenSection :session-id="sessionId" :child-count="childCount" :busy="busy" />
   <SessionTerminalSection :session-id="sessionId" :messages="messages" :busy="busy" />
   <SessionChip

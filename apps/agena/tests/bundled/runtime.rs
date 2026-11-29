@@ -19,6 +19,10 @@ pub(super) const CASES: &[(&str, fn() -> TestResult)] = &[
         agent_runs_messages_follows_up_and_cancels_a_real_child,
     ),
     (
+        "agena.team",
+        team_coordinates_members_tasks_messaging_and_survives_restart,
+    ),
+    (
         "agena.cron",
         cron_persists_edits_and_delivers_a_real_scheduled_wake,
     ),
@@ -662,6 +666,376 @@ async fn agent_runs_messages_follows_up_and_cancels_a_real_child() -> TestResult
                     "parent did not durably consume the child's {status} notification"
                 );
             }
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn team_coordinates_members_tasks_messaging_and_survives_restart() -> TestResult {
+    super::fixture_without_memory()
+        .expect_plugin("agena.team")
+        .run(|case| async move {
+            let user = case.user().new_session().await?;
+            allow_permissions(&user).await?;
+            let model = case.model();
+
+            let lead_create = model
+                .expect(RequestMatch::user_text("runtime-team-lead-start"))
+                .reply(Reply::tool_call(
+                    "call_team_create",
+                    "team.create",
+                    json!({
+                        "name": "release-squad",
+                        "goal": "Audit and patch the release candidate",
+                        "tasks": [
+                            {
+                                "title": "Audit API surface",
+                                "description": "Inspect public API routes"
+                            },
+                            {
+                                "title": "Patch API issues",
+                                "description": "Apply fixes found during audit",
+                                "blocked_by": ["t1"]
+                            }
+                        ]
+                    }),
+                ));
+
+            let lead_spawn_researcher = model
+                .expect(RequestMatch::tool_output("call_team_create"))
+                .after(&lead_create)
+                .check(|request| model_tool_succeeded(request, "call_team_create"))
+                .reply(Reply::tool_call(
+                    "call_team_spawn_researcher",
+                    "team.spawn",
+                    json!({
+                        "name": "researcher",
+                        "profile": "explore",
+                        "specialty": "codebase",
+                        "task_id": "t1",
+                        "prompt": "runtime-team-researcher-start",
+                        "timeout_ms": 60000
+                    }),
+                ));
+
+            let researcher_wait = model
+                .expect(RequestMatch::user_text("runtime-team-researcher-start"))
+                .reply(Reply::tool_call(
+                    "call_res_wait",
+                    "team.wait",
+                    json!({"timeout_ms": 30000}),
+                ));
+
+            let researcher_complete_t1 = model
+                .expect(RequestMatch::tool_output("call_res_wait"))
+                .after(&researcher_wait)
+                .check(|request| {
+                    model_tool_succeeded(request, "call_res_wait")?;
+                    ensure!(
+                        request.body.to_string().contains("ready-for-t1-findings"),
+                        "researcher did not receive peer message from implementer"
+                    );
+                    Ok(())
+                })
+                .reply(Reply::tool_call(
+                    "call_res_complete_t1",
+                    "team.task_update",
+                    json!({
+                        "task_id": "t1",
+                        "status": "completed",
+                        "result_summary": "API audit clean"
+                    }),
+                ));
+
+            let researcher_message_peer = model
+                .expect(RequestMatch::tool_output("call_res_complete_t1"))
+                .after(&researcher_complete_t1)
+                .check(|request| model_tool_succeeded(request, "call_res_complete_t1"))
+                .reply(Reply::tool_call(
+                    "call_res_message_imp",
+                    "team.message",
+                    json!({
+                        "to": "implementer",
+                        "message": "t1-findings-ready"
+                    }),
+                ));
+
+            model
+                .expect(RequestMatch::tool_output("call_res_message_imp"))
+                .after(&researcher_message_peer)
+                .check(|request| model_tool_succeeded(request, "call_res_message_imp"))
+                .reply(Reply::text("researcher-finished"));
+
+            let lead_spawn_implementer = model
+                .expect(RequestMatch::tool_output("call_team_spawn_researcher"))
+                .after(&lead_spawn_researcher)
+                .check(|request| model_tool_succeeded(request, "call_team_spawn_researcher"))
+                .reply(Reply::tool_call(
+                    "call_team_spawn_implementer",
+                    "team.spawn",
+                    json!({
+                        "name": "implementer",
+                        "profile": "worker",
+                        "specialty": "backend",
+                        "prompt": "runtime-team-implementer-start",
+                        "timeout_ms": 60000
+                    }),
+                ));
+
+            let imp_try_blocked = model
+                .expect(RequestMatch::user_text("runtime-team-implementer-start"))
+                .reply(Reply::tool_call(
+                    "call_imp_blocked",
+                    "team.task_claim",
+                    json!({"task_id": "t2"}),
+                ));
+
+            let imp_try_lead_only = model
+                .expect(RequestMatch::tool_output("call_imp_blocked"))
+                .after(&imp_try_blocked)
+                .check(|request| {
+                    let text = request
+                        .tool_output_text("call_imp_blocked")
+                        .context("missing call_imp_blocked output")?;
+                    let envelope: Value = serde_json::from_str(&text)?;
+                    ensure!(
+                        envelope["phase"] != "succeeded",
+                        "claiming blocked task t2 should have failed: {envelope}"
+                    );
+                    Ok(())
+                })
+                .reply(Reply::function_call(
+                    "call_imp_forbidden",
+                    "tools_call",
+                    json!({
+                        "tool": "team.shutdown",
+                        "input": {"disband": true}
+                    }),
+                ));
+
+            let imp_nudge_researcher = model
+                .expect(RequestMatch::tool_output("call_imp_forbidden"))
+                .after(&imp_try_lead_only)
+                .check(|request| {
+                    let text = request
+                        .tool_output_text("call_imp_forbidden")
+                        .context("missing call_imp_forbidden output")?;
+                    let envelope: Value = serde_json::from_str(&text)?;
+                    ensure!(
+                        envelope["phase"] != "succeeded",
+                        "subagent call to lead-only team.shutdown must fail: {envelope}"
+                    );
+                    Ok(())
+                })
+                .reply(Reply::tool_call(
+                    "call_imp_nudge_res",
+                    "team.message",
+                    json!({
+                        "to": "researcher",
+                        "message": "ready-for-t1-findings"
+                    }),
+                ));
+
+            let imp_wait = model
+                .expect(RequestMatch::tool_output("call_imp_nudge_res"))
+                .after(&imp_nudge_researcher)
+                .check(|request| model_tool_succeeded(request, "call_imp_nudge_res"))
+                .reply(Reply::tool_call(
+                    "call_imp_wait",
+                    "team.wait",
+                    json!({"timeout_ms": 30000}),
+                ));
+
+            let imp_claim_next = model
+                .expect(RequestMatch::tool_output("call_imp_wait"))
+                .after(&imp_wait)
+                .check(|request| {
+                    model_tool_succeeded(request, "call_imp_wait")?;
+                    ensure!(
+                        request.body.to_string().contains("t1-findings-ready"),
+                        "implementer did not receive peer message from researcher"
+                    );
+                    Ok(())
+                })
+                .reply(Reply::tool_call(
+                    "call_imp_claim_next",
+                    "team.task_claim",
+                    json!({}),
+                ));
+
+            let imp_complete_t2 = model
+                .expect(RequestMatch::tool_output("call_imp_claim_next"))
+                .after(&imp_claim_next)
+                .check(|request| model_tool_succeeded(request, "call_imp_claim_next"))
+                .reply(Reply::tool_call(
+                    "call_imp_complete_t2",
+                    "team.task_update",
+                    json!({
+                        "task_id": "t2",
+                        "status": "completed",
+                        "result_summary": "Patched cleanly"
+                    }),
+                ));
+
+            let imp_broadcast = model
+                .expect(RequestMatch::tool_output("call_imp_complete_t2"))
+                .after(&imp_complete_t2)
+                .check(|request| model_tool_succeeded(request, "call_imp_complete_t2"))
+                .reply(Reply::tool_call(
+                    "call_imp_broadcast",
+                    "team.broadcast",
+                    json!({"message": "team-all-tasks-done"}),
+                ));
+
+            model
+                .expect(RequestMatch::tool_output("call_imp_broadcast"))
+                .after(&imp_broadcast)
+                .check(|request| model_tool_succeeded(request, "call_imp_broadcast"))
+                .reply(Reply::text("implementer-finished"));
+
+            let lead_mid_status = model
+                .expect(RequestMatch::tool_output("call_team_spawn_implementer"))
+                .after(&lead_spawn_implementer)
+                .check(|request| model_tool_succeeded(request, "call_team_spawn_implementer"))
+                .reply(Reply::tool_call("call_lead_mid_status", "team.status", json!({})));
+
+            // `team.status` contract is now in context, so `.held()` holds this round directly.
+            let lead_status = model
+                .expect(RequestMatch::tool_output("call_lead_mid_status"))
+                .after(&lead_mid_status)
+                .check(|request| model_tool_succeeded(request, "call_lead_mid_status"))
+                .reply(Reply::tool_call("call_lead_status", "team.status", json!({})).held());
+
+            model
+                .expect(RequestMatch::tool_output("call_lead_status"))
+                .after(&lead_status)
+                .check(|request| model_tool_succeeded(request, "call_lead_status"))
+                .reply(Reply::text("runtime-team-lead-complete"));
+
+            let run = user.send("runtime-team-lead-start").await?;
+            lead_status.observed().await?;
+
+            // Live REST snapshot should list lead + both spawned teammates.
+            let mid_team = user
+                .client()
+                .session_team(user.id())
+                .await?
+                .team
+                .context("active team snapshot during run")?;
+            ensure!(mid_team.name == "release-squad");
+            ensure!(mid_team.active);
+            let researcher_id = mid_team
+                .members
+                .iter()
+                .find(|m| m.name == "researcher")
+                .map(|m| m.agent_id)
+                .context("researcher member in team snapshot")?;
+            let implementer_id = mid_team
+                .members
+                .iter()
+                .find(|m| m.name == "implementer")
+                .map(|m| m.agent_id)
+                .context("implementer member in team snapshot")?;
+            let researcher = case.user().attach_session(researcher_id).await?;
+            let implementer = case.user().attach_session(implementer_id).await?;
+
+            researcher
+                .wait_state("researcher settles completed", |state| {
+                    state.session.agent_status == Some(AgentStatus::Completed)
+                })
+                .await?;
+            implementer
+                .wait_state("implementer settles completed", |state| {
+                    state.session.agent_status == Some(AgentStatus::Completed)
+                })
+                .await?;
+
+            // Release lead final status check and let lead finish.
+            lead_status.release();
+            let result = run.wait_settled().await?;
+            result.assert_succeeded()?;
+            result.assert_assistant_text("runtime-team-lead-complete")?;
+
+            // Verify structured tool payloads across lead and teammates.
+            let res_update = raw_tool_payload(&researcher, "team.task_update").await?;
+            ensure!(res_update["unblocked_task_ids"] == json!(["t2"]));
+            let imp_claim = raw_tool_payload(&implementer, "team.task_claim").await?;
+            ensure!(imp_claim["claimed"] == true && imp_claim["task"]["id"] == "t2");
+            let imp_broadcast = raw_tool_payload(&implementer, "team.broadcast").await?;
+            ensure!(imp_broadcast["delivered_count"] == 2);
+            let final_status = raw_tool_payload(&user, "team.status").await?;
+            ensure!(final_status["active"] == true);
+            ensure!(final_status["team"]["task_counts"]["completed"] == 2);
+
+            // Both lead and teammate session IDs resolve the same REST team snapshot.
+            let lead_rest = user
+                .client()
+                .session_team(user.id())
+                .await?
+                .team
+                .context("lead REST team snapshot")?;
+            let member_rest = user
+                .client()
+                .session_team(researcher_id)
+                .await?
+                .team
+                .context("teammate REST team snapshot")?;
+            ensure!(lead_rest.name == "release-squad" && member_rest.name == "release-squad");
+            ensure!(lead_rest.members.len() == 3);
+            ensure!(lead_rest.task_counts.completed == 2);
+            ensure!(lead_rest.tasks.len() == 2);
+
+            // Restart the server and verify durable SQLite persistence of team & task board.
+            case.restart().await?;
+            let reloaded = case.user().attach_session(user.id()).await?;
+            let after_restart = reloaded
+                .client()
+                .session_team(user.id())
+                .await?
+                .team
+                .context("team snapshot must persist across server restart")?;
+            ensure!(after_restart.name == "release-squad" && after_restart.active);
+            ensure!(after_restart.task_counts.completed == 2);
+            ensure!(
+                after_restart
+                    .tasks
+                    .iter()
+                    .find(|t| t.task.id == "t1")
+                    .and_then(|t| t.task.result_summary.as_deref())
+                    == Some("API audit clean")
+            );
+            ensure!(
+                after_restart
+                    .tasks
+                    .iter()
+                    .find(|t| t.task.id == "t2")
+                    .and_then(|t| t.task.result_summary.as_deref())
+                    == Some("Patched cleanly")
+            );
+
+            // Disband via REST API and verify persisted inactive state + final summary.
+            let disbanded = reloaded
+                .client()
+                .shutdown_session_team(
+                    user.id(),
+                    agena_domain::agent_teams::AgentTeamShutdownHttpRequest {
+                        target: None,
+                        disband: true,
+                        summary: Some("All deliverables verified".into()),
+                    },
+                )
+                .await?
+                .team
+                .context("disbanded team snapshot")?;
+            ensure!(!disbanded.active);
+            ensure!(
+                disbanded
+                    .goal
+                    .as_deref()
+                    .is_some_and(|goal| goal.contains("All deliverables verified"))
+            );
+
             Ok(())
         })
         .await

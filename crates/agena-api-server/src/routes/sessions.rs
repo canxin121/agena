@@ -85,6 +85,14 @@ pub(super) fn routes() -> Router<AppState> {
             get(rest::list_declared_claude_channels),
         )
         .route(
+            "/api/v1/sessions/{session_id}/team",
+            get(rest::get_session_team),
+        )
+        .route(
+            "/api/v1/sessions/{session_id}/team/shutdown",
+            post(rest::shutdown_session_team).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
             "/api/v1/sessions/{session_id}/integrations/{binding_id}",
             get(rest::integration_detail),
         )

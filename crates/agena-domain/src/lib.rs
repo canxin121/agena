@@ -104,6 +104,7 @@ mod user_input;
 mod user_input_events;
 
 pub mod activity_view;
+pub mod agent_teams;
 pub mod mcp_app_tools;
 pub mod mcp_connections;
 pub mod mcp_elicitation;

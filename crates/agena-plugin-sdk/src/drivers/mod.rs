@@ -69,6 +69,8 @@ macro_rules! impl_callback_host_client {
                 -> $crate::host_api::AgentHandle = HOST_AGENT_FOLLOWUP { "request": request };
             cancel_agent(request: $crate::host_api::AgentTargetRequest)
                 -> $crate::host_api::AgentMessageReceipt = HOST_AGENT_CANCEL { "request": request };
+            team_operation(request: $crate::host_api::AgentTeamOperation)
+                -> $crate::serde_json::Value = HOST_TEAM_OPERATION { "request": request };
             image_execute(request: $crate::host_api::HostImageExecuteRequest)
                 -> $crate::host_api::HostImageExecuteResponse = HOST_IMAGE_EXECUTE { "request": request };
             notify(request: $crate::host_api::PluginNotifyRequest)

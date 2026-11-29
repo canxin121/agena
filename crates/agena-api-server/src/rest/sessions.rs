@@ -86,6 +86,27 @@ pub async fn list_declared_claude_channels(
     Ok(Json(state.service().list_declared_claude_channels(session_id).await?))
 }
 
+pub async fn get_session_team(
+    State(state): State<AppState>,
+    Path(session_id): Path<i64>,
+) -> Result<impl IntoResponse, ServerError> {
+    Ok(Json(state.service().session_team(session_id).await?))
+}
+
+pub async fn shutdown_session_team(
+    State(state): State<AppState>,
+    Path(session_id): Path<i64>,
+    body: Option<Json<agena_domain::agent_teams::AgentTeamShutdownHttpRequest>>,
+) -> Result<impl IntoResponse, ServerError> {
+    let request = body.map(|Json(req)| req).unwrap_or_default();
+    Ok(Json(
+        state
+            .service()
+            .shutdown_session_team(session_id, request)
+            .await?,
+    ))
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct SessionOverviewQuery {
     #[serde(default)]

@@ -601,6 +601,11 @@ pub trait HostClient: Send + Sync + 'static {
         Err(unavailable())
     }
 
+    /// Execute a built-in Agent Teams runtime operation for the active session tree.
+    async fn team_operation(&self, _req: AgentTeamOperation) -> Result<serde_json::Value> {
+        Err(unavailable())
+    }
+
     /// List all currently registered tools (used by `tool_search`).
     async fn list_tools(&self) -> Result<Vec<ToolDescriptor>> {
         Err(unavailable())
@@ -1517,6 +1522,242 @@ pub enum AgentWakeReason {
 pub struct AgentWaitResponse {
     /// Message content is delivered once at the next model boundary.
     pub reason: AgentWakeReason,
+}
+
+// ---------------- Native Agent Teams ----------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentTeamTaskDraft {
+    /// Short action-oriented task title (1–200 characters).
+    pub title: String,
+    /// Optional detailed specification, acceptance criteria, or file ownership notes.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Optional initial teammate name (or `"lead"`) assigned to this task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// Optional list of existing task IDs that must complete before this task becomes ready.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_by: Vec<String>,
+}
+
+#[derive(
+    Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
+)]
+#[input(trim("name"), non_empty("name"))]
+#[serde(deny_unknown_fields)]
+pub struct AgentTeamCreateRequest {
+    /// Unique team identifier for this session tree (1–64 ASCII letters, digits, `-`, `_`, or `.`).
+    pub name: String,
+    /// Optional shared mission or objective visible to the lead and every teammate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
+    /// Optional initial tasks to seed on the shared team task board.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<AgentTeamTaskDraft>,
+}
+
+#[derive(
+    Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
+)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentTeamStatusRequest {
+    /// Include the full task list alongside counts and live member statuses (defaults to true).
+    #[serde(default = "default_true")]
+    pub include_tasks: bool,
+}
+
+#[derive(
+    Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
+)]
+#[input(
+    trim("name", "prompt"),
+    non_empty("name", "prompt"),
+    minimum("timeout_ms", 1),
+    minimum("max_tokens", 1),
+    minimum("max_cost_microusd", 1)
+)]
+#[serde(deny_unknown_fields)]
+pub struct AgentTeamSpawnRequest {
+    /// Unique nonnumeric teammate name: 1–64 lowercase letters, digits or underscores; `parent`, `lead`, and `self` are reserved.
+    pub name: String,
+    /// Focused instructions, file ownership, constraints, and expected deliverable for this teammate.
+    pub prompt: String,
+    /// Role profile from the available subagent catalog (`explore`, `worker`, `reviewer`, or custom).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// Optional short label describing this teammate's focus area (e.g. `"backend"`, `"tests"`, `"security"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub specialty: Option<String>,
+    /// Optional ready task ID on the shared board to claim automatically for this teammate on launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    /// Seed the teammate with the lead's completed turns as of creation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inherit_parent_context: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<AgentModelSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_microusd: Option<u64>,
+}
+
+#[derive(
+    Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
+)]
+#[input(trim("task_id", "assignee"), non_empty("task_id", "assignee"))]
+#[serde(deny_unknown_fields)]
+pub struct AgentTeamAssignRequest {
+    /// Task ID on the shared team board (e.g. `"t1"`).
+    pub task_id: String,
+    /// Target teammate name, agent_id, or `"lead"`.
+    pub assignee: String,
+    /// Optional guidance sent to the assignee along with the task brief.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// When true (default), notify or wake an idle teammate with the assigned task.
+    #[serde(default = "default_true")]
+    pub wake: bool,
+}
+
+#[derive(
+    Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
+)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentTeamTaskCreateRequest {
+    /// Single task title when creating one task. Omit when using `tasks` batch creation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Optional single task description.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Optional initial owner for a single task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// Optional blocker task IDs for a single task.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_by: Vec<String>,
+    /// Optional batch of tasks to create atomically in one call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<AgentTeamTaskDraft>,
+}
+
+#[derive(
+    Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
+)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentTeamTaskClaimRequest {
+    /// Specific ready task ID to claim. Omit to atomically claim the next ready unassigned task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+}
+
+#[derive(
+    Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
+)]
+#[input(trim("task_id"), non_empty("task_id"))]
+#[serde(deny_unknown_fields)]
+pub struct AgentTeamTaskUpdateRequest {
+    /// Task ID to update (e.g. `"t1"`).
+    pub task_id: String,
+    /// New task status (`pending`, `in_progress`, `completed`, `blocked`, or `cancelled`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<agena_domain::agent_teams::AgentTeamTaskStatus>,
+    /// Optional updated task title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Optional updated task description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Assign or transfer task ownership to a teammate name or `"lead"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// Clear the current owner when releasing a task back to the pool.
+    #[serde(default)]
+    pub clear_owner: bool,
+    /// Additional blocker task IDs that must finish before this task is ready.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub add_blocked_by: Vec<String>,
+    /// Blocker task IDs to remove from `blocked_by`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_blocked_by: Vec<String>,
+    /// Concise summary of findings, changes, or verification recorded on completion or block.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_summary: Option<String>,
+    /// Notify the team lead mailbox when a teammate marks a task completed or blocked (defaults to true).
+    #[serde(default = "default_true")]
+    pub notify_lead: bool,
+}
+
+#[derive(
+    Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
+)]
+#[input(trim("to", "message"), non_empty("to", "message"))]
+#[serde(deny_unknown_fields)]
+pub struct AgentTeamMessageRequest {
+    /// Teammate name, agent_id, `"lead"`, or `"parent"`.
+    pub to: String,
+    /// Message text to deliver.
+    pub message: String,
+    /// When called by the team lead, wake an idle teammate via followup instead of only queueing mailbox delivery.
+    #[serde(default)]
+    pub wake: bool,
+}
+
+#[derive(
+    Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
+)]
+#[input(trim("message"), non_empty("message"))]
+#[serde(deny_unknown_fields)]
+pub struct AgentTeamBroadcastRequest {
+    /// Message text to deliver to all active peers in the team.
+    pub message: String,
+    /// When sent by a teammate, also deliver a copy to the team lead (defaults to true).
+    #[serde(default = "default_true")]
+    pub include_lead: bool,
+    /// When called by the team lead, wake idle teammates via followup instead of only queueing mailbox delivery.
+    #[serde(default)]
+    pub wake: bool,
+}
+
+#[derive(
+    Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
+)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentTeamShutdownRequest {
+    /// Specific teammate name or agent_id to stop. Omit to stop all active teammates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// Mark the team disbanded after stopping teammates and clear the session's active team binding.
+    #[serde(default)]
+    pub disband: bool,
+    /// Optional final summary recorded when shutting down or disbanding the team.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum AgentTeamOperation {
+    Create(AgentTeamCreateRequest),
+    Status(AgentTeamStatusRequest),
+    Spawn(AgentTeamSpawnRequest),
+    Assign(AgentTeamAssignRequest),
+    TaskCreate(AgentTeamTaskCreateRequest),
+    TaskClaim(AgentTeamTaskClaimRequest),
+    TaskUpdate(AgentTeamTaskUpdateRequest),
+    Message(AgentTeamMessageRequest),
+    Broadcast(AgentTeamBroadcastRequest),
+    Wait(AgentWaitRequest),
+    Shutdown(AgentTeamShutdownRequest),
+}
+
+fn default_true() -> bool {
+    true
 }
 
 // ---------------- list_tools ----------------

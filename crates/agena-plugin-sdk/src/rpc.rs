@@ -242,6 +242,7 @@ pub mod method {
     pub const HOST_AGENT_WAIT: &str = "host/agent.wait";
     pub const HOST_AGENT_FOLLOWUP: &str = "host/agent.followup";
     pub const HOST_AGENT_CANCEL: &str = "host/agent.cancel";
+    pub const HOST_TEAM_OPERATION: &str = "host/team.operation";
     pub const HOST_TOOL_LIST: &str = "host/tool.list";
     pub const HOST_CONTEXT_STATUS: &str = "host/context.status";
     pub const HOST_SESSION_STREAM: &str = "host/session.stream";

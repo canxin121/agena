@@ -100,6 +100,9 @@ Continue an existing assignment with `agent.followup`. Followup preserves the
 child's own profile, explicit settings, and permission boundaries. It does not
 reset the child to the parent's role.
 
+For concurrent multi-agent collaboration over a durable shared task board with
+dependencies and peer messaging, see [Agent Teams](agent-teams.md) (`agena.team`).
+
 ### Delegated models and permissions
 
 A new child resolves model selection in this order:

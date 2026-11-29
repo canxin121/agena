@@ -3,9 +3,10 @@ import { useSettingsDraftGuard } from './useSettingsDraftGuard'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
-import { RiRefreshLine, RiRefreshFill, RiCpuLine, RiStackLine } from '@remixicon/vue'
+import { RiRefreshLine, RiRefreshFill, RiCpuLine, RiStackLine, RiShieldCheckLine } from '@remixicon/vue'
 
 import SettingsCard from './SettingsCard.vue'
+import SettingsRow from './SettingsRow.vue'
 import AcpAgentsPanel from './AcpAgentsPanel.vue'
 import AgentProfilesPanel from './AgentProfilesPanel.vue'
 import AgentProfileDefaultsPanel from './AgentProfileDefaultsPanel.vue'
@@ -17,7 +18,15 @@ import ServerSettingField from '@/components/settings/ServerSettingField.vue'
 import SettingsSectionWorkbench from '@/components/settings/workbench/SettingsSectionWorkbench.vue'
 import { SETTINGS_DEFAULT_SUBPAGE, buildSettingsSubpages } from '@/components/settings/settingsNavigationCatalog'
 import Button from '@/components/ui/Button.vue'
+import OptionPicker from '@/components/ui/OptionPicker.vue'
 import { apiJson } from '@/lib/api'
+import {
+  CACHE_BUST_THRESHOLD_PRESETS,
+  setCacheBustGuardPrefs,
+  useCacheBustGuardPrefs,
+  type CacheBustGuardPolicy,
+} from '@/lib/cacheBustGuard'
+import { formatUsageCount } from '@/lib/usageFormatting'
 import { lastSessionId } from '@/lib/lastSession'
 import { useChatStoreUnscoped } from '@/stores/chat'
 import { settingsText as st } from '@/i18n/settingsText'
@@ -136,6 +145,50 @@ async function refresh() {
 defineExpose({ refresh })
 
 const pages = computed(() => buildSettingsSubpages('runtime-session'))
+
+const cacheGuardPrefs = useCacheBustGuardPrefs()
+
+const cacheGuardPolicyOptions = computed(() => [
+  {
+    value: 'ask',
+    label: String(t('chat.cacheGuard.settings.policyAsk')),
+    description: String(t('chat.cacheGuard.settings.policyAskDesc')),
+  },
+  {
+    value: 'compact_first',
+    label: String(t('chat.cacheGuard.settings.policyCompactFirst')),
+    description: String(t('chat.cacheGuard.settings.policyCompactFirstDesc')),
+  },
+  {
+    value: 'apply_directly',
+    label: String(t('chat.cacheGuard.settings.policyApplyDirectly')),
+    description: String(t('chat.cacheGuard.settings.policyApplyDirectlyDesc')),
+  },
+])
+
+const cacheGuardThresholdOptions = computed(() =>
+  CACHE_BUST_THRESHOLD_PRESETS.map((tokens) => ({
+    value: String(tokens),
+    label: `${formatUsageCount(tokens)} tokens`,
+    description:
+      tokens === 50_000
+        ? String(t('chat.cacheGuard.settings.thresholdRecommended'))
+        : undefined,
+  })),
+)
+
+function updateCacheGuardPolicy(value: string) {
+  if (value === 'ask' || value === 'compact_first' || value === 'apply_directly') {
+    setCacheBustGuardPrefs({ policy: value as CacheBustGuardPolicy })
+  }
+}
+
+function updateCacheGuardThreshold(value: string) {
+  const num = Number(value)
+  if (Number.isFinite(num) && num > 0) {
+    setCacheBustGuardPrefs({ thresholdTokens: num })
+  }
+}
 
 async function refreshClientVersions() {
   if (refreshBusy.value) return
@@ -271,6 +324,39 @@ async function refreshClientVersions() {
           />
         </SettingsCard>
       </div>
+      <SettingsCard
+        id="settings-prompt-cache-protection"
+        :title="String(t('chat.cacheGuard.settings.cardTitle'))"
+        :description="String(t('chat.cacheGuard.settings.cardDescription'))"
+        :icon="RiShieldCheckLine"
+      >
+        <SettingsRow
+          :title="String(t('chat.cacheGuard.settings.policyLabel'))"
+          :description="String(t('chat.cacheGuard.settings.policyDescription'))"
+        >
+          <OptionPicker
+            :model-value="cacheGuardPrefs.policy"
+            :options="cacheGuardPolicyOptions"
+            :title="String(t('chat.cacheGuard.settings.policyLabel'))"
+            :include-empty="false"
+            size="sm"
+            @update:model-value="updateCacheGuardPolicy"
+          />
+        </SettingsRow>
+        <SettingsRow
+          :title="String(t('chat.cacheGuard.settings.thresholdLabel'))"
+          :description="String(t('chat.cacheGuard.settings.thresholdDescription'))"
+        >
+          <OptionPicker
+            :model-value="String(cacheGuardPrefs.thresholdTokens)"
+            :options="cacheGuardThresholdOptions"
+            :title="String(t('chat.cacheGuard.settings.thresholdLabel'))"
+            :include-empty="false"
+            size="sm"
+            @update:model-value="updateCacheGuardThreshold"
+          />
+        </SettingsRow>
+      </SettingsCard>
     </div>
   </SettingsSectionWorkbench>
 </template>

@@ -67,6 +67,7 @@ import {
 } from '@/features/pluginWeb/settingsEntry'
 import type { PluginPageCatalogItem } from '@/features/pluginWeb/sdk'
 import { useToastsStore } from '@/stores/toasts'
+import { guardActiveSessionForSharedConfigChange } from '@/lib/cacheBustGuard'
 import type { JsonValue } from '@/types/json'
 
 type PluginStatus = {
@@ -761,19 +762,32 @@ async function saveSettings() {
   settingsSaving.value = true
   saveError.value = ''
   try {
-    const response = await apiJson<PluginSettingsUpdateResponse>(
-      `/api/v1/plugins/${encodeURIComponent(settingsState.value.plugin_id)}/settings`,
-      {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ value: settingsDraft.value }),
+    const pluginId = settingsState.value.plugin_id
+    let response: PluginSettingsUpdateResponse | null = null
+    const outcome = await guardActiveSessionForSharedConfigChange({
+      scope: 'workspace',
+      mutationKind: 'plugin',
+      changeSummary: st('Plugin: {pluginId}', { pluginId }),
+      notify: (kind, message) => toasts.push(kind, message),
+      applyMutation: async () => {
+        response = await apiJson<PluginSettingsUpdateResponse>(
+          `/api/v1/plugins/${encodeURIComponent(pluginId)}/settings`,
+          {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ value: settingsDraft.value }),
+          },
+        )
       },
-    )
-    settingsState.value = response.settings
-    settingsDraft.value = clonePluginJson(response.settings.effective)
+    })
+    if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
+    if (!response) return
+    const updated: PluginSettingsUpdateResponse = response
+    settingsState.value = updated.settings
+    settingsDraft.value = clonePluginJson(updated.settings.effective)
     toasts.push(
       'success',
-      response.reload_required ? st('Plugin settings saved and Runtime reloaded') : st('Plugin settings saved'),
+      updated.reload_required ? st('Plugin settings saved and Runtime reloaded') : st('Plugin settings saved'),
     )
     await refresh()
   } catch (err) {

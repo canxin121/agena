@@ -2057,10 +2057,7 @@ export default {
       noAdditionalDirectories: "कोई अतिरिक्त निर्देशिका नहीं जोड़ी गई है।",
       directoriesHint: "पथों के लिए पढ़ने की अनुमति आवश्यक है और वे अगले टर्न से लागू होते हैं।",
       reloadHistory: "एजेंट से पुनः लोड करें",
-      sidebarDirectories: "निर्देशिकाएँ",
-      sidebarAccount: "खाता",
-      sidebarProviders: "प्रदाता",
-      sidebarToolsNeedSession: "इस पैनल को प्रबंधित करने के लिए पहले कोई बातचीत खोलें या शुरू करें।",
+      directoriesUnsupported: "यह एजेंट ACP के माध्यम से अतिरिक्त कार्यक्षेत्र निर्देशिकाओं का समर्थन नहीं करता।",
       installGuide: {
         notInstalledBadge: "इंस्टॉल नहीं है",
         clickForGuide: "इंस्टॉल करने के चरण देखने के लिए क्लिक करें",
@@ -2587,6 +2584,7 @@ export default {
         optionsTitle: 'विकल्प',
         agentSettings: 'एजेंट की सेटिंग इस्तेमाल करें',
         agentOptionNextTurn: 'अगले टर्न से लागू होगा।',
+        sessionPermissions: 'सत्र अनुमतियाँ',
         agentAccount: 'बाहरी एजेंट का खाता',
         agentAccountActive: 'सक्रिय',
         agentSignedIn: 'साइन इन है',
@@ -2630,6 +2628,74 @@ export default {
       status: { loading: 'लोड हो रहा है', slash: 'स्लैश' },
     },
     selectedModelFallback: 'चुना हुआ मॉडल',
+    cacheGuard: {
+      dialogTitle: 'यह बदलाव प्रॉम्प्ट कैश को अमान्य कर सकता है',
+      dialogDescription:
+        'बातचीत के बीच में मॉडल, प्रोफ़ाइल, प्रॉम्प्ट या एजेंट विकल्प बदलने से प्रीफ़िक्स बदल जाता है और प्रदाता को पूरा संदर्भ फिर से पढ़ना पड़ता है।',
+      summaryContext: 'संदर्भ: {tokens} टोकन',
+      summaryCacheHit: 'पिछला कैश हिट: {rate}{cached}',
+      recommendedBadge: 'अनुशंसित',
+      optionCompactFirst: 'मौजूदा सेटिंग्स से पहले कॉम्पैक्ट करें, फिर लागू करें',
+      optionCompactFirstDesc:
+        'मौजूदा गर्म कैश का उपयोग करके बातचीत को संक्षिप्त करता है और फिर आपका बदलाव लागू करता है।',
+      optionCompactFirstAcpDesc:
+        'गर्म कैश का लाभ उठाने के लिए पहले मौजूदा कॉन्फ़िगरेशन में नेटिव /compact चलाता है, फिर बदलाव लागू करता है।',
+      optionApplyDirectly: 'सीधे लागू करें (कैश दोबारा बनेगा)',
+      optionApplyDirectlyDesc:
+        'पूरा इतिहास ज्यों का त्यों रखता है; अगले टर्न पर बिना कैश के संदर्भ पढ़ा जाएगा।',
+      rememberChoice: 'मेरी पसंद याद रखें (सेटिंग्स में कभी भी बदल सकते हैं)',
+      compactingBeforeApply: 'बदलाव लागू करने से पहले मौजूदा सेटिंग्स से सत्र कॉम्पैक्ट हो रहा है…',
+      compactionFailedAborted: 'कॉम्पैक्शन पूरा नहीं हुआ; आपका बदलाव लागू नहीं किया गया।',
+      compactedAndApplied: 'सत्र कॉम्पैक्ट हो गया और बदलाव लागू हो गया।',
+      compactingBeforeSend: 'संदेश भेजने से पहले बातचीत कॉम्पैक्ट की जा रही है…',
+      compactionFailedSendAborted: 'कॉम्पैक्शन पूरा नहीं हुआ; आपका ड्राफ्ट बहाल कर दिया गया है।',
+      acpCompactionUnavailable: 'यह बाहरी एजेंट सत्र नेटिव कॉम्पैक्शन का समर्थन नहीं करता।',
+      compactNow: 'अभी कॉम्पैक्ट करें',
+      cacheBustChipHint: 'संभावित कैश गिरावट (-{drop} कैश्ड)',
+      cacheBustBannerTitle: 'संभावित प्रॉम्प्ट कैश अमान्यता (-{drop} कैश्ड टोकन)',
+      cacheBustBannerDetail:
+        'संदर्भ का आकार लगभग समान रहने के बावजूद पिछले अनुरोध की तुलना में कैश हिट तेजी से गिरा।',
+      chipIdle: 'पहले कॉम्पैक्ट ({tokens})',
+      chipArmed: 'भेजने से पहले कॉम्पैक्ट ({tokens})',
+      chipTooltipAcpIdle:
+        'Agena में पहला टर्न Agena प्रॉम्प्ट और MCP टूल जोड़ता है जिससे नेटिव कैश टूट जाता है। पहले गर्म कैश पर कॉम्पैक्ट करने के लिए चालू करें।',
+      chipTooltipAcpArmed:
+        'पहले नेटिव /compact चलेगा और फिर आपका संदेश भेजा जाएगा। सीधे भेजने के लिए फिर क्लिक करें।',
+      chipTooltipStaleIdle:
+        'संदर्भ बड़ा है और निष्क्रियता के बाद कैश समाप्त हो गया होगा। भेजने से पहले कॉम्पैक्ट करने के लिए क्लिक करें।',
+      chipTooltipStaleArmed:
+        'यह सत्र पहले कॉम्पैक्ट होगा और फिर संदेश भेजा जाएगा। पूरा संदर्भ रखने के लिए फिर क्लिक करें।',
+      sessionSystemPrompt: 'सत्र सिस्टम प्रॉम्प्ट',
+      sharedSystemPrompt: 'सिस्टम प्रॉम्प्ट',
+      activeSessionPrefix: 'सक्रिय सत्र “{title}”',
+      rewindDiscardsTurns: 'पूर्ववत करने से बाद के {count} टर्न हट जाएँगे',
+      rewindDialogTitle: 'यहीं पूर्ववत करने से बाद के टर्न और कैश हट जाएँगे',
+      rewindDialogDescription:
+        'बड़ी सक्रिय बातचीत को यहीं पीछे ले जाने से बाद के टर्न और उनका गर्म कैश नष्ट हो जाता है। शाखा बनाने से मूल सत्र सुरक्षित रहता है और इस संदेश तक का प्रीफ़िक्स कैश पुनः उपयोग होता है।',
+      rewindOptionFork: 'इसके बजाय इस संदेश से नई शाखा बनाएँ (मूल सत्र व कैश सुरक्षित)',
+      rewindOptionForkDesc:
+        'मूल बातचीत और उसके कैश को छुए बिना इस संदेश से पहले एक नई शाखा बनाता है।',
+      rewindOptionInPlace: 'फिर भी यहीं पूर्ववत करें',
+      rewindOptionInPlaceDesc: 'इस बातचीत को चुने गए संदेश तक छोटा कर देता है।',
+      settings: {
+        cardTitle: 'प्रॉम्प्ट कैश सुरक्षा',
+        cardDescription:
+          'चुनें कि बड़े संदर्भ वाले सत्र में मॉडल, प्रोफ़ाइल, प्रॉम्प्ट या ACP विकल्प बदलते समय Agena क्या करे।',
+        policyLabel: 'संभावित कैश टूटने पर',
+        policyDescription:
+          'बदलाव से पहले मौजूदा सेटिंग्स में कॉम्पैक्ट करने से गर्म कैश का पुन: उपयोग होता है।',
+        policyAsk: 'कैश टूटने से पहले पूछें',
+        policyAskDesc: 'सीमा से अधिक संदर्भ होने पर पहले कॉम्पैक्ट या सीधे लागू करने का विकल्प दिखाएँ।',
+        policyCompactFirst: 'हमेशा पहले कॉम्पैक्ट करें',
+        policyCompactFirstDesc: 'बदलाव लागू करने से पहले मौजूदा कॉन्फ़िगरेशन में स्वचालित रूप से कॉम्पैक्ट करें।',
+        policyApplyDirectly: 'बिना पूछे सीधे लागू करें',
+        policyApplyDirectlyDesc: 'कभी न पूछें; तुरंत लागू करें और अगले टर्न पर कैश फिर बनाएँ।',
+        thresholdLabel: 'संदर्भ सीमा',
+        thresholdDescription:
+          'सक्रिय सत्र का संदर्भ या कैश्ड प्रीफ़िक्स कम से कम इस आकार का होने पर ही सुरक्षा सक्रिय करें।',
+        thresholdRecommended: 'अनुशंसित डिफ़ॉल्ट',
+      },
+    },
     clearDialog: {
       title: 'वार्तालाप साफ़ करें',
       description: 'चुनें कि क्या रीसेट करना है। दोनों तरीकों में सहेजा इतिहास सुरक्षित रहता है।',
@@ -2958,6 +3024,8 @@ export default {
       newAgentSubtitle: "मानक ACP stdio कमांड कॉन्फ़िगर करें",
       emptySearch: "कोई मिलान ACP एजेंट नहीं मिला।",
       globalScopeNotice: "ACP एजेंट परिभाषाएँ वैश्विक सेटिंग्स में संग्रहीत होती हैं और कार्यक्षेत्र फ़ाइलों द्वारा बदली नहीं जा सकतीं। पर्यावरण चर कभी भी कैटलॉग API में उजागर नहीं होते।",
+      accountDescription: "इस ACP एजेंट की साइन-इन स्थिति, खाते और प्रमाणीकरण कार्रवाइयाँ देखें।",
+      providersDescription: "इस एजेंट द्वारा घोषित ACP मॉडल प्रदाता रूट देखें।",
       launchPreview: "प्रभावी लॉन्च कमांड",
       addEnv: "चर जोड़ें",
       noEnv: "कोई अतिरिक्त पर्यावरण चर कॉन्फ़िगर नहीं है।",

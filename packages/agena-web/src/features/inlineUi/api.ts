@@ -1,3 +1,4 @@
+import { sessionApiPath } from '@/lib/acpSession'
 import { apiJson } from '@/lib/api'
 import { parseInlineDocument } from './model'
 import { validInlineReference } from './references'
@@ -7,7 +8,7 @@ import { validInlineReference } from './references'
 export async function readInlineReference(sessionId: string, reference: string, signal?: AbortSignal) {
   if (!sessionId || !validInlineReference(reference)) throw new Error('Invalid inline reference')
   const value = await apiJson<unknown>(
-    `/api/v1/sessions/${encodeURIComponent(sessionId)}/inline-ui/${encodeURIComponent(reference)}`,
+    `${sessionApiPath(sessionId)}/inline-ui/${encodeURIComponent(reference)}`,
     { signal, cache: 'no-store' },
   )
   return parseInlineDocument(value)

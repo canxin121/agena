@@ -147,6 +147,7 @@ export type AgenaExecutionState = {
     external_agent_options?: ExternalAgentOptions
     external_agent_commands?: ExternalAgentCommand[]
     external_agent_command_preview?: boolean
+    external_agent_native_takeover_pending?: boolean
     external_agent_details?: ExternalAgentDetails
     model_provider_id?: string | null
     model_adapter_id?: string | null
@@ -184,6 +185,10 @@ export type AgenaExecutionState = {
     last_cache_input_tokens?: number | null
     /** last_cache_read_tokens / last_cache_input_tokens (0.0–1.0). */
     last_cache_hit_rate?: number | null
+    /** Prompt tokens read from cache by the preceding completed request. */
+    previous_cache_read_tokens?: number | null
+    /** Significant drop in cached prompt tokens between consecutive requests. */
+    cache_reuse_drop_tokens?: number | null
     [k: string]: JsonValue
   }
   [k: string]: JsonValue
@@ -744,6 +749,30 @@ export async function listSessions(opts?: {
     nextCursor,
     observation,
   }
+}
+
+/** GET /api/v1/acp/sessions — live ACP session views. */
+export async function listAcpSessions(opts?: {
+  limit?: number
+  search?: string
+  workspaceId?: number | string
+  signal?: AbortSignal
+}): Promise<Session[]> {
+  const params: string[] = []
+  const limit = typeof opts?.limit === 'number' && Number.isFinite(opts.limit) ? Math.floor(opts.limit) : 50
+  params.push(`limit=${encodeURIComponent(String(Math.max(1, Math.min(200, limit))))}`)
+  const search = typeof opts?.search === 'string' ? opts.search.trim() : ''
+  if (search) params.push(`search=${encodeURIComponent(search)}`)
+  const workspaceId = Number(opts?.workspaceId)
+  if (Number.isSafeInteger(workspaceId) && workspaceId > 0) {
+    params.push(`workspace_id=${encodeURIComponent(String(workspaceId))}`)
+  }
+  const suffix = params.length ? `?${params.join('&')}` : ''
+  const scope = sessionRoutingScope()
+  const payload = await apiJson<JsonValue>(`/api/v1/acp/sessions${suffix}`, opts?.signal ? { signal: opts.signal } : undefined)
+  const body = asRecord(payload)
+  const items = Array.isArray(body.items) ? body.items : []
+  return items.map((s) => toSession(s, scope)).filter((s): s is Session => Boolean(s))
 }
 
 export type CreateSessionInput = {

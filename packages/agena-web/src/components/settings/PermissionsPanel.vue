@@ -10,6 +10,7 @@ import OptionPicker from '@/components/ui/OptionPicker.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import PermissionBulkActions from './permissions/PermissionBulkActions.vue'
 import PermissionHelp from './permissions/PermissionHelp.vue'
+import { isAcpSessionId } from '@/lib/acpSession'
 import { apiJson } from '@/lib/api'
 import { useToastsStore } from '@/stores/toasts'
 import { settingsText as st } from '@/i18n/settingsText'
@@ -222,14 +223,35 @@ function ruleTitle(rule: PermissionRule): string {
   return rule.action_key
 }
 
+const activeSessionIsAcp = computed(() =>
+  (props.scope === 'session' || props.scope === 'effective') && isAcpSessionId(activeSessionId.value),
+)
 const { loading, error, refresh } = usePaneRead(
   async (signal) => {
     const workspace = workspaceRuleTarget.value
+    const isAcp = activeSessionIsAcp.value
     if (props.scope === 'workspace' && workspace === null) return {}
     const query = new URLSearchParams({ limit: String(PERMISSION_RULE_BATCH_SIZE) })
     if (workspace !== null) query.set('workspace_id', String(workspace))
+    if (props.scope === 'session' && isAcp) {
+      const data = await apiJson<PermissionRulePage>(`/api/v1/acp/permission-rules?${query}`, { signal })
+      return workspace === workspaceRuleTarget.value && isAcp === activeSessionIsAcp.value ? data : null
+    }
+    if (props.scope === 'effective' && isAcp) {
+      const [persistent, acp] = await Promise.all([
+        apiJson<PermissionRulePage>(`/api/v1/permission-rules?${query}`, { signal }),
+        apiJson<PermissionRulePage>(`/api/v1/acp/permission-rules?${query}`, { signal }).catch(() => ({ items: [] })),
+      ])
+      if (workspace !== workspaceRuleTarget.value || isAcp !== activeSessionIsAcp.value) return null
+      const persistentItems = Array.isArray(persistent?.items) ? persistent.items : []
+      const acpItems = (Array.isArray(acp?.items) ? acp.items : []).filter((item) => item.scope === 'session')
+      return {
+        items: [...persistentItems, ...acpItems],
+        page: persistent?.page,
+      }
+    }
     const data = await apiJson<PermissionRulePage>(`/api/v1/permission-rules?${query}`, { signal })
-    return workspace === workspaceRuleTarget.value ? data : null
+    return workspace === workspaceRuleTarget.value && isAcp === activeSessionIsAcp.value ? data : null
   },
   (data) => {
     if (!data) return
@@ -238,7 +260,7 @@ const { loading, error, refresh } = usePaneRead(
   },
 )
 defineExpose({ refresh, busy })
-watch(workspaceRuleTarget, () => {
+watch([workspaceRuleTarget, activeSessionIsAcp], () => {
   rules.value = []
   hasMore.value = false
   void refresh()

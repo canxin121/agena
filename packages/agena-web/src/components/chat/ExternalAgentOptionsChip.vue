@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute, useRouter } from 'vue-router'
 import {
   RiAddLine,
   RiArrowDownSLine,
   RiArrowRightSLine,
+  RiArrowRightUpLine,
   RiCheckLine,
   RiCloseLine,
   RiFileCopyLine,
@@ -12,6 +14,7 @@ import {
   RiLoader4Line,
   RiRefreshLine,
   RiRouteLine,
+  RiShieldKeyholeLine,
   RiShieldUserLine,
   RiStackLine,
 } from '@remixicon/vue'
@@ -19,6 +22,8 @@ import {
 import SessionChip from './SessionChip.vue'
 import AcpInstallGuideCard from '@/components/acp/AcpInstallGuideCard.vue'
 import SettingsToggle from '@/components/settings/SettingsToggle.vue'
+import { sessionPermissionsSettingsDestination } from '@/components/settings/settingsDestination'
+import { useWorkspaceNavigation } from '@/app/navigation/useWorkspaceNavigation'
 import Button from '@/components/ui/Button.vue'
 import IconButton from '@/components/ui/IconButton.vue'
 import OptionPicker from '@/components/ui/OptionPicker.vue'
@@ -37,7 +42,9 @@ import {
   MAX_ACP_ADDITIONAL_DIRECTORIES,
   normalizeAdditionalDirectories,
 } from '@/pages/chat/acpSessionControls'
+import { useChatStore } from '@/stores/chat'
 import { useToastsStore } from '@/stores/toasts'
+import { useUiStore } from '@/stores/ui'
 import type { ExternalAgent, ExternalAgentAuthStatus, ExternalAgentOptions } from '@/types/chat'
 
 const props = defineProps<{
@@ -49,10 +56,33 @@ const props = defineProps<{
   additionalDirectories?: readonly string[]
   directoriesSaving?: boolean
   updateDirectories?: (directories: string[]) => Promise<string[]>
+  guardOptionChange?: (change: {
+    kind: string
+    label: string
+    fromLabel: string
+    toLabel: string
+    apply: () => Promise<void>
+  }) => Promise<void>
 }>()
 const emit = defineEmits<{ (event: 'refreshStatus'): void }>()
 const { t } = useI18n()
+const route = useRoute()
+const router = useRouter()
+const navigation = useWorkspaceNavigation()
+const chat = useChatStore()
+const ui = useUiStore()
 const toasts = useToastsStore()
+
+function openSessionPermissions() {
+  open.value = false
+  const workspaceId = chat.getSessionById(props.sessionId)?.workspace_id
+  const destination = sessionPermissionsSettingsDestination(props.sessionId, route.query, workspaceId)
+  if (ui.isCompactLayout) {
+    void router.push(destination)
+  } else {
+    void navigation.openMainTab('settings', destination)
+  }
+}
 const catalog = useExternalAgentCatalog()
 const open = ref(false)
 const loading = ref(false)
@@ -233,12 +263,37 @@ function setOpen(next: boolean) {
   if (next) void load()
 }
 
+function applyGuardedOption(kind: string, nextValue: string | null) {
+  const row = rows.value.find((item) => item.kind === kind) ?? null
+  const fromValue = row ? row.selected || row.current_value || '' : ''
+  if (nextValue !== null && nextValue === fromValue) return
+  if (nextValue === null && !row?.selected) return
+  const fromLabel =
+    (row?.choices.find((choice) => choice.value === fromValue)?.name || fromValue) || String(t('common.default'))
+  const toLabel =
+    nextValue === null
+      ? String(t('chat.composer.picker.agentSettings'))
+      : row?.choices.find((choice) => choice.value === nextValue)?.name || nextValue
+  const apply = () => load({ kind, value: nextValue })
+  if (props.guardOptionChange) {
+    void props.guardOptionChange({
+      kind,
+      label: row?.name || kind,
+      fromLabel,
+      toLabel,
+      apply,
+    })
+    return
+  }
+  void apply()
+}
+
 function selectValue(kind: string, value: string) {
-  void load({ kind, value: value || null })
+  applyGuardedOption(kind, value || null)
 }
 
 function toggleBooleanOption(kind: string, enabled: boolean) {
-  void load({ kind, value: enabled ? 'true' : 'false' })
+  applyGuardedOption(kind, enabled ? 'true' : 'false')
 }
 
 async function runAuth(action: AuthAction = { action: 'inspect' }) {
@@ -521,6 +576,22 @@ watch([open, authOpen], ([panel, account], _previous, onCleanup) => {
 
           <p class="text-[11px] text-muted-foreground">{{ t('chat.nativeAgent.directoriesHint') }}</p>
         </div>
+      </section>
+
+      <!-- Agena session permissions link -->
+      <section class="border-t border-border/70 pt-2.5">
+        <button
+          type="button"
+          class="flex w-full items-center justify-between gap-2 rounded px-1 py-1 text-left font-medium text-foreground hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          data-testid="acp-open-session-permissions"
+          @click="openSessionPermissions"
+        >
+          <span class="flex min-w-0 items-center gap-1.5">
+            <RiShieldKeyholeLine class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            <span class="truncate">{{ t('chat.composer.picker.sessionPermissions') }}</span>
+          </span>
+          <RiArrowRightUpLine class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        </button>
       </section>
 
       <!-- Account disclosure -->

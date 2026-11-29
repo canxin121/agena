@@ -3,7 +3,7 @@ import { ref } from 'vue'
 import { apiJson } from '@/lib/api'
 import { sessionApiPath } from '@/lib/acpSession'
 import { invalidateResources } from '@/lib/resourceSync'
-import type { ExternalAgent, ExternalAgentCatalogEntry } from '@/types/chat'
+import type { ExternalAgent, ExternalAgentAuthStatus, ExternalAgentCatalogEntry } from '@/types/chat'
 
 const externalAgentCatalog = ref<ExternalAgentCatalogEntry[]>([
   { id: 'claude-code', name: 'Claude Code', builtin: true, command: 'claude-agent-acp' },
@@ -147,25 +147,19 @@ export function setNativeAgentArchived(workspace: number, agent: ExternalAgent, 
 }
 
 export function renameNativeAgentSession(workspace: number, agent: ExternalAgent, nativeId: string, title: string) {
-  return apiJson<{ kind: 'title'; native_id: string; title: string }>(
-    `/api/v1/acp/workspaces/${workspace}/sessions`,
-    {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'set_title', agent, native_id: nativeId, title }),
-    },
-  )
+  return apiJson<{ kind: 'title'; native_id: string; title: string }>(`/api/v1/acp/workspaces/${workspace}/sessions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'set_title', agent, native_id: nativeId, title }),
+  })
 }
 
 export function deleteNativeAgentSession(workspace: number, agent: ExternalAgent, nativeId: string) {
-  return apiJson<{ kind: 'deleted'; native_id: string }>(
-    `/api/v1/acp/workspaces/${workspace}/sessions`,
-    {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'delete', agent, native_id: nativeId }),
-    },
-  )
+  return apiJson<{ kind: 'deleted'; native_id: string }>(`/api/v1/acp/workspaces/${workspace}/sessions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'delete', agent, native_id: nativeId }),
+  })
 }
 
 export function watchNativeAgentSessions(workspace: number, agent: ExternalAgent, signal: AbortSignal) {
@@ -180,16 +174,18 @@ export function watchNativeAgentSessions(workspace: number, agent: ExternalAgent
   )
 }
 
-export async function openNativeAgentSession(workspace: number, agent: ExternalAgent, nativeId: string, signal?: AbortSignal) {
-  const result = await apiJson<{ kind: 'opened'; session_id: number }>(
-    `/api/v1/acp/workspaces/${workspace}/sessions`,
-    {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'open', agent, native_id: nativeId }),
-      signal,
-    },
-  )
+export async function openNativeAgentSession(
+  workspace: number,
+  agent: ExternalAgent,
+  nativeId: string,
+  signal?: AbortSignal,
+) {
+  const result = await apiJson<{ kind: 'opened'; session_id: number }>(`/api/v1/acp/workspaces/${workspace}/sessions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'open', agent, native_id: nativeId }),
+    signal,
+  })
   return result.session_id
 }
 
@@ -245,8 +241,48 @@ export async function listOpenAcpSessions(workspace: number, signal?: AbortSigna
   return Array.isArray(page.items) ? page.items : []
 }
 
+export type ExternalAgentAuthMethod = {
+  id: string
+  name: string
+  description?: string
+  type: 'agent' | 'terminal'
+  args?: string[]
+  env?: Record<string, string>
+}
+
+export type ExternalAgentAuth = Partial<ExternalAgentAuthStatus> & {
+  agent: ExternalAgent
+  cwd?: string
+  command?: string
+  base_args?: string[]
+  methods: ExternalAgentAuthMethod[]
+  logout_supported: boolean
+}
+
+export type ExternalAgentAuthAction =
+  | { action: 'inspect'; terminal?: boolean }
+  | { action: 'login'; method_id: string }
+  | { action: 'logout' }
+
+export function manageExternalAgentAuthByAgent(
+  agent: ExternalAgent,
+  action: ExternalAgentAuthAction = { action: 'inspect', terminal: false },
+  signal?: AbortSignal,
+) {
+  return apiJson<ExternalAgentAuth>(`/api/v1/acp/agents/${encodeURIComponent(agent)}/auth`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(action),
+    signal,
+  })
+}
+
 export function getExternalAgentProviders(id: string, signal?: AbortSignal) {
   return apiJson<ExternalAgentProviders>(`${sessionApiPath(id)}/agent-providers`, { signal })
+}
+
+export function getExternalAgentProvidersByAgent(agent: ExternalAgent, signal?: AbortSignal) {
+  return apiJson<ExternalAgentProviders>(`/api/v1/acp/agents/${encodeURIComponent(agent)}/providers`, { signal })
 }
 
 const STATUS_SHORT_CACHE_MS = 5000

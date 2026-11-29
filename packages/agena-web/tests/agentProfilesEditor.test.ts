@@ -252,6 +252,16 @@ async function editor(
         sessionProfile = patch.profile
       },
     },
+    '@/lib/cacheBustGuard': {
+      async guardSessionMutationFromSettings(opts: { applyMutation: () => Promise<void> | void }) {
+        await opts.applyMutation()
+        return 'applied'
+      },
+      async guardActiveSessionForSharedConfigChange(opts: { applyMutation: () => Promise<void> | void }) {
+        await opts.applyMutation()
+        return 'applied'
+      },
+    },
   }
   const module = { exports: {} as { default?: { setup: (props: unknown, context: unknown) => any } } }
   setupSettingsDraftGuard(modules)

@@ -711,10 +711,7 @@ function updateRenameDraft(next: string) {
 // Defensive: if a dialog stacks under the scroll container on some mobile browsers,
 // disable pointer events on the sidebar content so taps can't "fall through".
 const isSidebarDialogOpen = computed(() =>
-  Boolean(
-    isAddDirectoryOpen.value || directoryActionsOpen.value || sessionActionsOpen.value
-    || renameDialogOpen.value,
-  ),
+  Boolean(isAddDirectoryOpen.value || directoryActionsOpen.value || sessionActionsOpen.value || renameDialogOpen.value),
 )
 const sessionActionsDialogItems = computed<SessionDialogActionItem[]>(() => {
   const target = sessionActionsTarget.value
@@ -806,9 +803,7 @@ const directoryActionMenuGroups = computed<OptionMenuGroup[]>(() => {
     },
     {
       id: 'directory-session-actions',
-      items: menuItemsById(items, [
-        'refresh', 'toggle-session-multi-select', 'new-session',
-      ]),
+      items: menuItemsById(items, ['refresh', 'toggle-session-multi-select', 'new-session']),
     },
     { id: 'directory-danger', items: menuItemsById(items, ['remove']) },
   ].filter((group) => group.items.length > 0)
@@ -1824,56 +1819,59 @@ async function openFooterSession(sessionId: string) {
   if (id) await selectSession(id)
 }
 
-const sessionSections = computed(() => [
-  {
-    kind: 'favorites',
-    open: favoriteSessionsOpen.value,
-    page: favoriteSessionsPage.value,
-    paging: favoriteSessionsPaging.value,
-    loading: favoriteFooterLoading.value,
-    rows: pagedFavoriteSessionRows.value,
-    total: favoriteSessionsTotal.value,
-    pageCount: favoriteSessionsPageCount.value,
-    setOpen: requestFavoriteSessionsOpen,
-    setPage: requestFavoriteSessionsPage,
-  },
-  {
-    kind: 'pinned',
-    open: pinnedSessionsOpen.value,
-    page: pinnedSessionsPage.value,
-    paging: pinnedSessionsPaging.value,
-    loading: pinnedFooterLoading.value,
-    rows: pagedPinnedSessionRows.value,
-    total: pinnedSessionsTotal.value,
-    pageCount: pinnedSessionsPageCount.value,
-    setOpen: requestPinnedSessionsOpen,
-    setPage: requestPinnedSessionsPage,
-  },
-  {
-    kind: 'recent',
-    open: recentSessionsOpen.value,
-    page: recentSessionsPage.value,
-    paging: recentSessionsPaging.value,
-    loading: recentFooterLoading.value,
-    rows: pagedRecentSessionRows.value,
-    total: recentSessionsTotal.value,
-    pageCount: recentSessionsPageCount.value,
-    setOpen: requestRecentSessionsOpen,
-    setPage: requestRecentSessionsPage,
-  },
-  {
-    kind: 'running',
-    open: runningSessionsOpen.value,
-    page: runningSessionsPage.value,
-    paging: runningSessionsPaging.value,
-    loading: runningFooterLoading.value,
-    rows: pagedRunningSessionRows.value,
-    total: runningSessionsTotal.value,
-    pageCount: runningSessionsPageCount.value,
-    setOpen: requestRunningSessionsOpen,
-    setPage: requestRunningSessionsPage,
-  },
-] as const)
+const sessionSections = computed(
+  () =>
+    [
+      {
+        kind: 'favorites',
+        open: favoriteSessionsOpen.value,
+        page: favoriteSessionsPage.value,
+        paging: favoriteSessionsPaging.value,
+        loading: favoriteFooterLoading.value,
+        rows: pagedFavoriteSessionRows.value,
+        total: favoriteSessionsTotal.value,
+        pageCount: favoriteSessionsPageCount.value,
+        setOpen: requestFavoriteSessionsOpen,
+        setPage: requestFavoriteSessionsPage,
+      },
+      {
+        kind: 'pinned',
+        open: pinnedSessionsOpen.value,
+        page: pinnedSessionsPage.value,
+        paging: pinnedSessionsPaging.value,
+        loading: pinnedFooterLoading.value,
+        rows: pagedPinnedSessionRows.value,
+        total: pinnedSessionsTotal.value,
+        pageCount: pinnedSessionsPageCount.value,
+        setOpen: requestPinnedSessionsOpen,
+        setPage: requestPinnedSessionsPage,
+      },
+      {
+        kind: 'recent',
+        open: recentSessionsOpen.value,
+        page: recentSessionsPage.value,
+        paging: recentSessionsPaging.value,
+        loading: recentFooterLoading.value,
+        rows: pagedRecentSessionRows.value,
+        total: recentSessionsTotal.value,
+        pageCount: recentSessionsPageCount.value,
+        setOpen: requestRecentSessionsOpen,
+        setPage: requestRecentSessionsPage,
+      },
+      {
+        kind: 'running',
+        open: runningSessionsOpen.value,
+        page: runningSessionsPage.value,
+        paging: runningSessionsPaging.value,
+        loading: runningFooterLoading.value,
+        rows: pagedRunningSessionRows.value,
+        total: runningSessionsTotal.value,
+        pageCount: runningSessionsPageCount.value,
+        setOpen: requestRunningSessionsOpen,
+        setPage: requestRunningSessionsPage,
+      },
+    ] as const,
+)
 
 function directoryActivityState(p: DirectoryEntry): DirectoryActivityState {
   const pid = (p.id || '').trim()
@@ -2507,7 +2505,10 @@ const { locatedSessionId, locateFromSearch, searchWarming, sessionSearchHits, se
         </template>
       </SelectionToolbar>
 
-      <div class="flex-1 min-h-0 overflow-x-hidden overflow-y-auto pb-2" @contextmenu="openSidebarContextMenu">
+      <div
+        class="flex-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-y-contain pb-2"
+        @contextmenu="openSidebarContextMenu"
+      >
         <div class="flex min-h-full flex-col">
           <DirectoriesList
             :ui-is-compact-layout="ui.isCompactLayout"

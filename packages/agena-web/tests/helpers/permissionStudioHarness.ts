@@ -11,6 +11,7 @@ import * as pluginHub from '../../src/features/pluginWeb/hub'
 import { runtimeSettingBaseValue } from '../../src/lib/runtimeSettingLayer'
 import * as permissionNavigation from '../../src/components/settings/permissions/permissionNavigation'
 import { resolveSettingsSessionId } from '../../src/components/settings/settingsSessionScope'
+import { isAcpSessionId, sessionApiPath } from '../../src/lib/acpSession'
 
 // Exercise the component's actual save/draft handlers with Vue reactivity and
 // isolated transport dependencies. No live settings service or browser is used.
@@ -141,6 +142,7 @@ export async function createPermissionEditor(
       PopoverTrigger: { name: 'PopoverTrigger' },
     },
     '@/components/settings/settingsScopeCatalog': { findSettingsScope: () => ({ label: 'Permissions' }) },
+    '@/lib/acpSession': { isAcpSessionId, sessionApiPath },
     '@/lib/api': {
       apiJson: async (url: string, init?: RequestInit) => {
         if (init?.method === 'PUT' || init?.method === 'DELETE') {
@@ -254,6 +256,16 @@ export async function createPermissionEditor(
     '@/lib/keyboardNavigation': keyboardNavigation,
     '@/features/pluginWeb/hub': pluginHub,
     '@/lib/runtimeSettingLayer': { runtimeSettingBaseValue },
+    '@/lib/cacheBustGuard': {
+      async guardSessionMutationFromSettings(opts: { applyMutation: () => Promise<void> | void }) {
+        await opts.applyMutation()
+        return 'applied'
+      },
+      async guardActiveSessionForSharedConfigChange(opts: { applyMutation: () => Promise<void> | void }) {
+        await opts.applyMutation()
+        return 'applied'
+      },
+    },
     './permissions/permissionNavigation': permissionNavigation,
     './settingsSessionScope': { resolveSettingsSessionId },
   }

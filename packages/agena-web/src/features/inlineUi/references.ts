@@ -1,4 +1,6 @@
 import MarkdownIt from 'markdown-it'
+import { validateMarkdownLink } from '../../lib/markdown'
+import { protectFileLinkDestinations } from '../../lib/markdownPlugins'
 import { parseInlineDocument, inlineDocumentMarkdown, type InlineDocument } from './model'
 
 export type InlineUiReferences = Record<string, InlineDocument>
@@ -9,6 +11,7 @@ export type InlineTextSegment =
 export const INLINE_REFERENCE_PREFIX = '```inline-ui'
 export const MAX_INLINE_REFERENCES = 32
 const parser = new MarkdownIt({ html: true })
+parser.validateLink = validateMarkdownLink
 const referencePattern = /^ui_([1-9][0-9]{0,18})_[0-9a-f]{32}$/
 
 export function validInlineReference(value: unknown): value is string {
@@ -102,6 +105,6 @@ export function expandInlineReferences(
  * synthetic definitions (which could leak into an unfinished code block). */
 export function inlineMarkdownReferences(content: string): Record<string, { href: string; title: string }> {
   const environment: { references?: Record<string, { href: string; title: string }> } = {}
-  parser.parse(content, environment)
+  parser.parse(protectFileLinkDestinations(content), environment)
   return environment.references || {}
 }

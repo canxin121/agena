@@ -20,6 +20,7 @@ import {
   subscribeRuntimeSettingsChanges,
   type RuntimeSettingsReadBundle,
 } from '@/lib/runtimeSettings'
+import { guardActiveSessionForSharedConfigChange } from '@/lib/cacheBustGuard'
 import { useDirectoryStore } from '@/stores/directory'
 import { settingsText as st } from '@/i18n/settingsText'
 
@@ -138,12 +139,26 @@ async function saveDefault(kind: Kind) {
           ? st('Choose a primary profile for new sessions.')
           : st('Choose a subagent profile for delegation.'),
       )
-    await setRuntimeSetting(
-      row.path,
-      selected === inherit ? null : selected,
-      { expected_revision: bundle[layer].revision },
-      layer,
-    )
+    const apply = async () => {
+      await setRuntimeSetting(
+        row.path,
+        selected === inherit ? null : selected,
+        { expected_revision: bundle[layer].revision },
+        layer,
+      )
+    }
+    if (kind === 'primary') {
+      const outcome = await guardActiveSessionForSharedConfigChange({
+        scope: layer,
+        mutationKind: 'profile',
+        changeSummary: `${st('Agent profiles')}: ${selected === inherit ? st('Default') : selected}`,
+        affectsSession: (state) => Boolean(state.execution?.profile_is_default),
+        applyMutation: apply,
+      })
+      if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
+    } else {
+      await apply()
+    }
     if (!disposed && target === context.value) await load()
   } catch (reason) {
     if (!disposed && target === context.value) error.value = reason instanceof Error ? reason.message : String(reason)

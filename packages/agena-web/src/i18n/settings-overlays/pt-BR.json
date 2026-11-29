@@ -9,6 +9,8 @@
     "newAgentSubtitle": "Configurar um comando ACP stdio padrão",
     "emptySearch": "Nenhum agente ACP correspondente.",
     "globalScopeNotice": "As definições de agentes ACP ficam nas configurações globais e não podem ser sobrescritas por arquivos de workspace. Variáveis de ambiente nunca são expostas na API do catálogo.",
+    "accountDescription": "Consulte o status de login, contas e ações de autenticação deste agente ACP.",
+    "providersDescription": "Consulte as rotas de provedores de modelo ACP anunciadas por este agente.",
     "launchPreview": "Comando de inicialização efetivo",
     "addEnv": "Adicionar variável",
     "noEnv": "Nenhuma variável de ambiente extra configurada.",

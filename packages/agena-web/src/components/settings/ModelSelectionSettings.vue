@@ -24,6 +24,10 @@ import {
 } from '@/pages/chat/modelSelectionCatalog'
 import { encodeModelSelectionKey, parseModelSlug } from '@/pages/chat/modelSelectionDefaults'
 import { useToastsStore } from '@/stores/toasts'
+import {
+  guardActiveSessionForSharedConfigChange,
+  guardSessionMutationFromSettings,
+} from '@/lib/cacheBustGuard'
 import { getSessionExecution, setSessionSelection, type RunOptionsPayload } from '@/stores/chat/api'
 import type { JsonValue } from '@/types/json'
 import { settingsText as st } from '@/i18n/settingsText'
@@ -497,30 +501,49 @@ async function save() {
   saveError.value = ''
   controller?.abort()
   try {
-    if (mode === 'inherit') {
-      await deleteRuntimeSetting(settingPath, { reload: true }, layer)
+    const applySharedModelChange = async () => {
+      if (mode === 'inherit') {
+        await deleteRuntimeSetting(settingPath, { reload: true }, layer)
+      } else {
+        const value = { ...record(sources.value?.[layer]?.value) }
+        for (const key of [
+          'provider',
+          'adapter',
+          'model',
+          'thinking_mode',
+          'speed_mode',
+          'verbosity',
+          'parallel_tool_calls',
+        ])
+          delete value[key]
+        Object.assign(
+          value,
+          { provider: selected.provider, model: selected.model },
+          selected.adapter ? { adapter: selected.adapter } : {},
+          thinkingMode.value ? { thinking_mode: thinkingMode.value } : {},
+          speedMode.value ? { speed_mode: speedMode.value } : {},
+          verbosity.value ? { verbosity: verbosity.value } : {},
+          parallelToolCalls.value !== undefined ? { parallel_tool_calls: parallelToolCalls.value } : {},
+        )
+        await setRuntimeSetting(settingPath, value, { reload: true }, layer)
+      }
+    }
+    if (props.purpose === 'default') {
+      const summaryLabel =
+        mode === 'local'
+          ? `${title.value}: ${selected.model || modelName.value || st('Use inherited value')}`
+          : `${title.value}: ${st('Use inherited value')}`
+      const outcome = await guardActiveSessionForSharedConfigChange({
+        scope: layer,
+        mutationKind: 'model',
+        changeSummary: summaryLabel,
+        affectsSession: (state) => !hasModelChoices(record(state.execution?.selected_selection)),
+        notify: (kind, message) => toasts.push(kind, message),
+        applyMutation: applySharedModelChange,
+      })
+      if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
     } else {
-      const value = { ...record(sources.value?.[layer]?.value) }
-      for (const key of [
-        'provider',
-        'adapter',
-        'model',
-        'thinking_mode',
-        'speed_mode',
-        'verbosity',
-        'parallel_tool_calls',
-      ])
-        delete value[key]
-      Object.assign(
-        value,
-        { provider: selected.provider, model: selected.model },
-        selected.adapter ? { adapter: selected.adapter } : {},
-        thinkingMode.value ? { thinking_mode: thinkingMode.value } : {},
-        speedMode.value ? { speed_mode: speedMode.value } : {},
-        verbosity.value ? { verbosity: verbosity.value } : {},
-        parallelToolCalls.value !== undefined ? { parallel_tool_calls: parallelToolCalls.value } : {},
-      )
-      await setRuntimeSetting(settingPath, value, { reload: true }, layer)
+      await applySharedModelChange()
     }
     const bundle = await readRuntimeSettingSources(settingPath)
     if (disposed || target !== targetIdentity.value) return
@@ -569,9 +592,23 @@ async function saveSessionSelection() {
         if (value || raw[key] !== undefined) options[key] = value
       }
     }
-    const state = await setSessionSelection(sid, options)
+    const summaryLabel =
+      sourceMode.value === 'local'
+        ? `${title.value}: ${selected.model || modelName.value || st('Use inherited value')}`
+        : `${title.value}: ${st('Use inherited value')}`
+    let updatedState: Awaited<ReturnType<typeof setSessionSelection>> | null = null
+    const outcome = await guardSessionMutationFromSettings({
+      sessionId: sid,
+      mutationKind: 'model',
+      changeSummary: summaryLabel,
+      notify: (kind, message) => toasts.push(kind, message),
+      applyMutation: async () => {
+        updatedState = await setSessionSelection(sid, options)
+      },
+    })
     if (disposed || target !== targetIdentity.value) return
-    acceptSessionState(state)
+    if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
+    if (updatedState) acceptSessionState(updatedState)
     syncEditor()
     toasts.push('success', st('Model settings saved'))
   } catch (reason) {

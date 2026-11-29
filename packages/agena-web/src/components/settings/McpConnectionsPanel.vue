@@ -19,6 +19,7 @@ import McpConfigEditor from './mcp/McpConfigEditor.vue'
 import McpImportDialog from './mcp/McpImportDialog.vue'
 import { settingsText as st } from '@/i18n/settingsText'
 import { confirmAction } from '@/lib/appConfirm'
+import { guardActiveSessionForSharedConfigChange } from '@/lib/cacheBustGuard'
 import { useToastsStore } from '@/stores/toasts'
 import { mcpConnectionsApi as api, type McpCatalog, type McpConnectionDetail, type McpImportResult, type McpMutationResult, type McpScope, type McpTestResult } from '@/lib/mcpConnectionsApi'
 import { MCP_AUTH_STORAGE_KEY, cloneMcpConfig, filterMcpConnections, mcpCallbackMatches, mcpConfigProblems, mcpDraftFromDetail, mcpEndpoint, mcpRecord, newMcpConfig, preservedMcpSecrets, readMcpPendingAuth, type McpDraft, type McpPendingAuth } from '@/lib/mcpConnections'
@@ -193,11 +194,23 @@ function mutationNotice(result: McpMutationResult | McpImportResult) {
 async function save() {
   if (!ready.value || !draft.value || !dirty.value || !editorValid.value || draftProblems.value.length) return
   const id = selectedId.value
+  const currentScope: 'global' | 'workspace' = detail.value?.scope === 'global' ? 'global' : 'workspace'
+  const connectionName = detail.value?.name || id
   const snapshot = cloneMcpConfig(draft.value)
   const revision = draftRevision.value
   const succeeded = await run('save', async () => {
-    const result = await api.update(id, snapshot.config, preservedMcpSecrets(snapshot), revision)
-    if (!result.saved) throw new Error(result.warning || st('The connection was not saved.'))
+    let result: McpMutationResult | null = null
+    const outcome = await guardActiveSessionForSharedConfigChange({
+      scope: currentScope,
+      mutationKind: 'mcp',
+      changeSummary: `MCP: ${connectionName}`,
+      notify: (kind, message) => toasts.push(kind, message),
+      applyMutation: async () => {
+        result = await api.update(id, snapshot.config, preservedMcpSecrets(snapshot), revision)
+      },
+    })
+    if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
+    if (!result?.saved) throw new Error(result?.warning || st('The connection was not saved.'))
     if (!disposed && selectedId.value === id) {
       if (result.connection) acceptDetail(result.connection, true)
       else { savedDraft.value = JSON.stringify(snapshot); await loadDetail(id, true) }
@@ -216,21 +229,43 @@ async function discard() {
 async function toggleEnabled() {
   if (!ready.value || !detail.value || dirty.value) return
   const current = detail.value
+  const currentScope: 'global' | 'workspace' = current.scope === 'global' ? 'global' : 'workspace'
   const succeeded = await run('enabled', async () => {
-    const result = await api.setEnabled(current.id, !current.enabled, current.revision)
-    if (result.connection && selectedId.value === current.id) acceptDetail(result.connection, true)
-    mutationNotice(result)
+    let result: McpMutationResult | null = null
+    const outcome = await guardActiveSessionForSharedConfigChange({
+      scope: currentScope,
+      mutationKind: 'mcp',
+      changeSummary: `MCP: ${current.name}`,
+      notify: (kind, message) => toasts.push(kind, message),
+      applyMutation: async () => {
+        result = await api.setEnabled(current.id, !current.enabled, current.revision)
+      },
+    })
+    if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
+    if (result?.connection && selectedId.value === current.id) acceptDetail(result.connection, true)
+    if (result) mutationNotice(result)
   })
   if (succeeded) await refresh()
 }
 async function remove() {
   if (!ready.value || !detail.value || busy.value || !(await canDiscard())) return
   const current = detail.value
+  const currentScope: 'global' | 'workspace' = current.scope === 'global' ? 'global' : 'workspace'
   if (!(await confirmAction({ title: st('Remove MCP connection?'), description: current.name + ' · ' + scopeLabel(current.scope), confirmText: st('Remove connection'), cancelText: st('Cancel'), variant: 'destructive' }))) return
   const succeeded = await run('remove', async () => {
-    const result = await api.remove(current.id, current.revision)
+    let result: McpMutationResult | null = null
+    const outcome = await guardActiveSessionForSharedConfigChange({
+      scope: currentScope,
+      mutationKind: 'mcp',
+      changeSummary: `MCP: ${current.name}`,
+      notify: (kind, message) => toasts.push(kind, message),
+      applyMutation: async () => {
+        result = await api.remove(current.id, current.revision)
+      },
+    })
+    if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
     if (selectedId.value === current.id) { selectedId.value = ''; detail.value = null; draft.value = null; savedDraft.value = ''; showDetail.value = false }
-    mutationNotice(result)
+    if (result) mutationNotice(result)
     toasts.push('success', st('MCP connection removed'))
   })
   if (succeeded) await refresh()

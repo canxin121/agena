@@ -239,4 +239,33 @@ describe('conversation picker groups', () => {
     expect(exact[0]!.id).toBe('bot-conversations')
     expect(exact[0]!.items[0]!.id).toBe('42')
   })
+
+  test('lists live ACP sessions in their own group for session-scoped permissions', async () => {
+    const acpId = String(2 ** 52 + 7)
+    const acpSession: Session = {
+      id: acpId,
+      title: 'Antigravity Debug',
+      workspace_id: 2,
+      external_agent: 'antigravity',
+    }
+    const { catalog } = harness({
+      listSessions: async () => ({ sessions: [session('7')], total: 1, hasMore: false }),
+      listAcpSessions: async () => [acpSession],
+    })
+    await Promise.all([catalog.loadPage(), catalog.loadAcpSessions()])
+    expect(catalog.acpSessions.value.map((row) => row.id)).toEqual([acpId])
+    const groups = settingsSessionGroups({
+      sessions: catalog.sessions.value,
+      acpSessions: catalog.acpSessions.value,
+      bots: [],
+      selectedId: '',
+      selected: null,
+      query: '',
+      labels: { ...labels, acp: 'ACP sessions' },
+    })
+    expect(groups.map((group) => group.id)).toEqual(['acp-conversations', 'project-conversations'])
+    expect(groups[0]!.items[0]!.id).toBe(acpId)
+    expect(groups[0]!.items[0]!.label).toBe('Antigravity Debug')
+    catalog.dispose()
+  })
 })

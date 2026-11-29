@@ -50,6 +50,7 @@ export const localStorageKeys = {
     modelSpeedModeByKey: namespacedKey('chat.model.speed-mode-by-key'),
     sessionManualModelBySession: namespacedKey('chat.model.manual-by-session'),
     sidebarUiPrefs: namespacedKey('chat.sidebar-ui-prefs'),
+    cacheBustGuardPrefs: namespacedKey('chat.cache-bust-guard'),
   },
   git: {
     selectedRepoByProject: namespacedKey('git.selected-repo-by-project'),

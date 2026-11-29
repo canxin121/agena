@@ -7,6 +7,7 @@ import {
   RiDeleteBinLine,
   RiEditLine,
   RiFileCopyLine,
+  RiFolder6Line,
   RiGitBranchLine,
   RiInboxArchiveLine,
   RiInboxUnarchiveLine,
@@ -40,11 +41,7 @@ import AddDirectoryDialog from '@/layout/chatSidebar/components/AddDirectoryDial
 import SidebarSectionSkeleton from '@/layout/chatSidebar/components/SidebarSectionSkeleton.vue'
 import { isMissingAcpCommandError } from '@/lib/acpInstallGuide'
 import { isAcpSessionId } from '@/lib/acpSession'
-import {
-  forgetAcpViewBinding,
-  forgetAcpViewBindingsByNative,
-  rememberAcpViewBinding,
-} from '@/lib/acpViewRecovery'
+import { forgetAcpViewBinding, forgetAcpViewBindingsByNative, rememberAcpViewBinding } from '@/lib/acpViewRecovery'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { vKeyboardCollection } from '@/lib/keyboardCollection'
 import { getLocalJson, getLocalString, setLocalJson, setLocalString } from '@/lib/persist'
@@ -60,14 +57,10 @@ import { formatExternalAgentLabel, type ExternalAgent } from '@/types/chat'
 
 import AcpConversationRow from './acpSidebar/AcpConversationRow.vue'
 import AcpProjectRow from './acpSidebar/AcpProjectRow.vue'
+import AcpSessionDirectoriesDialog from './acpSidebar/AcpSessionDirectoriesDialog.vue'
 import AcpSidebarHeader from './acpSidebar/AcpSidebarHeader.vue'
-import AcpSidebarToolsPanel from './acpSidebar/AcpSidebarToolsPanel.vue'
 import { acpSupportsAdditionalDirectories, normalizeAdditionalDirectories } from '@/pages/chat/acpSessionControls'
-import {
-  invalidateCachedAcpProject,
-  readCachedAcpProject,
-  writeCachedAcpProject,
-} from './acpSidebar/acpSidebarCache'
+import { invalidateCachedAcpProject, readCachedAcpProject, writeCachedAcpProject } from './acpSidebar/acpSidebarCache'
 import {
   acpDirectoryActivityState,
   filterAcpDirectories,
@@ -130,6 +123,7 @@ const sessionIdByNativeId = ref<Map<string, string>>(new Map())
 const nativeIdBySessionId = ref<Map<string, string>>(new Map())
 const statusBySessionId = ref<Map<string, NativeSessionStatus>>(new Map())
 const statusLoadingIds = ref<Set<string>>(new Set())
+const agentSupportsDirectories = ref<Map<ExternalAgent, boolean>>(new Map())
 
 // Row overflow / context menu
 const menuOpen = ref(false)
@@ -142,6 +136,15 @@ const renameInlineKey = ref('')
 const renameDraft = ref('')
 const renameBusy = ref(false)
 const renameTarget = ref<AcpConversationRowModel | null>(null)
+
+// Per-session additional workspace directories dialog (opened from session ⋮ menu)
+const directoriesDialogOpen = ref(false)
+const directoriesDialogTarget = ref<AcpConversationRowModel | null>(null)
+const directoriesDialogSessionId = ref('')
+const directoriesDialogLoading = ref(false)
+const directoriesDialogSaving = ref(false)
+const directoriesDialogError = ref('')
+let directoriesRequestToken = 0
 
 const lifetime = new AbortController()
 
@@ -496,7 +499,9 @@ async function loadProjects(options: { loadExpanded?: boolean } = {}) {
     const pruned = new Set([...expandedDirectoryIds.value].filter((id) => validIds.has(id)))
     if (!hasSavedExpanded.value || (pruned.size === 0 && entries.length > 0)) {
       const preferred =
-        entries.find((entry) => current.value?.workspace_id != null && entry.id === String(current.value.workspace_id)) ||
+        entries.find(
+          (entry) => current.value?.workspace_id != null && entry.id === String(current.value.workspace_id),
+        ) ||
         entries.find((entry) => entry.path === directoryStore.currentDirectory) ||
         entries[0]
       if (preferred) pruned.add(preferred.id)
@@ -709,7 +714,11 @@ async function openRow(row: AcpConversationRowModel, options: { forceReload?: bo
   }
 }
 
-async function inspectSessionStatus(sessionId: string, force = false): Promise<NativeSessionStatus | null> {
+async function inspectSessionStatus(
+  sessionId: string,
+  force = false,
+  agentHint?: ExternalAgent,
+): Promise<NativeSessionStatus | null> {
   if (!sessionId || !isAcpSessionId(sessionId) || isAgentUnavailable.value) return null
   if (!force && statusBySessionId.value.has(sessionId)) {
     return statusBySessionId.value.get(sessionId) ?? null
@@ -724,11 +733,14 @@ async function inspectSessionStatus(sessionId: string, force = false): Promise<N
     const nextStatus = new Map(statusBySessionId.value)
     nextStatus.set(sessionId, result)
     statusBySessionId.value = nextStatus
+    const sessionMeta = chat.getSessionById(sessionId)
+    const extAgent = sessionMeta?.external_agent || agentHint || agent.value
+    const nextSupports = new Map(agentSupportsDirectories.value)
+    nextSupports.set(extAgent, acpSupportsAdditionalDirectories(result))
+    agentSupportsDirectories.value = nextSupports
     if (result.session?.native_id) {
       linkNativeSession(sessionId, result.session.native_id)
-      const sessionMeta = chat.getSessionById(sessionId)
       const wsId = sessionMeta?.workspace_id ?? null
-      const extAgent = sessionMeta?.external_agent || agent.value
       if (wsId && extAgent) {
         rememberAcpViewBinding({
           sessionId,
@@ -780,6 +792,15 @@ function canForkRow(row: AcpConversationRowModel): boolean {
   if (row.capabilities?.fork) return true
   const status = statusForRow(row)
   return Boolean(status?.session && status.capabilities.fork)
+}
+
+function canManageDirectoriesRow(row: AcpConversationRowModel): boolean {
+  if (isAgentUnavailable.value) return false
+  const status = statusForRow(row)
+  if (status) return acpSupportsAdditionalDirectories(status)
+  const known = agentSupportsDirectories.value.get(row.agent)
+  if (known !== undefined) return known
+  return Boolean(row.sessionId || row.nativeId)
 }
 
 function startRenameRow(row: AcpConversationRowModel) {
@@ -861,7 +882,7 @@ function openRowMenu(row: AcpConversationRowModel, event: MouseEvent | PointerEv
   menuOpen.value = true
   const sid = row.sessionId || (isRowSelected(row) ? currentId.value : '')
   if (sid && isAcpSessionId(sid)) {
-    void inspectSessionStatus(sid)
+    void inspectSessionStatus(sid, false, row.agent)
   }
 }
 
@@ -908,6 +929,15 @@ const menuGroups = computed<OptionMenuGroup[]>(() => {
       id: 'fork',
       label: String(t('chat.sidebar.sessionActions.fork.label')),
       icon: RiGitBranchLine,
+      disabled: isBusy,
+    })
+  }
+
+  if (canManageDirectoriesRow(row)) {
+    items.push({
+      id: 'directories',
+      label: String(t('chat.nativeAgent.directories')),
+      icon: RiFolder6Line,
       disabled: isBusy,
     })
   }
@@ -970,6 +1000,11 @@ async function runRowAction(item: OptionMenuItem) {
 
   if (item.id === 'rename') {
     startRenameRow(row)
+    return
+  }
+
+  if (item.id === 'directories') {
+    void openRowDirectoriesDialog(row)
     return
   }
 
@@ -1060,6 +1095,7 @@ watch(agent, (nextAgent) => {
   setLocalString(localStorageKeys.ui.acpSidebarAgent, nextAgent)
   closeRowMenu()
   cancelRename()
+  closeDirectoriesDialog()
   resetAllProjectStates()
   if (!isAgentUnavailable.value) {
     for (const dir of projects.value) {
@@ -1143,48 +1179,62 @@ watch(
   },
 )
 
-// Active ACP session context for the sidebar tools panel (directories, account, providers).
-const activeToolsDirectoriesSaving = ref(false)
-const activeToolsSessionId = computed(() => {
-  if (isAcpSessionId(currentId.value)) {
-    const sess = current.value
-    if (!sess?.external_agent || sess.external_agent === agent.value) {
-      return currentId.value
+const directoriesDialogStatus = computed(() =>
+  directoriesDialogSessionId.value ? (statusBySessionId.value.get(directoriesDialogSessionId.value) ?? null) : null,
+)
+const directoriesDialogSupported = computed(() => acpSupportsAdditionalDirectories(directoriesDialogStatus.value))
+const directoriesDialogList = computed(() => directoriesDialogStatus.value?.additional_directories ?? [])
+
+function closeDirectoriesDialog() {
+  directoriesRequestToken++
+  directoriesDialogOpen.value = false
+  directoriesDialogTarget.value = null
+  directoriesDialogSessionId.value = ''
+  directoriesDialogLoading.value = false
+  directoriesDialogError.value = ''
+}
+
+async function openRowDirectoriesDialog(row: AcpConversationRowModel) {
+  const token = ++directoriesRequestToken
+  directoriesDialogTarget.value = row
+  directoriesDialogError.value = ''
+  directoriesDialogOpen.value = true
+  let sid = row.sessionId || (isRowSelected(row) ? currentId.value : '')
+  directoriesDialogSessionId.value = sid
+  directoriesDialogLoading.value = true
+  try {
+    if (!sid && row.nativeId) {
+      const openedId = await openNativeAgentSession(row.workspaceId, row.agent, row.nativeId, lifetime.signal)
+      if (lifetime.signal.aborted || token !== directoriesRequestToken) return
+      sid = String(openedId)
+      linkNativeSession(sid, row.nativeId)
+      rememberAcpViewBinding({
+        sessionId: sid,
+        workspaceId: row.workspaceId,
+        agent: row.agent,
+        nativeId: row.nativeId,
+        title: row.title,
+      })
+      directoriesDialogSessionId.value = sid
+    }
+    if (!sid) return
+    await inspectSessionStatus(sid, true, row.agent)
+  } catch (failure) {
+    if (!lifetime.signal.aborted && token === directoriesRequestToken) {
+      directoriesDialogError.value = failure instanceof Error ? failure.message : String(failure)
+    }
+  } finally {
+    if (!lifetime.signal.aborted && token === directoriesRequestToken) {
+      directoriesDialogLoading.value = false
     }
   }
-  for (const win of ui.workspaceWindows) {
-    if (win.mainTab !== 'acp') continue
-    const sid = String(win.routeQuery?.sessionId || '').trim()
-    if (!isAcpSessionId(sid)) continue
-    const sess = chat.getSessionById(sid)
-    if (!sess?.external_agent || sess.external_agent === agent.value) {
-      return sid
-    }
-  }
-  return ''
-})
+}
 
-const activeToolsStatus = computed(() =>
-  activeToolsSessionId.value ? (statusBySessionId.value.get(activeToolsSessionId.value) ?? null) : null,
-)
-const activeToolsSupportsDirectories = computed(() => acpSupportsAdditionalDirectories(activeToolsStatus.value))
-const activeToolsDirectories = computed(() => activeToolsStatus.value?.additional_directories ?? [])
-
-watch(
-  activeToolsSessionId,
-  (sid) => {
-    if (sid && !statusBySessionId.value.has(sid) && !isAgentUnavailable.value) {
-      void inspectSessionStatus(sid)
-    }
-  },
-  { immediate: true },
-)
-
-async function updateActiveToolsDirectories(directories: string[]): Promise<string[]> {
-  const sid = activeToolsSessionId.value
+async function updateDialogDirectories(directories: string[]): Promise<string[]> {
+  const sid = directoriesDialogSessionId.value
   if (!sid) return []
   const normalized = normalizeAdditionalDirectories(directories)
-  activeToolsDirectoriesSaving.value = true
+  directoriesDialogSaving.value = true
   try {
     const result = await manageNativeAgentSession(sid, {
       action: 'set_directories',
@@ -1202,9 +1252,9 @@ async function updateActiveToolsDirectories(directories: string[]): Promise<stri
       }
       return result.directories
     }
-    return activeToolsDirectories.value
+    return directoriesDialogList.value
   } finally {
-    activeToolsDirectoriesSaving.value = false
+    directoriesDialogSaving.value = false
   }
 }
 
@@ -1247,6 +1297,22 @@ onBeforeUnmount(() => {
       @save="saveRename"
     />
 
+    <AcpSessionDirectoriesDialog
+      :open="directoriesDialogOpen"
+      :session-title="directoriesDialogTarget?.title || ''"
+      :loading="directoriesDialogLoading"
+      :supported="directoriesDialogSupported"
+      :directories="directoriesDialogList"
+      :saving="directoriesDialogSaving"
+      :load-error="directoriesDialogError"
+      :update-directories="updateDialogDirectories"
+      @update:open="
+        (v) => {
+          if (!v) closeDirectoriesDialog()
+        }
+      "
+    />
+
     <OptionMenu
       :open="menuOpen"
       :groups="menuGroups"
@@ -1279,7 +1345,7 @@ onBeforeUnmount(() => {
       @open-settings="openAcpSettings"
     />
 
-    <div class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto pb-2">
+    <div class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain pb-2">
       <div v-if="isAgentUnavailable && activeAgentEntry" class="px-3 py-1">
         <AcpInstallGuideCard
           compact
@@ -1331,11 +1397,7 @@ onBeforeUnmount(() => {
             <div v-for="directory in visibleProjects" :key="directory.id" class="relative">
               <div
                 class="sticky top-0 z-20 w-full border-b bg-sidebar pt-1.5 pb-1 select-none group"
-                :class="
-                  isDirectoryExpanded(directory.id)
-                    ? 'border-sidebar-border/60'
-                    : 'border-sidebar-border/30'
-                "
+                :class="isDirectoryExpanded(directory.id) ? 'border-sidebar-border/60' : 'border-sidebar-border/30'"
               >
                 <AcpProjectRow
                   :directory="directory"
@@ -1355,7 +1417,9 @@ onBeforeUnmount(() => {
               <div v-if="isDirectoryExpanded(directory.id)" class="py-0.5 pl-1">
                 <div class="space-y-0.5">
                   <AcpInstallGuideCard
-                    v-if="projectStates[directory.id]?.error && isMissingAcpCommandError(projectStates[directory.id]?.error)"
+                    v-if="
+                      projectStates[directory.id]?.error && isMissingAcpCommandError(projectStates[directory.id]?.error)
+                    "
                     compact
                     class="mx-1 my-1"
                     :agent-id="agent"
@@ -1447,16 +1511,5 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
-
-    <AcpSidebarToolsPanel
-      v-if="!isAgentUnavailable"
-      :session-id="activeToolsSessionId"
-      :agent="agent"
-      :agent-label="agentLabel(agent)"
-      :supports-directories="activeToolsSupportsDirectories"
-      :additional-directories="activeToolsDirectories"
-      :directories-saving="activeToolsDirectoriesSaving"
-      :update-directories="updateActiveToolsDirectories"
-    />
   </aside>
 </template>

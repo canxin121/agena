@@ -9,6 +9,8 @@
     "newAgentSubtitle": "Configurer une commande ACP stdio standard",
     "emptySearch": "Aucun agent ACP correspondant.",
     "globalScopeNotice": "Les définitions d’agents ACP résident dans la configuration globale et ne peuvent pas être remplacées par un espace de travail. Les variables d’environnement ne sont jamais exposées par l’API du catalogue.",
+    "accountDescription": "Consultez l’état de connexion, les comptes et les actions d’authentification de cet agent ACP.",
+    "providersDescription": "Consultez les routes de fournisseurs de modèles ACP annoncées par cet agent.",
     "launchPreview": "Commande de lancement effective",
     "addEnv": "Ajouter une variable",
     "noEnv": "Aucune variable d’environnement supplémentaire configurée.",

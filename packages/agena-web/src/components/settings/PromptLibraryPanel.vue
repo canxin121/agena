@@ -20,6 +20,7 @@ import OptionPicker from '@/components/ui/OptionPicker.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import { settingsText as st } from '@/i18n/settingsText'
 import { confirmAction } from '@/lib/appConfirm'
+import { guardActiveSessionForSharedConfigChange } from '@/lib/cacheBustGuard'
 import { listBots } from '@/lib/bots'
 import {
   MAX_PROMPT_FRAGMENT_BYTES,
@@ -291,7 +292,7 @@ async function create(composition: boolean, promptCategory = filter.value) {
   await openEditor()
 }
 
-async function persist(next: PromptScopeConfig, errorTarget = error) {
+async function persist(next: PromptScopeConfig, errorTarget = error, options?: { guardSummary?: string }) {
   const token = generation
   const scope = props.scope
   const base = sources.value?.[scope]
@@ -301,16 +302,31 @@ async function persist(next: PromptScopeConfig, errorTarget = error) {
   try {
     if (base.revision === undefined)
       throw new Error(st('The configuration revision is missing. Refresh and try again.'))
-    const response = await setRuntimeSetting(
-      'prompts',
-      next,
-      {
-        expected_revision: base.revision,
-        workspace_id: scope === 'workspace' && base.workspace_id != null ? String(base.workspace_id) : undefined,
-      },
-      scope,
-    )
-    if (token !== generation || !sources.value) return false
+    let response: Awaited<ReturnType<typeof setRuntimeSetting>> | null = null
+    const apply = async () => {
+      response = await setRuntimeSetting(
+        'prompts',
+        next,
+        {
+          expected_revision: base.revision,
+          workspace_id: scope === 'workspace' && base.workspace_id != null ? String(base.workspace_id) : undefined,
+        },
+        scope,
+      )
+    }
+    if (options?.guardSummary) {
+      const outcome = await guardActiveSessionForSharedConfigChange({
+        scope,
+        mutationKind: 'prompts',
+        changeSummary: options.guardSummary,
+        notify: (kind, message) => toasts.push(kind, message),
+        applyMutation: apply,
+      })
+      if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return false
+    } else {
+      await apply()
+    }
+    if (token !== generation || !sources.value || !response) return false
     sources.value = {
       ...sources.value,
       [scope]: { ...base, value: response.current ?? next, revision: response.after_revision },
@@ -329,11 +345,18 @@ async function savePrompt() {
   const entry = normalizePromptFragment({ ...draft.value, title: draft.value.title.trim() })
   const revealEntry = isNew.value || entry.category !== saved.value?.category
   const list = current.value[field.value]
+  const guardSummary = !isNew.value
+    ? `${st('Prompt library')}: ${savedPromptDisplayName(entry)}`
+    : undefined
   if (
-    await persist({
-      ...current.value,
-      [field.value]: isNew.value ? [...list, entry] : list.map((prompt) => (prompt.id === entry.id ? entry : prompt)),
-    })
+    await persist(
+      {
+        ...current.value,
+        [field.value]: isNew.value ? [...list, entry] : list.map((prompt) => (prompt.id === entry.id ? entry : prompt)),
+      },
+      error,
+      { guardSummary },
+    )
   ) {
     builtinOnly.value = false
     if (revealEntry) {

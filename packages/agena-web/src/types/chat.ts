@@ -436,6 +436,10 @@ export type SessionUsage = {
   last_cache_input_tokens?: number | null
   /** last_cache_read_tokens / last_cache_input_tokens (0.0–1.0). */
   last_cache_hit_rate?: number | null
+  /** Prompt tokens read from cache by the preceding completed request. */
+  previous_cache_read_tokens?: number | null
+  /** Significant drop in cached prompt tokens between consecutive requests. */
+  cache_reuse_drop_tokens?: number | null
 }
 
 // ---------------------------------------------------------------------------

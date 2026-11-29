@@ -44,6 +44,30 @@ export function acpAgentsSettingsDestination(query: LocationQuery = {}, agentId?
   }
 }
 
+export function sessionPermissionsSettingsDestination(
+  sessionId: string,
+  query: LocationQuery = {},
+  workspaceId?: number | string | null,
+) {
+  const nextQuery = settingsQueryForDestination(
+    { section: 'permissions', view: 'access', scope: 'session' },
+    'permissions',
+    query,
+  )
+  const trimmed = sessionId.trim()
+  if (trimmed) {
+    nextQuery.targetSessionId = trimmed
+  }
+  const normalizedWorkspace = Number(String(workspaceId ?? '').trim())
+  if (Number.isSafeInteger(normalizedWorkspace) && normalizedWorkspace > 0) {
+    nextQuery.targetWorkspaceId = String(normalizedWorkspace)
+  }
+  return {
+    path: '/settings/permissions',
+    query: nextQuery,
+  }
+}
+
 export function agentProfileDefaultsDestination(scope: 'global' | 'workspace', query: LocationQuery) {
   return {
     path: '/settings/runtime-session',

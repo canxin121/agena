@@ -2259,13 +2259,14 @@ const useChatStoreDefinition = defineStore('chat', () => {
 
   // ─── compact ──────────────────────────────────────────────────────────────
 
-  async function compactSession(sessionId: string) {
+  async function compactSession(sessionId: string, options?: chatApi.RunOptionsPayload) {
     const sid = (sessionId || '').trim()
     if (!sid) return null
     const generation = transcriptCacheGeneration
-    const state = await chatApi.compactSession(sid, buildRunOptions({}))
+    const state = await chatApi.compactSession(sid, options ?? buildRunOptions({}))
     if (!applyExecutionResource(state, generation)) return null
     reconcileExecutionAfterWrite(sid)
+    return state
   }
 
   // ─── clear ────────────────────────────────────────────────────────────────

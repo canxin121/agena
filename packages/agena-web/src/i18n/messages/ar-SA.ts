@@ -917,10 +917,7 @@ export default {
       noAdditionalDirectories: "لم تُضف أي مجلدات إضافية بعد.",
       directoriesHint: "تتطلب المسارات إذن القراءة وتسري بدءًا من الجولة التالية.",
       reloadHistory: "إعادة التحميل من الوكيل",
-      sidebarDirectories: "المجلدات",
-      sidebarAccount: "الحساب",
-      sidebarProviders: "المزودون",
-      sidebarToolsNeedSession: "افتح أو ابدأ محادثة أولاً لإدارة هذه اللوحة.",
+      directoriesUnsupported: "لا يدعم هذا الوكيل مجلدات مساحة عمل إضافية عبر ACP.",
       installGuide: {
         notInstalledBadge: "غير مثبت",
         clickForGuide: "انقر لعرض خطوات التثبيت",
@@ -1489,6 +1486,74 @@ export default {
       loading: 'جارٍ تحميل الخطة',
       empty: 'لا تتوفر خطة لهذه الجلسة.',
     },
+    cacheGuard: {
+      dialogTitle: 'قد يؤدي هذا التغيير إلى إبطال ذاكرة التخزين المؤقت',
+      dialogDescription:
+        'تغيير النموذج أو الملف الشخصي أو التعليمات أو خيارات الوكيل أثناء المحادثة يغيّر البادئة ويجبر المزوّد على إعادة قراءة السياق بالكامل دون تخزين مؤقت.',
+      summaryContext: 'السياق: {tokens} رمز',
+      summaryCacheHit: 'آخر إصابة للذاكرة المؤقتة: {rate}{cached}',
+      recommendedBadge: 'موصى به',
+      optionCompactFirst: 'ضغط الجلسة أولاً بالإعدادات الحالية ثم التطبيق',
+      optionCompactFirstDesc:
+        'يضغط المحادثة أثناء بقاء الذاكرة المؤقتة دافئة ويقلّص السياق ثم يطبّق التغيير.',
+      optionCompactFirstAcpDesc:
+        'ينفّذ أمر /compact الأصلي بالإعدادات الحالية للاستفادة من الذاكرة المؤقتة الدافئة ثم يطبّق التغيير.',
+      optionApplyDirectly: 'تطبيق مباشر (إعادة بناء الذاكرة المؤقتة)',
+      optionApplyDirectlyDesc:
+        'يحتفظ بسجل المحادثة كاملاً كما هو، وسيعيد الدور التالي قراءة السياق دون تخزين مؤقت.',
+      rememberChoice: 'تذكّر اختياري (يمكن تغييره من الإعدادات)',
+      compactingBeforeApply: 'جارٍ ضغط الجلسة بالإعدادات الحالية قبل تطبيق التغيير…',
+      compactionFailedAborted: 'لم يكتمل الضغط؛ لم يتم تطبيق التغيير.',
+      compactedAndApplied: 'تم ضغط الجلسة وتطبيق التغيير.',
+      compactingBeforeSend: 'جارٍ ضغط المحادثة قبل إرسال رسالتك…',
+      compactionFailedSendAborted: 'لم يكتمل الضغط؛ تمت استعادة مسودتك.',
+      acpCompactionUnavailable: 'لا تعلن جلسة الوكيل الخارجي هذه عن دعم الضغط الأصلي.',
+      compactNow: 'ضغط الآن',
+      cacheBustChipHint: 'انخفاض محتمل في التخزين المؤقت (-{drop})',
+      cacheBustBannerTitle: 'إبطال محتمل لذاكرة التخزين المؤقت (-{drop} رمز مخزّن)',
+      cacheBustBannerDetail:
+        'انخفضت الرموز المقروءة من الذاكرة المؤقتة بشكل حاد مقارنة بالطلب السابق رغم تقارب حجم السياق.',
+      chipIdle: 'ضغط قبل الإرسال ({tokens})',
+      chipArmed: 'سيتم الضغط أولاً ({tokens})',
+      chipTooltipAcpIdle:
+        'يرفق الدور الأول في Agena تعليمات وأدوات MCP الخاصة بـ Agena مما يبطل التخزين المؤقت الأصلي. انقر للضغط أولاً قبل الإرسال.',
+      chipTooltipAcpArmed:
+        'سيتم تشغيل /compact الأصلي أولاً ثم إرسال رسالتك. انقر مرة أخرى للإرسال المباشر.',
+      chipTooltipStaleIdle:
+        'السياق كبير وربما انتهت صلاحية الذاكرة المؤقتة بعد التوقف. انقر للضغط قبل الإرسال.',
+      chipTooltipStaleArmed:
+        'سيتم ضغط الجلسة أولاً ثم إرسال رسالتك. انقر مرة أخرى للاحتفاظ بالسياق كاملاً.',
+      sessionSystemPrompt: 'تعليمات النظام للجلسة',
+      sharedSystemPrompt: 'تعليمات النظام',
+      activeSessionPrefix: 'الجلسة النشطة «{title}»',
+      rewindDiscardsTurns: 'التراجع يحذف {count} أدوار لاحقة',
+      rewindDialogTitle: 'التراجع في المكان يحذف الأدوار اللاحقة والذاكرة المؤقتة',
+      rewindDialogDescription:
+        'التراجع في المكان في محادثة كبيرة يحذف الأدوار اللاحقة وذاكرتها المؤقتة الدافئة. التفريع يحفظ الجلسة الأصلية ويعيد استخدام البادئة المخزّنة حتى هذه الرسالة.',
+      rewindOptionFork: 'التفريع من هذه الرسالة بدلاً من ذلك (الاحتفاظ بالجلسة والذاكرة المؤقتة)',
+      rewindOptionForkDesc:
+        'ينشئ فرعاً جديداً قبل هذه الرسالة مع إبقاء المحادثة الأصلية وذاكرتها المؤقتة سليمتين.',
+      rewindOptionInPlace: 'التراجع في المكان على أي حال',
+      rewindOptionInPlaceDesc: 'يقتطع هذه المحادثة رجوعاً إلى الرسالة المحددة.',
+      settings: {
+        cardTitle: 'حماية ذاكرة التخزين المؤقت',
+        cardDescription:
+          'اختر كيفية تعامل Agena مع تغيير النموذج أو الملف الشخصي أو التعليمات أو خيارات ACP في الجلسات الكبيرة.',
+        policyLabel: 'عند احتمال إبطال التخزين المؤقت',
+        policyDescription:
+          'الضغط أولاً بالإعدادات الحالية يعيد استخدام الذاكرة المؤقتة الدافئة قبل تطبيق التغيير.',
+        policyAsk: 'السؤال قبل كسر التخزين المؤقت',
+        policyAskDesc: 'عرض خيار الضغط أولاً أو التطبيق المباشر عند تجاوز الحد.',
+        policyCompactFirst: 'الضغط أولاً دائماً',
+        policyCompactFirstDesc: 'ضغط الجلسة تلقائياً بالإعدادات الحالية قبل تطبيق التغيير.',
+        policyApplyDirectly: 'التطبيق المباشر دون سؤال',
+        policyApplyDirectlyDesc: 'عدم المطالبة وتطبيق التغيير فوراً مع إعادة بناء الذاكرة المؤقتة لاحقاً.',
+        thresholdLabel: 'حد حجم السياق',
+        thresholdDescription:
+          'تفعيل الحماية فقط عندما يبلغ حجم السياق أو البادئة المخزّنة هذا الحد على الأقل.',
+        thresholdRecommended: 'الافتراضي الموصى به',
+      },
+    },
     clearDialog: {
       title: 'مسح المحادثة',
       description: 'اختر ما تريد إعادة ضبطه. يُحتفظ بالسجل المحفوظ في الحالتين.',
@@ -1684,6 +1749,7 @@ export default {
         optionsTitle: 'الخيارات',
         agentSettings: 'اتّباع إعدادات الوكيل',
         agentOptionNextTurn: 'يسري في الجولة التالية.',
+        sessionPermissions: 'أذونات الجلسة',
         agentAccount: 'حساب الوكيل الخارجي',
         agentAccountActive: 'نشط',
         agentSignedIn: 'تم تسجيل الدخول',
@@ -2269,6 +2335,8 @@ export default {
       newAgentSubtitle: "إعداد أمر ACP stdio قياسي",
       emptySearch: "لا يوجد وكلاء ACP مطابقون.",
       globalScopeNotice: "تُحفظ تعريفات وكلاء ACP في الإعدادات العامة ولا يمكن تجاوزها عبر ملفات مساحة العمل. لا يتم كشف متغيرات البيئة عبر واجهة الفهرس إطلاقاً.",
+      accountDescription: "اعرض حالة تسجيل الدخول والحسابات وإجراءات المصادقة لهذا الوكيل ACP.",
+      providersDescription: "اعرض مسارات مزوّدي النماذج في ACP المعلنة من هذا الوكيل.",
       launchPreview: "أمر التشغيل الفعلي",
       addEnv: "إضافة متغير",
       noEnv: "لا توجد متغيرات بيئة إضافية.",

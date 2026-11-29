@@ -1300,10 +1300,7 @@ export default {
       noAdditionalDirectories: "Aucun dossier supplémentaire ajouté.",
       directoriesHint: "Les chemins nécessitent un accès en lecture et s’appliquent au prochain tour.",
       reloadHistory: "Recharger depuis l’agent",
-      sidebarDirectories: "Dossiers",
-      sidebarAccount: "Compte",
-      sidebarProviders: "Fournisseurs",
-      sidebarToolsNeedSession: "Ouvrez ou démarrez une conversation pour gérer ce panneau.",
+      directoriesUnsupported: "Cet agent ne prend pas en charge les répertoires d’espace de travail supplémentaires via ACP.",
       installGuide: {
         notInstalledBadge: "Non installé",
         clickForGuide: "Cliquer pour les étapes d’installation",
@@ -1781,6 +1778,7 @@ export default {
         optionsTitle: 'Options',
         agentSettings: 'Suivre les réglages de l’agent',
         agentOptionNextTurn: 'S’applique au prochain tour.',
+        sessionPermissions: 'Autorisations de session',
         agentAccount: 'Compte de l’agent externe',
         agentAccountActive: 'Actif',
         agentSignedIn: 'Connecté',
@@ -2169,6 +2167,74 @@ export default {
       loading: 'Chargement du plan',
       empty: 'Aucun plan n’est disponible pour cette session.',
     },
+    cacheGuard: {
+      dialogTitle: 'Ce changement peut invalider le cache de prompt',
+      dialogDescription:
+        'Modifier le modèle, le profil, les prompts ou les options de l’agent en cours de conversation modifie le préfixe et oblige le fournisseur à relire tout le contexte.',
+      summaryContext: 'Contexte : {tokens} jetons',
+      summaryCacheHit: 'Dernier taux de cache : {rate}{cached}',
+      recommendedBadge: 'Recommandé',
+      optionCompactFirst: 'Compacter d’abord avec la configuration actuelle, puis appliquer',
+      optionCompactFirstDesc:
+        'Compacte la conversation tant que le cache actuel est chaud, réduit le contexte, puis applique le changement.',
+      optionCompactFirstAcpDesc:
+        'Exécute d’abord /compact natif sous la configuration actuelle pour profiter du cache chaud, puis applique le changement.',
+      optionApplyDirectly: 'Appliquer directement (reconstruire le cache)',
+      optionApplyDirectlyDesc:
+        'Conserve tout l’historique tel quel ; le prochain tour relira le contexte hors cache.',
+      rememberChoice: 'Mémoriser mon choix (modifiable dans les Paramètres)',
+      compactingBeforeApply: 'Compactage avec la configuration actuelle avant application…',
+      compactionFailedAborted: 'Le compactage n’a pas abouti ; le changement n’a pas été appliqué.',
+      compactedAndApplied: 'Session compactée et changement appliqué.',
+      compactingBeforeSend: 'Compactage de la conversation avant l’envoi de votre message…',
+      compactionFailedSendAborted: 'Le compactage n’a pas abouti ; votre brouillon a été restauré.',
+      acpCompactionUnavailable: 'Cette session d’agent externe ne propose pas de compactage natif.',
+      compactNow: 'Compacter',
+      cacheBustChipHint: 'Chute probable du cache (-{drop} en cache)',
+      cacheBustBannerTitle: 'Invalidation probable du cache (-{drop} jetons en cache)',
+      cacheBustBannerDetail:
+        'Les jetons lus depuis le cache ont fortement chuté par rapport à la requête précédente à taille comparable.',
+      chipIdle: 'Compacter avant ({tokens})',
+      chipArmed: 'Compactage actif ({tokens})',
+      chipTooltipAcpIdle:
+        'Le premier tour dans Agena ajoute les prompts et outils MCP d’Agena, ce qui invalide le cache natif. Activez pour compacter à chaud avant l’envoi.',
+      chipTooltipAcpArmed:
+        'Exécutera d’abord /compact natif à chaud, puis enverra votre message. Cliquez pour envoyer directement.',
+      chipTooltipStaleIdle:
+        'Le contexte est volumineux et le cache a probablement expiré après inactivité. Activez pour compacter avant l’envoi.',
+      chipTooltipStaleArmed:
+        'Compactera cette session avant d’envoyer votre message. Cliquez pour garder tout le contexte.',
+      sessionSystemPrompt: 'Prompt système de la session',
+      sharedSystemPrompt: 'Prompt système',
+      activeSessionPrefix: 'Session active « {title} »',
+      rewindDiscardsTurns: 'Revenir supprime {count} tours ultérieurs',
+      rewindDialogTitle: 'Revenir sur place supprime les tours suivants et le cache',
+      rewindDialogDescription:
+        'Revenir sur place dans une longue conversation supprime les tours suivants et leur cache chaud. Dériver conserve la session d’origine et réutilise le cache de préfixe jusqu’à ce message.',
+      rewindOptionFork: 'Dériver depuis ce message (conserver session et cache)',
+      rewindOptionForkDesc:
+        'Crée une nouvelle branche avant ce message tout en laissant la session d’origine et son cache intacts.',
+      rewindOptionInPlace: 'Revenir sur place quand même',
+      rewindOptionInPlaceDesc: 'Tronque cette conversation jusqu’au message sélectionné.',
+      settings: {
+        cardTitle: 'Protection du cache de prompt',
+        cardDescription:
+          'Choisissez comment gérer les changements de modèle, profil, prompts ou options ACP dans une grande session.',
+        policyLabel: 'En cas d’invalidation potentielle du cache',
+        policyDescription:
+          'Compacter d’abord avec l’ancienne configuration réutilise le cache chaud avant d’appliquer le changement.',
+        policyAsk: 'Demander avant de casser le cache',
+        policyAskDesc: 'Affiche un choix entre compacter d’abord ou appliquer directement au-delà du seuil.',
+        policyCompactFirst: 'Toujours compacter d’abord',
+        policyCompactFirstDesc: 'Compacte automatiquement sous la configuration actuelle avant d’appliquer.',
+        policyApplyDirectly: 'Appliquer directement sans demander',
+        policyApplyDirectlyDesc: 'Ne pas demander ; applique immédiatement et reconstruit le cache au tour suivant.',
+        thresholdLabel: 'Seuil de contexte',
+        thresholdDescription:
+          'Déclenche la protection uniquement lorsque le contexte ou le préfixe en cache atteint cette taille.',
+        thresholdRecommended: 'Valeur par défaut recommandée',
+      },
+    },
     clearDialog: {
       title: 'Vider la conversation',
       description: 'Choisissez ce qu’il faut réinitialiser. L’historique enregistré est conservé dans les deux cas.',
@@ -2408,6 +2474,8 @@ export default {
       newAgentSubtitle: "Configurer une commande ACP stdio standard",
       emptySearch: "Aucun agent ACP correspondant.",
       globalScopeNotice: "Les définitions d’agents ACP résident dans la configuration globale et ne peuvent pas être remplacées par un espace de travail. Les variables d’environnement ne sont jamais exposées par l’API du catalogue.",
+      accountDescription: "Consultez l’état de connexion, les comptes et les actions d’authentification de cet agent ACP.",
+      providersDescription: "Consultez les routes de fournisseurs de modèles ACP annoncées par cet agent.",
       launchPreview: "Commande de lancement effective",
       addEnv: "Ajouter une variable",
       noEnv: "Aucune variable d’environnement supplémentaire configurée.",

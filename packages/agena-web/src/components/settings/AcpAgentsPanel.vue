@@ -14,6 +14,7 @@ import {
 } from '@remixicon/vue'
 
 import AcpInstallGuideCard from '@/components/acp/AcpInstallGuideCard.vue'
+import AcpAgentRuntimeCards from './AcpAgentRuntimeCards.vue'
 import Button from '@/components/ui/Button.vue'
 import IconButton from '@/components/ui/IconButton.vue'
 import Input from '@/components/ui/Input.vue'
@@ -46,11 +47,7 @@ import {
 } from '@/lib/acpAgentsConfig'
 import { listExternalAgents, useExternalAgentCatalog } from '@/features/sessions/api/nativeAgentSessions'
 import { confirmAction } from '@/lib/appConfirm'
-import {
-  deleteRuntimeSetting,
-  getRuntimeSettingLayer,
-  setRuntimeSetting,
-} from '@/lib/runtimeSettings'
+import { deleteRuntimeSetting, getRuntimeSettingLayer, setRuntimeSetting } from '@/lib/runtimeSettings'
 import { useToastsStore } from '@/stores/toasts'
 
 type AgentRow =
@@ -107,9 +104,7 @@ function availabilityFor(id: string | null): boolean | undefined {
 }
 
 const allIds = computed(() => listAcpAgentIds(doc.value))
-const summaries = computed(() =>
-  allIds.value.map((id) => resolveAcpAgentSummary(id, doc.value.agents[id])),
-)
+const summaries = computed(() => allIds.value.map((id) => resolveAcpAgentSummary(id, doc.value.agents[id])))
 
 const dirty = computed(() => draft.value !== null && JSON.stringify(draft.value) !== savedSnapshot.value)
 const activeBuiltin = computed(() => (draft.value ? findBuiltinAcpAgent(draft.value.id.trim()) : undefined))
@@ -463,7 +458,9 @@ onBeforeUnmount(() => {
       </Button>
     </div>
 
-    <div class="flex items-start gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+    <div
+      class="flex items-start gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-2 text-xs text-muted-foreground"
+    >
       <RiInformationLine class="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
       <div class="min-w-0 space-y-0.5">
         <p>{{ t('settings.acpAgents.globalScopeNotice') }}</p>
@@ -541,7 +538,9 @@ onBeforeUnmount(() => {
               :class="row.available ? 'bg-emerald-500' : 'bg-amber-500'"
               aria-hidden="true"
             />
-            {{ t(row.available ? 'settings.acpAgents.availability.ready' : 'settings.acpAgents.availability.notFound') }}
+            {{
+              t(row.available ? 'settings.acpAgents.availability.ready' : 'settings.acpAgents.availability.notFound')
+            }}
           </span>
         </template>
 
@@ -634,7 +633,9 @@ onBeforeUnmount(() => {
                 :title="t('settings.acpAgents.fields.command')"
                 :description="
                   activeBuiltin
-                    ? t('settings.acpAgents.fields.commandBuiltinDescription', { command: activeBuiltin.defaultCommand })
+                    ? t('settings.acpAgents.fields.commandBuiltinDescription', {
+                        command: activeBuiltin.defaultCommand,
+                      })
                     : t('settings.acpAgents.fields.commandDescription')
                 "
               >
@@ -651,7 +652,9 @@ onBeforeUnmount(() => {
                 :title="t('settings.acpAgents.fields.args')"
                 :description="
                   activeBuiltin && activeBuiltin.defaultArgs.length
-                    ? t('settings.acpAgents.fields.argsBuiltinDescription', { args: activeBuiltin.defaultArgs.join(' ') })
+                    ? t('settings.acpAgents.fields.argsBuiltinDescription', {
+                        args: activeBuiltin.defaultArgs.join(' '),
+                      })
                     : t('settings.acpAgents.fields.argsDescription')
                 "
               >
@@ -665,10 +668,7 @@ onBeforeUnmount(() => {
                 />
               </SettingsRow>
 
-              <div
-                v-if="effectivePreview"
-                class="rounded-md border border-border/60 bg-muted/30 px-3 py-2 text-xs"
-              >
+              <div v-if="effectivePreview" class="rounded-md border border-border/60 bg-muted/30 px-3 py-2 text-xs">
                 <p class="text-[11px] font-medium text-muted-foreground">{{ t('settings.acpAgents.launchPreview') }}</p>
                 <p class="mt-1 break-all font-mono text-foreground">{{ effectivePreview }}</p>
               </div>
@@ -776,6 +776,17 @@ onBeforeUnmount(() => {
             @discard="discardDraft"
           />
         </fieldset>
+
+        <AcpAgentRuntimeCards
+          v-if="
+            isRowOpen(row) && !row.isNew && draft && !draft.disabled && selectedAvailability !== false && selectedId
+          "
+          class="mt-4"
+          :agent-id="selectedId"
+          :agent-name="selectedSummary?.name || selectedId"
+          :command="selectedSummary?.command"
+          @recheck="recheckAvailability"
+        />
       </SettingsDisclosureRow>
 
       <p

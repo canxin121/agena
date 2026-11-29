@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { expect, test } from 'bun:test'
 import { createPinia, disposePinia, setActivePinia } from 'pinia'
 import { isAcpSessionId, sessionApiPath } from '../src/lib/acpSession'
@@ -161,4 +163,29 @@ test('recoverAcpView automatically re-opens expired ACP views with singleflight,
   } finally {
     resetAcpViewRecoveryForTests()
   }
+})
+
+test('ACP shell process and inline-ui endpoints route through sessionApiPath', async () => {
+  const { processCollection } = await import('../src/pages/chat/sessionProcesses')
+  const { inlineScope } = await import('../src/features/inlineUi/live')
+  const acpId = String(2 ** 52 + 77)
+  expect(processCollection('42')).toBe('/api/v1/sessions/42/shell/processes')
+  expect(processCollection(acpId)).toBe(`/api/v1/acp/sessions/${acpId}/shell/processes`)
+  expect(inlineScope('42', 'ui_1')).toContain('/api/v1/sessions/42/inline-ui/ui_1')
+  expect(inlineScope(acpId, 'ui_1')).toContain(`/api/v1/acp/sessions/${acpId}/inline-ui/ui_1`)
+})
+
+test('ACP sidebar delegates directories to session overflow menu and settings hosts account and provider routing', () => {
+  const root = resolve(import.meta.dir, '../src')
+  expect(existsSync(resolve(root, 'layout/acpSidebar/AcpSidebarToolsPanel.vue'))).toBe(false)
+  expect(existsSync(resolve(root, 'layout/acpSidebar/AcpSessionDirectoriesDialog.vue'))).toBe(true)
+  expect(existsSync(resolve(root, 'components/settings/AcpAgentRuntimeCards.vue'))).toBe(true)
+
+  const sidebarSource = readFileSync(resolve(root, 'layout/AcpSidebar.vue'), 'utf8')
+  expect(sidebarSource).not.toContain('AcpSidebarToolsPanel')
+  expect(sidebarSource).toContain("id: 'directories'")
+  expect(sidebarSource).toContain('AcpSessionDirectoriesDialog')
+
+  const settingsSource = readFileSync(resolve(root, 'components/settings/AcpAgentsPanel.vue'), 'utf8')
+  expect(settingsSource).toContain('AcpAgentRuntimeCards')
 })

@@ -1006,6 +1006,8 @@ export default {
       newAgentSubtitle: "Configure a standard ACP stdio command",
       emptySearch: "No matching ACP agents.",
       globalScopeNotice: "ACP agent definitions are stored in global settings and cannot be overridden by workspace files. Environment variables are never exposed by the catalog API.",
+      accountDescription: "Inspect sign-in status, accounts, and authentication actions for this ACP agent.",
+      providersDescription: "Inspect ACP model provider routes advertised by this agent.",
       launchPreview: "Effective launch command",
       addEnv: "Add variable",
       noEnv: "No extra environment variables configured.",
@@ -1684,10 +1686,7 @@ export default {
       noAdditionalDirectories: "No additional directories added.",
       directoriesHint: "Paths require read access and apply to the next turn.",
       reloadHistory: "Reload from agent",
-      sidebarDirectories: "Directories",
-      sidebarAccount: "Account",
-      sidebarProviders: "Providers",
-      sidebarToolsNeedSession: "Open or start a conversation first to manage this panel.",
+      directoriesUnsupported: "This agent does not support additional workspace directories over ACP.",
       installGuide: {
         notInstalledBadge: "Not installed",
         clickForGuide: "Click for installation steps",
@@ -1952,6 +1951,74 @@ export default {
       loading: 'Loading plan',
       empty: 'No plan is available for this session.',
     },
+    cacheGuard: {
+      dialogTitle: 'This change may invalidate the prompt cache',
+      dialogDescription:
+        'Modifying the model, profile, prompts, or agent options mid-conversation changes the prompt prefix and forces the provider to re-process the full context.',
+      summaryContext: 'Context: {tokens} tokens',
+      summaryCacheHit: 'Last cache hit: {rate}{cached}',
+      recommendedBadge: 'Recommended',
+      optionCompactFirst: 'Compact first under current settings, then apply',
+      optionCompactFirstDesc:
+        'Compacts the conversation while the current prefix cache is still warm, shrinks context to a summary, and then applies your change.',
+      optionCompactFirstAcpDesc:
+        'Runs native /compact under the current agent configuration first to hit the warm cache, then applies your change.',
+      optionApplyDirectly: 'Apply directly (rebuild cache)',
+      optionApplyDirectlyDesc:
+        'Keeps the full conversation history as-is; the next turn will re-read the uncached context.',
+      rememberChoice: 'Remember my choice (changeable in Settings)',
+      compactingBeforeApply: 'Compacting session under current settings before applying change…',
+      compactionFailedAborted: 'Compaction did not complete; your change was not applied.',
+      compactedAndApplied: 'Session compacted and change applied.',
+      compactingBeforeSend: 'Compacting conversation before sending your message…',
+      compactionFailedSendAborted: 'Compaction did not complete; your draft was restored.',
+      acpCompactionUnavailable: 'This external agent session does not advertise native compaction.',
+      compactNow: 'Compact now',
+      cacheBustChipHint: 'Likely cache drop (-{drop} cached)',
+      cacheBustBannerTitle: 'Likely prompt cache bust (-{drop} cached tokens)',
+      cacheBustBannerDetail:
+        'Cached tokens dropped sharply compared to the previous request while prompt size stayed similar.',
+      chipIdle: 'Compact first ({tokens})',
+      chipArmed: 'Will compact ({tokens})',
+      chipTooltipAcpIdle:
+        'First Agena turn attaches Agena prompts and MCP tools, which invalidates the native cache. Click to compact natively on the warm cache before sending.',
+      chipTooltipAcpArmed:
+        'Will run native /compact under the warm cache first, then send your message. Click to send directly instead.',
+      chipTooltipStaleIdle:
+        'Context is large and the prompt cache has likely expired after being idle. Click to compact before sending.',
+      chipTooltipStaleArmed:
+        'Will compact this session first, then send your message. Click to keep full context instead.',
+      sessionSystemPrompt: 'Session system prompt',
+      sharedSystemPrompt: 'System prompt',
+      activeSessionPrefix: 'Active session “{title}”',
+      rewindDiscardsTurns: 'Rewinding discards {count} later turns',
+      rewindDialogTitle: 'Rewinding in place discards later turns and cache',
+      rewindDialogDescription:
+        'Rolling back an active large conversation in place drops later turns and their warm prompt cache. Forking preserves the original session and reuses the shared prefix cache up to this message.',
+      rewindOptionFork: 'Fork from this message instead (keep original session & cache)',
+      rewindOptionForkDesc:
+        'Creates a new branch before this message while leaving the original conversation and its cache intact.',
+      rewindOptionInPlace: 'Rewind in place anyway',
+      rewindOptionInPlaceDesc: 'Truncates this conversation back to the selected message.',
+      settings: {
+        cardTitle: 'Prompt cache protection',
+        cardDescription:
+          'Choose how Agena handles mid-session model, profile, prompt, or ACP option changes when a large context cache is active.',
+        policyLabel: 'On potential cache invalidation',
+        policyDescription:
+          'Compacting under the existing configuration first reuses the warm cache before applying your change.',
+        policyAsk: 'Ask before breaking cache',
+        policyAskDesc: 'Show a chooser to compact first or apply directly when context exceeds the threshold.',
+        policyCompactFirst: 'Always compact first',
+        policyCompactFirstDesc: 'Automatically compact under the current config before applying the change.',
+        policyApplyDirectly: 'Apply directly without asking',
+        policyApplyDirectlyDesc: 'Never prompt; apply changes immediately and rebuild the cache on the next turn.',
+        thresholdLabel: 'Context threshold',
+        thresholdDescription:
+          'Only trigger cache protection when the active session context or cached prefix is at least this size.',
+        thresholdRecommended: 'Recommended default',
+      },
+    },
     clearDialog: {
       title: 'Clear conversation',
       description: 'Choose what to reset. Stored history is kept either way.',
@@ -2134,6 +2201,7 @@ export default {
         optionsTitle: 'Options',
         agentSettings: 'Follow agent settings',
         agentOptionNextTurn: 'Applies to the next turn.',
+        sessionPermissions: 'Session permissions',
         agentAccount: 'External agent account',
         agentAccountActive: 'Active',
         agentSignedIn: 'Signed in',

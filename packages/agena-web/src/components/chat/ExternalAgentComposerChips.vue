@@ -30,6 +30,13 @@ const props = withDefaults(
     executionReady?: boolean
     modelChipTextClass?: string
     modeChipTextClass?: string
+    guardOptionChange?: (change: {
+      kind: string
+      label: string
+      fromLabel: string
+      toLabel: string
+      apply: () => Promise<void>
+    }) => Promise<void>
   }>(),
   {
     executionReady: true,
@@ -300,24 +307,49 @@ function handleChipKeydown(kind: string, event: KeyboardEvent) {
   }
 }
 
+function applyGuardedOptionChange(row: OptionRow | null, kind: string, nextValue: string | null) {
+  const fromValue = row ? effectiveValue(row) : ''
+  const targetValue = nextValue ?? ''
+  if (nextValue !== null && targetValue === fromValue) return
+  if (nextValue === null && !row?.selected) return
+  const fromLabel = row ? displayLabelForRow(row) : String(t('common.default'))
+  const toLabel =
+    nextValue === null
+      ? String(t('chat.composer.picker.agentSettings'))
+      : row?.choices.find((choice) => choice.value === nextValue)?.name || nextValue
+  const apply = () => load({ kind, value: nextValue })
+  if (props.guardOptionChange) {
+    void props.guardOptionChange({
+      kind,
+      label: row?.name || kind,
+      fromLabel,
+      toLabel,
+      apply,
+    })
+    return
+  }
+  void apply()
+}
+
 function handleMenuSelect(item: OptionMenuItem) {
   const kind = openKind.value
   if (!kind) return
+  const row = activeRow.value
   closeMenu()
   if (item.id === 'reset') {
-    void load({ kind, value: null })
+    applyGuardedOptionChange(row, kind, null)
     return
   }
   if (item.id.startsWith('choice:')) {
     const value = item.id.slice('choice:'.length)
-    void load({ kind, value })
+    applyGuardedOptionChange(row, kind, value)
   }
 }
 
 function toggleBooleanOption(row: OptionRow) {
   if (loading.value) return
   const next = !booleanEffectiveValue(row)
-  void load({ kind: row.kind, value: next ? 'true' : 'false' })
+  applyGuardedOptionChange(row, row.kind, next ? 'true' : 'false')
 }
 
 watch(

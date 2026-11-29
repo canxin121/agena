@@ -17,6 +17,10 @@ import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import SegmentedButton from '@/components/ui/SegmentedButton.vue'
 import { confirmAction } from '@/lib/appConfirm'
 import {
+  guardActiveSessionForSharedConfigChange,
+  guardSessionMutationFromSettings,
+} from '@/lib/cacheBustGuard'
+import {
   DEFAULT_PRIMARY_AGENT_PROFILE,
   DEFAULT_SUBAGENT_PROFILE,
   agentProfileCatalog,
@@ -595,16 +599,26 @@ async function saveProfile() {
   error.value = ''
   try {
     const profile = definition()
-    await setRuntimeSetting(
-      'profiles',
-      { ...rawCatalog.value, [name.value]: profile },
-      { expected_revision: sources.value[source].revision },
-      source,
-    )
+    const targetName = name.value
+    const outcome = await guardActiveSessionForSharedConfigChange({
+      scope: source,
+      mutationKind: 'profile',
+      changeSummary: `${st('Agent profiles')}: ${targetName}`,
+      affectsSession: (state) => state.execution?.profile === targetName,
+      applyMutation: async () => {
+        await setRuntimeSetting(
+          'profiles',
+          { ...rawCatalog.value, [targetName]: profile },
+          { expected_revision: sources.value![source].revision },
+          source,
+        )
+      },
+    })
+    if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
     if (props.createForBot) {
-      emit('profile-created', name.value)
+      emit('profile-created', targetName)
     } else if (context === contextKey.value) {
-      await load(name.value)
+      await load(targetName)
       if (context === contextKey.value) showEditorSection(section)
     }
   } catch (reason) {
@@ -644,7 +658,16 @@ async function removeProfile() {
   try {
     const next = { ...rawCatalog.value }
     delete next[target]
-    await setRuntimeSetting('profiles', next, { expected_revision: sources.value[source].revision }, source)
+    const outcome = await guardActiveSessionForSharedConfigChange({
+      scope: source,
+      mutationKind: 'profile',
+      changeSummary: `${st('Agent profiles')}: ${target}`,
+      affectsSession: (state) => state.execution?.profile === target,
+      applyMutation: async () => {
+        await setRuntimeSetting('profiles', next, { expected_revision: sources.value![source].revision }, source)
+      },
+    })
+    if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
     if (context === contextKey.value) await load('')
   } catch (reason) {
     if (context === contextKey.value) error.value = reason instanceof Error ? reason.message : String(reason)
@@ -661,7 +684,16 @@ async function saveSession() {
   try {
     if (sessionProfile.value && !Object.hasOwn(sessionCatalog.value, sessionProfile.value))
       throw new Error(st('Choose a profile compatible with this session.'))
-    await patchSessionMetadata(target, { profile: sessionProfile.value })
+    const chosen = sessionProfile.value
+    const outcome = await guardSessionMutationFromSettings({
+      sessionId: target,
+      mutationKind: 'profile',
+      changeSummary: `${st('Agent profiles')}: ${chosen || st('Default')}`,
+      applyMutation: async () => {
+        await patchSessionMetadata(target, { profile: chosen })
+      },
+    })
+    if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
     if (context === contextKey.value) await load()
   } catch (reason) {
     if (context === contextKey.value) error.value = reason instanceof Error ? reason.message : String(reason)

@@ -11,7 +11,7 @@ import { createMarkdownStreamKey, releaseMarkdownStream, renderMarkdownAsync } f
 import { useWorkspacePaneContext } from '@/app/workspace/workspacePaneContext'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { useWorkspaceNavigation } from '@/app/navigation/useWorkspaceNavigation'
-import { resolveWorkspaceFileLink, resolveWorkspaceMediaUrl } from '@/lib/workspaceLinks'
+import { extractFileUriPath, resolveWorkspaceFileLink, resolveWorkspaceMediaUrl } from '@/lib/workspaceLinks'
 import { loadBrowserResource, openResource, downloadResource } from '@/lib/authenticatedResources'
 import { browserResourceUrl, isAuthenticatedResourceUrl } from '@/lib/resourceUrls'
 import { attachmentPreviewUrl } from '@/lib/attachmentLinks'
@@ -364,7 +364,7 @@ const mediaSessionId = computed(() => props.sessionId || queryText(pane?.route.v
 const linkWorkspaceRoot = computed(() => {
   const query = pane?.route.value.query || {}
   return (
-    chat.getSessionDirectory(queryText(query.sessionId)) ||
+    chat.getSessionDirectory(mediaSessionId.value) ||
     resourceDirectory(query, directoryStore.currentDirectory || '')
   )
 })
@@ -677,7 +677,7 @@ function resolveImageSrcForViewer(rawSrc: string): string {
     const resolved = workspaceRoot
       ? resolveWorkspaceFileLink(src, { workspaceRoot, baseFilePath: props.sourcePath })
       : null
-    const path = resolved?.path || (src.startsWith('file://') ? src.slice(7) : src)
+    const path = resolved?.path || extractFileUriPath(src) || src
     return attachmentPreviewUrl({ path, sessionId, workspaceRoot })
   }
   if (!workspaceRoot) return src
@@ -696,11 +696,12 @@ function protectedMarkdownLink(href: string): string {
   if (href.startsWith('agena:media:')) return attachmentPreviewUrl({ url: href, sessionId: mediaSessionId.value })
   // Links inside the workspace retain the file dock, including line/column
   // navigation. Managed session files outside it need the session media route.
-  if (!href.startsWith('file://') && (!href.startsWith('/') || href.startsWith('//'))) return ''
+  const filePath = extractFileUriPath(href)
+  if (!filePath && (!href.startsWith('/') || href.startsWith('//'))) return ''
   if (resolveWorkspaceFileLink(href, { workspaceRoot: linkWorkspaceRoot.value, baseFilePath: props.sourcePath }))
     return ''
   return attachmentPreviewUrl({
-    path: href.startsWith('file://') ? href.slice(7) : href,
+    path: filePath || href,
     sessionId: mediaSessionId.value,
   })
 }
@@ -904,6 +905,10 @@ async function handleRootClick(event: Event) {
       event.preventDefault()
       return
     }
+    if (href && /^file:\/\//i.test(href)) {
+      event.preventDefault()
+      return
+    }
   }
 
   const btn = target.closest?.('button[data-oc-code-action]') as HTMLButtonElement | null
@@ -1036,7 +1041,7 @@ watch(
 )
 
 watch(
-  () => [directoryStore.currentDirectory, props.sourcePath, mediaSessionId.value] as const,
+  () => [linkWorkspaceRoot.value, directoryStore.currentDirectory, props.sourcePath, mediaSessionId.value] as const,
   () => {
     void nextTick(() => hydrateWorkspaceMedia())
   },

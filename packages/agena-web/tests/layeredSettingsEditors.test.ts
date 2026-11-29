@@ -173,6 +173,16 @@ async function modelEditor({
   const panel = setup('ModelSelectionSettings', props, {
     '@/lib/runtimeSettings': wire.api,
     '@/lib/serverModelSettings': { sameServerModelIdentity: (a: any, b: any) => key(a || {}) === key(b || {}) },
+    '@/lib/cacheBustGuard': {
+      async guardSessionMutationFromSettings(opts: { applyMutation: () => Promise<void> | void }) {
+        await opts.applyMutation()
+        return 'applied'
+      },
+      async guardActiveSessionForSharedConfigChange(opts: { applyMutation: () => Promise<void> | void }) {
+        await opts.applyMutation()
+        return 'applied'
+      },
+    },
     '@/pages/chat/modelSelectionDefaults': { encodeModelSelectionKey, parseModelSlug },
     '@/pages/chat/modelSelectionCatalog': {
       useModelSelectionCatalog: () => ({

@@ -4,8 +4,15 @@ import { RiAddLine, RiArrowLeftLine, RiFileTextLine, RiLock2Line, RiStackLine } 
 import Button from '@/components/ui/Button.vue'
 import OptionPicker from '@/components/ui/OptionPicker.vue'
 import { settingsText as st } from '@/i18n/settingsText'
+import { i18n } from '@/i18n'
+import { sessionApiPath } from '@/lib/acpSession'
 import { apiJson } from '@/lib/api'
 import { confirmAction } from '@/lib/appConfirm'
+import {
+  guardActiveSessionForSharedConfigChange,
+  guardSessionMutationFromSettings,
+} from '@/lib/cacheBustGuard'
+import { useToastsStore } from '@/stores/toasts'
 import {
   availableSavedPrompts,
   composedPromptText,
@@ -40,6 +47,7 @@ import SettingsSaveBar from './SettingsSaveBar.vue'
 import SettingsListDetail from './workbench/SettingsListDetail.vue'
 
 const props = defineProps<{ scope: 'global' | 'workspace' | 'session'; sessionId?: string }>()
+const toasts = useToastsStore()
 const emit = defineEmits<{ 'workspace-config-path': [path: string] }>()
 
 const catalog = ref<BuiltinPrompt[]>([])
@@ -265,7 +273,7 @@ async function load() {
       readRuntimeSettingSources('prompts', controller.signal),
       readBuiltinPrompts(controller.signal),
       id
-        ? apiJson<AgenaExecutionState>(`/api/v1/sessions/${encodeURIComponent(id)}/state?include_parts=false`, {
+        ? apiJson<AgenaExecutionState>(`${sessionApiPath(id)}/state?include_parts=false`, {
             signal: controller.signal,
           })
         : null,
@@ -311,22 +319,41 @@ async function save() {
   try {
     if (scope === 'session') {
       if (!scopeSessionId.value) return
-      await setSessionPrompts(scopeSessionId.value, layer)
+      const outcome = await guardSessionMutationFromSettings({
+        sessionId: scopeSessionId.value,
+        mutationKind: 'prompts',
+        changeSummary: String(i18n.global.t('chat.cacheGuard.sessionSystemPrompt')),
+        notify: (kind, message) => toasts.push(kind, message),
+        applyMutation: async () => {
+          await setSessionPrompts(scopeSessionId.value, layer)
+        },
+      })
+      if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
     } else {
       const base = sources.value[scope]
       if (base.revision === undefined)
         throw new Error(st('The configuration revision is missing. Refresh and try again.'))
       const next = promptScopeConfigWithLayer(scope === 'global' ? globalConfig.value : workspaceConfig.value, layer)
-      const response = await setRuntimeSetting(
-        'prompts',
-        next,
-        {
-          expected_revision: base.revision,
-          workspace_id: scope === 'workspace' && base.workspace_id != null ? String(base.workspace_id) : undefined,
-        },
+      let response: Awaited<ReturnType<typeof setRuntimeSetting>> | null = null
+      const outcome = await guardActiveSessionForSharedConfigChange({
         scope,
-      )
-      if (controller?.signal.aborted) return
+        mutationKind: 'prompts',
+        changeSummary: String(i18n.global.t('chat.cacheGuard.sharedSystemPrompt')),
+        notify: (kind, message) => toasts.push(kind, message),
+        applyMutation: async () => {
+          response = await setRuntimeSetting(
+            'prompts',
+            next,
+            {
+              expected_revision: base.revision,
+              workspace_id: scope === 'workspace' && base.workspace_id != null ? String(base.workspace_id) : undefined,
+            },
+            scope,
+          )
+        },
+      })
+      if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
+      if (controller?.signal.aborted || !response) return
       sources.value = {
         ...sources.value,
         [scope]: { ...base, value: response.current ?? next, revision: response.after_revision },

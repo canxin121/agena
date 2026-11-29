@@ -317,7 +317,10 @@ async function runMenuAction(item: SessionActionItem, target: { session: { id: s
       @create="bots.open('create')"
       @refresh="refresh"
     />
-    <div v-keyboard-collection="{ tree: true }" class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto pb-2">
+    <div
+      v-keyboard-collection="{ tree: true }"
+      class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain pb-2"
+    >
       <div class="flex min-h-full flex-col px-2 pt-1">
         <SidebarSectionSkeleton v-if="bots.loading && !bots.profiles.length" :rows="3" compact />
         <div v-else-if="bots.error" role="alert" class="break-words px-1.5 py-2 text-xs text-destructive">

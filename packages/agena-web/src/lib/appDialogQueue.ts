@@ -1,10 +1,25 @@
 import { nextTick, readonly, shallowRef } from 'vue'
+import type { ChoiceDialogOption } from '@/components/ui/choiceDialog.types'
 
 export type AppDialogOptions = {
   title: string
   description?: string
   confirmText?: string
   cancelText?: string
+}
+
+export type AppChoiceDialogOptions = {
+  title: string
+  description?: string
+  summary?: string
+  options: ChoiceDialogOption[]
+  cancelText?: string
+  rememberLabel?: string
+}
+
+export type AppChoiceDialogResult = {
+  choice: string
+  remember: boolean
 }
 
 type AppDialogRequest =
@@ -18,9 +33,14 @@ type AppDialogRequest =
       options: AppDialogOptions & { placeholder?: string; initialValue?: string }
       resolve: (value: string | null) => void
     }
+  | {
+      kind: 'choice'
+      options: AppChoiceDialogOptions
+      resolve: (value: AppChoiceDialogResult | null) => void
+    }
 
 type QueuedDialog = AppDialogRequest & { id: number }
-type DialogResult = boolean | string | null
+type DialogResult = boolean | string | AppChoiceDialogResult | null
 
 const active = shallowRef<QueuedDialog | null>(null)
 const pending: QueuedDialog[] = []
@@ -40,7 +60,11 @@ export function enqueueAppDialog(request: AppDialogRequest) {
 
 function resolve(request: AppDialogRequest, result: DialogResult) {
   if (request.kind === 'confirm') request.resolve(result === true)
-  else request.resolve(typeof result === 'string' ? result : null)
+  else if (request.kind === 'choice') {
+    request.resolve(
+      result && typeof result === 'object' && 'choice' in result ? (result as AppChoiceDialogResult) : null,
+    )
+  } else request.resolve(typeof result === 'string' ? result : null)
 }
 
 export function finishAppDialog(id: number, result: DialogResult) {

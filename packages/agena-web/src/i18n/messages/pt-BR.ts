@@ -616,6 +616,8 @@ export default {
       newAgentSubtitle: "Configurar um comando ACP stdio padrão",
       emptySearch: "Nenhum agente ACP correspondente.",
       globalScopeNotice: "As definições de agentes ACP ficam nas configurações globais e não podem ser sobrescritas por arquivos de workspace. Variáveis de ambiente nunca são expostas na API do catálogo.",
+      accountDescription: "Consulte o status de login, contas e ações de autenticação deste agente ACP.",
+      providersDescription: "Consulte as rotas de provedores de modelo ACP anunciadas por este agente.",
       launchPreview: "Comando de inicialização efetivo",
       addEnv: "Adicionar variável",
       noEnv: "Nenhuma variável de ambiente extra configurada.",
@@ -1228,10 +1230,7 @@ export default {
       noAdditionalDirectories: "Nenhum diretório adicional adicionado.",
       directoriesHint: "Os caminhos exigem permissão de leitura e valem a partir do próximo turno.",
       reloadHistory: "Recarregar do agente",
-      sidebarDirectories: "Diretórios",
-      sidebarAccount: "Conta",
-      sidebarProviders: "Provedores",
-      sidebarToolsNeedSession: "Abra ou inicie uma conversa para gerenciar este painel.",
+      directoriesUnsupported: "Este agente não oferece suporte a diretórios adicionais de workspace via ACP.",
       installGuide: {
         notInstalledBadge: "Não instalado",
         clickForGuide: "Clique para ver as etapas de instalação",
@@ -1848,6 +1847,74 @@ export default {
         description: 'Use os botões acima para anexar arquivos.',
       },
     },
+    cacheGuard: {
+      dialogTitle: 'Esta alteração pode invalidar o cache de prompt',
+      dialogDescription:
+        'Alterar o modelo, perfil, prompts ou opções do agente no meio da conversa muda o prefixo e força o provedor a reprocessar todo o contexto sem cache.',
+      summaryContext: 'Contexto: {tokens} tokens',
+      summaryCacheHit: 'Último acerto de cache: {rate}{cached}',
+      recommendedBadge: 'Recomendado',
+      optionCompactFirst: 'Compactar primeiro com a configuração atual e depois aplicar',
+      optionCompactFirstDesc:
+        'Compacta a conversa enquanto o cache atual está quente, reduz o contexto e depois aplica a alteração.',
+      optionCompactFirstAcpDesc:
+        'Executa /compact nativo na configuração atual para aproveitar o cache quente e depois aplica a alteração.',
+      optionApplyDirectly: 'Aplicar diretamente (reconstruir cache)',
+      optionApplyDirectlyDesc:
+        'Mantém todo o histórico intacto; o próximo turno lerá o contexto sem cache.',
+      rememberChoice: 'Lembrar minha escolha (alterável em Configurações)',
+      compactingBeforeApply: 'Compactando a sessão com a configuração atual antes de aplicar…',
+      compactionFailedAborted: 'A compactação não foi concluída; a alteração não foi aplicada.',
+      compactedAndApplied: 'Sessão compactada e alteração aplicada.',
+      compactingBeforeSend: 'Compactando a conversa antes de enviar sua mensagem…',
+      compactionFailedSendAborted: 'A compactação não foi concluída; seu rascunho foi restaurado.',
+      acpCompactionUnavailable: 'Esta sessão de agente externo não anuncia compactação nativa.',
+      compactNow: 'Compactar agora',
+      cacheBustChipHint: 'Provável perda de cache (-{drop} em cache)',
+      cacheBustBannerTitle: 'Provável invalidação do cache (-{drop} tokens em cache)',
+      cacheBustBannerDetail:
+        'Os tokens lidos do cache caíram bruscamente em relação à requisição anterior com tamanho semelhante.',
+      chipIdle: 'Compactar antes ({tokens})',
+      chipArmed: 'Vai compactar ({tokens})',
+      chipTooltipAcpIdle:
+        'O primeiro turno no Agena anexa prompts e ferramentas MCP do Agena, invalidando o cache nativo. Clique para compactar a quente antes de enviar.',
+      chipTooltipAcpArmed:
+        'Executará /compact nativo a quente e depois enviará sua mensagem. Clique para enviar diretamente.',
+      chipTooltipStaleIdle:
+        'O contexto é grande e o cache provavelmente expirou após inatividade. Clique para compactar antes de enviar.',
+      chipTooltipStaleArmed:
+        'Compactará esta sessão antes de enviar sua mensagem. Clique para manter todo o contexto.',
+      sessionSystemPrompt: 'Prompt de sistema da sessão',
+      sharedSystemPrompt: 'Prompt de sistema',
+      activeSessionPrefix: 'Sessão ativa “{title}”',
+      rewindDiscardsTurns: 'Voltar descarta {count} turnos posteriores',
+      rewindDialogTitle: 'Voltar no local descarta turnos posteriores e o cache',
+      rewindDialogDescription:
+        'Voltar no local em uma conversa grande descarta os turnos seguintes e seu cache quente. Criar ramificação preserva a sessão original e reutiliza o cache de prefixo até esta mensagem.',
+      rewindOptionFork: 'Criar ramificação a partir desta mensagem (manter sessão e cache)',
+      rewindOptionForkDesc:
+        'Cria uma nova ramificação antes desta mensagem preservando intactos a conversa original e seu cache.',
+      rewindOptionInPlace: 'Voltar no local mesmo assim',
+      rewindOptionInPlaceDesc: 'Trunca esta conversa até a mensagem selecionada.',
+      settings: {
+        cardTitle: 'Proteção de cache de prompt',
+        cardDescription:
+          'Escolha como o Agena trata alterações de modelo, perfil, prompts ou opções ACP em sessões longas.',
+        policyLabel: 'Em possível invalidação de cache',
+        policyDescription:
+          'Compactar primeiro com a configuração atual reaproveita o cache quente antes de aplicar a mudança.',
+        policyAsk: 'Perguntar antes de quebrar o cache',
+        policyAskDesc: 'Mostra opções para compactar primeiro ou aplicar diretamente acima do limite.',
+        policyCompactFirst: 'Sempre compactar primeiro',
+        policyCompactFirstDesc: 'Compacta automaticamente na configuração atual antes de aplicar a alteração.',
+        policyApplyDirectly: 'Aplicar diretamente sem perguntar',
+        policyApplyDirectlyDesc: 'Nunca perguntar; aplica na hora e reconstrói o cache no próximo turno.',
+        thresholdLabel: 'Limite de contexto',
+        thresholdDescription:
+          'Aciona a proteção apenas quando o contexto ou prefixo em cache atingir pelo menos este tamanho.',
+        thresholdRecommended: 'Padrão recomendado',
+      },
+    },
     clearDialog: {
       title: 'Limpar conversa',
       description: 'Escolha o que redefinir. O histórico salvo é mantido nos dois casos.',
@@ -1908,6 +1975,7 @@ export default {
         optionsTitle: 'Opções',
         agentSettings: 'Usar as configurações do agente',
         agentOptionNextTurn: 'Válido a partir do próximo turno.',
+        sessionPermissions: 'Permissões da sessão',
         agentAccount: 'Conta do agente externo',
         agentAccountActive: 'Ativa',
         agentSignedIn: 'Sessão iniciada',

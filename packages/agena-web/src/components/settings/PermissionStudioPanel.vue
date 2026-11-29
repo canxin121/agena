@@ -47,8 +47,13 @@ import {
   permissionWorkspaceTarget,
   type PermissionAccessSection,
 } from './permissions/permissionNavigation'
+import { sessionApiPath } from '@/lib/acpSession'
 import { apiJson } from '@/lib/api'
 import { confirmAction } from '@/lib/appConfirm'
+import {
+  guardActiveSessionForSharedConfigChange,
+  guardSessionMutationFromSettings,
+} from '@/lib/cacheBustGuard'
 import { deleteRuntimeSetting, setRuntimeSetting, type RuntimeSettingReadResponse } from '@/lib/runtimeSettings'
 import { runtimeSettingBaseValue } from '@/lib/runtimeSettingLayer'
 import {
@@ -1711,7 +1716,7 @@ async function readPolicy(
     }
   }
   if (sessionId) {
-    const session = await apiJson<SessionStateResponse>(`/api/v1/sessions/${sessionId}/state`, { signal })
+    const session = await apiJson<SessionStateResponse>(`${sessionApiPath(sessionId)}/state`, { signal })
     const execution = session.execution
     const effective =
       execution?.execution?.effective_permission ||
@@ -1908,8 +1913,18 @@ async function save() {
     let savedPermission = snapshot
     let revision = configRevision.value
     if (source === 'session') {
-      const response = await chat.setSessionPermission(String(sessionId), snapshot as JsonValue)
-      const execution = response.execution as SessionStateResponse['execution']
+      let response: Awaited<ReturnType<typeof chat.setSessionPermission>> | null = null
+      const outcome = await guardSessionMutationFromSettings({
+        sessionId: String(sessionId),
+        mutationKind: 'permissions',
+        changeSummary: scopeLabel,
+        notify: (kind, message) => toasts.push(kind, message),
+        applyMutation: async () => {
+          response = await chat.setSessionPermission(String(sessionId), snapshot as JsonValue)
+        },
+      })
+      if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
+      const execution = response?.execution as SessionStateResponse['execution']
       savedPermission = asConfig(
         execution?.execution?.selected_permission ||
           execution?.selected_permission ||
@@ -1921,13 +1936,23 @@ async function save() {
         workspace_id: source === 'workspace' ? workspaceTarget || undefined : undefined,
         expected_revision: revision,
       }
-      const response = !Object.keys(snapshot).length
-        ? await deleteRuntimeSetting('permission', options, source as 'global' | 'workspace')
-        : await setRuntimeSetting('permission', snapshot as JsonValue, options, source as 'global' | 'workspace')
+      let response: Awaited<ReturnType<typeof setRuntimeSetting>> | null = null
+      const outcome = await guardActiveSessionForSharedConfigChange({
+        scope: source as 'global' | 'workspace',
+        mutationKind: 'permissions',
+        changeSummary: scopeLabel,
+        notify: (kind, message) => toasts.push(kind, message),
+        applyMutation: async () => {
+          response = !Object.keys(snapshot).length
+            ? await deleteRuntimeSetting('permission', options, source as 'global' | 'workspace')
+            : await setRuntimeSetting('permission', snapshot as JsonValue, options, source as 'global' | 'workspace')
+        },
+      })
+      if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
       // `current` is the persisted layer value even when runtime reload is
       // deferred. Do not replace it with a potentially older effective read.
       // Older response shapes must be confirmed by reading the same raw layer.
-      if (response.current !== undefined) {
+      if (response && response.current !== undefined) {
         savedPermission = parsePermissionConfig(response.current ?? {})
         revision = response.after_revision
       } else {
@@ -1975,14 +2000,32 @@ async function applyPermissionProfile() {
   saveError.value = ''
   try {
     if (source === 'session') {
-      await chat.setSessionPermissionProfile(String(activeSessionId.value), id || null)
+      const outcome = await guardSessionMutationFromSettings({
+        sessionId: String(activeSessionId.value),
+        mutationKind: 'permissions',
+        changeSummary: `${st('Permission profile')}: ${id || st('Default')}`,
+        notify: (kind, message) => toasts.push(kind, message),
+        applyMutation: async () => {
+          await chat.setSessionPermissionProfile(String(activeSessionId.value), id || null)
+        },
+      })
+      if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
     } else if (source === 'global' || source === 'workspace') {
       const options = {
         workspace_id: source === 'workspace' ? activeWorkspaceTarget.value || undefined : undefined,
         expected_revision: configRevision.value,
       }
-      if (id || source === 'global') await setRuntimeSetting('permission_profile', id, options, source)
-      else await deleteRuntimeSetting('permission_profile', options, source)
+      const outcome = await guardActiveSessionForSharedConfigChange({
+        scope: source,
+        mutationKind: 'permissions',
+        changeSummary: `${st('Permission profile')}: ${id || st('Default')}`,
+        notify: (kind, message) => toasts.push(kind, message),
+        applyMutation: async () => {
+          if (id || source === 'global') await setRuntimeSetting('permission_profile', id, options, source)
+          else await deleteRuntimeSetting('permission_profile', options, source)
+        },
+      })
+      if (outcome !== 'applied' && outcome !== 'compacted_and_applied') return
     }
     drafts.delete(key)
     if (key === contextKey.value) {
@@ -2274,7 +2317,7 @@ onBeforeUnmount(() => {
         v-if="selectedSource === 'workspace' && workspaceConfigIsActive === false"
         class="mt-3 text-xs text-muted-foreground"
       >
-        {{ $st('This configuration file is loaded when the server starts in this workspace.') }}
+        {{ $st('Applied automatically to sessions in this workspace.') }}
       </p>
       <div class="permission-domain-grid" data-permission-rule-layout>
         <div v-for="column in domainColumns" :key="column.id" class="permission-domain-column">

@@ -208,8 +208,10 @@ impl ToolExecutor {
                     })?;
                     executor.validate_sandbox_workdir(Path::new(cwd))?;
                 }
+                let mut policy = crate::shell_sandbox::policy_from_settings(&executor)?;
+                policy.inherit_path_runtimes = require_cwd;
                 return Ok((
-                    serde_json::to_value(crate::shell_sandbox::policy_from_settings(&executor)?)
+                    serde_json::to_value(policy)
                         .map_err(|error| ToolError::invalid_input_error(&error))?,
                     false,
                 ));

@@ -268,7 +268,9 @@ Windows 使用对应 Shell 命令和实际路径。`workdir` 本身需要读取�
 
 launcher 另行加入程序和系统库所需的只读路径，以及任务私有临时目录。显式拒绝与必需运行时重叠会使启动失败。API key、凭证环境变量和用户整套配置目录不会因为启动命令而整体继承。
 
-自动加入的 PATH 目录只限系统程序目录。用户安装的程序默认只获得准确可执行文件；识别到的 Python 标准库、虚拟环境子树可以作为运行时加入。其他依赖通过受信任的 `runtime_paths` 声明。
+对于直接执行的内部 worker 与单程序探测，自动加入的 PATH 目录只限系统程序目录，用户安装的程序默认只获得准确可执行文件及识别到的语言运行时子树（Python 标准库/虚拟环境、Node `lib/node_modules`、Go、JDK 等）；其他依赖通过受信任的 `runtime_paths` 声明。
+
+对于 Shell、交互终端、LSP 与受管外部进程，launcher 还会从受信任的宿主 `PATH` 中按只读方式自动挂载用户安装的命令行工具目录（如 `~/.cargo/bin`、`~/.bun/bin`、`~/.cache/agena/toolchains/*/bin`、`~/.nvm/versions/node/*/bin`、`~/.local/bin`、`/opt/*/bin` 等）、目录内一级符号链接指向的具体可执行文件、已识别的语言工具链运行时（如 `RUSTUP_HOME`、`JAVA_HOME`、`GOROOT`、`DOTNET_ROOT`、Node `lib/node_modules`、`uv` 托管 Python 等），并将宿主的 Cargo crate 缓存（`registry/`、`git/`）以只读方式链接进沙盒私有的可写 `CARGO_HOME`。上述自动发现严格过滤显式 `denied_paths`、Agena 实例私有存储、共享临时目录、可写授权边界以及 `$HOME`、`~/.local/share`、`~/.cargo/credentials*`、`~/.local/share/uv/credentials` 等敏感路径，不会暴露宿主凭据或允许改写宿主工具链。
 
 显式设置 `LD_*`、`DYLD_*`、`GLIBC_TUNABLES`、`GCONV_PATH`、`LIBPATH` 或 `SHLIB_PATH` 会在启动前报错，错误只包含变量名。工作负载环境通过私有启动数据传递，外层 launcher 使用受信任环境。
 

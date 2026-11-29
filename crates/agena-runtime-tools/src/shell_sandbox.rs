@@ -75,6 +75,7 @@ pub(crate) fn protect(
     }
     executor.validate_sandbox_workdir(cwd)?;
     let mut policy = policy_from_settings(executor)?;
+    policy.inherit_path_runtimes = true;
     executor.ensure_not_cancelled()?;
     policy.timeout_ms = input.timeout_ms.map(|timeout| {
         timeout.saturating_sub(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX))

@@ -85,6 +85,10 @@ impl ToolExecutor {
         !self.sandbox_enabled() && self.configured_resource_guard
     }
 
+    pub fn configured_resource_guard(&self) -> bool {
+        self.configured_resource_guard
+    }
+
     pub fn lsp_registry(&self) -> Option<&Arc<agena_lsp::LspRegistry>> {
         self.lsp_registry.as_ref()
     }
@@ -119,6 +123,9 @@ impl ToolExecutor {
             scoped.workspace_root = PathBuf::new();
         } else if let Some(root) = session_context.effective_workspace_root() {
             scoped.workspace_root = root.to_path_buf();
+        }
+        if let Some((sandbox_enabled, resource_guard)) = session_context.execution_settings() {
+            scoped = scoped.with_execution_settings(sandbox_enabled, resource_guard);
         }
         scoped.channel_authority = session_context.channel_authority().cloned();
         scoped.channel_verifier = session_context.channel_verifier();

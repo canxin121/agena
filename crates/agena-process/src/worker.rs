@@ -54,6 +54,7 @@ pub fn restrict_read(policy: &SandboxPolicy, path: &Path) -> io::Result<SandboxP
     narrowed.readwrite_paths.clear();
     narrowed.private_paths.clear();
     narrowed.configured_filesystem = true;
+    narrowed.inherit_path_runtimes = false;
     Ok(narrowed)
 }
 
@@ -72,6 +73,7 @@ pub fn command(
         .tempdir()?;
     let cwd = std::fs::canonicalize(scratch.path())?;
     let mut policy = policy.clone();
+    policy.inherit_path_runtimes = false;
     policy.private_paths.push(cwd.clone());
     policy.readwrite_paths.push(cwd);
     let executable: PathBuf = sandbox::launcher_executable()?;

@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 mod configured;
 mod host_access;
 mod path_aliases;
+mod runtime;
 
 const LAUNCH_ARGUMENT: &str = "--agena-sandbox-launch";
 const PAYLOAD_ARGUMENT: &str = "--agena-sandbox-payload";
@@ -98,6 +99,11 @@ pub struct SandboxPolicy {
     /// Additional installation files required by a configured tool or language server.
     #[serde(default)]
     pub runtime_paths: Vec<PathBuf>,
+    /// Expose readable host CLI directories from `PATH` and recognized user
+    /// toolchains (read-only) for interactive shells, terminals, LSPs, and
+    /// external stdio processes. Internal scoped workers keep this disabled.
+    #[serde(default)]
+    pub inherit_path_runtimes: bool,
     /// Existing temporary directories owned by this trusted caller. This only
     /// permits grants into reserved scratch namespaces; it grants no access by
     /// itself and must never be filled from a tool's resource declaration.
@@ -134,6 +140,8 @@ struct LauncherRequest {
     environment: HashMap<String, String>,
     environment_keys: Vec<String>,
     policy: SandboxPolicy,
+    #[serde(default)]
+    host_runtime: runtime::HostRuntimeContext,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -217,6 +225,18 @@ fn safe_environment_name(name: &str) -> bool {
                 | "DOTNET_ROOT"
                 | "VIRTUAL_ENV"
                 | "CONDA_PREFIX"
+                | "UV_PYTHON_INSTALL_DIR"
+                | "PYENV_ROOT"
+                | "VOLTA_HOME"
+                | "NVM_DIR"
+                | "FNM_DIR"
+                | "FNM_MULTISHELL_PATH"
+                | "BUN_INSTALL"
+                | "ASDF_DIR"
+                | "ASDF_DATA_DIR"
+                | "MISE_DATA_DIR"
+                | "DENO_INSTALL"
+                | "SDKMAN_DIR"
         )
 }
 
@@ -234,11 +254,13 @@ pub fn wrap_argv(
         }
         return Ok(argv.to_vec());
     }
+    let host_runtime = runtime::HostRuntimeContext::capture(environment);
     let mut safe = sanitize_environment(environment);
     // Rustup's shims find installed toolchains through RUSTUP_HOME even though
     // the workload's HOME and CARGO_HOME are private.
     capture_rustup_home(environment, &mut safe);
-    let (wrapped, launcher_environment) = launcher_argv(argv, cwd, &safe, policy)?;
+    let (wrapped, launcher_environment) =
+        launcher_argv(argv, cwd, &safe, policy, &host_runtime)?;
     *environment = launcher_environment;
     Ok(wrapped)
 }
@@ -285,6 +307,7 @@ pub fn wrap_tokio_command(
         &captured.cwd,
         &captured.environment,
         &captured.policy,
+        &captured.host_runtime,
     )?;
     let mut wrapped = tokio::process::Command::new(&argv[0]);
     wrapped
@@ -310,6 +333,7 @@ pub fn wrap_std_command(
         &captured.cwd,
         &captured.environment,
         &captured.policy,
+        &captured.host_runtime,
     )?;
     let mut wrapped = std::process::Command::new(&argv[0]);
     wrapped
@@ -335,6 +359,7 @@ fn capture_command(
         .map(Ok)
         .unwrap_or_else(std::env::current_dir)?;
     let ambient = ambient_environment();
+    let host_runtime = runtime::HostRuntimeContext::capture(&ambient);
     let mut environment = sanitize_environment(&ambient);
     capture_rustup_home(&ambient, &mut environment);
     for (name, value) in command.get_envs() {
@@ -356,6 +381,7 @@ fn capture_command(
         environment_keys: environment.keys().cloned().collect(),
         environment,
         policy: policy.clone(),
+        host_runtime,
     })
 }
 
@@ -364,6 +390,7 @@ fn launcher_argv(
     cwd: &Path,
     environment: &HashMap<String, String>,
     policy: &SandboxPolicy,
+    host_runtime: &runtime::HostRuntimeContext,
 ) -> io::Result<(Vec<String>, HashMap<String, String>)> {
     let temporary_root = capture_temporary_root()?;
     let executable = launcher_executable()?;
@@ -391,6 +418,7 @@ fn launcher_argv(
         environment_keys: environment.keys().cloned().collect(),
         environment: environment.clone(),
         policy: policy.clone(),
+        host_runtime: host_runtime.clone(),
     };
     let bytes = serde_json::to_vec(&request).map_err(invalid)?;
     let encoded = URL_SAFE_NO_PAD.encode(bytes);
@@ -756,8 +784,19 @@ fn mxc_request(payload: &LauncherRequest, scratch: &Path) -> io::Result<Containe
     let bootstrap = std::env::current_exe()?;
     add_executable_paths(&bootstrap, &mut dependencies)?;
     reject_private_storage_dependencies(&payload.policy, &dependencies)?;
+    let discovered = if payload.policy.inherit_path_runtimes {
+        runtime::discover_path_runtimes(
+            &payload.policy,
+            &payload.temporary_root,
+            &payload.environment,
+            &payload.host_runtime,
+        )?
+    } else {
+        runtime::DiscoveredRuntimes::default()
+    };
     let mut readonly_paths = payload.policy.readonly_paths.clone();
     readonly_paths.extend(dependencies);
+    readonly_paths.extend(discovered.readonly_paths);
     reject_shared_temporary_grants(
         &readonly_paths,
         &payload.temporary_root,
@@ -767,6 +806,17 @@ fn mxc_request(payload: &LauncherRequest, scratch: &Path) -> io::Result<Containe
     reject_denied_runtime(&payload.policy, &[scratch.to_path_buf()])?;
     let mut environment = payload.environment.clone();
     private_environment(&mut environment, scratch)?;
+    if !discovered.cargo_cache_links.is_empty() {
+        runtime::link_cargo_cache(&scratch.join("cargo"), &discovered.cargo_cache_links);
+    }
+    for (name, value) in discovered.extra_env {
+        if !environment
+            .keys()
+            .any(|existing| existing.eq_ignore_ascii_case(&name))
+        {
+            environment.insert(name, value);
+        }
+    }
     if let Some(home) = &payload.policy.workload_home {
         let home = utf8(home.as_os_str(), "workload home")?;
         environment.insert("HOME".to_owned(), home.to_owned());
@@ -1377,6 +1427,7 @@ fn add_executable_paths(executable: &Path, paths: &mut Vec<PathBuf>) -> io::Resu
         if let Some(directory) = executable.parent() {
             add_installation_libraries(directory, paths);
             add_python_libraries(executable, paths)?;
+            runtime::add_toolchain_libraries(executable, paths);
             #[cfg(windows)]
             {
                 // DLLs beside a configured executable are runtime files. Do not
@@ -2145,6 +2196,7 @@ mod tests {
                 private_build_cache: true,
                 ..Default::default()
             },
+            host_runtime: runtime::HostRuntimeContext::default(),
         };
         let transported = serde_json::to_string(&payload).unwrap();
         assert!(!transported.contains("trusted-override-secret"));

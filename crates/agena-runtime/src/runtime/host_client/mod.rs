@@ -348,6 +348,24 @@ impl RuntimeHostClient {
         Ok((session_id, context.call_id))
     }
 
+    fn team_callback_scope(&self) -> Result<(i64, Option<i64>), PluginError> {
+        let owner = agena_bundled_plugins::tool::team_plugin_id();
+        let caller = self.callback_plugin_key()?;
+        if caller.to_string() != owner {
+            return Err(PluginError::from_kind(
+                agena_plugin_host::sdk::PluginErrorKind::PolicyDenied,
+                format!(
+                    "agent team coordination belongs to `{owner}`; invoke its `agena.team.*` tools instead"
+                ),
+            ));
+        }
+        let context = self.callback_context()?;
+        let session_id = context
+            .session_id
+            .ok_or_else(|| host_unavailable("agent team coordination requires a session"))?;
+        Ok((session_id, context.call_id.filter(|call| *call >= 0)))
+    }
+
     fn require_agent_delegation(&self) -> Result<(), PluginError> {
         let owner = agena_bundled_plugins::tool::agent_plugin_id();
         let caller = self.callback_plugin_key()?;
@@ -957,6 +975,23 @@ impl HostClient for RuntimeHostClient {
         let (session, call) = self.agent_callback_scope()?;
         self.session_manager()?
             .cancel_agent(session, call, req)
+            .await
+            .map_err(plugin_error)
+    }
+
+    async fn team_operation(
+        &self,
+        req: agena_plugin_sdk::host_api::AgentTeamOperation,
+    ) -> Result<serde_json::Value, PluginError> {
+        let (session, call) = self.team_callback_scope()?;
+        if matches!(req, agena_plugin_sdk::host_api::AgentTeamOperation::Wait(_)) && call.is_none()
+        {
+            return Err(host_unavailable(
+                "team.wait requires a live tool call to release its concurrency slot",
+            ));
+        }
+        self.session_manager()?
+            .team_operation(session, call, req)
             .await
             .map_err(plugin_error)
     }

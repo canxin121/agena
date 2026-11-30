@@ -59,10 +59,24 @@ fn readonly() -> PermissionConfig {
     }
 }
 
+const TEAMMATE_COORDINATION_TOOLS: &[&str] = &[
+    "agena.team.status",
+    "agena.team.task_create",
+    "agena.team.task_claim",
+    "agena.team.task_update",
+    "agena.team.message",
+    "agena.team.broadcast",
+    "agena.team.wait",
+];
+
 pub(crate) fn read_only_agent_permission() -> PermissionConfig {
     PermissionConfig {
         tools: Some(ToolPermissionConfig {
             default: Some(PermissionMode::Deny),
+            names: TEAMMATE_COORDINATION_TOOLS
+                .iter()
+                .map(|name| ((*name).to_owned(), PermissionMode::Allow))
+                .collect(),
             rules: BTreeMap::from([
                 (
                     "*".into(),
@@ -161,8 +175,14 @@ pub fn builtin_agent_profiles() -> BTreeMap<String, AgentProfileConfig> {
                 ("agena.shell.open", PermissionMode::Deny),
                 ("agena.shell.watch", PermissionMode::Deny),
             ]
+            .into_iter()
+            .chain(
+                TEAMMATE_COORDINATION_TOOLS
+                    .iter()
+                    .map(|name| (*name, PermissionMode::Allow)),
+            )
             .map(|(name, mode)| (name.to_owned(), mode))
-            .into(),
+            .collect(),
             rules: BTreeMap::from([(
                 "*".into(),
                 ToolPermissionRules::Ordered(

@@ -6,7 +6,7 @@ use agena_plugin_host::sdk::host_api::{
 };
 
 impl SessionManager {
-    async fn agent_group(&self, caller: SessionId) -> Result<SessionId, AppError> {
+    pub(in crate::session::manager) async fn agent_group(&self, caller: SessionId) -> Result<SessionId, AppError> {
         let configuration = read_with_busy_retry(caller, "configuration", || {
             self.kernel().reader.configuration(caller)
         })
@@ -91,7 +91,7 @@ impl SessionManager {
         Ok(id)
     }
 
-    fn agent_callback(
+    pub(in crate::session::manager) fn agent_callback(
         &self,
         caller: i64,
         call: Option<i64>,
@@ -394,10 +394,15 @@ impl SessionManager {
     ) -> Result<String, AppError> {
         let owner = self.agent_group(caller).await?;
         let children = self.agent_members(caller).await?;
-        if caller == owner && children.is_empty() {
+        let team_header = self.team_roster_header(caller).await?;
+        if caller == owner && children.is_empty() && team_header.is_none() {
             return Ok(String::new());
         }
         let mut text = format!("\n\n# Agent roster\nSelf agent_id: {}.\n", caller.get());
+        if let Some(team_header) = team_header {
+            text.push_str(&team_header);
+            text.push('\n');
+        }
         if caller != owner {
             text.push_str(&format!(
                 "Parent agent_id: {}. Use agent_id when names overlap.\n",

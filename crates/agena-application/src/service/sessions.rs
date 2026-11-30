@@ -121,6 +121,84 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::from_failure(error.failure))
     }
 
+    pub async fn session_team(
+        &self,
+        session_id: i64,
+    ) -> ApplicationResult<agena_domain::agent_teams::AgentTeamSessionResponse> {
+        self.ensure_session_exists(session_id).await?;
+        let commands = self.session_commands.as_ref().ok_or_else(|| {
+            ApplicationError::internal("Agent teams require the session runtime")
+        })?;
+        let team = commands
+            .session_team(session_id)
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))?;
+        Ok(agena_domain::agent_teams::AgentTeamSessionResponse { team })
+    }
+
+    pub async fn shutdown_session_team(
+        &self,
+        session_id: i64,
+        request: agena_domain::agent_teams::AgentTeamShutdownHttpRequest,
+    ) -> ApplicationResult<agena_domain::agent_teams::AgentTeamSessionResponse> {
+        self.ensure_session_exists(session_id).await?;
+        let commands = self.session_commands.as_ref().ok_or_else(|| {
+            ApplicationError::internal("Agent teams require the session runtime")
+        })?;
+        let team = commands
+            .shutdown_session_team(session_id, request)
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))?;
+        Ok(agena_domain::agent_teams::AgentTeamSessionResponse { team })
+    }
+
+    pub async fn session_team_worktree_diff(
+        &self,
+        session_id: i64,
+        target: String,
+    ) -> ApplicationResult<agena_domain::agent_teams::AgentTeamWorktreeDiff> {
+        self.ensure_session_exists(session_id).await?;
+        let commands = self.session_commands.as_ref().ok_or_else(|| {
+            ApplicationError::internal("Agent teams require the session runtime")
+        })?;
+        commands
+            .session_team_worktree_diff(session_id, target)
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))
+    }
+
+    pub async fn session_team_worktree_integrate(
+        &self,
+        session_id: i64,
+        target: String,
+        request: agena_domain::agent_teams::AgentTeamWorktreeIntegrateHttpRequest,
+    ) -> ApplicationResult<agena_domain::agent_teams::AgentTeamWorktreeIntegrateResult> {
+        self.ensure_session_exists(session_id).await?;
+        let commands = self.session_commands.as_ref().ok_or_else(|| {
+            ApplicationError::internal("Agent teams require the session runtime")
+        })?;
+        commands
+            .session_team_worktree_integrate(session_id, target, request)
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))
+    }
+
+    pub async fn session_team_worktree_discard(
+        &self,
+        session_id: i64,
+        target: String,
+        request: agena_domain::agent_teams::AgentTeamWorktreeDiscardHttpRequest,
+    ) -> ApplicationResult<agena_domain::agent_teams::AgentTeamWorktreeDiscardResult> {
+        self.ensure_session_exists(session_id).await?;
+        let commands = self.session_commands.as_ref().ok_or_else(|| {
+            ApplicationError::internal("Agent teams require the session runtime")
+        })?;
+        commands
+            .session_team_worktree_discard(session_id, target, request)
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))
+    }
+
     pub async fn list_external_agents(
         &self,
     ) -> ApplicationResult<Vec<agena_domain::ExternalAgentCatalogEntry>> {

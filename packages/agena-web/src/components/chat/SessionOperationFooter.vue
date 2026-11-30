@@ -10,6 +10,7 @@ import { readBrowserState } from '@/features/browser/api'
 import { isAcpSessionId } from '@/lib/acpSession'
 import { useBrowserCopy } from '@/features/browser/copy'
 import BrowserTabChip from '@/features/browser/BrowserTabChip.vue'
+import AgentTeamSection from './AgentTeamSection.vue'
 import SessionChildrenSection from './SessionChildrenSection.vue'
 import SessionChip from './SessionChip.vue'
 import SessionSchedules from './SessionSchedules.vue'
@@ -25,6 +26,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ browser: [pageId?: string] }>()
 const schedulesOpen = defineModel<boolean>('schedulesOpen', { default: false })
+const teamOpen = defineModel<boolean>('teamOpen', { default: false })
 const { t } = useI18n()
 const browserText = useBrowserCopy()
 const tabsOpen = ref(false)
@@ -52,6 +54,7 @@ watch(tabsOpen, (open) => {
 </script>
 
 <template>
+  <AgentTeamSection v-if="!isAcpSessionId(sessionId)" v-model:open="teamOpen" :session-id="sessionId" :busy="busy" />
   <SessionChildrenSection :session-id="sessionId" :child-count="childCount" :busy="busy" />
   <SessionTerminalSection :session-id="sessionId" :messages="messages" :busy="busy" />
   <SessionChip

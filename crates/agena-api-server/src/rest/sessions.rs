@@ -73,6 +73,67 @@ pub async fn list_session_checkpoints(
     ))
 }
 
+pub async fn get_session_team(
+    State(state): State<AppState>,
+    Path(session_id): Path<i64>,
+) -> Result<impl IntoResponse, ServerError> {
+    Ok(Json(state.service().session_team(session_id).await?))
+}
+
+pub async fn shutdown_session_team(
+    State(state): State<AppState>,
+    Path(session_id): Path<i64>,
+    body: Option<Json<agena_domain::agent_teams::AgentTeamShutdownHttpRequest>>,
+) -> Result<impl IntoResponse, ServerError> {
+    let request = body.map(|Json(req)| req).unwrap_or_default();
+    Ok(Json(
+        state
+            .service()
+            .shutdown_session_team(session_id, request)
+            .await?,
+    ))
+}
+
+pub async fn get_session_team_worktree_diff(
+    State(state): State<AppState>,
+    Path((session_id, target)): Path<(i64, String)>,
+) -> Result<impl IntoResponse, ServerError> {
+    Ok(Json(
+        state
+            .service()
+            .session_team_worktree_diff(session_id, target)
+            .await?,
+    ))
+}
+
+pub async fn integrate_session_team_worktree(
+    State(state): State<AppState>,
+    Path((session_id, target)): Path<(i64, String)>,
+    body: Option<Json<agena_domain::agent_teams::AgentTeamWorktreeIntegrateHttpRequest>>,
+) -> Result<impl IntoResponse, ServerError> {
+    let request = body.map(|Json(req)| req).unwrap_or_default();
+    Ok(Json(
+        state
+            .service()
+            .session_team_worktree_integrate(session_id, target, request)
+            .await?,
+    ))
+}
+
+pub async fn discard_session_team_worktree(
+    State(state): State<AppState>,
+    Path((session_id, target)): Path<(i64, String)>,
+    body: Option<Json<agena_domain::agent_teams::AgentTeamWorktreeDiscardHttpRequest>>,
+) -> Result<impl IntoResponse, ServerError> {
+    let request = body.map(|Json(req)| req).unwrap_or_default();
+    Ok(Json(
+        state
+            .service()
+            .session_team_worktree_discard(session_id, target, request)
+            .await?,
+    ))
+}
+
 pub async fn get_session_checkpoint_diff(
     State(state): State<AppState>,
     Path((session_id, entry_id)): Path<(i64, i64)>,

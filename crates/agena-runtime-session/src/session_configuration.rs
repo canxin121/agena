@@ -26,6 +26,8 @@ pub struct RuntimeSessionManagerConfig {
     /// Cap on model turns within one stable run. `None` falls back to
     /// `DEFAULT_MAX_MODEL_TURNS` (500) in the supervised kernel run.
     pub max_turns: Option<usize>,
+    /// Native session-tree subagent/team budget and concurrency guardrails.
+    pub subagent_budget: Option<agena_runtime_config::SubagentBudgetConfig>,
 }
 
 impl Default for RuntimeSessionManagerConfig {
@@ -47,6 +49,7 @@ impl Default for RuntimeSessionManagerConfig {
             // Same default as `DEFAULT_MAX_MODEL_TURNS` in
             // the supervised kernel run (mirrors gemini's MAX_TURNS).
             max_turns: Some(500),
+            subagent_budget: None,
         }
     }
 }

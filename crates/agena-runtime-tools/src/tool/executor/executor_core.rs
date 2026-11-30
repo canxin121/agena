@@ -497,6 +497,17 @@ impl ToolExecutor {
                 ("agena", "interaction", "ask" | "notify")
                     | ("agena", "plan", "set" | "review" | "phase" | "clear")
                     | ("agena", "bot", "profile")
+                    | (
+                        "agena",
+                        "team",
+                        "create"
+                            | "spawn"
+                            | "assign"
+                            | "shutdown"
+                            | "worktree_diff"
+                            | "worktree_integrate"
+                            | "worktree_discard"
+                    )
             )
         {
             return false;

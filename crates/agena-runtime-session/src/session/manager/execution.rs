@@ -538,6 +538,30 @@ impl SessionManager {
                     let remaining=max.saturating_sub(usage.total_tokens());if remaining==0{return Err(AppError::AgentBudgetExceeded("the delegated run reached its token budget".into()));}
                     let output=options.max_output_tokens.unwrap_or(u32::MAX).min(remaining.min(u32::MAX as u64) as u32);options.max_output_tokens=Some(output);crate::prompt_budget::align_output_token_overrides(&mut options.request_override,output);
                 }
+                match self.check_session_tree_budget(control.session, &state.config).await {
+                    super::tree_budget::SessionTreeBudgetDecision::Allow => {}
+                    super::tree_budget::SessionTreeBudgetDecision::Block(reason) => {
+                        return Err(AppError::AgentBudgetExceeded(reason));
+                    }
+                    super::tree_budget::SessionTreeBudgetDecision::Pause { kind, title, reason } => {
+                        tracing::info!(session_id = control.session.get(), kind, %reason, "pausing execution at session tree budget");
+                        let executor = state.executor.clone();
+                        let input = agena_plugin_host::NotificationInput {
+                            kind: kind.into(),
+                            session_id: Some(control.session.get()),
+                            title: title.into(),
+                            message: reason,
+                            payload: serde_json::Value::Null,
+                        };
+                        executor.plugin_manager().broadcast_notification(input).await;
+                        let finish = RequestId::new();
+                        persist(|| attempt.finish(finish, ExecutionPhase::Succeeded))
+                            .await
+                            .map_err(kernel_error)?;
+                        completed = true;
+                        return Ok(());
+                    }
+                }
                 let round_id=RequestId::new();
                 let round=match persist(||attempt.begin_current_round(round_id)).await{
                     Ok(receipt)=>receipt.value,
@@ -651,6 +675,7 @@ impl SessionManager {
                 }
                 model_error_retries = 0;
                 if let Some(observed)=&outcome.usage {usage.add_assign(observed);}
+                self.record_session_tree_usage(control.session, &state.config, outcome.usage.as_ref()).await;
                 if let Some(budget)=&agent_budget
                     && (budget.max_tokens.is_some_and(|max|usage.total_tokens()>=max)||budget.max_cost_microusd.is_some_and(|max|usage.effective_cost_usd()*1_000_000.0>=max as f64)){
                         return Err(AppError::AgentBudgetExceeded("the delegated run reached its token or cost budget".into()));

@@ -1122,6 +1122,8 @@ pub enum SessionsSubcommand {
     Update(SessionUpdateArgs),
     /// List, add, update, or remove working directories for one project session.
     WorkingDirectories(SessionWorkingDirectoriesArgs),
+    /// Inspect or shut down a session's native Agent Team and shared task board.
+    Team(SessionTeamArgs),
     /// List or inspect automatic workspace file checkpoints captured for one session.
     Checkpoints(SessionCheckpointsArgs),
     /// Inspect or change an external agent's configuration.
@@ -1181,6 +1183,41 @@ impl From<WorkingDirectoryAccessArg> for agena_domain::SessionWorkingDirectoryAc
             WorkingDirectoryAccessArg::Readwrite => Self::ReadWrite,
         }
     }
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct SessionTeamArgs {
+    pub session_id: i64,
+    /// Stop active teammates (or one `--target`) and optionally `--disband` the team.
+    #[arg(long, conflicts_with_all = ["diff", "integrate", "discard"])]
+    pub shutdown: bool,
+    /// Specific teammate name or agent session ID to stop when `--shutdown` is set.
+    #[arg(long, requires = "shutdown", value_name = "TEAMMATE")]
+    pub target: Option<String>,
+    /// Disband the team after stopping teammates.
+    #[arg(long, requires = "shutdown")]
+    pub disband: bool,
+    /// Optional final summary recorded when disbanding.
+    #[arg(long, requires = "shutdown", value_name = "TEXT")]
+    pub summary: Option<String>,
+    /// Show the unified Git diff and untracked files in one teammate's isolated worktree.
+    #[arg(long, value_name = "TEAMMATE", conflicts_with_all = ["shutdown", "integrate", "discard"])]
+    pub diff: Option<String>,
+    /// Check or integrate one teammate's isolated worktree changes into the lead workspace.
+    #[arg(long, value_name = "TEAMMATE", conflicts_with_all = ["shutdown", "diff", "discard"])]
+    pub integrate: Option<String>,
+    /// Dry-run conflict check without mutating the workspace when `--integrate` is set.
+    #[arg(long, requires = "integrate")]
+    pub check_only: bool,
+    /// Remove the teammate's worktree once `--integrate` applies cleanly.
+    #[arg(long, requires = "integrate")]
+    pub cleanup: bool,
+    /// Discard and remove one teammate's retained worktree without integrating changes.
+    #[arg(long, value_name = "TEAMMATE", conflicts_with_all = ["shutdown", "diff", "integrate"])]
+    pub discard: Option<String>,
+    /// Force worktree removal when `--discard` is set.
+    #[arg(long, requires = "discard")]
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, Args)]

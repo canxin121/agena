@@ -1209,6 +1209,15 @@ impl HostHandle {
                         serde_json::to_value(&out)
                             .map_err(|e| PluginError::invalid_params_error(&e))
                     }
+                    method::HOST_TEAM_OPERATION => {
+                        let p: HostRequestParams<crate::sdk::host_api::AgentTeamOperation> =
+                            parse(params)?;
+                        host_api::run_in_host_callback_context(
+                            scoped_context(plugin_id, None),
+                            inner.team_operation(p.request),
+                        )
+                        .await
+                    }
                     method::HOST_TOOL_LIST => {
                         let _p: HostListToolsParams = parse(params)?;
                         let out = host_api::run_in_host_callback_context(

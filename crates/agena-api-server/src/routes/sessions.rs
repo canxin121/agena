@@ -75,6 +75,26 @@ pub(super) fn routes() -> Router<AppState> {
                 .delete(rest::remove_working_directory),
         )
         .route(
+            "/api/v1/sessions/{session_id}/team",
+            get(rest::get_session_team),
+        )
+        .route(
+            "/api/v1/sessions/{session_id}/team/shutdown",
+            post(rest::shutdown_session_team).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/api/v1/sessions/{session_id}/team/members/{target}/worktree/diff",
+            get(rest::get_session_team_worktree_diff),
+        )
+        .route(
+            "/api/v1/sessions/{session_id}/team/members/{target}/worktree/integrate",
+            post(rest::integrate_session_team_worktree).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/api/v1/sessions/{session_id}/team/members/{target}/worktree/discard",
+            post(rest::discard_session_team_worktree).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
             "/api/v1/sessions/{session_id}/checkpoints",
             get(rest::list_session_checkpoints),
         )

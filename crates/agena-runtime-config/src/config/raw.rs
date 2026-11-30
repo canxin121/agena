@@ -780,6 +780,38 @@ impl RawConfig {
                 "session.auto_title.message_interval must be greater than zero".into(),
             ));
         }
+        if let Some(budget) = &session.subagent_budget {
+            if budget.max_active_subagents == Some(0) {
+                return Err(ConfigError::Validation(
+                    "session.subagent_budget.max_active_subagents must be greater than zero".into(),
+                ));
+            }
+            if budget.max_tree_tokens == Some(0) {
+                return Err(ConfigError::Validation(
+                    "session.subagent_budget.max_tree_tokens must be greater than zero".into(),
+                ));
+            }
+            if budget.max_tree_cost_microusd == Some(0) {
+                return Err(ConfigError::Validation(
+                    "session.subagent_budget.max_tree_cost_microusd must be greater than zero"
+                        .into(),
+                ));
+            }
+            if let Some(max_units) = budget.max_rollout_units
+                && (!max_units.is_finite() || max_units <= 0.0)
+            {
+                return Err(ConfigError::Validation(
+                    "session.subagent_budget.max_rollout_units must be a finite number greater than zero"
+                        .into(),
+                ));
+            }
+            if budget.throttled_concurrency_cap == Some(0) {
+                return Err(ConfigError::Validation(
+                    "session.subagent_budget.throttled_concurrency_cap must be greater than zero"
+                        .into(),
+                ));
+            }
+        }
         let access_control = self
             .access_control
             .unwrap_or_default()
@@ -1207,6 +1239,31 @@ pub struct RawSessionConfig {
     /// `None` falls back to `DEFAULT_MAX_MODEL_TURNS` (500).
     #[merge(strategy = option_override)]
     pub max_turns: Option<usize>,
+    #[merge(strategy = option_struct_merge)]
+    pub subagent_budget: Option<RawSubagentBudgetConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, DeriveMerge)]
+#[serde(default, deny_unknown_fields)]
+pub struct RawSubagentBudgetConfig {
+    #[merge(strategy = option_override)]
+    pub max_active_subagents: Option<usize>,
+    #[merge(strategy = option_override)]
+    pub max_tree_tokens: Option<u64>,
+    #[merge(strategy = option_override)]
+    pub max_tree_cost_microusd: Option<u64>,
+    #[merge(strategy = option_override)]
+    pub max_rollout_units: Option<f64>,
+    #[merge(strategy = option_override)]
+    pub on_exceed: Option<crate::BudgetExceedAction>,
+    #[merge(strategy = option_override)]
+    pub throttled_concurrency_cap: Option<usize>,
+}
+
+impl Merge for RawSubagentBudgetConfig {
+    fn merge_from(&mut self, overlay: Self) {
+        merge::Merge::merge(self, overlay);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, DeriveMerge)]
@@ -1235,6 +1292,16 @@ impl SessionConfig {
         let compaction = raw.compaction.unwrap_or_default();
         let title = raw.auto_title.unwrap_or_default();
         let defaults = crate::SessionAutoTitleConfig::default();
+        let subagent_budget = raw.subagent_budget.map(|budget| {
+            crate::SubagentBudgetConfig {
+                max_active_subagents: budget.max_active_subagents,
+                max_tree_tokens: budget.max_tree_tokens,
+                max_tree_cost_microusd: budget.max_tree_cost_microusd,
+                max_rollout_units: budget.max_rollout_units,
+                on_exceed: budget.on_exceed.unwrap_or_default(),
+                throttled_concurrency_cap: budget.throttled_concurrency_cap,
+            }
+        });
         Self {
             auto_title: crate::SessionAutoTitleConfig {
                 enabled: title.enabled.unwrap_or(defaults.enabled),
@@ -1246,6 +1313,7 @@ impl SessionConfig {
                 reserved_tokens: compaction.reserved_tokens,
             },
             max_turns: raw.max_turns,
+            subagent_budget,
         }
     }
 }
@@ -1554,4 +1622,57 @@ pub fn parse_adapter_model_ref(
     }
 
     Ok((adapter_id.to_owned(), model_id.to_owned()))
+}
+
+#[cfg(test)]
+mod subagent_budget_tests {
+    use super::*;
+
+    #[test]
+    fn subagent_budget_merges_and_validates_bounds() {
+        let mut base: RawConfig = serde_json::from_value(serde_json::json!({
+            "session": {
+                "subagent_budget": {
+                    "max_active_subagents": 3,
+                    "max_tree_tokens": 50000,
+                    "on_exceed": "throttle_subagents",
+                    "throttled_concurrency_cap": 1
+                }
+            }
+        }))
+        .unwrap();
+        let overlay: RawConfig = serde_json::from_value(serde_json::json!({
+            "session": {
+                "subagent_budget": {
+                    "max_tree_cost_microusd": 250000,
+                    "max_rollout_units": 12.5
+                }
+            }
+        }))
+        .unwrap();
+        base.merge_from(overlay);
+        let session = SessionConfig::from_raw(base.session.clone().unwrap());
+        let budget = session.subagent_budget.expect("merged subagent budget");
+        assert_eq!(budget.max_active_subagents, Some(3));
+        assert_eq!(budget.max_tree_tokens, Some(50000));
+        assert_eq!(budget.max_tree_cost_microusd, Some(250000));
+        assert_eq!(budget.max_rollout_units, Some(12.5));
+        assert_eq!(budget.on_exceed, crate::BudgetExceedAction::ThrottleSubagents);
+        assert_eq!(budget.throttled_concurrency_cap, Some(1));
+
+        for invalid in [
+            serde_json::json!({"session": {"subagent_budget": {"max_active_subagents": 0}}}),
+            serde_json::json!({"session": {"subagent_budget": {"max_tree_tokens": 0}}}),
+            serde_json::json!({"session": {"subagent_budget": {"max_tree_cost_microusd": 0}}}),
+            serde_json::json!({"session": {"subagent_budget": {"max_rollout_units": -1.0}}}),
+            serde_json::json!({"session": {"subagent_budget": {"throttled_concurrency_cap": 0}}}),
+        ] {
+            let raw: RawConfig = serde_json::from_value(invalid).unwrap();
+            let err = raw.resolve().unwrap_err();
+            assert!(
+                matches!(err, ConfigError::Validation(_)),
+                "expected validation error, got {err:?}"
+            );
+        }
+    }
 }

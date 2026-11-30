@@ -117,6 +117,12 @@ supports three levels of subagents, with up to eight direct children per parent.
 An agent can message its parent, peers, and direct children and can follow up
 with or cancel its direct children. Use the returned ID when names overlap.
 
+For concurrent multi-agent collaboration over a durable shared task board with
+dependencies, optional `isolation: "worktree"` Git checkouts, peer messaging,
+and `session.subagent_budget` guardrails, see [Agent Teams](agent-teams.md)
+(`agena.team`). `agena.agent.spawn` also accepts `"isolation": "worktree"` for
+isolated single-shot code-editing delegations.
+
 ### Research during planning
 
 During the planning phase, choose a profile marked **Read only** in

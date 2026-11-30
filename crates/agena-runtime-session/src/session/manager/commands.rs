@@ -1871,6 +1871,72 @@ impl SessionExecutionCommandService for SessionManager {
             .await
             .map_err(command_error)
     }
+
+    async fn session_team(
+        &self,
+        session: i64,
+    ) -> Result<
+        Option<agena_domain::agent_teams::AgentTeamSnapshot>,
+        SessionExecutionCommandError,
+    > {
+        SessionManager::session_team_snapshot(self, session)
+            .await
+            .map_err(command_error)
+    }
+
+    async fn shutdown_session_team(
+        &self,
+        session: i64,
+        request: agena_domain::agent_teams::AgentTeamShutdownHttpRequest,
+    ) -> Result<
+        Option<agena_domain::agent_teams::AgentTeamSnapshot>,
+        SessionExecutionCommandError,
+    > {
+        SessionManager::shutdown_session_team(self, session, request)
+            .await
+            .map_err(command_error)
+    }
+
+    async fn session_team_worktree_diff(
+        &self,
+        session: i64,
+        target: String,
+    ) -> Result<
+        agena_domain::agent_teams::AgentTeamWorktreeDiff,
+        SessionExecutionCommandError,
+    > {
+        SessionManager::session_team_worktree_diff(self, session, &target)
+            .await
+            .map_err(command_error)
+    }
+
+    async fn session_team_worktree_integrate(
+        &self,
+        session: i64,
+        target: String,
+        request: agena_domain::agent_teams::AgentTeamWorktreeIntegrateHttpRequest,
+    ) -> Result<
+        agena_domain::agent_teams::AgentTeamWorktreeIntegrateResult,
+        SessionExecutionCommandError,
+    > {
+        SessionManager::session_team_worktree_integrate(self, session, &target, request)
+            .await
+            .map_err(command_error)
+    }
+
+    async fn session_team_worktree_discard(
+        &self,
+        session: i64,
+        target: String,
+        request: agena_domain::agent_teams::AgentTeamWorktreeDiscardHttpRequest,
+    ) -> Result<
+        agena_domain::agent_teams::AgentTeamWorktreeDiscardResult,
+        SessionExecutionCommandError,
+    > {
+        SessionManager::session_team_worktree_discard(self, session, &target, request)
+            .await
+            .map_err(command_error)
+    }
 }
 #[async_trait::async_trait]
 impl crate::SessionExecutionControl for SessionManager {

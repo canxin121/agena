@@ -26,6 +26,7 @@ mod access;
 mod access_control;
 mod activity;
 mod activity_kind;
+pub mod agent_teams;
 mod attachment;
 mod auto_compaction;
 mod background_activity;

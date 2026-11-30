@@ -412,6 +412,18 @@ impl HostClient for ScopedHostClient {
         .await
     }
 
+    async fn team_operation(
+        &self,
+        request: crate::sdk::host_api::AgentTeamOperation,
+    ) -> crate::sdk::Result<serde_json::Value> {
+        self.run_callback(async {
+            let inner = self.handle.inner.read().await.clone();
+            host_api::run_in_host_callback_context(self.context()?, inner.team_operation(request))
+                .await
+        })
+        .await
+    }
+
     async fn list_tools(&self) -> crate::sdk::Result<Vec<ToolDescriptor>> {
         self.run_callback(async {
             let inner = self.handle.inner.read().await.clone();

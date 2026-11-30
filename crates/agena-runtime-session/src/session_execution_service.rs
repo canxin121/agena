@@ -324,4 +324,75 @@ pub trait SessionExecutionCommandService: Send + Sync {
             ),
         ))
     }
+
+    async fn session_team(
+        &self,
+        _session: i64,
+    ) -> Result<
+        Option<agena_domain::agent_teams::AgentTeamSnapshot>,
+        SessionExecutionCommandError,
+    > {
+        Ok(None)
+    }
+
+    async fn shutdown_session_team(
+        &self,
+        _session: i64,
+        _request: agena_domain::agent_teams::AgentTeamShutdownHttpRequest,
+    ) -> Result<
+        Option<agena_domain::agent_teams::AgentTeamSnapshot>,
+        SessionExecutionCommandError,
+    > {
+        Ok(None)
+    }
+
+    async fn session_team_worktree_diff(
+        &self,
+        _session: i64,
+        _target: String,
+    ) -> Result<agena_domain::agent_teams::AgentTeamWorktreeDiff, SessionExecutionCommandError> {
+        Err(SessionExecutionCommandError::from_failure(
+            crate::service_failure::unexpected_service_failure(
+                "session.team.worktree.unavailable",
+                "team worktree diff requires session runtime",
+                "team worktree diff requires session runtime",
+            ),
+        ))
+    }
+
+    async fn session_team_worktree_integrate(
+        &self,
+        _session: i64,
+        _target: String,
+        _request: agena_domain::agent_teams::AgentTeamWorktreeIntegrateHttpRequest,
+    ) -> Result<
+        agena_domain::agent_teams::AgentTeamWorktreeIntegrateResult,
+        SessionExecutionCommandError,
+    > {
+        Err(SessionExecutionCommandError::from_failure(
+            crate::service_failure::unexpected_service_failure(
+                "session.team.worktree.unavailable",
+                "team worktree integrate requires session runtime",
+                "team worktree integrate requires session runtime",
+            ),
+        ))
+    }
+
+    async fn session_team_worktree_discard(
+        &self,
+        _session: i64,
+        _target: String,
+        _request: agena_domain::agent_teams::AgentTeamWorktreeDiscardHttpRequest,
+    ) -> Result<
+        agena_domain::agent_teams::AgentTeamWorktreeDiscardResult,
+        SessionExecutionCommandError,
+    > {
+        Err(SessionExecutionCommandError::from_failure(
+            crate::service_failure::unexpected_service_failure(
+                "session.team.worktree.unavailable",
+                "team worktree discard requires session runtime",
+                "team worktree discard requires session runtime",
+            ),
+        ))
+    }
 }

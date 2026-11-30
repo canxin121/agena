@@ -21,6 +21,7 @@ pub mod session;
 pub mod settings;
 pub mod shell;
 pub mod skills;
+pub mod team;
 pub mod telegram;
 pub(crate) mod tool_script;
 pub mod workflow;

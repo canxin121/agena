@@ -6,7 +6,7 @@ use agena_plugin_host::sdk::host_api::{AgentHandle, AgentSpawnRequest};
 
 mod messaging;
 mod verification;
-mod worktree;
+pub(in crate::session::manager) mod worktree;
 
 #[cfg(test)]
 mod tests;
@@ -346,6 +346,47 @@ impl SessionManager {
                 .map_err(kernel_error)?;
             if members.sessions.len() >= MAX_AGENTS_PER_PARENT {
                 return Err(AppError::Config("a parent may have at most 8 agents; reuse an existing agent with agent.followup".into()));
+            }
+        }
+        let parent_session_id = session_id(parent.id)?;
+        match self
+            .check_session_tree_budget(parent_session_id, &state.config)
+            .await
+        {
+            super::tree_budget::SessionTreeBudgetDecision::Allow => {}
+            super::tree_budget::SessionTreeBudgetDecision::Block(reason)
+            | super::tree_budget::SessionTreeBudgetDecision::Pause { reason, .. } => {
+                return Err(AppError::AgentBudgetExceeded(reason));
+            }
+        }
+        if let Some((cap, reason)) = self
+            .subagent_concurrency_limit(parent_session_id, &state.config)
+            .await
+        {
+            let members = self
+                .kernel()
+                .reader
+                .query_summaries(SummaryQuery {
+                    parent_id: Some(parent_session_id),
+                    agents_only: true,
+                    limit: MAX_AGENTS_PER_PARENT,
+                    ..Default::default()
+                })
+                .await
+                .map_err(kernel_error)?;
+            let active_count = members
+                .sessions
+                .iter()
+                .filter(|member| {
+                    existing != Some(member.id)
+                        && matches!(
+                            member.agent_status,
+                            Some(AgentStatus::Running | AgentStatus::Created)
+                        )
+                })
+                .count();
+            if active_count >= cap {
+                return Err(AppError::Config(reason));
             }
         }
         let existing_configuration = if let Some(id) = existing {

@@ -984,3 +984,927 @@ async fn session_file_checkpoints_and_synchronized_rewind_restore_workspace() ->
         })
         .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn team_coordinates_members_tasks_messaging_and_survives_restart() -> TestResult {
+    super::fixture_without_memory()
+        .env("AGENA_SANDBOX", "disabled")
+        .expect_plugin("agena.team")
+        .run(|case| async move {
+            let user = case.user().new_session().await?;
+            allow_permissions(&user).await?;
+            let model = case.model();
+
+            let lead_create = model
+                .expect(RequestMatch::user_text("runtime-team-lead-start"))
+                .reply(Reply::tool_call(
+                    "call_team_create",
+                    "team.create",
+                    json!({
+                        "name": "release-squad",
+                        "goal": "Audit and patch the release candidate",
+                        "tasks": [
+                            {
+                                "title": "Audit API surface",
+                                "description": "Inspect public API routes"
+                            },
+                            {
+                                "title": "Patch API issues",
+                                "description": "Apply fixes found during audit",
+                                "blocked_by": ["t1"]
+                            }
+                        ]
+                    }),
+                ));
+
+            let lead_spawn_researcher = model
+                .expect(RequestMatch::tool_output("call_team_create"))
+                .after(&lead_create)
+                .check(|request| model_tool_succeeded(request, "call_team_create"))
+                .reply(Reply::tool_call(
+                    "call_team_spawn_researcher",
+                    "team.spawn",
+                    json!({
+                        "name": "researcher",
+                        "profile": "explore",
+                        "specialty": "codebase",
+                        "task_id": "t1",
+                        "prompt": "runtime-team-researcher-start",
+                        "timeout_ms": 60000
+                    }),
+                ));
+
+            let researcher_wait = model
+                .expect(RequestMatch::user_text("runtime-team-researcher-start"))
+                .reply(Reply::tool_call(
+                    "call_res_wait",
+                    "team.wait",
+                    json!({"timeout_ms": 30000}),
+                ));
+
+            let researcher_complete_t1 = model
+                .expect(RequestMatch::tool_output("call_res_wait"))
+                .after(&researcher_wait)
+                .check(|request| {
+                    model_tool_succeeded(request, "call_res_wait")?;
+                    ensure!(
+                        request.body.to_string().contains("ready-for-t1-findings"),
+                        "researcher did not receive peer message from implementer"
+                    );
+                    Ok(())
+                })
+                .reply(Reply::tool_call(
+                    "call_res_complete_t1",
+                    "team.task_update",
+                    json!({
+                        "task_id": "t1",
+                        "status": "completed",
+                        "result_summary": "API audit clean"
+                    }),
+                ));
+
+            let researcher_message_peer = model
+                .expect(RequestMatch::tool_output("call_res_complete_t1"))
+                .after(&researcher_complete_t1)
+                .check(|request| model_tool_succeeded(request, "call_res_complete_t1"))
+                .reply(Reply::tool_call(
+                    "call_res_message_imp",
+                    "team.message",
+                    json!({
+                        "to": "implementer",
+                        "message": "t1-findings-ready"
+                    }),
+                ));
+
+            model
+                .expect(RequestMatch::tool_output("call_res_message_imp"))
+                .after(&researcher_message_peer)
+                .check(|request| model_tool_succeeded(request, "call_res_message_imp"))
+                .reply(Reply::text("researcher-finished"));
+
+            let lead_spawn_implementer = model
+                .expect(RequestMatch::tool_output("call_team_spawn_researcher"))
+                .after(&lead_spawn_researcher)
+                .check(|request| model_tool_succeeded(request, "call_team_spawn_researcher"))
+                .reply(Reply::tool_call(
+                    "call_team_spawn_implementer",
+                    "team.spawn",
+                    json!({
+                        "name": "implementer",
+                        "profile": "worker",
+                        "specialty": "backend",
+                        "prompt": "runtime-team-implementer-start",
+                        "timeout_ms": 60000
+                    }),
+                ));
+
+            let imp_try_blocked = model
+                .expect(RequestMatch::user_text("runtime-team-implementer-start"))
+                .reply(Reply::tool_call(
+                    "call_imp_blocked",
+                    "team.task_claim",
+                    json!({"task_id": "t2"}),
+                ));
+
+            let imp_try_lead_only = model
+                .expect(RequestMatch::tool_output("call_imp_blocked"))
+                .after(&imp_try_blocked)
+                .check(|request| {
+                    let text = request
+                        .tool_output_text("call_imp_blocked")
+                        .context("missing call_imp_blocked output")?;
+                    let envelope: Value = serde_json::from_str(&text)?;
+                    ensure!(
+                        envelope["phase"] != "succeeded",
+                        "claiming blocked task t2 should have failed: {envelope}"
+                    );
+                    Ok(())
+                })
+                .reply(Reply::function_call(
+                    "call_imp_forbidden",
+                    "tools_call",
+                    json!({
+                        "tool": "team.shutdown",
+                        "input": {"disband": true}
+                    }),
+                ));
+
+            let imp_nudge_researcher = model
+                .expect(RequestMatch::tool_output("call_imp_forbidden"))
+                .after(&imp_try_lead_only)
+                .check(|request| {
+                    let text = request
+                        .tool_output_text("call_imp_forbidden")
+                        .context("missing call_imp_forbidden output")?;
+                    let envelope: Value = serde_json::from_str(&text)?;
+                    ensure!(
+                        envelope["phase"] != "succeeded",
+                        "subagent call to lead-only team.shutdown must fail: {envelope}"
+                    );
+                    Ok(())
+                })
+                .reply(Reply::tool_call(
+                    "call_imp_nudge_res",
+                    "team.message",
+                    json!({
+                        "to": "researcher",
+                        "message": "ready-for-t1-findings"
+                    }),
+                ));
+
+            let imp_wait = model
+                .expect(RequestMatch::tool_output("call_imp_nudge_res"))
+                .after(&imp_nudge_researcher)
+                .check(|request| model_tool_succeeded(request, "call_imp_nudge_res"))
+                .reply(Reply::tool_call(
+                    "call_imp_wait",
+                    "team.wait",
+                    json!({"timeout_ms": 30000}),
+                ));
+
+            let imp_claim_next = model
+                .expect(RequestMatch::tool_output("call_imp_wait"))
+                .after(&imp_wait)
+                .check(|request| {
+                    model_tool_succeeded(request, "call_imp_wait")?;
+                    ensure!(
+                        request.body.to_string().contains("t1-findings-ready"),
+                        "implementer did not receive peer message from researcher"
+                    );
+                    Ok(())
+                })
+                .reply(Reply::tool_call(
+                    "call_imp_claim_next",
+                    "team.task_claim",
+                    json!({}),
+                ));
+
+            let imp_complete_t2 = model
+                .expect(RequestMatch::tool_output("call_imp_claim_next"))
+                .after(&imp_claim_next)
+                .check(|request| model_tool_succeeded(request, "call_imp_claim_next"))
+                .reply(Reply::tool_call(
+                    "call_imp_complete_t2",
+                    "team.task_update",
+                    json!({
+                        "task_id": "t2",
+                        "status": "completed",
+                        "result_summary": "Patched cleanly"
+                    }),
+                ));
+
+            let imp_broadcast = model
+                .expect(RequestMatch::tool_output("call_imp_complete_t2"))
+                .after(&imp_complete_t2)
+                .check(|request| model_tool_succeeded(request, "call_imp_complete_t2"))
+                .reply(Reply::tool_call(
+                    "call_imp_broadcast",
+                    "team.broadcast",
+                    json!({"message": "team-all-tasks-done"}),
+                ));
+
+            model
+                .expect(RequestMatch::tool_output("call_imp_broadcast"))
+                .after(&imp_broadcast)
+                .check(|request| model_tool_succeeded(request, "call_imp_broadcast"))
+                .reply(Reply::text("implementer-finished"));
+
+            let lead_mid_status = model
+                .expect(RequestMatch::tool_output("call_team_spawn_implementer"))
+                .after(&lead_spawn_implementer)
+                .check(|request| model_tool_succeeded(request, "call_team_spawn_implementer"))
+                .reply(Reply::tool_call("call_lead_mid_status", "team.status", json!({})));
+
+            // `team.status` contract is now in context, so `.held()` holds this round directly.
+            let lead_status = model
+                .expect(RequestMatch::tool_output("call_lead_mid_status"))
+                .after(&lead_mid_status)
+                .check(|request| model_tool_succeeded(request, "call_lead_mid_status"))
+                .reply(Reply::tool_call("call_lead_status", "team.status", json!({})).held());
+
+            model
+                .expect(RequestMatch::tool_output("call_lead_status"))
+                .after(&lead_status)
+                .check(|request| model_tool_succeeded(request, "call_lead_status"))
+                .reply(Reply::text("runtime-team-lead-complete"));
+
+            let run = user.send("runtime-team-lead-start").await?;
+            lead_status.observed().await?;
+
+            // Live REST snapshot should list lead + both spawned teammates.
+            let mid_team = user
+                .client()
+                .session_team(user.id())
+                .await?
+                .team
+                .context("active team snapshot during run")?;
+            ensure!(mid_team.name == "release-squad");
+            ensure!(mid_team.active);
+            let researcher_id = mid_team
+                .members
+                .iter()
+                .find(|m| m.name == "researcher")
+                .map(|m| m.agent_id)
+                .context("researcher member in team snapshot")?;
+            let implementer_id = mid_team
+                .members
+                .iter()
+                .find(|m| m.name == "implementer")
+                .map(|m| m.agent_id)
+                .context("implementer member in team snapshot")?;
+            let researcher = case.user().attach_session(researcher_id).await?;
+            let implementer = case.user().attach_session(implementer_id).await?;
+
+            researcher
+                .wait_state("researcher settles completed", |state| {
+                    state.session.agent_status == Some(AgentStatus::Completed)
+                })
+                .await?;
+            implementer
+                .wait_state("implementer settles completed", |state| {
+                    state.session.agent_status == Some(AgentStatus::Completed)
+                })
+                .await?;
+
+            // Release lead final status check and let lead finish.
+            lead_status.release();
+            let result = run.wait_settled().await?;
+            result.assert_succeeded()?;
+            result.assert_assistant_text("runtime-team-lead-complete")?;
+
+            // Verify structured tool payloads across lead and teammates.
+            let res_update = raw_tool_payload(&researcher, "team.task_update").await?;
+            ensure!(res_update["unblocked_task_ids"] == json!(["t2"]));
+            let imp_claim = raw_tool_payload(&implementer, "team.task_claim").await?;
+            ensure!(imp_claim["claimed"] == true && imp_claim["task"]["id"] == "t2");
+            let imp_broadcast = raw_tool_payload(&implementer, "team.broadcast").await?;
+            ensure!(imp_broadcast["delivered_count"] == 2);
+            let final_status = raw_tool_payload(&user, "team.status").await?;
+            ensure!(final_status["active"] == true);
+            ensure!(final_status["team"]["task_counts"]["completed"] == 2);
+
+            // Both lead and teammate session IDs resolve the same REST team snapshot.
+            let lead_rest = user
+                .client()
+                .session_team(user.id())
+                .await?
+                .team
+                .context("lead REST team snapshot")?;
+            let member_rest = user
+                .client()
+                .session_team(researcher_id)
+                .await?
+                .team
+                .context("teammate REST team snapshot")?;
+            ensure!(lead_rest.name == "release-squad" && member_rest.name == "release-squad");
+            ensure!(lead_rest.members.len() == 3);
+            ensure!(lead_rest.task_counts.completed == 2);
+            ensure!(lead_rest.tasks.len() == 2);
+
+            // Restart the server and verify durable SQLite persistence of team & task board.
+            case.restart().await?;
+            let reloaded = case.user().attach_session(user.id()).await?;
+            let after_restart = reloaded
+                .client()
+                .session_team(user.id())
+                .await?
+                .team
+                .context("team snapshot must persist across server restart")?;
+            ensure!(after_restart.name == "release-squad" && after_restart.active);
+            ensure!(after_restart.task_counts.completed == 2);
+            ensure!(
+                after_restart
+                    .tasks
+                    .iter()
+                    .find(|t| t.task.id == "t1")
+                    .and_then(|t| t.task.result_summary.as_deref())
+                    == Some("API audit clean")
+            );
+            ensure!(
+                after_restart
+                    .tasks
+                    .iter()
+                    .find(|t| t.task.id == "t2")
+                    .and_then(|t| t.task.result_summary.as_deref())
+                    == Some("Patched cleanly")
+            );
+
+            // Disband via REST API and verify persisted inactive state + final summary.
+            let disbanded = reloaded
+                .client()
+                .shutdown_session_team(
+                    user.id(),
+                    agena_domain::agent_teams::AgentTeamShutdownHttpRequest {
+                        target: None,
+                        disband: true,
+                        summary: Some("All deliverables verified".into()),
+                    },
+                )
+                .await?
+                .team
+                .context("disbanded team snapshot")?;
+            ensure!(!disbanded.active);
+            ensure!(
+                disbanded
+                    .goal
+                    .as_deref()
+                    .is_some_and(|goal| goal.contains("All deliverables verified"))
+            );
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn team_worktree_isolation_and_subagent_budget_guardrails() -> TestResult {
+    super::fixture_without_memory()
+        .env("AGENA_SANDBOX", "disabled")
+        .expect_plugin("agena.team")
+        .workspace_config(json!({
+            "session": {
+                "subagent_budget": {
+                    "max_active_subagents": 1,
+                    "max_tree_tokens": 2000,
+                    "on_exceed": "throttle_subagents",
+                    "throttled_concurrency_cap": 1
+                }
+            }
+        }))
+        .run(|case| async move {
+            let git = |args: &[&str]| -> Result<()> {
+                let output = std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(case.workspace())
+                    .output()?;
+                ensure!(
+                    output.status.success(),
+                    "git {args:?}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                Ok(())
+            };
+            git(&["init", "-q"])?;
+            tokio::fs::write(case.workspace().join("tracked.txt"), "base-checkout\n").await?;
+            git(&["add", "tracked.txt"])?;
+            git(&[
+                "-c",
+                "user.name=Team Worktree Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "initial",
+            ])?;
+
+            let user = case.user().new_session().await?;
+            allow_permissions(&user).await?;
+            let model = case.model();
+
+            let lead_create = model
+                .expect(RequestMatch::user_text("worktree-budget-start"))
+                .reply(Reply::tool_call(
+                    "call_wt_team_create",
+                    "team.create",
+                    json!({
+                        "name": "isolated-squad",
+                        "goal": "Edit safely in isolated worktrees"
+                    }),
+                ));
+
+            let lead_spawn_a = model
+                .expect(RequestMatch::tool_output("call_wt_team_create"))
+                .after(&lead_create)
+                .check(|request| model_tool_succeeded(request, "call_wt_team_create"))
+                .reply(Reply::tool_call(
+                    "call_wt_spawn_a",
+                    "team.spawn",
+                    json!({
+                        "name": "editor_a",
+                        "profile": "worker",
+                        "specialty": "isolated-edits",
+                        "isolation": "worktree",
+                        "prompt": "editor-a-worktree-start",
+                        "timeout_ms": 60000
+                    }),
+                ));
+
+            let editor_a_wait = model
+                .expect(RequestMatch::user_text("editor-a-worktree-start"))
+                .reply(Reply::tool_call(
+                    "call_editor_a_wait",
+                    "team.wait",
+                    json!({"timeout_ms": 30000}),
+                ));
+
+            let editor_a_write = model
+                .expect(RequestMatch::tool_output("call_editor_a_wait"))
+                .after(&editor_a_wait)
+                .check(|request| {
+                    model_tool_succeeded(request, "call_editor_a_wait")?;
+                    ensure!(request.body.to_string().contains("proceed-worktree-write"));
+                    Ok(())
+                })
+                .reply(Reply::tool_call(
+                    "call_editor_a_write",
+                    "fs.write",
+                    json!({
+                        "path": "isolated.txt",
+                        "content": "written-only-in-worktree\n"
+                    }),
+                ));
+
+            model
+                .expect(RequestMatch::tool_output("call_editor_a_write"))
+                .after(&editor_a_write)
+                .check(|request| model_tool_succeeded(request, "call_editor_a_write"))
+                .reply(
+                    Reply::text("editor-a-worktree-done")
+                        .usage(agena_testkit::Usage::tokens(1500, 1000)),
+                );
+
+            let lead_spawn_b_capped = model
+                .expect(RequestMatch::tool_output("call_wt_spawn_a"))
+                .after(&lead_spawn_a)
+                .check(|request| model_tool_succeeded(request, "call_wt_spawn_a"))
+                .reply(Reply::tool_call(
+                    "call_wt_spawn_b_capped",
+                    "team.spawn",
+                    json!({
+                        "name": "editor_b",
+                        "profile": "worker",
+                        "isolation": "worktree",
+                        "prompt": "editor-b-must-be-capped",
+                        "timeout_ms": 60000
+                    }),
+                ));
+
+            let lead_wake_a = model
+                .expect(RequestMatch::tool_output("call_wt_spawn_b_capped"))
+                .after(&lead_spawn_b_capped)
+                .check(|request| {
+                    let text = request
+                        .tool_output_text("call_wt_spawn_b_capped")
+                        .context("missing call_wt_spawn_b_capped output")?;
+                    let envelope: Value = serde_json::from_str(&text)?;
+                    ensure!(
+                        envelope["phase"] != "succeeded",
+                        "second concurrent teammate must be capped by max_active_subagents: {envelope}"
+                    );
+                    ensure!(
+                        text.contains("max_active_subagents"),
+                        "expected max_active_subagents error detail, got: {text}"
+                    );
+                    Ok(())
+                })
+                .reply(Reply::tool_call(
+                    "call_wt_wake_a",
+                    "team.message",
+                    json!({
+                        "to": "editor_a",
+                        "message": "proceed-worktree-write"
+                    }),
+                ));
+
+            model
+                .expect(RequestMatch::tool_output("call_wt_wake_a"))
+                .after(&lead_wake_a)
+                .check(|request| model_tool_succeeded(request, "call_wt_wake_a"))
+                .reply(Reply::text("lead-worktree-turn-complete"));
+
+            let run = user.send("worktree-budget-start").await?;
+            let result = run.wait_settled().await?;
+            result.assert_succeeded()?;
+            result.assert_assistant_text("lead-worktree-turn-complete")?;
+
+            let mid_team = user
+                .client()
+                .session_team(user.id())
+                .await?
+                .team
+                .context("team snapshot after turn 1")?;
+            let editor_a_id = mid_team
+                .members
+                .iter()
+                .find(|m| m.name == "editor_a")
+                .map(|m| m.agent_id)
+                .context("editor_a member in snapshot")?;
+            let editor_a = case.user().attach_session(editor_a_id).await?;
+            editor_a
+                .wait_state("editor_a settles completed", |state| {
+                    state.session.agent_status == Some(AgentStatus::Completed)
+                })
+                .await?;
+
+            let team = user
+                .client()
+                .session_team(user.id())
+                .await?
+                .team
+                .context("final team snapshot")?;
+            let editor_member = team
+                .members
+                .iter()
+                .find(|m| m.name == "editor_a")
+                .context("editor_a in final snapshot")?;
+            let wt_path = editor_member
+                .worktree_path
+                .as_deref()
+                .context("modified teammate worktree must be retained and reported")?;
+            ensure!(
+                std::path::Path::new(wt_path) != case.workspace(),
+                "worktree path must be isolated from main workspace"
+            );
+            ensure!(
+                std::path::Path::new(wt_path).join("isolated.txt").exists(),
+                "teammate write must exist inside its isolated worktree: {wt_path}"
+            );
+            ensure!(
+                !case.workspace().join("isolated.txt").exists(),
+                "teammate worktree write must not pollute the parent workspace"
+            );
+
+            let budget = team
+                .budget
+                .as_ref()
+                .context("session.subagent_budget snapshot must be reported")?;
+            ensure!(budget.active_subagents == 0);
+            ensure!(budget.max_active_subagents == Some(1));
+            ensure!(
+                budget.used_tokens >= 2500,
+                "expected >= 2500 tree tokens, got {}",
+                budget.used_tokens
+            );
+            ensure!(budget.max_tree_tokens == Some(2000));
+            ensure!(budget.exceeded);
+
+            // Switch native subagent_budget on_exceed to `block` and verify the next turn is blocked.
+            case.settings()
+                .set(
+                    agena_testkit::SettingsLayer::Workspace,
+                    "session.subagent_budget",
+                    json!({
+                        "max_active_subagents": 1,
+                        "max_tree_tokens": 2000,
+                        "on_exceed": "block"
+                    }),
+                    agena_testkit::EditOptions::default(),
+                )
+                .await?
+                .require_success()?;
+            case.settings().reload_and_wait().await?;
+            case.settings()
+                .with_timeout(Duration::from_secs(20))
+                .wait_loaded("/config/session/subagent_budget/on_exceed", json!("block"))
+                .await?;
+            let blocked = user
+                .send("blocked-by-native-subagent-budget")
+                .await?
+                .wait_settled()
+                .await?;
+            blocked.assert_failed()?;
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn team_worktree_review_integrate_and_discard_end_to_end() -> TestResult {
+    super::fixture_without_memory()
+        .env("AGENA_SANDBOX", "disabled")
+        .expect_plugin("agena.team")
+        .run(|case| async move {
+            let git = |args: &[&str]| -> Result<()> {
+                let output = std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(case.workspace())
+                    .output()?;
+                ensure!(
+                    output.status.success(),
+                    "git {args:?}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                Ok(())
+            };
+            git(&["init", "-q"])?;
+            tokio::fs::write(case.workspace().join("tracked.txt"), "line1\n").await?;
+            git(&["add", "tracked.txt"])?;
+            git(&[
+                "-c",
+                "user.name=Worktree Review Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "initial",
+            ])?;
+
+            let user = case.user().new_session().await?;
+            allow_permissions(&user).await?;
+            let model = case.model();
+
+            let lead_create = model
+                .expect(RequestMatch::user_text("review-loop-turn-1"))
+                .reply(Reply::tool_call(
+                    "call_rev_create",
+                    "team.create",
+                    json!({
+                        "name": "review-squad",
+                        "goal": "Review and safely integrate teammate worktree edits"
+                    }),
+                ));
+
+            let lead_spawn_a = model
+                .expect(RequestMatch::tool_output("call_rev_create"))
+                .after(&lead_create)
+                .check(|request| model_tool_succeeded(request, "call_rev_create"))
+                .reply(Reply::tool_call(
+                    "call_rev_spawn_a",
+                    "team.spawn",
+                    json!({
+                        "name": "editor_a",
+                        "profile": "worker",
+                        "isolation": "worktree",
+                        "prompt": "editor-a-modify-files",
+                        "timeout_ms": 60000
+                    }),
+                ));
+
+            model
+                .expect(RequestMatch::tool_output("call_rev_spawn_a"))
+                .after(&lead_spawn_a)
+                .check(|request| model_tool_succeeded(request, "call_rev_spawn_a"))
+                .reply(Reply::text("spawned-editor-a"));
+
+            let editor_a_edit_tracked = model
+                .expect(RequestMatch::user_text("editor-a-modify-files"))
+                .reply(Reply::tool_call(
+                    "call_editor_a_tracked",
+                    "fs.write",
+                    json!({
+                        "path": "tracked.txt",
+                        "content": "line1\nline2-from-worktree\n",
+                        "expected_sha256": "cd205f1f8b8ab1bf7da554fd3460b5d377c587eb7fa4f394c3f403af3a787a1b"
+                    }),
+                ));
+
+            let editor_a_add_file = model
+                .expect(RequestMatch::tool_output("call_editor_a_tracked"))
+                .after(&editor_a_edit_tracked)
+                .check(|request| model_tool_succeeded(request, "call_editor_a_tracked"))
+                .reply(Reply::tool_call(
+                    "call_editor_a_added",
+                    "fs.write",
+                    json!({
+                        "path": "added.txt",
+                        "content": "new-file-from-worktree\n"
+                    }),
+                ));
+
+            model
+                .expect(RequestMatch::tool_output("call_editor_a_added"))
+                .after(&editor_a_add_file)
+                .check(|request| model_tool_succeeded(request, "call_editor_a_added"))
+                .reply(Reply::text("editor-a-edits-complete"));
+
+            // Turn 1: create team and spawn editor_a.
+            user.send("review-loop-turn-1")
+                .await?
+                .wait_settled()
+                .await?
+                .assert_succeeded()?;
+
+            let snap1 = user
+                .client()
+                .session_team(user.id())
+                .await?
+                .team
+                .context("team snapshot after spawning editor_a")?;
+            let editor_a_id = snap1
+                .members
+                .iter()
+                .find(|m| m.name == "editor_a")
+                .map(|m| m.agent_id)
+                .context("editor_a member")?;
+            let editor_a = case.user().attach_session(editor_a_id).await?;
+            editor_a
+                .wait_state("editor_a settles completed", |state| {
+                    state.session.agent_status == Some(AgentStatus::Completed)
+                })
+                .await?;
+
+            // Before integration, parent workspace must remain untouched.
+            ensure!(
+                tokio::fs::read_to_string(case.workspace().join("tracked.txt")).await? == "line1\n"
+            );
+            ensure!(!case.workspace().join("added.txt").exists());
+
+            // Turn 2: lead calls worktree_diff -> check_only integrate -> real integrate + cleanup -> spawns editor_b.
+            let lead_diff = model
+                .expect(RequestMatch::user_text("review-loop-turn-2"))
+                .reply(Reply::tool_call(
+                    "call_wt_diff",
+                    "team.worktree_diff",
+                    json!({ "target": "editor_a" }),
+                ));
+
+            let lead_check = model
+                .expect(RequestMatch::tool_output("call_wt_diff"))
+                .after(&lead_diff)
+                .check(|request| model_tool_succeeded(request, "call_wt_diff"))
+                .reply(Reply::tool_call(
+                    "call_wt_check",
+                    "team.worktree_integrate",
+                    json!({
+                        "target": "editor_a",
+                        "check_only": true
+                    }),
+                ));
+
+            let lead_apply = model
+                .expect(RequestMatch::tool_output("call_wt_check"))
+                .after(&lead_check)
+                .check(|request| model_tool_succeeded(request, "call_wt_check"))
+                .reply(Reply::tool_call(
+                    "call_wt_apply",
+                    "team.worktree_integrate",
+                    json!({
+                        "target": "editor_a",
+                        "cleanup_after": true
+                    }),
+                ));
+
+            let lead_spawn_b = model
+                .expect(RequestMatch::tool_output("call_wt_apply"))
+                .after(&lead_apply)
+                .check(|request| model_tool_succeeded(request, "call_wt_apply"))
+                .reply(Reply::tool_call(
+                    "call_rev_spawn_b",
+                    "team.spawn",
+                    json!({
+                        "name": "editor_b",
+                        "profile": "worker",
+                        "isolation": "worktree",
+                        "prompt": "editor-b-throwaway",
+                        "timeout_ms": 60000
+                    }),
+                ));
+
+            model
+                .expect(RequestMatch::tool_output("call_rev_spawn_b"))
+                .after(&lead_spawn_b)
+                .check(|request| model_tool_succeeded(request, "call_rev_spawn_b"))
+                .reply(Reply::text("review-loop-turn-2-complete"));
+
+            let editor_b_write = model
+                .expect(RequestMatch::user_text("editor-b-throwaway"))
+                .reply(Reply::tool_call(
+                    "call_editor_b_write",
+                    "fs.write",
+                    json!({
+                        "path": "throwaway.txt",
+                        "content": "discard-me\n"
+                    }),
+                ));
+
+            model
+                .expect(RequestMatch::tool_output("call_editor_b_write"))
+                .after(&editor_b_write)
+                .check(|request| model_tool_succeeded(request, "call_editor_b_write"))
+                .reply(Reply::text("editor-b-done"));
+
+            let turn2 = user.send("review-loop-turn-2").await?.wait_settled().await?;
+            turn2.assert_succeeded()?;
+            turn2.assert_assistant_text("review-loop-turn-2-complete")?;
+
+            let diff_payload = raw_tool_payload(&user, "team.worktree_diff").await?;
+            ensure!(diff_payload["files_changed"] == 2);
+            ensure!(
+                diff_payload["diff"]
+                    .as_str()
+                    .is_some_and(|d| d.contains("line2-from-worktree") && d.contains("new-file-from-worktree"))
+            );
+
+            // Both tracked modification and untracked new file must now live in the parent workspace.
+            ensure!(
+                tokio::fs::read_to_string(case.workspace().join("tracked.txt")).await?
+                    == "line1\nline2-from-worktree\n"
+            );
+            ensure!(
+                tokio::fs::read_to_string(case.workspace().join("added.txt")).await?
+                    == "new-file-from-worktree\n"
+            );
+
+            let snap2 = user
+                .client()
+                .session_team(user.id())
+                .await?
+                .team
+                .context("team snapshot after integrating editor_a")?;
+            ensure!(
+                snap2
+                    .members
+                    .iter()
+                    .find(|m| m.name == "editor_a")
+                    .and_then(|m| m.worktree_path.as_deref())
+                    .is_none(),
+                "cleaned-up editor_a worktree path should be cleared"
+            );
+
+            let editor_b_id = snap2
+                .members
+                .iter()
+                .find(|m| m.name == "editor_b")
+                .map(|m| m.agent_id)
+                .context("editor_b member")?;
+            let editor_b = case.user().attach_session(editor_b_id).await?;
+            editor_b
+                .wait_state("editor_b settles completed", |state| {
+                    state.session.agent_status == Some(AgentStatus::Completed)
+                })
+                .await?;
+
+            // Inspect editor_b diff via REST, then discard its worktree safely via REST.
+            let rest_diff = user
+                .client()
+                .session_team_worktree_diff(user.id(), "editor_b")
+                .await?;
+            ensure!(rest_diff.files_changed == 1);
+            ensure!(rest_diff.entries.iter().any(|e| e.path == "throwaway.txt"));
+
+            let discard = user
+                .client()
+                .session_team_worktree_discard(
+                    user.id(),
+                    "editor_b",
+                    agena_domain::agent_teams::AgentTeamWorktreeDiscardHttpRequest { force: true },
+                )
+                .await?;
+            ensure!(discard.removed);
+            ensure!(!case.workspace().join("throwaway.txt").exists());
+            let snap3 = user
+                .client()
+                .session_team(user.id())
+                .await?
+                .team
+                .context("team snapshot after discarding editor_b")?;
+            ensure!(
+                snap3
+                    .members
+                    .iter()
+                    .find(|m| m.name == "editor_b")
+                    .and_then(|m| m.worktree_path.as_deref())
+                    .is_none(),
+                "discarded editor_b worktree path should be cleared"
+            );
+
+            Ok(())
+        })
+        .await
+}
+

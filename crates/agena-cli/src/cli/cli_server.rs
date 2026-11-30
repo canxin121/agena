@@ -1656,6 +1656,74 @@ impl AgenaCli {
                     render_serialized(OutputFormat::Json, &directories)
                 }
             }
+            SessionsSubcommand::Team(args) => {
+                if let Some(member) = args.diff {
+                    let diff = server
+                        .client
+                        .session_team_worktree_diff(args.session_id, &member)
+                        .await
+                        .map_err(|error| {
+                            client_error("failed to inspect teammate worktree diff", error)
+                        })?;
+                    render_serialized(OutputFormat::Json, &diff)
+                } else if let Some(member) = args.integrate {
+                    let result = server
+                        .client
+                        .session_team_worktree_integrate(
+                            args.session_id,
+                            &member,
+                            agena_domain::agent_teams::AgentTeamWorktreeIntegrateHttpRequest {
+                                check_only: args.check_only,
+                                cleanup_after: args.cleanup,
+                            },
+                        )
+                        .await
+                        .map_err(|error| {
+                            client_error("failed to integrate teammate worktree", error)
+                        })?;
+                    render_serialized(OutputFormat::Json, &result)
+                } else if let Some(member) = args.discard {
+                    let result = server
+                        .client
+                        .session_team_worktree_discard(
+                            args.session_id,
+                            &member,
+                            agena_domain::agent_teams::AgentTeamWorktreeDiscardHttpRequest {
+                                force: args.force,
+                            },
+                        )
+                        .await
+                        .map_err(|error| {
+                            client_error("failed to discard teammate worktree", error)
+                        })?;
+                    render_serialized(OutputFormat::Json, &result)
+                } else if args.shutdown {
+                    let response = server
+                        .client
+                        .shutdown_session_team(
+                            args.session_id,
+                            agena_domain::agent_teams::AgentTeamShutdownHttpRequest {
+                                target: args.target,
+                                disband: args.disband,
+                                summary: args.summary,
+                            },
+                        )
+                        .await
+                        .map_err(|error| {
+                            client_error("failed to shut down session agent team", error)
+                        })?;
+                    render_serialized(OutputFormat::Json, &response)
+                } else {
+                    let response = server
+                        .client
+                        .session_team(args.session_id)
+                        .await
+                        .map_err(|error| {
+                            client_error("failed to fetch session agent team", error)
+                        })?;
+                    render_serialized(OutputFormat::Json, &response)
+                }
+            }
             SessionsSubcommand::Checkpoints(args) => {
                 if let Some(entry_id) = args.diff {
                     let diff = server

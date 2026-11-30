@@ -564,6 +564,14 @@ impl KernelPromptHydrator {
                             ),
                             "background notification could not be decoded; omitting it from model input"
                         ),
+                        DecodedNotice::Compaction(Err(error)) => tracing::warn!(
+                            entry_id = item.entry.id.get(),
+                            diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
+                                "decode compaction notice for model input",
+                                error,
+                            ),
+                            "compaction notice could not be decoded; omitting it from model input"
+                        ),
                         DecodedNotice::Failure(Err(error)) => tracing::warn!(
                             entry_id = item.entry.id.get(),
                             diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(

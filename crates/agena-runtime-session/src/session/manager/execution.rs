@@ -2220,6 +2220,14 @@ impl SessionManager {
                             ),
                             "background notification could not be decoded; omitting it from permission context"
                         ),
+                        DecodedNotice::Compaction(Err(error)) => tracing::warn!(
+                            session_id = session.get(),
+                            diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
+                                "decode compaction notice for permission context",
+                                error,
+                            ),
+                            "compaction notice could not be decoded; omitting it from permission context"
+                        ),
                         DecodedNotice::Failure(Err(error)) => tracing::warn!(
                             session_id = session.get(),
                             diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(

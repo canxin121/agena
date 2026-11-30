@@ -736,6 +736,20 @@ impl Application {
                                     // typed transcript projection.
                                     continue;
                                 }
+                                DecodedNotice::Compaction(decoded) => {
+                                    if let Err(error) = decoded {
+                                        tracing::warn!(
+                                            session_id = change.session.get(),
+                                            entry_id = id.get(),
+                                            diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
+                                                "decode compaction notice for notification aggregation",
+                                                &error,
+                                            ),
+                                            "compaction notice could not be decoded; skipping notification"
+                                        );
+                                    }
+                                    continue;
+                                }
                                 DecodedNotice::Failure(decoded) => {
                                     if let Err(error) = decoded {
                                         tracing::warn!(

@@ -393,14 +393,23 @@ pub(crate) async fn project_kernel_entry(
         }
         _ => "completed",
     };
-    let message_boundary = entry.response_entry_id == Some(entry.id);
+    let is_user_or_interaction = matches!(
+        entry.payload,
+        EntryPayload::User { .. } | EntryPayload::Interaction { .. }
+    );
+    let effective_run_id = if is_user_or_interaction {
+        entry.response_entry_id
+    } else {
+        entry.response_entry_id.or(Some(entry.id))
+    };
+    let message_boundary = effective_run_id == Some(entry.id);
     let mut part = PartResource {
         part_id: entry.id.get(),
         role: "assistant".into(),
         state: content_state.into(),
         run_state: message_boundary.then(|| run_state.to_owned()),
         visibility: "both".into(),
-        run_id: entry.response_entry_id.map(|id| id.get()),
+        run_id: effective_run_id.map(|id| id.get()),
         message_id: Some(entry.message_id.get()),
         message_boundary,
         origin_session_id: entry.origin_session_id.get(),
@@ -589,6 +598,25 @@ pub(crate) async fn project_kernel_entry(
                             apply_unreadable_notice(
                                 &mut part,
                                 "Execution failure details could not be decoded.",
+                            );
+                        }
+                    }
+                }
+                agena_runtime_contracts::part_content::DecodedNotice::Compaction(decoded) => {
+                    match decoded {
+                        Ok(compaction) => apply_compaction_notice(&mut part, compaction),
+                        Err(error) => {
+                            tracing::warn!(
+                                entry_id = entry.id.get(),
+                                diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
+                                    "decode compaction notice for transcript projection",
+                                    &error,
+                                ),
+                                "compaction notice could not be decoded; hiding its marker"
+                            );
+                            apply_unreadable_notice(
+                                &mut part,
+                                "Compaction details could not be decoded.",
                             );
                         }
                     }
@@ -874,8 +902,41 @@ fn apply_system_notification(
     part.content = notification.as_value();
 }
 
+fn apply_compaction_notice(
+    part: &mut PartResource,
+    mut compaction: agena_runtime_contracts::part_content::CompactionContent,
+) {
+    let state = match compaction.outcome.as_deref() {
+        Some("running" | "in_progress") => "running",
+        Some("failed" | "error") => "failed",
+        Some("cancelled" | "canceled") => "cancelled",
+        _ => "completed",
+    };
+    compaction
+        .extra
+        .entry("run_kind".into())
+        .or_insert_with(|| serde_json::json!("compaction"));
+    part.kind = agena_runtime_contracts::part_content::CompactionContent::kind().into();
+    part.visibility = "user".into();
+    part.state = state.into();
+    if part.message_boundary {
+        part.run_state = Some(state.into());
+    }
+    part.summary = compaction
+        .summary_text()
+        .map(str::to_owned)
+        .or_else(|| compaction.detail.clone());
+    part.content = compaction.as_value();
+}
+
 fn apply_notice_part(part: &mut PartResource, notice: agena_runtime_contracts::NoticePart) {
     part.kind = agena_runtime_contracts::part_content::NoticeContent::kind().into();
+    if notice.kind == "external_agent_error" {
+        part.state = "failed".into();
+        if part.message_boundary {
+            part.run_state = Some("failed".into());
+        }
+    }
     part.summary = Some(notice.summary.clone());
     part.content = agena_runtime_contracts::part_content::NoticeContent {
         kind: notice.kind,
@@ -2514,6 +2575,113 @@ mod tool_input_projection_tests {
             .extra
             .insert("generation".into(), json!(entry.generation));
         assert_eq!(HookContent::try_from(&part.content).unwrap(), expected);
+    }
+
+    #[tokio::test]
+    async fn standalone_acp_compaction_and_notice_entries_become_run_boundaries() {
+        let runtime = agena_storage_sqlite::open_kernel_runtime("sqlite::memory:")
+            .await
+            .unwrap();
+        let workspace = runtime
+            .workspaces
+            .ensure_id("/acp-standalone-projection-tests")
+            .await
+            .unwrap();
+        let session = runtime
+            .ports
+            .sessions
+            .create_configured(RequestId::new(), workspace, "ACP".into(), Default::default())
+            .await
+            .unwrap()
+            .value
+            .id;
+        let execution = runtime
+            .ports
+            .sessions
+            .send(
+                RequestId::new(),
+                session,
+                ComposerDocument(vec![ComposerNode::Text {
+                    text: "/agent:compact".into(),
+                }]),
+            )
+            .await
+            .unwrap()
+            .value
+            .id;
+        let attempt = runtime
+            .ports
+            .executor
+            .claim_next(RequestId::new(), session, execution)
+            .await
+            .unwrap()
+            .value;
+        let compaction = agena_runtime_contracts::part_content::CompactionContent {
+            summary: Some("Compacted summary.".into()),
+            outcome: Some("compacted".into()),
+            checkpoint: Some(json!({
+                "before_tokens": 24000,
+                "after_tokens": 5200,
+            })),
+            ..Default::default()
+        };
+        let compaction_entry_id = attempt
+            .notice(
+                RequestId::new(),
+                agena_runtime_contracts::part_content::compaction_notice_text(&compaction).unwrap(),
+            )
+            .await
+            .unwrap()
+            .value;
+        let error_notice_id = attempt
+            .notice(
+                RequestId::new(),
+                serde_json::to_string(&agena_runtime_contracts::NoticePart {
+                    kind: "external_agent_error".into(),
+                    summary: "Antigravity command failed".into(),
+                    detail: Some("Detailed diagnostics".into()),
+                    title: Some("Antigravity".into()),
+                })
+                .unwrap(),
+            )
+            .await
+            .unwrap()
+            .value;
+        attempt
+            .finish(
+                RequestId::new(),
+                agena_domain::session_kernel::ExecutionPhase::Succeeded,
+            )
+            .await
+            .unwrap();
+
+        let reader = &runtime.ports.reader;
+        let compaction_entry = reader.entry(session, compaction_entry_id).await.unwrap();
+        let compaction_part = project_kernel_entry(reader, session, &compaction_entry)
+            .await
+            .unwrap();
+        assert_eq!(compaction_part.kind, "compaction");
+        assert_eq!(compaction_part.visibility, "user");
+        assert_eq!(compaction_part.state, "completed");
+        assert!(compaction_part.message_boundary);
+        assert_eq!(compaction_part.run_id, Some(compaction_entry_id.get()));
+        assert_eq!(compaction_part.run_state.as_deref(), Some("completed"));
+        assert_eq!(compaction_part.summary.as_deref(), Some("Compacted summary."));
+        assert_eq!(compaction_part.content["outcome"], json!("compacted"));
+        assert_eq!(compaction_part.content["run_kind"], json!("compaction"));
+        assert_eq!(compaction_part.content["checkpoint"]["before_tokens"], json!(24000));
+        assert_eq!(compaction_part.content["checkpoint"]["after_tokens"], json!(5200));
+
+        let error_entry = reader.entry(session, error_notice_id).await.unwrap();
+        let error_part = project_kernel_entry(reader, session, &error_entry)
+            .await
+            .unwrap();
+        assert_eq!(error_part.kind, "notice");
+        assert_eq!(error_part.state, "failed");
+        assert!(error_part.message_boundary);
+        assert_eq!(error_part.run_id, Some(error_notice_id.get()));
+        assert_eq!(error_part.run_state.as_deref(), Some("failed"));
+        assert_eq!(error_part.content["kind"], json!("external_agent_error"));
     }
 
     #[tokio::test]

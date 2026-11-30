@@ -1475,6 +1475,9 @@ impl AcpClient {
             .await;
         drop(lease);
         if !turn.control.cancel.is_cancelled() {
+            let succeeded = result.as_ref().is_ok_and(|value| {
+                !matches!(value["stopReason"].as_str(), Some("cancelled" | "error"))
+            });
             if result.is_ok() {
                 turn.transcript
                     .lock()
@@ -1482,7 +1485,7 @@ impl AcpClient {
                     .record_cursor_tail(&turn.round, lifecycle.cursor_tail())
                     .await?;
             }
-            turn.finish_transcript().await?;
+            turn.finish_transcript(succeeded).await?;
         }
         let result = result?;
         let stop_reason = result["stopReason"].as_str();

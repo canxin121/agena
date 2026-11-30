@@ -371,6 +371,26 @@ fn embedded_resource(uri: String, mime: &str, data: String) -> Value {
     }
 }
 
+pub(super) fn bare_slash_command_name<'a>(
+    text: &'a str,
+    commands: &[ExternalAgentCommand],
+) -> Option<&'a str> {
+    let trimmed = text.trim_start();
+    let rest = trimmed.strip_prefix('/')?;
+    if rest.starts_with('/') {
+        return None;
+    }
+    let name = rest.split(char::is_whitespace).next()?;
+    if !ExternalAgentCommand::accepts_name(name) || name.contains('/') {
+        return None;
+    }
+    (name.eq_ignore_ascii_case("compact")
+        || commands
+            .iter()
+            .any(|entry| !entry.skill && entry.name.eq_ignore_ascii_case(name)))
+    .then_some(name)
+}
+
 pub(super) fn route_command(
     blocks: &mut Vec<Value>,
     commands: &[ExternalAgentCommand],
@@ -383,22 +403,29 @@ pub(super) fn route_command(
             .map(|entry| entry.name.as_str())
     };
     let mut routed_slash_command = false;
-    if let Some(first) = blocks.first_mut().filter(|block| block["type"] == "text")
-        && let Some(input) = first["text"]
+    if let Some(first) = blocks.first_mut().filter(|block| block["type"] == "text") {
+        if let Some(input) = first["text"]
             .as_str()
             .and_then(external_agent_command_input)
-    {
-        let (name, args) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
-        if capabilities.skill
-            && let Some(canonical) = find_skill(name)
         {
-            let args = args.trim_start().to_owned();
-            *first = json!({"type": "skill", "name": canonical});
-            if !args.is_empty() {
-                blocks.insert(1, text_block(args));
+            let (name, args) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
+            if capabilities.skill
+                && let Some(canonical) = find_skill(name)
+            {
+                let args = args.trim_start().to_owned();
+                *first = json!({"type": "skill", "name": canonical});
+                if !args.is_empty() {
+                    blocks.insert(1, text_block(args));
+                }
+            } else {
+                *first = text_block(format!("/{input}"));
+                routed_slash_command = true;
             }
-        } else {
-            *first = text_block(format!("/{input}"));
+        } else if first["text"]
+            .as_str()
+            .and_then(|text| bare_slash_command_name(text, commands))
+            .is_some()
+        {
             routed_slash_command = true;
         }
     }
@@ -469,4 +496,43 @@ fn signature(
         hash.update(bytes);
     }
     Ok(hash.finalize().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn command(name: &str, skill: bool) -> ExternalAgentCommand {
+        ExternalAgentCommand {
+            name: name.into(),
+            description: String::new(),
+            argument_hint: None,
+            skill,
+            skill_inline: false,
+            skill_path: None,
+        }
+    }
+
+    #[test]
+    fn bare_slash_command_name_matches_compact_and_advertised_commands_only() {
+        let commands = vec![command("plan", false), command("run-workflow", true)];
+        assert_eq!(bare_slash_command_name("/compact", &[]), Some("compact"));
+        assert_eq!(
+            bare_slash_command_name("  /compact focus on auth", &[]),
+            Some("compact")
+        );
+        assert_eq!(bare_slash_command_name("/plan build it", &commands), Some("plan"));
+        assert_eq!(bare_slash_command_name("/run-workflow", &commands), None);
+        assert_eq!(bare_slash_command_name("//compact", &commands), None);
+        assert_eq!(bare_slash_command_name("/home/user/file.rs", &commands), None);
+        assert_eq!(bare_slash_command_name("/unknown", &commands), None);
+    }
+
+    #[test]
+    fn route_command_marks_bare_compact_as_routed_without_mutating_text() {
+        let mut blocks = vec![json!({"type": "text", "text": "/compact"})];
+        let routed = route_command(&mut blocks, &[], PromptCapabilities::default()).unwrap();
+        assert!(routed);
+        assert_eq!(blocks, vec![json!({"type": "text", "text": "/compact"})]);
+    }
 }

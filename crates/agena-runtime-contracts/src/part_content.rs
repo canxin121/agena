@@ -361,6 +361,10 @@ impl CompactionContent {
         "compaction"
     }
 
+    pub fn as_value(&self) -> Value {
+        serde_json::to_value(self).expect("compaction content is always JSON serializable")
+    }
+
     /// Human-facing text. The checkpoint owns its summary; never serialize a
     /// second copy or expose opaque native provider items as display text.
     pub fn summary_text(&self) -> Option<&str> {
@@ -434,6 +438,7 @@ pub enum DecodedNotice<'a> {
     Hook(serde_json::Result<HookContent>),
     SystemNotification(serde_json::Result<SystemNotificationContent>),
     Failure(serde_json::Result<agena_failure::Failure>),
+    Compaction(serde_json::Result<CompactionContent>),
     StructuredNotice(NoticePart),
     Plain(&'a str),
 }
@@ -450,6 +455,9 @@ pub fn decode_notice(text: &str) -> DecodedNotice<'_> {
     }
     if let Some(decoded) = decode_failure_notice(text) {
         return DecodedNotice::Failure(decoded);
+    }
+    if let Some(decoded) = decode_compaction_notice(text) {
+        return DecodedNotice::Compaction(decoded);
     }
     if let Some(notice) = decode_notice_part(text) {
         return DecodedNotice::StructuredNotice(notice);
@@ -508,6 +516,7 @@ impl DecodedNotice<'_> {
             Self::Hook(Err(_))
             | Self::SystemNotification(Err(_))
             | Self::Failure(_)
+            | Self::Compaction(_)
             | Self::StructuredNotice(_)
             | Self::Plain(_) => None,
         }
@@ -558,6 +567,26 @@ pub fn hook_notice_text(hook: &HookContent) -> serde_json::Result<String> {
 /// and must not be exposed to a model or rendered as user text.
 pub fn decode_hook_notice(text: &str) -> Option<serde_json::Result<HookContent>> {
     let payload = text.strip_prefix(HOOK_NOTICE_PREFIX)?;
+    Some(serde_json::from_str(payload))
+}
+
+/// Marker prefix for a synthetic notice that carries a structured
+/// [`CompactionContent`] record (such as an ACP external agent compaction).
+/// Projecting it back into a `compaction` part gives external agents the same
+/// native compaction transcript representation as built-in Agena sessions.
+pub const COMPACTION_NOTICE_PREFIX: &str = "\u{1f}agena.compaction:";
+
+pub fn compaction_notice_text(compaction: &CompactionContent) -> serde_json::Result<String> {
+    Ok(format!(
+        "{COMPACTION_NOTICE_PREFIX}{}",
+        serde_json::to_string(compaction)?
+    ))
+}
+
+/// Decode a compaction marker notice body. `None` means this is not a compaction
+/// notice; `Some(Err(_))` means the marker was present but malformed.
+pub fn decode_compaction_notice(text: &str) -> Option<serde_json::Result<CompactionContent>> {
+    let payload = text.strip_prefix(COMPACTION_NOTICE_PREFIX)?;
     Some(serde_json::from_str(payload))
 }
 
@@ -673,6 +702,32 @@ mod notice_marker_tests {
         let decoded = decode_notice(&text);
         assert!(matches!(decoded, DecodedNotice::SystemNotification(Err(_))));
         assert!(decoded.model_text().is_none());
+    }
+
+    #[test]
+    fn compaction_notice_marker_round_trips_and_stays_out_of_model_text() {
+        let compaction = CompactionContent {
+            summary: Some("Compacted summary.".into()),
+            outcome: Some("compacted".into()),
+            checkpoint: Some(serde_json::json!({
+                "before_tokens": 12000,
+                "after_tokens": 3100,
+            })),
+            ..Default::default()
+        };
+        let text = compaction_notice_text(&compaction).unwrap();
+        assert!(text.starts_with(COMPACTION_NOTICE_PREFIX));
+        let decoded = decode_notice(&text);
+        assert!(decoded.model_text().is_none());
+        let DecodedNotice::Compaction(Ok(parsed)) = decoded else {
+            panic!("expected DecodedNotice::Compaction(Ok(_))");
+        };
+        assert_eq!(parsed, compaction);
+
+        let malformed = format!("{COMPACTION_NOTICE_PREFIX}{{");
+        let bad = decode_notice(&malformed);
+        assert!(matches!(bad, DecodedNotice::Compaction(Err(_))));
+        assert!(bad.model_text().is_none());
     }
 
     #[test]

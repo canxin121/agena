@@ -553,23 +553,32 @@ impl SessionManager {
                     .set_option(&mut session, kind, value, &control.cancel)
                     .await?;
             }
-            let routed_command =
-                prompt::route_command(&mut blocks, &session.state.commands, capabilities)?;
-            let delivery = if client_ref.uses_v2() && !routed_command {
-                let prompt = Sha256::digest(serde_json::to_vec(&blocks)?).into();
-                if keyed_retry.is_some_and(|previous| prompt != previous) {
-                    return Err(AppError::ExternalAgentPromptUncertain);
-                }
-                ExternalAgentPromptDelivery::Keyed { prompt }
-            } else {
-                ExternalAgentPromptDelivery::Unconfirmed
-            };
-            let replayed_users = session.replacements.take_replayed_users();
-            let activity = session.activity;
-            session.state.options = session.options.clone();
-            turn.transcript
-                .lock()
-                .await
+        let invoked_command = invoked_external_agent_command(&blocks).or_else(|| {
+            blocks
+                .first()
+                .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+                .and_then(|block| block.get("text").and_then(Value::as_str))
+                .and_then(|text| prompt::bare_slash_command_name(text, &session.state.commands))
+                .map(str::to_owned)
+        });
+        let routed_command =
+            prompt::route_command(&mut blocks, &session.state.commands, capabilities)?;
+        let routed_command_name = routed_command.then_some(invoked_command).flatten();
+        let delivery = if client_ref.uses_v2() && !routed_command {
+            let prompt = Sha256::digest(serde_json::to_vec(&blocks)?).into();
+            if keyed_retry.is_some_and(|previous| prompt != previous) {
+                return Err(AppError::ExternalAgentPromptUncertain);
+            }
+            ExternalAgentPromptDelivery::Keyed { prompt }
+        } else {
+            ExternalAgentPromptDelivery::Unconfirmed
+        };
+        let replayed_users = session.replacements.take_replayed_users();
+        let activity = session.activity;
+        session.state.options = session.options.clone();
+        {
+            let mut transcript = turn.transcript.lock().await;
+            transcript
                 .start_native_session(
                     &turn,
                     link.clone(),
@@ -578,6 +587,8 @@ impl SessionManager {
                     session.replacements.into_updates(),
                 )
                 .await?;
+            transcript.begin_turn_command(routed_command_name);
+        }
             // ACP owns the conversation history. A new native session receives
             // the current user's composer document.
             if !session.resumed && (input.has_prior_turns() || session.missing_previous) {
@@ -776,8 +787,12 @@ impl ExternalTurn {
             .map(str::to_owned)
     }
 
-    async fn finish_transcript(&self) -> Result<(), AppError> {
-        self.transcript.lock().await.finish_turn(self).await
+    async fn finish_transcript(&self, succeeded: bool) -> Result<(), AppError> {
+        self.transcript
+            .lock()
+            .await
+            .finish_turn(self, succeeded)
+            .await
     }
 
     async fn begin_tool(&self, name: String, input: Value) -> Result<ToolHandle, AppError> {
@@ -1082,20 +1097,20 @@ fn is_native_compact_turn(blocks: &[Value]) -> bool {
     if blocks.len() != 1 {
         return false;
     }
-    let Some(block) = blocks.first() else {
-        return false;
-    };
+    invoked_external_agent_command(blocks)
+        .is_some_and(|name| name.eq_ignore_ascii_case("compact"))
+}
+
+/// Extract the native command name from a leading `/agent:<name>` text block.
+fn invoked_external_agent_command(blocks: &[Value]) -> Option<String> {
+    let block = blocks.first()?;
     if block.get("type").and_then(Value::as_str) != Some("text") {
-        return false;
+        return None;
     }
-    let Some(text) = block.get("text").and_then(Value::as_str) else {
-        return false;
-    };
-    let Some(input) = agena_domain::external_agent_command_input(text) else {
-        return false;
-    };
-    let name = input.split(char::is_whitespace).next().unwrap_or("");
-    name.eq_ignore_ascii_case("compact")
+    let text = block.get("text").and_then(Value::as_str)?;
+    let input = agena_domain::external_agent_command_input(text)?;
+    let name = input.split(char::is_whitespace).next()?;
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 #[cfg(test)]

@@ -1,14 +1,21 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use crate::session::kernel::media::{MediaBinding, uri};
 use crate::session::manager::{results::append_text_chunks, results_text::truncate};
 use agena_domain::{
-    AttachmentItem, AttachmentKind, AttachmentSource, DocumentMutation, MAX_DOCUMENT_BYTES,
-    RawOutput, StructuredObject, ToolInvocation, ViewBlock,
+    AttachmentItem, AttachmentKind, AttachmentSource, DocumentMutation, ExternalAgentCompaction,
+    ExternalAgentNotice, ExternalAgentOption, MAX_DOCUMENT_BYTES, RawOutput, StructuredObject,
+    ToolInvocation, ViewBlock,
+};
+use agena_runtime_contracts::{
+    NoticePart,
+    part_content::{CompactionContent, compaction_notice_text},
 };
 use agena_runtime_tools::{media_input::PreparedMedia, tool::human_view::BuiltinHumanRenderer};
-use agena_storage::kernel::{DocumentOutput, ExternalAgentCursorEntity};
+use agena_storage::kernel::{
+    DocumentOutput, ExternalAgentContextUsage, ExternalAgentCursorEntity, ExternalAgentPlan,
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 
@@ -30,6 +37,15 @@ pub(super) struct Transcript {
     // Keep completed IDs until the turn ends so repeated updates cannot open
     // another row. The MCP callback records forwarded Agena tools separately.
     tools: BTreeMap<(String, String), Option<NativeTool>>,
+    routed_command: Option<String>,
+    pre_turn_context: Option<ExternalAgentContextUsage>,
+    pre_turn_options: Vec<ExternalAgentOption>,
+    pre_turn_plans: BTreeMap<String, ExternalAgentPlan>,
+    emitted_visible_output: bool,
+    observed_compactions: Vec<String>,
+    emitted_compactions: BTreeSet<String>,
+    turn_session_messages: Vec<String>,
+    emitted_notices: BTreeSet<(String, String, Option<String>, Option<String>)>,
 }
 
 impl Transcript {
@@ -65,6 +81,18 @@ impl Transcript {
         Ok(())
     }
 
+    pub(super) fn begin_turn_command(&mut self, command: Option<String>) {
+        self.routed_command = command;
+        self.pre_turn_context = self.state.context.clone();
+        self.pre_turn_options = self.state.options.clone();
+        self.pre_turn_plans = self.state.plans.clone();
+        self.emitted_visible_output = false;
+        self.observed_compactions.clear();
+        self.emitted_compactions.clear();
+        self.turn_session_messages.clear();
+        self.emitted_notices.clear();
+    }
+
     pub(super) async fn update(
         &mut self,
         turn: &ExternalTurn,
@@ -77,21 +105,47 @@ impl Transcript {
         }
         if super::state::apply_native_update(&mut self.state, root, source, update) {
             self.persist_state(&turn.round).await?;
-            if matches!(
-                update["sessionUpdate"].as_str(),
-                Some("terminal_update" | "terminal_output_chunk")
-            ) && let Some(id) = update["terminalId"].as_str()
-            {
-                for tool in self.tools.values_mut().flatten().filter(|tool| {
-                    tool.source == source
-                        && tool
-                            .native
-                            .items
-                            .iter()
-                            .any(|item| item["terminal_id"] == id)
-                }) {
-                    tool.record_snapshot(turn, &self.state.details).await?;
+            match update["sessionUpdate"].as_str() {
+                Some("terminal_update" | "terminal_output_chunk") => {
+                    if let Some(id) = update["terminalId"].as_str() {
+                        for tool in self.tools.values_mut().flatten().filter(|tool| {
+                            tool.source == source
+                                && tool
+                                    .native
+                                    .items
+                                    .iter()
+                                    .any(|item| item["terminal_id"] == id)
+                        }) {
+                            tool.record_snapshot(turn, &self.state.details).await?;
+                        }
+                    }
                 }
+                Some("notice") => {
+                    if let Some(notice) = self.state.details.notices.last().cloned() {
+                        self.emit_native_notice(turn, &notice).await?;
+                    }
+                }
+                Some("compaction_update" | "compaction_summary_chunk") if source == root => {
+                    if let Some(id) = update["compactionId"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        && !self.observed_compactions.iter().any(|seen| seen == id)
+                    {
+                        self.observed_compactions.push(id.to_owned());
+                    }
+                }
+                Some("session_message" | "session_message_chunk") if source == root => {
+                    if let Some(id) = update["messageId"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        && !self.turn_session_messages.iter().any(|seen| seen == id)
+                    {
+                        self.turn_session_messages.push(id.to_owned());
+                    }
+                }
+                _ => {}
             }
             return Ok(());
         }
@@ -99,6 +153,7 @@ impl Transcript {
             update["sessionUpdate"].as_str(),
             Some("tool_call" | "tool_call_update" | "tool_call_content_chunk")
         ) {
+            self.flush_terminal_compactions(turn).await?;
             return self.update_tool(turn, root, source, update).await;
         }
         if root != source {
@@ -109,15 +164,20 @@ impl Transcript {
             Some("agent_thought_chunk" | "agent_thought") => true,
             _ => return Ok(()),
         };
+        self.flush_terminal_compactions(turn).await?;
         let content = &update["content"];
         if let Some(update) = MessageUpdate::parse(update) {
             self.finish_text().await?;
             let link = self.link.as_ref().ok_or_else(|| {
                 AppError::Internal("missing native assistant document identity".into())
             })?;
-            self.messages
+            if self
+                .messages
                 .apply(MessageTarget::Round(turn, link), update, true)
-                .await?;
+                .await?
+            {
+                self.emitted_visible_output = true;
+            }
             return Ok(());
         }
         if let Some(blocks) = content.as_array() {
@@ -158,6 +218,7 @@ impl Transcript {
             Some("image" | "audio" | "resource") if !reasoning => {
                 if let Some(media) = NativeMedia::from_content(content) {
                     self.finish_text().await?;
+                    self.emitted_visible_output = true;
                     return publish_media_reply(turn, media).await;
                 }
                 "[Unsupported ACP attachment]"
@@ -167,6 +228,7 @@ impl Transcript {
         if value.is_empty() {
             return Ok(());
         }
+        self.emitted_visible_output = true;
         if !self
             .output
             .as_ref()
@@ -263,6 +325,7 @@ impl Transcript {
                     preview: None,
                 }),
             );
+            self.emitted_visible_output = true;
         }
         let Some(slot) = self.tools.get_mut(&key) else {
             return Ok(());
@@ -315,13 +378,204 @@ impl Transcript {
         Ok(())
     }
 
-    pub(super) async fn finish_turn(&mut self, turn: &ExternalTurn) -> Result<(), AppError> {
+    pub(super) async fn finish_turn(
+        &mut self,
+        turn: &ExternalTurn,
+        succeeded: bool,
+    ) -> Result<(), AppError> {
         self.flush_messages(turn).await?;
         self.finish_text().await?;
         for tool in std::mem::take(&mut self.tools).into_values().flatten() {
             tool.finish(turn, &self.state.details, ToolPhase::Interrupted)
                 .await?;
         }
+        self.flush_terminal_compactions(turn).await?;
+        if !succeeded {
+            return Ok(());
+        }
+        let pending_compactions = std::mem::take(&mut self.observed_compactions);
+        for id in pending_compactions {
+            if self.emitted_compactions.contains(&id) {
+                continue;
+            }
+            if let Some(mut compaction) = self
+                .state
+                .details
+                .compactions
+                .iter()
+                .find(|item| item.id == id)
+                .cloned()
+            {
+                if !is_terminal_compaction_status(&compaction.status) {
+                    compaction.status = "completed".into();
+                }
+                self.emit_native_compaction(turn, &compaction).await?;
+            }
+        }
+        let session_message_ids = std::mem::take(&mut self.turn_session_messages);
+        for id in session_message_ids {
+            if let Some(message) = self
+                .state
+                .details
+                .messages
+                .iter()
+                .find(|entry| entry.id == id && entry.role == "inter_session")
+                .cloned()
+            {
+                let body = message.text.trim();
+                if body.is_empty() {
+                    continue;
+                }
+                let title = match &self.routed_command {
+                    Some(cmd) => format!("{} · /{cmd}", turn.agent.label()),
+                    None => turn.agent.label().to_owned(),
+                };
+                let summary = first_nonempty_line(body, 240);
+                let detail = (body != summary).then(|| body.to_owned());
+                let encoded = serde_json::to_string(&NoticePart {
+                    kind: "external_agent_message".into(),
+                    summary,
+                    detail,
+                    title: Some(title),
+                })?;
+                let command = RequestId::new();
+                persist(|| turn.attempt.notice(command, encoded.clone()))
+                    .await
+                    .map_err(kernel_error)?;
+                self.emitted_visible_output = true;
+            }
+        }
+        if !self.emitted_visible_output
+            && let Some(cmd) = self.routed_command.take()
+        {
+            self.emit_silent_command_feedback(turn, &cmd).await?;
+        }
+        Ok(())
+    }
+
+    async fn emit_native_notice(
+        &mut self,
+        turn: &ExternalTurn,
+        notice: &ExternalAgentNotice,
+    ) -> Result<(), AppError> {
+        let dedupe_key = (
+            notice.severity.clone(),
+            notice.title.clone(),
+            notice.description.clone(),
+            notice.session_id.clone(),
+        );
+        if !self.emitted_notices.insert(dedupe_key) {
+            return Ok(());
+        }
+        let child_label = notice
+            .session_id
+            .as_deref()
+            .map(|id| self.child_label(id).unwrap_or(id).to_owned());
+        let part = build_external_agent_notice_part(
+            turn.agent.label(),
+            child_label.as_deref(),
+            notice,
+        );
+        let encoded = serde_json::to_string(&part)?;
+        let command = RequestId::new();
+        persist(|| turn.attempt.notice(command, encoded.clone()))
+            .await
+            .map_err(kernel_error)?;
+        self.emitted_visible_output = true;
+        Ok(())
+    }
+
+    async fn flush_terminal_compactions(&mut self, turn: &ExternalTurn) -> Result<(), AppError> {
+        if self.observed_compactions.is_empty() {
+            return Ok(());
+        }
+        let observed = self.observed_compactions.clone();
+        for id in observed {
+            if self.emitted_compactions.contains(&id) {
+                continue;
+            }
+            if let Some(compaction) = self
+                .state
+                .details
+                .compactions
+                .iter()
+                .find(|item| item.id == id)
+                .cloned()
+                && is_terminal_compaction_status(&compaction.status)
+            {
+                self.emit_native_compaction(turn, &compaction).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn emit_native_compaction(
+        &mut self,
+        turn: &ExternalTurn,
+        compaction: &ExternalAgentCompaction,
+    ) -> Result<(), AppError> {
+        if !self.emitted_compactions.insert(compaction.id.clone()) {
+            return Ok(());
+        }
+        let content = build_external_agent_compaction_content(
+            turn.agent.id(),
+            turn.agent.label(),
+            compaction,
+            self.pre_turn_context.as_ref(),
+            self.state.context.as_ref(),
+        );
+        let encoded = compaction_notice_text(&content)?;
+        let command = RequestId::new();
+        persist(|| turn.attempt.notice(command, encoded.clone()))
+            .await
+            .map_err(kernel_error)?;
+        self.emitted_visible_output = true;
+        Ok(())
+    }
+
+    async fn emit_silent_command_feedback(
+        &mut self,
+        turn: &ExternalTurn,
+        command_name: &str,
+    ) -> Result<(), AppError> {
+        if command_name.eq_ignore_ascii_case("compact") {
+            let content = build_silent_external_agent_compaction_content(
+                turn.agent.id(),
+                turn.agent.label(),
+                command_name,
+                self.pre_turn_context.as_ref(),
+                self.state.context.as_ref(),
+            );
+            let encoded = compaction_notice_text(&content)?;
+            let command = RequestId::new();
+            persist(|| turn.attempt.notice(command, encoded.clone()))
+                .await
+                .map_err(kernel_error)?;
+            self.emitted_visible_output = true;
+            return Ok(());
+        }
+
+        let summary = silent_command_summary(
+            turn.agent.label(),
+            command_name,
+            &self.pre_turn_options,
+            &self.state.options,
+            self.pre_turn_context.as_ref(),
+            self.state.context.as_ref(),
+            &self.pre_turn_plans,
+            &self.state.plans,
+        );
+        let encoded = serde_json::to_string(&NoticePart {
+            kind: "external_agent_command".into(),
+            summary,
+            detail: None,
+            title: Some(format!("{} · /{command_name}", turn.agent.label())),
+        })?;
+        let command = RequestId::new();
+        persist(|| turn.attempt.notice(command, encoded.clone()))
+            .await
+            .map_err(kernel_error)?;
+        self.emitted_visible_output = true;
         Ok(())
     }
 
@@ -774,6 +1028,219 @@ pub(super) fn capture_v2_diff(part: &Value, remaining: &mut usize) -> Option<Val
     Some(json!({"type":"diff", "changes": captured, "patch": patch, "truncated": truncated}))
 }
 
+pub(super) fn is_terminal_compaction_status(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "completed"
+            | "complete"
+            | "done"
+            | "finished"
+            | "succeeded"
+            | "unchanged"
+            | "skipped"
+            | "failed"
+            | "error"
+            | "cancelled"
+            | "canceled"
+    )
+}
+
+pub(super) fn build_external_agent_notice_part(
+    agent_label: &str,
+    child_label: Option<&str>,
+    notice: &ExternalAgentNotice,
+) -> NoticePart {
+    let kind = match notice.severity.trim().to_ascii_lowercase().as_str() {
+        "error" => "external_agent_error",
+        "warning" => "external_agent_warning",
+        _ => "external_agent_notice",
+    };
+    let prefix = child_label.map(|child| format!("{child} · "));
+    let prefixed_title = match &prefix {
+        Some(prefix) => format!("{prefix}{}", notice.title.trim()),
+        None => notice.title.trim().to_owned(),
+    };
+    if let Some(description) = notice
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        let summary = first_nonempty_line(description, 240);
+        let detail = (description != summary).then(|| description.to_owned());
+        NoticePart {
+            kind: kind.into(),
+            summary,
+            detail,
+            title: Some(prefixed_title),
+        }
+    } else {
+        NoticePart {
+            kind: kind.into(),
+            summary: notice.title.trim().to_owned(),
+            detail: None,
+            title: Some(
+                child_label
+                    .map(|child| format!("{agent_label} · {child}"))
+                    .unwrap_or_else(|| agent_label.to_owned()),
+            ),
+        }
+    }
+}
+
+pub(super) fn build_external_agent_compaction_content(
+    agent_id: &str,
+    agent_label: &str,
+    compaction: &ExternalAgentCompaction,
+    before: Option<&ExternalAgentContextUsage>,
+    after: Option<&ExternalAgentContextUsage>,
+) -> CompactionContent {
+    let normalized = compaction.status.trim().to_ascii_lowercase();
+    let outcome = match normalized.as_str() {
+        "in_progress" | "running" | "started" | "pending" => "running",
+        "unchanged" | "skipped" => "unchanged",
+        "failed" | "error" => "failed",
+        "cancelled" | "canceled" => "cancelled",
+        _ => "compacted",
+    };
+    let summary_trimmed = compaction.summary.trim();
+    let error_trimmed = compaction
+        .error
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let checkpoint = compaction_token_checkpoint(before, after);
+    let summary = if !summary_trimmed.is_empty() {
+        Some(summary_trimmed.to_owned())
+    } else if outcome == "failed" {
+        error_trimmed
+            .map(str::to_owned)
+            .or_else(|| Some(format!("{agent_label} compaction failed.")))
+    } else if outcome == "unchanged" || checkpoint.is_some() {
+        None
+    } else if outcome == "cancelled" {
+        Some(format!("{agent_label} compaction was cancelled."))
+    } else {
+        Some(format!("{agent_label} compacted the conversation context."))
+    };
+    let mut extra = BTreeMap::new();
+    extra.insert("run_kind".into(), json!("compaction"));
+    extra.insert("external_agent".into(), json!(agent_id));
+    extra.insert("compaction_id".into(), json!(compaction.id));
+    CompactionContent {
+        summary,
+        checkpoint,
+        outcome: Some(outcome.into()),
+        detail: error_trimmed.map(str::to_owned),
+        extra,
+        ..Default::default()
+    }
+}
+
+pub(super) fn build_silent_external_agent_compaction_content(
+    agent_id: &str,
+    agent_label: &str,
+    command_name: &str,
+    before: Option<&ExternalAgentContextUsage>,
+    after: Option<&ExternalAgentContextUsage>,
+) -> CompactionContent {
+    let mut extra = BTreeMap::new();
+    extra.insert("run_kind".into(), json!("compaction"));
+    extra.insert("external_agent".into(), json!(agent_id));
+    extra.insert("command".into(), json!(command_name));
+    let checkpoint = compaction_token_checkpoint(before, after);
+    let summary = if checkpoint.is_some() {
+        None
+    } else {
+        Some(format!("{agent_label} compacted the conversation context."))
+    };
+    CompactionContent {
+        summary,
+        checkpoint,
+        outcome: Some("compacted".into()),
+        extra,
+        ..Default::default()
+    }
+}
+
+fn compaction_token_checkpoint(
+    before: Option<&ExternalAgentContextUsage>,
+    after: Option<&ExternalAgentContextUsage>,
+) -> Option<Value> {
+    let (before, after) = (before?, after?);
+    // Only record a token reduction checkpoint when context usage strictly
+    // decreased. Peers such as Antigravity emit `usage_update` with the
+    // summarization LLM call's own usage (input + cached + output), which is
+    // larger than `before.used_tokens`.
+    if after.used_tokens >= before.used_tokens {
+        return None;
+    }
+    Some(json!({
+        "before_tokens": before.used_tokens,
+        "after_tokens": after.used_tokens,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn silent_command_summary(
+    agent_label: &str,
+    command_name: &str,
+    before_options: &[ExternalAgentOption],
+    after_options: &[ExternalAgentOption],
+    before_context: Option<&ExternalAgentContextUsage>,
+    after_context: Option<&ExternalAgentContextUsage>,
+    before_plans: &BTreeMap<String, ExternalAgentPlan>,
+    after_plans: &BTreeMap<String, ExternalAgentPlan>,
+) -> String {
+    let changed_options = after_options
+        .iter()
+        .filter_map(|option| {
+            let previous = before_options.iter().find(|prior| prior.id == option.id);
+            if previous.is_some_and(|prior| prior.current_value == option.current_value) {
+                return None;
+            }
+            let choice_label = option
+                .choices
+                .iter()
+                .find(|choice| choice.value == option.current_value)
+                .map(|choice| choice.name.as_str())
+                .filter(|label| !label.trim().is_empty())
+                .unwrap_or(option.current_value.as_str());
+            Some(format!("{}: {choice_label}", option.name))
+        })
+        .collect::<Vec<_>>();
+    if !changed_options.is_empty() {
+        return changed_options.join(" · ");
+    }
+    if before_context != after_context
+        && let Some(after) = after_context
+    {
+        return match before_context {
+            Some(before) if before.used_tokens != after.used_tokens => format!(
+                "Context updated: {} → {} / {} tokens.",
+                before.used_tokens, after.used_tokens, after.window_tokens
+            ),
+            _ => format!(
+                "Context usage: {} / {} tokens.",
+                after.used_tokens, after.window_tokens
+            ),
+        };
+    }
+    if before_plans != after_plans {
+        return format!("{agent_label} updated the session plan.");
+    }
+    format!("{agent_label} completed /{command_name}.")
+}
+
+fn first_nonempty_line(text: &str, max_bytes: usize) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_else(|| text.trim());
+    bounded(line, max_bytes)
+}
+
 fn content_id<'a>(part: &'a Value, key: &str) -> Option<&'a str> {
     part[key]
         .as_str()
@@ -969,4 +1436,239 @@ fn resource_label(content: &Value) -> String {
         .unwrap_or("Resource");
     let uri = content["uri"].as_str().unwrap_or_default();
     format!("{}: {}", bounded(name, 512), bounded(uri, 2048))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agena_domain::{
+        ExternalAgentOptionKind, ExternalAgentOptionType, ExternalAgentOptionValue,
+    };
+
+    #[test]
+    fn external_agent_notice_part_maps_severity_and_multiline_detail() {
+        let notice = ExternalAgentNotice {
+            severity: "warning".into(),
+            title: "Context nearing limit".into(),
+            description: Some("First summary line\nSecond detail line".into()),
+            session_id: Some("child-1".into()),
+        };
+        let part = build_external_agent_notice_part("Antigravity", Some("Worker"), &notice);
+        assert_eq!(part.kind, "external_agent_warning");
+        assert_eq!(part.title.as_deref(), Some("Worker · Context nearing limit"));
+        assert_eq!(part.summary, "First summary line");
+        assert_eq!(
+            part.detail.as_deref(),
+            Some("First summary line\nSecond detail line")
+        );
+
+        let error_notice = ExternalAgentNotice {
+            severity: "error".into(),
+            title: "Command failed".into(),
+            description: None,
+            session_id: None,
+        };
+        let err_part = build_external_agent_notice_part("Antigravity", None, &error_notice);
+        assert_eq!(err_part.kind, "external_agent_error");
+        assert_eq!(err_part.title.as_deref(), Some("Antigravity"));
+        assert_eq!(err_part.summary, "Command failed");
+        assert_eq!(err_part.detail, None);
+    }
+
+    #[test]
+    fn external_agent_compaction_content_includes_checkpoint_and_error_detail() {
+        let completed = ExternalAgentCompaction {
+            id: "cmp-1".into(),
+            status: "completed".into(),
+            summary: "Compacted earlier discussion.".into(),
+            error: None,
+        };
+        let before = ExternalAgentContextUsage {
+            used_tokens: 48_000,
+            window_tokens: 200_000,
+        };
+        let after = ExternalAgentContextUsage {
+            used_tokens: 12_000,
+            window_tokens: 200_000,
+        };
+        let content = build_external_agent_compaction_content(
+            "antigravity",
+            "Antigravity",
+            &completed,
+            Some(&before),
+            Some(&after),
+        );
+        assert_eq!(content.outcome.as_deref(), Some("compacted"));
+        assert_eq!(
+            content.summary.as_deref(),
+            Some("Compacted earlier discussion.")
+        );
+        assert_eq!(
+            content.checkpoint,
+            Some(json!({"before_tokens": 48_000, "after_tokens": 12_000}))
+        );
+        assert_eq!(content.extra.get("run_kind"), Some(&json!("compaction")));
+        assert_eq!(
+            content.extra.get("external_agent"),
+            Some(&json!("antigravity"))
+        );
+
+        let failed = ExternalAgentCompaction {
+            id: "cmp-2".into(),
+            status: "failed".into(),
+            summary: String::new(),
+            error: Some("Upstream context lock busy".into()),
+        };
+        let failed_content = build_external_agent_compaction_content(
+            "antigravity",
+            "Antigravity",
+            &failed,
+            None,
+            None,
+        );
+        assert_eq!(failed_content.outcome.as_deref(), Some("failed"));
+        assert_eq!(
+            failed_content.summary.as_deref(),
+            Some("Upstream context lock busy")
+        );
+        assert_eq!(
+            failed_content.detail.as_deref(),
+            Some("Upstream context lock busy")
+        );
+    }
+
+    #[test]
+    fn silent_command_summary_prefers_changed_options_then_context_then_fallback() {
+        let make_option = |current: &str| ExternalAgentOption {
+            id: "mode".into(),
+            kind: ExternalAgentOptionKind::Mode,
+            name: "Mode".into(),
+            description: None,
+            category: None,
+            value_type: ExternalAgentOptionType::Select,
+            legacy_mode: false,
+            legacy_model: false,
+            current_value: current.into(),
+            choices: vec![
+                ExternalAgentOptionValue {
+                    value: "ask".into(),
+                    name: "Ask".into(),
+                    description: None,
+                    group: None,
+                },
+                ExternalAgentOptionValue {
+                    value: "plan".into(),
+                    name: "Plan".into(),
+                    description: None,
+                    group: None,
+                },
+            ],
+        };
+        let before_opts = vec![make_option("ask")];
+        let after_opts = vec![make_option("plan")];
+        let empty_plans = BTreeMap::new();
+        assert_eq!(
+            silent_command_summary(
+                "Antigravity",
+                "plan",
+                &before_opts,
+                &after_opts,
+                None,
+                None,
+                &empty_plans,
+                &empty_plans,
+            ),
+            "Mode: Plan"
+        );
+
+        let before_ctx = ExternalAgentContextUsage {
+            used_tokens: 30_000,
+            window_tokens: 200_000,
+        };
+        let after_ctx = ExternalAgentContextUsage {
+            used_tokens: 10_000,
+            window_tokens: 200_000,
+        };
+        assert_eq!(
+            silent_command_summary(
+                "Antigravity",
+                "trim",
+                &before_opts,
+                &before_opts,
+                Some(&before_ctx),
+                Some(&after_ctx),
+                &empty_plans,
+                &empty_plans,
+            ),
+            "Context updated: 30000 → 10000 / 200000 tokens."
+        );
+
+        assert_eq!(
+            silent_command_summary(
+                "Antigravity",
+                "review",
+                &before_opts,
+                &before_opts,
+                Some(&before_ctx),
+                Some(&before_ctx),
+                &empty_plans,
+                &empty_plans,
+            ),
+            "Antigravity completed /review."
+        );
+    }
+
+    #[test]
+    fn silent_compaction_omits_checkpoint_when_usage_did_not_decrease() {
+        let before = ExternalAgentContextUsage {
+            used_tokens: 9_767,
+            window_tokens: 1_048_576,
+        };
+        // Antigravity's `usage_update` during `/compact` reports the
+        // compaction request's own token usage, which exceeds `before`.
+        let inflated = ExternalAgentContextUsage {
+            used_tokens: 10_912,
+            window_tokens: 1_048_576,
+        };
+        let content = build_silent_external_agent_compaction_content(
+            "antigravity",
+            "Antigravity",
+            "compact",
+            Some(&before),
+            Some(&inflated),
+        );
+        assert_eq!(content.outcome.as_deref(), Some("compacted"));
+        assert!(content.checkpoint.is_none());
+        assert_eq!(
+            content.summary.as_deref(),
+            Some("Antigravity compacted the conversation context.")
+        );
+
+        let reduced = ExternalAgentContextUsage {
+            used_tokens: 3_200,
+            window_tokens: 1_048_576,
+        };
+        let reduced_content = build_silent_external_agent_compaction_content(
+            "antigravity",
+            "Antigravity",
+            "compact",
+            Some(&before),
+            Some(&reduced),
+        );
+        assert!(reduced_content.summary.is_none());
+        assert_eq!(
+            reduced_content.checkpoint,
+            Some(json!({"before_tokens": 9_767, "after_tokens": 3_200}))
+        );
+    }
+
+    #[test]
+    fn terminal_compaction_status_recognizes_aliases() {
+        assert!(is_terminal_compaction_status("done"));
+        assert!(is_terminal_compaction_status("complete"));
+        assert!(is_terminal_compaction_status("finished"));
+        assert!(is_terminal_compaction_status("skipped"));
+        assert!(!is_terminal_compaction_status("in_progress"));
+        assert!(!is_terminal_compaction_status("started"));
+    }
 }

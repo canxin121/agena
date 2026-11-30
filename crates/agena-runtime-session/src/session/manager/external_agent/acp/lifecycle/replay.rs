@@ -7,10 +7,12 @@ use std::{
 
 use agena_domain::{
     ActivityId, ActivityPayload, AttachmentItem, AttachmentKind, AttachmentSource, BlobId,
-    ComposerActivity, ComposerDocument, ComposerNode, ExternalAgent, ExternalAgentHistoryPreview,
-    ExternalAgentHistoryPreviewTurn, RawOutput, ResourceActivity, ResourceDelivery, ResourceKind,
-    ResourceReference, StructuredObject, ToolInvocation,
+    ComposerActivity, ComposerDocument, ComposerNode, ExternalAgent, ExternalAgentCompaction,
+    ExternalAgentHistoryPreview, ExternalAgentHistoryPreviewTurn, ExternalAgentNotice, RawOutput,
+    ResourceActivity, ResourceDelivery, ResourceKind, ResourceReference, StructuredObject,
+    ToolInvocation,
 };
+use agena_runtime_contracts::part_content::compaction_notice_text;
 use agena_runtime_tools::media_input;
 use agena_storage::kernel::{
     BlobDescriptor, ExternalAgentHistoryBlob, ExternalAgentHistoryPart, ExternalAgentHistoryTurn,
@@ -25,7 +27,11 @@ use super::super::super::state::{
     MAX_STATE_SNAPSHOT_BYTES, accepts_session, apply_native_update, apply_setup_response,
     command_name,
 };
-use super::super::super::transcript::{TOOL_DIFF_BYTES, bind_agent_attachment, capture_v2_diff};
+use super::super::super::transcript::{
+    TOOL_DIFF_BYTES, bind_agent_attachment, build_external_agent_compaction_content,
+    build_external_agent_notice_part, build_silent_external_agent_compaction_content,
+    capture_v2_diff,
+};
 use super::super::cursors;
 use super::bounded_string;
 use crate::AppError;
@@ -47,6 +53,7 @@ pub(in super::super) struct Replay {
     user_starts: VecDeque<usize>,
     messages: HashMap<MessageKey, Vec<usize>>,
     tools: HashMap<String, usize>,
+    compactions: HashMap<String, usize>,
     discarded: DiscardedIds,
     cursors: cursors::Book,
     announced_entities: HashSet<cursors::Entity>,
@@ -97,6 +104,8 @@ impl MessageKey {
 enum Record {
     Blocks { key: MessageKey, blocks: Vec<Value> },
     Tool(ReplayTool),
+    Compaction(ExternalAgentCompaction),
+    Notice(ExternalAgentNotice),
     Anchor(cursors::Entity),
     Omitted,
     Discarded,
@@ -300,7 +309,43 @@ impl Replay {
             }
         }
         if message.is_none() && !tool && !cursor {
-            apply_native_update(&mut self.state, root, source, update);
+            let changed = apply_native_update(&mut self.state, root, source, update);
+            if changed && !self.complete && self.preview.is_none() && self.clipped_turn.is_none() {
+                let charge = replay_weight(update).min(MAX_REPLAY_WIRE_BYTES);
+                match kind {
+                    "notice" => {
+                        if let Some(notice) = self.state.details.notices.last().cloned() {
+                            self.push(Record::Notice(notice), charge);
+                            self.roll_window();
+                        }
+                    }
+                    "compaction_update" | "compaction_summary_chunk" => {
+                        if let Some(id) = update["compactionId"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|id| !id.is_empty())
+                            && let Some(compaction) = self
+                                .state
+                                .details
+                                .compactions
+                                .iter()
+                                .find(|item| item.id == id)
+                                .cloned()
+                        {
+                            if let Some(&index) = self.compactions.get(id)
+                                && index >= self.first
+                            {
+                                self.replace_record(index, Record::Compaction(compaction), charge);
+                            } else {
+                                let index = self.push(Record::Compaction(compaction), charge);
+                                self.compactions.insert(id.to_owned(), index);
+                            }
+                            self.roll_window();
+                        }
+                    }
+                    _ => {}
+                }
+            }
             if !self.complete
                 && let Some(entity) = cursors::Entity::from_update(update)
                 && self.clipped_turn.is_none()
@@ -535,6 +580,10 @@ impl Replay {
                     self.cursors.forget(&entity);
                     self.discarded.mark(&entity);
                 }
+                Record::Compaction(compaction) => {
+                    self.compactions.remove(&compaction.id);
+                }
+                Record::Notice(_) => {}
                 Record::Anchor(entity) => {
                     self.announced_entities.remove(&entity);
                     self.cursors.forget(&entity);
@@ -679,7 +728,7 @@ impl Replay {
                     }
                 }
                 Record::Blocks { .. } | Record::Tool(_) | Record::Omitted => omitted_content = true,
-                Record::Anchor(_) | Record::Discarded => {}
+                Record::Compaction(_) | Record::Notice(_) | Record::Anchor(_) | Record::Discarded => {}
             }
         }
         ExternalAgentHistoryPreview {
@@ -741,6 +790,40 @@ impl Replay {
                         .map_or(&mut prelude, |turn| &mut turn.response)
                         .push(part);
                 }
+                Record::Compaction(compaction) => {
+                    if let Some(turn) = turns.last_mut() {
+                        let content = build_external_agent_compaction_content(
+                            projection.agent.id(),
+                            projection.agent.label(),
+                            &compaction,
+                            None,
+                            None,
+                        );
+                        turn.response.push(ExternalAgentHistoryPart::Notice {
+                            text: compaction_notice_text(&content)?,
+                        });
+                    }
+                }
+                Record::Notice(notice) => {
+                    if let Some(turn) = turns.last_mut() {
+                        let child_label = notice.session_id.as_deref().map(|id| {
+                            self.state
+                                .details
+                                .subagents
+                                .get(id)
+                                .and_then(|child| child.title.as_deref())
+                                .unwrap_or(id)
+                        });
+                        let part = build_external_agent_notice_part(
+                            projection.agent.label(),
+                            child_label,
+                            &notice,
+                        );
+                        turn.response.push(ExternalAgentHistoryPart::Notice {
+                            text: serde_json::to_string(&part)?,
+                        });
+                    }
+                }
                 Record::Anchor(entity) => preceding = Some(entity),
                 Record::Omitted => preceding = None,
                 Record::Discarded => {}
@@ -751,10 +834,56 @@ impl Replay {
                 "This native history has no recorded user message to associate with its assistant output.".into(),
             ));
         }
+        // Native agents such as Antigravity replay `/compact` as a bare user
+        // turn with no assistant reply or `compaction_update` frame. Mirror
+        // live silent-compaction feedback so reopened views match live runs.
+        for (index, turn) in turns.iter_mut().enumerate() {
+            if turn.response.is_empty()
+                && (self.discarded_turns > 0 || index > 0)
+                && is_replayed_compact_command(&turn.user)
+            {
+                let content = build_silent_external_agent_compaction_content(
+                    projection.agent.id(),
+                    projection.agent.label(),
+                    "compact",
+                    None,
+                    None,
+                );
+                turn.response.push(ExternalAgentHistoryPart::Notice {
+                    text: compaction_notice_text(&content)?,
+                });
+            }
+        }
         self.state.cursor_tail = preceding.map(cursors::Entity::saved);
         retain_recent_turns(&mut turns, self.discarded_turns, projection.omitted_content)?;
         Ok((turns, self.state.bounded_snapshot(MAX_STATE_SNAPSHOT_BYTES)))
     }
+}
+
+fn is_replayed_compact_command(document: &ComposerDocument) -> bool {
+    let mut text = String::new();
+    for node in &document.0 {
+        match node {
+            ComposerNode::Text { text: chunk } => text.push_str(chunk),
+            ComposerNode::Activity { .. } => return false,
+        }
+    }
+    let trimmed = text.trim();
+    if let Some(input) = agena_domain::external_agent_command_input(trimmed) {
+        return input
+            .split(char::is_whitespace)
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case("compact"));
+    }
+    let Some(rest) = trimmed.strip_prefix('/') else {
+        return false;
+    };
+    if rest.starts_with('/') {
+        return false;
+    }
+    rest.split(char::is_whitespace)
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case("compact"))
 }
 
 fn retain_recent_turns(
@@ -1526,4 +1655,89 @@ fn visible_text(ch: char) -> bool {
 
 fn history_budget() -> AppError {
     AppError::Config("This native conversation exceeds the history import budget.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agena_runtime_contracts::part_content::{DecodedNotice, decode_notice};
+
+    #[tokio::test]
+    async fn replayed_silent_compact_turn_synthesizes_native_compaction_notice() {
+        let mut replay = Replay::default();
+        replay
+            .update(
+                "s1",
+                "s1",
+                &json!({
+                    "sessionUpdate": "user_message_chunk",
+                    "content": {"type": "text", "text": "Reply with OK"}
+                }),
+                false,
+            )
+            .unwrap();
+        replay
+            .update(
+                "s1",
+                "s1",
+                &json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "OK"}
+                }),
+                false,
+            )
+            .unwrap();
+        replay
+            .update(
+                "s1",
+                "s1",
+                &json!({
+                    "sessionUpdate": "user_message_chunk",
+                    "content": {"type": "text", "text": "/compact"}
+                }),
+                false,
+            )
+            .unwrap();
+        replay.complete = true;
+        let (turns, _state) = replay
+            .finish(ExternalAgent::Antigravity, Path::new("/tmp"))
+            .await
+            .unwrap();
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[1].response.len(), 1);
+        let ExternalAgentHistoryPart::Notice { text } = &turns[1].response[0] else {
+            panic!("expected compaction notice part on silent /compact turn");
+        };
+        let DecodedNotice::Compaction(Ok(content)) = decode_notice(text) else {
+            panic!("expected decoded compaction notice");
+        };
+        assert_eq!(content.outcome.as_deref(), Some("compacted"));
+        assert_eq!(
+            content.summary.as_deref(),
+            Some("Antigravity compacted the conversation context.")
+        );
+    }
+
+    #[tokio::test]
+    async fn replayed_initial_compact_with_no_prior_turns_stays_empty() {
+        let mut replay = Replay::default();
+        replay
+            .update(
+                "s1",
+                "s1",
+                &json!({
+                    "sessionUpdate": "user_message_chunk",
+                    "content": {"type": "text", "text": "/compact"}
+                }),
+                false,
+            )
+            .unwrap();
+        replay.complete = true;
+        let (turns, _state) = replay
+            .finish(ExternalAgent::Antigravity, Path::new("/tmp"))
+            .await
+            .unwrap();
+        assert_eq!(turns.len(), 1);
+        assert!(turns[0].response.is_empty());
+    }
 }

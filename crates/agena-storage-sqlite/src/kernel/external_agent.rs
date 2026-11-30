@@ -28,6 +28,14 @@ pub(super) fn validate_link(link: &ExternalAgentLink) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AcpLocalViewState {
+    pub session_id: SessionId,
+    pub processing_state: agena_domain::SessionStateKind,
+    pub running_executions: u64,
+    pub queued_executions: u64,
+}
+
 /// All native bindings are written in the serialized kernel transaction so
 /// repeated imports or racing commands cannot create duplicate owners.
 pub(super) async fn existing_link(
@@ -55,6 +63,74 @@ pub(super) async fn existing_link(
     .map_err(sql_error)?;
     id.map(|id| SessionId::try_from(id).map_err(storage))
         .transpose()
+}
+
+/// Read local Agena ACP view IDs and kernel processing states for one workspace
+/// and agent. Used to hydrate session links and fall back when ACP `session/list`
+/// does not report per-session runtime state.
+pub(super) async fn workspace_view_states(
+    connection: &mut SqliteConnection,
+    workspace: i64,
+    agent: ExternalAgent,
+    cwd: &std::path::Path,
+) -> Result<std::collections::HashMap<String, AcpLocalViewState>> {
+    let rows = sqlx::query(
+        "SELECT s.id,
+                COALESCE(json_extract(s.configuration_json,'$.external_agent_link.native_id'),
+                         json_extract(s.configuration_json,'$.external_agent_resume.native_id')) AS native_id,
+                t.processing_state,
+                t.running_executions,
+                t.queued_executions
+         FROM agena_sessions s
+         JOIN agena_session_statistics t ON t.session_id = s.id
+         WHERE s.workspace_id=?1
+           AND s.deleted_at_ms IS NULL
+           AND json_extract(s.configuration_json,'$.external_agent')=?2
+           AND COALESCE(json_extract(s.configuration_json,'$.external_agent_link.cwd'),
+                        json_extract(s.configuration_json,'$.external_agent_resume.cwd'))=?3
+           AND COALESCE(json_extract(s.configuration_json,'$.external_agent_link.native_id'),
+                        json_extract(s.configuration_json,'$.external_agent_resume.native_id')) IS NOT NULL
+         ORDER BY s.updated_at_ms DESC, s.id DESC",
+    )
+    .bind(workspace)
+    .bind(agent.id())
+    .bind(cwd.to_string_lossy().as_ref())
+    .fetch_all(connection)
+    .await
+    .map_err(sql_error)?;
+    let mut map = std::collections::HashMap::with_capacity(rows.len());
+    for row in rows {
+        let native_id: Option<String> = row.try_get("native_id").map_err(storage)?;
+        let Some(native_id) = native_id.filter(|id| !id.trim().is_empty()) else {
+            continue;
+        };
+        if map.contains_key(&native_id) {
+            continue;
+        }
+        let raw_id: i64 = row.try_get("id").map_err(storage)?;
+        let session_id = SessionId::try_from(raw_id).map_err(storage)?;
+        let raw_state: String = row.try_get("processing_state").map_err(storage)?;
+        let processing_state =
+            agena_domain::SessionStateKind::parse(&raw_state).unwrap_or_default();
+        let running_executions = row
+            .try_get::<i64, _>("running_executions")
+            .map_err(storage)?
+            .max(0) as u64;
+        let queued_executions = row
+            .try_get::<i64, _>("queued_executions")
+            .map_err(storage)?
+            .max(0) as u64;
+        map.insert(
+            native_id,
+            AcpLocalViewState {
+                session_id,
+                processing_state,
+                running_executions,
+                queued_executions,
+            },
+        );
+    }
+    Ok(map)
 }
 
 pub(super) async fn require_idle(

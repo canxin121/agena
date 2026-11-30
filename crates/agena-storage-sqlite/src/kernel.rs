@@ -25,6 +25,7 @@ mod branches;
 mod commands;
 mod content;
 mod external_agent;
+pub use external_agent::AcpLocalViewState;
 
 mod control_snapshot;
 
@@ -218,6 +219,21 @@ impl SqliteKernel {
             .await
             .map_err(sql_error)?;
         external_agent::existing_link(&mut connection, workspace, agent, link).await
+    }
+
+    pub async fn acp_workspace_view_states(
+        &self,
+        workspace: i64,
+        agent: agena_domain::ExternalAgent,
+        cwd: &std::path::Path,
+    ) -> Result<std::collections::HashMap<String, external_agent::AcpLocalViewState>> {
+        let mut connection = self
+            .reader_database
+            .get_sqlite_connection_pool()
+            .acquire()
+            .await
+            .map_err(sql_error)?;
+        external_agent::workspace_view_states(&mut connection, workspace, agent, cwd).await
     }
 
     /// Reflect the existing project identity in the ACP kernel so foreign keys

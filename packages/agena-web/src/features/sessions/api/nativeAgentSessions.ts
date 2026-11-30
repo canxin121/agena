@@ -73,9 +73,11 @@ export type NativeIndexCapabilities = {
 }
 
 export type NativeIndexedSession = NativeAgentSession & {
+  session_id?: number | null
   archived: boolean | null
   model: string | null
   state: string | null
+  state_source?: 'acp' | 'local' | string | null
   last_prompt_at: string | null
 }
 

@@ -38,6 +38,7 @@ import {
 } from '@/features/sessions/api/nativeAgentSessions'
 import type { DirectoryEntry } from '@/features/sessions/model/types'
 import AddDirectoryDialog from '@/layout/chatSidebar/components/AddDirectoryDialog.vue'
+import SidebarPager from '@/layout/chatSidebar/components/SidebarPager.vue'
 import SidebarSectionSkeleton from '@/layout/chatSidebar/components/SidebarSectionSkeleton.vue'
 import { isMissingAcpCommandError } from '@/lib/acpInstallGuide'
 import { isAcpSessionId } from '@/lib/acpSession'
@@ -62,11 +63,20 @@ import AcpSidebarHeader from './acpSidebar/AcpSidebarHeader.vue'
 import { acpSupportsAdditionalDirectories, normalizeAdditionalDirectories } from '@/pages/chat/acpSessionControls'
 import { invalidateCachedAcpProject, readCachedAcpProject, writeCachedAcpProject } from './acpSidebar/acpSidebarCache'
 import {
+  ACP_PROJECT_SESSIONS_PAGE_SIZE,
   acpDirectoryActivityState,
+  clampAcpPage,
+  deriveLocalAcpSessionState,
   filterAcpDirectories,
+  findAcpRowPage,
+  isAcpRowBusyState,
   mergeProjectConversations,
+  paginateAcpRows,
+  shouldShowAcpLoadMore,
   type AcpConversationRow as AcpConversationRowModel,
   type AcpDraftSession,
+  type AcpLocalSessionState,
+  type AcpPagedRows,
 } from './acpSidebar/acpSidebarModel'
 
 type ProjectState = {
@@ -77,6 +87,7 @@ type ProjectState = {
   loaded: boolean
   error: string
   showArchived: boolean
+  page: number
 }
 
 const { t } = useI18n()
@@ -168,6 +179,7 @@ function ensureProjectState(workspaceId: string): ProjectState {
       loaded: false,
       error: '',
       showArchived: false,
+      page: 0,
     }
   }
   return projectStates[workspaceId]
@@ -184,6 +196,13 @@ function hydrateProjectFromCache(workspaceId: string): boolean {
   st.capabilities = cached.capabilities
   st.showArchived = cached.showArchived
   st.loaded = true
+  for (const item of cached.sessions) {
+    if (item.session_id != null && !sessionIdByNativeId.value.has(item.native_id)) {
+      linkNativeSession(String(item.session_id), item.native_id)
+    }
+  }
+  st.page = clampAcpPage(st.page, rowsForProject(workspaceId).length, ACP_PROJECT_SESSIONS_PAGE_SIZE)
+  revealActiveSessionPage(workspaceId)
   return true
 }
 
@@ -269,6 +288,17 @@ function upsertDraft(draft: AcpDraftSession) {
   }
 }
 
+function localStateForSessionId(sessionId: string): AcpLocalSessionState {
+  const session = chat.getSessionById(sessionId)
+  const execution = chat.getSessionExecution(sessionId)
+  const attention = chat.getSessionAttention(sessionId)
+  return deriveLocalAcpSessionState({
+    sessionState: session?.state ?? null,
+    executionStatus: execution?.status ?? null,
+    attention,
+  })
+}
+
 const unfilteredRowsByProjectId = computed<Record<string, AcpConversationRowModel[]>>(() => {
   const map: Record<string, AcpConversationRowModel[]> = {}
   for (const dir of projects.value) {
@@ -281,6 +311,7 @@ const unfilteredRowsByProjectId = computed<Record<string, AcpConversationRowMode
       drafts: draftSessions.value,
       sessionIdByNativeId: sessionIdByNativeId.value,
       nativeIdBySessionId: nativeIdBySessionId.value,
+      resolveLocalState: localStateForSessionId,
       query: '',
     })
   }
@@ -301,6 +332,7 @@ const rowsByProjectId = computed<Record<string, AcpConversationRowModel[]>>(() =
       drafts: draftSessions.value,
       sessionIdByNativeId: sessionIdByNativeId.value,
       nativeIdBySessionId: nativeIdBySessionId.value,
+      resolveLocalState: localStateForSessionId,
       query: trimmed,
     })
   }
@@ -321,6 +353,7 @@ function rowsForProject(workspaceId: string, filterQuery?: string): AcpConversat
     drafts: draftSessions.value,
     sessionIdByNativeId: sessionIdByNativeId.value,
     nativeIdBySessionId: nativeIdBySessionId.value,
+    resolveLocalState: localStateForSessionId,
     query: filterQuery,
   })
 }
@@ -328,6 +361,70 @@ function rowsForProject(workspaceId: string, filterQuery?: string): AcpConversat
 const visibleProjects = computed(() =>
   filterAcpDirectories(projects.value, query.value, (dirId) => rowsForProject(dirId, query.value).length > 0),
 )
+
+const pagedRowsByProjectId = computed<Record<string, AcpPagedRows<AcpConversationRowModel>>>(() => {
+  const map: Record<string, AcpPagedRows<AcpConversationRowModel>> = {}
+  for (const dir of projects.value) {
+    const rows = rowsByProjectId.value[dir.id] ?? []
+    const currentPage = projectStates[dir.id]?.page ?? 0
+    map[dir.id] = paginateAcpRows(rows, currentPage, ACP_PROJECT_SESSIONS_PAGE_SIZE)
+  }
+  return map
+})
+
+function pagedSliceForProject(workspaceId: string): AcpPagedRows<AcpConversationRowModel> {
+  return (
+    pagedRowsByProjectId.value[workspaceId] ??
+    paginateAcpRows(rowsForProject(workspaceId), projectStates[workspaceId]?.page ?? 0, ACP_PROJECT_SESSIONS_PAGE_SIZE)
+  )
+}
+
+function pagedRowsForProject(workspaceId: string): AcpConversationRowModel[] {
+  return pagedSliceForProject(workspaceId).items
+}
+
+function projectSessionPage(workspaceId: string): number {
+  return pagedSliceForProject(workspaceId).page
+}
+
+function projectSessionPageCount(workspaceId: string): number {
+  return pagedSliceForProject(workspaceId).pageCount
+}
+
+function showProjectLoadMore(workspaceId: string): boolean {
+  const slice = pagedSliceForProject(workspaceId)
+  return shouldShowAcpLoadMore({
+    cursor: projectStates[workspaceId]?.cursor ?? null,
+    page: slice.page,
+    pageCount: slice.pageCount,
+    query: query.value,
+  })
+}
+
+function setProjectSessionPage(workspaceId: string, nextPage: number) {
+  const st = ensureProjectState(workspaceId)
+  st.page = clampAcpPage(nextPage, rowsForProject(workspaceId).length, ACP_PROJECT_SESSIONS_PAGE_SIZE)
+  closeRowMenu()
+  cancelRename()
+}
+
+let revealedSessionKey = ''
+
+function revealActiveSessionPage(workspaceId?: string) {
+  if (query.value.trim()) return
+  const sid = currentId.value
+  const activeWorkspace = current.value?.workspace_id
+  if (!sid || !isAcpSessionId(sid) || activeWorkspace == null) return
+  const wid = String(activeWorkspace)
+  if (workspaceId && workspaceId !== wid) return
+  const identity = `${agent.value}:${wid}:${sid}`
+  if (revealedSessionKey === identity) return
+  const rows = rowsForProject(wid, '')
+  const targetPage = findAcpRowPage(rows, isRowSelected, ACP_PROJECT_SESSIONS_PAGE_SIZE)
+  if (targetPage === null) return
+  ensureProjectState(wid).page = targetPage
+  revealedSessionKey = identity
+}
 
 function isRowSelected(row: AcpConversationRowModel): boolean {
   const activeId = currentId.value
@@ -388,6 +485,7 @@ async function loadProject(workspaceId: string, append = false) {
   refreshPendingIds.delete(workspaceId)
 
   try {
+    const prevRowCount = append ? rowsForProject(workspaceId).length : 0
     const page = await listNativeAgentSessions(
       Number(workspaceId),
       targetAgent,
@@ -402,9 +500,25 @@ async function loadProject(workspaceId: string, append = false) {
     } else {
       st.sessions = page.sessions
     }
+    for (const item of page.sessions) {
+      if (item.session_id != null) {
+        linkNativeSession(String(item.session_id), item.native_id)
+      }
+    }
     st.cursor = page.next_cursor
     st.capabilities = page.capabilities
     st.loaded = true
+    const nextRowCount = rowsForProject(workspaceId).length
+    if (append && nextRowCount > prevRowCount) {
+      st.page = clampAcpPage(
+        Math.floor(prevRowCount / ACP_PROJECT_SESSIONS_PAGE_SIZE),
+        nextRowCount,
+        ACP_PROJECT_SESSIONS_PAGE_SIZE,
+      )
+    } else {
+      st.page = clampAcpPage(st.page, nextRowCount, ACP_PROJECT_SESSIONS_PAGE_SIZE)
+    }
+    revealActiveSessionPage(workspaceId)
     writeCachedAcpProject(targetAgent, workspaceId, {
       sessions: st.sessions,
       cursor: st.cursor,
@@ -446,6 +560,7 @@ function toggleProjectArchived(workspaceId: string) {
   const st = ensureProjectState(workspaceId)
   st.showArchived = !st.showArchived
   st.cursor = null
+  st.page = 0
   void loadProject(workspaceId, false)
 }
 
@@ -648,6 +763,7 @@ async function newSessionInProject(directory: DirectoryEntry) {
     if (!isDirectoryExpanded(directory.id)) {
       setDirectoryExpanded(directory.id, true)
     }
+    ensureProjectState(directory.id).page = 0
     await navigateToSession(sid, draftTitle)
   } catch (failure) {
     toasts.push('error', failure instanceof Error ? failure.message : String(failure))
@@ -751,6 +867,7 @@ async function inspectSessionStatus(
         })
       }
       draftSessions.value = draftSessions.value.filter((item) => item.sessionId !== sessionId)
+      revealActiveSessionPage(wsId != null ? String(wsId) : undefined)
     }
     return result
   } catch {
@@ -764,7 +881,7 @@ async function inspectSessionStatus(
 
 function canToggleArchive(row: AcpConversationRowModel): boolean {
   if (!row.nativeId || !row.capabilities?.archive) return false
-  if (row.capabilities.index && (row.state === 'running' || row.state === 'requires_action')) return false
+  if (row.capabilities.index && isAcpRowBusyState(row.state)) return false
   return true
 }
 
@@ -1032,6 +1149,7 @@ async function runRowAction(item: OptionMenuItem) {
       if (result.kind === 'forked') {
         toasts.push('success', String(t('chat.nativeAgent.forkedToast')))
         await loadProject(String(row.workspaceId), false)
+        ensureProjectState(String(row.workspaceId)).page = 0
         await navigateToSession(result.session_id, row.title)
       }
     } catch (failure) {
@@ -1091,8 +1209,17 @@ async function saveRename() {
   }
 }
 
+watch(query, () => {
+  for (const st of Object.values(projectStates)) {
+    st.page = 0
+  }
+  closeRowMenu()
+  cancelRename()
+})
+
 watch(agent, (nextAgent) => {
   setLocalString(localStorageKeys.ui.acpSidebarAgent, nextAgent)
+  revealedSessionKey = ''
   closeRowMenu()
   cancelRename()
   closeDirectoriesDialog()
@@ -1122,10 +1249,28 @@ watch(
           void loadProject(wid, false)
         }
       }
+      revealActiveSessionPage(wid)
     }
     const existingDraft = draftSessions.value.find((item) => item.sessionId === sid)
     if (existingDraft && title && title !== existingDraft.title) {
       upsertDraft({ ...existingDraft, title, updatedAtMs: Date.now() })
+    }
+    const linkedNativeId = nativeIdBySessionId.value.get(sid)
+    if (linkedNativeId && title && workspaceId != null && extAgent === agent.value) {
+      const wid = String(workspaceId)
+      const st = projectStates[wid]
+      const index = st?.sessions.findIndex((item) => item.native_id === linkedNativeId) ?? -1
+      if (st && index >= 0 && st.sessions[index]?.title !== title) {
+        const nextSessions = st.sessions.slice()
+        nextSessions[index] = { ...nextSessions[index]!, title }
+        st.sessions = nextSessions
+        writeCachedAcpProject(agent.value, wid, {
+          sessions: st.sessions,
+          cursor: st.cursor,
+          capabilities: st.capabilities,
+          showArchived: st.showArchived,
+        })
+      }
     }
     if (!nativeIdBySessionId.value.has(sid) && extAgent === agent.value && !isAgentUnavailable.value) {
       void inspectSessionStatus(sid).then((status) => {
@@ -1445,8 +1590,25 @@ onBeforeUnmount(() => {
                   />
 
                   <template v-else>
+                    <div
+                      v-if="projectSessionPageCount(directory.id) > 1"
+                      class="flex items-center justify-between gap-2 px-1.5 pt-0.5"
+                    >
+                      <div class="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                        {{ t('chat.sidebar.directoriesList.recentTitle') }}
+                      </div>
+                      <SidebarPager
+                        :page="projectSessionPage(directory.id)"
+                        :page-count="projectSessionPageCount(directory.id)"
+                        :disabled="Boolean(projectStates[directory.id]?.loading)"
+                        :prev-label="String(t('chat.sidebar.directoriesList.prevSessionsPage'))"
+                        :next-label="String(t('chat.sidebar.directoriesList.nextSessionsPage'))"
+                        @update:page="(next) => setProjectSessionPage(directory.id, next)"
+                      />
+                    </div>
+
                     <AcpConversationRow
-                      v-for="row in rowsForProject(directory.id)"
+                      v-for="row in pagedRowsForProject(directory.id)"
                       :key="row.key"
                       :row="row"
                       :selected="isRowSelected(row)"
@@ -1476,11 +1638,11 @@ onBeforeUnmount(() => {
                     </p>
 
                     <div
-                      v-if="projectStates[directory.id]?.cursor || projectStates[directory.id]?.capabilities?.archive"
+                      v-if="showProjectLoadMore(directory.id) || projectStates[directory.id]?.capabilities?.archive"
                       class="flex items-center justify-between gap-2 px-2 pt-0.5"
                     >
                       <SidebarTextButton
-                        v-if="projectStates[directory.id]?.cursor"
+                        v-if="showProjectLoadMore(directory.id)"
                         class="text-[11px] text-muted-foreground hover:text-foreground"
                         :disabled="Boolean(projectStates[directory.id]?.loading)"
                         @click="loadProject(directory.id, true)"

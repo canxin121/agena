@@ -185,6 +185,8 @@ test('ACP sidebar delegates directories to session overflow menu and settings ho
   expect(sidebarSource).not.toContain('AcpSidebarToolsPanel')
   expect(sidebarSource).toContain("id: 'directories'")
   expect(sidebarSource).toContain('AcpSessionDirectoriesDialog')
+  expect(sidebarSource).toContain('SidebarPager')
+  expect(sidebarSource).toContain('pagedRowsForProject')
 
   const settingsSource = readFileSync(resolve(root, 'components/settings/AcpAgentsPanel.vue'), 'utf8')
   expect(settingsSource).toContain('AcpAgentRuntimeCards')

@@ -175,6 +175,10 @@ impl AcpClient {
                 cross_workspace = true;
             }
             let mut listed = ExternalAgentIndexedSession::from(session);
+            if let Some(state) = row_state(row) {
+                listed.state = Some(state);
+                listed.state_source = Some("acp".to_owned());
+            }
             if caps.archive {
                 let archived = match row["archived"].as_bool() {
                     Some(archived) => archived,
@@ -645,6 +649,26 @@ pub(super) fn workspace_row(row: &Value, cwd: &Path) -> Option<ExternalAgentSess
     Some(session)
 }
 
+pub(super) fn row_state(row: &Value) -> Option<String> {
+    let raw = bounded_string(&row["state"], 64)
+        .or_else(|| bounded_string(&row["status"], 64))
+        .or_else(|| bounded_string(&row["_meta"]["jetbrains"]["air"]["state"], 64))
+        .or_else(|| bounded_string(&row["_meta"]["state"], 64))
+        .or_else(|| bounded_string(&row["_meta"]["status"], 64))?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = match trimmed.to_ascii_lowercase().as_str() {
+        "running" | "in_progress" | "in-progress" | "busy" | "active" => "running",
+        "requires_action" | "requires-action" | "awaiting_interaction" | "awaiting-interaction"
+        | "waiting" | "needs_input" | "needs-input" => "requires_action",
+        "failed" | "error" | "errored" => "failed",
+        _ => return Some(trimmed.to_owned()),
+    };
+    Some(normalized.to_owned())
+}
+
 pub(super) fn next_cursor(response: &Value) -> Option<String> {
     response["nextCursor"]
         .as_str()
@@ -667,4 +691,58 @@ pub(in crate::session::manager::external_agent) fn bounded_string(
     let value = value.as_str()?;
     (!value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control))
         .then(|| value.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn any_workspace_row_parses_and_filters_additional_directories() {
+        let row = json!({
+            "sessionId": "sess-1",
+            "cwd": "/repo/main",
+            "title": "Workspace test",
+            "updatedAt": "2026-11-30T00:00:00Z",
+            "additionalDirectories": [
+                "/repo/main",
+                "relative/path",
+                "/repo/shared",
+                "/repo/shared",
+                "/repo/docs"
+            ]
+        });
+        let info = any_workspace_row(&row).expect("valid row");
+        assert_eq!(info.native_id, "sess-1");
+        assert_eq!(
+            info.additional_directories,
+            vec![PathBuf::from("/repo/shared"), PathBuf::from("/repo/docs")]
+        );
+    }
+
+    #[test]
+    fn row_state_parses_acp_fields_with_priority_and_normalization() {
+        assert_eq!(
+            row_state(&json!({ "state": "in_progress", "status": "idle" })).as_deref(),
+            Some("running")
+        );
+        assert_eq!(
+            row_state(&json!({ "status": "error" })).as_deref(),
+            Some("failed")
+        );
+        assert_eq!(
+            row_state(&json!({ "_meta": { "jetbrains": { "air": { "state": "requires_action" } } } }))
+                .as_deref(),
+            Some("requires_action")
+        );
+        assert_eq!(
+            row_state(&json!({ "_meta": { "status": "awaiting_interaction" } })).as_deref(),
+            Some("requires_action")
+        );
+        assert_eq!(
+            row_state(&json!({ "sessionId": "s1", "cwd": "/repo" })),
+            None
+        );
+    }
 }

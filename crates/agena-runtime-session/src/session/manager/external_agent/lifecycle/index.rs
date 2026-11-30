@@ -181,10 +181,17 @@ impl SessionManager {
                 .await
             {
                 Ok(control_plane::ControlListOutcome::Page {
-                    sessions,
+                    mut sessions,
                     next_cursor,
                     capabilities,
                 }) => {
+                    self.enrich_indexed_sessions_with_local_views(
+                        workspace,
+                        &agent,
+                        &cwd,
+                        &mut sessions,
+                    )
+                    .await;
                     return Ok(ExternalAgentWorkspaceResult::IndexPage {
                         sessions,
                         next_cursor,
@@ -243,14 +250,23 @@ impl SessionManager {
                         .await?
                     {
                         control_plane::ControlListOutcome::Page {
-                            sessions,
+                            mut sessions,
                             next_cursor,
                             capabilities,
-                        } => Ok(ExternalAgentWorkspaceResult::IndexPage {
-                            sessions,
-                            next_cursor,
-                            capabilities,
-                        }),
+                        } => {
+                            self.enrich_indexed_sessions_with_local_views(
+                                workspace,
+                                &agent,
+                                &cwd,
+                                &mut sessions,
+                            )
+                            .await;
+                            Ok(ExternalAgentWorkspaceResult::IndexPage {
+                                sessions,
+                                next_cursor,
+                                capabilities,
+                            })
+                        }
                         control_plane::ControlListOutcome::NeedsAirIndexFallback => {
                             Err(unsupported_index())
                         }
@@ -262,9 +278,16 @@ impl SessionManager {
                 if archived != ExternalAgentArchiveFilter::Unarchived && !capabilities.archive {
                     return Err(unsupported_index());
                 }
-                let (sessions, next_cursor) = client
+                let (mut sessions, next_cursor) = client
                     .list_indexed(&cwd, cursor.as_deref(), archived, &cancel)
                     .await?;
+                self.enrich_indexed_sessions_with_local_views(
+                    workspace,
+                    &agent,
+                    &cwd,
+                    &mut sessions,
+                )
+                .await;
                 Ok(ExternalAgentWorkspaceResult::IndexPage {
                     sessions,
                     next_cursor,
@@ -343,7 +366,14 @@ impl SessionManager {
             let outcome = async {
                 match action {
                     Action::BatchGet { native_ids, .. } if capabilities.batch_get => {
-                        let sessions = client.batch_indexed(&cwd, &native_ids, &cancel).await?;
+                        let mut sessions = client.batch_indexed(&cwd, &native_ids, &cancel).await?;
+                        self.enrich_indexed_sessions_with_local_views(
+                            workspace,
+                            &agent,
+                            &cwd,
+                            &mut sessions,
+                        )
+                        .await;
                         Ok(ExternalAgentWorkspaceResult::Batch { sessions })
                     }
                     Action::SetArchived {
@@ -658,6 +688,73 @@ impl SessionManager {
         }
         outcome
     }
+
+    async fn enrich_indexed_sessions_with_local_views(
+        &self,
+        workspace: i64,
+        agent: &ExternalAgent,
+        cwd: &Path,
+        sessions: &mut [agena_domain::ExternalAgentIndexedSession],
+    ) {
+        if sessions.is_empty() {
+            return;
+        }
+        let local_views = match self
+            .kernel_runtime
+            .acp_workspace_view_states(workspace, agent.clone(), cwd)
+            .await
+        {
+            Ok(views) => views,
+            Err(error) => {
+                tracing::debug!(%error, "could not read local ACP view states for workspace");
+                return;
+            }
+        };
+        apply_local_view_states(sessions, &local_views);
+    }
+}
+
+fn is_passive_acp_state(state: Option<&str>) -> bool {
+    match state.map(str::trim) {
+        None | Some("") => true,
+        Some(value) => matches!(
+            value.to_ascii_lowercase().as_str(),
+            "idle" | "ready" | "open" | "unknown" | "completed" | "end_turn"
+        ),
+    }
+}
+
+fn local_view_state_label(view: agena_storage_sqlite::AcpLocalViewState) -> Option<&'static str> {
+    use agena_domain::SessionStateKind;
+    match view.processing_state {
+        SessionStateKind::AwaitingInteraction => Some("requires_action"),
+        SessionStateKind::Running | SessionStateKind::Creating => Some("running"),
+        SessionStateKind::Failed => Some("failed"),
+        SessionStateKind::Ready
+            if view.running_executions > 0 || view.queued_executions > 0 =>
+        {
+            Some("running")
+        }
+        SessionStateKind::Ready => None,
+    }
+}
+
+fn apply_local_view_states(
+    sessions: &mut [agena_domain::ExternalAgentIndexedSession],
+    local_views: &std::collections::HashMap<String, agena_storage_sqlite::AcpLocalViewState>,
+) {
+    for row in sessions {
+        let Some(view) = local_views.get(&row.session.native_id).copied() else {
+            continue;
+        };
+        row.session_id = Some(view.session_id.get());
+        if is_passive_acp_state(row.state.as_deref())
+            && let Some(local_state) = local_view_state_label(view)
+        {
+            row.state = Some(local_state.to_owned());
+            row.state_source = Some("local".to_owned());
+        }
+    }
 }
 
 enum WorkspaceNativeMutation {
@@ -671,4 +768,110 @@ fn unsupported_index() -> AppError {
 
 fn invalid_index_id(value: &str) -> bool {
     value.trim() != value || invalid_native_string(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use agena_domain::{ExternalAgentIndexedSession, ExternalAgentSessionInfo, SessionStateKind};
+    use agena_storage::kernel::SessionId;
+    use agena_storage_sqlite::AcpLocalViewState;
+
+    use super::*;
+
+    fn row(native_id: &str, state: Option<&str>) -> ExternalAgentIndexedSession {
+        let mut entry = ExternalAgentIndexedSession::from(ExternalAgentSessionInfo {
+            native_id: native_id.to_owned(),
+            cwd: PathBuf::from("/repo"),
+            title: Some(native_id.to_owned()),
+            updated_at: None,
+            additional_directories: Vec::new(),
+        });
+        entry.state = state.map(str::to_owned);
+        entry.state_source = state.map(|_| "acp".to_owned());
+        entry
+    }
+
+    #[test]
+    fn apply_local_view_states_prefers_acp_state_and_falls_back_to_local_storage() {
+        let mut sessions = vec![
+            row("acp-running", Some("running")),
+            row("acp-none-local-failed", None),
+            row("acp-idle-local-waiting", Some("idle")),
+            row("acp-none-local-queued", None),
+            row("acp-none-local-ready", None),
+        ];
+        let mut views = HashMap::new();
+        views.insert(
+            "acp-running".to_owned(),
+            AcpLocalViewState {
+                session_id: SessionId::try_from(100).unwrap(),
+                processing_state: SessionStateKind::Failed,
+                running_executions: 0,
+                queued_executions: 0,
+            },
+        );
+        views.insert(
+            "acp-none-local-failed".to_owned(),
+            AcpLocalViewState {
+                session_id: SessionId::try_from(101).unwrap(),
+                processing_state: SessionStateKind::Failed,
+                running_executions: 0,
+                queued_executions: 0,
+            },
+        );
+        views.insert(
+            "acp-idle-local-waiting".to_owned(),
+            AcpLocalViewState {
+                session_id: SessionId::try_from(102).unwrap(),
+                processing_state: SessionStateKind::AwaitingInteraction,
+                running_executions: 1,
+                queued_executions: 0,
+            },
+        );
+        views.insert(
+            "acp-none-local-queued".to_owned(),
+            AcpLocalViewState {
+                session_id: SessionId::try_from(103).unwrap(),
+                processing_state: SessionStateKind::Ready,
+                running_executions: 0,
+                queued_executions: 1,
+            },
+        );
+        views.insert(
+            "acp-none-local-ready".to_owned(),
+            AcpLocalViewState {
+                session_id: SessionId::try_from(104).unwrap(),
+                processing_state: SessionStateKind::Ready,
+                running_executions: 0,
+                queued_executions: 0,
+            },
+        );
+
+        apply_local_view_states(&mut sessions, &views);
+
+        // ACP active state wins over local state, while session_id is still hydrated.
+        assert_eq!(sessions[0].session_id, Some(100));
+        assert_eq!(sessions[0].state.as_deref(), Some("running"));
+        assert_eq!(sessions[0].state_source.as_deref(), Some("acp"));
+
+        // Local fallback fills missing/idle ACP states.
+        assert_eq!(sessions[1].session_id, Some(101));
+        assert_eq!(sessions[1].state.as_deref(), Some("failed"));
+        assert_eq!(sessions[1].state_source.as_deref(), Some("local"));
+
+        assert_eq!(sessions[2].session_id, Some(102));
+        assert_eq!(sessions[2].state.as_deref(), Some("requires_action"));
+        assert_eq!(sessions[2].state_source.as_deref(), Some("local"));
+
+        assert_eq!(sessions[3].session_id, Some(103));
+        assert_eq!(sessions[3].state.as_deref(), Some("running"));
+        assert_eq!(sessions[3].state_source.as_deref(), Some("local"));
+
+        // Idle local session keeps state None (still links session_id).
+        assert_eq!(sessions[4].session_id, Some(104));
+        assert_eq!(sessions[4].state, None);
+        assert_eq!(sessions[4].state_source, None);
+    }
 }

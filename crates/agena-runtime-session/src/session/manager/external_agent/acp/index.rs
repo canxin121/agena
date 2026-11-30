@@ -4,7 +4,7 @@ use agena_domain::{
     ExternalAgentArchiveFilter, ExternalAgentIndexCapabilities, ExternalAgentIndexedSession,
 };
 
-use super::lifecycle::{next_cursor, session_rows, workspace_row};
+use super::lifecycle::{next_cursor, row_state, session_rows, workspace_row};
 use super::*;
 
 pub(super) const CHANGES_METHOD: &str = "_session/list/changes";
@@ -63,10 +63,14 @@ fn changed_subscription(params: &Value, cwd: &Path) -> Option<String> {
 fn index_row(row: &Value, cwd: &Path) -> Option<ExternalAgentIndexedSession> {
     let session = workspace_row(row, cwd)?;
     let air = &row["_meta"]["jetbrains"]["air"];
+    let state = row_state(row).or_else(|| bounded_string(&air["state"], 64));
+    let state_source = state.as_ref().map(|_| "acp".to_owned());
     Some(ExternalAgentIndexedSession {
         session,
+        session_id: None,
         archived: air["archived"].as_bool(),
-        state: bounded_string(&air["state"], 64),
+        state,
+        state_source,
         model: bounded_string(&air["model"], 512),
         last_prompt_at: bounded_string(&air["lastPromptAt"], 128),
     })

@@ -146,8 +146,12 @@ pub struct ExternalAgentSessionInfo {
 pub struct ExternalAgentIndexedSession {
     #[serde(flatten)]
     pub session: ExternalAgentSessionInfo,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<i64>,
     pub archived: Option<bool>,
     pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_source: Option<String>,
     pub model: Option<String>,
     pub last_prompt_at: Option<String>,
 }
@@ -156,8 +160,10 @@ impl From<ExternalAgentSessionInfo> for ExternalAgentIndexedSession {
     fn from(session: ExternalAgentSessionInfo) -> Self {
         Self {
             session,
+            session_id: None,
             archived: None,
             state: None,
+            state_source: None,
             model: None,
             last_prompt_at: None,
         }

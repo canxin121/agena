@@ -1,13 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import {
-  RiArchiveLine,
-  RiDeleteBinLine,
-  RiInboxArchiveLine,
-  RiInboxUnarchiveLine,
-  RiLoader4Line,
-} from '@remixicon/vue'
+import { RiArchiveLine, RiDeleteBinLine, RiInboxArchiveLine, RiInboxUnarchiveLine, RiLoader4Line } from '@remixicon/vue'
 
 import ConfirmPopover from '@/components/ui/ConfirmPopover.vue'
 import IconButton from '@/components/ui/IconButton.vue'
@@ -15,7 +9,7 @@ import InlineNameEditor from '@/components/ui/InlineNameEditor.vue'
 import ListItemOverflowActionButton from '@/components/ui/ListItemOverflowActionButton.vue'
 import SidebarListItem from '@/components/ui/SidebarListItem.vue'
 import { formatTime } from '@/features/sessions/model/labels'
-import { acpSessionStatusDot, type AcpConversationRow } from './acpSidebarModel'
+import { acpSessionStatusDot, isAcpRowBusyState, type AcpConversationRow } from './acpSidebarModel'
 
 const { t } = useI18n()
 
@@ -56,7 +50,7 @@ const emit = defineEmits<{
 
 const statusMeta = computed(() => acpSessionStatusDot(props.row.state))
 const isInlineRename = computed(() => props.renaming && !props.uiIsCompactLayout)
-const isBusyState = computed(() => props.row.state === 'running' || props.row.state === 'requires_action')
+const isBusyState = computed(() => isAcpRowBusyState(props.row.state))
 
 const canQuickArchive = computed(() => {
   if (!props.row.nativeId || !props.row.capabilities?.archive) return false
@@ -102,11 +96,7 @@ function handleKeyboardRename(event: Event) {
     @contextmenu="handleContextMenu"
   >
     <template #icon>
-      <RiLoader4Line
-        v-if="opening"
-        class="h-3.5 w-3.5 flex-shrink-0 animate-spin text-primary"
-        aria-hidden="true"
-      />
+      <RiLoader4Line v-if="opening" class="h-3.5 w-3.5 flex-shrink-0 animate-spin text-primary" aria-hidden="true" />
       <span
         v-else-if="statusMeta.dotClass"
         class="inline-flex h-1.5 w-1.5 rounded-full flex-shrink-0"
@@ -129,10 +119,7 @@ function handleKeyboardRename(event: Event) {
           </span>
         </div>
 
-        <span
-          v-if="row.updatedAtMs > 0"
-          class="ml-auto font-mono text-[10px] text-muted-foreground/60 flex-shrink-0"
-        >
+        <span v-if="row.updatedAtMs > 0" class="ml-auto font-mono text-[10px] text-muted-foreground/60 flex-shrink-0">
           {{ formatTime(row.updatedAtMs) }}
         </span>
       </template>
@@ -176,8 +163,20 @@ function handleKeyboardRename(event: Event) {
 
         <ConfirmPopover
           v-if="!uiIsCompactLayout && canQuickDelete"
-          :title="String(t(row.kind === 'draft' ? 'chat.sidebar.sessionActions.delete.confirmTitle' : 'chat.nativeAgent.delete'))"
-          :description="String(t(row.kind === 'draft' ? 'chat.sidebar.sessionActions.delete.confirmDescription' : 'chat.nativeAgent.deleteDescription'))"
+          :title="
+            String(
+              t(row.kind === 'draft' ? 'chat.sidebar.sessionActions.delete.confirmTitle' : 'chat.nativeAgent.delete'),
+            )
+          "
+          :description="
+            String(
+              t(
+                row.kind === 'draft'
+                  ? 'chat.sidebar.sessionActions.delete.confirmDescription'
+                  : 'chat.nativeAgent.deleteDescription',
+              ),
+            )
+          "
           :confirm-text="String(t('common.delete'))"
           :cancel-text="String(t('common.cancel'))"
           variant="destructive"

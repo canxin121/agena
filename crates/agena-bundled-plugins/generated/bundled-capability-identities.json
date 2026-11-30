@@ -2,9 +2,9 @@
   "schema_version": 3,
   "snapshot_date": "2026-07-27",
   "counts": {
-    "plugins": 31,
-    "tools": 219,
-    "bundled_commands": 50
+    "plugins": 32,
+    "tools": 237,
+    "bundled_commands": 52
   },
   "plugins": [
     {
@@ -1774,6 +1774,18 @@
       "version": "0.1.0",
       "tools": [
         {
+          "canonical_name": "agena.mcp.apps.call",
+          "conditional": "runtime:mcp-manager",
+          "tags": [
+            "execute",
+            "mcp",
+            "mutate"
+          ],
+          "definition_identity": "2d9a1cce5be07eb8104c30576b9e3b46e9e33ac28a72567d377bc926236c43f6",
+          "input_schema_sha256": "ce9f5909834607999da7b5ea25d7e26c4e2cdbac79ac4cd971f3b8e8c408680e",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
           "canonical_name": "agena.mcp.connections.auth.cancel",
           "conditional": "runtime:mcp-manager",
           "tags": [
@@ -1989,6 +2001,19 @@
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
+          "canonical_name": "agena.mcp.resources.directory.list",
+          "conditional": "runtime:mcp-manager",
+          "tags": [
+            "query",
+            "mcp",
+            "discovery",
+            "read_only"
+          ],
+          "definition_identity": "d5ed9bf3d2d257230f033e2d6f30be5e3f65dde782859b0dfec215f28c28a066",
+          "input_schema_sha256": "619a1a532f030fb862164eca0bc41179d4d21794e8915c86d2b809f53bdd16ef",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
           "canonical_name": "agena.mcp.resources.list",
           "conditional": "runtime:mcp-manager",
           "tags": [
@@ -2027,6 +2052,31 @@
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
+          "canonical_name": "agena.mcp.skills.list",
+          "conditional": "runtime:mcp-manager",
+          "tags": [
+            "query",
+            "mcp",
+            "discovery",
+            "read_only"
+          ],
+          "definition_identity": "57a2d7d1c308ffe337aee143fc311f70bc12c10ce30d398266bc38aecc68fdc9",
+          "input_schema_sha256": "7fda20ca978baa26eaf08f15805b2969dd41a99844e1f851afad9c2c2d5d323f",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.mcp.skills.read",
+          "conditional": "runtime:mcp-manager",
+          "tags": [
+            "query",
+            "mcp",
+            "read_only"
+          ],
+          "definition_identity": "05ddc58a08aac5a19ab1ab68b651496ab2431b881450005d23ed93a9a59ab8a8",
+          "input_schema_sha256": "109d3909fdf880e498b38c028d179698342d69d73fb40b2bdae63e414bcee73e",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
           "canonical_name": "agena.mcp.tools.call",
           "conditional": "runtime:mcp-manager",
           "tags": [
@@ -2034,7 +2084,7 @@
             "mcp",
             "mutate"
           ],
-          "definition_identity": "db0ec3871ccd2f6cc26b6eb59cf321405312bd55dddd3a85c9d9b2f5bfc5f1dd",
+          "definition_identity": "c9cfbc1865ddb1e081c9ddb0523b2baa17e82aab6ad1fbd52813f66a8fe4705d",
           "input_schema_sha256": "ae4d001d0cb18d1cb77770923e997c3cb254f1031b77cfca61d491723ad6593c",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
@@ -2047,14 +2097,15 @@
             "discovery",
             "read_only"
           ],
-          "definition_identity": "088bb230fc259bb17b1ad6c0eade83428963ed56205fe3a0a614cab001a5c842",
-          "input_schema_sha256": "126aedaff91daea0040a17c7a9d44967a97b8d6ac0a7b40b92edc619c3d9e246",
+          "definition_identity": "21d81524e5a676bdbf38759234cf144f21d1f2ffc4fd853192346ca46f80f631",
+          "input_schema_sha256": "73f05db9b236344da451159a3ec87ddea046d98a4e115ee482ebd1747a2c3630",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         }
       ],
       "hooks": [
         "init",
         "tool.invoke",
+        "tool.invoke.stream",
         "tool.definition"
       ],
       "conditional": "runtime:mcp-manager"
@@ -2813,6 +2864,161 @@
       "conditional": null
     },
     {
+      "id": "agena.team",
+      "version": "0.1.0",
+      "tools": [
+        {
+          "canonical_name": "agena.team.assign",
+          "conditional": null,
+          "tags": [
+            "agent"
+          ],
+          "definition_identity": "8b207496516c809d3c54dfded3a0339289ad0dd7a234313a8f8ad2db3215af45",
+          "input_schema_sha256": "678b8aebc1e1202c0fd385743c781cc73ee7ffd614e594973c05e188b3ef6c3e",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.broadcast",
+          "conditional": null,
+          "tags": [
+            "agent"
+          ],
+          "definition_identity": "f4a06765222f283c1ad7eca3d17ad50652cf88778461c3d05c5f7b3d45a92b2e",
+          "input_schema_sha256": "597d043deb17d1e7098c0cfe9ca9d1a2e3b5a067677ed948076698ea1d7c4a85",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.create",
+          "conditional": null,
+          "tags": [
+            "agent"
+          ],
+          "definition_identity": "9e470450de4b18bf6e49a7bbdc2e37657d92d2d1868507092bad8aa204263a96",
+          "input_schema_sha256": "193d99b2a01c4864bb8bd46c212b944b4a008c4916c5ea13780a625273524cc7",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.message",
+          "conditional": null,
+          "tags": [
+            "agent"
+          ],
+          "definition_identity": "fe790bc5351d3511b3218ac96b6e640d821390c251f248bb264df07494837519",
+          "input_schema_sha256": "cad135b99f6b2bc16f86737f4cb5760747d7aff591557cdd2c38264a98eb416c",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.shutdown",
+          "conditional": null,
+          "tags": [
+            "agent"
+          ],
+          "definition_identity": "736e2fe1b219a950d974e061765d78194dd8814a6811d97e9a697588dc4238f2",
+          "input_schema_sha256": "85f78921608e270c708fc597b71b556ebce45d3a53eb2fa2f3fa00b42ae109ad",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.spawn",
+          "conditional": null,
+          "tags": [
+            "agent"
+          ],
+          "definition_identity": "2d1fafad429f2cf1e050ec1a3946175d7a6dbb71461faa3d693e3f03b72b3bcf",
+          "input_schema_sha256": "8dff8acc28178f543d014e228df838dfb46cdc6f66b8e853f27fd834bb597dde",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.status",
+          "conditional": null,
+          "tags": [
+            "agent",
+            "read_only"
+          ],
+          "definition_identity": "9cdbd98c4102bb96b3228821a593d5d9c66b95374cd3e05e56a802a991593ef0",
+          "input_schema_sha256": "985f1135dde71248f5567878ffc3e09c764d86a3950694ad76e462e38d5f6da8",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.task_claim",
+          "conditional": null,
+          "tags": [
+            "agent"
+          ],
+          "definition_identity": "4cc797a587f9924a87be0d016b2972411b0abdb9f21b8de364feb627ed91865f",
+          "input_schema_sha256": "04f9c06875b824319efdd72115793e00d9b747b95516f945e237fb37cfebe59d",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.task_create",
+          "conditional": null,
+          "tags": [
+            "agent"
+          ],
+          "definition_identity": "ca855fbd50f2221abd8272443a19838dc1222461089562c337a15e1e890772d3",
+          "input_schema_sha256": "80f2e90b21c2fbc1448f9a7586f4d1762744e57421c4986b3d61f89573034ccf",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.task_update",
+          "conditional": null,
+          "tags": [
+            "agent"
+          ],
+          "definition_identity": "b91057f908a85a6ebe07eccb88407c2996ac6dbe2597535a29cfb2d097b437f9",
+          "input_schema_sha256": "ebe7fd18d843984a5b9b1e4295828fbb6aaa781056413d56a33c2792c4bbeb56",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.wait",
+          "conditional": null,
+          "tags": [
+            "agent"
+          ],
+          "definition_identity": "285a22d983687e27bffd762668b73c421c70b789d659571a4352d95237f66987",
+          "input_schema_sha256": "6bbfd1ad3516e637142c41b76a30162042908ed87bebbd86d5bc6cf11010364a",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.worktree_diff",
+          "conditional": null,
+          "tags": [
+            "agent",
+            "read_only"
+          ],
+          "definition_identity": "6bf45fa4b2ccde90223838ab8c17cf8528ee321562e8c938a24de9430111f7cf",
+          "input_schema_sha256": "d6786517923b4e77a4f667d598b8a727d2c23371fff4312cc43b8af248ae91f9",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.worktree_discard",
+          "conditional": null,
+          "tags": [
+            "agent",
+            "mutate"
+          ],
+          "definition_identity": "6a0db9a67cfb3a2c684ee50e56f53058d198a815d024835a2056b1d85241935f",
+          "input_schema_sha256": "fe346f0a20f48121952eb5d6a0a024817f181683dad71ba4b5c5ee68729b58c9",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.team.worktree_integrate",
+          "conditional": null,
+          "tags": [
+            "agent",
+            "mutate"
+          ],
+          "definition_identity": "7aba43e68aaec6b8962b2f5a523dda8616c49e7a4576b81996370d65d69d406a",
+          "input_schema_sha256": "2becd439054d4c146d3ee5dbf99d1ff6822f90a3b66ccb7ea2c0c35ada63f1e1",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        }
+      ],
+      "hooks": [
+        "init",
+        "tool.invoke"
+      ],
+      "conditional": null
+    },
+    {
       "id": "agena.telegram",
       "version": "0.1.0",
       "tools": [],
@@ -3050,6 +3256,14 @@
       ]
     },
     {
+      "name": "dirs",
+      "content_sha256": "7753718ca488e9d9faaa5dcd5d4cb02d379d0c1a9d3b8211a0c1ccdccc7cf521",
+      "aliases": [
+        "add-dir",
+        "working-dirs"
+      ]
+    },
+    {
       "name": "editor",
       "content_sha256": "a550b743543c1e9d5a226ab6a468d01904f008574a9da09144248057d5240957",
       "aliases": [
@@ -3222,6 +3436,13 @@
       "name": "sync_chats",
       "content_sha256": "fee97889fbd7edb53d09b78d426b86f36e80bcc90b43c31cd4b8ecb956a07e85",
       "aliases": []
+    },
+    {
+      "name": "team",
+      "content_sha256": "000412f51f8ea53c7590d7ce8e0ea0c89c6a1a58991ad61d4a139c7d57e8b160",
+      "aliases": [
+        "teams"
+      ]
     },
     {
       "name": "timeline",

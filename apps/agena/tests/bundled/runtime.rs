@@ -22,6 +22,10 @@ pub(super) const CASES: &[(&str, fn() -> TestResult)] = &[
         agent_runs_messages_follows_up_and_cancels_a_real_child,
     ),
     (
+        "agena.team",
+        team_coordinates_members_tasks_messaging_and_survives_restart,
+    ),
+    (
         "agena.cron",
         cron_persists_edits_and_delivers_a_real_scheduled_wake,
     ),

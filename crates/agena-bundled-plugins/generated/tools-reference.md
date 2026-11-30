@@ -2,7 +2,7 @@
 
 > Generated from the bundled plugin manifests. Regenerate with the `generate_tools_reference` Cargo example or `agena inspect --tools-reference`.
 
-The compiled catalog contains **31 plugins and 219 execution tools**. Open a plugin to browse its declarations and tools. Each tool lists its canonical ID, applicable session types, and declared input and output contracts.
+The compiled catalog contains **32 plugins and 237 execution tools**. Open a plugin to browse its declarations and tools. Each tool lists its canonical ID, applicable session types, and declared input and output contracts.
 
 For a running instance, use `agena plugin status` and `agena plugin inspect <plugin-id>`. Within a session, `plugins_list` and `tools_list` discover its live catalog. Pass the tool ID to `tools_help` before using `tools_call`. Output schemas describe the business payload. Some tools also return text, metadata, or attachments through the tool protocol.
 
@@ -15,7 +15,7 @@ For a running instance, use `agena plugin status` and `agena plugin inspect <plu
 | [`agena.browser`](#plugin-agena.browser) | Browser | 21 | 0 | Interact with managed Chrome pages and workspace previews. |
 | [`agena.chatgpt`](#plugin-agena.chatgpt) | OpenAI | 27 | 0 | Model-based tools default to the current session model. Use an OpenAI model that supports the requested operation; if the current model is from another vendor or lacks that capability, explicitly pass model. Uses the current session’s provider connection. OpenAI cloud inference, files, knowledge stores, images, audio, realtime voice, batches and agent APIs. Inputs leave this computer; no local execution fallback. |
 | [`agena.claude`](#plugin-agena.claude) | Claude | 15 | 0 | Model-based tools default to the current session model. Use an Anthropic Claude model that supports the requested operation; if the current model is from another vendor or lacks that capability, explicitly pass model. Uses the current session’s provider connection. Anthropic cloud inference, search, code execution, files, Skills, batches and managed-agent APIs. Inputs leave this computer; no local execution fallback. |
-| [`agena.commands`](#plugin-agena.commands) | Commands | 0 | 41 | Declare the built-in slash commands shared by Agena clients. |
+| [`agena.commands`](#plugin-agena.commands) | Commands | 0 | 43 | Declare the built-in slash commands shared by Agena clients. |
 | [`agena.companion`](#plugin-agena.companion) | Companion | 1 | 0 | Memory settings and reminders. |
 | [`agena.cron`](#plugin-agena.cron) | Scheduled Tasks | 7 | 0 | Cron-style and one-shot wakeup scheduling tools. |
 | [`agena.desktop`](#plugin-agena.desktop) | Desktop | 3 | 0 | Inspect and control allowed application windows on Windows, Linux, and macOS with Cua Driver. |
@@ -26,7 +26,7 @@ For a running instance, use `agena plugin status` and `agena plugin inspect <plu
 | [`agena.inline_ui`](#plugin-agena.inline_ui) | Interactive UI | 4 | 0 | Inline Generative UI: composable, stateful interfaces and live work updates inside answers. guide() teaches the complete core workflow; use sections only for advanced references. prepare/read/update. |
 | [`agena.interaction`](#plugin-agena.interaction) | User Input | 2 | 0 | User interaction tools. |
 | [`agena.lsp`](#plugin-agena.lsp) | Language Servers | 10 | 0 | Manage language servers and query code through LSP. |
-| [`agena.mcp`](#plugin-agena.mcp) | MCP Connections | 24 | 0 | MCP discovery and bridge tools. |
+| [`agena.mcp`](#plugin-agena.mcp) | MCP Connections | 28 | 0 | MCP discovery and bridge tools. |
 | [`agena.memory`](#plugin-agena.memory) | Memory | 5 | 0 | Persistent memory with searchable retrieval and write tools. |
 | [`agena.notifications`](#plugin-agena.notifications) | Notifications | 0 | 0 | AI completion, question and approval notifications for browsers and terminals, with terminal window titles. |
 | [`agena.plan`](#plugin-agena.plan) | Plans | 6 | 0 | Plan orchestration and plan-autorun tools. |
@@ -37,6 +37,7 @@ For a running instance, use `agena plugin status` and `agena plugin inspect <plu
 | [`agena.shell`](#plugin-agena.shell) | Terminal | 11 | 0 | Shell commands: exec waits, spawn runs in background, watch monitors output events, open provides an interactive terminal/PTY; shared wait, logs and lifecycle controls manage them. |
 | [`agena.skills`](#plugin-agena.skills) | Skills | 12 | 0 | Discover, install, author, and manage complete Agent Skills packages. |
 | [`agena.slack`](#plugin-agena.slack) | Slack | 0 | 0 | Receive signed Slack message events and reply using the Slack Bot API. |
+| [`agena.team`](#plugin-agena.team) | Agent Teams | 14 | 0 | Native multi-agent team coordination and shared task board. |
 | [`agena.telegram`](#plugin-agena.telegram) | Telegram | 0 | 9 | Telegram channel adapter: direct chats, groups and channels over the official Bot API. |
 | [`agena.tool_script`](#plugin-agena.tool_script) | Tool Scripting | 1 | 0 | Compose session tools in a JavaScript program. |
 | [`agena.web`](#plugin-agena.web) | Web | 6 | 0 | Web search, fetch and crawl with a local index and optional page rendering. |
@@ -13249,6 +13250,8 @@ Declare the built-in slash commands shared by Agena clients.
 | `plan` | `/plan`, `/plan-view`, `/show-plan` | Project, Bot |  |
 | `side` | `/side`, `/aside` | Project, Bot |  |
 | `btw` | `/btw` | Project, Bot |  |
+| `dirs` | `/dirs`, `/add-dir`, `/working-dirs` | Project |  |
+| `team` | `/team`, `/teams` | Project, Bot |  |
 
 <a id="plugin-agena.companion"></a>
 
@@ -24474,7 +24477,7 @@ List file symbols or search workspace symbols.
 
 **MCP Connections**
 
-**Version** `0.1.0` · **Tools** 24 · **Authors** canxin121 · **Tags** `mcp` `network` · **Condition** `runtime:mcp-manager`
+**Version** `0.1.0` · **Tools** 28 · **Authors** canxin121 · **Tags** `mcp` `network` · **Condition** `runtime:mcp-manager`
 
 MCP discovery and bridge tools.
 
@@ -24484,6 +24487,7 @@ MCP discovery and bridge tools.
 
 | Tool | Sessions | Summary |
 | --- | --- | --- |
+| [`apps.call`](#tool-agena.mcp.apps.call) | Project, Bot | Call a tool published by an open MCP App in this session. |
 | [`connections.auth.cancel`](#tool-agena.mcp.connections.auth.cancel) | Project, Bot | Cancel the pending OAuth flow for this connection. |
 | [`connections.auth.complete`](#tool-agena.mcp.connections.auth.complete) | Project, Bot | Finish a pending OAuth sign-in using the exact returned callback URL. |
 | [`connections.auth.logout`](#tool-agena.mcp.connections.auth.logout) | Project, Bot | Remove stored OAuth credentials while preserving any bearer credential. |
@@ -24503,9 +24507,12 @@ MCP discovery and bridge tools.
 | [`connections.update`](#tool-agena.mcp.connections.update) | Project, Bot | Replace connection configuration using its revision; explicitly preserve returned secret paths. |
 | [`prompts.get`](#tool-agena.mcp.prompts.get) | Project, Bot | Fetch one MCP prompt template. |
 | [`prompts.list`](#tool-agena.mcp.prompts.list) | Project, Bot | List MCP prompt templates from one server. |
+| [`resources.directory.list`](#tool-agena.mcp.resources.directory.list) | Project, Bot | List direct children of a resource directory on an MCP server with Skills directory support. |
 | [`resources.list`](#tool-agena.mcp.resources.list) | Project, Bot | List MCP resources from one server. |
 | [`resources.read`](#tool-agena.mcp.resources.read) | Project, Bot | Read one MCP resource by URI. |
 | [`resources.templates.list`](#tool-agena.mcp.resources.templates.list) | Project, Bot | List MCP resource templates from one server. |
+| [`skills.list`](#tool-agena.mcp.skills.list) | Project, Bot | Discover Agent Skills published by one MCP server, without downloading their files. |
+| [`skills.read`](#tool-agena.mcp.skills.read) | Project, Bot | Read an MCP skill document or supporting file after user approval, verifying metadata and any published digest. |
 | [`tools.call`](#tool-agena.mcp.tools.call) | Project, Bot | Call one discovered MCP tool. |
 | [`tools.search`](#tool-agena.mcp.tools.search) | Project, Bot | Search the current MCP tool index without expanding all schemas. |
 
@@ -24579,6 +24586,102 @@ Runtime settings and named server definitions for the agena.mcp bridge.
 | --- | --- | --- |
 | `init` | `init` | Initialize MCP connections |
 | `tool.definition` | `tool_definition_patch` | Clarify MCP tool documentation |
+
+<a id="tool-agena.mcp.apps.call"></a>
+
+### apps.call
+
+**Tool ID** `agena.mcp.apps.call`
+
+Call a tool published by an open MCP App in this session.
+
+**Tags** `execute` `mcp` `mutate`
+
+**Output delivery** `buffered` · **Sessions** Project, Bot
+
+#### Input parameters
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `target` | `string` | Yes | — |  |
+| `arguments` | `object` | No | `{}` |  |
+
+<details>
+<summary>Input JSON Schema</summary>
+
+```json
+{
+  "required": [
+    "target"
+  ],
+  "additionalProperties": false,
+  "type": "object",
+  "properties": {
+    "target": {
+      "type": "string",
+      "x-agena-order": "000000",
+      "x-agena-non-empty": true,
+      "minLength": 1,
+      "not": {
+        "type": "string",
+        "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+      }
+    },
+    "arguments": {
+      "type": "object",
+      "additionalProperties": true,
+      "default": {},
+      "properties": {},
+      "x-agena-order": "000001"
+    }
+  },
+  "not": {
+    "anyOf": [
+      {
+        "not": {
+          "type": "object",
+          "properties": {
+            "target": {}
+          },
+          "required": [
+            "target"
+          ]
+        }
+      },
+      {
+        "type": "object",
+        "properties": {
+          "target": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+              },
+              {
+                "type": "array",
+                "maxItems": 0
+              },
+              {
+                "type": "object",
+                "maxProperties": 0,
+                "properties": {}
+              }
+            ]
+          }
+        },
+        "required": [
+          "target"
+        ]
+      }
+    ]
+  }
+}
+```
+
+</details>
 
 <a id="tool-agena.mcp.connections.auth.cancel"></a>
 
@@ -25616,6 +25719,158 @@ List MCP prompt templates from one server.
 
 </details>
 
+<a id="tool-agena.mcp.resources.directory.list"></a>
+
+### resources.directory.list
+
+**Tool ID** `agena.mcp.resources.directory.list`
+
+List direct children of a resource directory on an MCP server with Skills directory support.
+
+**Tags** `query` `mcp` `discovery` `read_only`
+
+**Output delivery** `buffered` · **Sessions** Project, Bot
+
+#### Input parameters
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `server` | `string` | Yes | — |  |
+| `uri` | `string` | Yes | — |  |
+| `cursor` | `string / null` | No | `null` |  |
+
+<details>
+<summary>Input JSON Schema</summary>
+
+```json
+{
+  "required": [
+    "server",
+    "uri"
+  ],
+  "additionalProperties": false,
+  "type": "object",
+  "properties": {
+    "server": {
+      "type": "string",
+      "x-agena-order": "000000",
+      "x-agena-non-empty": true,
+      "minLength": 1,
+      "not": {
+        "type": "string",
+        "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+      }
+    },
+    "uri": {
+      "type": "string",
+      "x-agena-order": "000001",
+      "x-agena-non-empty": true,
+      "minLength": 1,
+      "not": {
+        "type": "string",
+        "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+      }
+    },
+    "cursor": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null,
+      "x-agena-order": "000002"
+    }
+  },
+  "not": {
+    "anyOf": [
+      {
+        "not": {
+          "type": "object",
+          "properties": {
+            "server": {}
+          },
+          "required": [
+            "server"
+          ]
+        }
+      },
+      {
+        "type": "object",
+        "properties": {
+          "server": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+              },
+              {
+                "type": "array",
+                "maxItems": 0
+              },
+              {
+                "type": "object",
+                "maxProperties": 0,
+                "properties": {}
+              }
+            ]
+          }
+        },
+        "required": [
+          "server"
+        ]
+      },
+      {
+        "anyOf": [
+          {
+            "not": {
+              "type": "object",
+              "properties": {
+                "uri": {}
+              },
+              "required": [
+                "uri"
+              ]
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "uri": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+                  },
+                  {
+                    "type": "array",
+                    "maxItems": 0
+                  },
+                  {
+                    "type": "object",
+                    "maxProperties": 0,
+                    "properties": {}
+                  }
+                ]
+              }
+            },
+            "required": [
+              "uri"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+</details>
+
 <a id="tool-agena.mcp.resources.list"></a>
 
 ### resources.list
@@ -25957,6 +26212,269 @@ List MCP resource templates from one server.
 
 </details>
 
+<a id="tool-agena.mcp.skills.list"></a>
+
+### skills.list
+
+**Tool ID** `agena.mcp.skills.list`
+
+Discover Agent Skills published by one MCP server, without downloading their files.
+
+**Tags** `query` `mcp` `discovery` `read_only`
+
+**Output delivery** `buffered` · **Sessions** Project, Bot
+
+#### Input parameters
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `server` | `string` | Yes | — | MCP server identifier in the current session's connection catalog. |
+| `cursor` | `string / null` | No | — | Opaque next cursor returned by the same server and list operation. |
+
+<details>
+<summary>Input JSON Schema</summary>
+
+```json
+{
+  "required": [
+    "server"
+  ],
+  "additionalProperties": false,
+  "type": "object",
+  "properties": {
+    "server": {
+      "description": "MCP server identifier in the current session's connection catalog.",
+      "type": "string",
+      "x-agena-order": "000000",
+      "x-agena-non-empty": true,
+      "minLength": 1,
+      "not": {
+        "type": "string",
+        "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+      }
+    },
+    "cursor": {
+      "description": "Opaque next cursor returned by the same server and list operation.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "x-agena-order": "000001"
+    }
+  },
+  "not": {
+    "anyOf": [
+      {
+        "not": {
+          "type": "object",
+          "properties": {
+            "server": {}
+          },
+          "required": [
+            "server"
+          ]
+        }
+      },
+      {
+        "type": "object",
+        "properties": {
+          "server": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+              },
+              {
+                "type": "array",
+                "maxItems": 0
+              },
+              {
+                "type": "object",
+                "maxProperties": 0,
+                "properties": {}
+              }
+            ]
+          }
+        },
+        "required": [
+          "server"
+        ]
+      }
+    ]
+  }
+}
+```
+
+</details>
+
+<a id="tool-agena.mcp.skills.read"></a>
+
+### skills.read
+
+**Tool ID** `agena.mcp.skills.read`
+
+Read an MCP skill document or supporting file after user approval, verifying metadata and any published digest.
+
+**Tags** `query` `mcp` `read_only`
+
+**Output delivery** `buffered` · **Sessions** Project, Bot
+
+#### Input parameters
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `server` | `string` | Yes | — | The server identifier. |
+| `uri` | `string` | Yes | — | The URI of the skill's SKILL.md. |
+| `file_uri` | `string / null` | No | `null` | A supporting file URI under the skill's directory on this server. |
+| `version` | `string / null` | No | `null` | For skills with a file manifest, use the version returned by the SKILL.md read. |
+
+<details>
+<summary>Input JSON Schema</summary>
+
+```json
+{
+  "required": [
+    "server",
+    "uri"
+  ],
+  "additionalProperties": false,
+  "type": "object",
+  "properties": {
+    "server": {
+      "description": "The server identifier.",
+      "type": "string",
+      "x-agena-order": "000000",
+      "x-agena-non-empty": true,
+      "minLength": 1,
+      "not": {
+        "type": "string",
+        "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+      }
+    },
+    "uri": {
+      "description": "The URI of the skill's SKILL.md.",
+      "type": "string",
+      "x-agena-order": "000001",
+      "x-agena-non-empty": true,
+      "minLength": 1,
+      "not": {
+        "type": "string",
+        "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+      }
+    },
+    "file_uri": {
+      "description": "A supporting file URI under the skill's directory on this server.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null,
+      "x-agena-order": "000002"
+    },
+    "version": {
+      "description": "For skills with a file manifest, use the version returned by the SKILL.md read.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null,
+      "x-agena-order": "000003"
+    }
+  },
+  "not": {
+    "anyOf": [
+      {
+        "not": {
+          "type": "object",
+          "properties": {
+            "server": {}
+          },
+          "required": [
+            "server"
+          ]
+        }
+      },
+      {
+        "type": "object",
+        "properties": {
+          "server": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+              },
+              {
+                "type": "array",
+                "maxItems": 0
+              },
+              {
+                "type": "object",
+                "maxProperties": 0,
+                "properties": {}
+              }
+            ]
+          }
+        },
+        "required": [
+          "server"
+        ]
+      },
+      {
+        "anyOf": [
+          {
+            "not": {
+              "type": "object",
+              "properties": {
+                "uri": {}
+              },
+              "required": [
+                "uri"
+              ]
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "uri": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+                  },
+                  {
+                    "type": "array",
+                    "maxItems": 0
+                  },
+                  {
+                    "type": "object",
+                    "maxProperties": 0,
+                    "properties": {}
+                  }
+                ]
+              }
+            },
+            "required": [
+              "uri"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+</details>
+
 <a id="tool-agena.mcp.tools.call"></a>
 
 ### tools.call
@@ -25967,7 +26485,7 @@ Call one discovered MCP tool.
 
 **Tags** `execute` `mcp` `mutate`
 
-**Output delivery** `buffered` · **Sessions** Project, Bot
+**Output delivery** `streaming` · **Sessions** Project, Bot
 
 #### Input parameters
 
@@ -26130,6 +26648,7 @@ Search the current MCP tool index without expanding all schemas.
 | --- | --- | --- | --- | --- |
 | `query` | `string` | No | `""` | Case-insensitive text matched against server IDs, tool names, and descriptions. An empty query lists the first results. |
 | `limit` | `integer` | No | `20` | Maximum number of results to return. |
+| `catalog_offset` | `integer` | No | `0` | Offset within the matching catalog entries. |
 
 <details>
 <summary>Input JSON Schema</summary>
@@ -26152,6 +26671,14 @@ Search the current MCP tool index without expanding all schemas.
       "default": 20,
       "x-agena-order": "000001",
       "maximum": 100
+    },
+    "catalog_offset": {
+      "description": "Offset within the matching catalog entries.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "default": 0,
+      "x-agena-order": "000002"
     }
   },
   "type": "object"
@@ -31217,7 +31744,7 @@ Read a skill's full instructions and resource inventory.
 
 #### Usage
 
-> Use an ID returned by list. Relative references resolve against the skill directory shown in path. Supporting resources are loaded separately with read_resource. Read-only plugin and compatibility packages can be installed into a managed scope for editing. allowed-tools is metadata and does not change existing tool permissions.
+> Use an ID returned by list. Relative references resolve against the skill directory shown in path. Load supporting files with read_resource. allowed-tools is metadata and does not change existing tool permissions.
 
 #### Input parameters
 
@@ -32148,6 +32675,1653 @@ Configure this plugin under `plugins.list["agena.slack"].settings`. Required fie
 | Direction | Service ID | API version | Methods or provider |
 | --- | --- | ---: | --- |
 | Export | `agena.integration` | 1 | `describe`, `poll`, `send`, `webhook` |
+
+<a id="plugin-agena.team"></a>
+
+## agena.team
+
+**Agent Teams**
+
+**Version** `0.1.0` · **Tools** 14 · **Authors** canxin121 · **Tags** `agent` `interactive`
+
+Native multi-agent team coordination and shared task board.
+
+> Create and coordinate native multi-agent teams with a durable shared task board, dependency tracking, teammate spawning, direct and broadcast messaging, and controlled shutdown.
+
+### Tool index
+
+| Tool | Sessions | Summary |
+| --- | --- | --- |
+| [`assign`](#tool-agena.team.assign) | Project, Bot | Assign or reassign a shared team task to a teammate (or lead) and optionally wake an idle teammate with the task details. |
+| [`broadcast`](#tool-agena.team.broadcast) | Project, Bot | Broadcast a message to all other teammates in the current team (and optionally the lead). Use sparingly for team-wide announcements or blockers. |
+| [`create`](#tool-agena.team.create) | Project, Bot | Create or reconfigure an Agent Team in this lead session with a shared mission goal and optional initial tasks. |
+| [`message`](#tool-agena.team.message) | Project, Bot | Send a direct message to a teammate or to `lead`. When called by the lead with `wake: true`, wakes an idle teammate immediately. |
+| [`shutdown`](#tool-agena.team.shutdown) | Project, Bot | Stop one teammate or all active teammates, and optionally disband the Agent Team while preserving completed task history. |
+| [`spawn`](#tool-agena.team.spawn) | Project, Bot | Spawn a named teammate in the active Agent Team using a subagent role profile (explore, worker, reviewer, or custom). Optionally specify a specialty, auto-claim a ready task on launch, or set isolation to "worktree" for an isolated Git worktree. |
+| [`status`](#tool-agena.team.status) | Project, Bot | Inspect the current Agent Team snapshot: active members, live execution states, task counts, and the shared task board with dependency readiness. |
+| [`task_claim`](#tool-agena.team.task_claim) | Project, Bot | Atomically claim a ready shared task (by `task_id`, or omit `task_id` to claim the next ready unassigned task) and mark it `in_progress`. |
+| [`task_create`](#tool-agena.team.task_create) | Project, Bot | Add one task or a batch of tasks with optional `blocked_by` dependencies to the shared team task board. |
+| [`task_update`](#tool-agena.team.task_update) | Project, Bot | Update a shared team task's status (`pending`, `in_progress`, `completed`, `blocked`, `cancelled`), owner, dependencies, or `result_summary`. Automatically reports newly unblocked tasks and notifies the team lead on completion or block. |
+| [`wait`](#tool-agena.team.wait) | Project, Bot | Wait on your mailbox for incoming team messages, task completion notices, new user input, or timeout without polling. |
+| [`worktree_diff`](#tool-agena.team.worktree_diff) | Project, Bot | Inspect the unified Git diff and untracked files produced inside a teammate's isolated worktree before integrating or discarding it. |
+| [`worktree_discard`](#tool-agena.team.worktree_discard) | Project, Bot | Discard and clean up a teammate's retained Git worktree checkout without integrating its changes. |
+| [`worktree_integrate`](#tool-agena.team.worktree_integrate) | Project, Bot | Check for conflicts (`check_only: true`) or safely integrate a teammate's isolated Git worktree changes into the lead workspace, optionally cleaning up the worktree afterward. |
+
+### Hooks
+
+| Event | Handler | Purpose |
+| --- | --- | --- |
+| `init` | `init` | Initialize agent teams |
+
+<a id="tool-agena.team.assign"></a>
+
+### assign
+
+**Tool ID** `agena.team.assign`
+
+Assign or reassign a shared team task to a teammate (or lead) and optionally wake an idle teammate with the task details.
+
+**Tags** `agent`
+
+**Output delivery** `buffered` · **Sessions** Project, Bot
+
+#### Input parameters
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `task_id` | `string` | Yes | — | Task ID on the shared team board (e.g. `"t1"`). |
+| `assignee` | `string` | Yes | — | Target teammate name, agent_id, or `"lead"`. |
+| `message` | `string / null` | No | — | Optional guidance sent to the assignee along with the task brief. |
+| `wake` | `boolean` | No | `true` | When true (default), notify or wake an idle teammate with the assigned task. |
+
+<details>
+<summary>Input JSON Schema</summary>
+
+```json
+{
+  "required": [
+    "task_id",
+    "assignee"
+  ],
+  "additionalProperties": false,
+  "type": "object",
+  "properties": {
+    "task_id": {
+      "description": "Task ID on the shared team board (e.g. `\"t1\"`).",
+      "type": "string",
+      "x-agena-order": "000000",
+      "x-agena-non-empty": true,
+      "minLength": 1,
+      "not": {
+        "type": "string",
+        "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+      }
+    },
+    "assignee": {
+      "description": "Target teammate name, agent_id, or `\"lead\"`.",
+      "type": "string",
+      "x-agena-order": "000001",
+      "x-agena-non-empty": true,
+      "minLength": 1,
+      "not": {
+        "type": "string",
+        "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+      }
+    },
+    "message": {
+      "description": "Optional guidance sent to the assignee along with the task brief.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "x-agena-order": "000002"
+    },
+    "wake": {
+      "description": "When true (default), notify or wake an idle teammate with the assigned task.",
+      "type": "boolean",
+      "default": true,
+      "x-agena-order": "000003"
+    }
+  },
+  "not": {
+    "anyOf": [
+      {
+        "not": {
+          "type": "object",
+          "properties": {
+            "task_id": {}
+          },
+          "required": [
+            "task_id"
+          ]
+        }
+      },
+      {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+              },
+              {
+                "type": "array",
+                "maxItems": 0
+              },
+              {
+                "type": "object",
+                "maxProperties": 0,
+                "properties": {}
+              }
+            ]
+          }
+        },
+        "required": [
+          "task_id"
+        ]
+      },
+      {
+        "anyOf": [
+          {
+            "not": {
+              "type": "object",
+              "properties": {
+                "assignee": {}
+              },
+              "required": [
+                "assignee"
+              ]
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "assignee": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+                  },
+                  {
+                    "type": "array",
+                    "maxItems": 0
+                  },
+                  {
+                    "type": "object",
+                    "maxProperties": 0,
+                    "properties": {}
+                  }
+                ]
+              }
+            },
+            "required": [
+              "assignee"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+</details>
+
+<a id="tool-agena.team.broadcast"></a>
+
+### broadcast
+
+**Tool ID** `agena.team.broadcast`
+
+Broadcast a message to all other teammates in the current team (and optionally the lead). Use sparingly for team-wide announcements or blockers.
+
+**Tags** `agent`
+
+**Output delivery** `buffered` · **Sessions** Project, Bot
+
+#### Input parameters
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `message` | `string` | Yes | — | Message text to deliver to all active peers in the team. |
+| `include_lead` | `boolean` | No | `true` | When sent by a teammate, also deliver a copy to the team lead (defaults to true). |
+| `wake` | `boolean` | No | `false` | When called by the team lead, wake idle teammates via followup instead of only queueing mailbox delivery. |
+
+<details>
+<summary>Input JSON Schema</summary>
+
+```json
+{
+  "required": [
+    "message"
+  ],
+  "additionalProperties": false,
+  "type": "object",
+  "properties": {
+    "message": {
+      "description": "Message text to deliver to all active peers in the team.",
+      "type": "string",
+      "x-agena-order": "000000",
+      "x-agena-non-empty": true,
+      "minLength": 1,
+      "not": {
+        "type": "string",
+        "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+      }
+    },
+    "include_lead": {
+      "description": "When sent by a teammate, also deliver a copy to the team lead (defaults to true).",
+      "type": "boolean",
+      "default": true,
+      "x-agena-order": "000001"
+    },
+    "wake": {
+      "description": "When called by the team lead, wake idle teammates via followup instead of only queueing mailbox delivery.",
+      "type": "boolean",
+      "default": false,
+      "x-agena-order": "000002"
+    }
+  },
+  "not": {
+    "anyOf": [
+      {
+        "not": {
+          "type": "object",
+          "properties": {
+            "message": {}
+          },
+          "required": [
+            "message"
+          ]
+        }
+      },
+      {
+        "type": "object",
+        "properties": {
+          "message": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+              },
+              {
+                "type": "array",
+                "maxItems": 0
+              },
+              {
+                "type": "object",
+                "maxProperties": 0,
+                "properties": {}
+              }
+            ]
+          }
+        },
+        "required": [
+          "message"
+        ]
+      }
+    ]
+  }
+}
+```
+
+</details>
+
+<a id="tool-agena.team.create"></a>
+
+### create
+
+**Tool ID** `agena.team.create`
+
+Create or reconfigure an Agent Team in this lead session with a shared mission goal and optional initial tasks.
+
+**Tags** `agent`
+
+**Output delivery** `buffered` · **Sessions** Project, Bot
+
+#### Input parameters
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `name` | `string` | Yes | — | Unique team identifier for this session tree (1–64 ASCII letters, digits, `-`, `_`, or `.`). |
+| `goal` | `string / null` | No | — | Optional shared mission or objective visible to the lead and every teammate. |
+| `tasks` | `array<AgentTeamTaskDraft>` | No | — | Optional initial tasks to seed on the shared team task board. |
+
+<details>
+<summary>Input JSON Schema</summary>
+
+```json
+{
+  "$defs": {
+    "AgentTeamTaskDraft": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "description": "Short action-oriented task title (1–200 characters).",
+          "type": "string"
+        },
+        "description": {
+          "description": "Optional detailed specification, acceptance criteria, or file ownership notes.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Optional initial teammate name (or `\"lead\"`) assigned to this task.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "blocked_by": {
+          "description": "Optional list of existing task IDs that must complete before this task becomes ready.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "title"
+      ]
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "type": "object",
+  "properties": {
+    "name": {
+      "description": "Unique team identifier for this session tree (1–64 ASCII letters, digits, `-`, `_`, or `.`).",
+      "type": "string",
+      "x-agena-order": "000000",
+      "x-agena-non-empty": true,
+      "minLength": 1,
+      "not": {
+        "type": "string",
+        "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+      }
+    },
+    "goal": {
+      "description": "Optional shared mission or objective visible to the lead and every teammate.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "x-agena-order": "000001"
+    },
+    "tasks": {
+      "description": "Optional initial tasks to seed on the shared team task board.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AgentTeamTaskDraft"
+      },
+      "x-agena-order": "000002"
+    }
+  },
+  "additionalProperties": false,
+  "not": {
+    "anyOf": [
+      {
+        "not": {
+          "type": "object",
+          "properties": {
+            "name": {}
+          },
+          "required": [
+            "name"
+          ]
+        }
+      },
+      {
+        "type": "object",
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+              },
+              {
+                "type": "array",
+                "maxItems": 0
+              },
+              {
+                "type": "object",
+                "maxProperties": 0,
+                "properties": {}
+              }
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ]
+      }
+    ]
+  }
+}
+```
+
+</details>
+
+<a id="tool-agena.team.message"></a>
+
+### message
+
+**Tool ID** `agena.team.message`
+
+Send a direct message to a teammate or to `lead`. When called by the lead with `wake: true`, wakes an idle teammate immediately.
+
+**Tags** `agent`
+
+**Output delivery** `buffered` · **Sessions** Project, Bot
+
+#### Input parameters
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `to` | `string` | Yes | — | Teammate name, agent_id, `"lead"`, or `"parent"`. |
+| `message` | `string` | Yes | — | Message text to deliver. |
+| `wake` | `boolean` | No | `false` | When called by the team lead, wake an idle teammate via followup instead of only queueing mailbox delivery. |
+
+<details>
+<summary>Input JSON Schema</summary>
+
+```json
+{
+  "required": [
+    "to",
+    "message"
+  ],
+  "additionalProperties": false,
+  "type": "object",
+  "properties": {
+    "to": {
+      "description": "Teammate name, agent_id, `\"lead\"`, or `\"parent\"`.",
+      "type": "string",
+      "x-agena-order": "000000",
+      "x-agena-non-empty": true,
+      "minLength": 1,
+      "not": {
+        "type": "string",
+        "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+      }
+    },
+    "message": {
+      "description": "Message text to deliver.",
+      "type": "string",
+      "x-agena-order": "000001",
+      "x-agena-non-empty": true,
+      "minLength": 1,
+      "not": {
+        "type": "string",
+        "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+      }
+    },
+    "wake": {
+      "description": "When called by the team lead, wake an idle teammate via followup instead of only queueing mailbox delivery.",
+      "type": "boolean",
+      "default": false,
+      "x-agena-order": "000002"
+    }
+  },
+  "not": {
+    "anyOf": [
+      {
+        "not": {
+          "type": "object",
+          "properties": {
+            "to": {}
+          },
+          "required": [
+            "to"
+          ]
+        }
+      },
+      {
+        "type": "object",
+        "properties": {
+          "to": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+              },
+              {
+                "type": "array",
+                "maxItems": 0
+              },
+              {
+                "type": "object",
+                "maxProperties": 0,
+                "properties": {}
+              }
+            ]
+          }
+        },
+        "required": [
+          "to"
+        ]
+      },
+      {
+        "anyOf": [
+          {
+            "not": {
+              "type": "object",
+              "properties": {
+                "message": {}
+              },
+              "required": [
+                "message"
+              ]
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "message": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+                  },
+                  {
+                    "type": "array",
+                    "maxItems": 0
+                  },
+                  {
+                    "type": "object",
+                    "maxProperties": 0,
+                    "properties": {}
+                  }
+                ]
+              }
+            },
+            "required": [
+              "message"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+</details>
+
+<a id="tool-agena.team.shutdown"></a>
+
+### shutdown
+
+**Tool ID** `agena.team.shutdown`
+
+Stop one teammate or all active teammates, and optionally disband the Agent Team while preserving completed task history.
+
+**Tags** `agent`
+
+**Output delivery** `buffered` · **Sessions** Project, Bot
+
+#### Input parameters
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `target` | `string / null` | No | — | Specific teammate name or agent_id to stop. Omit to stop all active teammates. |
+| `disband` | `boolean` | No | `false` | Mark the team disbanded after stopping teammates and clear the session's active team binding. |
+| `summary` | `string / null` | No | — | Optional final summary recorded when shutting down or disbanding the team. |
+
+<details>
+<summary>Input JSON Schema</summary>
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "target": {
+      "description": "Specific teammate name or agent_id to stop. Omit to stop all active teammates.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "x-agena-order": "000000"
+    },
+    "disband": {
+      "description": "Mark the team disbanded after stopping teammates and clear the session's active team binding.",
+      "type": "boolean",
+      "default": false,
+      "x-agena-order": "000001"
+    },
+    "summary": {
+      "description": "Optional final summary recorded when shutting down or disbanding the team.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "x-agena-order": "000002"
+    }
+  },
+  "type": "object"
+}
+```
+
+</details>
+
+<a id="tool-agena.team.spawn"></a>
+
+### spawn
+
+**Tool ID** `agena.team.spawn`
+
+Spawn a named teammate in the active Agent Team using a subagent role profile (explore, worker, reviewer, or custom). Optionally specify a specialty, auto-claim a ready task on launch, or set isolation to "worktree" for an isolated Git worktree.
+
+**Tags** `agent`
+
+**Output delivery** `buffered` · **Sessions** Project, Bot
+
+#### Input parameters
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `name` | `string` | Yes | — | Unique nonnumeric teammate name: 1–64 lowercase letters, digits or underscores; `parent`, `lead`, and `self` are reserved. |
+| `prompt` | `string` | Yes | — | Focused instructions, file ownership, constraints, and expected deliverable for this teammate. |
+| `profile` | `string / null` | No | — | Role profile from the available subagent catalog (`explore`, `worker`, `reviewer`, or custom). |
+| `specialty` | `string / null` | No | — | Optional short label describing this teammate's focus area (e.g. `"backend"`, `"tests"`, `"security"`). |
+| `task_id` | `string / null` | No | — | Optional ready task ID on the shared board to claim automatically for this teammate on launch. |
+| `isolation` | `AgentIsolation / null` | No | — | Optional workspace isolation mode (`"worktree"` runs this teammate in an isolated Git worktree to prevent concurrent file conflicts). |
+| `worktree_base` | `string / null` | No | — | Local Git revision to check out in the isolated worktree. Defaults to HEAD. |
+| `selection` | `AgentModelSelection / null` | No | — |  |
+| `timeout_ms` | `integer / null` | No | — |  |
+| `max_tokens` | `integer / null` | No | — |  |
+| `max_cost_microusd` | `integer / null` | No | — |  |
+
+<details>
+<summary>Input JSON Schema</summary>
+
+```json
+{
+  "$defs": {
+    "AgentIsolation": {
+      "description": "Filesystem layout for a delegated run.",
+      "type": "string",
+      "enum": [
+        "shared",
+        "worktree"
+      ]
+    },
+    "AgentModelSelection": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "adapter": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "thinking_mode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "speed_mode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "verbosity": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "parallel_tool_calls": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "name",
+    "prompt"
+  ],
+  "type": "object",
+  "properties": {
+    "name": {
+      "description": "Unique nonnumeric teammate name: 1–64 lowercase letters, digits or underscores; `parent`, `lead`, and `self` are reserved.",
+      "type": "string",
+      "x-agena-order": "000000",
+      "x-agena-non-empty": true,
+      "minLength": 1,
+      "not": {
+        "type": "string",
+        "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+      }
+    },
+    "prompt": {
+      "description": "Focused instructions, file ownership, constraints, and expected deliverable for this teammate.",
+      "type": "string",
+      "x-agena-order": "000001",
+      "x-agena-non-empty": true,
+      "minLength": 1,
+      "not": {
+        "type": "string",
+        "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+      }
+    },
+    "profile": {
+      "description": "Role profile from the available subagent catalog (`explore`, `worker`, `reviewer`, or custom).",
+      "type": [
+        "string",
+        "null"
+      ],
+      "x-agena-order": "000002"
+    },
+    "specialty": {
+      "description": "Optional short label describing this teammate's focus area (e.g. `\"backend\"`, `\"tests\"`, `\"security\"`).",
+      "type": [
+        "string",
+        "null"
+      ],
+      "x-agena-order": "000003"
+    },
+    "task_id": {
+      "description": "Optional ready task ID on the shared board to claim automatically for this teammate on launch.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "x-agena-order": "000004"
+    },
+    "isolation": {
+      "description": "Optional workspace isolation mode (`\"worktree\"` runs this teammate in an isolated Git worktree to prevent concurrent file conflicts).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentIsolation"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "x-agena-order": "000005"
+    },
+    "worktree_base": {
+      "description": "Local Git revision to check out in the isolated worktree. Defaults to HEAD.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "x-agena-order": "000006"
+    },
+    "selection": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentModelSelection"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "x-agena-order": "000007"
+    },
+    "timeout_ms": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 1,
+      "x-agena-order": "000008"
+    },
+    "max_tokens": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 1,
+      "x-agena-order": "000009"
+    },
+    "max_cost_microusd": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 1,
+      "x-agena-order": "000010"
+    }
+  },
+  "additionalProperties": false,
+  "not": {
+    "anyOf": [
+      {
+        "not": {
+          "type": "object",
+          "properties": {
+            "name": {}
+          },
+          "required": [
+            "name"
+          ]
+        }
+      },
+      {
+        "type": "object",
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+              },
+              {
+                "type": "array",
+                "maxItems": 0
+              },
+              {
+                "type": "object",
+                "maxProperties": 0,
+                "properties": {}
+              }
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      {
+        "anyOf": [
+          {
+            "not": {
+              "type": "object",
+              "properties": {
+                "prompt": {}
+              },
+              "required": [
+                "prompt"
+              ]
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "prompt": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+                  },
+                  {
+                    "type": "array",
+                    "maxItems": 0
+                  },
+                  {
+                    "type": "object",
+                    "maxProperties": 0,
+                    "properties": {}
+                  }
+                ]
+              }
+            },
+            "required": [
+              "prompt"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+</details>
+
+<a id="tool-agena.team.status"></a>
+
+### status
+
+**Tool ID** `agena.team.status`
+
+Inspect the current Agent Team snapshot: active members, live execution states, task counts, and the shared task board with dependency readiness.
+
+**Tags** `agent` `read_only`
+
+**Output delivery** `buffered` · **Sessions** Project, Bot
+
+#### Input parameters
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `include_tasks` | `boolean` | No | `true` | Include the full task list alongside counts and live member statuses (defaults to true). |
+
+<details>
+<summary>Input JSON Schema</summary>
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "include_tasks": {
+      "description": "Include the full task list alongside counts and live member statuses (defaults to true).",
+      "type": "boolean",
+      "default": true,
+      "x-agena-order": "000000"
+    }
+  },
+  "type": "object"
+}
+```
+
+</details>
+
+<a id="tool-agena.team.task_claim"></a>
+
+### task_claim
+
+**Tool ID** `agena.team.task_claim`
+
+Atomically claim a ready shared task (by `task_id`, or omit `task_id` to claim the next ready unassigned task) and mark it `in_progress`.
+
+**Tags** `agent`
+
+**Output delivery** `buffered` · **Sessions** Project, Bot
+
+#### Input parameters
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `task_id` | `string / null` | No | — | Specific ready task ID to claim. Omit to atomically claim the next ready unassigned task. |
+
+<details>
+<summary>Input JSON Schema</summary>
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "task_id": {
+      "description": "Specific ready task ID to claim. Omit to atomically claim the next ready unassigned task.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "x-agena-order": "000000"
+    }
+  },
+  "type": "object"
+}
+```
+
+</details>
+
+<a id="tool-agena.team.task_create"></a>
+
+### task_create
+
+**Tool ID** `agena.team.task_create`
+
+Add one task or a batch of tasks with optional `blocked_by` dependencies to the shared team task board.
+
+**Tags** `agent`
+
+**Output delivery** `buffered` · **Sessions** Project, Bot
+
+#### Input parameters
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `title` | `string / null` | No | — | Single task title when creating one task. Omit when using `tasks` batch creation. |
+| `description` | `string` | No | — | Optional single task description. |
+| `owner` | `string / null` | No | — | Optional initial owner for a single task. |
+| `blocked_by` | `array<string>` | No | — | Optional blocker task IDs for a single task. |
+| `tasks` | `array<AgentTeamTaskDraft>` | No | — | Optional batch of tasks to create atomically in one call. |
+
+<details>
+<summary>Input JSON Schema</summary>
+
+```json
+{
+  "$defs": {
+    "AgentTeamTaskDraft": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "description": "Short action-oriented task title (1–200 characters).",
+          "type": "string"
+        },
+        "description": {
+          "description": "Optional detailed specification, acceptance criteria, or file ownership notes.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Optional initial teammate name (or `\"lead\"`) assigned to this task.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "blocked_by": {
+          "description": "Optional list of existing task IDs that must complete before this task becomes ready.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "title"
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "properties": {
+    "title": {
+      "description": "Single task title when creating one task. Omit when using `tasks` batch creation.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "x-agena-order": "000000"
+    },
+    "description": {
+      "description": "Optional single task description.",
+      "type": "string",
+      "x-agena-order": "000001"
+    },
+    "owner": {
+      "description": "Optional initial owner for a single task.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "x-agena-order": "000002"
+    },
+    "blocked_by": {
+      "description": "Optional blocker task IDs for a single task.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "x-agena-order": "000003"
+    },
+    "tasks": {
+      "description": "Optional batch of tasks to create atomically in one call.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AgentTeamTaskDraft"
+      },
+      "x-agena-order": "000004"
+    }
+  }
+}
+```
+
+</details>
+
+<a id="tool-agena.team.task_update"></a>
+
+### task_update
+
+**Tool ID** `agena.team.task_update`
+
+Update a shared team task's status (`pending`, `in_progress`, `completed`, `blocked`, `cancelled`), owner, dependencies, or `result_summary`. Automatically reports newly unblocked tasks and notifies the team lead on completion or block.
+
+**Tags** `agent`
+
+**Output delivery** `buffered` · **Sessions** Project, Bot
+
+#### Input parameters
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `task_id` | `string` | Yes | — | Task ID to update (e.g. `"t1"`). |
+| `status` | `AgentTeamTaskStatus / null` | No | — | New task status (`pending`, `in_progress`, `completed`, `blocked`, or `cancelled`). |
+| `title` | `string / null` | No | — | Optional updated task title. |
+| `description` | `string / null` | No | — | Optional updated task description. |
+| `owner` | `string / null` | No | — | Assign or transfer task ownership to a teammate name or `"lead"`. |
+| `clear_owner` | `boolean` | No | `false` | Clear the current owner when releasing a task back to the pool. |
+| `add_blocked_by` | `array<string>` | No | — | Additional blocker task IDs that must finish before this task is ready. |
+| `remove_blocked_by` | `array<string>` | No | — | Blocker task IDs to remove from `blocked_by`. |
+| `result_summary` | `string / null` | No | — | Concise summary of findings, changes, or verification recorded on completion or block. |
+| `notify_lead` | `boolean` | No | `true` | Notify the team lead mailbox when a teammate marks a task completed or blocked (defaults to true). |
+
+<details>
+<summary>Input JSON Schema</summary>
+
+```json
+{
+  "$defs": {
+    "AgentTeamTaskStatus": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "in_progress",
+        "completed",
+        "blocked",
+        "cancelled"
+      ]
+    }
+  },
+  "required": [
+    "task_id"
+  ],
+  "type": "object",
+  "properties": {
+    "task_id": {
+      "description": "Task ID to update (e.g. `\"t1\"`).",
+      "type": "string",
+      "x-agena-order": "000000",
+      "x-agena-non-empty": true,
+      "minLength": 1,
+      "not": {
+        "type": "string",
+        "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+      }
+    },
+    "status": {
+      "description": "New task status (`pending`, `in_progress`, `completed`, `blocked`, or `cancelled`).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentTeamTaskStatus"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "x-agena-order": "000001"
+    },
+    "title": {
+      "description": "Optional updated task title.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "x-agena-order": "000002"
+    },
+    "description": {
+      "description": "Optional updated task description.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "x-agena-order": "000003"
+    },
+    "owner": {
+      "description": "Assign or transfer task ownership to a teammate name or `\"lead\"`.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "x-agena-order": "000004"
+    },
+    "clear_owner": {
+      "description": "Clear the current owner when releasing a task back to the pool.",
+      "type": "boolean",
+      "default": false,
+      "x-agena-order": "000005"
+    },
+    "add_blocked_by": {
+      "description": "Additional blocker task IDs that must finish before this task is ready.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "x-agena-order": "000006"
+    },
+    "remove_blocked_by": {
+      "description": "Blocker task IDs to remove from `blocked_by`.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "x-agena-order": "000007"
+    },
+    "result_summary": {
+      "description": "Concise summary of findings, changes, or verification recorded on completion or block.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "x-agena-order": "000008"
+    },
+    "notify_lead": {
+      "description": "Notify the team lead mailbox when a teammate marks a task completed or blocked (defaults to true).",
+      "type": "boolean",
+      "default": true,
+      "x-agena-order": "000009"
+    }
+  },
+  "additionalProperties": false,
+  "not": {
+    "anyOf": [
+      {
+        "not": {
+          "type": "object",
+          "properties": {
+            "task_id": {}
+          },
+          "required": [
+            "task_id"
+          ]
+        }
+      },
+      {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+              },
+              {
+                "type": "array",
+                "maxItems": 0
+              },
+              {
+                "type": "object",
+                "maxProperties": 0,
+                "properties": {}
+              }
+            ]
+          }
+        },
+        "required": [
+          "task_id"
+        ]
+      }
+    ]
+  }
+}
+```
+
+</details>
+
+<a id="tool-agena.team.wait"></a>
+
+### wait
+
+**Tool ID** `agena.team.wait`
+
+Wait on your mailbox for incoming team messages, task completion notices, new user input, or timeout without polling.
+
+**Tags** `agent`
+
+**Output delivery** `buffered` · **Sessions** Project, Bot
+
+#### Input parameters
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `timeout_ms` | `integer / null` | No | — | Defaults to 60 seconds. Wait for messages instead of polling statuses. |
+
+<details>
+<summary>Input JSON Schema</summary>
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "timeout_ms": {
+      "description": "Defaults to 60 seconds. Wait for messages instead of polling statuses.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 1,
+      "x-agena-order": "000000",
+      "maximum": 300000
+    }
+  },
+  "type": "object"
+}
+```
+
+</details>
+
+<a id="tool-agena.team.worktree_diff"></a>
+
+### worktree_diff
+
+**Tool ID** `agena.team.worktree_diff`
+
+Inspect the unified Git diff and untracked files produced inside a teammate's isolated worktree before integrating or discarding it.
+
+**Tags** `agent` `read_only`
+
+**Output delivery** `buffered` · **Sessions** Project, Bot
+
+#### Input parameters
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `target` | `string` | Yes | — | Teammate name or agent_id whose isolated Git worktree should be inspected. |
+
+<details>
+<summary>Input JSON Schema</summary>
+
+```json
+{
+  "required": [
+    "target"
+  ],
+  "additionalProperties": false,
+  "type": "object",
+  "properties": {
+    "target": {
+      "description": "Teammate name or agent_id whose isolated Git worktree should be inspected.",
+      "type": "string",
+      "x-agena-order": "000000",
+      "x-agena-non-empty": true,
+      "minLength": 1,
+      "not": {
+        "type": "string",
+        "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+      }
+    }
+  },
+  "not": {
+    "anyOf": [
+      {
+        "not": {
+          "type": "object",
+          "properties": {
+            "target": {}
+          },
+          "required": [
+            "target"
+          ]
+        }
+      },
+      {
+        "type": "object",
+        "properties": {
+          "target": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+              },
+              {
+                "type": "array",
+                "maxItems": 0
+              },
+              {
+                "type": "object",
+                "maxProperties": 0,
+                "properties": {}
+              }
+            ]
+          }
+        },
+        "required": [
+          "target"
+        ]
+      }
+    ]
+  }
+}
+```
+
+</details>
+
+<a id="tool-agena.team.worktree_discard"></a>
+
+### worktree_discard
+
+**Tool ID** `agena.team.worktree_discard`
+
+Discard and clean up a teammate's retained Git worktree checkout without integrating its changes.
+
+**Tags** `agent` `mutate`
+
+**Output delivery** `buffered` · **Sessions** Project, Bot
+
+#### Input parameters
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `target` | `string` | Yes | — | Teammate name or agent_id whose isolated Git worktree should be discarded. |
+| `force` | `boolean` | No | `true` | Force removal even when the worktree contains uncommitted edits or commits (defaults to true). |
+
+<details>
+<summary>Input JSON Schema</summary>
+
+```json
+{
+  "required": [
+    "target"
+  ],
+  "additionalProperties": false,
+  "type": "object",
+  "properties": {
+    "target": {
+      "description": "Teammate name or agent_id whose isolated Git worktree should be discarded.",
+      "type": "string",
+      "x-agena-order": "000000",
+      "x-agena-non-empty": true,
+      "minLength": 1,
+      "not": {
+        "type": "string",
+        "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+      }
+    },
+    "force": {
+      "description": "Force removal even when the worktree contains uncommitted edits or commits (defaults to true).",
+      "type": "boolean",
+      "default": true,
+      "x-agena-order": "000001"
+    }
+  },
+  "not": {
+    "anyOf": [
+      {
+        "not": {
+          "type": "object",
+          "properties": {
+            "target": {}
+          },
+          "required": [
+            "target"
+          ]
+        }
+      },
+      {
+        "type": "object",
+        "properties": {
+          "target": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+              },
+              {
+                "type": "array",
+                "maxItems": 0
+              },
+              {
+                "type": "object",
+                "maxProperties": 0,
+                "properties": {}
+              }
+            ]
+          }
+        },
+        "required": [
+          "target"
+        ]
+      }
+    ]
+  }
+}
+```
+
+</details>
+
+<a id="tool-agena.team.worktree_integrate"></a>
+
+### worktree_integrate
+
+**Tool ID** `agena.team.worktree_integrate`
+
+Check for conflicts (`check_only: true`) or safely integrate a teammate's isolated Git worktree changes into the lead workspace, optionally cleaning up the worktree afterward.
+
+**Tags** `agent` `mutate`
+
+**Output delivery** `buffered` · **Sessions** Project, Bot
+
+#### Input parameters
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `target` | `string` | Yes | — | Teammate name or agent_id whose isolated Git worktree changes should be checked or integrated into the lead workspace. |
+| `check_only` | `boolean` | No | `false` | When true, dry-run conflict and file-collision checks without modifying the lead workspace. |
+| `cleanup_after` | `boolean` | No | `false` | When true, remove the teammate's worktree once changes integrate cleanly. |
+
+<details>
+<summary>Input JSON Schema</summary>
+
+```json
+{
+  "required": [
+    "target"
+  ],
+  "additionalProperties": false,
+  "type": "object",
+  "properties": {
+    "target": {
+      "description": "Teammate name or agent_id whose isolated Git worktree changes should be checked or integrated into the lead workspace.",
+      "type": "string",
+      "x-agena-order": "000000",
+      "x-agena-non-empty": true,
+      "minLength": 1,
+      "not": {
+        "type": "string",
+        "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+      }
+    },
+    "check_only": {
+      "description": "When true, dry-run conflict and file-collision checks without modifying the lead workspace.",
+      "type": "boolean",
+      "default": false,
+      "x-agena-order": "000001"
+    },
+    "cleanup_after": {
+      "description": "When true, remove the teammate's worktree once changes integrate cleanly.",
+      "type": "boolean",
+      "default": false,
+      "x-agena-order": "000002"
+    }
+  },
+  "not": {
+    "anyOf": [
+      {
+        "not": {
+          "type": "object",
+          "properties": {
+            "target": {}
+          },
+          "required": [
+            "target"
+          ]
+        }
+      },
+      {
+        "type": "object",
+        "properties": {
+          "target": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+              },
+              {
+                "type": "array",
+                "maxItems": 0
+              },
+              {
+                "type": "object",
+                "maxProperties": 0,
+                "properties": {}
+              }
+            ]
+          }
+        },
+        "required": [
+          "target"
+        ]
+      }
+    ]
+  }
+}
+```
+
+</details>
 
 <a id="plugin-agena.telegram"></a>
 

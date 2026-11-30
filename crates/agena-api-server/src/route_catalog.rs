@@ -91,6 +91,14 @@
 //! |---|---|---|
 //! | GET | `/api/v1/health` | `health()` |
 //!
+//! ### `mcp`
+//!
+//! | Method | Path | Handlers |
+//! |---|---|---|
+//! | GET | `/api/v1/mcp/tasks` | `list_mcp_tasks()` |
+//! | POST | `/api/v1/mcp/tasks/{local_id}/resume` | `resume_mcp_task()` |
+//! | POST | `/api/v1/mcp/tasks/{local_id}/cancel` | `cancel_mcp_task()` |
+//!
 //! ### `mcp-connections`
 //!
 //! | Method | Path | Handlers |
@@ -109,6 +117,8 @@
 //! | PUT,DELETE | `/api/v1/mcp-connections/{id}/credential` | `set_mcp_connection_credential()`, `clear_mcp_connection_credential()` |
 //! | POST | `/api/v1/mcp-connections/{id}/auth/start` | `start_mcp_connection_auth()` |
 //! | POST | `/api/v1/mcp-connections/{id}/auth/complete` | `complete_mcp_connection_auth()` |
+//! | POST | `/api/v1/mcp-connections/{id}/auth/device/start` | `start_mcp_connection_device_auth()` |
+//! | POST | `/api/v1/mcp-connections/{id}/auth/device/poll` | `poll_mcp_connection_device_auth()` |
 //! | DELETE | `/api/v1/mcp-connections/{id}/auth` | `clear_mcp_connection_auth()` |
 //!
 //! ### `memories`
@@ -260,6 +270,12 @@
 //! | Method | Path | Handlers |
 //! |---|---|---|
 //! | GET,POST | `/api/v1/sessions/{session_id}/parts/{part_id}/mcp-app` | `get_mcp_app_document()`, `request_mcp_app()` |
+//! | GET | `/api/v1/sessions/{session_id}/parts/{part_id}/mcp-app/{catalog}/changes` | `watch_mcp_app_catalog()` |
+//! | POST | `/api/v1/sessions/{session_id}/parts/{part_id}/mcp-app/views` | `open_mcp_app_view()` |
+//! | PUT,DELETE | `/api/v1/sessions/{session_id}/parts/{part_id}/mcp-app/views/{view}` | `update_mcp_app_view()`, `close_mcp_app_view()` |
+//! | GET | `/api/v1/sessions/{session_id}/parts/{part_id}/mcp-app/views/{view}/calls` | `poll_mcp_app_view_calls()` |
+//! | POST | `/api/v1/sessions/{session_id}/parts/{part_id}/mcp-app/views/{view}/calls/{call}` | `reply_mcp_app_view_call()` |
+//! | POST | `/api/v1/sessions/{session_id}/parts/{part_id}/mcp-app/views/{view}/server` | `request_mcp_app_server()` |
 //! | GET | `/api/v1/sessions/{session_id}/storage` | `session_storage()` |
 //! | GET | `/api/v1/sessions/{session_id}/storage/operation` | `session_storage_operation()` |
 //! | POST | `/api/v1/sessions/{session_id}/storage/preview` | `preview_session_storage()` |
@@ -273,6 +289,14 @@
 //! | POST | `/api/v1/sessions/{session_id}/assistant/reminders/{reminder_id}` | `control_assistant_reminder()` |
 //! | POST | `/api/v1/sessions/{session_id}/assistant/memory` | `edit_assistant_memory()` |
 //! | GET,POST | `/api/v1/sessions/{session_id}/integrations` | `list_integrations()`, `create_integration()` |
+//! | GET,POST,DELETE | `/api/v1/sessions/{session_id}/working-directories` | `list_working_directories()`, `register_working_directory()`, `remove_working_directory()` |
+//! | GET | `/api/v1/sessions/{session_id}/team` | `get_session_team()` |
+//! | POST | `/api/v1/sessions/{session_id}/team/shutdown` | `shutdown_session_team()` |
+//! | GET | `/api/v1/sessions/{session_id}/team/members/{target}/worktree/diff` | `get_session_team_worktree_diff()` |
+//! | POST | `/api/v1/sessions/{session_id}/team/members/{target}/worktree/integrate` | `integrate_session_team_worktree()` |
+//! | POST | `/api/v1/sessions/{session_id}/team/members/{target}/worktree/discard` | `discard_session_team_worktree()` |
+//! | GET | `/api/v1/sessions/{session_id}/checkpoints` | `list_session_checkpoints()` |
+//! | GET | `/api/v1/sessions/{session_id}/checkpoints/{entry_id}/diff` | `get_session_checkpoint_diff()` |
 //! | GET | `/api/v1/sessions/{session_id}/integrations/{binding_id}` | `integration_detail()` |
 //! | POST | `/api/v1/sessions/{session_id}/integrations/{binding_id}/control` | `control_integration()` |
 //! | PUT | `/api/v1/sessions/{session_id}/integrations/{binding_id}/access` | `update_channel_access()` |
@@ -344,6 +368,7 @@
 //! | POST | `/api/v1/skills/validate` | `validate_skill()` |
 //! | POST | `/api/v1/skills/install/preview` | `preview_skill_install()` |
 //! | POST | `/api/v1/skills/install` | `install_skills()` |
+//! | GET,PUT,DELETE | `/api/v1/skills/mcp-consents` | `list_mcp_skill_consents()`, `approve_mcp_skill_consent()`, `revoke_mcp_skill_consent()` |
 //! | GET,PUT,DELETE | `/api/v1/skills/{id}` | `get_skill()`, `update_skill()`, `delete_skill()` |
 //! | PUT | `/api/v1/skills/{id}/enabled` | `set_skill_enabled()` |
 //! | GET,PUT,DELETE | `/api/v1/skills/{id}/resource` | `get_skill_resource()`, `write_skill_resource()`, `delete_skill_resource()` |

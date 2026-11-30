@@ -9,6 +9,7 @@ impl ToolExecutor {
         Self {
             read_path_authorizer: None,
             path_effect_authorizer: None,
+            dispatch_tool_after: true,
             session_relation_kind: agena_domain::SessionRelationKind::Root,
             session_kind: agena_domain::SessionKind::default(),
             conversation: None,
@@ -29,6 +30,7 @@ impl ToolExecutor {
             plugins,
             scheduler,
             lsp_registry,
+            mcp_manager: None,
             cancellation_token: None,
             permission_inspector: None,
             channel_authority: None,
@@ -53,6 +55,13 @@ impl ToolExecutor {
         check: Arc<super::super::PathEffectAuthorizer>,
     ) -> Self {
         self.path_effect_authorizer = Some(check);
+        self
+    }
+
+    /// The caller already owns a tool hook. Nested verification tools still
+    /// validate and execute normally, without dispatching another tool hook.
+    pub fn without_tool_after_hooks(mut self) -> Self {
+        self.dispatch_tool_after = false;
         self
     }
 

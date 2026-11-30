@@ -369,12 +369,15 @@ pub(crate) struct UserEntryBody {
     pub(crate) document: agena_domain::ComposerDocument,
     pub(crate) author: Option<agena_domain::MessageAuthor>,
     pub(crate) origin: Option<agena_domain::MessageOrigin>,
+    #[serde(default)]
+    pub(crate) model_context: Vec<String>,
 }
 
 pub(crate) fn encode_user_body(
     document: &agena_domain::ComposerDocument,
     author: Option<&agena_domain::MessageAuthor>,
     origin: Option<&agena_domain::MessageOrigin>,
+    model_context: &[String],
 ) -> Result<String> {
     #[derive(serde::Serialize)]
     struct Body<'a> {
@@ -383,12 +386,34 @@ pub(crate) fn encode_user_body(
         author: Option<&'a agena_domain::MessageAuthor>,
         #[serde(skip_serializing_if = "Option::is_none")]
         origin: Option<&'a agena_domain::MessageOrigin>,
+        #[serde(skip_serializing_if = "<[String]>::is_empty")]
+        model_context: &'a [String],
     }
-    encode(&Body {
+    let mut entry = Body {
         document,
         author,
         origin,
-    })
+        model_context: &[],
+    };
+    let body = encode(&entry)?;
+    if body.len() > 256 * 1024 {
+        return Err(invalid("composer document exceeds 256 KiB"));
+    }
+    if model_context.is_empty() {
+        return Ok(body);
+    }
+    if model_context.len() > MAX_USER_CONTEXT_BLOCKS
+        || model_context
+            .iter()
+            .any(|block| block.len() > MAX_USER_CONTEXT_BLOCK_BYTES)
+        || model_context.iter().map(String::len).sum::<usize>() > MAX_USER_CONTEXT_BYTES
+    {
+        return Err(invalid(
+            "user message model context exceeds its byte budget",
+        ));
+    }
+    entry.model_context = model_context;
+    encode(&entry)
 }
 
 pub(crate) fn decode_user_body(text: &str) -> Result<UserEntryBody> {

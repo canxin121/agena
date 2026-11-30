@@ -19,6 +19,8 @@ use crate::plugins::storage::{
 use crate::runtime::AgenaRuntime;
 use crate::tool::{MonitorError, MonitorReadParams, MonitorStartParams};
 use agena_domain::ToolInvocation;
+use agena_domain::mcp_app_tools::McpAppViewScope;
+use agena_domain::mcp_elicitation::{McpElicitation, McpElicitationReply};
 use agena_domain::{
     AccessKind, PathKind, PermissionDecision, StructuredObject, UserInputOption, UserInputQuestion,
 };
@@ -164,6 +166,11 @@ pub(super) struct RuntimeHostClient {
     runtime: OnceLock<super::builder::WeakAgenaRuntime>,
 }
 
+enum McpInteractionOwner {
+    Tool { session: i64, call: i64 },
+    View(McpAppViewScope),
+}
+
 impl RuntimeHostClient {
     pub(super) fn candidate(generation: u64, config: serde_json::Value) -> Arc<Self> {
         Arc::new(Self {
@@ -215,6 +222,36 @@ impl RuntimeHostClient {
 
     fn tool_executor(&self) -> Result<crate::tool::ToolExecutor, PluginError> {
         Ok(self.session_manager()?.tool_executor())
+    }
+
+    async fn mcp_interaction_owner(
+        &self,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<McpInteractionOwner, PluginError> {
+        let denied = || {
+            PluginError::from_kind(
+                agena_plugin_sdk::PluginErrorKind::PolicyDenied,
+                "MCP interactions require a live session tool or App view from the built-in MCP bridge",
+            )
+        };
+        let (session, call) = self.callback_session_and_call()?;
+        if self.callback_plugin_key()?.to_string() != agena_runtime_config::MCP_PLUGIN_ID
+            || session <= 0
+        {
+            return Err(denied());
+        }
+        if call >= 0 {
+            return Ok(McpInteractionOwner::Tool { session, call });
+        }
+        let app = self.callback_context()?.mcp_app.ok_or_else(denied)?;
+        if let Some(task) = app.server_task.filter(|task| task.initial().is_some()) {
+            let call = task.parent_tool(cancellation).await.ok_or_else(denied)?;
+            return Ok(McpInteractionOwner::Tool { session, call });
+        }
+        app.view
+            .filter(|view| view.binding.session_id == session)
+            .map(McpInteractionOwner::View)
+            .ok_or_else(denied)
     }
 
     async fn use_session_manager<T, E, F>(
@@ -634,6 +671,25 @@ impl HostClient for RuntimeHostClient {
         Ok(permission_query(check.decision))
     }
 
+    async fn mcp_session_roots(&self) -> Result<Option<Vec<std::path::PathBuf>>, PluginError> {
+        let context = self.callback_context()?;
+        if !context.session_id.is_some_and(|session| session > 0) {
+            return Ok(None);
+        }
+        let executor = self.callback_scoped_resource_executor().await?;
+        let workspace = context.workspace_root.as_deref().map(std::path::Path::new);
+        if workspace.is_some_and(|root| root != executor.workspace_root()) {
+            return Err(host_unavailable(
+                "the MCP callback's session workspace changed",
+            ));
+        }
+        Ok(Some(
+            executor
+                .sandbox_permission_snapshot()
+                .authorized_working_directories(),
+        ))
+    }
+
     async fn check_resolved_network_permission(
         &self,
         original: String,
@@ -854,6 +910,80 @@ impl HostClient for RuntimeHostClient {
             .request_host_user_input(session_id, call_id, input)
             .await
             .map_err(plugin_error)
+    }
+
+    async fn mcp_elicitation(
+        &self,
+        server: &str,
+        request: McpElicitation,
+        cancellation: tokio_util::sync::CancellationToken,
+    ) -> Result<McpElicitationReply, PluginError> {
+        let owner = self.mcp_interaction_owner(&cancellation).await?;
+        let manager = self.session_manager()?;
+        match owner {
+            McpInteractionOwner::Tool { session, call } => {
+                manager
+                    .resolve_mcp_elicitation(session, call, server, request, cancellation)
+                    .await
+            }
+            McpInteractionOwner::View(view) => {
+                manager
+                    .resolve_mcp_app_elicitation(&view, server, request, cancellation)
+                    .await
+            }
+        }
+        .map_err(plugin_error_from_app)
+    }
+
+    async fn mcp_sampling(
+        &self,
+        server: &str,
+        request: agena_domain::mcp_sampling::McpSamplingRequest,
+        cancellation: tokio_util::sync::CancellationToken,
+    ) -> Result<Option<agena_domain::mcp_sampling::McpSamplingReply>, PluginError> {
+        let owner = self.mcp_interaction_owner(&cancellation).await?;
+        let manager = self.session_manager()?;
+        match owner {
+            McpInteractionOwner::Tool { session, call } => {
+                manager
+                    .resolve_mcp_sampling(session, call, server, request, cancellation)
+                    .await
+            }
+            McpInteractionOwner::View(view) => {
+                manager
+                    .resolve_mcp_app_sampling(
+                        &view,
+                        server,
+                        "Return model output to the MCP server",
+                        request,
+                        cancellation,
+                    )
+                    .await
+            }
+        }
+        .map_err(plugin_error_from_app)
+    }
+
+    async fn call_mcp_app_view_tool(
+        &self,
+        target: uuid::Uuid,
+        arguments: serde_json::Map<String, serde_json::Value>,
+        cancellation: tokio_util::sync::CancellationToken,
+    ) -> Result<agena_domain::mcp_app_tools::McpAppToolResult, PluginError> {
+        let (session, call) = self.callback_session_and_call()?;
+        if self.callback_plugin_key()?.to_string() != agena_runtime_config::MCP_PLUGIN_ID
+            || session <= 0
+            || call < 0
+        {
+            return Err(PluginError::from_kind(
+                agena_plugin_sdk::PluginErrorKind::PolicyDenied,
+                "MCP App tools require a live session call from the built-in MCP bridge.",
+            ));
+        }
+        self.session_manager()?
+            .call_mcp_app_view_tool(session, call, target, arguments, cancellation)
+            .await
+            .map_err(plugin_error_from_app)
     }
 
     async fn companion_context(&self) -> Result<serde_json::Value, PluginError> {

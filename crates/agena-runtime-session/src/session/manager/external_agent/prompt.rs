@@ -41,6 +41,7 @@ impl<'a> TurnInput<'a> {
             document,
             author,
             origin,
+            ..
         }) = message_index.map(|index| &facts.entries[index].entry.payload)
         else {
             return Err(AppError::Config(

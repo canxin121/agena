@@ -172,6 +172,24 @@ impl SessionManager {
         let control = self.agent_callback(caller, call)?;
         let session = session_id(caller)?;
         self.agent_group(session).await?;
+        let outcome = self
+            .with_agent_wait_permit(
+                caller,
+                call,
+                control.as_deref(),
+                self.wait_agent_mailbox(session, control.as_deref(), Duration::from_millis(timeout)),
+            )
+            .await;
+        outcome.map(|reason| AgentWaitResponse { reason })
+    }
+
+    pub(in crate::session::manager) async fn with_agent_wait_permit<T>(
+        &self,
+        caller: i64,
+        call: Option<i64>,
+        control: Option<&RunControl>,
+        wait: impl std::future::Future<Output = Result<T, AppError>>,
+    ) -> Result<T, AppError> {
         // Gateway calls may contain nested tool invocations. Release the actual
         // outer tool permit, rather than recognizing just a top-level name.
         let slot = call.and_then(|call| {
@@ -188,11 +206,9 @@ impl SessionManager {
         let released = slot_guard
             .as_mut()
             .is_some_and(|slot| slot.take().is_some());
-        let outcome = self
-            .wait_agent_mailbox(session, control.as_deref(), Duration::from_millis(timeout))
-            .await;
+        let outcome = wait.await;
         if released {
-            let control = control.as_ref().expect("a live tool owns its permit");
+            let control = control.expect("a live tool owns its permit");
             let permit = tokio::select! {
                 biased;
                 _ = control.cancel.cancelled() => return Err(AppError::Cancelled),
@@ -200,7 +216,7 @@ impl SessionManager {
             };
             **slot_guard.as_mut().expect("released permit slot") = Some(permit);
         }
-        outcome.map(|reason| AgentWaitResponse { reason })
+        outcome
     }
 
     async fn wait_agent_mailbox(

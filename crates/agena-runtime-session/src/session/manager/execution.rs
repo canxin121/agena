@@ -222,13 +222,26 @@ impl SessionManager {
                     .as_deref()
                     .map(|key| request_key(&format!("send:{}", session.get()), key))
                     .unwrap_or_default();
-                let document = if external.is_some() {
+                let mut document = if external.is_some() {
                     super::external_agent::validate_document(&request.document)?;
                     request.document
                 } else {
                     manager
                         .submit_hook(session, request.document, &state)
                         .await?
+                };
+                let model_context = if external.is_none()
+                    && super::mcp_skills::has_mcp_skill_reference(&document)
+                {
+                    let resource_executor = state.executor.for_session_resource_context(&context);
+                    super::mcp_skills::selected_mcp_skill_context(
+                        &resource_executor,
+                        &mut document,
+                        context.owner.is_none() && context.channel_authority.is_none(),
+                    )
+                    .await?
+                } else {
+                    Vec::new()
                 };
                 let media_target = external.clone().map_or(
                     super::media::MediaTarget::Provider(options.model.clone()),
@@ -248,13 +261,16 @@ impl SessionManager {
                     .persist_submission_selection(session.get(), options.clone())
                     .await?;
                 let receipt = persist(|| {
-                    manager.kernel().sessions.send_with_blobs_as(
+                    manager.kernel().sessions.send_user_message(
                         send_id,
                         session,
-                        document.clone(),
+                        UserMessageInput {
+                            document: document.clone(),
+                            author: author.clone(),
+                            origin: origin.clone(),
+                            model_context: model_context.clone(),
+                        },
                         &blobs,
-                        author.clone(),
-                        origin.clone(),
                     )
                 })
                 .await
@@ -580,6 +596,7 @@ impl SessionManager {
                 let prompt_inputs=super::session_prompt::PromptInputs{profile:&context.profile_prompts,project_instructions_on_demand:context.project_instructions_on_demand,preload_skills:&context.preload_skills,assignment:&context.agent_assignment,profile_from_bot:context.profile_from_bot,session:&context.prompts,bot:bot_prompt.as_ref(),request_layer:request_layer.as_ref(),model:&options.model,session_id:control.session.get(),workspace:context.effective_workspace_root.as_ref().map(|path|path.to_string_lossy().into_owned()).unwrap_or_default(),global:context.global,tools_enabled:!bindings.is_empty()};
                 let resolution=self.session_system_prompt(&executor,&state,&prompt_inputs,context.profile.as_deref()).await?;
                 let mut system_text=resolution.text;
+                self.append_mcp_app_catalog_hint(&executor, &control, &mut system_text);
                 state.processor.transform_model_input(
                     control.session.get(),
                     context.effective_workspace_root.as_deref(),
@@ -2213,6 +2230,7 @@ impl SessionManager {
                     document,
                     author,
                     origin,
+                    ..
                 } => {
                     if let Some(line) = crate::session::kernel::input::message_source_line(
                         author.as_ref(),

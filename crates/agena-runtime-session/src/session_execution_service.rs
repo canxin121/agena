@@ -88,6 +88,10 @@ pub trait SessionExecutionCommandService: Send + Sync {
         use_default: bool,
     ) -> Result<agena_storage::kernel::SessionConfiguration, SessionExecutionCommandError>;
 
+    /// Release ephemeral runtime resources tied to a session (open MCP App views
+    /// and borrowed session-scoped MCP transports) after clear or delete.
+    async fn end_session_runtime_resources(&self, _session_id: i64) {}
+
     async fn list_external_agents(
         &self,
     ) -> Result<Vec<agena_domain::ExternalAgentCatalogEntry>, SessionExecutionCommandError>;

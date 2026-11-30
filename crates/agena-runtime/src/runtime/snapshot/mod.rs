@@ -277,19 +277,24 @@ impl RuntimeSnapshot {
                     .gemini
                     .clone(),
             });
-        let mcp_manager = agena_runtime::build_configured_mcp_manager(
+        let mcp_state = session_kernel
+            .as_ref()
+            .map(|kernel| kernel.instance_state.clone());
+        let mcp_manager = agena_runtime::build_configured_mcp_manager_with_state(
             &resolution.config.plugins,
             agena_runtime::RUNTIME_CODEX_MCP_CLIENT_NAME,
             client_identity.codex_package_version(),
             workspace_root,
+            mcp_state.clone(),
         )
         .await
         .map_err(AppError::Config)?;
-        let global_mcp_manager = agena_runtime::build_configured_mcp_manager(
+        let global_mcp_manager = agena_runtime::build_configured_mcp_manager_with_state(
             &global_resolution.config.plugins,
             agena_runtime::RUNTIME_CODEX_MCP_CLIENT_NAME,
             client_identity.codex_package_version(),
             &global_internal_root,
+            mcp_state,
         )
         .await
         .map_err(AppError::Config)?;

@@ -389,7 +389,7 @@ async fn import_turn(
     let execution = ExecutionId::new().to_string();
     // Native history is historical evidence, never verified operator input
     // with authority to start new tool work.
-    let body = encode_user_body(&turn.user, None, None)?;
+    let body = encode_user_body(&turn.user, None, None, &[])?;
     if body.len() > 256 * 1024 {
         return Err(invalid("imported composer document exceeds 256 KiB"));
     }
@@ -903,6 +903,7 @@ pub(super) async fn scan_round_continuity(
                         document: body.document,
                         author: body.author,
                         origin: body.origin,
+                        model_context: body.model_context,
                     }
                 }
                 "text" | "reasoning" => {

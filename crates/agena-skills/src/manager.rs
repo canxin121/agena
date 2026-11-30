@@ -854,6 +854,7 @@ impl SkillManager {
                 revision: hex::encode(digest.finalize()),
                 source: state.source,
                 diagnostics,
+                mcp: None,
             },
             document,
             files,
@@ -1400,6 +1401,7 @@ fn declared_summary(skill: &DeclaredSkill) -> SkillSummary {
             revision: Some(skill.version.clone()),
         }),
         diagnostics: Vec::new(),
+        mcp: None,
     }
 }
 

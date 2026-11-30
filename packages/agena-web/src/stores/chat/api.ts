@@ -905,6 +905,7 @@ export async function uploadWorkspaceFile(
 export async function uploadSessionFile(
   sessionId: number,
   input: { filename: string; dataBase64?: string; blob?: Blob; mime?: string },
+  signal?: AbortSignal,
 ): Promise<WorkspaceFileUpload> {
   if (!Number.isSafeInteger(sessionId) || sessionId <= 0)
     throw new Error(i18n.global.t('chat.errors.sessionIdRequired'))
@@ -916,6 +917,7 @@ export async function uploadSessionFile(
       method: 'POST',
       headers: { 'content-type': 'application/octet-stream' },
       body: input.blob,
+      signal,
     })
   }
   const dataBase64 = String(input.dataBase64 || '').trim()
@@ -923,6 +925,7 @@ export async function uploadSessionFile(
   return await apiJson<WorkspaceFileUpload>(`${sessionApiPath(sessionId)}/attachments`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
+    signal,
     body: JSON.stringify({
       filename,
       data_base64: dataBase64,

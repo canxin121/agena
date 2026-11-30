@@ -2,26 +2,34 @@ use super::*;
 use agena_mcp_client::{McpSandboxContext, ServerSpec};
 use agena_plugin_host::sdk::host_api::{HostPreparedProcessSandbox, HostProcessResources};
 
+pub async fn prepare_stdio_sandbox(
+    host: &dyn agena_plugin_host::sdk::HostClient,
+    spec: &ServerSpec,
+) -> SdkResult<Option<HostPreparedProcessSandbox>> {
+    let ServerSpec::Stdio { cwd, resources, .. } = spec else {
+        return Ok(None);
+    };
+    host.prepare_process_sandbox(HostProcessResources {
+        cwd: cwd.as_ref().map(|path| path.to_string_lossy().into_owned()),
+        reads: resources.reads.clone(),
+        writes: resources.writes.clone(),
+        network: resources.network.clone(),
+        ..Default::default()
+    })
+    .await
+    .map(Some)
+}
+
 impl McpPlugin {
-    async fn prepare_stdio_sandbox(
+    pub(super) async fn prepare_stdio_sandbox(
         &self,
         spec: &ServerSpec,
     ) -> SdkResult<Option<HostPreparedProcessSandbox>> {
-        let ServerSpec::Stdio { cwd, resources, .. } = spec else {
-            return Ok(None);
-        };
         let host = self
             .host
             .get()
             .ok_or_else(|| PluginError::internal("MCP permission host is not initialized"))?;
-        host.prepare_process_sandbox(HostProcessResources {
-            cwd: cwd.as_ref().map(|path| path.to_string_lossy().into_owned()),
-            reads: resources.reads.clone(),
-            writes: resources.writes.clone(),
-            network: resources.network.clone(),
-        })
-        .await
-        .map(Some)
+        prepare_stdio_sandbox(host.as_ref(), spec).await
     }
 
     pub(super) async fn authorize_server(
@@ -36,16 +44,26 @@ impl McpPlugin {
         server: &str,
         reconnect: bool,
     ) -> SdkResult<Arc<McpConnectionManager>> {
-        let spec = self
-            .manager
-            .server_spec(server)
-            .await
-            .map_err(|error| PluginError::internal_error(&error))?;
+        let callback = agena_plugin_host::sdk::host_api::current_host_callback_context();
+        let workspace = callback
+            .as_ref()
+            .and_then(|context| context.workspace_root.as_deref())
+            .map(std::path::Path::new);
+        let spec = match workspace {
+            Some(workspace) => {
+                self.manager
+                    .server_spec_in_workspace(server, workspace)
+                    .await
+            }
+            None => self.manager.server_spec(server).await,
+        }
+        .map_err(|error| PluginError::internal_error(&error))?;
         if let ServerSpec::Http { url, .. } = &spec {
-            self.host
+            let host = self
+                .host
                 .get()
-                .ok_or_else(|| PluginError::internal("MCP permission host is not initialized"))?
-                .require_network_permission(network_permission_target(url.as_str())?)
+                .ok_or_else(|| PluginError::internal("MCP permission host is not initialized"))?;
+            host.require_network_permission(network_permission_target(url.as_str())?)
                 .await?;
             let completion =
                 agena_plugin_host::current_plugin_call_completion().ok_or_else(|| {
@@ -54,7 +72,7 @@ impl McpPlugin {
             let authority = self.connection_network_authority()?;
             let manager = self
                 .manager
-                .for_http_scope(server, authority.clone())
+                .for_http_scope_in_workspace(server, authority.clone(), workspace)
                 .await
                 .map_err(|error| PluginError::internal_error(&error))?;
             let cleanup = Arc::clone(&manager);
@@ -62,6 +80,7 @@ impl McpPlugin {
                 completion.wait().await;
                 cleanup.shutdown_all().await;
             });
+            self.refresh_http_roots(&manager, &authority).await?;
             authority.finish(manager.reconnect(server).await)?;
             return Ok(manager);
         }
@@ -81,15 +100,8 @@ impl McpPlugin {
         } else {
             None
         };
-        let context = McpSandboxContext {
-            scope: prepared.scope.clone(),
-            workspace_root: prepared.workspace_root.into(),
-            cwd: prepared.cwd.into(),
-            additional_working_directories: prepared.additional_working_directories,
-            policy: serde_json::from_value(prepared.policy).map_err(|error| {
-                PluginError::internal(format!("invalid host sandbox policy: {error}"))
-            })?,
-        };
+        let scope = prepared.scope.clone();
+        let context = stdio_sandbox_context(prepared)?;
         let manager = if reconnect {
             self.manager
                 .reconnect_in_sandbox_scope(server, context)
@@ -102,7 +114,6 @@ impl McpPlugin {
         })?;
         if let Some(completion) = completion {
             let owner = Arc::downgrade(&self.manager);
-            let scope = prepared.scope;
             tokio::spawn(async move {
                 completion.wait().await;
                 if let Some(owner) = owner.upgrade() {
@@ -111,6 +122,21 @@ impl McpPlugin {
             });
         }
         Ok(manager)
+    }
+
+    pub(super) async fn refresh_http_roots(
+        &self,
+        manager: &McpConnectionManager,
+        authority: &ConnectionNetworkAuthority,
+    ) -> SdkResult<()> {
+        let host = self
+            .host
+            .get()
+            .ok_or_else(|| PluginError::internal("MCP permission host is not initialized"))?;
+        if let Some(roots) = host.mcp_session_roots().await? {
+            authority.finish(manager.replace_roots(roots).await)?;
+        }
+        Ok(())
     }
 
     /// Connection probes are separate processes with the current call's exact
@@ -125,6 +151,23 @@ impl McpPlugin {
             })?);
         }
         Ok(spec)
+    }
+
+    pub(super) async fn discovery_channel(
+        &self,
+    ) -> SdkResult<Option<agena_domain::ChannelAuthority>> {
+        let context = self
+            .host
+            .get()
+            .ok_or_else(|| PluginError::internal("MCP host unavailable"))?
+            .companion_context()
+            .await?;
+        context
+            .get("channel_authority")
+            .filter(|value| !value.is_null())
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()
+            .map_err(|_| PluginError::internal("invalid channel tool discovery scope"))
     }
 
     pub(super) async fn scoped_tools(
@@ -150,4 +193,18 @@ impl McpPlugin {
         }
         Ok(tools)
     }
+}
+
+pub(super) fn stdio_sandbox_context(
+    prepared: HostPreparedProcessSandbox,
+) -> SdkResult<McpSandboxContext> {
+    Ok(McpSandboxContext {
+        scope: prepared.scope,
+        workspace_root: prepared.workspace_root.into(),
+        cwd: prepared.cwd.into(),
+        additional_working_directories: prepared.additional_working_directories,
+        policy: serde_json::from_value(prepared.policy).map_err(|error| {
+            PluginError::internal(format!("invalid host sandbox policy: {error}"))
+        })?,
+    })
 }

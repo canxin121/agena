@@ -38,6 +38,39 @@ impl Application {
             })
     }
 
+    pub async fn mcp_tasks(&self) -> Result<McpTaskListResponse, ApplicationError> {
+        let Some(manager) = self.runtime_control().mcp_connection_manager() else {
+            return Ok(McpTaskListResponse::default());
+        };
+        let tasks = manager
+            .list_persisted_tasks()
+            .await
+            .map_err(mcp_transport_error)?;
+        Ok(McpTaskListResponse { tasks })
+    }
+
+    pub async fn resume_mcp_task(
+        &self,
+        local_id: String,
+    ) -> Result<McpPersistedTask, ApplicationError> {
+        let manager = self.mcp_live_manager()?;
+        manager
+            .resume_persisted_task(local_id.trim(), None)
+            .await
+            .map_err(mcp_transport_error)
+    }
+
+    pub async fn cancel_mcp_task(
+        &self,
+        local_id: String,
+    ) -> Result<McpPersistedTask, ApplicationError> {
+        let manager = self.mcp_live_manager()?;
+        manager
+            .cancel_persisted_task(local_id.trim())
+            .await
+            .map_err(mcp_transport_error)
+    }
+
     pub async fn mcp_connections(&self) -> Result<McpConnectionCatalog, ApplicationError> {
         let store = self.mcp_connection_store()?;
         let mut catalog = self
@@ -421,6 +454,89 @@ impl Application {
             flow_id: flow.flow_id,
             authorization_url: flow.authorization_url,
             expires_at: flow.expires_at,
+        })
+    }
+
+    pub async fn start_mcp_connection_device_auth(
+        &self,
+        id: String,
+    ) -> Result<McpOAuthDeviceStart, ApplicationError> {
+        let store = self.mcp_connection_store()?;
+        let (detail, raw) = self
+            .run_blocking(move |_| store.snapshot(&id))
+            .await?
+            .map_err(mcp_management_error)?;
+        let name = detail.summary.name.clone();
+        let config = validate_connection(&name, raw).map_err(mcp_management_error)?;
+        let agena_runtime::McpServerConfig::Http {
+            endpoint,
+            auth:
+                Some(agena_runtime::McpHttpAuthConfig::OAuth {
+                    scopes,
+                    client_id,
+                    client_secret,
+                    client_metadata_url,
+                }),
+            ..
+        } = config
+        else {
+            return Err(ApplicationError::bad_request(
+                "Select OAuth authentication before starting device sign-in.",
+            ));
+        };
+        let endpoint = url::Url::parse(&endpoint.url)
+            .map_err(|_| ApplicationError::bad_request("Invalid HTTP endpoint."))?;
+        self.mcp_live_manager()?
+            .oauth_sessions()
+            .begin_device(
+                &name,
+                endpoint,
+                scopes,
+                format!("{}:{}", detail.summary.id, detail.summary.revision),
+                agena_mcp_client::McpOAuthRegistration {
+                    client_id,
+                    client_secret,
+                    client_metadata_url,
+                },
+            )
+            .await
+            .map_err(mcp_transport_error)
+    }
+
+    pub async fn poll_mcp_connection_device_auth(
+        &self,
+        id: String,
+        input: McpOAuthDevicePollRequest,
+    ) -> Result<McpOAuthDevicePollResult, ApplicationError> {
+        let detail = self.mcp_connection(id.clone()).await?;
+        let manager = self.mcp_live_manager()?;
+        let outcome = manager
+            .oauth_sessions()
+            .poll_device(
+                &input.flow_id,
+                &format!("{}:{}", detail.summary.id, detail.summary.revision),
+            )
+            .await
+            .map_err(mcp_transport_error)?;
+        let connection = if outcome.status == McpOAuthDevicePollStatus::Authorized {
+            if detail.summary.effective
+                && detail.summary.enabled
+                && !matches!(
+                    detail.summary.state.as_str(),
+                    "pending_reload" | "bridge_disabled" | "invalid"
+                )
+            {
+                let _ = manager.reconnect(&detail.summary.name).await;
+            }
+            Some(self.mcp_connection(id).await?)
+        } else {
+            None
+        };
+        Ok(McpOAuthDevicePollResult {
+            status: outcome.status,
+            interval_secs: outcome.interval_secs,
+            message: outcome.message,
+            connection,
         })
     }
 

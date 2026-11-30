@@ -9,6 +9,21 @@ export type SkillSource = {
   subpath: string | null
   revision: string | null
 }
+export type McpSkillMetadata = {
+  server: string
+  uri: string
+  version?: string | null
+  dynamic: boolean
+  consented: boolean
+  file_count?: number | null
+}
+export type McpSkillConsent = {
+  server: string
+  uri: string
+  name: string
+  version: string
+  granted_at_ms: number
+}
 export type SkillSummary = {
   id: string
   name: string
@@ -22,6 +37,7 @@ export type SkillSummary = {
   revision: string
   source: SkillSource | null
   diagnostics: string[]
+  mcp?: McpSkillMetadata | null
 }
 export type SkillMetadata = {
   name: string
@@ -86,7 +102,8 @@ export function createSkillsClient(workspaceId?: number) {
       body: JSON.stringify(body),
     })
   return {
-    listSkills: (signal?: AbortSignal) => apiJson<SkillCatalog>(url(root), { signal }),
+    listSkills: (signal?: AbortSignal, sessionId?: string) =>
+      apiJson<SkillCatalog>(url(sessionId ? root + '?session_id=' + encodeURIComponent(sessionId) : root), { signal }),
     readSkill: (id: string, signal?: AbortSignal) => apiJson<SkillDetail>(url(skillPath(id)), { signal }),
     createSkill: (scope: SkillScope, document: string) => json<SkillDetail>(root, 'POST', { scope, document }),
     updateSkill: (id: string, document: string, expected_revision: string) =>
@@ -118,6 +135,14 @@ export function createSkillsClient(workspaceId?: number) {
     previewSkillInstall: (request: SkillInstallRequest, signal?: AbortSignal) =>
       json<SkillInstallPreview>(root + '/install/preview', 'POST', request, signal),
     installSkills: (request: SkillInstallRequest) => json<SkillInstallResult>(root + '/install', 'POST', request),
+    listMcpSkillConsents: (signal?: AbortSignal) => apiJson<McpSkillConsent[]>(url(root + '/mcp-consents'), { signal }),
+    approveMcpSkillVersion: (server: string, uri: string, version: string) =>
+      json<McpSkillConsent>(root + '/mcp-consents', 'PUT', { server, uri, version }),
+    revokeMcpSkillConsent: (server: string, uri: string) =>
+      apiJson<{ server: string; uri: string; revoked: boolean }>(
+        url(root + '/mcp-consents?server=' + encodeURIComponent(server) + '&uri=' + encodeURIComponent(uri)),
+        { method: 'DELETE' },
+      ),
   }
 }
 export type SkillsClient = ReturnType<typeof createSkillsClient>

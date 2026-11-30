@@ -107,7 +107,10 @@ pub mod activity_view;
 mod external_agent;
 mod external_agent_details;
 mod external_agent_lifecycle;
+pub mod mcp_app_tools;
 pub mod mcp_connections;
+pub mod mcp_elicitation;
+pub mod mcp_sampling;
 pub mod session_kernel;
 pub use access::{AccessKind, AccessSelector, PathKind};
 pub use access_control::{

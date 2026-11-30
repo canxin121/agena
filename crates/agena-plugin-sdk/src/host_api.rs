@@ -23,6 +23,7 @@ pub use agena_domain::{BackgroundActivity, BackgroundActivityKind};
 mod bot;
 mod companion;
 mod integrations;
+mod mcp_apps;
 mod operations;
 pub use operations::HostClientExt;
 mod session;
@@ -30,6 +31,11 @@ mod workspace;
 pub use bot::{BotAction, BotProfileRequest, BotRequest};
 pub use companion::{CompanionAction, CompanionRequest};
 pub use integrations::{IntegrationAction, IntegrationRequest};
+pub use mcp_apps::{
+    McpAppCatalogSnapshot, McpAppCatalogWatch, McpAppCatalogWatches, McpAppHostBinding,
+    McpAppHostRequest, McpAppLegacyTaskView, McpAppServerTaskPort, mcp_app_request_binding,
+    mcp_app_resource_catalog_wait, mcp_app_server_task, scope_mcp_app_request,
+};
 pub use session::{
     HostExecutionList, HostExecutionSummary, HostPartsPage, HostQueuedMessage, HostSessionAgent,
     HostSessionModel, HostSessionReadDirection, HostSessionReadRequest, HostSessionSearchRequest,
@@ -180,6 +186,11 @@ pub trait HostClient: Send + Sync + 'static {
     /// Ask what the effective policy says about one outbound network target.
     async fn check_network_permission(&self, _target: String) -> Result<PermissionQuery> {
         Err(unavailable())
+    }
+
+    /// Root catalog for a native MCP bridge callback in a live project session.
+    async fn mcp_session_roots(&self) -> Result<Option<Vec<std::path::PathBuf>>> {
+        Ok(None)
     }
 
     /// Check one numeric DNS result against the already-approved hostname and
@@ -539,6 +550,36 @@ pub trait HostClient: Send + Sync + 'static {
         Err(unavailable())
     }
 
+    /// Forward an MCP server elicitation request through the host interaction flow.
+    async fn mcp_elicitation(
+        &self,
+        _server: &str,
+        _request: agena_domain::mcp_elicitation::McpElicitation,
+        _cancellation: tokio_util::sync::CancellationToken,
+    ) -> Result<agena_domain::mcp_elicitation::McpElicitationReply> {
+        Err(unavailable())
+    }
+
+    /// Request a model completion from the built-in MCP bridge for a live tool call.
+    async fn mcp_sampling(
+        &self,
+        _server: &str,
+        _request: agena_domain::mcp_sampling::McpSamplingRequest,
+        _cancellation: tokio_util::sync::CancellationToken,
+    ) -> Result<Option<agena_domain::mcp_sampling::McpSamplingReply>> {
+        Err(unavailable())
+    }
+
+    /// Invoke a browser view's tool under the bundled MCP bridge's live call.
+    async fn call_mcp_app_view_tool(
+        &self,
+        _target: uuid::Uuid,
+        _arguments: serde_json::Map<String, serde_json::Value>,
+        _cancellation: tokio_util::sync::CancellationToken,
+    ) -> Result<agena_domain::mcp_app_tools::McpAppToolResult> {
+        Err(unavailable())
+    }
+
     /// Resolve and authorize a child process's effects under the current
     /// validated host callback. Native host integrations only: this method is
     /// deliberately absent from external plugin RPC transports.
@@ -713,47 +754,6 @@ pub struct HostCallbackContext {
 
 tokio::task_local! {
     static HOST_CALLBACK_CONTEXT: HostCallbackContext;
-    static MCP_APP_REQUEST: McpAppHostRequest;
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpAppHostBinding {
-    pub source_call_id: i64,
-    pub reference: String,
-}
-
-/// The authenticated session surface resolves this authority from durable
-/// records before entering the ordinary authorized tool executor.
-pub struct McpAppHostRequest {
-    pub session_id: i64,
-    pub tool_name: &'static str,
-    pub input: serde_json::Value,
-    pub binding: McpAppHostBinding,
-}
-
-pub async fn scope_mcp_app_request<F: Future>(request: McpAppHostRequest, future: F) -> F::Output {
-    MCP_APP_REQUEST.scope(request, future).await
-}
-
-pub fn mcp_app_request_binding(
-    plugin_id: &str,
-    input: &crate::ToolInvokeInput,
-) -> Result<Option<McpAppHostBinding>> {
-    MCP_APP_REQUEST
-        .try_with(|request| {
-            if plugin_id == "agena.mcp"
-                && input.session_id == request.session_id
-                && input.tool_name == request.tool_name
-                && input.input == request.input
-            {
-                Ok(Some(request.binding.clone()))
-            } else {
-                Err(crate::PluginError::invalid_params(
-                    "the MCP App invocation was changed",
-                ))
-            }
-        })
-        .unwrap_or(Ok(None))
 }
 
 /// Patch the enclosing callback context, inheriting any unspecified fields.

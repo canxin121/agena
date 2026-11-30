@@ -36,6 +36,7 @@ pub(crate) struct SkillsPlugin {
     workspace: OnceLock<PathBuf>,
     host: OnceLock<Arc<dyn HostClient>>,
     discovery: OnceLock<SkillDiscoverySettings>,
+    mcp_manager: Option<Arc<agena_mcp_client::McpConnectionManager>>,
 }
 
 struct BundledSkill {
@@ -164,7 +165,7 @@ struct ListInput {
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct IdInput {
+struct GetInput {
     id: String,
 }
 
@@ -363,10 +364,10 @@ impl Plugin for SkillsPlugin {
                 "Search by name or description. By default return enabled, valid, effective entries. Set include_inactive to inspect disabled, invalid, and shadowed packages. IDs identify exact package copies; scope is global or workspace. Use get to load instructions only when relevant.",
                 read,
             ),
-            definition::<IdInput>(
+            definition::<GetInput>(
                 "get",
                 "Read a skill's full instructions and resource inventory.",
-                "Use an ID returned by list. Relative references resolve against the skill directory shown in path. Supporting resources are loaded separately with read_resource. Read-only plugin and compatibility packages can be installed into a managed scope for editing. allowed-tools is metadata and does not change existing tool permissions.",
+                "Use an ID returned by list. Relative references resolve against the skill directory shown in path. Load supporting files with read_resource. allowed-tools is metadata and does not change existing tool permissions.",
                 read,
             ),
             definition::<SkillCreateRequest>(
@@ -476,7 +477,14 @@ impl Plugin for SkillsPlugin {
         match input.tool_name.as_str() {
             "list" => {
                 let input: ListInput = parse(value)?;
-                let catalog: SkillCatalog = parse(self.run(SkillWorkerOperation::List).await?)?;
+                let mut catalog: SkillCatalog = parse(self.run(SkillWorkerOperation::List).await?)?;
+                if !Self::is_global_session()
+                    && let Some(mcp) = &self.mcp_manager
+                {
+                    let disabled = self.disabled_skill_names();
+                    let (mcp_skills, mcp_diags) = mcp.skill_catalog_summaries(&disabled).await;
+                    agena_skills::merge_mcp_skills(&mut catalog, mcp_skills, mcp_diags);
+                }
                 let query = input.query.unwrap_or_default().to_lowercase();
                 let mut skills = catalog
                     .skills
@@ -505,7 +513,10 @@ impl Plugin for SkillsPlugin {
                 )
             }
             "get" => {
-                let input: IdInput = parse(value)?;
+                let input: GetInput = parse(value)?;
+                if input.id.starts_with("mcp-") {
+                    return self.get_mcp_skill(&input.id).await;
+                }
                 self.authorize_id(&input.id, false).await?;
                 let detail: SkillDetail =
                     parse(self.run(SkillWorkerOperation::Get { id: input.id }).await?)?;
@@ -629,6 +640,9 @@ impl Plugin for SkillsPlugin {
             }
             "read_resource" => {
                 let input: ResourceReadInput = parse(value)?;
+                if input.id.starts_with("mcp-") {
+                    return self.read_mcp_skill_resource(&input.id, &input.path).await;
+                }
                 let document = self.authorize_id(&input.id, false).await?;
                 let resource = resource_path(&document, &input.path)?;
                 self.require_path(&resource, PathKind::Read).await?;
@@ -812,6 +826,201 @@ impl SkillsPlugin {
         Self::default()
     }
 
+    pub(crate) fn new_with_mcp(
+        mcp_manager: Option<Arc<agena_mcp_client::McpConnectionManager>>,
+    ) -> Self {
+        Self {
+            workspace: OnceLock::new(),
+            host: OnceLock::new(),
+            discovery: OnceLock::new(),
+            mcp_manager,
+        }
+    }
+
+    fn disabled_skill_names(&self) -> Vec<String> {
+        self.discovery
+            .get()
+            .map(|settings| settings.disabled.clone())
+            .unwrap_or_default()
+    }
+
+    async fn ensure_mcp_skill_consent(
+        &self,
+        mcp: &agena_mcp_client::McpConnectionManager,
+        server: &str,
+        skill: &agena_mcp_client::McpSkill,
+        file_uri: &str,
+    ) -> SdkResult<bool> {
+        if Self::is_global_session() {
+            return Err(PluginError::from_kind(
+                agena_plugin_host::sdk::PluginErrorKind::PolicyDenied,
+                "MCP skills require a project session with user interaction",
+            ));
+        }
+        let dynamic = matches!(skill.resources, agena_mcp_client::McpSkillResources::Dynamic(_));
+        let version = if dynamic {
+            None
+        } else {
+            Some(
+                skill
+                    .version(server)
+                    .map_err(|error| PluginError::invalid_params_error(&error))?,
+            )
+        };
+        if let Some(ver) = &version
+            && mcp.has_skill_consent(server, &skill.uri, ver).await
+        {
+            return Ok(true);
+        }
+        let host = self.permission_host()?;
+        let freshness = if dynamic {
+            "\n\nThe server generates this content at read time. Approval applies to this read."
+        } else {
+            "\n\nApproving this version remembers consent for this exact manifest digest until the skill changes."
+        };
+        let options = if dynamic {
+            vec!["Allow once".into(), "Decline".into()]
+        } else {
+            vec![
+                "Allow this version".into(),
+                "Allow once".into(),
+                "Decline".into(),
+            ]
+        };
+        let answer = agena_async::permission_wait::waiting(host.ask_user(
+            agena_plugin_host::sdk::host_api::AskUserRequest {
+                title: "Read MCP skill content".into(),
+                kind: "mcp_skill".into(),
+                prompt: format!(
+                    "Allow content from MCP server '{server}' to be read into this session?\n\nSkill {}\nFile {file_uri}{freshness}",
+                    skill.uri,
+                ),
+                options,
+                ..Default::default()
+            },
+        ))
+        .await?;
+        let allow_version = !dynamic && answer.reply == "Allow this version";
+        let allow_once = answer.reply == "Allow once";
+        if answer.cancelled || answer.timed_out || (!allow_once && !allow_version) {
+            return Err(PluginError::from_kind(
+                agena_plugin_host::sdk::PluginErrorKind::PolicyDenied,
+                "MCP skill read declined",
+            ));
+        }
+        if allow_version && let Some(ver) = version {
+            let name = skill
+                .frontmatter
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            mcp.grant_skill_consent(agena_skills::McpSkillConsent {
+                server: server.to_owned(),
+                uri: skill.uri.clone(),
+                name,
+                version: ver,
+                granted_at_ms: chrono::Utc::now().timestamp_millis(),
+            })
+            .await
+            .map_err(|error| PluginError::internal_error(&error))?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    async fn get_mcp_skill(&self, id: &str) -> SdkResult<ToolInvokeOutput> {
+        let mcp = self.mcp_manager.as_ref().ok_or_else(|| {
+            PluginError::invalid_params("MCP bridge is unavailable for remote skills.")
+        })?;
+        let (server, listed) = mcp
+            .find_skill_by_id(id)
+            .await
+            .ok_or_else(|| PluginError::invalid_params("MCP skill does not exist."))?;
+        let (peer, skill) = mcp
+            .get_live_skill(&server, &listed.uri)
+            .await
+            .map_err(|error| PluginError::internal_error(&error))?;
+        let consented = self
+            .ensure_mcp_skill_consent(mcp, &server, &skill, &skill.uri)
+            .await?;
+        let read = mcp
+            .read_live_skill_file(&peer, &skill, &skill.uri, None)
+            .await
+            .map_err(|error| PluginError::internal_error(&error))?;
+        let document = agena_mcp_client::extract_text_resource(&read)
+            .map_err(|error| PluginError::internal_error(&error))?;
+        let disabled = self.disabled_skill_names();
+        let summary = agena_mcp_client::build_mcp_skill_summary(&server, &skill, &disabled, consented);
+        let files = agena_mcp_client::mcp_skill_files(&skill);
+        let detail = SkillDetail {
+            summary: summary.clone(),
+            document: document.clone(),
+            metadata: Some(agena_mcp_client::mcp_skill_metadata_from_frontmatter(&skill)),
+            files: files.clone(),
+        };
+        let text = format!(
+            "Skill base URI: {}\nResolve relative references against this URI or load supporting files with read_resource.\n\n{}\n\nResources:\n{}",
+            skill.base_uri(),
+            document,
+            files
+                .iter()
+                .map(|file| format!("- {} ({} bytes)", file.path, file.size))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        Ok(ToolInvokeOutput::from_parts(
+            format!("Skill: {}", summary.name),
+            "MCP skill instructions",
+            text,
+            Some(
+                serde_json::to_value(detail)
+                    .map_err(|error| PluginError::internal_error(&error))?,
+            ),
+            BTreeMap::new(),
+            Vec::new(),
+        ))
+    }
+
+    async fn read_mcp_skill_resource(&self, id: &str, relative: &str) -> SdkResult<ToolInvokeOutput> {
+        let mcp = self.mcp_manager.as_ref().ok_or_else(|| {
+            PluginError::invalid_params("MCP bridge is unavailable for remote skills.")
+        })?;
+        let (server, listed) = mcp
+            .find_skill_by_id(id)
+            .await
+            .ok_or_else(|| PluginError::invalid_params("MCP skill does not exist."))?;
+        let (peer, skill) = mcp
+            .get_live_skill(&server, &listed.uri)
+            .await
+            .map_err(|error| PluginError::internal_error(&error))?;
+        let clean = agena_mcp_client::sanitize_relative_skill_path(relative)
+            .map_err(|error| PluginError::invalid_params_error(&error))?;
+        let file_uri = format!("{}{}", skill.base_uri(), clean);
+        skill
+            .expected_file(&file_uri)
+            .map_err(|error| PluginError::invalid_params_error(&error))?;
+        self.ensure_mcp_skill_consent(mcp, &server, &skill, &file_uri)
+            .await?;
+        let read = mcp
+            .read_live_skill_file(&peer, &skill, &file_uri, None)
+            .await
+            .map_err(|error| PluginError::internal_error(&error))?;
+        let content = agena_mcp_client::extract_text_resource(&read)
+            .map_err(|error| PluginError::internal_error(&error))?;
+        use sha2::{Digest, Sha256};
+        let revision = hex::encode(Sha256::digest(content.as_bytes()));
+        output(
+            "Skill resource",
+            agena_skills::SkillResource {
+                path: clean,
+                content,
+                revision,
+            },
+            false,
+        )
+    }
+
     fn is_global_session() -> bool {
         agena_plugin_host::sdk::host_api::current_host_callback_context().is_some_and(|context| {
             context.session_id.is_some()
@@ -834,10 +1043,27 @@ impl SkillsPlugin {
     }
 
     fn permission_host(&self) -> SdkResult<Arc<dyn HostClient>> {
-        self.host
-            .get()
-            .cloned()
-            .ok_or_else(|| PluginError::internal("skills permission host is unavailable"))
+        if let Some(host) = self.host.get() {
+            return Ok(Arc::clone(host));
+        }
+        if let Some(host) = agena_runtime_plugins::plugin_slot::current_plugin_host()
+            && let Some(plugin) = host
+                .plugins()
+                .iter()
+                .find(|plugin| plugin.key().to_string() == SKILLS_PLUGIN_ID)
+        {
+            return Ok(host
+                .host_handle()
+                .scoped_host_client_for_scope(SKILLS_PLUGIN_ID.to_owned(), plugin.effect_scope()));
+        }
+        if agena_plugin_host::sdk::host_api::current_host_callback_context()
+            .is_some_and(|context| context.session_id.is_some())
+        {
+            return Err(PluginError::internal(
+                "skills host for this session is unavailable",
+            ));
+        }
+        Err(PluginError::internal("skills permission host is unavailable"))
     }
 
     fn manager(&self) -> SdkResult<SkillManager> {
@@ -876,8 +1102,12 @@ impl SkillsPlugin {
     }
 
     async fn run(&self, operation: SkillWorkerOperation) -> SdkResult<Value> {
-        let host = self.permission_host()?;
         let manager = self.manager()?;
+        self.run_with_manager(manager, operation).await
+    }
+
+    async fn run_with_manager(&self, manager: SkillManager, operation: SkillWorkerOperation) -> SdkResult<Value> {
+        let host = self.permission_host()?;
         if crate::sandbox_operations::enabled() {
             let mutation = operation.is_mutation();
             let snapshot = manager.worker_snapshot();
@@ -932,8 +1162,13 @@ impl SkillsPlugin {
     }
 
     async fn authorize_id(&self, id: &str, write: bool) -> SdkResult<PathBuf> {
+        let manager = self.manager()?;
+        self.authorize_id_with(manager, id, write).await
+    }
+
+    async fn authorize_id_with(&self, manager: SkillManager, id: &str, write: bool) -> SdkResult<PathBuf> {
         let path: PathBuf = parse(
-            self.run(SkillWorkerOperation::ResolvePath { id: id.to_owned() })
+            self.run_with_manager(manager, SkillWorkerOperation::ResolvePath { id: id.to_owned() })
                 .await?,
         )?;
         if path.to_string_lossy().starts_with("plugin://") {

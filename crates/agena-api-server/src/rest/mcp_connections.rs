@@ -160,6 +160,24 @@ pub async fn complete_mcp_connection_auth(
     )
     .await
 }
+pub async fn start_mcp_connection_device_auth(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ServerError> {
+    json_http(state.application().start_mcp_connection_device_auth(id)).await
+}
+pub async fn poll_mcp_connection_device_auth(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<McpOAuthDevicePollRequest>,
+) -> Result<impl IntoResponse, ServerError> {
+    json_http(
+        state
+            .application()
+            .poll_mcp_connection_device_auth(id, request),
+    )
+    .await
+}
 pub async fn clear_mcp_connection_auth(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -171,4 +189,21 @@ pub async fn clear_mcp_connection_auth(
             .clear_mcp_connection_auth(id, query.flow_id),
     )
     .await
+}
+pub async fn list_mcp_tasks(
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, ServerError> {
+    json_http(state.application().mcp_tasks()).await
+}
+pub async fn resume_mcp_task(
+    State(state): State<AppState>,
+    Path(local_id): Path<String>,
+) -> Result<impl IntoResponse, ServerError> {
+    json_http(state.application().resume_mcp_task(local_id)).await
+}
+pub async fn cancel_mcp_task(
+    State(state): State<AppState>,
+    Path(local_id): Path<String>,
+) -> Result<impl IntoResponse, ServerError> {
+    json_http(state.application().cancel_mcp_task(local_id)).await
 }

@@ -3,7 +3,7 @@ import type { ExternalAgent, ExternalAgentCommand } from '@/types/chat'
 import type { AttachedFile } from './useChatAttachments'
 
 export type SkillCatalogEntry = {
-  plugin_id: 'agena.skills' | `acp:${ExternalAgent}`
+  plugin_id: 'agena.skills' | 'agena.mcp' | `acp:${ExternalAgent}`
   id: string
   skill_id: string
   title: string
@@ -11,6 +11,8 @@ export type SkillCatalogEntry = {
   revision: string
   external_agent?: ExternalAgent
 }
+
+export type ManagedSkillCatalogEntry = SkillCatalogEntry
 
 export function nativeSkillCatalog(agent: ExternalAgent, commands: readonly ExternalAgentCommand[]): SkillCatalogEntry[] {
   return commands.filter((command) => command.skill && command.skill_inline).map((command) => ({
@@ -26,10 +28,10 @@ export function nativeSkillCatalog(agent: ExternalAgent, commands: readonly Exte
 
 export function managedSkillCatalog(skills: SkillSummary[]): SkillCatalogEntry[] {
   return skills
-    .filter((skill) => skill.enabled && skill.valid && !skill.shadowed)
+    .filter((skill) => skill.enabled && skill.valid && !skill.shadowed && (!skill.mcp || (!skill.mcp.dynamic && skill.mcp.consented)))
     .map(
       (skill): SkillCatalogEntry => ({
-        plugin_id: 'agena.skills',
+        plugin_id: skill.source?.kind === 'mcp' ? 'agena.mcp' : 'agena.skills',
         id: skill.name,
         skill_id: skill.id,
         title: skill.name,

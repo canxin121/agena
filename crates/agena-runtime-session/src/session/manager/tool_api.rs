@@ -3,6 +3,8 @@
 
 use super::*;
 use crate::session::kernel::KernelToolApiCall;
+use agena_domain::mcp_app_tools::CALL_MCP_APP_TOOL;
+use agena_domain::{StructuredField, StructuredObject, StructuredValue, ToolInvocation};
 use agena_tool_api::{
     CatalogPlugin, CatalogTool, ToolApiAction, ToolApiCatalog, ToolApiError, ToolApiResponse,
 };
@@ -14,6 +16,7 @@ pub(super) async fn catalog(executor: &ToolExecutor) -> ToolApiCatalog {
     let mut entries = tools
         .iter()
         .zip(names)
+        .filter(|(tool, _)| tool.canonical_name() != CALL_MCP_APP_TOOL)
         .map(|(tool, name)| {
             let input_schema = tool.input_schema();
             CatalogTool {
@@ -76,6 +79,75 @@ pub(super) async fn catalog(executor: &ToolExecutor) -> ToolApiCatalog {
 }
 
 impl SessionManager {
+    fn project_mcp_app_tools(
+        &self,
+        session: SessionId,
+        executor: &ToolExecutor,
+        catalog: &mut ToolApiCatalog,
+    ) -> HashMap<String, uuid::Uuid> {
+        let mut routes = HashMap::new();
+        if !executor.mcp_tool_available(CALL_MCP_APP_TOOL) {
+            return routes;
+        }
+        let mut used = catalog
+            .tools
+            .iter()
+            .flat_map(|tool| [tool.name.clone(), tool.canonical_name.clone()])
+            .collect::<std::collections::HashSet<_>>();
+        for (part, app, tool) in self.mcp_app_views.tools(session.get()) {
+            let alias = tool.alias(part);
+            if !used.insert(alias.clone()) {
+                continue;
+            }
+            let definition = &tool.definition;
+            let name = definition.title.as_deref().unwrap_or(&definition.name);
+            let input_schema = &definition.input_schema;
+            catalog.tools.push(CatalogTool {
+                name: alias.clone(),
+                canonical_name: alias.clone(),
+                plugin_id: "agena.mcp".into(),
+                summary: format!("{name} (MCP App: {app})"),
+                help: definition.description.clone().unwrap_or_default(),
+                tags: vec!["mcp".into(), "execute".into(), "mutate".into()],
+                input_usage: agena_runtime_tools::tool::definition::schema_usage_text(input_schema),
+                input_examples: agena_runtime_tools::tool::definition::schema_example_texts(
+                    input_schema,
+                ),
+                input_schema: input_schema.clone(),
+                output_schema: definition.output_schema.clone().unwrap_or_default(),
+            });
+            routes.insert(alias, tool.id);
+        }
+        if !routes.is_empty() {
+            catalog
+                .tools
+                .sort_by(|left, right| left.name.cmp(&right.name));
+            if let Some(plugin) = catalog
+                .plugins
+                .iter_mut()
+                .find(|plugin| plugin.id == "agena.mcp")
+            {
+                plugin.tool_count += routes.len();
+            }
+        }
+        routes
+    }
+
+    pub(super) fn append_mcp_app_catalog_hint(
+        &self,
+        executor: &ToolExecutor,
+        control: &RunControl,
+        system: &mut String,
+    ) {
+        if self.mcp_app_views.has_tools(control.session.get())
+            && executor.mcp_tool_available(CALL_MCP_APP_TOOL)
+        {
+            system.push_str(
+                "\n\nOpen MCP Apps in this session provide tools. Use `tools_list` with `plugin: \"mcp\"` to discover them and `tools_help` to read their inputs.",
+            );
+        }
+    }
+
     pub(super) async fn dispatch_tool_api(
         &self,
         protocol: KernelToolApiCall,
@@ -93,13 +165,18 @@ impl SessionManager {
                 let catalog = if protocol.call.function == agena_domain::ToolApiFunction::Call {
                     ToolApiCatalog::default()
                 } else {
-                    catalog(&executor).await
+                    let mut catalog = catalog(&executor).await;
+                    self.project_mcp_app_tools(control.session, &executor, &mut catalog);
+                    catalog
                 };
                 catalog.dispatch(&protocol.call)
             }
         };
         let response = match action {
             Ok(ToolApiAction::Execute(request)) => {
+                let mut catalog = catalog(&executor).await;
+                let app_routes =
+                    self.project_mcp_app_tools(control.session, &executor, &mut catalog);
                 // The model may run a tool only after its complete live
                 // contract entered the current context through tools_help.
                 // A context that lost that help (compaction) must re-read it,
@@ -110,14 +187,13 @@ impl SessionManager {
                         &request.tool,
                         protocol.tool.session_id(),
                         protocol.tool.round_id(),
-                        &executor,
+                        &catalog,
                     )
                     .await
                 {
                     // The rejection itself carries the live contract, so the
                     // model leaves this result knowing how to call the tool.
-                    let help = catalog(&executor)
-                        .await
+                    let help = catalog
                         .dispatch(&agena_domain::ToolApiCall {
                             function: agena_domain::ToolApiFunction::Help,
                             arguments: agena_domain::StructuredObject::try_from(
@@ -138,10 +214,32 @@ impl SessionManager {
                 }
                 // This is the only crossing into plugin execution. From here
                 // on, the executor sees solely the target and its own input.
+                let invocation = match app_routes.get(&request.tool) {
+                    Some(target) => ToolInvocation::new(
+                        CALL_MCP_APP_TOOL,
+                        StructuredObject {
+                            fields: vec![
+                                StructuredField {
+                                    name: "target".into(),
+                                    value: StructuredValue::Text {
+                                        value: target.to_string(),
+                                    },
+                                },
+                                StructuredField {
+                                    name: "arguments".into(),
+                                    value: StructuredValue::Object {
+                                        fields: request.input.fields,
+                                    },
+                                },
+                            ],
+                        },
+                    ),
+                    None => ToolInvocation::new(request.tool, request.input),
+                };
                 return self
                     .execute_tool(
                         protocol.tool,
-                        agena_domain::ToolInvocation::new(request.tool, request.input),
+                        invocation,
                         executor,
                         control,
                         state,
@@ -226,9 +324,8 @@ impl SessionManager {
         tool: &str,
         session: SessionId,
         round: agena_storage::kernel::RoundId,
-        executor: &ToolExecutor,
+        catalog: &ToolApiCatalog,
     ) -> Option<ToolHelpGate> {
-        let catalog = catalog(executor).await;
         let resolvable = catalog
             .tools
             .iter()

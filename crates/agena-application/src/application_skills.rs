@@ -1,6 +1,8 @@
 //! Skill management shared by the Web and terminal clients. Model-driven tool
 //! calls use the same manager through the permission-aware skills plugin.
 
+use std::path::PathBuf;
+
 use agena_api::skills::*;
 use agena_skills::source::load_install_source;
 use agena_skills::{DeclaredSkill, SkillError, SkillErrorKind, SkillManager};
@@ -23,19 +25,21 @@ impl Application {
         }
     }
 
-    fn skill_manager(&self, workspace: std::path::PathBuf) -> agena_skills::Result<SkillManager> {
+    fn skill_manager(&self, workspace: PathBuf) -> agena_skills::Result<SkillManager> {
         let global_root = agena_storage_layout::StorageLayout::current()
             .root()
             .join("skills");
         let mut declared = Vec::new();
         for status in self.plugin_runtime().plugin_statuses() {
             let plugin_id = status.plugin_id.to_string();
-            if let Some(manifest) = self
+            let Some(plugin) = self
                 .plugin_runtime()
                 .plugin_inspect(&plugin_id)
                 .filter(|plugin| plugin.authority.is_some())
-                .and_then(|plugin| plugin.manifest)
-            {
+            else {
+                continue;
+            };
+            if let Some(manifest) = plugin.manifest {
                 for skill in manifest.skills {
                     declared.push(DeclaredSkill {
                         plugin_id: plugin_id.clone(),
@@ -48,7 +52,7 @@ impl Application {
                 }
             }
         }
-        let discovery = self
+        let discovery: agena_skills::SkillDiscoverySettings = self
             .plugin_runtime()
             .plugin_inspect("agena.skills")
             .filter(|plugin| plugin.authority.is_some())
@@ -60,12 +64,64 @@ impl Application {
             .with_discovery_settings(discovery)
     }
 
+    fn disabled_skill_names(&self) -> Vec<String> {
+        self.plugin_runtime()
+            .plugin_inspect("agena.skills")
+            .filter(|plugin| plugin.authority.is_some())
+            .and_then(|plugin| plugin.configured_plugin)
+            .and_then(|plugin| plugin.settings.get("disabled").cloned())
+            .and_then(|value| serde_json::from_value::<Vec<String>>(value).ok())
+            .unwrap_or_default()
+    }
+
+    async fn workspace_skill_manager(
+        &self,
+        workspace: PathBuf,
+    ) -> Result<SkillManager, ApplicationError> {
+        self.skill_manager(workspace).map_err(skill_error)
+    }
+
+    async fn merge_connected_mcp_skills(&self, catalog: &mut SkillCatalog) {
+        let Some(mcp) = self.runtime_control().mcp_connection_manager() else {
+            return;
+        };
+        let disabled = self.disabled_skill_names();
+        let (skills, diagnostics) = mcp.skill_catalog_summaries(&disabled).await;
+        agena_skills::merge_mcp_skills(catalog, skills, diagnostics);
+    }
+
     pub async fn list_skills(
         &self,
         workspace_id: Option<i64>,
     ) -> Result<SkillCatalog, ApplicationError> {
         let workspace = self.skills_workspace_root(workspace_id).await?;
-        self.run_blocking(move |app| app.skill_manager(workspace)?.list())
+        let manager = self.workspace_skill_manager(workspace).await?;
+        let mut catalog = self
+            .run_blocking(move |_| manager.list())
+            .await?
+            .map_err(skill_error)?;
+        self.merge_connected_mcp_skills(&mut catalog).await;
+        Ok(catalog)
+    }
+
+    pub async fn list_skills_for_session(
+        &self,
+        session_id: i64,
+    ) -> Result<SkillCatalog, ApplicationError> {
+        let session = self
+            .service()
+            .get_session(session_id)
+            .await?
+            .ok_or_else(|| ApplicationError::not_found("Session not found."))?;
+        if let Some(workspace_id) = session.workspace_id {
+            return self.list_skills(Some(workspace_id)).await;
+        }
+        let root = agena_storage_layout::StorageLayout::current()
+            .root()
+            .to_path_buf();
+        let manager = SkillManager::new(root.join("global-skill-workspace"), root.join("skills"))
+            .with_instance_only_roots();
+        self.run_blocking(move |_| manager.list())
             .await?
             .map_err(skill_error)
     }
@@ -75,8 +131,24 @@ impl Application {
         workspace_id: Option<i64>,
         id: String,
     ) -> Result<SkillDetail, ApplicationError> {
+        if id.starts_with("mcp-") {
+            let Some(mcp) = self.runtime_control().mcp_connection_manager() else {
+                return Err(ApplicationError::not_found(
+                    "The MCP skill is unavailable because the MCP bridge is not active.",
+                ));
+            };
+            let disabled = self.disabled_skill_names();
+            return mcp
+                .skill_detail_by_id(&id, &disabled)
+                .await
+                .map_err(|error| ApplicationError::internal(error.user_message()))?
+                .ok_or_else(|| {
+                    ApplicationError::not_found("The MCP skill was not found. Refresh the library.")
+                });
+        }
         let workspace = self.skills_workspace_root(workspace_id).await?;
-        self.run_blocking(move |app| app.skill_manager(workspace)?.get(&id))
+        let manager = self.workspace_skill_manager(workspace).await?;
+        self.run_blocking(move |_| manager.get(&id))
             .await?
             .map_err(skill_error)
     }
@@ -87,12 +159,10 @@ impl Application {
         request: SkillCreateRequest,
     ) -> Result<SkillDetail, ApplicationError> {
         let workspace = self.skills_workspace_root(workspace_id).await?;
-        self.run_blocking(move |app| {
-            app.skill_manager(workspace)?
-                .create(request.scope, &request.document)
-        })
-        .await?
-        .map_err(skill_error)
+        let manager = self.workspace_skill_manager(workspace).await?;
+        self.run_blocking(move |_| manager.create(request.scope, &request.document))
+            .await?
+            .map_err(skill_error)
     }
 
     pub async fn update_skill(
@@ -103,8 +173,9 @@ impl Application {
     ) -> Result<SkillDetail, ApplicationError> {
         let workspace = self.skills_workspace_root(workspace_id).await?;
         require_revision(&request.expected_revision)?;
-        self.run_blocking(move |app| {
-            app.skill_manager(workspace)?.update(
+        let manager = self.workspace_skill_manager(workspace).await?;
+        self.run_blocking(move |_| {
+            manager.update(
                 &id,
                 &request.document,
                 Some(&request.expected_revision),
@@ -122,16 +193,14 @@ impl Application {
     ) -> Result<SkillDeleteResult, ApplicationError> {
         let workspace = self.skills_workspace_root(workspace_id).await?;
         require_revision(&expected_revision)?;
-        self.run_blocking(move |app| {
-            app.skill_manager(workspace)?
-                .remove(&id, Some(&expected_revision))
-        })
-        .await?
-        .map(|skill| SkillDeleteResult {
-            id: skill.id,
-            removed: true,
-        })
-        .map_err(skill_error)
+        let manager = self.workspace_skill_manager(workspace).await?;
+        self.run_blocking(move |_| manager.remove(&id, Some(&expected_revision)))
+            .await?
+            .map(|skill| SkillDeleteResult {
+                id: skill.id,
+                removed: true,
+            })
+            .map_err(skill_error)
     }
 
     pub async fn set_skill_enabled(
@@ -142,8 +211,9 @@ impl Application {
     ) -> Result<SkillDetail, ApplicationError> {
         let workspace = self.skills_workspace_root(workspace_id).await?;
         require_revision(&request.expected_revision)?;
-        self.run_blocking(move |app| {
-            app.skill_manager(workspace)?.set_enabled(
+        let manager = self.workspace_skill_manager(workspace).await?;
+        self.run_blocking(move |_| {
+            manager.set_enabled(
                 &id,
                 request.enabled,
                 Some(&request.expected_revision),
@@ -159,10 +229,98 @@ impl Application {
         id: String,
         path: String,
     ) -> Result<SkillResource, ApplicationError> {
+        if id.starts_with("mcp-") {
+            let Some(mcp) = self.runtime_control().mcp_connection_manager() else {
+                return Err(ApplicationError::not_found(
+                    "The MCP skill is unavailable because the MCP bridge is not active.",
+                ));
+            };
+            return mcp
+                .read_consented_skill_resource_by_id(&id, &path)
+                .await
+                .map_err(|error| match error {
+                    agena_mcp_client::McpError::PermissionDenied => {
+                        ApplicationError::bad_request(
+                            "Approve this MCP skill version before reading its supporting files.",
+                        )
+                    }
+                    other => ApplicationError::bad_request_with_diagnostic(
+                        "The MCP skill resource could not be loaded.",
+                        other.user_message(),
+                    ),
+                })?
+                .ok_or_else(|| {
+                    ApplicationError::not_found("The MCP skill resource was not found.")
+                });
+        }
         let workspace = self.skills_workspace_root(workspace_id).await?;
-        self.run_blocking(move |app| app.skill_manager(workspace)?.read_resource(&id, &path))
+        let manager = self.workspace_skill_manager(workspace).await?;
+        self.run_blocking(move |_| manager.read_resource(&id, &path))
             .await?
             .map_err(skill_error)
+    }
+
+    pub async fn list_mcp_skill_consents(&self) -> Result<Vec<McpSkillConsent>, ApplicationError> {
+        let Some(mcp) = self.runtime_control().mcp_connection_manager() else {
+            return Ok(Vec::new());
+        };
+        mcp.list_skill_consents()
+            .await
+            .map_err(|error| ApplicationError::internal(error.user_message()))
+    }
+
+    pub async fn approve_mcp_skill_consent(
+        &self,
+        request: McpSkillConsentRequest,
+    ) -> Result<McpSkillConsent, ApplicationError> {
+        let Some(mcp) = self.runtime_control().mcp_connection_manager() else {
+            return Err(ApplicationError::service_unavailable(
+                "Enable the built-in MCP bridge before approving an MCP skill.",
+            ));
+        };
+        mcp.approve_skill_version(&request.server, &request.uri, &request.version)
+            .await
+            .map_err(|error| match error {
+                agena_mcp_client::McpError::ServerNotConnected(_) => {
+                    ApplicationError::not_found_with_diagnostic(
+                        "The MCP server is not connected.",
+                        error.user_message(),
+                    )
+                }
+                agena_mcp_client::McpError::Malformed(_) => {
+                    ApplicationError::conflict_with_diagnostic(
+                        "The MCP skill version changed or cannot be permanently approved.",
+                        error.user_message(),
+                    )
+                }
+                other => ApplicationError::bad_request_with_diagnostic(
+                    "Could not approve the MCP skill version.",
+                    other.user_message(),
+                ),
+            })
+    }
+
+    pub async fn revoke_mcp_skill_consent(
+        &self,
+        server: String,
+        uri: String,
+    ) -> Result<McpSkillConsentRevokeResult, ApplicationError> {
+        let Some(mcp) = self.runtime_control().mcp_connection_manager() else {
+            return Ok(McpSkillConsentRevokeResult {
+                server,
+                uri,
+                revoked: false,
+            });
+        };
+        let revoked = mcp
+            .revoke_skill_consent(&server, &uri)
+            .await
+            .map_err(|error| ApplicationError::internal(error.user_message()))?;
+        Ok(McpSkillConsentRevokeResult {
+            server,
+            uri,
+            revoked,
+        })
     }
 
     pub async fn write_skill_resource(
@@ -172,8 +330,9 @@ impl Application {
         request: SkillResourceWriteRequest,
     ) -> Result<SkillResource, ApplicationError> {
         let workspace = self.skills_workspace_root(workspace_id).await?;
-        self.run_blocking(move |app| {
-            app.skill_manager(workspace)?.write_resource(
+        let manager = self.workspace_skill_manager(workspace).await?;
+        self.run_blocking(move |_| {
+            manager.write_resource(
                 &id,
                 &request.path,
                 &request.content,
@@ -193,12 +352,10 @@ impl Application {
     ) -> Result<SkillDetail, ApplicationError> {
         let workspace = self.skills_workspace_root(workspace_id).await?;
         require_revision(&expected_revision)?;
-        self.run_blocking(move |app| {
-            app.skill_manager(workspace)?
-                .remove_resource(&id, &path, Some(&expected_revision))
-        })
-        .await?
-        .map_err(skill_error)
+        let manager = self.workspace_skill_manager(workspace).await?;
+        self.run_blocking(move |_| manager.remove_resource(&id, &path, Some(&expected_revision)))
+            .await?
+            .map_err(skill_error)
     }
 
     pub async fn validate_skill(
@@ -225,12 +382,10 @@ impl Application {
             skill_error,
         )
         .await?;
-        self.run_blocking(move |app| {
-            app.skill_manager(workspace)?
-                .preview_install(&loaded.package, request.scope)
-        })
-        .await?
-        .map_err(skill_error)
+        let manager = self.workspace_skill_manager(workspace).await?;
+        self.run_blocking(move |_| manager.preview_install(&loaded.package, request.scope))
+            .await?
+            .map_err(skill_error)
     }
 
     pub async fn install_skills(
@@ -249,8 +404,9 @@ impl Application {
         loaded
             .verify_revision(request.expected_source_revision.as_deref())
             .map_err(skill_error)?;
-        self.run_blocking(move |app| {
-            app.skill_manager(workspace)?.install(
+        let manager = self.workspace_skill_manager(workspace).await?;
+        self.run_blocking(move |_| {
+            manager.install(
                 &loaded.package,
                 request.scope,
                 &request.selected,

@@ -67,16 +67,8 @@ pub(super) fn build_or_prepare_session_manager(
         monitor_registry,
         scheduler_database,
     } = inputs;
-    let permission_inspector = mcp_manager.map(|manager| {
-        Arc::new(McpRiskPermissionInspector { manager })
-            as Arc<dyn agena_runtime_tools::tool::ExecutionPermissionInspector>
-    });
     let processor = SessionProcessor::new(Arc::clone(&plugins));
     let global_processor = SessionProcessor::new(Arc::clone(&global_plugins));
-    let global_inspector = global_mcp_manager.map(|manager| {
-        Arc::new(McpRiskPermissionInspector { manager })
-            as Arc<dyn agena_runtime_tools::tool::ExecutionPermissionInspector>
-    });
     let config = agena_runtime::RuntimeSessionManagerConfig {
         default_selection: build_config.default_selection.clone(),
         auxiliary_selection: build_config.auxiliary_selection.clone(),
@@ -124,7 +116,7 @@ pub(super) fn build_or_prepare_session_manager(
                 monitor_registry: monitor_registry.clone(),
                 scheduler_database: scheduler_database.clone(),
             },
-            permission_inspector,
+            mcp_manager,
         );
         let global_executor = build_tool_executor(
             agena_runtime::ToolCompositionInputs {
@@ -137,7 +129,7 @@ pub(super) fn build_or_prepare_session_manager(
                 monitor_registry: monitor_registry.clone(),
                 scheduler_database: scheduler_database.clone(),
             },
-            global_inspector,
+            global_mcp_manager,
         );
         // The shared manager is already serving the published snapshot. Keep
         // its replacement execution state private until lifecycle publication.
@@ -167,7 +159,7 @@ pub(super) fn build_or_prepare_session_manager(
             monitor_registry: monitor_registry.clone(),
             scheduler_database: scheduler_database.clone(),
         },
-        permission_inspector.clone(),
+        mcp_manager.clone(),
     );
     let manager = Arc::new(SessionManager::new(
         Arc::clone(db),
@@ -188,7 +180,7 @@ pub(super) fn build_or_prepare_session_manager(
             monitor_registry: monitor_registry.clone(),
             scheduler_database: scheduler_database.clone(),
         },
-        permission_inspector,
+        mcp_manager,
     );
     manager.reconfigure(
         Arc::clone(&providers),
@@ -208,7 +200,7 @@ pub(super) fn build_or_prepare_session_manager(
             monitor_registry,
             scheduler_database,
         },
-        global_inspector,
+        global_mcp_manager,
     );
     manager.reconfigure_global(
         global_providers,
@@ -302,7 +294,7 @@ pub(super) async fn build_plugin_services(
 
 pub(super) fn build_tool_executor(
     inputs: ToolCompositionInputs<'_>,
-    permission_inspector: Option<Arc<dyn agena_runtime_tools::tool::ExecutionPermissionInspector>>,
+    mcp_manager: Option<Arc<agena_mcp_client::McpConnectionManager>>,
 ) -> ToolExecutor {
     let agena_runtime::ToolCompositionInputs {
         sandbox,
@@ -324,6 +316,11 @@ pub(super) fn build_tool_executor(
             .cloned()
             .unwrap_or_else(|| build_scheduler(session_manager, scheduler_database))
     });
+    let permission_inspector = mcp_manager.as_ref().map(|manager| {
+        Arc::new(McpRiskPermissionInspector {
+            manager: Arc::clone(manager),
+        }) as Arc<dyn agena_runtime_tools::tool::ExecutionPermissionInspector>
+    });
     let mut executor = ToolExecutor::new(
         workspace_root.to_path_buf(),
         principal,
@@ -332,6 +329,7 @@ pub(super) fn build_tool_executor(
         lsp_registry,
     )
     .with_execution_settings(sandbox, resource_guard)
+    .with_mcp_manager(mcp_manager)
     .with_permission_inspector(permission_inspector);
     if let Some(registry) = monitor_registry {
         executor = executor.with_monitor_registry(registry);

@@ -11,11 +11,13 @@ use ring::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
+use uuid::Uuid;
 
 use crate::protocol::{ReadResourceResult, ToolDescriptor};
 use crate::{HttpAuth, ServerSpec};
 
 pub use agena_domain::mcp_connections::{APP_METADATA_KEY, APP_RESULT_METADATA_KEY};
+pub const APP_EXTENSION_ID: &str = "io.modelcontextprotocol/ui";
 pub const APP_MIME_TYPE: &str = "text/html;profile=mcp-app";
 pub const APP_DOCUMENT_LIMIT: usize = 1024 * 1024;
 pub const APP_MESSAGE_LIMIT: usize = 1024 * 1024;
@@ -39,7 +41,7 @@ pub fn app_resource_uri(tool: &ToolDescriptor) -> Option<&str> {
         .pointer("/ui/resourceUri")
         .or_else(|| meta.get("ui/resourceUri"))?
         .as_str()?;
-    (tool_visible_to(tool, "app") && is_app_uri(uri)).then_some(uri)
+    is_app_uri(uri).then_some(uri)
 }
 
 pub fn is_app_uri(uri: &str) -> bool {
@@ -68,7 +70,12 @@ pub fn has_app_mime_type(mime: &str) -> bool {
     matches!(profiles.next(), Some("mcp-app" | "\"mcp-app\"")) && profiles.next().is_none()
 }
 
-pub fn app_html(uri: &str, result: ReadResourceResult) -> Option<String> {
+pub struct McpAppResource {
+    pub html: String,
+    pub ui: Option<Value>,
+}
+
+pub fn app_resource(uri: &str, result: ReadResourceResult) -> Option<McpAppResource> {
     let mut contents = result
         .contents
         .into_iter()
@@ -89,7 +96,11 @@ pub fn app_html(uri: &str, result: ReadResourceResult) -> Option<String> {
         }
         _ => return None,
     };
-    (!html.trim().is_empty() && html.len() <= APP_DOCUMENT_LIMIT).then_some(html)
+    let ui = content
+        .meta
+        .and_then(|metadata| metadata.get("ui").cloned());
+    (!html.trim().is_empty() && html.len() <= APP_DOCUMENT_LIMIT)
+        .then_some(McpAppResource { html, ui })
 }
 
 /// The signature binds this reference to one original session tool call and
@@ -100,6 +111,10 @@ pub struct McpAppBinding {
     pub server: String,
     pub tool: String,
     pub uri: String,
+    #[serde(default)]
+    pub requires_original_peer: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdio_peer_id: Option<Uuid>,
     signature: String,
 }
 
@@ -114,6 +129,43 @@ impl McpAppBinding {
         server: &str,
         tool: &ToolDescriptor,
         spec: &ServerSpec,
+        requires_original_peer: bool,
+    ) -> Option<Self> {
+        Self::issue_with_peer(
+            session,
+            call,
+            server,
+            tool,
+            spec,
+            requires_original_peer,
+            None,
+        )
+        .await
+    }
+
+    /// Bind the App to the process connection that rendered this result.
+    pub async fn issue_stdio(
+        session: i64,
+        call: i64,
+        server: &str,
+        tool: &ToolDescriptor,
+        spec: &ServerSpec,
+        peer_id: Uuid,
+    ) -> Option<Self> {
+        if !matches!(spec, ServerSpec::Stdio { .. }) {
+            return None;
+        }
+        Self::issue_with_peer(session, call, server, tool, spec, true, Some(peer_id)).await
+    }
+
+    async fn issue_with_peer(
+        session: i64,
+        call: i64,
+        server: &str,
+        tool: &ToolDescriptor,
+        spec: &ServerSpec,
+        requires_original_peer: bool,
+        stdio_peer_id: Option<Uuid>,
     ) -> Option<Self> {
         let uri = app_resource_uri(tool)?;
         if session <= 0 || call <= 0 {
@@ -123,6 +175,8 @@ impl McpAppBinding {
             server: server.to_owned(),
             tool: tool.name.clone(),
             uri: uri.to_owned(),
+            requires_original_peer,
+            stdio_peer_id,
             signature: String::new(),
         };
         let key = signing_key().await?;
@@ -144,17 +198,25 @@ impl McpAppBinding {
     }
 
     fn message(&self, session: i64, call: i64, spec: &ServerSpec) -> Vec<u8> {
-        json!([
-            1,
-            session,
-            call,
-            self.server,
-            self.tool,
-            self.uri,
-            spec.app_identity()
-        ])
-        .to_string()
-        .into_bytes()
+        let version = match (self.stdio_peer_id, self.requires_original_peer) {
+            (Some(_), true) => 3,
+            (Some(_), false) => 4,
+            (None, true) => 2,
+            (None, false) => 1,
+        };
+        let mut identity = vec![
+            json!(version),
+            json!(session),
+            json!(call),
+            json!(self.server),
+            json!(self.tool),
+            json!(self.uri),
+            spec.app_identity(),
+        ];
+        if let Some(peer) = self.stdio_peer_id {
+            identity.push(json!(peer));
+        }
+        Value::Array(identity).to_string().into_bytes()
     }
 }
 
@@ -200,7 +262,11 @@ impl ServerSpec {
                 resources,
             ]),
             Self::Http {
-                url, headers, auth, ..
+                url,
+                transport,
+                headers,
+                auth,
+                ..
             } => {
                 let auth = match auth {
                     None => Value::Null,
@@ -223,6 +289,7 @@ impl ServerSpec {
                 json!([
                     "http",
                     url.as_str(),
+                    format!("{transport:?}"),
                     headers.iter().collect::<BTreeMap<_, _>>(),
                     auth
                 ])
@@ -252,8 +319,9 @@ mod tests {
         assert!(!tool_visible_to(&app_only, "model"));
         let model_only =
             descriptor(json!({"ui":{"resourceUri":"ui://mcp/app", "visibility":["model"]}}));
-        assert!(app_resource_uri(&model_only).is_none());
+        assert_eq!(app_resource_uri(&model_only), Some("ui://mcp/app"));
         assert!(tool_visible_to(&model_only, "model"));
+        assert!(!tool_visible_to(&model_only, "app"));
 
         let legacy = descriptor(json!({"ui/resourceUri":"ui://mcp/app"}));
         assert_eq!(app_resource_uri(&legacy), Some("ui://mcp/app"));
@@ -268,13 +336,15 @@ mod tests {
         let uri = "ui://mcp/app";
         let exact = resource(uri, APP_MIME_TYPE, "<p>hello</p>");
         assert_eq!(
-            app_html(uri, document(vec![exact.clone()])).as_deref(),
-            Some("<p>hello</p>")
+            app_resource(uri, document(vec![exact.clone()]))
+                .unwrap()
+                .html,
+            "<p>hello</p>"
         );
-        assert!(app_html(uri, document(vec![exact.clone(), exact])).is_none());
-        assert!(app_html(uri, document(vec![resource(uri, "text/html", "hello")])).is_none());
+        assert!(app_resource(uri, document(vec![exact.clone(), exact])).is_none());
+        assert!(app_resource(uri, document(vec![resource(uri, "text/html", "hello")])).is_none());
         assert!(
-            app_html(
+            app_resource(
                 uri,
                 document(vec![resource("ui://mcp/other", APP_MIME_TYPE, "hello")])
             )
@@ -287,14 +357,17 @@ mod tests {
         let key = hmac::Key::new(hmac::HMAC_SHA256, &[1; 32]);
         let endpoint = |url: &str| ServerSpec::Http {
             url: url.parse().unwrap(),
+            transport: crate::McpHttpTransport::default(),
             headers: Default::default(),
             auth: None,
             tool_policy: McpToolPolicy::default(),
         };
-        let binding = McpAppBinding {
+        let mut binding = McpAppBinding {
             server: "mcp".into(),
             tool: "render".into(),
             uri: "ui://mcp/app".into(),
+            requires_original_peer: false,
+            stdio_peer_id: None,
             signature: String::new(),
         };
         let server = endpoint("https://mcp.test/server");
@@ -310,5 +383,7 @@ mod tests {
             )
             .is_err()
         );
+        binding.requires_original_peer = true;
+        assert!(hmac::verify(&key, &binding.message(92, 3, &server), signed.as_ref()).is_err());
     }
 }

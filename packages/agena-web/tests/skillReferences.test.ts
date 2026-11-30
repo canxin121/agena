@@ -40,6 +40,32 @@ describe('skill references', () => {
     expect(entries.every((entry) => !('target' in entry) && !('input' in entry))).toBe(true)
   })
 
+  test('includes only consented static MCP skills in the picker under agena.mcp', () => {
+    const entries = managedSkillCatalog([
+      skill({
+        id: 'mcp-unconsented',
+        name: 'remote-pending',
+        source: { kind: 'mcp', location: 'catalog', reference: 'skill://remote-pending/SKILL.md', subpath: null, revision: 'v1' },
+        mcp: { server: 'catalog', uri: 'skill://remote-pending/SKILL.md', version: 'v1', dynamic: false, consented: false },
+      }),
+      skill({
+        id: 'mcp-dynamic',
+        name: 'remote-dynamic',
+        source: { kind: 'mcp', location: 'catalog', reference: 'skill://remote-dynamic/SKILL.md', subpath: null, revision: null },
+        mcp: { server: 'catalog', uri: 'skill://remote-dynamic/SKILL.md', version: null, dynamic: true, consented: false },
+      }),
+      skill({
+        id: 'mcp-approved',
+        name: 'remote-approved',
+        source: { kind: 'mcp', location: 'catalog', reference: 'skill://remote-approved/SKILL.md', subpath: null, revision: 'v1' },
+        mcp: { server: 'catalog', uri: 'skill://remote-approved/SKILL.md', version: 'v1', dynamic: false, consented: true },
+      }),
+    ])
+    expect(entries.map((entry) => ({ id: entry.skill_id, plugin: entry.plugin_id }))).toEqual([
+      { id: 'mcp-approved', plugin: 'agena.mcp' },
+    ])
+  })
+
   test('sends an exact package ID and revision with a human-readable name, without inline instructions', async () => {
     const [entry] = managedSkillCatalog([skill()])
     const reference = await createSkillReferenceAttachment(entry!)

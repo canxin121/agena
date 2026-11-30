@@ -336,6 +336,8 @@ pub enum EntryPayload {
         /// Platform and exact external conversation the message arrived from.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<agena_domain::MessageOrigin>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        model_context: Vec<String>,
     },
     Text {
         content_id: ContentId,
@@ -365,6 +367,18 @@ pub enum EntryPayload {
     ContextCleared {
         through: EntryId,
     },
+}
+
+pub const MAX_USER_CONTEXT_BYTES: usize = 200_000;
+pub const MAX_USER_CONTEXT_BLOCK_BYTES: usize = 100_000;
+pub const MAX_USER_CONTEXT_BLOCKS: usize = 128;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UserMessageInput {
+    pub document: ComposerDocument,
+    pub author: Option<agena_domain::MessageAuthor>,
+    pub origin: Option<agena_domain::MessageOrigin>,
+    pub model_context: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -818,6 +832,7 @@ impl SessionCommands {
                     blobs: Vec::new(),
                     author,
                     origin,
+                    model_context: Vec::new(),
                 },
             )
             .await?;

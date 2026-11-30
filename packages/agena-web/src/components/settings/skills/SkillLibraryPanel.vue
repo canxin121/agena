@@ -74,6 +74,8 @@ const dirty = computed(() => Boolean(loadedKey.value) && content.value !== saved
 const busy = computed(() => Boolean(action.value))
 const canEdit = computed(() => ready.value && detail.value?.editable && !busy.value)
 const canManage = computed(() => Boolean(detail.value?.editable) && !detailLoading.value && !busy.value)
+const mcpInfo = computed(() => detail.value?.mcp ?? null)
+const mcpAwaitingApproval = computed(() => Boolean(mcpInfo.value && !mcpInfo.value.consented))
 const canDeleteFile = computed(
   () =>
     canManage.value &&
@@ -196,7 +198,7 @@ async function loadDetail(id: string, resourcePath = 'SKILL.md') {
     const next = await api.readSkill(id, controller.signal)
     fetched = next
     const resource =
-      resourcePath === 'SKILL.md'
+      resourcePath === 'SKILL.md' || (next.mcp && !next.mcp.consented)
         ? { content: next.document, revision: next.revision }
         : await api.readSkillResource(id, resourcePath, controller.signal)
     if (disposed || generation !== detailGeneration || key !== currentKey.value) return
@@ -346,6 +348,28 @@ async function toggleEnabled() {
     const api = await scopedApi(requestedContext)
     await api.setSkillEnabled(current.id, !current.enabled, current.revision)
     if (requestedContext === context.value) await loadDetail(current.id, path.value)
+  })
+  if (succeeded) await refresh()
+}
+async function approveMcpSkill() {
+  const mcp = mcpInfo.value
+  if (!mcp || mcp.dynamic || !mcp.version || busy.value) return
+  const requestedContext = context.value
+  const succeeded = await runAction('mcp-approve', async () => {
+    const api = await scopedApi(requestedContext)
+    await api.approveMcpSkillVersion(mcp.server, mcp.uri, mcp.version!)
+    toasts.push('success', st('MCP skill version approved'))
+  })
+  if (succeeded) await refresh()
+}
+async function revokeMcpSkill() {
+  const mcp = mcpInfo.value
+  if (!mcp || !mcp.consented || busy.value) return
+  const requestedContext = context.value
+  const succeeded = await runAction('mcp-revoke', async () => {
+    const api = await scopedApi(requestedContext)
+    await api.revokeMcpSkillConsent(mcp.server, mcp.uri)
+    toasts.push('success', st('MCP skill approval revoked'))
   })
   if (succeeded) await refresh()
 }
@@ -523,7 +547,7 @@ const copyError = ref('')
 async function copySkill() {
   const current = detail.value
   if (!current || busy.value || !(await canSwitch())) return
-  if (!current.path.startsWith('plugin://')) {
+  if (!current.path.startsWith('plugin://') && !current.path.startsWith('mcp://')) {
     emit('install-from-source', {
       source: { kind: 'folder', path: current.path.replace(/[\\/]SKILL\.md$/, '') },
       scope: current.scope,
@@ -752,6 +776,20 @@ defineExpose({ refresh })
             }}</span>
             <span v-else-if="skill.shadowed" class="rounded bg-muted px-1.5 py-0.5">{{ $st('Overridden') }}</span>
             <span v-else-if="!skill.enabled" class="rounded bg-muted px-1.5 py-0.5">{{ $st('Disabled') }}</span>
+            <span v-if="skill.mcp" class="rounded border border-primary/30 bg-primary/5 px-1.5 py-0.5 text-primary">{{
+              $st('MCP skill')
+            }}</span>
+            <span v-if="skill.mcp?.dynamic" class="rounded bg-muted px-1.5 py-0.5">{{ $st('Dynamic') }}</span>
+            <span
+              v-else-if="skill.mcp?.consented"
+              class="rounded bg-emerald-500/10 px-1.5 py-0.5 text-emerald-700 dark:text-emerald-300"
+              >{{ $st('Approved') }}</span
+            >
+            <span
+              v-else-if="skill.mcp"
+              class="rounded bg-amber-500/10 px-1.5 py-0.5 text-amber-800 dark:text-amber-200"
+              >{{ $st('Approval required') }}</span
+            >
             <span v-if="!skill.editable" class="rounded bg-muted px-1.5 py-0.5">{{ $st('Read only') }}</span>
           </div>
         </button>
@@ -806,9 +844,29 @@ defineExpose({ refresh })
                   >
                     {{ detail.enabled ? $st('Disable') : $st('Enable') }}
                   </Button>
-                  <Button v-if="!detail.editable" size="sm" variant="outline" :disabled="busy" @click="copySkill">{{
-                    $st('Create editable copy')
-                  }}</Button>
+                  <Button
+                    v-if="mcpInfo && !mcpInfo.dynamic && !mcpInfo.consented && mcpInfo.version"
+                    size="sm"
+                    :disabled="busy"
+                    @click="approveMcpSkill"
+                    >{{ $st('Approve this version') }}</Button
+                  >
+                  <Button
+                    v-if="mcpInfo?.consented"
+                    size="sm"
+                    variant="outline"
+                    :disabled="busy"
+                    @click="revokeMcpSkill"
+                    >{{ $st('Revoke approval') }}</Button
+                  >
+                  <Button
+                    v-if="!detail.editable && !mcpAwaitingApproval"
+                    size="sm"
+                    variant="outline"
+                    :disabled="busy"
+                    @click="copySkill"
+                    >{{ $st('Create editable copy') }}</Button
+                  >
                   <Button
                     v-if="sourceInstall"
                     size="sm"
@@ -853,6 +911,18 @@ defineExpose({ refresh })
                     <dd v-if="detail.source.revision" class="mt-1 break-all font-mono text-[10px] text-muted-foreground">
                       {{ detail.source.revision }}
                     </dd>
+                  </div>
+                  <div v-if="mcpInfo">
+                    <dt class="text-muted-foreground">{{ $st('MCP server') }}</dt>
+                    <dd class="mt-1 break-all font-mono">{{ mcpInfo.server }}</dd>
+                  </div>
+                  <div v-if="mcpInfo" class="min-w-0 sm:col-span-2">
+                    <dt class="text-muted-foreground">{{ $st('Skill URI') }}</dt>
+                    <dd class="mt-1 break-all font-mono">{{ mcpInfo.uri }}</dd>
+                  </div>
+                  <div v-if="mcpInfo?.version" class="min-w-0 sm:col-span-2">
+                    <dt class="text-muted-foreground">{{ $st('Version digest') }}</dt>
+                    <dd class="mt-1 break-all font-mono text-[10px]">{{ mcpInfo.version }}</dd>
                   </div>
                   <div v-if="detail.metadata?.license">
                     <dt class="text-muted-foreground">{{ $st('License') }}</dt>
@@ -954,7 +1024,24 @@ defineExpose({ refresh })
               </p>
             </div>
             <div
-              v-if="resourceUnavailable"
+              v-if="mcpAwaitingApproval"
+              class="grid min-h-64 flex-1 place-content-center gap-3 p-6 text-center text-sm text-muted-foreground"
+            >
+              <p class="max-w-md leading-relaxed">
+                {{
+                  mcpInfo?.dynamic
+                    ? $st(
+                        'This dynamic MCP skill generates content at read time and requires per-read approval during chat.',
+                      )
+                    : $st('Remote content is hidden until this exact MCP skill version is approved.')
+                }}
+              </p>
+              <div v-if="mcpInfo && !mcpInfo.dynamic && mcpInfo.version" class="flex justify-center">
+                <Button size="sm" :disabled="busy" @click="approveMcpSkill">{{ $st('Approve this version') }}</Button>
+              </div>
+            </div>
+            <div
+              v-else-if="resourceUnavailable"
               class="grid min-h-64 flex-1 place-content-center p-4 text-sm text-muted-foreground"
             >
               {{ $st('This file cannot be opened as text. Choose another skill file.') }}

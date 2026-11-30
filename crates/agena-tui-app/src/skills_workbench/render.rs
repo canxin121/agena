@@ -496,6 +496,7 @@ mod tests {
             revision: "package-revision".to_owned(),
             source: None,
             diagnostics: Vec::new(),
+            mcp: None,
         };
         let mut state = SkillsWorkbench::new(1);
         state.install_detail(SkillDetail {

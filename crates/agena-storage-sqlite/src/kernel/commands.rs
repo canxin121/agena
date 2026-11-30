@@ -192,6 +192,7 @@ pub(super) async fn apply(
             blobs,
             author,
             origin,
+            model_context,
         } => {
             reads::metadata(connection, *session).await?;
             if document.is_empty() {
@@ -215,10 +216,7 @@ pub(super) async fn apply(
                     return Err(KernelError::Busy);
                 }
             }
-            let body = encode_user_body(document, author.as_ref(), origin.as_ref())?;
-            if body.len() > 256 * 1024 {
-                return Err(invalid("composer document exceeds 256 KiB"));
-            }
+            let body = encode_user_body(document, author.as_ref(), origin.as_ref(), model_context)?;
             let execution = ExecutionId::new();
             let entry: i64 = sqlx::query_scalar("INSERT INTO agena_entries (origin_session_id,execution_id,generation,kind,body_json,created_at_ms) VALUES (?,?,1,'user',?,?) RETURNING id")
                 .bind(session.get()).bind(execution.to_string()).bind(body).bind(now)
@@ -249,6 +247,7 @@ pub(super) async fn apply(
             expected_revision,
             document,
             blobs,
+            model_context,
         } => {
             let (view, _) = reads::execution(connection, *session, *execution).await?;
             let (revision, started): (i64, bool) = sqlx::query_as("SELECT revision,EXISTS(SELECT 1 FROM agena_attempts a WHERE a.execution_id=? AND a.started_at_ms IS NOT NULL) FROM agena_entries WHERE id=?")
@@ -284,11 +283,21 @@ pub(super) async fn apply(
                     .await
                     .map_err(sql_error)?;
             let existing = decode_user_body(&existing)?;
-            let body =
-                encode_user_body(document, existing.author.as_ref(), existing.origin.as_ref())?;
-            if document.is_empty() || body.len() > 256 * 1024 {
-                return Err(invalid("message must be nonempty and within 256 KiB"));
+            if document.is_empty() {
+                return Err(invalid("message is empty"));
             }
+            let model_context =
+                if *document == existing.document && !existing.model_context.is_empty() {
+                    existing.model_context.as_slice()
+                } else {
+                    model_context.as_slice()
+                };
+            let body = encode_user_body(
+                document,
+                existing.author.as_ref(),
+                existing.origin.as_ref(),
+                model_context,
+            )?;
             sqlx::query("UPDATE agena_entries SET body_json=?,revision=revision+1 WHERE id=?")
                 .bind(body)
                 .bind(view.message_id.get())
@@ -2006,10 +2015,8 @@ async fn control_queue(
                 &document,
                 existing.author.as_ref(),
                 existing.origin.as_ref(),
+                &existing.model_context,
             )?;
-            if body.len() > 256 * 1024 {
-                return Err(invalid("composer document exceeds 256 KiB"));
-            }
             sqlx::query("UPDATE agena_entries SET body_json=?,revision=revision+1 WHERE id=?")
                 .bind(body)
                 .bind(view.message_id.get())

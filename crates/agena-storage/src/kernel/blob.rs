@@ -179,6 +179,31 @@ impl SessionCommands {
         document: ComposerDocument,
         blobs: &[PreparedBlob],
     ) -> Result<CommitReceipt<ExecutionView>> {
+        self.edit_queued_user_message(
+            request,
+            session,
+            execution,
+            expected_revision,
+            UserMessageInput {
+                document,
+                author: None,
+                origin: None,
+                model_context: Vec::new(),
+            },
+            blobs,
+        )
+        .await
+    }
+
+    pub async fn edit_queued_user_message(
+        &self,
+        request: RequestId,
+        session: SessionId,
+        execution: ExecutionId,
+        expected_revision: EntryRevision,
+        message: UserMessageInput,
+        blobs: &[PreparedBlob],
+    ) -> Result<CommitReceipt<ExecutionView>> {
         let blobs = bindings(&self.0, session, blobs)?;
         execution_receipt(
             self.0
@@ -188,8 +213,9 @@ impl SessionCommands {
                         session,
                         execution,
                         expected_revision,
-                        document,
+                        document: message.document,
                         blobs,
+                        model_context: message.model_context,
                     },
                 )
                 .await?,
@@ -302,6 +328,27 @@ impl SessionCommands {
         author: Option<agena_domain::MessageAuthor>,
         origin: Option<agena_domain::MessageOrigin>,
     ) -> Result<CommitReceipt<ExecutionView>> {
+        self.send_user_message(
+            request,
+            session,
+            UserMessageInput {
+                document,
+                author,
+                origin,
+                model_context: Vec::new(),
+            },
+            blobs,
+        )
+        .await
+    }
+
+    pub async fn send_user_message(
+        &self,
+        request: RequestId,
+        session: SessionId,
+        message: UserMessageInput,
+        blobs: &[PreparedBlob],
+    ) -> Result<CommitReceipt<ExecutionView>> {
         let blobs = bindings(&self.0, session, blobs)?;
         execution_receipt(
             self.0
@@ -309,10 +356,11 @@ impl SessionCommands {
                     request,
                     Command::Send {
                         session,
-                        document,
+                        document: message.document,
                         blobs,
-                        author,
-                        origin,
+                        author: message.author,
+                        origin: message.origin,
+                        model_context: message.model_context,
                     },
                 )
                 .await?,

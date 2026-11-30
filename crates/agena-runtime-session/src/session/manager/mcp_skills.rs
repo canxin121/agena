@@ -1,0 +1,179 @@
+use std::collections::BTreeSet;
+
+use agena_domain::{ActivityPayload, ComposerDocument, ComposerNode, SkillReferenceActivity};
+use agena_storage::kernel::{
+    MAX_USER_CONTEXT_BLOCK_BYTES, MAX_USER_CONTEXT_BLOCKS, MAX_USER_CONTEXT_BYTES,
+};
+
+use super::{AppError, ToolExecutor};
+
+const SKILLS_PLUGIN: &str = "agena.skills";
+
+fn mcp_reference(payload: &ActivityPayload) -> Option<&SkillReferenceActivity> {
+    let ActivityPayload::SkillReference(reference) = payload else {
+        return None;
+    };
+    reference
+        .skill_id
+        .as_deref()
+        .is_some_and(|id| id.starts_with("mcp-"))
+        .then_some(reference)
+}
+
+fn references(document: &ComposerDocument) -> impl Iterator<Item = &SkillReferenceActivity> {
+    document.0.iter().filter_map(|node| match node {
+        ComposerNode::Activity { activity } => mcp_reference(&activity.payload),
+        _ => None,
+    })
+}
+
+pub(super) fn has_mcp_skill_reference(document: &ComposerDocument) -> bool {
+    references(document).next().is_some()
+}
+
+/// Verify and resolve static MCP skill references at submission time so replay
+/// uses the exact consented instructions.
+pub(super) async fn selected_mcp_skill_context(
+    executor: &ToolExecutor,
+    document: &mut ComposerDocument,
+    operator: bool,
+) -> Result<Vec<String>, AppError> {
+    if !has_mcp_skill_reference(document) {
+        return Ok(Vec::new());
+    }
+    let unavailable = || {
+        AppError::Config(
+            "A selected MCP skill is unavailable in this session. Refresh the skill picker and select it again."
+                .into(),
+        )
+    };
+    if !operator || executor.is_global() {
+        return Err(unavailable());
+    }
+    let disabled = executor
+        .plugin_manager()
+        .plugins()
+        .iter()
+        .find(|plugin| plugin.key().to_string() == SKILLS_PLUGIN)
+        .and_then(|plugin| plugin.configured_plugin.settings().get("disabled"))
+        .and_then(|value| serde_json::from_value::<Vec<String>>(value.clone()).ok())
+        .unwrap_or_default();
+    let disabled_by_name = |name: &str| {
+        disabled
+            .iter()
+            .any(|disabled| disabled.trim().eq_ignore_ascii_case(name))
+    };
+    let mut used = BTreeSet::new();
+    let mut context = Vec::new();
+    let mut remaining = MAX_USER_CONTEXT_BYTES;
+    for node in &mut document.0 {
+        let ComposerNode::Activity { activity } = node else {
+            continue;
+        };
+        let ActivityPayload::SkillReference(reference) = &mut activity.payload else {
+            continue;
+        };
+        let Some(id) = reference.skill_id.as_deref() else {
+            continue;
+        };
+        if !id.starts_with("mcp-") {
+            continue;
+        }
+        let Some(mcp) = executor.mcp_manager() else {
+            return Err(unavailable());
+        };
+        let Some((server, listed)) = mcp.find_skill_by_id(id).await else {
+            return Err(unavailable());
+        };
+        let (peer, fresh) = mcp
+            .get_live_skill(&server, &listed.uri)
+            .await
+            .map_err(|_| unavailable())?;
+        let skill_name = fresh
+            .frontmatter
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if reference.name != skill_name || disabled_by_name(&skill_name) {
+            return Err(unavailable());
+        }
+        let version = fresh.version(&server).map_err(|_| {
+            AppError::Config(format!(
+                "Dynamic MCP skill '{skill_name}' cannot be attached as a static skill reference. Read it with mcp.skills.read for per-read approval."
+            ))
+        })?;
+        if reference.content_hash != version {
+            return Err(AppError::Config(format!(
+                "The selected MCP skill '{skill_name}' changed. Refresh the skill picker and approve the current version."
+            )));
+        }
+        if !mcp.has_skill_consent(&server, &fresh.uri, &version).await {
+            return Err(AppError::Config(format!(
+                "MCP skill '{skill_name}' from '{server}' requires version approval before invocation. Approve this version in the Skills library or via mcp.skills.read."
+            )));
+        }
+        let read = mcp
+            .read_live_skill_file(&peer, &fresh, &fresh.uri, None)
+            .await
+            .map_err(|error| {
+                AppError::Config(format!(
+                    "Failed to verify MCP skill '{skill_name}': {}",
+                    error.user_message()
+                ))
+            })?;
+        let body = agena_mcp_client::extract_text_resource(&read).map_err(|error| {
+            AppError::Config(format!(
+                "Failed to decode MCP skill '{skill_name}': {}",
+                error.user_message()
+            ))
+        })?;
+        let source_label = format!("mcp:{server}");
+        reference.source = source_label.clone();
+        activity.provenance.source = Some(source_label);
+        activity.provenance.plugin_id = Some("agena.mcp".to_owned());
+        activity.provenance.content_hash = Some(version);
+        if !used.insert(id.to_owned()) {
+            continue;
+        }
+        append_mcp_skill(
+            &skill_name,
+            &server,
+            fresh.base_uri(),
+            &body,
+            &mut context,
+            &mut remaining,
+        )?;
+    }
+    Ok(context)
+}
+
+fn append_mcp_skill(
+    name: &str,
+    server: &str,
+    base_uri: &str,
+    instructions: &str,
+    context: &mut Vec<String>,
+    remaining: &mut usize,
+) -> Result<(), AppError> {
+    let mut block = format!("<agena_selected_skill>\nSkill {name} from mcp:{server}\n");
+    if !base_uri.is_empty() {
+        block.push_str(&format!(
+            "Resolve relative resource URLs against {base_uri}.\n"
+        ));
+    }
+    block.push('\n');
+    block.push_str(instructions);
+    block.push_str("\n</agena_selected_skill>");
+    if block.len() > MAX_USER_CONTEXT_BLOCK_BYTES
+        || block.len() > *remaining
+        || context.len() >= MAX_USER_CONTEXT_BLOCKS
+    {
+        return Err(AppError::Config(
+            "The selected skills exceed the message instruction budget.".into(),
+        ));
+    }
+    *remaining -= block.len();
+    context.push(block);
+    Ok(())
+}

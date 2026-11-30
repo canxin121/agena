@@ -699,22 +699,29 @@ impl SessionManager {
         persist(|| self.kernel().sessions.clear(command, session, kernel_mode))
             .await
             .map_err(kernel_error)?;
+        self.end_session_runtime_resources(id).await;
         self.schedule_memory(session, None);
         self.get_session(id).await
+    }
+    pub(super) async fn end_session_runtime_resources(&self, id: i64) {
+        self.mcp_app_views.end_session(id);
+        if let Ok(session) = session_id(id)
+            && let Ok(state) = self.state_for_session(session).await
+        {
+            state.executor.release_session_mcp(id).await;
+        }
     }
     pub async fn delete_session(&self, id: i64) -> Result<(), AppError> {
         self.cancel_active_execution_with_outcome(id).await?;
         if let Some(monitors) = self.tool_executor().monitor_registry() {
             monitors.stop_session(id);
         }
+        self.end_session_runtime_resources(id).await;
+        let session = session_id(id)?;
         let command = RequestId::new();
-        persist(|| {
-            self.kernel()
-                .sessions
-                .delete(command, session_id(id).expect("validated session"))
-        })
-        .await
-        .map_err(kernel_error)?;
+        persist(|| self.kernel().sessions.delete(command, session))
+            .await
+            .map_err(kernel_error)?;
         self.stop_session_lsp(id).await;
         Ok(())
     }
@@ -1408,6 +1415,10 @@ impl SessionExecutionCommandService for SessionManager {
         .map_err(command_error)
     }
 
+    async fn end_session_runtime_resources(&self, session_id: i64) {
+        SessionManager::end_session_runtime_resources(self, session_id).await;
+    }
+
     async fn list_external_agents(
         &self,
     ) -> Result<Vec<agena_domain::ExternalAgentCatalogEntry>, SessionExecutionCommandError> {
@@ -1618,19 +1629,42 @@ impl SessionExecutionCommandService for SessionManager {
                 )
             }
         };
-        let media_target = match self.external_agent(session).await.map_err(command_error)? {
-            Some(agent) => {
-                super::external_agent::validate_document(&request.document)
-                    .map_err(command_error)?;
-                super::media::MediaTarget::ExternalAgent(agent)
-            }
-            None => super::media::MediaTarget::Provider(model),
-        };
+        let mut document = request.document;
+        let (media_target, model_context) =
+            match self.external_agent(session).await.map_err(command_error)? {
+                Some(agent) => {
+                    super::external_agent::validate_document(&document).map_err(command_error)?;
+                    (super::media::MediaTarget::ExternalAgent(agent), Vec::new())
+                }
+                None => {
+                    let model_context = if super::mcp_skills::has_mcp_skill_reference(&document) {
+                        let context = self
+                            .execution_context_for_execution(
+                                session,
+                                &state,
+                                Some(request.execution_id),
+                            )
+                            .await
+                            .map_err(command_error)?;
+                        let executor = state.executor.for_session_resource_context(&context);
+                        super::mcp_skills::selected_mcp_skill_context(
+                            &executor,
+                            &mut document,
+                            context.owner.is_none() && context.channel_authority.is_none(),
+                        )
+                        .await
+                        .map_err(command_error)?
+                    } else {
+                        Vec::new()
+                    };
+                    (super::media::MediaTarget::Provider(model), model_context)
+                }
+            };
         let (document, blobs) = self
             .prepare_user_media_with_state(
                 session,
                 media_target,
-                request.document,
+                document,
                 request.request_id,
                 state,
                 None,
@@ -1638,12 +1672,17 @@ impl SessionExecutionCommandService for SessionManager {
             .await
             .map_err(command_error)?;
         persist(|| {
-            self.kernel().sessions.edit_queued_with_blobs(
+            self.kernel().sessions.edit_queued_user_message(
                 request.request_id,
                 session,
                 request.execution_id,
                 revision,
-                document.clone(),
+                UserMessageInput {
+                    document: document.clone(),
+                    author: None,
+                    origin: None,
+                    model_context: model_context.clone(),
+                },
                 &blobs,
             )
         })

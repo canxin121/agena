@@ -547,9 +547,22 @@ fn tool_api_identity(value: &str) -> Option<agena_domain::ToolApiFunction> {
     agena_domain::ToolApiFunction::from_function_name(value)
 }
 
+fn is_mcp_app_tool_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("mcp_app__") else {
+        return false;
+    };
+    let Some((part, rest)) = rest.split_once("__") else {
+        return false;
+    };
+    let Some((tool, id)) = rest.rsplit_once("__") else {
+        return false;
+    };
+    !part.is_empty() && !tool.is_empty() && !id.is_empty()
+}
+
 fn has_valid_tool_name_syntax(name: &str) -> bool {
     name == name.trim()
-        && name.contains('.')
+        && (name.contains('.') || is_mcp_app_tool_name(name))
         && name.split('.').all(|segment| !segment.is_empty())
         && name
             .bytes()

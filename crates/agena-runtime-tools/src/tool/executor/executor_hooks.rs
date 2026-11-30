@@ -138,6 +138,9 @@ impl ToolExecutor {
         execution: &mut ToolInvocationExecution,
         original_payload: Option<&serde_json::Value>,
     ) -> Result<(), ToolError> {
+        if !self.dispatch_tool_after {
+            return Ok(());
+        }
         let summary = execution.summary();
         let after_in = PluginToolAfterInput {
             tool: definition.tool_key().clone(),

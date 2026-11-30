@@ -8,6 +8,9 @@ use agena_plugin_host::sdk::host_api::AskUserResponse;
 use tokio::sync::Semaphore;
 
 mod callback_executor;
+mod mcp_apps;
+mod mcp_elicitation;
+mod mcp_sampling;
 mod operator;
 mod process_sandbox;
 mod session_scope;
@@ -295,6 +298,39 @@ impl SessionManager {
         call: i64,
         input: crate::part::AskUserToolInput,
     ) -> Result<AskUserResponse, AppError> {
+        self.request_host_user_input_inner(session, call, input, None)
+            .await
+    }
+
+    async fn request_cancellable_host_user_input(
+        &self,
+        session: i64,
+        call: i64,
+        input: crate::part::AskUserToolInput,
+        cancellation: &CancellationToken,
+    ) -> Result<AskUserResponse, AppError> {
+        let cancellation = cancellation.child_token();
+        let _cancel_on_drop = cancellation.clone().drop_guard();
+        let manager = self.clone();
+        // Persistence may already be in progress when the callback is dropped.
+        // The worker owns the request until it can durably close the dialog.
+        let worker = self.control_tasks.spawn(async move {
+            manager
+                .request_host_user_input_inner(session, call, input, Some(cancellation))
+                .await
+        });
+        agena_async::permission_wait::waiting(worker)
+            .await
+            .map_err(|error| AppError::Internal(format!("MCP user input worker failed: {error}")))?
+    }
+
+    async fn request_host_user_input_inner(
+        &self,
+        session: i64,
+        call: i64,
+        input: crate::part::AskUserToolInput,
+        cancellation: Option<CancellationToken>,
+    ) -> Result<AskUserResponse, AppError> {
         let LiveTool {
             tool,
             control,
@@ -314,6 +350,16 @@ impl SessionManager {
                 ),
             ));
         }
+        if cancel.is_cancelled()
+            || cancellation
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
+        {
+            return Ok(AskUserResponse {
+                cancelled: true,
+                ..Default::default()
+            });
+        }
         let sequence = {
             let mut sequences = self
                 .host_sequences
@@ -325,7 +371,19 @@ impl SessionManager {
             result
         };
         let command = request_key("host-input", &format!("{session}:{call}:{sequence}"));
-        self.request_input_for_tool(&tool, &control, command, input, Some(&cancel))
+        let combined = cancellation.map(|extra| {
+            let child = cancel.child_token();
+            let linked = child.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = extra.cancelled() => linked.cancel(),
+                    _ = linked.cancelled() => {}
+                }
+            });
+            child
+        });
+        let withdrawal = combined.as_ref().unwrap_or(&cancel);
+        self.request_input_for_tool(&tool, &control, command, input, Some(withdrawal))
             .await
     }
 
@@ -591,6 +649,10 @@ pub(super) fn input_execution(response: AskUserResponse) -> ToolInvocationExecut
 }
 #[async_trait::async_trait]
 impl crate::SessionToolExecutionService for SessionManager {
+    fn mcp_app_views(&self) -> Option<Arc<crate::McpAppViews>> {
+        Some(self.mcp_app_views.clone())
+    }
+
     async fn execute_authorized_session_tool(
         &self,
         id: i64,
@@ -600,6 +662,26 @@ impl crate::SessionToolExecutionService for SessionManager {
             .await
             .map(|execution| execution.summary())
             .map_err(|error| crate::SessionToolExecutionError::Execution(error.to_string()))
+    }
+
+    async fn execute_mcp_app_tool(
+        &self,
+        id: i64,
+        invocation: ToolInvocation,
+    ) -> Result<agena_tool::ToolExecutionSummary, crate::SessionToolExecutionError> {
+        self.execute_session_scoped_app_tool(id, invocation)
+            .await
+            .map(|execution| execution.summary())
+            .map_err(|error| crate::SessionToolExecutionError::Execution(error.to_string()))
+    }
+
+    async fn sample_mcp_app(
+        &self,
+        scope: agena_domain::mcp_app_tools::McpAppViewScope,
+        params: serde_json::Value,
+        cancellation: CancellationToken,
+    ) -> agena_mcp_client::McpResult<serde_json::Value> {
+        self.sample_from_mcp_app(scope, params, cancellation).await
     }
 
     async fn execute_session_tool(

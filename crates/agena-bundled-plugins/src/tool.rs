@@ -25,6 +25,12 @@ pub fn new_skills_plugin() -> impl agena_plugin_host::sdk::Plugin {
     skills::SkillsPlugin::new()
 }
 
+pub fn new_skills_plugin_with_mcp(
+    mcp_manager: Option<Arc<agena_mcp_client::McpConnectionManager>>,
+) -> impl agena_plugin_host::sdk::Plugin {
+    skills::SkillsPlugin::new_with_mcp(mcp_manager)
+}
+
 pub fn lsp_plugin_id() -> &'static str {
     "agena.lsp"
 }

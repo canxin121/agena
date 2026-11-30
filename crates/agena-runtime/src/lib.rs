@@ -203,6 +203,7 @@ pub use agena_runtime_session::{
     SessionPluginCommandError, SessionPluginCommandRequest, SessionPluginCommandService,
 };
 pub use agena_runtime_session::{
+    McpAppServerTask, McpAppServerTaskProtocol, McpAppViewError, McpAppViews,
     SessionToolExecutionError, SessionToolExecutionOutcome, SessionToolExecutionService,
 };
 pub(crate) use agena_runtime_session::{
@@ -260,7 +261,7 @@ pub use live_signal::{
 };
 pub(crate) use lsp_config::compose_lsp_services;
 pub(crate) use mcp_runtime::{
-    MCP_PLUGIN_ID, McpConfig, McpRuntimeConfig, build_configured_mcp_manager,
+    MCP_PLUGIN_ID, McpConfig, McpRuntimeConfig, build_configured_mcp_manager_with_state,
     mcp_config_from_plugins,
 };
 pub(crate) use model_catalog_cache::{

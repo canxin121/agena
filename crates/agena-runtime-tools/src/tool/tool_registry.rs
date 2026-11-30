@@ -613,6 +613,7 @@ pub(super) struct CloudToolAdapterGate {
 pub struct ToolExecutor {
     pub(super) read_path_authorizer: Option<Arc<ReadPathAuthorizer>>,
     pub(super) path_effect_authorizer: Option<Arc<PathEffectAuthorizer>>,
+    pub(super) dispatch_tool_after: bool,
     pub(super) session_relation_kind: agena_domain::SessionRelationKind,
     /// The conversation kind this executor serves, derived once from the
     /// session context. It gates tool applicability: a tool declared for one
@@ -652,6 +653,7 @@ pub struct ToolExecutor {
     pub(super) plugins: Arc<PluginHost>,
     pub(super) scheduler: Option<Arc<agena_scheduler::Scheduler>>,
     pub(super) lsp_registry: Option<Arc<agena_lsp::LspRegistry>>,
+    pub(super) mcp_manager: Option<Arc<agena_mcp_client::McpConnectionManager>>,
     pub(super) cancellation_token: Option<tokio_util::sync::CancellationToken>,
     pub(super) permission_inspector: Option<Arc<dyn ExecutionPermissionInspector>>,
     pub(super) channel_authority: Option<agena_domain::ChannelAuthority>,

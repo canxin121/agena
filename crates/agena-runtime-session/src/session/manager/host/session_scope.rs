@@ -13,6 +13,12 @@
 
 use super::*;
 use agena_domain::{PermissionDecision, PermissionResolutionSource};
+use agena_plugin_host::sdk;
+
+enum ScopedToolOrigin {
+    Host,
+    McpApp,
+}
 
 /// Allocate the call id for one session-scoped delegation.
 ///
@@ -39,12 +45,38 @@ impl SessionManager {
         session: i64,
         invocation: ToolInvocation,
     ) -> Result<ToolInvocationExecution, AppError> {
-        let _admission = self.reserve_execution()?;
+        self.execute_scoped_tool(session, invocation, ScopedToolOrigin::Host)
+            .await
+    }
+
+    pub(super) async fn execute_session_scoped_app_tool(
+        &self,
+        session: i64,
+        invocation: ToolInvocation,
+    ) -> Result<ToolInvocationExecution, AppError> {
+        self.execute_scoped_tool(session, invocation, ScopedToolOrigin::McpApp)
+            .await
+    }
+
+    async fn execute_scoped_tool(
+        &self,
+        session: i64,
+        invocation: ToolInvocation,
+        origin: ScopedToolOrigin,
+    ) -> Result<ToolInvocationExecution, AppError> {
+        let catalog_wait = matches!(origin, ScopedToolOrigin::McpApp)
+            && sdk::host_api::mcp_app_resource_catalog_wait();
+        let app_task = matches!(origin, ScopedToolOrigin::McpApp)
+            .then(sdk::host_api::mcp_app_server_task)
+            .flatten();
+        let _admission = (!catalog_wait).then(|| self.reserve_execution()).transpose()?;
         let call = next_session_scoped_call();
         let session_key = session_id(session)?;
         let state = self.state_for_session(session_key).await?;
         let context = self.execution_context_value(session_key).await?;
         let cancel = self.shutdown.child_token();
+        let _cancel_app_on_drop = matches!(origin, ScopedToolOrigin::McpApp)
+            .then(|| cancel.clone().drop_guard());
         let executor = state
             .executor
             .for_session_context_async(&context)
@@ -101,27 +133,36 @@ impl SessionManager {
             .await
             .map_err(tool_error)?;
 
-        let _permit = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Err(AppError::Cancelled),
-            permit = state.tools.clone().acquire_owned() => permit.map_err(|_| AppError::Cancelled)?,
+        let _permit = if catalog_wait {
+            None
+        } else {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(AppError::Cancelled),
+                _ = async { app_task.as_ref().expect("App task").cancellation().cancelled().await }, if app_task.is_some() => return Err(AppError::Cancelled),
+                permit = state.tools.clone().acquire_owned() => Some(permit.map_err(|_| AppError::Cancelled)?),
+            }
         };
-        let mut execution = executor
-            .execute_invocation(
-                &invocation,
-                crate::tool::ToolRuntimeContext {
-                    session_id: Some(session),
-                    // A unique negative id: no transcript tool call exists,
-                    // but managed child processes still need a stable owner.
-                    call_id: Some(call),
-                    prepared_shell_command: shell,
-                    launch_provenance: None,
-                    output: None,
-                    tool: None,
-                },
-            )
-            .await
-            .map_err(tool_error)?;
+        let runtime_context = crate::tool::ToolRuntimeContext {
+            session_id: Some(session),
+            // A unique negative id: no transcript tool call exists,
+            // but managed child processes still need a stable owner.
+            call_id: Some(call),
+            prepared_shell_command: shell,
+            launch_provenance: None,
+            output: None,
+            tool: None,
+        };
+        let mut execution = match origin {
+            ScopedToolOrigin::Host => executor.execute_invocation(&invocation, runtime_context).await,
+            ScopedToolOrigin::McpApp => {
+                executor
+                    .without_tool_after_hooks()
+                    .execute_invocation(&invocation, runtime_context)
+                    .await
+            }
+        }
+        .map_err(tool_error)?;
         if let Some(title) = prepared.title_override {
             execution.view.set_title(title);
         }

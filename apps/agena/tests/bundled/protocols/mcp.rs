@@ -1,9 +1,14 @@
 mod apps;
 mod connections;
+mod sampling;
+mod skills;
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use agena_testkit::{SettingsLayer, TestResult};
+use agena_api::resource::{RuntimeBackgroundTaskKind, RuntimeBackgroundTaskStatus};
+use agena_testkit::{SettingsLayer, TestCase, TestResult};
 use anyhow::{Context, ensure};
 use axum::{
     Json, Router,
@@ -18,6 +23,32 @@ use super::super::{allow_permissions, fixture_without_memory, native_fixture_add
 
 const TOKEN: &str = "local-mcp-fixture-token";
 const SERVER: &str = "loopback-peer";
+const TASKS: &str = "io.modelcontextprotocol/tasks";
+
+pub(super) async fn wait_for_startup_catalog(case: &TestCase) -> TestResult {
+    // The first catalog refresh publishes a new runtime snapshot before its
+    // task completes. The HTTP lifecycle assertions need a stable generation.
+    let client = case.client().await;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if client
+                .runtime_status()
+                .await?
+                .background_tasks
+                .iter()
+                .all(|task| {
+                    task.kind != RuntimeBackgroundTaskKind::ModelCatalogRefresh
+                        || task.status != RuntimeBackgroundTaskStatus::Running
+                })
+            {
+                return Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .context("startup model catalog refresh did not settle")?
+}
 
 #[derive(Clone, Debug)]
 struct RpcRequest {
@@ -332,6 +363,225 @@ pub(super) async fn http_peer_handshake_discovery_and_calls() -> TestResult {
                     );
                 }
             }
+            Ok(())
+        })
+        .await
+}
+
+async fn progress_and_task_rpc(
+    State(peer): State<Arc<Peer>>,
+    headers: HeaderMap,
+    Json(request): Json<Value>,
+) -> Response {
+    let params = &request["params"];
+    let method = request["method"].as_str();
+    {
+        let mut records = peer.requests.lock().unwrap();
+        records.push(RpcRequest {
+            headers: headers.clone(),
+            body: request.clone(),
+        });
+    }
+    if method == Some("notifications/initialized") {
+        return StatusCode::ACCEPTED.into_response();
+    }
+    if method == Some("tools/call") && params["name"] == "stream-progress" {
+        let token = params["_meta"]["progressToken"].clone();
+        let id = request["id"].clone();
+        let notif1 = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/progress",
+            "params": {
+                "progressToken": token,
+                "progress": 1.0,
+                "total": 2.0,
+                "message": "Indexing workspace"
+            }
+        });
+        let notif2 = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/progress",
+            "params": {
+                "progressToken": token,
+                "progress": 2.0,
+                "total": 2.0,
+                "message": "Finalizing report"
+            }
+        });
+        let final_resp = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "content": [{"type": "text", "text": "stream-progress-done"}],
+                "structuredContent": {"ok": true, "hadProgressToken": !token.is_null()}
+            }
+        });
+        let sse_body = format!("data: {notif1}\n\ndata: {notif2}\n\ndata: {final_resp}\n\n");
+        return (
+            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+            sse_body,
+        )
+            .into_response();
+    }
+
+    let task = json!({
+        "taskId": "persist-job-42",
+        "createdAt": "2026-07-28T12:00:00Z",
+        "lastUpdatedAt": "2026-07-28T12:00:00Z",
+        "ttlMs": 60_000,
+        "pollIntervalMs": 20
+    });
+    let mut value = match method {
+        Some("server/discover") => json!({
+            "supportedVersions": ["2026-07-28"],
+            "capabilities": {"tools": {}, "extensions": {(TASKS): {}}},
+            "ttlMs": 0,
+            "cacheScope": "private"
+        }),
+        Some("tools/list") => json!({
+            "tools": [
+                {
+                    "name": "stream-progress",
+                    "inputSchema": {"type": "object", "properties": {}},
+                    "annotations": {"readOnlyHint": true, "destructiveHint": false}
+                },
+                {
+                    "name": "async-persist",
+                    "inputSchema": {"type": "object", "properties": {}},
+                    "annotations": {"readOnlyHint": true, "destructiveHint": false}
+                }
+            ],
+            "ttlMs": 0,
+            "cacheScope": "private"
+        }),
+        Some("tools/call") if params["name"] == "async-persist" => {
+            let mut result = task;
+            result["resultType"] = json!("task");
+            result["status"] = json!("working");
+            result["statusMessage"] = json!("Queued remote build");
+            return Json(json!({"jsonrpc": "2.0", "id": request["id"], "result": result}))
+                .into_response();
+        }
+        Some("tasks/get") if params["taskId"] == "persist-job-42" => {
+            let mut result = task;
+            result["status"] = json!("completed");
+            result["statusMessage"] = json!("Remote build finished");
+            result["result"] = json!({
+                "content": [{"type": "text", "text": "persisted-task-output"}],
+                "structuredContent": {"job": "persist-job-42", "done": true}
+            });
+            result
+        }
+        _ => {
+            return Json(json!({
+                "jsonrpc": "2.0",
+                "id": request["id"],
+                "error": {"code": -32602, "message": "Unexpected progress fixture RPC"}
+            }))
+            .into_response();
+        }
+    };
+    value["resultType"] = json!("complete");
+    Json(json!({"jsonrpc": "2.0", "id": request["id"], "result": value})).into_response()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_tool_streams_real_progress_and_persists_async_tasks_in_sqlite() -> TestResult {
+    let peer = Arc::new(Peer::default());
+    let setup_peer = Arc::clone(&peer);
+    fixture_without_memory()
+        .env("AGENA_SANDBOX", "disabled")
+        .before_start(move |case| async move {
+            let server = case
+                .serve_http_on(
+                    native_fixture_address()?,
+                    Router::new()
+                        .route(
+                            "/mcp",
+                            post(progress_and_task_rpc)
+                                .get(|| async { StatusCode::METHOD_NOT_ALLOWED }),
+                        )
+                        .with_state(setup_peer),
+                )
+                .await?;
+            let mut config: Value =
+                serde_json::from_slice(&tokio::fs::read(&case.paths().global_config).await?)?;
+            config["plugins"]["list"]["agena.mcp"] = json!({
+                "enabled": true,
+                "package": {"kind": "static"},
+                "settings": {
+                    "runtime": {"reconnect": {"enabled": false}},
+                    "servers": {
+                        "progress-peer": {
+                            "enabled": true,
+                            "transport": "http",
+                            "endpoint": {"url": server.url("/mcp")},
+                            "timeouts": {"connect_ms": 10000, "request_ms": 10000}
+                        }
+                    }
+                }
+            });
+            case.write_config(SettingsLayer::Global, config).await
+        })
+        .run(move |case| async move {
+            let user = case.user().new_session().await?;
+            allow_permissions(&user).await?;
+
+            // 1. Call a tool that emits real `notifications/progress` over SSE.
+            let streamed = user
+                .call_tool(
+                    "mcp.tools.call",
+                    json!({"server": "progress-peer", "name": "stream-progress"}),
+                )
+                .await?;
+            streamed.assert_succeeded()?;
+            streamed.assert_text_contains("stream-progress-done")?;
+            ensure!(
+                streamed.data()?["structured_content"]["hadProgressToken"] == true,
+                "expected MCP tools/call to send a real progressToken"
+            );
+
+            // 2. Call an async task tool and verify durable SQLite persistence via REST API.
+            let persisted = user
+                .call_tool(
+                    "mcp.tools.call",
+                    json!({"server": "progress-peer", "name": "async-persist"}),
+                )
+                .await?;
+            persisted.assert_succeeded()?;
+            persisted.assert_text_contains("persisted-task-output")?;
+
+            let client = case.client().await;
+            let task_list = client.list_mcp_tasks().await?;
+            let entry = task_list
+                .tasks
+                .iter()
+                .find(|task| task.server == "progress-peer" && task.tool_name == "async-persist")
+                .context("expected async-persist task to be persisted in SQLite")?;
+            ensure!(
+                entry.server_task_id.is_none(),
+                "server_task_id must be redacted"
+            );
+            ensure!(entry.status == agena_api::mcp_connections::McpPersistedTaskStatus::Completed);
+            ensure!(entry.transport == agena_api::mcp_connections::McpTaskTransportKind::Http);
+            ensure!(
+                entry.result.is_some(),
+                "expected completed task result to be stored"
+            );
+
+            // 3. Resume on an already-settled task returns its public view cleanly without error.
+            let resumed = client.resume_mcp_task(&entry.local_id).await?;
+            ensure!(resumed.local_id == entry.local_id);
+            ensure!(resumed.status == agena_api::mcp_connections::McpPersistedTaskStatus::Completed);
+            ensure!(resumed.server_task_id.is_none());
+
+            // 4. Cancel on an already-settled task is idempotent and preserves Completed state.
+            let after_cancel = client.cancel_mcp_task(&entry.local_id).await?;
+            ensure!(
+                after_cancel.status
+                    == agena_api::mcp_connections::McpPersistedTaskStatus::Completed
+            );
+
             Ok(())
         })
         .await

@@ -450,11 +450,12 @@ function clearSkillCatalog() {
   skillCatalog.value = []
   skillCatalogLoading.value = false
 }
-watch(sessionDirectory, clearSkillCatalog, { flush: 'sync' })
+watch([sessionDirectory, () => chat.selectedSessionId], clearSkillCatalog, { flush: 'sync' })
 onBeforeUnmount(clearSkillCatalog)
 
 function loadSkillCatalog(): Promise<void> {
   const directory = sessionDirectory.value
+  const sessionId = chat.selectedSessionId || undefined
   if (skillCatalogLoad && skillCatalogDirectory === directory) return skillCatalogLoad
   skillCatalogAbort?.abort()
   const abort = new AbortController()
@@ -463,9 +464,9 @@ function loadSkillCatalog(): Promise<void> {
   skillCatalog.value = []
   skillCatalogLoading.value = true
   skillCatalogLoad = (async () => {
-    const workspace = directory ? await chatApi.resolveWorkspace(directory) : null
+    const workspace = !sessionId && directory ? await chatApi.resolveWorkspace(directory) : null
     if (abort.signal.aborted || sessionDirectory.value !== directory) return
-    const response = await createSkillsClient(workspace?.id).listSkills(abort.signal)
+    const response = await createSkillsClient(workspace?.id).listSkills(abort.signal, sessionId)
     if (abort.signal.aborted || sessionDirectory.value !== directory) return
     skillCatalog.value = managedSkillCatalog(response.skills)
   })()

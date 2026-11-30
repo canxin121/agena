@@ -398,6 +398,7 @@ impl KernelPromptHydrator {
                     document,
                     author,
                     origin,
+                    model_context,
                 } => {
                     // The identity block is presentation context only; it can
                     // never confer authority. Entries written before identity
@@ -456,6 +457,12 @@ impl KernelPromptHydrator {
                             },
                         }
                     }
+                    parts.extend(
+                        model_context
+                            .iter()
+                            .cloned()
+                            .map(|text| CompletionInputPart::Text { text }),
+                    );
                     Role::User
                 }
                 EntryPayload::Text { content_id } | EntryPayload::Reasoning { content_id } => {

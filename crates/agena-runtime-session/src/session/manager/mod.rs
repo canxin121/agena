@@ -38,6 +38,7 @@ mod external_agent;
 mod host;
 mod integration_execution;
 mod managed;
+mod mcp_skills;
 mod media;
 mod memory;
 mod permission_config;
@@ -214,6 +215,7 @@ pub struct SessionManager {
     workspace: Arc<tokio::sync::OnceCell<i64>>,
     channel_verifier: std::sync::OnceLock<Arc<dyn agena_runtime_contracts::ChannelAccessVerifier>>,
     memory_preferences: Arc<std::sync::OnceLock<Arc<dyn agena_assistant::CompanionRepository>>>,
+    mcp_app_views: Arc<crate::McpAppViews>,
     shutdown: CancellationToken,
 }
 
@@ -275,6 +277,7 @@ impl SessionManager {
             workspace: Default::default(),
             channel_verifier: Default::default(),
             memory_preferences: Default::default(),
+            mcp_app_views: Default::default(),
             shutdown: CancellationToken::new(),
         }
     }
@@ -395,6 +398,7 @@ impl SessionManager {
             tools: Arc::new(Semaphore::new(config.max_concurrent_tools.max(1))),
             config,
         }));
+        self.mcp_app_views.reset();
     }
     pub fn kernel(&self) -> &KernelPorts {
         &self.kernel_runtime.ports
@@ -530,6 +534,7 @@ impl SessionManager {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .retain(|_, weak| weak.strong_count() > 0);
+        self.mcp_app_views.prune();
         if let Some(acp) = self.acp_scope.get() {
             Box::pin(acp.maintenance_tick()).await?;
         }
@@ -570,6 +575,7 @@ impl SessionManager {
                 .plugin_manager()
                 .broadcast_session_end(agena_plugin_host::SessionEndInput { session_id, reason })
                 .await;
+            executor.release_session_mcp(session_id).await;
         }
     }
     async fn stop_session_lsp(&self, session: i64) {
@@ -584,6 +590,7 @@ impl SessionManager {
     /// The asynchronous drain remains responsible for fencing/persisting it.
     pub fn request_shutdown(&self) {
         self.shutdown.cancel();
+        self.mcp_app_views.shutdown();
         self.control_tasks.close();
         if let Some(acp) = self.acp_scope.get() {
             acp.request_shutdown();

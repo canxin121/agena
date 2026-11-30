@@ -428,6 +428,7 @@ pub(crate) async fn project_kernel_entry(
             document,
             author,
             origin,
+            ..
         } => {
             part.author = author.clone().map(Box::new);
             part.origin = origin.clone().map(Box::new);

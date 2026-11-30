@@ -2,6 +2,7 @@ mod executor_adapter_gate;
 mod executor_core;
 mod executor_execution;
 mod executor_hooks;
+mod executor_mcp;
 mod executor_paths;
 mod executor_permissions;
 mod executor_process_sandbox;

@@ -28,6 +28,7 @@ mod application_conversations;
 mod application_file_changes;
 mod application_inline_ui;
 mod application_mcp_apps;
+pub use application_mcp_apps::mcp_app_view_error;
 mod application_mcp_connections;
 mod application_models;
 mod application_parts;

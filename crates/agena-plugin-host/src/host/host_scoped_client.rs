@@ -228,6 +228,14 @@ impl HostClient for ScopedHostClient {
         .await
     }
 
+    async fn mcp_session_roots(&self) -> crate::sdk::Result<Option<Vec<std::path::PathBuf>>> {
+        self.run_callback(async {
+            let inner = self.handle.inner.read().await.clone();
+            host_api::run_in_host_callback_context(self.context()?, inner.mcp_session_roots()).await
+        })
+        .await
+    }
+
     async fn require_pinned_http_permission(&self, target: String) -> crate::sdk::Result<()> {
         self.run_callback(async {
             let inner = self.handle.inner.read().await.clone();
@@ -828,6 +836,57 @@ impl HostClient for ScopedHostClient {
     async fn ui_theme_list(&self) -> crate::sdk::Result<HostThemeListResponse> {
         self.run_callback(async { Ok(self.handle.theme_list_response()) })
             .await
+    }
+
+    async fn mcp_elicitation(
+        &self,
+        server: &str,
+        request: agena_domain::mcp_elicitation::McpElicitation,
+        cancellation: tokio_util::sync::CancellationToken,
+    ) -> crate::sdk::Result<agena_domain::mcp_elicitation::McpElicitationReply> {
+        self.run_callback(async {
+            let inner = self.handle.inner.read().await.clone();
+            host_api::run_in_host_callback_context(
+                self.context()?,
+                inner.mcp_elicitation(server, request, cancellation),
+            )
+            .await
+        })
+        .await
+    }
+
+    async fn mcp_sampling(
+        &self,
+        server: &str,
+        request: agena_domain::mcp_sampling::McpSamplingRequest,
+        cancellation: tokio_util::sync::CancellationToken,
+    ) -> crate::sdk::Result<Option<agena_domain::mcp_sampling::McpSamplingReply>> {
+        self.run_callback(async {
+            let inner = self.handle.inner.read().await.clone();
+            host_api::run_in_host_callback_context(
+                self.context()?,
+                inner.mcp_sampling(server, request, cancellation),
+            )
+            .await
+        })
+        .await
+    }
+
+    async fn call_mcp_app_view_tool(
+        &self,
+        target: uuid::Uuid,
+        arguments: serde_json::Map<String, serde_json::Value>,
+        cancellation: tokio_util::sync::CancellationToken,
+    ) -> crate::sdk::Result<agena_domain::mcp_app_tools::McpAppToolResult> {
+        self.run_callback(async {
+            let inner = self.handle.inner.read().await.clone();
+            host_api::run_in_host_callback_context(
+                self.context()?,
+                inner.call_mcp_app_view_tool(target, arguments, cancellation),
+            )
+            .await
+        })
+        .await
     }
 
     async fn ui_theme_remove(

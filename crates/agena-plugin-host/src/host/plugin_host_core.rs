@@ -1145,6 +1145,8 @@ impl PluginHost {
             Some(input.workspace_root.clone()),
         );
         context.caller = input.caller.clone();
+        context.mcp_app =
+            host_api::mcp_app_request_binding(&registered_tool.plugin_full_name(), &input)?;
         let (context, callback_authority) = self
             ._host_handle
             .issue_callback_authority(&plugin.key(), context);

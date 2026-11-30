@@ -262,6 +262,8 @@ pub enum Command {
         author: Option<agena_domain::MessageAuthor>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<agena_domain::MessageOrigin>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        model_context: Vec<String>,
     },
     EditQueued {
         session: SessionId,
@@ -269,6 +271,8 @@ pub enum Command {
         expected_revision: EntryRevision,
         document: ComposerDocument,
         blobs: Vec<BlobLease>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        model_context: Vec<String>,
     },
     Claim {
         session: SessionId,

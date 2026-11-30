@@ -628,6 +628,9 @@ impl ApplicationService {
             )
             .await
             .map_err(crate::kernel_error)?;
+        if let Some(commands) = self.session_commands.as_ref() {
+            commands.end_session_runtime_resources(session_id).await;
+        }
         Ok(resource)
     }
 
@@ -636,6 +639,9 @@ impl ApplicationService {
             .get_session(session_id)
             .await?
             .ok_or_else(|| ApplicationError::not_found("The session was not found."))?;
+        if let Some(commands) = self.session_commands.as_ref() {
+            commands.end_session_runtime_resources(session_id).await;
+        }
         self.session_kernel
             .sessions
             .delete(RequestId::new(), crate::kernel_session_id(session_id)?)

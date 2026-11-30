@@ -356,6 +356,7 @@ pub(super) fn entry_row(row: &SqliteRow) -> Result<EntryView> {
                 document: body.document,
                 author: body.author,
                 origin: body.origin,
+                model_context: body.model_context,
             }
         }
         "text" | "reasoning" => {
@@ -1091,7 +1092,7 @@ mod user_body_tests {
         let document = document("hello");
         let author = agena_domain::MessageAuthor::instance_operator();
         let origin = agena_domain::MessageOrigin::local(LocalSurface::Tui, "session-1");
-        let encoded = encode_user_body(&document, Some(&author), Some(&origin)).unwrap();
+        let encoded = encode_user_body(&document, Some(&author), Some(&origin), &[]).unwrap();
         let decoded = decode_user_body(&encoded).unwrap();
         assert_eq!(decoded.document, document);
         assert_eq!(decoded.author, Some(author));
@@ -1101,7 +1102,7 @@ mod user_body_tests {
     #[test]
     fn envelope_without_identity_still_round_trips() {
         let document = document("anonymous");
-        let encoded = encode_user_body(&document, None, None).unwrap();
+        let encoded = encode_user_body(&document, None, None, &[]).unwrap();
         let decoded = decode_user_body(&encoded).unwrap();
         assert_eq!(decoded.document, document);
         assert_eq!(decoded.author, None);
@@ -1122,7 +1123,7 @@ mod user_body_tests {
             agena_domain::ChannelRole::Member,
             Some("Ann".into()),
         );
-        let encoded = encode_user_body(&document, Some(&author), Some(&origin)).unwrap();
+        let encoded = encode_user_body(&document, Some(&author), Some(&origin), &[]).unwrap();
         let decoded = decode_user_body(&encoded).unwrap();
         assert_eq!(decoded.author, Some(author));
         assert_eq!(decoded.origin, Some(origin));

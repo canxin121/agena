@@ -170,10 +170,16 @@ impl SkillReferenceActivity {
         if let Some(id) = &self.skill_id {
             skill["skill_id"] = serde_json::json!(id);
         }
-        let read_guidance = if self.skill_id.is_some() {
-            "Read this skill with `agena.skills.get`, passing the exact `skill_id` as `id`. If that ID is unavailable, search `agena.skills.list` for a matching name and revision before loading a replacement."
-        } else {
-            "Resolve this saved reference by name through `agena.skills.list`, then use `agena.skills.get` for the exact package ID. Check the selected revision before using its instructions."
+        let read_guidance = match self.skill_id.as_deref() {
+            Some(id) if id.starts_with("mcp-") => {
+                "Apply the selected skill using the instructions Agena attached to this message."
+            }
+            Some(_) => {
+                "Read this skill with `agena.skills.get`, passing the exact `skill_id` as `id`. If that ID is unavailable, search `agena.skills.list` for a matching name and revision before loading a replacement."
+            }
+            None => {
+                "Resolve this saved reference by name through `agena.skills.list`, then use `agena.skills.get` for the exact package ID. Check the selected revision before using its instructions."
+            }
         };
         let payload = serde_json::json!({
             "semantics": "turn_scoped_user_selected_skill_reference",

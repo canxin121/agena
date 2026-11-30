@@ -285,12 +285,14 @@ async fn entry(
             document,
             author,
             origin,
+            model_context,
         } => {
             row["message_id"] = Value::Null;
             row["body_json"] = json!(encode_user_body(
                 document,
                 author.as_ref(),
-                origin.as_ref()
+                origin.as_ref(),
+                model_context,
             )?);
             "user"
         }

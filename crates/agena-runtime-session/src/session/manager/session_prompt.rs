@@ -417,6 +417,12 @@ fn format_external_agent_mcp_tools_instruction(
         "- Call {help_tool} (accepts a single tool name or an array of names in one call) to inspect schemas before calling {call_tool}. \
          Use {plugins_tool} and {list_tool} to discover additional Agena plugins and tools."
     ));
+    if available_canonical.contains("agena.shell.exec") {
+        lines.push(
+            "- Inside `agena.shell.exec`, `agena tool` (`plugins`, `list`, `help`, `<tool> --<field> <value>...` or `call <tool> '<json>'|-`) is automatically bridged to this session with live permissions and approvals (no prior `tools_help` turn needed); combine multi-step, looped, parallel, filtered, or mixed native-CLI + Agena-tool workflows into one `agena.shell.exec` command, keeping intermediate data in the script and printing only the concise result needed for the next step."
+                .to_owned(),
+        );
+    }
     lines.push(
         "- Use native tools when the server is unavailable or has no suitable tool. \
          Honor permission decisions for the same action across tools (never fall back to a native tool after an Agena denial)."
@@ -477,7 +483,12 @@ fn capability_sections(role: SessionRelationKind, tools: &AvailableTools) -> Vec
 
     if let Some(shell_exec) = tools.get("agena.shell.exec") {
         paragraphs.push(format!(
-            "Inside `{shell_exec}`, the `agena tool` CLI is automatically bridged to this session with your current permissions (`agena tool plugins`, `agena tool list [--plugin <id>] [--search <q>]`, `agena tool help <tool>...`, `agena tool call <tool> '<json>'` or `-` for stdin). Use it inside shell commands or scripts when looping, filtering, running calls in parallel, or combining native binaries with Agena tools. Call tools directly via `tools_call` for simple single operations, user interaction, streaming, or background launches."
+            "Inside `{shell_exec}`, the `agena tool` CLI is automatically bridged to this session with your live permissions and interactive approvals — no flags, extra tokens, or prior `tools_help` round trips are required:\n\
+            - Discovery & contracts (never guess unknown tool names or flags): `agena tool plugins [--json]`, `agena tool list [plugin] [--search <q>] [--limit <n>] [--json]`, `agena tool <tool> --help` or `agena tool help <tool>... [--json]` (default prints CLI `Usage:` and compact signatures; `--json` prints full JSON Schema).\n\
+            - Invocation & exit codes: invoke like a native CLI with `agena tool <tool> --<field> <value>...` (kebab-case or snake_case, bare `--flag`/`--no-flag` for booleans, repeated flags for arrays — safe for shell variables like `--path \"$f\"` with no JSON escaping), or pass raw JSON via `agena tool call [--envelope|--text|--json] <tool> '<json>'|-` / `--input-file <path>`. Stdout emits structured payload JSON directly (`--envelope` returns `{{payload, text, truncated, attachment_count}}`; `--text` prints plain text). Exit codes: `0` ok, `1` failed, `2` invalid input/unknown tool, `3` denied (do not retry), `4` unsupported/call directly.\n\
+            - Fast orchestration (minimize turns): prefer a single `{shell_exec}` command or script whenever work needs dependent chains, loops, parallel fan-out, bulk search/inspection, filtering large outputs, or combining host CLIs (`rg`, `git`, `fd`, `jq`, `python3`) with Agena tools (MCP, LSP, Web, Browser, Memory, Session). Use `--<field> \"$var\"` flags for flat arguments, and `python3` (`subprocess` + `json` + `ThreadPoolExecutor`) or `agena tool <tool> - <<'EOF'` / `jq` pipes for deeply nested JSON or parallel fan-out.\n\
+            - Output hygiene & failure discipline: only the script's final output enters your context (preview is bounded), so filter/project raw intermediate data inside the script (or save large blobs to files) and print only the concise fields needed for the next step. Tool calls inside a script are real and are not rolled back on later failure: capture per-item errors so successful results are kept, wait for all backgrounded workers before exiting (unfinished calls are cancelled when the command ends), and inspect state before retrying mutating steps.\n\
+            - Direct-call boundary: use direct `tools_call` (emitted in parallel when independent) for 1–3 simple calls and for direct-only tools (`interaction.*`, `inline_ui.*`, `agent.*`, streaming, or background launches; nested `shell.*` exits with `4`)."
         ));
     }
 
@@ -1400,8 +1411,14 @@ mod tests {
     fn shell_tool_cli_guidance_uses_the_advertised_name() {
         for role in [SessionRelationKind::Root, SessionRelationKind::Subagent] {
             let prompt = prompt(role, true, &["shell.exec"]);
-            assert!(prompt.contains("Inside `shell.exec`, the `agena tool` CLI is automatically bridged"));
-            assert!(prompt.contains("`agena tool call <tool> '<json>'`"));
+            assert!(
+                prompt
+                    .contains("Inside `shell.exec`, the `agena tool` CLI is automatically bridged")
+            );
+            assert!(prompt.contains("`agena tool <tool> --<field> <value>...`"));
+            assert!(prompt.contains("Fast orchestration (minimize turns)"));
+            assert!(prompt.contains("not rolled back on later failure"));
+            assert!(prompt.contains("Minimize model round trips to gather evidence"));
         }
     }
 
@@ -1690,7 +1707,11 @@ mod tests {
             &available,
         );
         assert!(agy.contains("Prefer the `agena` MCP server's tools"));
-        assert!(agy.contains("Use native tools when the server is unavailable or has no suitable tool."));
+        assert!(
+            agy.contains(
+                "Use native tools when the server is unavailable or has no suitable tool."
+            )
+        );
         assert!(agy.contains("`mcp_agena_tools_help`"));
         assert!(agy.contains("`mcp_agena_tools_call`"));
         assert!(agy.contains("`read_file`"));

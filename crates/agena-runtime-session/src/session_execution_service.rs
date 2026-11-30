@@ -291,4 +291,37 @@ pub trait SessionExecutionCommandService: Send + Sync {
     ) -> Result<(), SessionExecutionCommandError> {
         Ok(())
     }
+
+    async fn register_working_directory(
+        &self,
+        session: i64,
+        request: agena_domain::RegisterSessionWorkingDirectory,
+    ) -> Result<agena_domain::SessionWorkingDirectoryRegistration, SessionExecutionCommandError>;
+
+    async fn remove_working_directory(
+        &self,
+        session: i64,
+        request: agena_domain::RemoveSessionWorkingDirectory,
+    ) -> Result<agena_domain::SessionWorkingDirectoryRemoval, SessionExecutionCommandError>;
+
+    async fn list_session_checkpoints(
+        &self,
+        _session: i64,
+    ) -> Result<agena_domain::SessionCheckpointListResponse, SessionExecutionCommandError> {
+        Ok(Default::default())
+    }
+
+    async fn session_checkpoint_diff(
+        &self,
+        _session: i64,
+        _entry_id: i64,
+    ) -> Result<agena_domain::SessionCheckpointDiffResponse, SessionExecutionCommandError> {
+        Err(SessionExecutionCommandError::from_failure(
+            crate::service_failure::unexpected_service_failure(
+                "session.checkpoints.unavailable",
+                "session checkpoints require session runtime",
+                "session checkpoints require session runtime",
+            ),
+        ))
+    }
 }

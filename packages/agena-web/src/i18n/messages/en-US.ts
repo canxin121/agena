@@ -1820,6 +1820,27 @@ export default {
         failed: 'Failed',
       },
     },
+    workingDirectories: {
+      title: 'Working directories',
+      primary: 'Primary',
+      empty:
+        'No additional directories mounted. Add a directory below to grant read-only or read-write access for this session.',
+      pathPlaceholder: 'Relative or absolute directory path',
+      add: 'Add',
+      remove: 'Remove directory',
+      refresh: 'Refresh',
+      loadFailed: 'Could not load working directories',
+      accessLabel: 'Directory access',
+      accessInherit: 'Inherit',
+      accessReadonly: 'Read-only',
+      accessReadwrite: 'Read & write',
+      added: 'Mounted {path} ({access}).',
+      updated: 'Updated {path} access to {access}.',
+      removed: 'Removed {path}.',
+      alreadyCovered: '{path} is already covered by this session.',
+      notMounted: '{path} is not mounted on this session.',
+      countHint: 'Working directories (+{count})',
+    },
     sessionWork: {
       backToFiles: 'Back to files',
       moreDiff: 'Diff preview · load more',
@@ -2552,6 +2573,12 @@ export default {
         forkDetail: 'Create a new session from the history before this message.',
         inPlaceLabel: 'Edit this session',
         inPlaceDetail: 'Delete this message and every later turn here. This cannot be undone.',
+        restoreFilesLabel: 'Also restore workspace files to before this turn',
+        restoreFilesHint: 'Uses the automatic workspace checkpoint captured before this turn.',
+        previewCheckpointDiff: 'Preview file diff',
+        hideCheckpointDiff: 'Hide diff',
+        checkpointClean: 'No workspace file changes since this checkpoint.',
+        checkpointDiffSummary: '{files} files · +{insertions} -{deletions}',
       },
       copy: {
         actionTitle: 'Copy message',
@@ -4224,6 +4251,7 @@ export default {
   // text. Keys are flat because that is the key the server publishes.
 
   'command-schedules-summary': 'View and manage the conversation’s schedules',
+  'command-dirs-summary': 'List, add, or remove additional session working directories',
   'command-attach-summary': 'Attach a file through the interactive picker',
   'command-background-summary': 'Return to the session hub; the session keeps running',
   'command-children-summary': 'Open the child-session picker',

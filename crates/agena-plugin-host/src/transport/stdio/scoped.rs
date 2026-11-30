@@ -605,6 +605,7 @@ mod tests {
             scope: scope.into(),
             workspace_root: workspace.clone(),
             cwd: workspace,
+            additional_working_directories: Vec::new(),
             policy: serde_json::to_value(policy).unwrap(),
             permission_snapshot: None,
             call_bound: false,

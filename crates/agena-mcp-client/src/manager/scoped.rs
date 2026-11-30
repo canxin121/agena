@@ -17,6 +17,7 @@ pub struct McpSandboxContext {
     pub scope: String,
     pub workspace_root: PathBuf,
     pub cwd: PathBuf,
+    pub additional_working_directories: Vec<PathBuf>,
     pub policy: SandboxPolicy,
 }
 
@@ -177,7 +178,10 @@ impl McpConnectionManager {
         let manager = Arc::new(
             McpConnectionManager::new(&self.client_name, &self.client_version)
                 .with_apps(self.apps_enabled)
-                .with_roots([key.context.cwd.clone()])
+                .with_roots(
+                    std::iter::once(key.context.cwd.clone())
+                        .chain(key.context.additional_working_directories.iter().cloned()),
+                )
                 .with_timeouts(stored.connect_timeout, stored.request_timeout),
         );
         manager.add_server(name, spec).await?;
@@ -257,6 +261,7 @@ mod tests {
                 scope: scope.into(),
                 workspace_root: PathBuf::from("/project"),
                 cwd: PathBuf::from("/project"),
+                additional_working_directories: Vec::new(),
                 policy: SandboxPolicy {
                     readonly_paths: vec![PathBuf::from("/project")],
                     ..Default::default()

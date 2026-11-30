@@ -390,6 +390,9 @@ async fn configure(
         }
         next.agent = value.clone();
     }
+    if next.effective_workspace_root != original.effective_workspace_root {
+        next.additional_working_directories.clear();
+    }
     if let Some(worktree) = next
         .agent
         .as_ref()
@@ -408,7 +411,7 @@ async fn configure(
         return Err(invalid("session configuration exceeds 64 KiB"));
     }
     if next != original {
-        sqlx::query("UPDATE agena_sessions SET configuration_json=?,relation_kind=?,metadata_version=metadata_version+1,updated_at_ms=MAX(?,updated_at_ms+1) WHERE id=?").bind(body).bind(next.relation_kind.as_str()).bind(now_ms()).bind(session.get()).execute(&mut *connection).await.map_err(sql_error)?;
+        write_configuration(connection, session, &next).await?;
     }
     if original.message_queue_paused != next.message_queue_paused {
         // Re-run the existing compact-state projection when resuming; no
@@ -417,6 +420,167 @@ async fn configure(
             .bind(session.get()).execute(&mut *connection).await.map_err(sql_error)?;
     }
     Ok(Mutation::Configuration(Box::new(next)))
+}
+
+async fn write_configuration(
+    connection: &mut SqliteConnection,
+    session: SessionId,
+    configuration: &SessionConfiguration,
+) -> Result<()> {
+    let body = encode(configuration)?;
+    if body.len() > 65536 {
+        return Err(invalid("session configuration exceeds 64 KiB"));
+    }
+    sqlx::query("UPDATE agena_sessions SET configuration_json=?,relation_kind=?,metadata_version=metadata_version+1,updated_at_ms=MAX(?,updated_at_ms+1) WHERE id=?").bind(body).bind(configuration.relation_kind.as_str()).bind(now_ms()).bind(session.get()).execute(&mut *connection).await.map_err(sql_error)?;
+    Ok(())
+}
+
+async fn register_working_directory(
+    connection: &mut SqliteConnection,
+    session: SessionId,
+    expected: MetadataVersion,
+    workspace_root: &std::path::Path,
+    directory: &std::path::Path,
+    access: agena_domain::SessionWorkingDirectoryAccess,
+) -> Result<Mutation> {
+    let metadata = reads::metadata(connection, session).await?;
+    if metadata.metadata_version != expected {
+        return Err(KernelError::Conflict(
+            "session configuration changed during directory registration".into(),
+        ));
+    }
+    let mut configuration = configuration(connection, session).await?;
+    if metadata.workspace_id.is_none()
+        || configuration.owner.is_some()
+        || configuration.channel_authority.is_some()
+        || configuration.relation_kind.is_subagent()
+        || configuration
+            .conversation
+            .as_ref()
+            .is_some_and(|view| view.is_read_only())
+    {
+        return Err(invalid(
+            "working directories can only be registered in a writable project session",
+        ));
+    }
+    if !workspace_root.is_absolute()
+        || !directory.is_absolute()
+        || directory.to_str().is_none()
+        || directory
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
+        return Err(invalid(
+            "working directory registration requires canonical absolute paths",
+        ));
+    }
+    let mut added = false;
+    let mut updated = false;
+    if let Some(existing) = configuration
+        .additional_working_directories
+        .iter_mut()
+        .find(|entry| entry.path == directory)
+    {
+        if existing.access != access {
+            existing.access = access;
+            updated = true;
+            write_configuration(connection, session, &configuration).await?;
+        }
+    } else {
+        let covered = directory == workspace_root
+            || (access == agena_domain::SessionWorkingDirectoryAccess::Inherit
+                && directory.starts_with(workspace_root))
+            || configuration
+                .additional_working_directories
+                .iter()
+                .filter(|entry| directory.starts_with(&entry.path))
+                .max_by_key(|entry| entry.path.components().count())
+                .is_some_and(|parent| parent.access == access);
+        if !covered {
+            configuration
+                .additional_working_directories
+                .push(agena_domain::SessionWorkingDirectory::new(
+                    directory.to_owned(),
+                    access,
+                ));
+            added = true;
+            write_configuration(connection, session, &configuration).await?;
+        }
+    }
+    let directories = configuration
+        .additional_working_directories
+        .iter()
+        .map(|entry| entry.path.clone())
+        .collect();
+    Ok(Mutation::WorkingDirectoryRegistration(
+        agena_domain::SessionWorkingDirectoryRegistration {
+            added,
+            updated,
+            directory: directory.to_owned(),
+            access,
+            directories,
+            entries: configuration.additional_working_directories,
+        },
+    ))
+}
+
+async fn remove_working_directory(
+    connection: &mut SqliteConnection,
+    session: SessionId,
+    expected: MetadataVersion,
+    directory: &std::path::Path,
+) -> Result<Mutation> {
+    let metadata = reads::metadata(connection, session).await?;
+    if metadata.metadata_version != expected {
+        return Err(KernelError::Conflict(
+            "session configuration changed during directory removal".into(),
+        ));
+    }
+    let mut configuration = configuration(connection, session).await?;
+    if metadata.workspace_id.is_none()
+        || configuration.owner.is_some()
+        || configuration.channel_authority.is_some()
+        || configuration.relation_kind.is_subagent()
+        || configuration
+            .conversation
+            .as_ref()
+            .is_some_and(|view| view.is_read_only())
+    {
+        return Err(invalid(
+            "working directories can only be removed in a writable project session",
+        ));
+    }
+    if !directory.is_absolute()
+        || directory.to_str().is_none()
+        || directory
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
+        return Err(invalid(
+            "working directory removal requires canonical absolute paths",
+        ));
+    }
+    let before = configuration.additional_working_directories.len();
+    configuration
+        .additional_working_directories
+        .retain(|entry| entry.path != directory);
+    let removed = configuration.additional_working_directories.len() != before;
+    if removed {
+        write_configuration(connection, session, &configuration).await?;
+    }
+    let directories = configuration
+        .additional_working_directories
+        .iter()
+        .map(|entry| entry.path.clone())
+        .collect();
+    Ok(Mutation::WorkingDirectoryRemoval(
+        agena_domain::SessionWorkingDirectoryRemoval {
+            removed,
+            directory: directory.to_owned(),
+            directories,
+            entries: configuration.additional_working_directories,
+        },
+    ))
 }
 async fn recover_channel_authority(
     connection: &mut SqliteConnection,
@@ -1827,6 +1991,28 @@ pub(super) async fn apply(
             })
         }
         Command::Configure { session, change } => configure(connection, *session, change).await?,
+        Command::RegisterWorkingDirectory {
+            session,
+            metadata_version,
+            workspace_root,
+            directory,
+            access,
+        } => {
+            register_working_directory(
+                connection,
+                *session,
+                *metadata_version,
+                workspace_root,
+                directory,
+                *access,
+            )
+            .await?
+        }
+        Command::RemoveWorkingDirectory {
+            session,
+            metadata_version,
+            directory,
+        } => remove_working_directory(connection, *session, *metadata_version, directory).await?,
         Command::RecoverChannelAuthority { session, recovery } => {
             recover_channel_authority(connection, *session, recovery).await?
         }

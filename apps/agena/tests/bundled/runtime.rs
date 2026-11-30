@@ -841,3 +841,146 @@ async fn agent_runs_messages_follows_up_and_cancels_a_real_child() -> TestResult
         })
         .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_file_checkpoints_and_synchronized_rewind_restore_workspace() -> TestResult {
+    super::fixture_without_memory()
+        .env("AGENA_SANDBOX", "disabled")
+        .run(|case| async move {
+            let git = |args: &[&str]| -> Result<String> {
+                let output = std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(case.workspace())
+                    .output()?;
+                ensure!(
+                    output.status.success(),
+                    "git {args:?}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+            };
+            git(&["init", "-q"])?;
+            tokio::fs::write(case.workspace().join("app.txt"), "v1\n").await?;
+            git(&["add", "app.txt"])?;
+            git(&[
+                "-c",
+                "user.name=Checkpoint Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "initial",
+            ])?;
+            let head_before = git(&["rev-parse", "HEAD"])?;
+
+            let user = case.user().new_session().await?;
+            allow_permissions(&user).await?;
+            let model = case.model();
+
+            let write_app = model
+                .expect(RequestMatch::user_text("checkpoint-turn-1"))
+                .reply(Reply::tool_call(
+                    "call_cp_edit",
+                    "fs.write",
+                    json!({
+                        "path": "app.txt",
+                        "content": "v2-mutated\n",
+                        "expected_sha256": "2d27fbdf4e8ca207afbfa388ca9172fbcc6c70e534af2476b3b704f87debadcf"
+                    }),
+                ));
+
+            let write_extra = model
+                .expect(RequestMatch::tool_output("call_cp_edit"))
+                .after(&write_app)
+                .check(|request| model_tool_succeeded(request, "call_cp_edit"))
+                .reply(Reply::tool_call(
+                    "call_cp_extra",
+                    "fs.write",
+                    json!({
+                        "path": "extra.txt",
+                        "content": "created-in-turn-1\n"
+                    }),
+                ));
+
+            model
+                .expect(RequestMatch::tool_output("call_cp_extra"))
+                .after(&write_extra)
+                .check(|request| model_tool_succeeded(request, "call_cp_extra"))
+                .reply(Reply::text("checkpoint-turn-1-done"));
+
+            let turn1 = user.send("checkpoint-turn-1").await?.wait_settled().await?;
+            turn1.assert_succeeded()?;
+            turn1.assert_assistant_text("checkpoint-turn-1-done")?;
+
+            ensure!(
+                tokio::fs::read_to_string(case.workspace().join("app.txt")).await?
+                    == "v2-mutated\n"
+            );
+            ensure!(case.workspace().join("extra.txt").exists());
+
+            // Automatic checkpoint should exist for Turn 1's user message.
+            let checkpoints = user
+                .client()
+                .list_session_checkpoints(user.id())
+                .await?
+                .checkpoints;
+            ensure!(
+                !checkpoints.is_empty(),
+                "expected automatic workspace checkpoint before turn 1"
+            );
+            let entry_id = checkpoints[0].entry_id;
+
+            let diff = user
+                .client()
+                .session_checkpoint_diff(user.id(), entry_id)
+                .await?;
+            ensure!(
+                diff.files_changed == 2,
+                "expected 2 changed files since checkpoint, got {}: {}",
+                diff.files_changed,
+                diff.diff
+            );
+            ensure!(diff.diff.contains("v2-mutated") && diff.diff.contains("created-in-turn-1"));
+
+            // Rewind both transcript and workspace files to before Turn 1.
+            user.client()
+                .rewind_session_with_files(
+                    user.id(),
+                    entry_id,
+                    agena_domain::RewindMode::InPlace,
+                    true,
+                )
+                .await?;
+
+            ensure!(
+                tokio::fs::read_to_string(case.workspace().join("app.txt")).await? == "v1\n",
+                "app.txt should be restored to v1"
+            );
+            ensure!(
+                !case.workspace().join("extra.txt").exists(),
+                "extra.txt created after checkpoint should be removed"
+            );
+            ensure!(
+                git(&["rev-parse", "HEAD"])? == head_before,
+                "HEAD must remain untouched by shadow checkpoint restore"
+            );
+            ensure!(
+                git(&["status", "--porcelain"])?.is_empty(),
+                "git working tree and index must stay clean after restore"
+            );
+
+            let state = user.client().get_session_state(user.id()).await?;
+            ensure!(
+                !state
+                    .parts
+                    .iter()
+                    .any(|p| p.content.to_string().contains("checkpoint-turn-1-done")),
+                "transcript must be rewound in place"
+            );
+
+            Ok(())
+        })
+        .await
+}

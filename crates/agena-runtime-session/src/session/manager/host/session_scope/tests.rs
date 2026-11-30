@@ -254,6 +254,277 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn registered_working_directories_compile_into_only_the_owning_sandbox() {
+    use agena_domain::{AccessKind, RegisterSessionWorkingDirectory};
+
+    let fixture = Fixture::new("allow").await;
+    let extra = fixture.root.join("additional directory");
+    let git_config = extra.join(".git/config");
+    tokio::fs::create_dir_all(git_config.parent().unwrap())
+        .await
+        .unwrap();
+    tokio::fs::write(&git_config, "[core]\n").await.unwrap();
+    let extra = tokio::fs::canonicalize(extra).await.unwrap();
+    let manager = &fixture.manager;
+    let workspace = manager
+        .kernel()
+        .reader
+        .metadata(session_id(fixture.session).unwrap())
+        .await
+        .unwrap()
+        .workspace_id
+        .unwrap();
+    let other = manager
+        .kernel()
+        .sessions
+        .create_configured(
+            RequestId::new(),
+            workspace,
+            "Separate session".into(),
+            SessionConfiguration {
+                permission_ceiling: serde_json::from_value(json!({"path":{"external":"deny"}}))
+                    .unwrap(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .value
+        .id
+        .get();
+    let request = RegisterSessionWorkingDirectory {
+        path: extra.clone(),
+        access: agena_domain::SessionWorkingDirectoryAccess::Inherit,
+    };
+    let (left, right) = tokio::join!(
+        manager.add_session_working_directory(fixture.session, request.clone()),
+        manager.add_session_working_directory(fixture.session, request.clone()),
+    );
+    let (left, right) = (left.unwrap(), right.unwrap());
+    assert_ne!(left.added, right.added);
+    assert_eq!(left.directories, [extra.clone()]);
+    assert_eq!(right.directories, [extra.clone()]);
+    assert!(matches!(
+        manager.add_session_working_directory(other, request).await,
+        Err(AppError::PolicyDenied(_))
+    ));
+
+    let owner = manager
+        .host_resource_callback_executor(Some(fixture.session), None)
+        .await
+        .unwrap();
+    let isolated = manager
+        .host_resource_callback_executor(Some(other), None)
+        .await
+        .unwrap();
+    let git_config = extra.join(".git/config");
+    let snapshot = owner.sandbox_permission_snapshot();
+    let native = snapshot.filesystem_policy().unwrap();
+    assert!(
+        native
+            .readwrite_paths
+            .iter()
+            .any(|path| path.canonicalize().is_ok_and(|root| root == extra))
+    );
+    assert!(
+        native
+            .readonly_paths
+            .iter()
+            .any(|path| path.canonicalize().is_ok_and(|file| file == git_config))
+    );
+    assert_eq!(
+        snapshot.authorized_additional_working_directories(),
+        [extra.clone()]
+    );
+    let isolated = isolated.sandbox_permission_snapshot();
+    assert!(matches!(
+        isolated.authorize_path_access(AccessKind::Read, &extra),
+        PermissionDecision::Deny { .. }
+    ));
+    assert!(
+        !isolated
+            .filesystem_policy()
+            .unwrap()
+            .readwrite_paths
+            .iter()
+            .any(|path| path.canonicalize().is_ok_and(|root| root == extra))
+    );
+
+    #[cfg(unix)]
+    {
+        let renamed = extra.with_file_name("moved directory");
+        tokio::fs::rename(&extra, &renamed).await.unwrap();
+        std::os::unix::fs::symlink(&renamed, &extra).unwrap();
+        let refreshed = manager
+            .host_resource_callback_executor(Some(fixture.session), None)
+            .await
+            .unwrap();
+        assert!(
+            refreshed
+                .sandbox_permission_snapshot()
+                .authorized_additional_working_directories()
+                .is_empty()
+        );
+        assert!(matches!(
+            refreshed
+                .sandbox_permission_snapshot()
+                .authorize_path_access(AccessKind::Read, &renamed),
+            PermissionDecision::Deny { .. }
+        ));
+    }
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn working_directory_access_modes_update_and_removal_enforce_sandbox_boundaries() {
+    use agena_domain::{
+        AccessKind, RegisterSessionWorkingDirectory, RemoveSessionWorkingDirectory,
+        SessionWorkingDirectoryAccess,
+    };
+
+    let fixture = Fixture::new("allow").await;
+    let extra_ro = fixture.root.join("extra-readonly");
+    let extra_nested_rw = extra_ro.join("writable-sub");
+    tokio::fs::create_dir_all(&extra_nested_rw).await.unwrap();
+    let extra_ro = tokio::fs::canonicalize(&extra_ro).await.unwrap();
+    let extra_nested_rw = tokio::fs::canonicalize(&extra_nested_rw).await.unwrap();
+    let manager = &fixture.manager;
+
+    let reg = manager
+        .add_session_working_directory(
+            fixture.session,
+            RegisterSessionWorkingDirectory {
+                path: extra_ro.clone(),
+                access: SessionWorkingDirectoryAccess::ReadOnly,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(reg.added && !reg.updated);
+    assert_eq!(reg.access, SessionWorkingDirectoryAccess::ReadOnly);
+    assert_eq!(reg.entries.len(), 1);
+    assert_eq!(reg.entries[0].access, SessionWorkingDirectoryAccess::ReadOnly);
+
+    let executor = manager
+        .host_resource_callback_executor(Some(fixture.session), None)
+        .await
+        .unwrap();
+    let snapshot = executor.sandbox_permission_snapshot();
+    assert!(matches!(
+        snapshot.authorize_path_access(AccessKind::Read, &extra_ro),
+        PermissionDecision::Allow
+    ));
+    assert!(matches!(
+        snapshot.authorize_path_access(AccessKind::Write, &extra_ro),
+        PermissionDecision::Deny { .. }
+    ));
+    let fs_policy = snapshot.filesystem_policy().unwrap();
+    assert!(
+        fs_policy
+            .readonly_paths
+            .iter()
+            .any(|p| p.canonicalize().is_ok_and(|c| c == extra_ro))
+    );
+    assert!(
+        !fs_policy
+            .readwrite_paths
+            .iter()
+            .any(|p| p.canonicalize().is_ok_and(|c| c == extra_ro))
+    );
+
+    let nested = manager
+        .add_session_working_directory(
+            fixture.session,
+            RegisterSessionWorkingDirectory {
+                path: extra_nested_rw.clone(),
+                access: SessionWorkingDirectoryAccess::ReadWrite,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(nested.added && !nested.updated);
+    let executor = manager
+        .host_resource_callback_executor(Some(fixture.session), None)
+        .await
+        .unwrap();
+    let snapshot = executor.sandbox_permission_snapshot();
+    assert!(matches!(
+        snapshot.authorize_path_access(AccessKind::Write, &extra_ro),
+        PermissionDecision::Deny { .. }
+    ));
+    assert!(matches!(
+        snapshot.authorize_path_access(AccessKind::Write, &extra_nested_rw),
+        PermissionDecision::Allow
+    ));
+
+    let upgraded = manager
+        .add_session_working_directory(
+            fixture.session,
+            RegisterSessionWorkingDirectory {
+                path: extra_ro.clone(),
+                access: SessionWorkingDirectoryAccess::ReadWrite,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!upgraded.added && upgraded.updated);
+    let executor = manager
+        .host_resource_callback_executor(Some(fixture.session), None)
+        .await
+        .unwrap();
+    let snapshot = executor.sandbox_permission_snapshot();
+    assert!(matches!(
+        snapshot.authorize_path_access(AccessKind::Write, &extra_ro),
+        PermissionDecision::Allow
+    ));
+
+    let rm1 = manager
+        .remove_session_working_directory(
+            fixture.session,
+            RemoveSessionWorkingDirectory {
+                path: extra_nested_rw.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(rm1.removed);
+    let rm2 = manager
+        .remove_session_working_directory(
+            fixture.session,
+            RemoveSessionWorkingDirectory {
+                path: extra_ro.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(rm2.removed);
+    assert!(rm2.entries.is_empty());
+
+    let rm_again = manager
+        .remove_session_working_directory(
+            fixture.session,
+            RemoveSessionWorkingDirectory {
+                path: extra_ro.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!rm_again.removed);
+
+    let after = manager
+        .host_resource_callback_executor(Some(fixture.session), None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        after
+            .sandbox_permission_snapshot()
+            .authorize_path_access(AccessKind::Read, &extra_ro),
+        PermissionDecision::Deny { .. }
+    ));
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn session_scoped_delegation_has_no_tool_call_authority() {
     let fixture = Fixture::new("allow").await;
     let execution = fixture

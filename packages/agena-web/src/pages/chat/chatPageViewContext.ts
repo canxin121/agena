@@ -257,6 +257,8 @@ export type ChatPageViewContext = {
   speedModeChipLabel: MaybeRef<string>
   composerBottomRightStatus: MaybeRef<string>
   schedulesOpen: Ref<boolean>
+  workingDirectoriesOpen: Ref<boolean>
+  workingDirectoriesRevision: Ref<number>
   agentParentId: ComputedRef<string | null>
   returnFromSide: () => void
   sideParentId: ComputedRef<string | null>
@@ -297,6 +299,6 @@ export type ChatPageViewContext = {
 
   isStreamingAssistantMessage: (message: MessageRecordLike | null | undefined) => boolean
   handleForkFromMessage: (messageId: string) => void
-  handleRevertFromMessage: (messageId: string, mode?: 'fork' | 'in_place') => void
+  handleRevertFromMessage: (messageId: string, mode?: 'fork' | 'in_place', restoreFiles?: boolean) => void
   handleCopyMessage: (message: MessageRecordLike) => void
 }

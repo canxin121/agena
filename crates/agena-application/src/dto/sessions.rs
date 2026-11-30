@@ -157,6 +157,9 @@ pub struct SessionRewindRequestBody {
     /// `fork` (default) creates a branch; `in_place` truncates this session.
     #[serde(default)]
     pub mode: agena_domain::RewindMode,
+    /// When true, restore workspace files to the automatic checkpoint captured before `at_message_id`.
+    #[serde(default)]
+    pub restore_files: bool,
 }
 
 #[cfg(test)]

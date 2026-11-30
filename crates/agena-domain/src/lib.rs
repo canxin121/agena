@@ -78,11 +78,13 @@ mod provider_retry;
 mod reasoning;
 mod request_performance;
 mod role;
+pub mod session_checkpoints;
 mod session_conversation;
 mod session_cost;
 mod session_state;
 mod session_summary;
 mod session_usage;
+mod session_working_directories;
 mod stream_error;
 mod structured;
 mod thinking;
@@ -257,6 +259,10 @@ pub use provider_retry::{ProviderRetryEvent, ProviderRetryResolvedEvent, Provide
 pub use reasoning::AssistantReasoningField;
 pub use request_performance::RequestPerformance;
 pub use role::Role;
+pub use session_checkpoints::{
+    MAX_CHECKPOINT_DIFF_BYTES, MAX_SESSION_CHECKPOINTS, SessionCheckpointDiffResponse,
+    SessionCheckpointListResponse, SessionCheckpointSummary,
+};
 pub use session_conversation::{ConversationMode, SessionConversation};
 pub use session_cost::{ModelCostBreakdown, SessionCostSummary};
 pub use session_state::{
@@ -265,6 +271,11 @@ pub use session_state::{
 };
 pub use session_summary::{SessionListRequest, SessionSummary};
 pub use session_usage::{SessionUsage, SessionUsageLimitBasis};
+pub use session_working_directories::{
+    RegisterSessionWorkingDirectory, RemoveSessionWorkingDirectory, SessionWorkingDirectoriesView,
+    SessionWorkingDirectory, SessionWorkingDirectoryAccess, SessionWorkingDirectoryRegistration,
+    SessionWorkingDirectoryRemoval,
+};
 pub use stream_error::StreamErrorEvent;
 pub use structured::{StructuredField, StructuredObject, StructuredValue};
 pub use thinking::{

@@ -22,6 +22,8 @@ pub(super) async fn apply(
         | Command::EnsureLocalBotSession { .. }
         | Command::DetachGlobal { .. }
         | Command::Configure { .. }
+        | Command::RegisterWorkingDirectory { .. }
+        | Command::RemoveWorkingDirectory { .. }
         | Command::RecoverChannelAuthority { .. }
         | Command::FinishAgent { .. }
         | Command::Fork { .. }

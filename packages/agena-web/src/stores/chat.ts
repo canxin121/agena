@@ -2338,7 +2338,12 @@ const useChatStoreDefinition = defineStore('chat', () => {
 
   // ─── rewind (revert) ──────────────────────────────────────────────────────
 
-  async function revertToMessage(sessionId: string, messageId: string, mode: chatApi.RewindMode = 'fork') {
+  async function revertToMessage(
+    sessionId: string,
+    messageId: string,
+    mode: chatApi.RewindMode = 'fork',
+    restoreFiles = false,
+  ) {
     const sid = (sessionId || '').trim()
     const atMessageId = Number((messageId || '').trim())
     if (!sid || !Number.isSafeInteger(atMessageId) || atMessageId <= 0) {
@@ -2354,7 +2359,9 @@ const useChatStoreDefinition = defineStore('chat', () => {
     }
 
     const generation = transcriptCacheGeneration
-    const state = await chatApi.rewindSession(sid, atMessageId, mode)
+    const state = restoreFiles
+      ? await chatApi.rewindSession(sid, atMessageId, mode, true)
+      : await chatApi.rewindSession(sid, atMessageId, mode)
     const created = applyExecutionResource(state, generation)
     if (!created) return null
     if (mode === 'in_place') {

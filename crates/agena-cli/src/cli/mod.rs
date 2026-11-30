@@ -1120,6 +1120,10 @@ pub enum SessionsSubcommand {
     Create(SessionCreateArgs),
     /// Change a session's named agent profile or restore its automatic role.
     Update(SessionUpdateArgs),
+    /// List, add, update, or remove working directories for one project session.
+    WorkingDirectories(SessionWorkingDirectoriesArgs),
+    /// List or inspect automatic workspace file checkpoints captured for one session.
+    Checkpoints(SessionCheckpointsArgs),
     /// Inspect or change an external agent's configuration.
     AgentOptions(SessionAgentOptionsArgs),
     /// List or import conversations saved by an installed ACP agent.
@@ -1141,6 +1145,50 @@ pub enum SessionsSubcommand {
     Import(SessionImportArgs),
     /// Print every session sharing the given tree root, in (depth, id) order.
     Tree(SessionTreeArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct SessionWorkingDirectoriesArgs {
+    pub session_id: i64,
+    /// Add or update a directory. Relative paths are resolved from the session's project root.
+    #[arg(long, value_name = "PATH", conflicts_with = "remove")]
+    pub add: Option<PathBuf>,
+    /// Access policy for the added/updated directory (inherit, readonly, or readwrite).
+    #[arg(long, value_enum, default_value_t = WorkingDirectoryAccessArg::Inherit, requires = "add")]
+    pub access: WorkingDirectoryAccessArg,
+    /// Remove a previously added directory from this session.
+    #[arg(long, value_name = "PATH", conflicts_with = "add")]
+    pub remove: Option<PathBuf>,
+    /// Include the primary workspace root and per-directory access levels when listing.
+    #[arg(long, conflicts_with_all = ["add", "remove"])]
+    pub detailed: bool,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum WorkingDirectoryAccessArg {
+    Inherit,
+    #[value(alias = "ro")]
+    Readonly,
+    #[value(alias = "rw")]
+    Readwrite,
+}
+
+impl From<WorkingDirectoryAccessArg> for agena_domain::SessionWorkingDirectoryAccess {
+    fn from(value: WorkingDirectoryAccessArg) -> Self {
+        match value {
+            WorkingDirectoryAccessArg::Inherit => Self::Inherit,
+            WorkingDirectoryAccessArg::Readonly => Self::ReadOnly,
+            WorkingDirectoryAccessArg::Readwrite => Self::ReadWrite,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct SessionCheckpointsArgs {
+    pub session_id: i64,
+    /// Show the unified diff between a recorded checkpoint entry ID and the current workspace.
+    #[arg(long, value_name = "ENTRY_ID")]
+    pub diff: Option<i64>,
 }
 
 #[derive(Debug, Clone, Args)]

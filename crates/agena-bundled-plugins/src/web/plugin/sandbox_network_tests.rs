@@ -32,6 +32,7 @@ impl HostClient for AddressHost {
             scope: "route-fixture".into(),
             workspace_root: String::new(),
             cwd: String::new(),
+            additional_working_directories: Vec::new(),
             policy: serde_json::to_value(agena_process::sandbox::SandboxPolicy::default()).unwrap(),
             permission_snapshot: None,
             call_bound: false,

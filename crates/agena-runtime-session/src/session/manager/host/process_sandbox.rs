@@ -83,6 +83,7 @@ impl SessionManager {
                 scope: format!("operator:{}:call:{call}", authority.workspace),
                 workspace_root: executor.workspace_root().to_string_lossy().into_owned(),
                 cwd,
+                additional_working_directories: Vec::new(),
                 policy,
                 permission_snapshot,
                 call_bound: true,
@@ -150,8 +151,10 @@ impl SessionManager {
             executor.prepare_process_sandbox_policy(resources).await
         }
         .map_err(tool_error)?;
+        let snapshot = executor.sandbox_permission_snapshot();
+        let additional_working_directories = snapshot.authorized_additional_working_directories();
         let permission_snapshot = Some(
-            serde_json::to_value(executor.sandbox_permission_snapshot())
+            serde_json::to_value(snapshot)
                 .map_err(|error| AppError::Internal(error.to_string()))?,
         );
         if cancel.is_cancelled() {
@@ -165,6 +168,7 @@ impl SessionManager {
             },
             workspace_root: executor.workspace_root().to_string_lossy().into_owned(),
             cwd,
+            additional_working_directories,
             policy,
             permission_snapshot,
             call_bound,

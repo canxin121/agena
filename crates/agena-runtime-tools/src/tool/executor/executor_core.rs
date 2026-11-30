@@ -145,6 +145,14 @@ impl ToolExecutor {
                 .clone()
                 .apply_permission_config_or_self(session_context.effective_permission());
         }
+        scoped
+            .principal
+            .permission_policy
+            .set_additional_working_directories(if scoped.global {
+                &[]
+            } else {
+                session_context.additional_working_directories()
+            });
         if !session_context.permission_ceiling().is_empty() {
             scoped.principal = scoped
                 .principal

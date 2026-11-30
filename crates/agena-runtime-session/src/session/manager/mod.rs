@@ -29,6 +29,7 @@ mod agents;
 mod auxiliary;
 mod bot;
 mod channel_recovery;
+mod checkpoints;
 mod commands;
 mod deliveries;
 mod discovery_cursor;
@@ -48,6 +49,7 @@ mod session_prompt;
 mod titles;
 mod tool_api;
 mod transcript;
+mod working_directories;
 mod workspace_permissions;
 
 const MAX_ACTIVE_EXECUTIONS: usize = 128;
@@ -201,6 +203,7 @@ pub struct SessionManager {
     operator_calls: Arc<StdMutex<OperatorInvocationMap>>,
     bot_operations: Arc<tokio::sync::Mutex<()>>,
     agent_preparation: Arc<tokio::sync::Mutex<()>>,
+    checkpoint_locks: Arc<StdMutex<HashMap<SessionId, Arc<tokio::sync::Mutex<()>>>>>,
     pending_agent_settlements: Arc<StdMutex<HashMap<SessionId, agents::PendingAgentSettlement>>>,
     delivery_scan: Arc<StdMutex<Option<SessionSummaryCursor>>>,
     host_sequences: Arc<StdMutex<HashMap<(i64, i64), u64>>>,
@@ -259,6 +262,7 @@ impl SessionManager {
             operator_calls: Default::default(),
             host_sequences: Default::default(),
             agent_preparation: Default::default(),
+            checkpoint_locks: Default::default(),
             pending_agent_settlements: Default::default(),
             delivery_scan: Default::default(),
             bot_operations: Default::default(),

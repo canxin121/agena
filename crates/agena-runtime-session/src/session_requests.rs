@@ -199,6 +199,9 @@ pub struct SessionRewindRequest {
     pub session_id: i64,
     pub at_message_id: i64,
     pub mode: RewindMode,
+    /// When true, also restore the workspace working tree to the automatic file
+    /// checkpoint recorded immediately before `at_message_id` ran.
+    pub restore_files: bool,
     #[doc(hidden)]
     pub expected_version: Option<i64>,
 }

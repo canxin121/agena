@@ -69,6 +69,8 @@ pub struct SandboxPathPolicy {
     pub workspace_write_default: PermissionMode,
     pub external_read_default: PermissionMode,
     pub external_write_default: PermissionMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_working_directories: Vec<agena_domain::SessionWorkingDirectory>,
     /// Preserves the configuration's last-matching-rule-wins ordering.
     pub rules: Vec<SandboxPathRule>,
 }
@@ -177,6 +179,7 @@ impl SandboxPermissionSnapshot {
                     workspace_write_default: policy.workspace_write_default,
                     external_read_default: policy.external_read_default,
                     external_write_default: policy.external_write_default,
+                    additional_working_directories: policy.additional_working_directories.clone(),
                     rules: policy
                         .rules
                         .iter()
@@ -237,6 +240,37 @@ impl SandboxPermissionSnapshot {
     /// launcher after the configured filesystem grants have been lowered.
     pub fn private_storage_roots(&self) -> Vec<PathBuf> {
         self.protected_paths.private_roots().cloned().collect()
+    }
+
+    /// Advertise only registered roots for which the current session has read authority.
+    pub fn authorized_additional_working_directories(&self) -> Vec<PathBuf> {
+        self.path_layers
+            .first()
+            .into_iter()
+            .flat_map(|layer| &layer.additional_working_directories)
+            .filter(|entry| {
+                matches!(
+                    self.authorize_path_access(AccessKind::Read, &entry.path),
+                    PermissionDecision::Allow
+                )
+            })
+            .map(|entry| entry.path.clone())
+            .collect()
+    }
+
+    pub fn authorized_working_directories(&self) -> Vec<PathBuf> {
+        let mut directories = self.authorized_additional_working_directories();
+        if matches!(
+            self.authorize_path_access(AccessKind::Read, &self.workspace_root),
+            PermissionDecision::Allow
+        ) {
+            directories.insert(0, self.workspace_root.clone());
+        }
+        directories
+    }
+
+    pub fn is_protected_path(&self, access: AccessKind, target: &Path) -> bool {
+        self.blocked || !target.is_absolute() || self.protected_paths.check(access, target).is_some()
     }
 
     pub fn authorize_path_access(&self, access: AccessKind, target: &Path) -> PermissionDecision {
@@ -576,22 +610,49 @@ impl SandboxPermissionSnapshot {
                     }
                 }
             }
-            // A grant outside a workspace can contain that workspace, whose
-            // more restrictive class defaults must still be enforced.
-            if !self.workspace_root.as_os_str().is_empty()
-                && layer.workspace_read_default != PermissionMode::Allow
-                && all_reads.iter().any(|grant| {
-                    self.workspace_root != *grant && within(&self.workspace_root, grant)
-                })
-            {
-                self.add_read_boundary(
-                    &mut restrictions,
+            // A grant outside a workspace can contain that workspace (or a stricter
+            // read-only working directory), whose class defaults must still be enforced.
+            for (root, dir_access) in layer.working_directories(&self.workspace_root) {
+                let read_mode = super::working_directory_class_mode(
+                    AccessKind::Read,
+                    dir_access,
                     layer.workspace_read_default,
-                    &self.workspace_root,
-                    true,
-                    &all_reads,
-                    false,
-                )?;
+                    layer.workspace_write_default,
+                );
+                if read_mode != PermissionMode::Allow
+                    && all_reads
+                        .iter()
+                        .any(|grant| !path_identity::equal(root, grant) && within(root, grant))
+                {
+                    self.add_read_boundary(
+                        &mut restrictions,
+                        read_mode,
+                        root,
+                        true,
+                        &all_reads,
+                        false,
+                    )?;
+                }
+                let write_mode = super::working_directory_class_mode(
+                    AccessKind::Write,
+                    dir_access,
+                    layer.workspace_read_default,
+                    layer.workspace_write_default,
+                );
+                if write_mode != PermissionMode::Allow
+                    && writes
+                        .iter()
+                        .any(|grant| !path_identity::equal(root, grant) && within(root, grant))
+                {
+                    let normalized_root = PathBuf::from(normalize_path_string(root));
+                    if !restrictions
+                        .readonly_paths
+                        .iter()
+                        .any(|existing| path_identity::equal(existing, &normalized_root))
+                    {
+                        restrictions.readonly_paths.push(normalized_root);
+                    }
+                }
             }
         }
         for rule in &self.persisted_rules {
@@ -703,6 +764,30 @@ impl SandboxPermissionSnapshot {
 }
 
 impl SandboxPathPolicy {
+    fn working_directories<'a>(
+        &'a self,
+        workspace: &'a Path,
+    ) -> impl Iterator<Item = (&'a Path, agena_domain::SessionWorkingDirectoryAccess)> {
+        (!workspace.as_os_str().is_empty())
+            .then_some((workspace, agena_domain::SessionWorkingDirectoryAccess::Inherit))
+            .into_iter()
+            .chain(
+                self.additional_working_directories
+                    .iter()
+                    .map(|entry| (entry.path.as_path(), entry.access)),
+            )
+    }
+
+    fn containing_workspace<'a>(
+        &'a self,
+        workspace: &'a Path,
+        target: &Path,
+    ) -> Option<(&'a Path, agena_domain::SessionWorkingDirectoryAccess)> {
+        self.working_directories(workspace)
+            .filter(|(root, _)| within(target, root))
+            .max_by_key(|(root, _)| root.components().count())
+    }
+
     fn subtree_default(
         &self,
         access: AccessKind,
@@ -718,12 +803,17 @@ impl SandboxPathPolicy {
         }) {
             return rule.mode;
         }
-        let in_workspace = !workspace_root.as_os_str().is_empty() && within(target, workspace_root);
-        match (access, in_workspace) {
-            (AccessKind::Read, true) => self.workspace_read_default,
-            (AccessKind::Write, true) => self.workspace_write_default,
-            (AccessKind::Read, false) => self.external_read_default,
-            (AccessKind::Write, false) => self.external_write_default,
+        match self.containing_workspace(workspace_root, target) {
+            Some((_, dir_access)) => super::working_directory_class_mode(
+                access,
+                dir_access,
+                self.workspace_read_default,
+                self.workspace_write_default,
+            ),
+            None => match access {
+                AccessKind::Read => self.external_read_default,
+                AccessKind::Write => self.external_write_default,
+            },
         }
     }
 
@@ -740,12 +830,17 @@ impl SandboxPathPolicy {
                 return decide_from_mode(rule.mode, "matched sandbox path rule");
             }
         }
-        let in_workspace = !workspace_root.as_os_str().is_empty() && within(target, workspace_root);
-        let mode = match (access, in_workspace) {
-            (AccessKind::Read, true) => self.workspace_read_default,
-            (AccessKind::Write, true) => self.workspace_write_default,
-            (AccessKind::Read, false) => self.external_read_default,
-            (AccessKind::Write, false) => self.external_write_default,
+        let mode = match self.containing_workspace(workspace_root, target) {
+            Some((_, dir_access)) => super::working_directory_class_mode(
+                access,
+                dir_access,
+                self.workspace_read_default,
+                self.workspace_write_default,
+            ),
+            None => match access {
+                AccessKind::Read => self.external_read_default,
+                AccessKind::Write => self.external_write_default,
+            },
         };
         decide_from_mode(mode, "matched sandbox path class default")
     }

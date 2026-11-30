@@ -68,6 +68,9 @@ pub struct SessionConfiguration {
     pub owner: Option<agena_domain::SessionOwner>,
     pub capability_denied_tool_names: BTreeSet<String>,
     pub effective_workspace_root: Option<PathBuf>,
+    /// Absolute directories explicitly registered for this session on this host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_working_directories: Vec<agena_domain::SessionWorkingDirectory>,
     pub agent: Option<SessionAgentConfiguration>,
 }
 
@@ -955,6 +958,62 @@ impl SessionCommands {
             Mutation::Configuration(value) => Ok(CommitReceipt {
                 position: r.position,
                 value: *value,
+            }),
+            _ => Err(unexpected()),
+        }
+    }
+    pub async fn register_working_directory(
+        &self,
+        request: RequestId,
+        session: SessionId,
+        metadata_version: MetadataVersion,
+        workspace_root: PathBuf,
+        directory: PathBuf,
+        access: agena_domain::SessionWorkingDirectoryAccess,
+    ) -> Result<CommitReceipt<agena_domain::SessionWorkingDirectoryRegistration>> {
+        let receipt = self
+            .0
+            .command(
+                request,
+                Command::RegisterWorkingDirectory {
+                    session,
+                    metadata_version,
+                    workspace_root,
+                    directory,
+                    access,
+                },
+            )
+            .await?;
+        match receipt.value {
+            Mutation::WorkingDirectoryRegistration(value) => Ok(CommitReceipt {
+                position: receipt.position,
+                value,
+            }),
+            _ => Err(unexpected()),
+        }
+    }
+    pub async fn remove_working_directory(
+        &self,
+        request: RequestId,
+        session: SessionId,
+        metadata_version: MetadataVersion,
+        directory: PathBuf,
+    ) -> Result<CommitReceipt<agena_domain::SessionWorkingDirectoryRemoval>> {
+        let receipt = self
+            .0
+            .command(
+                request,
+                Command::RemoveWorkingDirectory {
+                    session,
+                    metadata_version,
+                    directory,
+                },
+            )
+            .await?;
+        match receipt.value {
+            Mutation::WorkingDirectoryRemoval(value) => Ok(CommitReceipt {
+                position: receipt.position,
+                value,
             }),
             _ => Err(unexpected()),
         }

@@ -46,6 +46,7 @@ type ChatLike = {
     sessionId: string,
     messageId: string,
     mode?: 'fork' | 'in_place',
+    restoreFiles?: boolean,
   ) => Promise<{ session: Session; message: MessageEntry } | null>
 }
 
@@ -235,7 +236,11 @@ export function useChatMessageActions(opts: {
     }
   }
 
-  async function handleRevertFromMessage(messageId: string, mode: 'fork' | 'in_place' = 'fork') {
+  async function handleRevertFromMessage(
+    messageId: string,
+    mode: 'fork' | 'in_place' = 'fork',
+    restoreFiles = false,
+  ) {
     const sid = chat.selectedSessionId
     if (!sid || historyActionBusy.value) return
 
@@ -255,7 +260,7 @@ export function useChatMessageActions(opts: {
         toasts.push('success', t('chat.nativeAgent.rewoundToast'))
         return
       }
-      const rewound = await chat.revertToMessage(sid, messageId, mode)
+      const rewound = await chat.revertToMessage(sid, messageId, mode, restoreFiles)
       if (!rewound || chat.selectedSessionId !== sid || route.fullPath !== sourceRoute) return
 
       const { session, message } = rewound

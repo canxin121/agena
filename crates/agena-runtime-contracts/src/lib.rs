@@ -61,6 +61,9 @@ pub trait ToolSessionContext {
         None
     }
     fn effective_workspace_root(&self) -> Option<&std::path::Path>;
+    fn additional_working_directories(&self) -> &[agena_domain::SessionWorkingDirectory] {
+        &[]
+    }
     fn effective_permission(&self) -> &authorization::PermissionConfig;
     fn permission_ceiling(&self) -> &authorization::PermissionConfig;
     fn permission_ceiling_layers(&self) -> &[authorization::PermissionConfig] {

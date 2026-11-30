@@ -2537,6 +2537,8 @@ fn previous_list_session(command: &Command) -> Option<SessionId> {
         | Command::SetExternalAgentInput { session, .. }
         | Command::DetachGlobal { session, .. }
         | Command::Configure { session, .. }
+        | Command::RegisterWorkingDirectory { session, .. }
+        | Command::RemoveWorkingDirectory { session, .. }
         | Command::DetachExternalAgent { session, .. }
         | Command::RecoverChannelAuthority { session, .. }
         | Command::FinishAgent { session, .. }
@@ -2679,6 +2681,8 @@ fn change_target(command: &Command, mutation: &Mutation) -> (SessionId, ChangeKi
             _ => (*session, ChangeKind::Membership),
         },
         Command::Configure { session, .. }
+        | Command::RegisterWorkingDirectory { session, .. }
+        | Command::RemoveWorkingDirectory { session, .. }
         | Command::RecoverChannelAuthority { session, .. }
         | Command::DetachGlobal { session, .. }
         | Command::FinishAgent { session, .. } => (*session, ChangeKind::Metadata),

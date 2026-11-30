@@ -61,6 +61,7 @@ pub struct HostPreparedProcessSandbox {
     pub scope: String,
     pub workspace_root: String,
     pub cwd: String,
+    pub additional_working_directories: Vec<std::path::PathBuf>,
     pub policy: serde_json::Value,
     /// Current authority for trusted native workers that validate individual
     /// resources inside the kernel boundary. Never exposed through plugin RPC.

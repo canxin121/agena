@@ -259,6 +259,7 @@ impl SessionManager {
                     configuration.effective_workspace_root.as_deref(),
                 )
                 .await?,
+            additional_working_directories: configuration.additional_working_directories.clone(),
             execution_settings: workspace_security.execution_settings_override(),
         };
         context.channel_authority = self
@@ -814,6 +815,7 @@ impl SessionManager {
                     configuration.effective_workspace_root.as_deref(),
                 )
                 .await?,
+            additional_working_directories: configuration.additional_working_directories.clone(),
             execution_settings: workspace_security.execution_settings_override(),
         };
         Self::apply_channel_execution_context(

@@ -49,7 +49,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: 'fork', messageId: string): void
-  (event: 'revert', messageId: string, mode: 'fork' | 'in_place'): void
+  (event: 'revert', messageId: string, mode: 'fork' | 'in_place', restoreFiles?: boolean): void
   (event: 'copy', message: MessageLike): void
   (event: 'partToggle', part: TranscriptDisplayPart, expanded: boolean): void
   (event: 'foldExpand', fold: MessageFold, all: boolean): void
@@ -165,7 +165,10 @@ function forwardFoldExpand(fold: MessageFold, all: boolean) {
           :can-revert-message="canRevertMessage"
           :revert-in-place-only="revertInPlaceOnly"
           @fork="$emit('fork', $event)"
-          @revert="(messageId: string, mode: 'fork' | 'in_place') => $emit('revert', messageId, mode)"
+          @revert="
+            (messageId: string, mode: 'fork' | 'in_place', restoreFiles?: boolean) =>
+              $emit('revert', messageId, mode, restoreFiles)
+          "
           @copy="$emit('copy', $event)"
           @part-toggle="forwardPartToggle"
           @fold-expand="forwardFoldExpand"

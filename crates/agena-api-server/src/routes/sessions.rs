@@ -69,6 +69,20 @@ pub(super) fn routes() -> Router<AppState> {
             get(rest::list_integrations).post(rest::create_integration),
         )
         .route(
+            "/api/v1/sessions/{session_id}/working-directories",
+            get(rest::list_working_directories)
+                .post(rest::register_working_directory)
+                .delete(rest::remove_working_directory),
+        )
+        .route(
+            "/api/v1/sessions/{session_id}/checkpoints",
+            get(rest::list_session_checkpoints),
+        )
+        .route(
+            "/api/v1/sessions/{session_id}/checkpoints/{entry_id}/diff",
+            get(rest::get_session_checkpoint_diff),
+        )
+        .route(
             "/api/v1/sessions/{session_id}/integrations/{binding_id}",
             get(rest::integration_detail),
         )

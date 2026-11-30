@@ -1613,6 +1613,66 @@ impl AgenaCli {
                     })?;
                 render_serialized(args.format, &state)
             }
+            SessionsSubcommand::WorkingDirectories(args) => {
+                if let Some(path) = args.add {
+                    let registration = server
+                        .client
+                        .register_working_directory_with_access(
+                            args.session_id,
+                            path,
+                            args.access.into(),
+                        )
+                        .await
+                        .map_err(|error| {
+                            client_error("failed to add session working directory", error)
+                        })?;
+                    render_serialized(OutputFormat::Json, &registration)
+                } else if let Some(path) = args.remove {
+                    let removal = server
+                        .client
+                        .remove_working_directory(args.session_id, path)
+                        .await
+                        .map_err(|error| {
+                            client_error("failed to remove session working directory", error)
+                        })?;
+                    render_serialized(OutputFormat::Json, &removal)
+                } else if args.detailed {
+                    let view = server
+                        .client
+                        .working_directories(args.session_id)
+                        .await
+                        .map_err(|error| {
+                            client_error("failed to list session working directories", error)
+                        })?;
+                    render_serialized(OutputFormat::Json, &view)
+                } else {
+                    let directories = server
+                        .client
+                        .list_working_directories(args.session_id)
+                        .await
+                        .map_err(|error| {
+                            client_error("failed to list session working directories", error)
+                        })?;
+                    render_serialized(OutputFormat::Json, &directories)
+                }
+            }
+            SessionsSubcommand::Checkpoints(args) => {
+                if let Some(entry_id) = args.diff {
+                    let diff = server
+                        .client
+                        .session_checkpoint_diff(args.session_id, entry_id)
+                        .await
+                        .map_err(|error| client_error("failed to inspect checkpoint diff", error))?;
+                    render_serialized(OutputFormat::Json, &diff)
+                } else {
+                    let list = server
+                        .client
+                        .list_session_checkpoints(args.session_id)
+                        .await
+                        .map_err(|error| client_error("failed to list session checkpoints", error))?;
+                    render_serialized(OutputFormat::Json, &list)
+                }
+            }
             SessionsSubcommand::AgentOptions(args) => {
                 use agena_domain::{ExternalAgentOptionChange, ExternalAgentOptionKind};
                 let generic = args

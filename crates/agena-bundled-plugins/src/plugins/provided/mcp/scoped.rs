@@ -85,6 +85,7 @@ impl McpPlugin {
             scope: prepared.scope.clone(),
             workspace_root: prepared.workspace_root.into(),
             cwd: prepared.cwd.into(),
+            additional_working_directories: prepared.additional_working_directories,
             policy: serde_json::from_value(prepared.policy).map_err(|error| {
                 PluginError::internal(format!("invalid host sandbox policy: {error}"))
             })?,

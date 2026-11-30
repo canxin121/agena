@@ -630,6 +630,10 @@ impl SessionManager {
         self.check_version(session, request.expected_version)
             .await?;
         let message = entry_id(request.at_message_id)?;
+        if request.restore_files {
+            self.restore_session_checkpoint(session, request.at_message_id)
+                .await?;
+        }
         let result = match request.mode {
             // An in-place truncate edits this session's own history. Settle any
             // in-flight run first so a provider stream cannot append past the
@@ -1820,6 +1824,52 @@ impl SessionExecutionCommandService for SessionManager {
                 .await;
         }
         Ok(())
+    }
+
+    async fn register_working_directory(
+        &self,
+        session: i64,
+        request: agena_domain::RegisterSessionWorkingDirectory,
+    ) -> Result<agena_domain::SessionWorkingDirectoryRegistration, SessionExecutionCommandError>
+    {
+        self.add_session_working_directory(session, request)
+            .await
+            .map_err(command_error)
+    }
+
+    async fn remove_working_directory(
+        &self,
+        session: i64,
+        request: agena_domain::RemoveSessionWorkingDirectory,
+    ) -> Result<agena_domain::SessionWorkingDirectoryRemoval, SessionExecutionCommandError> {
+        self.remove_session_working_directory(session, request)
+            .await
+            .map_err(command_error)
+    }
+
+    async fn list_session_checkpoints(
+        &self,
+        session: i64,
+    ) -> Result<
+        agena_domain::SessionCheckpointListResponse,
+        SessionExecutionCommandError,
+    > {
+        SessionManager::list_session_checkpoints(self, session)
+            .await
+            .map_err(command_error)
+    }
+
+    async fn session_checkpoint_diff(
+        &self,
+        session: i64,
+        entry_id: i64,
+    ) -> Result<
+        agena_domain::SessionCheckpointDiffResponse,
+        SessionExecutionCommandError,
+    > {
+        SessionManager::session_checkpoint_diff(self, session, entry_id)
+            .await
+            .map_err(command_error)
     }
 }
 #[async_trait::async_trait]

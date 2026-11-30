@@ -476,6 +476,9 @@ impl SessionManager {
         .await
         .map_err(kernel_error)?;
         let message = execution.message_id;
+        if !compact {
+            self.capture_turn_checkpoint(control.session, message).await;
+        }
         let run_kind = if compact {
             agena_plugin_host::RunKind::Compaction
         } else {

@@ -38,10 +38,7 @@ import { inferAcpAgentIdFromError, isMissingAcpCommandError } from '@/lib/acpIns
 import { sessionApiPath } from '@/lib/acpSession'
 import { apiJson } from '@/lib/api'
 import { copyTextToClipboard } from '@/lib/clipboard'
-import {
-  MAX_ACP_ADDITIONAL_DIRECTORIES,
-  normalizeAdditionalDirectories,
-} from '@/pages/chat/acpSessionControls'
+import { MAX_ACP_ADDITIONAL_DIRECTORIES, normalizeAdditionalDirectories } from '@/pages/chat/acpSessionControls'
 import { useChatStore } from '@/stores/chat'
 import { useToastsStore } from '@/stores/toasts'
 import { useUiStore } from '@/stores/ui'
@@ -111,9 +108,7 @@ const copiedCommand = ref('')
 let copyTimer: number | undefined
 
 const directoriesList = computed(() => props.additionalDirectories ?? [])
-const canAddMoreDirectories = computed(
-  () => directoriesList.value.length < MAX_ACP_ADDITIONAL_DIRECTORIES,
-)
+const canAddMoreDirectories = computed(() => directoriesList.value.length < MAX_ACP_ADDITIONAL_DIRECTORIES)
 
 async function addAdditionalDirectory() {
   const path = directoryDraft.value.trim()
@@ -154,12 +149,15 @@ const showAuthInstallGuide = computed(() => Boolean(authError.value) && isMissin
 
 const displayedAuth = computed(() => liveAuth.value ?? auth.value)
 const authPath = computed(() => `${sessionApiPath(props.sessionId)}/agent-auth`)
-const authStateKey = computed(() => ({
-  authenticated: 'agentSignedIn',
-  unauthenticated: 'agentSignInRequired',
-  not_required: 'agentSignInNotRequired',
-  unknown: 'agentStatusUnavailable',
-}[displayedAuth.value?.state ?? 'unknown']))
+const authStateKey = computed(
+  () =>
+    ({
+      authenticated: 'agentSignedIn',
+      unauthenticated: 'agentSignInRequired',
+      not_required: 'agentSignInNotRequired',
+      unknown: 'agentStatusUnavailable',
+    })[displayedAuth.value?.state ?? 'unknown'],
+)
 const authDotClass = computed(() => {
   const state = displayedAuth.value?.state
   if (state === 'authenticated') return 'bg-emerald-500'
@@ -180,22 +178,28 @@ const rows = computed(() => {
   const advertised = available.map((option) => ({ ...option, selected: selection[option.kind] ?? '' }))
   const missing = Object.entries(selection).flatMap(([kind, selected]) => {
     if (!selected || advertised.some((option) => option.kind === kind)) return []
-    return [{
-      id: kind,
-      kind,
-      type: 'select' as const,
-      selected,
-      name: kind.startsWith('config:') ? kind.slice(7) : kind,
-      description: undefined,
-      current_value: '',
-      choices: [],
-    }]
+    return [
+      {
+        id: kind,
+        kind,
+        type: 'select' as const,
+        selected,
+        name: kind.startsWith('config:') ? kind.slice(7) : kind,
+        description: undefined,
+        current_value: '',
+        choices: [],
+      },
+    ]
   })
   return [...advertised, ...missing]
 })
-watch(() => props.liveOptions, (live) => {
-  if (live) options.value = live
-}, { immediate: true })
+watch(
+  () => props.liveOptions,
+  (live) => {
+    if (live) options.value = live
+  },
+  { immediate: true },
+)
 
 const chipLabel = computed(() => {
   const model = rows.value.find((row) => row.kind === 'model')
@@ -224,7 +228,8 @@ function pickerOptionsForRow(row: (typeof rows.value)[number]): PickerOption[] {
     value: choice.value,
     label: choice.name,
     description: choice.description,
-    keywords: `${choice.value} ${choice.name} ${choice.description || ''}`,
+    group: choice.group,
+    keywords: `${choice.value} ${choice.name} ${choice.description || ''} ${choice.group || ''}`,
   }))
   if (row.selected && !items.some((item) => item.value === row.selected)) {
     items.unshift({ value: row.selected, label: row.selected, disabled: true })
@@ -269,7 +274,7 @@ function applyGuardedOption(kind: string, nextValue: string | null) {
   if (nextValue !== null && nextValue === fromValue) return
   if (nextValue === null && !row?.selected) return
   const fromLabel =
-    (row?.choices.find((choice) => choice.value === fromValue)?.name || fromValue) || String(t('common.default'))
+    row?.choices.find((choice) => choice.value === fromValue)?.name || fromValue || String(t('common.default'))
   const toLabel =
     nextValue === null
       ? String(t('chat.composer.picker.agentSettings'))
@@ -401,7 +406,12 @@ watch([open, authOpen], ([panel, account], _previous, onCleanup) => {
         :tooltip="t('common.refresh')"
         size="sm"
         :disabled="loading"
-        @click="() => { void load(); emit('refreshStatus') }"
+        @click="
+          () => {
+            void load()
+            emit('refreshStatus')
+          }
+        "
       >
         <RiRefreshLine class="h-3.5 w-3.5" :class="loading ? 'animate-spin' : ''" />
       </IconButton>
@@ -418,7 +428,12 @@ watch([open, authOpen], ([panel, account], _previous, onCleanup) => {
         :show-retry="true"
         :retrying="loading"
         @configure="open = false"
-        @retry="() => { void listExternalAgents().catch(() => {}); void load() }"
+        @retry="
+          () => {
+            void listExternalAgents().catch(() => {})
+            void load()
+          }
+        "
       />
       <p
         v-else-if="error"
@@ -468,7 +483,10 @@ watch([open, authOpen], ([panel, account], _previous, onCleanup) => {
           <div v-else class="grid min-w-0 gap-1">
             <div class="flex items-baseline justify-between gap-2">
               <span class="font-medium text-foreground">{{ row.name }}</span>
-              <span v-if="!row.selected && row.current_value" class="truncate font-mono text-[10px] text-muted-foreground">
+              <span
+                v-if="!row.selected && row.current_value"
+                class="truncate font-mono text-[10px] text-muted-foreground"
+              >
                 {{ row.choices.find((choice) => choice.value === row.current_value)?.name || row.current_value }}
               </span>
             </div>
@@ -546,11 +564,7 @@ watch([open, authOpen], ([panel, account], _previous, onCleanup) => {
             {{ t('chat.nativeAgent.noAdditionalDirectories') }}
           </p>
 
-          <form
-            v-if="canAddMoreDirectories"
-            class="flex items-center gap-1.5"
-            @submit.prevent="addAdditionalDirectory"
-          >
+          <form v-if="canAddMoreDirectories" class="flex items-center gap-1.5" @submit.prevent="addAdditionalDirectory">
             <input
               v-model="directoryDraft"
               type="text"
@@ -603,7 +617,10 @@ watch([open, authOpen], ([panel, account], _previous, onCleanup) => {
             :aria-expanded="authOpen"
             @click="toggleAuth"
           >
-            <component :is="authOpen ? RiArrowDownSLine : RiArrowRightSLine" class="h-4 w-4 shrink-0 text-muted-foreground" />
+            <component
+              :is="authOpen ? RiArrowDownSLine : RiArrowRightSLine"
+              class="h-4 w-4 shrink-0 text-muted-foreground"
+            />
             <RiShieldUserLine class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             <span class="truncate">{{ t('chat.composer.picker.agentAccount') }}</span>
             <span
@@ -638,7 +655,12 @@ watch([open, authOpen], ([panel, account], _previous, onCleanup) => {
             :show-retry="true"
             :retrying="authBusy"
             @configure="open = false"
-            @retry="() => { void listExternalAgents().catch(() => {}); void runAuth() }"
+            @retry="
+              () => {
+                void listExternalAgents().catch(() => {})
+                void runAuth()
+              }
+            "
           />
           <p
             v-else-if="authError"
@@ -651,18 +673,23 @@ watch([open, authOpen], ([panel, account], _previous, onCleanup) => {
             {{ t('chat.composer.status.loading') }}
           </p>
 
-          <div
-            v-if="displayedAuth"
-            class="space-y-1 rounded-md border border-border/60 bg-muted/20 px-2.5 py-2"
-          >
+          <div v-if="displayedAuth" class="space-y-1 rounded-md border border-border/60 bg-muted/20 px-2.5 py-2">
             <p role="status" class="flex items-center gap-1.5 font-medium text-foreground">
               <span class="h-2 w-2 shrink-0 rounded-full" :class="authDotClass" aria-hidden="true" />
-              <span v-if="liveAuth" class="text-muted-foreground">{{ t('chat.composer.picker.agentConnectionStatus') }} ·</span>
+              <span v-if="liveAuth" class="text-muted-foreground"
+                >{{ t('chat.composer.picker.agentConnectionStatus') }} ·</span
+              >
               <span>{{ t(`chat.composer.picker.${authStateKey}`) }}</span>
             </p>
-            <div v-for="(account, index) in displayedAuth.accounts" :key="index" class="break-words text-[11px] text-muted-foreground">
+            <div
+              v-for="(account, index) in displayedAuth.accounts"
+              :key="index"
+              class="break-words text-[11px] text-muted-foreground"
+            >
               <p class="flex flex-wrap items-center gap-1.5 text-foreground">
-                <span>{{ [account.label, account.name, account.email, account.organization].filter(Boolean).join(' · ') }}</span>
+                <span>{{
+                  [account.label, account.name, account.email, account.organization].filter(Boolean).join(' · ')
+                }}</span>
                 <span
                   v-if="account.active"
                   class="rounded-full border border-emerald-500/30 bg-emerald-500/15 px-1.5 py-0.2 text-[10px] font-medium text-emerald-700 dark:text-emerald-300"
@@ -702,14 +729,12 @@ watch([open, authOpen], ([panel, account], _previous, onCleanup) => {
             <div class="space-y-1.5 rounded-md border border-border/60 bg-muted/20 px-2.5 py-2">
               <p class="text-[11px] text-muted-foreground">{{ t('chat.composer.picker.agentTerminalSignIn') }}</p>
               <div v-if="terminalLoginMethods.length" class="space-y-1.5">
-                <div
-                  v-for="method in terminalLoginMethods"
-                  :key="method.id"
-                  class="space-y-1"
-                >
+                <div v-for="method in terminalLoginMethods" :key="method.id" class="space-y-1">
                   <p class="text-[11px] font-medium text-foreground">
                     {{ method.name }}
-                    <span v-if="method.description" class="font-normal text-muted-foreground"> · {{ method.description }}</span>
+                    <span v-if="method.description" class="font-normal text-muted-foreground">
+                      · {{ method.description }}</span
+                    >
                   </p>
                   <div class="flex items-center gap-1 rounded border border-border/70 bg-background px-2 py-1">
                     <code class="min-w-0 flex-1 select-all break-all font-mono text-[11px]">
@@ -724,7 +749,9 @@ watch([open, authOpen], ([panel, account], _previous, onCleanup) => {
                       @click="copyCommand(`agena sessions agent-auth ${sessionId} --terminal --login ${method.id}`)"
                     >
                       <RiCheckLine
-                        v-if="copiedCommand === `agena sessions agent-auth ${sessionId} --terminal --login ${method.id}`"
+                        v-if="
+                          copiedCommand === `agena sessions agent-auth ${sessionId} --terminal --login ${method.id}`
+                        "
                         class="h-3.5 w-3.5 text-emerald-500"
                       />
                       <RiFileCopyLine v-else class="h-3.5 w-3.5" />
@@ -733,7 +760,9 @@ watch([open, authOpen], ([panel, account], _previous, onCleanup) => {
                 </div>
               </div>
               <div v-else class="flex items-center gap-1 rounded border border-border/70 bg-background px-2 py-1">
-                <code class="min-w-0 flex-1 select-all break-all font-mono text-[11px]">{{ terminalInspectCommand }}</code>
+                <code class="min-w-0 flex-1 select-all break-all font-mono text-[11px]">{{
+                  terminalInspectCommand
+                }}</code>
                 <IconButton
                   size="sm"
                   variant="ghost"
@@ -760,7 +789,10 @@ watch([open, authOpen], ([panel, account], _previous, onCleanup) => {
             :aria-expanded="providersOpen"
             @click="toggleProviders"
           >
-            <component :is="providersOpen ? RiArrowDownSLine : RiArrowRightSLine" class="h-4 w-4 shrink-0 text-muted-foreground" />
+            <component
+              :is="providersOpen ? RiArrowDownSLine : RiArrowRightSLine"
+              class="h-4 w-4 shrink-0 text-muted-foreground"
+            />
             <RiRouteLine class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             <span class="truncate">{{ t('chat.composer.picker.agentProviders') }}</span>
             <span

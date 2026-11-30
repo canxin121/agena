@@ -66,3 +66,45 @@ export function externalAgentSuggestionLabel(suggestion: ExternalAgentSuggestion
   }
   return parts.join(' ').trim()
 }
+
+function extraAcpOptionRank(category: string | undefined): number {
+  if (category === 'model_config') return 0
+  if (category === 'speed') return 1
+  return 2
+}
+
+/**
+ * Orders ACP options beyond `model`, `thought_level`, and `mode` so semantic
+ * categories (`model_config`, `speed`) appear near the model controls while
+ * preserving the agent's advertised order within each tier.
+ */
+export function orderExtraAcpOptions<T extends { category?: string }>(rows: readonly T[]): T[] {
+  return rows
+    .map((row, index) => ({ row, index, rank: extraAcpOptionRank(row.category) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map((entry) => entry.row)
+}
+
+/**
+ * Preserves ACP `SessionConfigSelectGroup` sections when any choice carries a
+ * `group` label, falling back to a single ungrouped bucket otherwise.
+ */
+export function groupAcpOptionChoices<T extends { group?: string }>(
+  choices: readonly T[],
+): { group: string | null; choices: T[] }[] {
+  if (!choices.length) return []
+  const hasGroup = choices.some((choice) => Boolean(choice.group?.trim()))
+  if (!hasGroup) return [{ group: null, choices: [...choices] }]
+  const buckets = new Map<string, { group: string | null; choices: T[] }>()
+  for (const choice of choices) {
+    const label = choice.group?.trim() || null
+    const key = label ?? '__ungrouped__'
+    let bucket = buckets.get(key)
+    if (!bucket) {
+      bucket = { group: label, choices: [] }
+      buckets.set(key, bucket)
+    }
+    bucket.choices.push(choice)
+  }
+  return [...buckets.values()]
+}

@@ -1319,11 +1319,18 @@ impl AcpClient {
         if option.current_value == value {
             return Ok(());
         }
-        let legacy = option.legacy_mode && !self.uses_v2();
-        let (method, params) = if legacy {
+        let legacy_mode = option.legacy_mode && !self.uses_v2();
+        let legacy_model = option.legacy_model && !self.uses_v2();
+        let legacy = legacy_mode || legacy_model;
+        let (method, params) = if legacy_mode {
             (
                 "session/set_mode",
                 json!({"sessionId": session.id, "modeId": value}),
+            )
+        } else if legacy_model {
+            (
+                "session/set_model",
+                json!({"sessionId": session.id, "modelId": value}),
             )
         } else {
             use agena_domain::ExternalAgentOptionType;

@@ -30,7 +30,11 @@ pub(super) const MAX_STATE_SNAPSHOT_BYTES: usize = 48 * 1024;
 const LEGACY_PLAN: &str = "";
 
 pub(super) fn apply_setup_response(state: &mut ExternalAgentState, response: &Value, v2: bool) {
-    if v2 || response.get("configOptions").is_some() || response.get("modes").is_some() {
+    if v2
+        || response.get("configOptions").is_some()
+        || response.get("modes").is_some()
+        || response.get("models").is_some()
+    {
         state.options = super::options::config_options(response);
     }
     if v2 {

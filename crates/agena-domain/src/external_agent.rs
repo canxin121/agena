@@ -355,6 +355,8 @@ pub struct ExternalAgentOptionValue {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -378,6 +380,8 @@ pub struct ExternalAgentOption {
     pub value_type: ExternalAgentOptionType,
     #[serde(default)]
     pub legacy_mode: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy_model: bool,
     pub current_value: String,
     pub choices: Vec<ExternalAgentOptionValue>,
 }

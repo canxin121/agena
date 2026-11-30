@@ -49,6 +49,7 @@ export type NativeAgentSession = {
   cwd: string
   title: string | null
   updated_at: string | null
+  additional_directories?: string[]
 }
 
 type NativePage = {

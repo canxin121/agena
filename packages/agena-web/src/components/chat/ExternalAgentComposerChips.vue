@@ -5,6 +5,7 @@ import {
   RiBrainAi3Line,
   RiCheckLine,
   RiEqualizerLine,
+  RiFlashlightLine,
   RiLoader4Line,
   RiSettings3Line,
   RiStackLine,
@@ -15,6 +16,7 @@ import type { OptionMenuGroup, OptionMenuItem } from '@/components/ui/optionMenu
 import { sessionApiPath } from '@/lib/acpSession'
 import { apiJson } from '@/lib/api'
 import { optionOpenEdge } from '@/lib/keyboardNavigation'
+import { groupAcpOptionChoices, orderExtraAcpOptions } from '@/pages/chat/acpSessionControls'
 import { useToastsStore } from '@/stores/toasts'
 import { useUiStore } from '@/stores/ui'
 import type { ExternalAgent, ExternalAgentOption, ExternalAgentOptions } from '@/types/chat'
@@ -93,7 +95,9 @@ const modelRow = computed(() => rows.value.find((row) => row.kind === 'model') ?
 const thoughtRow = computed(() => rows.value.find((row) => row.kind === 'thought_level') ?? null)
 const modeRow = computed(() => rows.value.find((row) => row.kind === 'mode') ?? null)
 const extraRows = computed(() =>
-  rows.value.filter((row) => row.kind !== 'model' && row.kind !== 'thought_level' && row.kind !== 'mode'),
+  orderExtraAcpOptions(
+    rows.value.filter((row) => row.kind !== 'model' && row.kind !== 'thought_level' && row.kind !== 'mode'),
+  ),
 )
 
 function isBooleanOption(row: OptionRow): boolean {
@@ -166,29 +170,30 @@ const menuGroups = computed<OptionMenuGroup[]>(() => {
   if (!row) return []
   const query = searchQuery.value.trim().toLowerCase()
   const activeVal = effectiveValue(row)
-  const items: OptionMenuItem[] = row.choices
-    .filter((choice) => {
-      if (!query) return true
-      return `${choice.name} ${choice.value} ${choice.description || ''}`.toLowerCase().includes(query)
-    })
-    .map((choice) => ({
-      id: `choice:${choice.value}`,
-      label: choice.name,
-      description: choice.description || (choice.value !== choice.name ? choice.value : undefined),
-      checked: choice.value === activeVal,
-      keywords: `${choice.name} ${choice.value} ${choice.description || ''}`,
-      monospace: row.kind === 'model',
-    }))
-
-  if (row.selected && !row.choices.some((choice) => choice.value === row.selected)) {
-    items.unshift({
-      id: `choice:${row.selected}`,
-      label: row.selected,
-      checked: true,
-      disabled: true,
-      monospace: row.kind === 'model',
-    })
-  }
+  const filteredChoices = row.choices.filter((choice) => {
+    if (!query) return true
+    return `${choice.name} ${choice.value} ${choice.description || ''} ${choice.group || ''}`
+      .toLowerCase()
+      .includes(query)
+  })
+  const toMenuItem = (choice: (typeof row.choices)[number]): OptionMenuItem => ({
+    id: `choice:${choice.value}`,
+    label: choice.name,
+    description: choice.description || (choice.value !== choice.name ? choice.value : undefined),
+    checked: choice.value === activeVal,
+    keywords: `${choice.name} ${choice.value} ${choice.description || ''} ${choice.group || ''}`,
+    monospace: row.kind === 'model',
+  })
+  const missingItem: OptionMenuItem | null =
+    row.selected && !row.choices.some((choice) => choice.value === row.selected)
+      ? {
+          id: `choice:${row.selected}`,
+          label: row.selected,
+          checked: true,
+          disabled: true,
+          monospace: row.kind === 'model',
+        }
+      : null
 
   const groups: OptionMenuGroup[] = []
   if (row.selected) {
@@ -213,13 +218,36 @@ const menuGroups = computed<OptionMenuGroup[]>(() => {
     }
   }
 
-  if (items.length) {
-    groups.push({
-      id: `options:${row.kind}`,
-      title: row.name,
-      subtitle: String(t('chat.composer.picker.availableCount', { count: items.length })),
-      items,
-    })
+  const choiceBuckets = groupAcpOptionChoices(filteredChoices)
+  if (choiceBuckets.length > 1 || choiceBuckets.some((bucket) => bucket.group)) {
+    if (missingItem) {
+      groups.push({
+        id: `options:${row.kind}:selected`,
+        title: row.name,
+        items: [missingItem],
+      })
+    }
+    for (const [index, bucket] of choiceBuckets.entries()) {
+      const bucketItems = bucket.choices.map(toMenuItem)
+      if (!bucketItems.length) continue
+      groups.push({
+        id: `options:${row.kind}:group:${index}`,
+        title: bucket.group || row.name,
+        subtitle: String(t('chat.composer.picker.availableCount', { count: bucketItems.length })),
+        items: bucketItems,
+      })
+    }
+  } else {
+    const items = filteredChoices.map(toMenuItem)
+    if (missingItem) items.unshift(missingItem)
+    if (items.length) {
+      groups.push({
+        id: `options:${row.kind}`,
+        title: row.name,
+        subtitle: String(t('chat.composer.picker.availableCount', { count: items.length })),
+        items,
+      })
+    }
   }
   return groups
 })
@@ -473,6 +501,7 @@ onBeforeUnmount(() => {
       >
         <RiLoader4Line v-if="savingKind === row.kind" class="h-3 w-3 shrink-0 animate-spin" />
         <RiCheckLine v-else-if="booleanEffectiveValue(row)" class="h-3 w-3 shrink-0 text-primary" />
+        <RiFlashlightLine v-else-if="row.category === 'speed'" class="h-3 w-3 shrink-0" />
         <RiSettings3Line v-else class="h-3 w-3 shrink-0" />
         <span :class="modeChipTextClass || 'max-w-32 truncate font-mono text-[11px] font-medium'">
           {{ row.name }}
@@ -494,6 +523,7 @@ onBeforeUnmount(() => {
         @keydown="handleChipKeydown(row.kind, $event)"
       >
         <RiLoader4Line v-if="savingKind === row.kind" class="h-3 w-3 shrink-0 animate-spin" />
+        <RiFlashlightLine v-else-if="row.category === 'speed'" class="h-3 w-3 shrink-0" />
         <RiSettings3Line v-else class="h-3 w-3 shrink-0" />
         <span :class="modeChipTextClass || 'max-w-32 truncate font-mono text-[11px] font-medium'">
           {{ displayLabelForRow(row) }}

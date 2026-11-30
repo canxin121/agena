@@ -195,10 +195,7 @@ export const externalAgentLabels: Record<string, string> = {
   'claude-code': 'Claude Code',
 }
 
-export function formatExternalAgentLabel(
-  agent: ExternalAgent,
-  catalog?: readonly ExternalAgentCatalogEntry[],
-): string {
+export function formatExternalAgentLabel(agent: ExternalAgent, catalog?: readonly ExternalAgentCatalogEntry[]): string {
   return catalog?.find((entry) => entry.id === agent)?.name || externalAgentLabels[agent] || agent
 }
 
@@ -213,7 +210,7 @@ export type ExternalAgentOptions = {
     category?: string
     type?: 'select' | 'boolean'
     current_value: string
-    choices: { value: string; name: string; description?: string }[]
+    choices: { value: string; name: string; description?: string; group?: string }[]
   }[]
 }
 
@@ -265,17 +262,20 @@ export type ExternalAgentDetails = {
   cost?: { amount: number; currency: string }
   notices?: { severity: string; title: string; description?: string; session_id?: string }[]
   compactions?: { id: string; status: string; summary?: string; error?: string }[]
-  subagents?: Record<string, {
-    parent_id: string
-    title?: string
-    description?: string
-    state?: string
-    stop_reason?: string
-    error?: string
-    cwd?: string
-    additional_directories?: string[]
-    messages?: ExternalAgentMessage[]
-  }>
+  subagents?: Record<
+    string,
+    {
+      parent_id: string
+      title?: string
+      description?: string
+      state?: string
+      stop_reason?: string
+      error?: string
+      cwd?: string
+      additional_directories?: string[]
+      messages?: ExternalAgentMessage[]
+    }
+  >
   messages?: ExternalAgentMessage[]
   suggestions?: ExternalAgentSuggestion[]
   terminals?: {

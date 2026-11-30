@@ -1497,7 +1497,7 @@ impl ControlPlane {
                 Ok(ControlOptionsOutcome {
                     selection,
                     options: opened.options,
-                    preview_commands: Vec::new(),
+                    preview_commands: opened.state.commands,
                     new_link,
                 })
             }
@@ -2303,12 +2303,14 @@ mod tests {
                 cwd: PathBuf::from("/ws/a"),
                 title: Some("A".into()),
                 updated_at: None,
+                additional_directories: Vec::new(),
             }),
             ExternalAgentIndexedSession::from(agena_domain::ExternalAgentSessionInfo {
                 native_id: "s2".into(),
                 cwd: PathBuf::from("/ws/b"),
                 title: Some("B".into()),
                 updated_at: None,
+                additional_directories: Vec::new(),
             }),
         ];
         let caps = ExternalAgentIndexCapabilities::default();

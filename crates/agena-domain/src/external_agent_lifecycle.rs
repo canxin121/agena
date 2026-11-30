@@ -138,6 +138,8 @@ pub struct ExternalAgentSessionInfo {
     pub cwd: PathBuf,
     pub title: Option<String>,
     pub updated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_directories: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

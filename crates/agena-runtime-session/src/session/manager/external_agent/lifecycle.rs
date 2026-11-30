@@ -114,6 +114,34 @@ pub(super) async fn directories_for_agent(
     Ok(resolved)
 }
 
+async fn authorized_reported_directories(
+    executor: &ToolExecutor,
+    cwd: &Path,
+    reported: &[PathBuf],
+) -> Vec<PathBuf> {
+    let mut resolved = Vec::new();
+    for directory in reported {
+        if resolved.len() >= 16 || !directory.is_absolute() {
+            continue;
+        }
+        let Ok(canonical) = tokio::fs::canonicalize(directory).await else {
+            continue;
+        };
+        if canonical == cwd || resolved.contains(&canonical) {
+            continue;
+        }
+        if matches!(
+            executor
+                .principal()
+                .authorize_path_access(AccessKind::Read, cwd, &canonical),
+            PermissionDecision::Allow
+        ) {
+            resolved.push(canonical);
+        }
+    }
+    resolved
+}
+
 pub(super) async fn canonical_directory(path: &Path) -> Result<PathBuf, AppError> {
     let canonical = tokio::fs::canonicalize(path).await.map_err(|error| {
         AppError::Config(format!(
@@ -399,6 +427,14 @@ impl SessionManager {
                         &native_id,
                     )
                     .await?;
+                    if held.is_none() && !record.additional_directories.is_empty() {
+                        self.hydrate_reported_acp_directories(
+                            created.value.id,
+                            &cwd,
+                            &record.additional_directories,
+                        )
+                        .await;
+                    }
                     let session_id = created.value.id.get();
                     Ok(if access == HistoryAccess::Open {
                         ExternalAgentWorkspaceResult::Opened { session_id }
@@ -506,6 +542,14 @@ impl SessionManager {
                 &native_id,
             )
             .await?;
+            if held.is_none() && !record.additional_directories.is_empty() {
+                self.hydrate_reported_acp_directories(
+                    created.value.id,
+                    &cwd,
+                    &record.additional_directories,
+                )
+                .await;
+            }
             let session_id = created.value.id.get();
             Ok(if access == HistoryAccess::Open {
                 ExternalAgentWorkspaceResult::Opened { session_id }
@@ -517,6 +561,42 @@ impl SessionManager {
         self.record_external_agent_memo(&spec, &client);
         self.retire_external_agent_client(client).await;
         outcome
+    }
+
+    async fn hydrate_reported_acp_directories(
+        &self,
+        session: SessionId,
+        cwd: &Path,
+        reported: &[PathBuf],
+    ) {
+        let Ok(state) = self.state_for_session(session).await else {
+            return;
+        };
+        let Ok(context) = self
+            .execution_context_for_execution(session, &state, None)
+            .await
+        else {
+            return;
+        };
+        let executor = state.executor.for_session_context_async(&context).await;
+        let directories = authorized_reported_directories(&executor, cwd, reported).await;
+        if directories.is_empty() {
+            return;
+        }
+        let request = RequestId::new();
+        let change = SessionConfigurationChange {
+            external_agent_directories: Some(directories),
+            ..Default::default()
+        };
+        if let Err(error) = persist(|| {
+            self.kernel()
+                .sessions
+                .configure(request, session, change.clone())
+        })
+        .await
+        {
+            tracing::debug!(%error, "could not hydrate ACP additionalDirectories on opened view");
+        }
     }
 
     pub(in crate::session::manager) async fn manage_external_agent_session(
@@ -625,6 +705,7 @@ impl SessionManager {
                         .metadata
                         .updated_at
                         .clone(),
+                    additional_directories: configuration.external_agent_directories.clone(),
                 }),
                 native_status: status.native_status,
                 additional_directories: configuration.external_agent_directories.clone(),

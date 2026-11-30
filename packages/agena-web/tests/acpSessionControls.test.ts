@@ -11,8 +11,10 @@ import {
   acpSupportsAdditionalDirectories,
   acpSupportsSystemPrompt,
   externalAgentSuggestionLabel,
+  groupAcpOptionChoices,
   MAX_ACP_ADDITIONAL_DIRECTORIES,
   normalizeAdditionalDirectories,
+  orderExtraAcpOptions,
 } from '@/pages/chat/acpSessionControls'
 
 function makeStatus(overrides: Partial<NativeSessionStatus> = {}): NativeSessionStatus {
@@ -143,5 +145,53 @@ describe('acpSessionControls', () => {
         prompt: [{ type: 'resource_link', uri: 'file:///repo/README.md', name: '' }],
       }),
     ).toBe('file:///repo/README.md')
+  })
+
+  it('orders ACP model_config and speed options ahead of generic config options', () => {
+    const ordered = orderExtraAcpOptions([
+      { id: 'custom_a', category: undefined },
+      { id: 'fast_mode', category: 'speed' },
+      { id: 'context_size', category: 'model_config' },
+      { id: 'custom_b', category: 'other' },
+      { id: 'temperature', category: 'model_config' },
+    ])
+    expect(ordered.map((item) => item.id)).toEqual(['context_size', 'temperature', 'fast_mode', 'custom_a', 'custom_b'])
+  })
+
+  it('groups ACP select choices by SessionConfigSelectGroup while keeping flat lists ungrouped', () => {
+    expect(
+      groupAcpOptionChoices([
+        { value: 'a', name: 'A' },
+        { value: 'b', name: 'B' },
+      ]),
+    ).toEqual([
+      {
+        group: null,
+        choices: [
+          { value: 'a', name: 'A' },
+          { value: 'b', name: 'B' },
+        ],
+      },
+    ])
+
+    expect(
+      groupAcpOptionChoices([
+        { value: 'g1', name: 'Gemini', group: 'Google' },
+        { value: 'c1', name: 'Claude', group: 'Anthropic' },
+        { value: 'g2', name: 'Gemini Flash', group: 'Google' },
+      ]),
+    ).toEqual([
+      {
+        group: 'Google',
+        choices: [
+          { value: 'g1', name: 'Gemini', group: 'Google' },
+          { value: 'g2', name: 'Gemini Flash', group: 'Google' },
+        ],
+      },
+      {
+        group: 'Anthropic',
+        choices: [{ value: 'c1', name: 'Claude', group: 'Anthropic' }],
+      },
+    ])
   })
 })

@@ -256,7 +256,7 @@ impl SessionManager {
                     client.close_ephemeral(&opened, &cancel).await;
                 }
                 result?;
-                Ok::<_, AppError>((opened.options, Vec::new(), new_link))
+                Ok::<_, AppError>((opened.options, opened.state.commands, new_link))
             }
             .await;
             self.record_external_agent_memo(&spec, &client);
@@ -312,25 +312,63 @@ pub(super) fn option_offers(options: &[ExternalAgentOption], kind: &Kind, value:
 pub(super) fn config_options(response: &Value) -> Vec<ExternalAgentOption> {
     if let Some(options) = response["configOptions"].as_array() {
         let parsed = parse_options(options);
-        if !parsed.is_empty() || response["modes"].is_null() {
+        if !parsed.is_empty() || (response["modes"].is_null() && response["models"].is_null()) {
             return parsed;
         }
     }
-    let modes = &response["modes"];
-    let Some(current) = option_id(&modes["currentModeId"]) else {
-        return Vec::new();
-    };
+    let mut legacy = Vec::new();
+    if let Some(model) = parse_legacy_models(&response["models"]) {
+        legacy.push(model);
+    }
+    if let Some(mode) = parse_legacy_modes(&response["modes"]) {
+        legacy.push(mode);
+    }
+    legacy
+}
+
+fn parse_legacy_models(models: &Value) -> Option<ExternalAgentOption> {
+    let current = option_id(&models["currentModelId"])?;
+    let mut seen = BTreeSet::new();
+    let choices = models["availableModels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|model| parse_choice(model, "modelId", None))
+        .filter(|choice| seen.insert(choice.value.clone()))
+        .take(256)
+        .collect::<Vec<_>>();
+    if choices.is_empty() {
+        return None;
+    }
+    Some(ExternalAgentOption {
+        id: "model".into(),
+        kind: Kind::Model,
+        name: "Model".into(),
+        description: None,
+        category: Some("model".into()),
+        value_type: ExternalAgentOptionType::Select,
+        legacy_mode: false,
+        legacy_model: true,
+        current_value: current.to_owned(),
+        choices,
+    })
+}
+
+fn parse_legacy_modes(modes: &Value) -> Option<ExternalAgentOption> {
+    let current = option_id(&modes["currentModeId"])?;
+    let mut seen = BTreeSet::new();
     let choices = modes["availableModes"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|mode| parse_choice(mode, "id"))
+        .filter_map(|mode| parse_choice(mode, "id", None))
+        .filter(|choice| seen.insert(choice.value.clone()))
         .take(256)
         .collect::<Vec<_>>();
     if choices.is_empty() {
-        return Vec::new();
+        return None;
     }
-    vec![ExternalAgentOption {
+    Some(ExternalAgentOption {
         id: "mode".into(),
         kind: Kind::Mode,
         name: "Mode".into(),
@@ -338,9 +376,10 @@ pub(super) fn config_options(response: &Value) -> Vec<ExternalAgentOption> {
         category: Some("mode".into()),
         value_type: ExternalAgentOptionType::Select,
         legacy_mode: true,
+        legacy_model: false,
         current_value: current.to_owned(),
         choices,
-    }]
+    })
 }
 
 fn parse_options(options: &[Value]) -> Vec<ExternalAgentOption> {
@@ -387,6 +426,7 @@ fn parse_options(options: &[Value]) -> Vec<ExternalAgentOption> {
                         value: value.to_string(),
                         name: name.into(),
                         description: None,
+                        group: None,
                     })
                     .collect();
                 (
@@ -406,6 +446,7 @@ fn parse_options(options: &[Value]) -> Vec<ExternalAgentOption> {
                 category: display_text(&option["category"], 128),
                 value_type,
                 legacy_mode: false,
+                legacy_model: false,
                 current_value,
                 choices,
             });
@@ -416,27 +457,43 @@ fn parse_options(options: &[Value]) -> Vec<ExternalAgentOption> {
 
 fn select_choices(option: &Value) -> Vec<ExternalAgentOptionValue> {
     let mut seen = BTreeSet::new();
-    option["options"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|item| {
-            item["options"]
-                .as_array()
-                .map_or(std::slice::from_ref(item), Vec::as_slice)
-        })
-        .filter_map(|item| parse_choice(item, "value"))
-        .filter(|item| seen.insert(item.value.clone()))
-        .take(256)
-        .collect()
+    let mut parsed = Vec::new();
+    for item in option["options"].as_array().into_iter().flatten() {
+        if let Some(group_items) = item["options"].as_array() {
+            let group_label = display_text(&item["name"], 128)
+                .or_else(|| display_text(&item["group"], 128))
+                .or_else(|| display_text(&item["groupId"], 128));
+            for entry in group_items {
+                if parsed.len() >= 256 {
+                    return parsed;
+                }
+                if let Some(choice) = parse_choice(entry, "value", group_label.as_deref())
+                    && seen.insert(choice.value.clone())
+                {
+                    parsed.push(choice);
+                }
+            }
+        } else {
+            if parsed.len() >= 256 {
+                break;
+            }
+            if let Some(choice) = parse_choice(item, "value", None)
+                && seen.insert(choice.value.clone())
+            {
+                parsed.push(choice);
+            }
+        }
+    }
+    parsed
 }
 
-fn parse_choice(item: &Value, key: &str) -> Option<ExternalAgentOptionValue> {
+fn parse_choice(item: &Value, key: &str, group: Option<&str>) -> Option<ExternalAgentOptionValue> {
     let value = option_id(&item[key])?;
     Some(ExternalAgentOptionValue {
         value: value.to_owned(),
         name: display_text(&item["name"], 256).unwrap_or_else(|| value.to_owned()),
         description: display_text(&item["description"], 512),
+        group: group.map(str::to_owned),
     })
 }
 
@@ -478,4 +535,113 @@ fn option_id(value: &Value) -> Option<&str> {
 fn display_text(value: &Value, max: usize) -> Option<String> {
     let value = value.as_str()?.trim();
     (!value.is_empty()).then(|| value[..value.floor_char_boundary(max)].to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn config_options_preserves_select_groups() {
+        let response = json!({
+            "configOptions": [{
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "gemini-4-neon",
+                "options": [
+                    {
+                        "group": "google",
+                        "name": "Google",
+                        "options": [
+                            {"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+                            {"value": "gemini-4-argon", "name": "Gemini 4 Argon"}
+                        ]
+                    },
+                    {
+                        "group": "anthropic",
+                        "name": "Anthropic",
+                        "options": [
+                            {"value": "claude-sonnet", "name": "Claude Sonnet"}
+                        ]
+                    }
+                ]
+            }]
+        });
+        let parsed = config_options(&response);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].kind, Kind::Model);
+        assert!(!parsed[0].legacy_model);
+        assert_eq!(
+            parsed[0]
+                .choices
+                .iter()
+                .map(|c| (c.value.as_str(), c.group.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("gemini-4-neon", Some("Google")),
+                ("gemini-4-argon", Some("Google")),
+                ("claude-sonnet", Some("Anthropic")),
+            ]
+        );
+    }
+
+    #[test]
+    fn config_options_falls_back_to_legacy_v1_models_and_modes() {
+        let response = json!({
+            "models": {
+                "currentModelId": "model-a",
+                "availableModels": [
+                    {"modelId": "model-a", "name": "Model A", "description": "Fast"},
+                    {"modelId": "model-b", "name": "Model B"}
+                ]
+            },
+            "modes": {
+                "currentModeId": "ask",
+                "availableModes": [
+                    {"id": "ask", "name": "Ask"},
+                    {"id": "code", "name": "Code"}
+                ]
+            }
+        });
+        let parsed = config_options(&response);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].kind, Kind::Model);
+        assert!(parsed[0].legacy_model);
+        assert!(!parsed[0].legacy_mode);
+        assert_eq!(parsed[0].current_value, "model-a");
+        assert_eq!(parsed[0].choices.len(), 2);
+        assert_eq!(parsed[1].kind, Kind::Mode);
+        assert!(parsed[1].legacy_mode);
+        assert!(!parsed[1].legacy_model);
+        assert_eq!(parsed[1].current_value, "ask");
+    }
+
+    #[test]
+    fn config_options_prefers_config_options_over_legacy_fields() {
+        let response = json!({
+            "models": {
+                "currentModelId": "legacy-model",
+                "availableModels": [{"modelId": "legacy-model", "name": "Legacy"}]
+            },
+            "modes": {
+                "currentModeId": "legacy-mode",
+                "availableModes": [{"id": "legacy-mode", "name": "Legacy Mode"}]
+            },
+            "configOptions": [{
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "modern-model",
+                "options": [{"value": "modern-model", "name": "Modern"}]
+            }]
+        });
+        let parsed = config_options(&response);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].current_value, "modern-model");
+        assert!(!parsed[0].legacy_model);
+    }
 }

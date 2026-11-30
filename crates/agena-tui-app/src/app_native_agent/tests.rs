@@ -36,6 +36,7 @@ fn session() -> ExternalAgentSessionInfo {
         cwd: "/test/project".into(),
         title: Some("Saved native conversation".into()),
         updated_at: None,
+        additional_directories: Vec::new(),
     }
 }
 

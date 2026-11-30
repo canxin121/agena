@@ -83,7 +83,7 @@ impl AcpClient {
             .iter()
             .filter_map(|option| {
                 let selected = context.selected_options.get(&option.kind)?;
-                if option.legacy_mode {
+                if option.legacy_mode || option.legacy_model {
                     return None;
                 }
                 let (kind, value) = match option.value_type {

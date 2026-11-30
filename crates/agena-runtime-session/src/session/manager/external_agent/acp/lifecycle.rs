@@ -609,11 +609,30 @@ fn session_capabilities_from_caps(caps: Capabilities) -> ExternalAgentSessionCap
 
 pub(super) fn any_workspace_row(row: &Value) -> Option<ExternalAgentSessionInfo> {
     let path = PathBuf::from(bounded_string(&row["cwd"], 8192)?);
+    let mut additional_directories = Vec::new();
+    for entry in row["additionalDirectories"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if additional_directories.len() >= 16 {
+            break;
+        }
+        let Some(raw) = bounded_string(entry, 8192) else {
+            continue;
+        };
+        let dir = PathBuf::from(raw);
+        if !dir.is_absolute() || dir == path || additional_directories.contains(&dir) {
+            continue;
+        }
+        additional_directories.push(dir);
+    }
     Some(ExternalAgentSessionInfo {
         native_id: bounded_string(&row["sessionId"], 4096)?,
         cwd: path,
         title: bounded_title(&row["title"]),
         updated_at: bounded_string(&row["updatedAt"], 128),
+        additional_directories,
     })
 }
 

@@ -283,10 +283,10 @@ impl AgenaCli {
 /// Discover and invoke Agena tools from the terminal or inside `shell.exec`.
 pub struct ToolCommand {
     /// Target a specific session ID on the server (applies its workspace, profile, and permissions).
-    #[arg(long, global = true)]
+    #[arg(long)]
     pub session: Option<i64>,
     /// Target workspace directory when running without `--session`.
-    #[arg(long, global = true)]
+    #[arg(long)]
     pub workspace: Option<PathBuf>,
     #[command(subcommand)]
     pub command: ToolSubcommand,
@@ -301,8 +301,11 @@ pub enum ToolSubcommand {
     List(ToolListArgs),
     /// Show live help and input/output schemas for one or more tools.
     Help(ToolHelpArgs),
-    /// Invoke one tool with JSON object arguments (inline, file, or `-` for stdin).
+    /// Invoke a tool with `--<field> <value>` flags or JSON arguments.
     Call(ToolCallArgs),
+    /// Shorthand for `call`: `agena tool <tool> [--<field> <value>...] [--help]`.
+    #[command(external_subcommand)]
+    Direct(Vec<String>),
 }
 
 #[derive(Debug, Clone, Args)]
@@ -344,27 +347,12 @@ pub struct ToolHelpArgs {
 }
 
 #[derive(Debug, Clone, Args)]
+#[command(disable_help_flag = true)]
 /// Arguments for `agena tool call`.
 pub struct ToolCallArgs {
-    /// Tool name (compact or canonical, e.g. `fs.stat` or `agena.fs.stat`).
-    pub tool: String,
-    /// Inline JSON object arguments, or `-` to read JSON from stdin.
-    pub input: Option<String>,
-    /// Inline JSON object arguments.
-    #[arg(long = "input", short = 'i')]
-    pub input_flag: Option<String>,
-    /// Read JSON object arguments from a file path, or `-` for stdin.
-    #[arg(long, short = 'f')]
-    pub input_file: Option<String>,
-    /// Print the full `{payload, text, truncated, attachment_count}` JSON envelope.
-    #[arg(long, conflicts_with_all = ["text", "json"])]
-    pub envelope: bool,
-    /// Print the tool's human-readable text output.
-    #[arg(long, conflicts_with_all = ["envelope", "json"])]
-    pub text: bool,
-    /// Print the payload (or text string) as JSON.
-    #[arg(long, conflicts_with_all = ["envelope", "text"])]
-    pub json: bool,
+    /// Tool name followed by `--<field> <value>` flags, inline JSON, or `-` for stdin.
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    pub args: Vec<String>,
 }
 
 #[derive(Debug, Clone, Args)]

@@ -12,15 +12,16 @@ use std::collections::{BTreeMap, HashMap};
 
 use agena_application::dto::OperatorToolResource;
 use agena_runtime_tools::shell_tool_bridge::{
-    BridgeCallOutput, BridgePluginInfo, BridgeToolDetail, BridgeToolSummary, CallOutputFormat,
-    parse_call_input, print_call_output, print_plugins, print_tool_help, print_tools,
+    BridgeCallOutput, BridgePluginInfo, BridgeToolDetail, BridgeToolSummary, CallParseResult,
+    ResolvedCall, parse_call_invocation, print_call_output, print_call_usage, print_plugins,
+    print_tool_help, print_tools,
 };
 use agena_tool::tool_search::{ToolSearchDocument, search_tools};
 use agena_tool_api::ToolApiCatalog;
 
 use super::{
-    AgenaCli, AppError, ToolCallArgs, ToolCommand, ToolHelpArgs, ToolListArgs, ToolPluginsArgs,
-    ToolSubcommand, cli_server,
+    AgenaCli, AppError, ToolCommand, ToolHelpArgs, ToolListArgs, ToolPluginsArgs, ToolSubcommand,
+    cli_server,
 };
 use cli_server::ServerSessionClient;
 
@@ -173,7 +174,11 @@ impl AgenaCli {
                     .await
             }
             ToolSubcommand::Call(args) => {
-                self.run_tool_call(session_id, workspace.as_deref(), args)
+                self.run_tool_call(session_id, workspace.as_deref(), &args.args)
+                    .await
+            }
+            ToolSubcommand::Direct(args) => {
+                self.run_tool_call(session_id, workspace.as_deref(), &args)
                     .await
             }
         }
@@ -302,38 +307,46 @@ impl AgenaCli {
         &self,
         session_id: Option<i64>,
         workspace: Option<&std::path::Path>,
-        args: ToolCallArgs,
+        tokens: &[String],
     ) -> Result<(), AppError> {
-        let (inline, file) = match (
-            args.input_flag.as_deref(),
-            args.input.as_deref(),
-            args.input_file.as_deref(),
-        ) {
-            (Some(_), Some(_), _) => {
-                return Err(AppError::Config(
-                    "provide either positional JSON input or --input, not both".to_owned(),
-                ));
+        let parsed = match parse_call_invocation(tokens).map_err(AppError::Config)? {
+            CallParseResult::Help => {
+                print_call_usage();
+                return Ok(());
             }
-            (None, Some("-"), None) => (None, Some("-")),
-            (inline_flag, inline_pos, file) => (inline_flag.or(inline_pos), file),
-        };
-        let input = parse_call_input(inline, file).map_err(AppError::Config)?;
-        let format = if args.envelope {
-            CallOutputFormat::Envelope
-        } else if args.text {
-            CallOutputFormat::Text
-        } else if args.json {
-            CallOutputFormat::Json
-        } else {
-            CallOutputFormat::Default
+            CallParseResult::Invocation(inv) => inv,
         };
 
         let raw_summary = if let Some(session_id) = session_id {
             let client = cli_server::connect_server_client(self).await?;
-            client
-                .invoke_session_tool(session_id, &args.tool, Some(input))
+            let resolved = if parsed.needs_tool_schema() {
+                let raw = client.session_tools(session_id).await.map_err(|error| {
+                    cli_server::client_error("failed to load session tool catalog", error)
+                })?;
+                let catalog: ToolApiCatalog = serde_json::from_value(raw)?;
+                let loaded = LoadedCatalog::from_session_catalog(catalog);
+                let detail = loaded.resolve_tool(&parsed.tool)?;
+                match parsed
+                    .resolve_with_schema(detail)
+                    .map_err(AppError::Config)?
+                {
+                    ResolvedCall::ShowToolHelp => {
+                        print_tool_help(std::slice::from_ref(detail), false);
+                        return Ok(());
+                    }
+                    other => other,
+                }
+            } else {
+                parsed.resolve_without_schema().map_err(AppError::Config)?
+            };
+            let ResolvedCall::Invoke { input, format } = resolved else {
+                return Ok(());
+            };
+            let raw_summary = client
+                .invoke_session_tool(session_id, &parsed.tool, Some(input))
                 .await
-                .map_err(|error| cli_server::client_error("tool invocation failed", error))?
+                .map_err(|error| cli_server::client_error("tool invocation failed", error))?;
+            (raw_summary, format)
         } else {
             let session = ServerSessionClient::connect(self, workspace).await?;
             let raw_tools =
@@ -342,14 +355,33 @@ impl AgenaCli {
                 })?;
             let tools: Vec<OperatorToolResource> = serde_json::from_value(raw_tools)?;
             let catalog = LoadedCatalog::from_operator_tools(tools, Vec::new());
-            let resolved = catalog.resolve_tool(&args.tool)?;
-            session
+            let detail = catalog.resolve_tool(&parsed.tool)?;
+            let resolved = if parsed.needs_tool_schema() {
+                match parsed
+                    .resolve_with_schema(detail)
+                    .map_err(AppError::Config)?
+                {
+                    ResolvedCall::ShowToolHelp => {
+                        print_tool_help(std::slice::from_ref(detail), false);
+                        return Ok(());
+                    }
+                    other => other,
+                }
+            } else {
+                parsed.resolve_without_schema().map_err(AppError::Config)?
+            };
+            let ResolvedCall::Invoke { input, format } = resolved else {
+                return Ok(());
+            };
+            let raw_summary = session
                 .client
-                .invoke_operator_tool(session.workspace_id, &resolved.canonical_name, Some(input))
+                .invoke_operator_tool(session.workspace_id, &detail.canonical_name, Some(input))
                 .await
-                .map_err(|error| cli_server::client_error("tool invocation failed", error))?
+                .map_err(|error| cli_server::client_error("tool invocation failed", error))?;
+            (raw_summary, format)
         };
 
+        let (raw_summary, format) = raw_summary;
         let summary: agena_tool::ToolExecutionSummary = serde_json::from_value(raw_summary)?;
         let output = BridgeCallOutput {
             payload: summary.payload,

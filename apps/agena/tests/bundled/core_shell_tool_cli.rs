@@ -23,14 +23,19 @@ async fn shell_exec_bridges_agena_tool_cli_and_preserves_permissions() -> TestRe
                     "command": r#"
 set -e
 list_out=$(agena tool list --search fs.stat --limit 1 --json)
+help_text=$(agena tool fs.stat --help)
 help_out=$(agena tool help fs.stat --json)
+stat_flag_out=$(agena tool fs.stat --path source.txt)
 stat_out=$(agena tool call fs.stat '{"path":"source.txt"}')
+read_flag_out=$(agena tool fs.read --file-path source.txt --mode text --envelope)
 read_out=$(printf '{"file_path":"source.txt","mode":"text"}' | agena tool call fs.read - --envelope)
 set +e
 agena tool call shell.exec '{"command":"echo nested"}' >/dev/null 2>&1
 nested_code=$?
+bad_flag_err=$(agena tool fs.stat --not-a-flag x 2>&1)
+bad_flag_code=$?
 set -e
-printf 'LIST=%s\nHELP=%s\nSTAT=%s\nREAD=%s\nNESTED=%s\n' "$list_out" "$help_out" "$stat_out" "$read_out" "$nested_code"
+printf 'LIST=%s\nHELP_TEXT=%s\nHELP=%s\nSTAT_FLAG=%s\nSTAT=%s\nREAD_FLAG=%s\nREAD=%s\nNESTED=%s\nBAD_FLAG_CODE=%s\nBAD_FLAG_ERR=%s\n' "$list_out" "$help_text" "$help_out" "$stat_flag_out" "$stat_out" "$read_flag_out" "$read_out" "$nested_code" "$bad_flag_code" "$bad_flag_err"
 "#
                 }),
             )
@@ -42,6 +47,26 @@ printf 'LIST=%s\nHELP=%s\nSTAT=%s\nREAD=%s\nNESTED=%s\n' "$list_out" "$help_out"
                 "shell bridge invocation failed: {data}"
             );
             ensure!(output.contains("fs.stat"), "expected fs.stat in output: {output}");
+            ensure!(
+                output.contains("Usage: agena tool fs.stat --path <string>")
+                    && output.contains("Input: {")
+                    && output.contains("path: string;"),
+                "expected CLI usage and compact signature in agena tool fs.stat --help output: {output}"
+            );
+            ensure!(
+                output.contains(&format!(
+                    "STAT_FLAG={{\"exists\":true"
+                )) || output.contains(&format!("\"size\":{}", "shell bridge marker\n".len())),
+                "expected flag-based fs.stat result: {output}"
+            );
+            ensure!(
+                output.contains("READ_FLAG=") && output.contains("shell bridge marker"),
+                "expected flag-based fs.read result: {output}"
+            );
+            ensure!(
+                output.contains("BAD_FLAG_CODE=2") && output.contains("--path"),
+                "expected exit 2 with available flags hint on unknown flag: {output}"
+            );
             ensure!(
                 output.contains(&format!("\"size\":{}", "shell bridge marker\n".len())),
                 "expected exact file size from fs.stat: {output}"
@@ -213,15 +238,46 @@ async fn standalone_agena_tool_cli_supports_session_and_workspace_modes() -> Tes
             let stat_json: serde_json::Value = serde_json::from_slice(&call_out.stdout)?;
             assert_eq!(stat_json["size"], "standalone cli marker\n".len());
 
-            // Workspace/operator mode (without --session).
+            // Shorthand native-CLI flag invocation + per-tool `--help` in session mode.
+            let direct_help =
+                run_cli(&["tool", "--session", &session_id, "fs.stat", "--help"]).await?;
+            ensure!(
+                direct_help.status.success(),
+                "direct tool --help failed: {}",
+                String::from_utf8_lossy(&direct_help.stderr)
+            );
+            let direct_help_text = String::from_utf8_lossy(&direct_help.stdout);
+            ensure!(
+                direct_help_text.contains("Usage: agena tool fs.stat --path <string>"),
+                "expected Usage line in standalone direct --help: {direct_help_text}"
+            );
+
+            let direct_out = run_cli(&[
+                "tool",
+                "--session",
+                &session_id,
+                "fs.stat",
+                "--path",
+                "cli_target.txt",
+            ])
+            .await?;
+            ensure!(
+                direct_out.status.success(),
+                "direct session tool call failed: {}",
+                String::from_utf8_lossy(&direct_out.stderr)
+            );
+            let direct_stat: serde_json::Value = serde_json::from_slice(&direct_out.stdout)?;
+            assert_eq!(direct_stat["size"], "standalone cli marker\n".len());
+
+            // Workspace/operator mode (without --session) with native CLI flags.
             let ws_str = workspace.to_string_lossy().into_owned();
             let op_out = run_cli(&[
                 "tool",
                 "--workspace",
                 &ws_str,
-                "call",
                 "fs.stat",
-                r#"{"path":"cli_target.txt"}"#,
+                "--path",
+                "cli_target.txt",
             ])
             .await?;
             ensure!(

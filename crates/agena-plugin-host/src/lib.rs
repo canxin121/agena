@@ -32,6 +32,7 @@ mod registration_owner;
 pub mod registry;
 pub mod schema;
 pub mod scoped_registry;
+pub mod secret_settings;
 pub mod services;
 pub mod status;
 pub mod transport;
@@ -44,6 +45,10 @@ pub use activation::{
     plugin_activation_epochs,
 };
 pub use agena_plugin_sdk as sdk;
+pub use secret_settings::{
+    PLUGIN_SECRETS_NAMESPACE, STORED_SENSITIVE_SENTINEL, is_sentinel_value,
+    plugin_secret_full_key, plugin_settings_secret_name,
+};
 pub use config::{
     ConfiguredPlugin, HttpAuth, PluginActivationConfig, PluginHostConfig, PluginPackage,
     PluginPolicyConfig, PluginSignature, PluginsConfig, RestartPolicy, TimeoutsConfig,

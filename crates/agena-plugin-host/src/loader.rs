@@ -314,9 +314,11 @@ async fn prepare_transport(
     validate_manifest(plugin_id, plugin_key, &prefetched_manifest, "meta/manifest")?;
     validate_manifest_settings(
         plugin_id,
+        plugin_key,
         &prefetched_manifest,
         configured_plugin.settings(),
-    )?;
+    )
+    .await?;
     host_handle.set_plugin_manifest_name(plugin_key.clone(), prefetched_manifest.name.clone());
 
     let trust_level = plugin_trust_level(configured_plugin, trusted_keys);
@@ -669,8 +671,9 @@ fn validate_manifest(
 }
 
 #[allow(clippy::result_large_err)]
-fn validate_manifest_settings(
+async fn validate_manifest_settings(
     plugin_id: &str,
+    plugin_key: &PluginKey,
     manifest: &PluginManifest,
     settings_value: &JsonValue,
 ) -> Result<(), HostError> {
@@ -682,7 +685,20 @@ fn validate_manifest_settings(
             "plugin `{plugin_id}` supplied settings but does not declare a settings contract"
         )));
     };
-    settings.validate_value(settings_value).map_err(|message| {
+    let key = plugin_key.clone();
+    let contract = settings.clone();
+    let persisted = settings_value.clone();
+    let hydrated = NATIVE_LOADERS
+        .run(move || {
+            crate::secret_settings::hydrate_settings_for_validation(&key, &contract, &persisted)
+        })
+        .await
+        .map_err(|error| {
+            HostError::Config(format!(
+                "plugin `{plugin_id}` settings validation worker failed: {error}"
+            ))
+        })?;
+    settings.validate_value(&hydrated).map_err(|message| {
         HostError::Config(format!(
             "plugin `{plugin_id}` settings do not match manifest settings contract: {message}"
         ))

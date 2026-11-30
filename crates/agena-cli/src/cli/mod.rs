@@ -577,6 +577,8 @@ pub enum PluginSubcommand {
     Status(PluginStatusArgs),
     /// Show detailed runtime and manifest information for one plugin.
     Inspect(PluginInspectArgs),
+    /// View or update persisted settings and encrypted credentials for one plugin.
+    Settings(PluginSettingsArgs),
     /// Show the resolved plugin architecture graph and lifecycle inventory.
     Architecture(PluginArchitectureArgs),
     /// Show recent retained logs for one plugin.
@@ -715,6 +717,20 @@ pub struct PluginStatusArgs {
 /// Arguments for plugin inspection.
 pub struct PluginInspectArgs {
     pub plugin_id: String,
+    #[arg(long, default_value = "json")]
+    pub format: OutputFormat,
+}
+
+#[derive(Debug, Clone, Args)]
+/// Arguments for reading or updating plugin settings (including encrypted sensitive options).
+pub struct PluginSettingsArgs {
+    pub plugin_id: String,
+    /// Set an option using `KEY=VALUE` (JSON literals are parsed when valid; repeatable).
+    #[arg(long = "option", value_name = "KEY=VALUE")]
+    pub options: Vec<String>,
+    /// Remove an option or delete its stored credential (repeatable).
+    #[arg(long = "unset", value_name = "KEY")]
+    pub unset: Vec<String>,
     #[arg(long, default_value = "json")]
     pub format: OutputFormat,
 }

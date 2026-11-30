@@ -109,7 +109,7 @@ impl Application {
         let plugin_id = plugin_id.to_owned();
         let page_id = page_id.to_owned();
         let generation = generation.to_owned();
-        let response = self
+        let (response, secrets_changed) = self
             .run_blocking(move |app| {
                 let current = app.plugin_web_settings(&plugin_id, &page_id, &generation)?;
                 current.contract.validate_value(&value).map_err(|error| {
@@ -118,6 +118,12 @@ impl Application {
                         error.to_string(),
                     )
                 })?;
+                let (sanitized, secrets_changed) =
+                    crate::application_plugins::extract_and_persist_sensitive_settings(
+                        &plugin_id,
+                        &current.contract,
+                        &value,
+                    )?;
                 let mut sources = app.config_json_sources()?;
                 let persisted = app
                     .runtime_config_settings()
@@ -132,9 +138,10 @@ impl Application {
                 let mut record = plugin_record_for_settings_edit(&sources, &plugin_id);
                 let settings = normalize_plugin_record_for_settings_edit(&mut record)
                     .map_err(ApplicationError::internal)?;
-                set_nested_json_value(settings, &[], value);
+                set_nested_json_value(settings, &[], sanitized);
                 app.plugin_web_settings(&plugin_id, &page_id, &generation)?;
-                app.runtime_config_settings()
+                let edit = app
+                    .runtime_config_settings()
                     .set_file_setting(ConfigSettingsSetInput {
                         path: format!("plugins.list.{}", quoted_settings_segment(&plugin_id)),
                         value: record,
@@ -150,10 +157,11 @@ impl Application {
                             error.failure().clone(),
                             error.diagnostic(),
                         )
-                    })
+                    })?;
+                Ok::<_, ApplicationError>((edit, secrets_changed))
             })
             .await??;
-        if response.reload_required {
+        if response.reload_required || secrets_changed {
             self.runtime_control().reload().await.map_err(|error| {
                 ApplicationError::runtime_control_error_with_context(
                     "failed to reload runtime after plugin page settings change",

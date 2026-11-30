@@ -18,7 +18,8 @@ use super::{
     MemoryListOutput, MemorySubcommand, MemorySummaryOutput, OutputFormat, PermissionModeArg,
     PermissionReplyKindArg, PermissionScopeArg, PermissionsArgs, PermissionsListArgs,
     PermissionsOutput, PermissionsSubcommand, PermissionsWriteArgs, PluginArchitectureArgs,
-    PluginInspectArgs, PluginLogOutputFormat, PluginLogsArgs, PluginStatusArgs, PluginStatusOutput,
+    PluginInspectArgs, PluginLogOutputFormat, PluginLogsArgs, PluginSettingsArgs,
+    PluginStatusArgs, PluginStatusOutput,
     PrArgs, PrOutput, ProviderCapabilitiesOutput, ProviderCommand, ProviderListArgs,
     ProviderListOutput, ProviderModelsOutput, ProviderSubcommand, ProviderSummary, ResumeArgs,
     ReviewArgs, SessionDetail, SessionForkOutput, SessionListArgs, SessionListOutput,
@@ -1245,6 +1246,55 @@ impl AgenaCli {
             .await
             .map_err(|error| client_error("failed to inspect plugin through server", error))?;
         render_serialized(args.format, &value)
+    }
+
+    pub(super) async fn render_server_plugin_settings(
+        &self,
+        args: PluginSettingsArgs,
+    ) -> Result<String, AppError> {
+        let client = connect_server_client(self).await?;
+        let current = client
+            .plugin_settings(args.plugin_id.as_str())
+            .await
+            .map_err(|error| client_error("failed to read plugin settings from server", error))?;
+        if args.options.is_empty() && args.unset.is_empty() {
+            return render_serialized(args.format, &current);
+        }
+        let mut next = current
+            .get("configured")
+            .and_then(serde_json::Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        for key in args.unset {
+            let trimmed = key.trim();
+            if trimmed.is_empty() {
+                return Err(AppError::Config("--unset requires a non-empty key".into()));
+            }
+            next.remove(trimmed);
+        }
+        for pair in args.options {
+            let (raw_key, raw_value) = pair.split_once('=').ok_or_else(|| {
+                AppError::Config(format!(
+                    "invalid --option entry {pair:?}; expected KEY=VALUE"
+                ))
+            })?;
+            let key = raw_key.trim();
+            if key.is_empty() {
+                return Err(AppError::Config(
+                    "--option requires a non-empty key".into(),
+                ));
+            }
+            let parsed = serde_json::from_str::<serde_json::Value>(raw_value)
+                .unwrap_or_else(|_| serde_json::Value::String(raw_value.to_owned()));
+            next.insert(key.to_owned(), parsed);
+        }
+        let updated = client
+            .update_plugin_settings(args.plugin_id.as_str(), serde_json::Value::Object(next))
+            .await
+            .map_err(|error| {
+                client_error("failed to update plugin settings through server", error)
+            })?;
+        render_serialized(args.format, &updated)
     }
 
     pub(super) async fn render_server_plugin_architecture(

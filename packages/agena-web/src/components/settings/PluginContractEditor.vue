@@ -270,6 +270,7 @@ function commitJson() {
 }
 
 function textInputType() {
+  if (props.node.sensitive && !props.node.secret) return 'password'
   if (props.node.kind === 'url') return 'url'
   return 'text'
 }
@@ -366,6 +367,7 @@ function textInputType() {
             :id="fieldId"
             class="contract-input"
             :type="textInputType()"
+            :autocomplete="node.sensitive ? 'off' : undefined"
             :aria-label="node.title || node.id"
             :aria-describedby="node.description ? `${fieldId}-description` : undefined"
             :value="typeof modelValue === 'string' ? modelValue : ''"

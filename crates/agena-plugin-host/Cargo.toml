@@ -11,6 +11,7 @@ portable-atomic = { workspace = true }
 agena-failure = { workspace = true }
 agena-plugin-sdk = { workspace = true, features = ["cdylib", "stdio", "http", "schema-validation"] }
 agena-process = { workspace = true }
+agena-secret-store = { workspace = true }
 tempfile = { workspace = true }
 agena-stdio-codec = { workspace = true }
 abi_stable = { workspace = true }
@@ -31,14 +32,14 @@ blake3 = { workspace = true }
 wasmtime = { workspace = true, optional = true }
 wasmtime-wasi = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
-hex = { workspace = true, optional = true }
+hex = { workspace = true }
 ed25519-dalek = { workspace = true, optional = true }
 which = { workspace = true }
 
 [features]
 default = []
-wasm = ["dep:wasmtime", "dep:wasmtime-wasi", "dep:sha2", "dep:hex"]
-signing = ["dep:sha2", "dep:hex", "dep:ed25519-dalek"]
+wasm = ["dep:wasmtime", "dep:wasmtime-wasi", "dep:sha2"]
+signing = ["dep:sha2", "dep:ed25519-dalek"]
 
 [lints]
 workspace = true

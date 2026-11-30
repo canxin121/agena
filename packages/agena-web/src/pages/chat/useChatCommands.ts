@@ -126,6 +126,51 @@ function commandArguments(command: Command): string {
   return command.arguments
 }
 
+/**
+ * Merge local commands with an ACP session's advertised native commands.
+ * Non-conflicting native commands expose their bare name (e.g. `/compact`) as
+ * an alias for `/agent:<name>`, and optional `[hint]` arguments do not block
+ * immediate execution.
+ */
+export function buildExternalAgentSessionCommands(
+  localCommands: readonly LocalCommand[],
+  agent: { sessionId: string; label: string; commands: readonly ExternalAgentCommand[] },
+  skillsLabel: string,
+): Command[] {
+  const filteredLocal = localCommands
+    .filter((command) => command.kind !== 'builtin' || !agenaSessionActions.has(command.action))
+    .map((command) => ({
+      ...command,
+      aliases: command.aliases.filter((alias) => !isQualifiedAgentName(alias)),
+    }))
+  const localNames = new Set<string>()
+  for (const command of filteredLocal) {
+    localNames.add(commandName(command))
+    for (const alias of command.aliases) {
+      localNames.add(alias.replace(/^\/+/, '').trim().toLowerCase())
+    }
+  }
+  return [
+    ...filteredLocal,
+    ...agent.commands.map((command): NativeCommand => {
+      const bareName = command.name.replace(/^\/+/, '').trim()
+      const bareKey = bareName.toLowerCase()
+      const hint = (command.argument_hint ?? '').trim()
+      const optionalHint = hint.startsWith('[')
+      return {
+        kind: 'external',
+        sessionId: agent.sessionId,
+        name: `${externalCommandPrefix}${command.name}`,
+        description: command.description,
+        scope: command.skill ? `${agent.label} · ${skillsLabel}` : agent.label,
+        aliases: bareName && !localNames.has(bareKey) ? [bareName] : [],
+        arguments: command.argument_hint ?? '',
+        requiresArguments: command.skill === true || (hint.length > 0 && !optionalHint),
+      }
+    }),
+  ]
+}
+
 export function useChatCommands(opts: {
   draft: Ref<string>
   composerRef: Ref<ComposerExpose | null>
@@ -142,24 +187,7 @@ export function useChatCommands(opts: {
   const commands = computed<Command[]>(() => {
     const agent = externalAgent?.value
     if (!agent) return localCommands.value
-    return [
-      ...localCommands.value
-        .filter((command) => command.kind !== 'builtin' || !agenaSessionActions.has(command.action))
-        .map((command) => ({
-          ...command,
-          aliases: command.aliases.filter((alias) => !isQualifiedAgentName(alias)),
-        })),
-      ...agent.commands.map((command): NativeCommand => ({
-        kind: 'external',
-        sessionId: agent.sessionId,
-        name: `${externalCommandPrefix}${command.name}`,
-        description: command.description,
-        scope: command.skill ? `${agent.label} · ${t('chat.skills.title')}` : agent.label,
-        aliases: [],
-        arguments: command.argument_hint ?? '',
-        requiresArguments: command.skill === true || command.argument_hint != null,
-      })),
-    ]
+    return buildExternalAgentSessionCommands(localCommands.value, agent, String(t('chat.skills.title')))
   })
   const commandsLoading = ref(false)
   const commandQuery = ref('')

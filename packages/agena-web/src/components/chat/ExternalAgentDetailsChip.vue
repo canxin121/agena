@@ -12,6 +12,7 @@ import { useI18n } from 'vue-i18n'
 
 import SessionChip from './SessionChip.vue'
 import ExternalAgentWorkList from './ExternalAgentWorkList.vue'
+import MarkdownRenderer from '@/components/markdown/MarkdownRenderer.vue'
 import IconButton from '@/components/ui/IconButton.vue'
 import { sessionApiPath } from '@/lib/acpSession'
 import { apiJson } from '@/lib/api'
@@ -257,7 +258,9 @@ async function copyTerminalOutput(key: string, output: string) {
             {{ t(`chat.externalAgentDetails.states.${compaction.status}`, compaction.status) }}
           </span>
         </summary>
-        <pre v-if="compaction.summary" class="mt-2 whitespace-pre-wrap break-words font-sans text-muted-foreground">{{ compaction.summary }}</pre>
+        <div v-if="compaction.summary" class="mt-2 text-xs text-muted-foreground">
+          <MarkdownRenderer :content="compaction.summary" mode="markdown" :stream="false" />
+        </div>
         <p v-if="compaction.error" class="mt-2 break-words text-destructive">{{ compaction.error }}</p>
       </details>
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, toRef } from 'vue'
-import { RiArrowRightSLine } from '@remixicon/vue'
+import { RiArrowRightSLine, RiTerminalBoxLine } from '@remixicon/vue'
 
 import MarkdownRenderer from '@/components/markdown/MarkdownRenderer.vue'
 import CodeBlock from '@/components/ui/CodeBlock.vue'
@@ -17,12 +17,16 @@ import {
   attachmentPresentations,
   type AttachmentPresentation,
   errorPresentation,
+  noticeStatusOverride,
+  parseExternalAgentCommandDisplay,
   partStatusPresentation,
   prettyJson,
   jsonArray,
   jsonRecord,
   skillPresentations,
 } from '@/pages/chat/transcriptPartPresentation'
+import { useExternalAgentCatalog } from '@/features/sessions/api/nativeAgentSessions'
+import { formatExternalAgentLabel } from '@/types/chat'
 import { workspaceAttachmentPath } from '@/lib/attachmentLinks'
 import { openResource } from '@/lib/authenticatedResources'
 import { useChatStore } from '@/stores/chat'
@@ -53,13 +57,36 @@ const emit = defineEmits<{
 const directory = useDirectoryStore()
 const ui = useUiStore()
 const chat = useChatStore()
+const externalAgentCatalog = useExternalAgentCatalog()
 const appDirectory = computed(() => chat.getSessionDirectory(props.sessionId) || '')
+const sessionExternalAgentLabel = computed(() => {
+  const agent = chat.getSessionById(props.sessionId)?.external_agent
+  return agent ? formatExternalAgentLabel(agent, externalAgentCatalog.value) : ''
+})
+const sessionExternalAgentCommandNames = computed(() =>
+  (chat.getSessionExecution(props.sessionId)?.external_agent_commands ?? []).map((command) => command.name),
+)
 const attachmentOpenError = ref('')
 // A durable Part's kind is stable. Ordinary Markdown Parts need no clock or visibility observer.
 const errorHeadline = props.part.kind === 'error' ? useErrorPartHeadline(toRef(props, 'part')) : computed(() => null)
-const status = computed(() => errorHeadline.value?.status ?? partStatusPresentation(props.part.status))
+const status = computed(
+  () => errorHeadline.value?.status ?? noticeStatusOverride(props.part) ?? partStatusPresentation(props.part.status),
+)
 const body = computed(() => transcriptPartText(props.part.source))
 const content = computed(() => durablePartContent(props.part.source))
+const externalAgentCommand = computed(() =>
+  props.part.kind === 'text' && props.part.role === 'user'
+    ? parseExternalAgentCommandDisplay(body.value, {
+        isExternalAgent: Boolean(sessionExternalAgentLabel.value),
+        knownCommands: sessionExternalAgentCommandNames.value,
+      })
+    : null,
+)
+const compactionDetail = computed(() => {
+  if (props.part.kind !== 'compaction') return ''
+  const detail = typeof content.value.detail === 'string' ? content.value.detail.trim() : ''
+  return detail && detail !== props.part.summary ? detail : ''
+})
 const assistantBlocks = computed(() => content.value.external_agent_document === true
   ? jsonArray(jsonRecord(props.part.source.agenaPresentation).blocks).map(jsonRecord)
   : [])
@@ -113,7 +140,33 @@ async function openAttachment(attachment: AttachmentPresentation, path: string, 
     class="transcript-content py-0.5 text-sm leading-snug"
     :class="part.role === 'user' ? 'border-primary/35' : ''"
   >
+    <div v-if="externalAgentCommand" class="space-y-1.5" data-external-agent-command>
+      <div class="inline-flex max-w-full flex-wrap items-center gap-1.5">
+        <span
+          class="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 font-mono text-xs font-semibold text-primary"
+          data-external-agent-command-name
+        >
+          <RiTerminalBoxLine class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          {{ externalAgentCommand.command }}
+        </span>
+        <span
+          v-if="sessionExternalAgentLabel"
+          class="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-tight text-emerald-700 dark:text-emerald-300"
+        >
+          {{ sessionExternalAgentLabel }}
+        </span>
+      </div>
+      <MarkdownRenderer
+        v-if="externalAgentCommand.args"
+        :content="externalAgentCommand.args"
+        mode="markdown"
+        :stream="false"
+        :source-path="sourcePath || ''"
+        :allow-inline-ui="false"
+      />
+    </div>
     <MarkdownRenderer
+      v-else
       :content="body"
       mode="markdown"
       :stream="Boolean(streaming)"
@@ -330,7 +383,7 @@ async function openAttachment(attachment: AttachmentPresentation, path: string, 
         </dl>
       </div>
 
-      <div v-else-if="part.kind === 'compaction'" class="py-1 text-sm">
+      <div v-else-if="part.kind === 'compaction'" class="space-y-1.5 py-1 text-sm">
         <!-- The checkpoint summary is a content resource, exactly like an
              answer body, so it renders through the same reader. Reading only
              `summary` left the expanded part empty. -->
@@ -351,6 +404,9 @@ async function openAttachment(attachment: AttachmentPresentation, path: string, 
           :stream="false"
           :source-path="sourcePath || ''"
         />
+        <p v-if="compactionDetail" class="whitespace-pre-wrap break-words text-xs text-rose-700 dark:text-rose-300">
+          {{ compactionDetail }}
+        </p>
       </div>
 
       <div v-else-if="part.kind === 'notice'" class="py-1 text-sm">

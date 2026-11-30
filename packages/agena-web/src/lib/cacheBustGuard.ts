@@ -346,16 +346,30 @@ export async function waitForSessionCompaction(
       const compactionParts = Array.isArray(state.parts)
         ? state.parts.filter((part) => part.kind === 'compaction')
         : []
-      const hasInFlightCompaction = compactionParts.some((part) => isRunInFlight(part.state))
+      const externalCompactions = Array.isArray(state.execution?.external_agent_details?.compactions)
+        ? state.execution.external_agent_details.compactions
+        : []
+      const hasInFlightCompaction =
+        compactionParts.some((part) => isRunInFlight(part.state)) ||
+        externalCompactions.some((item) => isRunInFlight(item.status))
       if (!sessionStateIsBusy(state.session?.state) && !hasInFlightCompaction) {
         const latestCompactionState = String(compactionParts[compactionParts.length - 1]?.state || '').toLowerCase()
+        const latestExternalCompactionState = String(
+          externalCompactions[externalCompactions.length - 1]?.status || '',
+        ).toLowerCase()
+        const isFailureState = (value: string) =>
+          value === 'failed' || value === 'error' || value === 'cancelled' || value === 'canceled'
         const latestCompactionFailed =
-          latestCompactionState === 'failed' ||
-          latestCompactionState === 'error' ||
-          latestCompactionState === 'cancelled' ||
-          latestCompactionState === 'canceled'
+          isFailureState(latestCompactionState) ||
+          (compactionParts.length === 0 && isFailureState(latestExternalCompactionState))
         if (kind === 'failed' || latestCompactionFailed) {
-          return { ok: false, state, reason: kind === 'failed' ? 'failed' : latestCompactionState }
+          const failureReason =
+            kind === 'failed'
+              ? 'failed'
+              : isFailureState(latestCompactionState)
+                ? latestCompactionState
+                : latestExternalCompactionState
+          return { ok: false, state, reason: failureReason }
         }
         return { ok: true, state }
       }

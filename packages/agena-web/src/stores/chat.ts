@@ -673,23 +673,46 @@ const useChatStoreDefinition = defineStore('chat', () => {
     newer: MessageEntry[],
     opts?: { authoritativeFolds?: boolean; preferCachedOnTie?: boolean },
   ): MessageEntry[] {
+    const partOwners = new Map<string, { messageId: string; anchored: boolean }>()
+    for (const m of [...older, ...newer]) {
+      const id = String(m?.info?.id ?? '')
+      if (!id) continue
+      for (const p of m.parts || []) {
+        const pid = String(p?.id ?? '')
+        if (!pid) continue
+        const anchored = id !== pid
+        const prev = partOwners.get(pid)
+        if (!prev || (anchored && !prev.anchored)) {
+          partOwners.set(pid, { messageId: id, anchored })
+        }
+      }
+    }
     const map = new Map<string, MessageEntry>()
     for (const m of [...older, ...newer]) {
       const id = String(m?.info?.id ?? '')
       if (!id) continue
+      const filteredParts = (m.parts || []).filter((p) => {
+        const pid = String(p?.id ?? '')
+        if (!pid) return true
+        const owner = partOwners.get(pid)
+        return !owner || owner.messageId === id
+      })
+      if (filteredParts.length === 0 && (m.parts?.length ?? 0) > 0 && !map.has(id)) continue
+      const candidate: MessageEntry =
+        filteredParts.length === (m.parts?.length ?? 0) ? m : { ...m, parts: filteredParts }
       const existing = map.get(id)
       if (existing) {
         const merged: MessageEntry = {
-          info: isOlderPart(m.info, existing.info)
+          info: isOlderPart(candidate.info, existing.info)
             ? existing.info
-            : m.info.revision !== undefined
-              ? m.info
-              : { ...existing.info, ...m.info },
+            : candidate.info.revision !== undefined
+              ? candidate.info
+              : { ...existing.info, ...candidate.info },
           parts: [...existing.parts],
-          ...(existing.folds || m.folds ? { folds: [...(existing.folds || [])] } : {}),
+          ...(existing.folds || candidate.folds ? { folds: [...(existing.folds || [])] } : {}),
         }
         const partMap = new Map<string, MessagePart>()
-        for (const p of [...merged.parts, ...(m.parts || [])]) {
+        for (const p of [...merged.parts, ...(candidate.parts || [])]) {
           const pid = String(p?.id ?? '')
           // Equal revisions may add a previously omitted detail section.
           // Keep cached identities when the factual snapshot is unchanged.
@@ -708,9 +731,9 @@ const useChatStoreDefinition = defineStore('chat', () => {
         // otherwise retain the currently active local fold until the explicit
         // expansion request updates it.
         const preferredFolds = opts?.authoritativeFolds
-          ? m.folds || []
-          : m.folds?.length
-            ? m.folds
+          ? candidate.folds || []
+          : candidate.folds?.length
+            ? candidate.folds
             : existing.folds || []
         const foldMap = new Map<string, MessageFold>()
         for (const fold of preferredFolds) {
@@ -727,7 +750,7 @@ const useChatStoreDefinition = defineStore('chat', () => {
         else delete merged.folds
         map.set(id, merged)
       } else {
-        map.set(id, m)
+        map.set(id, candidate)
       }
     }
     return normalizeMessageList([...map.values()])
@@ -1280,7 +1303,22 @@ const useChatStoreDefinition = defineStore('chat', () => {
       scheduleSessionStatusRefresh(sid, 0)
       return
     }
-    if (!applyExecutionStatus(st)) return
+    if (!applyExecutionStatus(st)) {
+      // A newer live metadata/control event arrived while this status fetch was
+      // in flight. Drop the stale body and schedule a single fresh read when
+      // the snapshot is strictly behind the store's observed version.
+      const cachedVersion = Number(getSessionById(sid)?.version || 0)
+      const incomingVersion = Number(st.session.version || 0)
+      const prevControl = executionControlVersions.get(sid)
+      const staleVersion = cachedVersion > incomingVersion
+      const staleControl =
+        prevControl !== undefined && st.controlVersion !== undefined && st.controlVersion < prevControl
+      if ((staleVersion || staleControl) && !forceFresh) {
+        executionObservations.delete(sid)
+        scheduleSessionStatusRefresh(sid, 120)
+      }
+      return
+    }
     if (st.observation) executionObservations.set(sid, st.observation)
     await reconcileExecutionParts(sid)
   }
@@ -2427,6 +2465,18 @@ const useChatStoreDefinition = defineStore('chat', () => {
             scheduleTranscriptEviction()
             const kind = readString(part.kind as JsonValue)
 
+            const partIdStr = String(partId)
+            // If a previously standalone notice/compaction part is now anchored
+            // to a run boundary, remove its old single-entry wrapper first.
+            for (let i = list.length - 1; i >= 0; i--) {
+              const entry = list[i]
+              if (!entry || entry.info.id === key) continue
+              const pidx = (entry.parts || []).findIndex((p) => String(p.id) === partIdStr)
+              if (pidx >= 0) {
+                entry.parts.splice(pidx, 1)
+                if (entry.parts.length === 0) list.splice(i, 1)
+              }
+            }
             if (part.message_boundary === true) {
               // New message (turn marker).
               const previousPosition = binarySearchById(list, String(partId), (m) => m.info.id)
@@ -2495,6 +2545,7 @@ const useChatStoreDefinition = defineStore('chat', () => {
                   sessionID: sid,
                   role: readString(part.role as JsonValue) || 'assistant',
                   runId,
+                  ...(typeof part.message_id === 'number' ? { messageId: part.message_id } : {}),
                   time: { created: readNumber(part.created_at_ms) ?? Date.now() },
                 }
 

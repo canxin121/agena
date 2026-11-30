@@ -637,6 +637,109 @@ function attentionRequest(attention: AttentionPresentationSource): JsonRecord {
   return jsonRecord(jsonRecord(jsonRecord(attention.payload).properties).request)
 }
 
+export type ExternalAgentCommandDisplay = {
+  /** Native command name without leading `/` or `agent:` prefix (e.g. `compact`). */
+  name: string
+  /** Display token shown in the command chip (e.g. `/compact`). */
+  command: string
+  /** Optional arguments following the command name. */
+  args: string
+  /** Original submitted text preserved for copy/search. */
+  raw: string
+}
+
+const FALLBACK_EXTERNAL_AGENT_COMMANDS = new Set([
+  'compact',
+  'goal',
+  'schedule',
+  'browser',
+  'plan',
+  'grill-me',
+  'teamwork',
+  'learn',
+  'boost',
+  'swarm',
+  'clear',
+  'status',
+])
+
+export type ParseExternalAgentCommandOptions = {
+  /** True when the rendered message belongs to an external ACP agent session. */
+  isExternalAgent?: boolean
+  /** Command names currently advertised by the active ACP session. */
+  knownCommands?: readonly string[]
+}
+
+/**
+ * Parse a user-submitted ACP slash command (`/agent:<name> [args]`, or bare
+ * `/<name> [args]` for known commands in an external agent session such as
+ * replayed Antigravity history) so the transcript renders a structured command
+ * chip instead of raw plain text.
+ */
+export function parseExternalAgentCommandDisplay(
+  raw: string,
+  options?: ParseExternalAgentCommandOptions,
+): ExternalAgentCommandDisplay | null {
+  const trimmed = String(raw || '').trim()
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return null
+  const body = trimmed.slice(1).trimStart()
+  if (!body) return null
+  if (body.toLowerCase().startsWith('agent:')) {
+    const rest = body.slice('agent:'.length)
+    const sep = rest.search(/\s/)
+    const name = (sep < 0 ? rest : rest.slice(0, sep)).trim()
+    if (!name || name.startsWith('/') || name.includes('/') || /[\u0000-\u001f\u007f]/.test(name)) return null
+    const args = sep < 0 ? '' : rest.slice(sep + 1).trim()
+    return {
+      name,
+      command: `/${name}`,
+      args,
+      raw: trimmed,
+    }
+  }
+  if (!options?.isExternalAgent) return null
+  // Bare `/<name>` commands must sit directly after `/` (no whitespace before the token)
+  // and cannot contain `/` (avoiding file paths like `/home/user/file`).
+  const rest = trimmed.slice(1)
+  if (!rest || /^\s/.test(rest)) return null
+  const sep = rest.search(/\s/)
+  const name = (sep < 0 ? rest : rest.slice(0, sep)).trim()
+  if (!name || name.includes('/') || /[\u0000-\u001f\u007f]/.test(name)) return null
+  const lower = name.toLowerCase()
+  const known =
+    FALLBACK_EXTERNAL_AGENT_COMMANDS.has(lower) ||
+    (options.knownCommands ?? []).some((candidate) => candidate.replace(/^\/+/, '').trim().toLowerCase() === lower)
+  if (!known) return null
+  const args = sep < 0 ? '' : rest.slice(sep + 1).trim()
+  return {
+    name,
+    command: `/${name}`,
+    args,
+    raw: trimmed,
+  }
+}
+
+export function isExternalAgentCompactCommand(raw: string, isExternalAgent = true): boolean {
+  const parsed = parseExternalAgentCommandDisplay(raw, { isExternalAgent })
+  return parsed?.name.toLowerCase() === 'compact'
+}
+
+export function noticeStatusOverride(part: TranscriptDisplayPart): PartStatusPresentation | null {
+  if (part.kind !== 'notice') return null
+  const content = jsonRecord(part.source.agenaContent)
+  const kind = stringValue(content.kind).toLowerCase()
+  if (kind === 'external_agent_warning') {
+    return {
+      icon: '!',
+      label: i18n.global.t('chat.partTitles.notice'),
+      tone: 'warning',
+      spinning: false,
+      terminal: true,
+    }
+  }
+  return null
+}
+
 /** Convert the state-driven question attention into the same presentation used by durable parts. */
 export function interactionPresentationFromAttention(
   attention: AttentionPresentationSource | null | undefined,

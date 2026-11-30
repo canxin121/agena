@@ -462,6 +462,8 @@ function projectPart(
       kind === 'text' ||
       kind === 'resource' ||
       partHasInteraction(part) ||
+      (kind === 'notice' &&
+        ['external_agent_error', 'external_agent_message'].includes(text(durablePartContent(part).kind))) ||
       (kind === 'operation' && hasToolAttachmentOutput(part.agenaContent, part.agenaPresentation)),
   }
   if (kind === 'operation') {

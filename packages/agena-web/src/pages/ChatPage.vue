@@ -47,7 +47,8 @@ import { useChatComposerLayout } from './chat/useChatComposerLayout'
 import { useChatModelSelection } from './chat/useChatModelSelection'
 import { useChatCommands, matchSlashCommand, isExternalAgentCommandInvocation } from './chat/useChatCommands'
 import type { BuiltInCommand, Command } from './chat/useChatCommands'
-import { commandUsage } from './chat/chatCommandsCatalog'
+import { commandUsage, parseSlashInvocation } from './chat/chatCommandsCatalog'
+import { isExternalAgentCompactCommand } from './chat/transcriptPartPresentation'
 import { useChatSessionActions } from './chat/useChatSessionActions'
 import { useChatRunUi } from './chat/useChatRunUi'
 import { useChatTranscriptVim } from './chat/useChatTranscriptVim'
@@ -77,7 +78,7 @@ import { queuedEditorState } from './chat/queuedEditor'
 import { useChatMessageActions } from './chat/useChatMessageActions'
 import { useAcpSessionStatus } from './chat/useAcpSessionStatus'
 import { activityInitiallyExpandedForPart as resolveActivityInitiallyExpanded } from './chat/transcriptExpansion'
-import { isAssistantMessageStreaming } from '@/lib/chatRunState'
+import { isAssistantMessageStreaming, isRunInFlight } from '@/lib/chatRunState'
 import { deriveSendRunConfig } from './chat/modelSendDefaults'
 import { useWorkspacePaneContext } from '@/app/workspace/workspacePaneContext'
 import type { OptionMenuGroup, OptionMenuItem } from '@/components/ui/optionMenu.types'
@@ -1743,10 +1744,17 @@ const canCompactSession = computed(() => {
   return true
 })
 
+const hasInFlightExternalCompaction = computed(() =>
+  (chat.selectedSessionExecution?.external_agent_details?.compactions ?? []).some((item) =>
+    isRunInFlight(item.status),
+  ),
+)
+
 const compactingSession = computed(
   () =>
     acpCompactSubmitting.value ||
     compactBusy.value ||
+    hasInFlightExternalCompaction.value ||
     (Boolean(chat.selectedSessionId) && compactingSessionId.value === chat.selectedSessionId),
 )
 
@@ -1821,6 +1829,19 @@ async function handleCompactCurrentSession() {
     try {
       await chat.sendMessage(sid, { text: ACP_NATIVE_COMPACT_COMMAND })
       toasts.push('success', String(t('chat.toasts.compactionStarted')))
+      const settled = await waitForSessionCompaction(sid, {
+        shouldContinue: () => chat.selectedSessionId === sid,
+      })
+      if (chat.selectedSessionId === sid) {
+        await Promise.allSettled([
+          chat.refreshMessages(sid, { silent: true }),
+          chat.refreshExecutionStatus(sid, true),
+          acpSessionStatus.refresh(),
+        ])
+        if (!settled.ok && settled.reason !== 'cancelled') {
+          toasts.push('error', String(t('chat.cacheGuard.compactionFailedAborted')))
+        }
+      }
     } catch (err) {
       toasts.push('error', err instanceof Error ? err.message : String(err))
     } finally {
@@ -2800,22 +2821,43 @@ async function sendReady(sid: string | null) {
       await chatCommands.ensureLocalCommands()
       if (!bot.canSendConversation() || chat.selectedSessionId !== sid) return
       const matchedCommand = matchSlashCommand(commands.value, text)
-      if (matchedCommand?.command.kind === 'builtin') {
+      const externalPlanCommand =
+        externalAgentLabel.value &&
+        matchedCommand?.command.kind === 'builtin' &&
+        matchedCommand.command.action === 'plan' &&
+        matchedCommand.args.trim()
+          ? commands.value.find((candidate) => candidate.kind === 'external' && candidate.name.toLowerCase() === 'agent:plan')
+          : null
+      if (externalPlanCommand) {
+        const qualified = `/${externalPlanCommand.name} ${matchedCommand!.args.trim()}`
+        text = qualified
+        outgoingSegments = [{ type: 'text', text: qualified }]
+      } else if (matchedCommand?.command.kind === 'builtin') {
         draft.value = ''
         closeCommandPalette()
         await executeBuiltInCommand(matchedCommand.command, matchedCommand.args)
         return
-      }
-      const result = await chatCommands.runPluginSlashCommand(text, sid || '')
-      if (result) {
-        const prompt = await applyPluginCommandResult(result, 'return')
-        if (prompt) {
-          text = prompt
-          outgoingSegments = [{ type: 'text', text: prompt }]
-        } else {
-          draft.value = ''
-          closeCommandPalette()
-          return
+      } else if (matchedCommand?.command.kind === 'external' && externalAgentLabel.value) {
+        const qualified = `/${matchedCommand.command.name}${matchedCommand.args ? ` ${matchedCommand.args}` : ''}`
+        text = qualified
+        outgoingSegments = [{ type: 'text', text: qualified }]
+      } else if (externalAgentLabel.value && parseSlashInvocation(text)?.name === 'compact') {
+        const parsed = parseSlashInvocation(text)!
+        const qualified = `/agent:compact${parsed.args ? ` ${parsed.args}` : ''}`
+        text = qualified
+        outgoingSegments = [{ type: 'text', text: qualified }]
+      } else {
+        const result = await chatCommands.runPluginSlashCommand(text, sid || '')
+        if (result) {
+          const prompt = await applyPluginCommandResult(result, 'return')
+          if (prompt) {
+            text = prompt
+            outgoingSegments = [{ type: 'text', text: prompt }]
+          } else {
+            draft.value = ''
+            closeCommandPalette()
+            return
+          }
         }
       }
     } catch (err) {
@@ -2949,6 +2991,27 @@ async function sendReady(sid: string | null) {
     }
     parts.push(...readyAttachments.values())
     await chat.sendMessage(sid, { ...runCfg, parts })
+    if (externalAgentLabel.value && isExternalAgentCompactCommand(text, true)) {
+      const targetSid = sid
+      acpCompactSubmitting.value = true
+      void waitForSessionCompaction(targetSid, {
+        shouldContinue: () => chat.selectedSessionId === targetSid,
+      })
+        .then(async (settled) => {
+          if (chat.selectedSessionId !== targetSid) return
+          await Promise.allSettled([
+            chat.refreshMessages(targetSid, { silent: true }),
+            chat.refreshExecutionStatus(targetSid, true),
+            acpSessionStatus.refresh(),
+          ])
+          if (!settled.ok && settled.reason !== 'cancelled') {
+            toasts.push('error', String(t('chat.cacheGuard.compactionFailedAborted')))
+          }
+        })
+        .finally(() => {
+          acpCompactSubmitting.value = false
+        })
+    }
 
     // Match the TUI: only a successfully submitted plain-text draft enters
     // global prompt history. Messages containing resources/attachments are

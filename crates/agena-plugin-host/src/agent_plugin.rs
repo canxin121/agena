@@ -446,7 +446,7 @@ pub(crate) fn load_agent_plugin_config_with_runtime(
     let skill_dirs = discover_skill_dirs(
         &root,
         format,
-        &manifest.document,
+        &manifest,
         deepseek_skill_roots,
         &mut watch_paths,
         &mut diagnostics,
@@ -568,8 +568,7 @@ pub(crate) fn load_agent_plugin_config_with_runtime(
     };
     let mut commands = Vec::new();
     let monitors = if format == AgentPluginFormat::ClaudeCode {
-        commands =
-            markdown::discover_claude_skills(&root, &skill_dirs, &mut hooks, &mut diagnostics);
+        markdown::discover_claude_skill_hooks(&root, &skill_dirs, &mut hooks, &mut diagnostics);
         hooks::monitor::discover(
             &root,
             &manifest.document,
@@ -1154,7 +1153,7 @@ fn validate_portable_manifest(
 fn discover_skill_dirs<'a>(
     root: &Path,
     format: AgentPluginFormat,
-    manifest: &'a Map<String, Value>,
+    manifest: &'a Manifest,
     extra_roots: Vec<&'a str>,
     watch_paths: &mut BTreeSet<PathBuf>,
     diagnostics: &mut Vec<String>,
@@ -1165,7 +1164,7 @@ fn discover_skill_dirs<'a>(
         format,
         AgentPluginFormat::ClaudeCode | AgentPluginFormat::Codex
     ) {
-        let explicit = manifest.get("skills");
+        let explicit = manifest.document.get("skills");
         if format == AgentPluginFormat::Codex && explicit.is_some() {
             components.clear();
         }
@@ -1185,6 +1184,44 @@ fn discover_skill_dirs<'a>(
     }
 
     let mut directories = BTreeSet::new();
+    let openai = match format {
+        AgentPluginFormat::Codex => Some(&manifest.document),
+        AgentPluginFormat::AgentPluginsV1 => manifest
+            .document
+            .get("extensions")
+            .and_then(|extensions| extensions.get("com.openai"))
+            .and_then(Value::as_object)
+            .or(manifest.codex_overlay.as_ref()),
+        _ => None,
+    };
+    if let Some(onboarding) = openai.and_then(|metadata| metadata.get("onboardingSkill")) {
+        match onboarding
+            .as_str()
+            .ok_or_else(|| "expected a local SKILL.md path".to_owned())
+            .and_then(|raw| {
+                if Path::new(raw).file_name().and_then(std::ffi::OsStr::to_str) != Some("SKILL.md")
+                {
+                    return Err("expected a local SKILL.md path".to_owned());
+                }
+                manifest_path(root, raw)
+            }) {
+            Ok(skill_file) => {
+                watch_paths.insert(skill_file.clone());
+                if regular_file(&skill_file)
+                    && let Some(dir) = skill_file.parent()
+                {
+                    watch_paths.insert(dir.to_path_buf());
+                    directories.insert(dir.to_path_buf());
+                } else {
+                    diagnostics.push(format!(
+                        "Codex onboardingSkill: {} is missing",
+                        skill_file.display()
+                    ));
+                }
+            }
+            Err(error) => diagnostics.push(format!("Codex onboardingSkill: {error}")),
+        }
+    }
     for component in components {
         let path = match format {
             AgentPluginFormat::DeepSeekHarness if !component.is_empty() => {

@@ -4,7 +4,7 @@ use tokio::sync::{Semaphore, watch};
 
 use super::*;
 
-const STATUS: &str = "agena.mcp.servers.status";
+const STATUS: &str = "agena.mcp.connections.list";
 static OBSERVERS: Semaphore = Semaphore::const_new(256);
 
 impl RuntimeHostClient {

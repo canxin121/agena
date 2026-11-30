@@ -327,7 +327,6 @@ impl UserSession {
                         options,
                         document,
                         prompt_command: None,
-                        literal_leading_slash: false,
                     })
                     .await?)
             })

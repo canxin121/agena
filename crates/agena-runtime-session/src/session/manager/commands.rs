@@ -2025,11 +2025,8 @@ impl SessionExecutionCommandService for SessionManager {
                 (super::media::MediaTarget::ExternalAgent(agent), Vec::new())
             }
             None => {
-                use super::imported_skills::{
-                    has_declared_reference, selected_skill_context, typed_skill_names,
-                };
-                let typed = typed_skill_names(&document, false);
-                let model_context = if !typed.is_empty() || has_declared_reference(&document) {
+                use super::imported_skills::{has_declared_reference, selected_skill_context};
+                let model_context = if has_declared_reference(&document) {
                     let context = self
                         .execution_context_for_execution(session, &state, Some(request.execution_id))
                         .await
@@ -2039,7 +2036,6 @@ impl SessionExecutionCommandService for SessionManager {
                         &executor,
                         &mut document,
                         context.owner.is_none() && context.channel_authority.is_none(),
-                        &typed,
                     )
                     .await
                     .map_err(command_error)?

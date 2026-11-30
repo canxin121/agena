@@ -202,9 +202,9 @@ Claude 和 Codex 命令 hook 的 `async: true` 将结果中的上下文放入会
 ### 命令、角色及 LSP
 
 - 选择命令目录里的命令，或输入 `/<插件 ID>.<命令名>`。支持 Markdown 和 Claude manifest 内联 `content`，以及 `$ARGUMENTS`、`$ARGUMENTS[N]` 和 `$N`。
-- Codex manifest 声明的 `onboardingSkill` 会出现在插件命令目录，可用 `/<插件 ID>.onboarding` 在当前会话运行。若包里已有同名命令，启动入口显示为 `plugin-onboarding`。
-- Claude 命令和允许用户调用的 skill 可以声明 `context: fork`。调用时展开参数，用 `agent` 指定的角色启动 Agena 子 agent，并在命令结果中返回最终文本。子 agent 沿用父会话权限与工具限制。
-- 普通 Claude skill 也可以从斜杠命令调用，展开参数和 `${CLAUDE_SKILL_DIR}`。设置 `user-invocable: false` 的技能按其元数据进入模型技能目录。
+- Codex manifest 声明的 `onboardingSkill` 会按标准技能目录并入 Agena 技能库与输入框技能选择器，与原生技能采用完全一致的使用方式，不会额外注册斜杠命令。
+- Claude 显式声明的 `commands/` 命令可以声明 `context: fork`；调用时展开参数，用 `agent` 指定的角色启动 Agena 子 agent，并在命令结果中返回最终文本，子 agent 沿用父会话权限与工具限制。
+- Claude 插件中的 `skills/` 技能与 Agena 原生标准技能保持完全一致的使用方式：统一出现在技能库与输入框的技能选择器中，由用户显式附加或由模型通过 `agena.skills.get` 按需读取（不再注册为 `/` 斜杠命令），加载时仍支持展开参数、`${CLAUDE_SKILL_DIR}`、`context: fork` 及技能级局部 hooks。设置 `user-invocable: false` 的技能仅按元数据进入模型技能目录。
 - 启用的 Claude 插件的 `bin/` 会加入项目会话的沙盒 shell PATH。原有 PATH 中的命令优先，插件目录使用会话已有的路径权限。
 - Claude 主题从默认的 `themes/` 或 manifest 声明的 `experimental.themes` 和旧版 `themes` 读取。终端主题 ID 为 `<插件 ID>.<文件名去除 .json>`，可在 `ui.tui.theme` 选择。Agena 映射共有的颜色项，其余颜色沿用 Agena 的终端配色。
 - Claude agents 的角色名是 `<插件 ID>.<agent 名>`。`tools` 和 `disallowedTools` 的整工具规则映射到 Agena 的工具目录，例如 `Read`、`Grep` 和 `Bash`。未映射的允许项会记入诊断。未映射的拒绝项会阻止导入该角色。Output styles 对应 `<插件 ID>.style.<样式名>`。
@@ -279,7 +279,7 @@ Workflow 的完成结果、步骤计数与累计用量按启动顺序保存在�
 
 ### Skills 和 MCP
 
-导入的 Skills 可从技能库、`agena.skills` 和命令目录读取。若会话策略禁止读取插件目录，可先用 `agena plugin inspect <插件 ID>` 查找包路径，再给该目录加只读权限。MCP 服务加上插件前缀，并在会话首次使用时通过授权建立连接。支持 stdio、Streamable HTTP、旧 SSE 和 Claude WebSocket。SSE 的 POST 地址与事件流使用同一来源并独立授权。WebSocket 使用 `mcp` 子协议，在授权的连接上握手。
+导入的 Skills 与 Agena 原生标准技能使用同一套入口，统一从技能库、输入框技能选择器和 `agena.skills` 读取（不额外通过 `/` 斜杠触发）。若会话策略禁止读取插件目录，可先用 `agena plugin inspect <插件 ID>` 查找包路径，再给该目录加只读权限。MCP 服务加上插件前缀，并在会话首次使用时通过授权建立连接。支持 stdio、Streamable HTTP、旧 SSE 和 Claude WebSocket。SSE 的 POST 地址与事件流使用同一来源并独立授权。WebSocket 使用 `mcp` 子协议，在授权的连接上握手。
 
 调用 Claude 插件中的 Markdown 命令或技能时，Agena 展开行内 `` !`命令` `` 和 ` ```! ` 围栏中的 shell 片段。支持 `$ARGUMENTS`、位置参数和 frontmatter 声明的命名参数。Bash 片段使用 Bash 解释器。Windows 上可用 `shell: powershell` 选择 PowerShell。普通代码围栏保留原样，片段的输出以原文插入一次。
 
@@ -307,7 +307,7 @@ Claude 每个 MCP 服务的 `timeout` 支持至少 1000 的整毫秒值，适用
 
 声明 `io.modelcontextprotocol/skills` 的 MCP 服务可以通过 `mcp.skills.list` 分页发现技能。`server` 可填 Agena 服务名，或者 `plugin:<已安装插件 ID>:<manifest 服务名>`。已知技能的 `SKILL.md` URI 也可直接交给 `mcp.skills.read`。有固定清单的技能会通过 `skills/get` 公布文件清单。用户确认本次读取后，Agena 校验文件 URI、字节数和 SHA-256，还会核对 `SKILL.md` 的 YAML frontmatter。读取配套文件时，传入同一服务、技能 URI、`file_uri` 和上次读取返回的 `version`。清单变化后要重新读取 `SKILL.md`。`mcp.resources.directory.list` 可查询声明 `directoryRead` 的服务。技能内容以带来源标记的工具结果返回，工具权限继续由 Agena 会话决定。[MCP Skills 扩展](https://modelcontextprotocol.io/extensions/skills/overview)
 
-服务用 `resources: "dynamic"` 声明生成式技能。Agena 在目录里标记 `dynamic: true`，每次读取都请求当次同意，并核对 `SKILL.md` 的 frontmatter。可直接读取已知技能 URI，也可以通过 `mcp.resources.directory.list` 发现配套文件。读取动态配套文件时只需提交同一 `server`、技能 `uri` 和目录内的 `file_uri`。Agena 在结果中保留来源和动态标记。所有已发现的 MCP 技能同时并入 Agena 统一技能目录与斜杠命令；固定版本技能的同意记录持久化保存在 SQLite 状态库（动态技能不缓存永久同意），并可通过 REST API（`GET/PUT/DELETE /api/v1/skills/mcp-consents`）及 Web 技能库面板集中管理与撤销。[MCP Skills 规范](https://github.com/modelcontextprotocol/ext-skills/blob/main/specification/beta/skills.mdx)
+服务用 `resources: "dynamic"` 声明生成式技能。Agena 在目录里标记 `dynamic: true`，每次读取都请求当次同意，并核对 `SKILL.md` 的 frontmatter。可直接读取已知技能 URI，也可以通过 `mcp.resources.directory.list` 发现配套文件。读取动态配套文件时只需提交同一 `server`、技能 `uri` 和目录内的 `file_uri`。Agena 在结果中保留来源和动态标记。所有已发现的 MCP 技能同时并入 Agena 统一技能库、输入框技能选择器与 `agena.skills` 工具（不再通过 `/` 触发）；固定版本技能的同意记录持久化保存在 SQLite 状态库（动态技能不缓存永久同意），并可通过 REST API（`GET/PUT/DELETE /api/v1/skills/mcp-consents`）及 Web 技能库面板集中管理与撤销。[MCP Skills 规范](https://github.com/modelcontextprotocol/ext-skills/blob/main/specification/beta/skills.mdx)
 
 ### Web 中的 MCP Apps
 
@@ -369,7 +369,7 @@ Agena 默认使用内置的嵌入式 JavaScript 引擎（`rquickjs` / QuickJS-NG
 
 含有 `skills` 注入的模块可以使用 `ctx.skills.registerProvider()` 注册提供者，或用 `ctx.skills.register()` 贡献内联技能。Agena 调用提供者的 `list()` 和 `get()`，传入查询工作区的 `cwd`，并按同一包内的 `rank` 处理重名技能。项目会话的技能选择器和模型工具查询与 Cordis 命令和工具共享模块状态，按会话隔离。技能库的工作区查询启动独立模块，适用于尚未选定会话时的浏览。模型通过 `agena.skills.list` 和 `agena.skills.get` 读取允许模型调用的条目。包内目录可用作技能资源目录，文本资源沿用 `agena.skills.read_resource` 的路径权限。URL 和 opaque 资源基准作为提示交给调用者。内置模块支持 `node:url`（含 `pathToFileURL`、`URLSearchParams`）、`node:path`、`node:buffer`（及全局 `Buffer`）、`node:crypto`（`randomUUID`、`randomBytes`、`createHash`、`timingSafeEqual`）、`node:events`（`EventEmitter`）、`node:util`、`node:assert` / `node:assert/strict`、`node:querystring`、`node:os`（受限静态平台信息）、`node:timers` / `node:timers/promises`、`TextEncoder`/`TextDecoder`、`structuredClone`，以及严格遵循 Agena 安全策略的沙盒化系统模块：受会话路径权限与保护路径约束的 `node:fs` / `node:fs/promises`（包内资源走包目录边界快路径）、受网络权限与 SSRF/DNS 钉扎约束的 `node:http` / `node:https`（及活跃执行期的 `fetch` / `Headers` / `Response`）、受 Agena 进程沙盒约束的 `node:child_process`（`execFile`、`exec`、`spawn`）以及仅暴露白名单环境变量的 `node:process`。
 
-Web 和 TUI 用户可在输入框选择允许用户调用的 Cordis 技能，也可以在项目会话消息正文中直接输入 `/技能名` 触发已启用 DeepSeek 插件声明的允许用户调用技能（同时支持 Cordis 注册技能与包内磁盘 `SKILL.md` 技能；同名时 Cordis 定义优先于磁盘并先选定定义再核对 `user-invocable`）。磁盘技能的解析遵守当前会话的路径读取权限与插件开关。路径片段、URL 与 `//技能名` 不会触发；TUI 句首 `//技能名` 会去掉前导 `/` 并仅将句首视为字面文本，句中其他 `/技能名` 仍正常解析；同一消息同时用芯片选择和 `/技能名` 触发会自动去重。Agena 核对提供插件、技能 ID、内容修订号和会话开关，将说明和资源位置附到模型输入。仅允许用户调用的条目也可通过这条路径使用。已提交的说明随消息保存，重试时沿用同一份内容。编辑排队消息时，Agena 按编辑时刻重新解析和核对保留或新增的技能，移除芯片或 `/技能名` 时也移除其说明。单个技能说明块最多 100,000 字节，同一条消息的技能说明合计最多 200,000 字节。
+Web 和 TUI 用户可在输入框的统一技能选择器中附加允许用户调用的 Cordis 技能（与 Agena 原生标准技能保持完全一致的使用方式，不再在消息正文中通过 `/技能名` 触发）。对于包内磁盘 `SKILL.md` 技能，模型通过 `agena.skills.get` 按需读取并遵守当前会话的路径读取权限与插件开关；对于动态注册的 Cordis 技能与已同意的静态 MCP 技能，Agena 在提交时核对提供插件、技能 ID、内容修订号和会话开关，将说明和资源位置附到模型输入。仅允许用户调用的条目也可通过技能选择器使用。已提交的说明随消息保存，重试时沿用同一份内容。编辑排队消息时，Agena 按编辑时刻重新核对保留或新增的技能附件，移除技能芯片时也同步移除其说明。单个技能说明块最多 100,000 字节，同一条消息的技能说明合计最多 200,000 字节。
 
 同一 Cordis 模块同时提供技能和监听 MCP 状态时，Agena 根据各自的会话权限启动这两项能力。用户授予 MCP 状态权限后，Agena 在下一次查询技能或调用命令时为原模块接上监听。
 

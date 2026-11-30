@@ -1781,9 +1781,6 @@ impl AgenaClient {
             if let Some(command) = params.prompt_command {
                 object.insert("prompt_command".to_string(), serde_json::to_value(command)?);
             }
-            if params.literal_leading_slash {
-                object.insert("literal_leading_slash".into(), serde_json::Value::Bool(true));
-            }
         }
         self.post_json(
             &format!("/api/v1/sessions/{}/messages", params.session_id),

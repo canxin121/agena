@@ -2511,20 +2511,10 @@ impl TuiBackend {
     pub async fn submit_document(
         &self,
         session_id: i64,
-        mut document: agena_domain::ComposerDocument,
+        document: agena_domain::ComposerDocument,
         options: RunOptions,
         prompt_command: Option<agena_api::commands::SessionPromptCommand>,
     ) -> Result<SessionExecutionResource> {
-        let literal_leading_slash = if prompt_command.is_none()
-            && document.text().starts_with("//")
-            && let Some(agena_domain::ComposerNode::Text { text }) = document.0.first_mut()
-            && text.starts_with('/')
-        {
-            text.remove(0);
-            true
-        } else {
-            false
-        };
         let execution = self
             .client()
             .submit_message(agena_api::commands::SubmitRunParams {
@@ -2532,7 +2522,6 @@ impl TuiBackend {
                 options,
                 document,
                 prompt_command,
-                literal_leading_slash,
             })
             .await
             .context("failed to submit user message")?;
@@ -4627,107 +4616,5 @@ mod attachment_localization_tests {
             .await
             .unwrap()
             .unwrap();
-    }
-
-    #[tokio::test]
-    async fn submit_document_marks_escaped_leading_slash_as_literal() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
-        use tokio::time::{Duration, timeout};
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            let mut bodies = Vec::new();
-            for _ in 0..2 {
-                let (mut socket, _) = timeout(Duration::from_secs(10), listener.accept())
-                    .await
-                    .unwrap()
-                    .unwrap();
-                let mut raw = Vec::new();
-                let header_end = loop {
-                    let mut chunk = [0; 1024];
-                    let n = timeout(Duration::from_secs(10), socket.read(&mut chunk))
-                        .await
-                        .unwrap()
-                        .unwrap();
-                    assert!(n > 0);
-                    raw.extend_from_slice(&chunk[..n]);
-                    if let Some(pos) = raw.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
-                        break pos + 4;
-                    }
-                };
-                let headers = std::str::from_utf8(&raw[..header_end]).unwrap();
-                let content_length = headers
-                    .lines()
-                    .find_map(|line| {
-                        let (name, value) = line.split_once(':')?;
-                        name.eq_ignore_ascii_case("content-length")
-                            .then(|| value.trim().parse::<usize>().unwrap())
-                    })
-                    .unwrap_or(0);
-                while raw.len() < header_end + content_length {
-                    let mut chunk = [0; 1024];
-                    let n = timeout(Duration::from_secs(10), socket.read(&mut chunk))
-                        .await
-                        .unwrap()
-                        .unwrap();
-                    assert!(n > 0);
-                    raw.extend_from_slice(&chunk[..n]);
-                }
-                let json: serde_json::Value =
-                    serde_json::from_slice(&raw[header_end..header_end + content_length]).unwrap();
-                bodies.push(json);
-                let reply = serde_json::json!({
-                    "session": {
-                        "id": 7, "parent_id": null, "root_id": 7, "depth": 0,
-                        "workspace_id": 1, "title": "Test", "version": 1,
-                        "relation_kind": "root", "lifecycle_state": "ready",
-                        "state": { "kind": "ready", "data": {} },
-                        "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
-                        "message_count": 0, "child_session_count": 0
-                    },
-                    "parts": [], "part_page": null,
-                    "execution": {
-                        "agent_id": "test", "selected_permission": {},
-                        "effective_permission": {}, "permission_ceiling": {}
-                    },
-                    "usage": { "current_tokens": 0 }
-                })
-                .to_string();
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-                    reply.len(),
-                );
-                socket.write_all(response.as_bytes()).await.unwrap();
-            }
-            bodies
-        });
-
-        let mut backend = TuiBackend::isolated_test_backend(PathBuf::from("/server/workspace"));
-        Arc::get_mut(&mut backend.inner).unwrap().client = AgenaClient::new(endpoint).unwrap();
-        let escaped = agena_domain::ComposerDocument(vec![agena_domain::ComposerNode::Text {
-            text: "//manual-only and /disk-skill".into(),
-        }]);
-        backend
-            .submit_document(7, escaped, RunOptions::default(), None)
-            .await
-            .unwrap();
-        let plain = agena_domain::ComposerDocument(vec![agena_domain::ComposerNode::Text {
-            text: "/manual-only".into(),
-        }]);
-        backend
-            .submit_document(7, plain, RunOptions::default(), None)
-            .await
-            .unwrap();
-
-        let bodies = timeout(Duration::from_secs(10), server)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(bodies[0]["document"][0]["text"], "/manual-only and /disk-skill");
-        assert_eq!(bodies[0]["literal_leading_slash"], true);
-        assert_eq!(bodies[1]["document"][0]["text"], "/manual-only");
-        assert!(bodies[1].get("literal_leading_slash").is_none());
     }
 }

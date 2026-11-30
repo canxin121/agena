@@ -208,9 +208,6 @@ pub struct SubmitRunParams {
     pub document: ComposerDocument,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_command: Option<SessionPromptCommand>,
-    /// The initial slash was escaped in the composer and is literal text.
-    #[serde(default)]
-    pub literal_leading_slash: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

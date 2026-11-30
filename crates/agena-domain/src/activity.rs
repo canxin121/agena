@@ -172,7 +172,7 @@ impl SkillReferenceActivity {
             skill["skill_id"] = serde_json::json!(id);
         }
         let read_guidance = match self.skill_id.as_deref() {
-            Some(id) if id.starts_with("declared-") => {
+            Some(id) if id.starts_with("declared-") || id.starts_with("mcp-") => {
                 "Apply the selected skill using the instructions Agena attached to this message."
             }
             Some(_) => {

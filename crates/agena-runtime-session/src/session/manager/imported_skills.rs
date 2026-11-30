@@ -32,42 +32,13 @@ pub(super) fn has_declared_reference(document: &ComposerDocument) -> bool {
     references(document).next().is_some()
 }
 
-pub(super) fn typed_skill_names(document: &ComposerDocument, literal_leading_slash: bool) -> Vec<String> {
-    let mut seen = BTreeSet::new();
-    let mut names = Vec::new();
-    let mut leading = literal_leading_slash;
-    for node in &document.0 {
-        let ComposerNode::Text { text } = node else {
-            continue;
-        };
-        if text.is_empty() {
-            continue;
-        }
-        let skip = std::mem::take(&mut leading) && text.starts_with('/');
-        for word in text.split_whitespace().skip(usize::from(skip)) {
-            if let Some(name) = word.strip_prefix('/')
-                && name.len() <= 64
-                && name.split('-').all(|segment| {
-                    !segment.is_empty()
-                        && segment.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
-                })
-                && seen.insert(name)
-            {
-                names.push(name.to_owned());
-            }
-        }
-    }
-    names
-}
-
 /// Store the resolved skill bodies with the message so replay uses the same text.
 pub(super) async fn selected_skill_context(
     executor: &ToolExecutor,
     document: &mut ComposerDocument,
     operator: bool,
-    typed_names: &[String],
 ) -> Result<Vec<String>, AppError> {
-    if !has_declared_reference(document) && typed_names.is_empty() {
+    if !has_declared_reference(document) {
         return Ok(Vec::new());
     }
     let unavailable = || {
@@ -93,7 +64,7 @@ pub(super) async fn selected_skill_context(
         .plugin_manager()
         .plugins()
         .iter()
-        .find(|plugin| plugin.key().to_string() == "agena.commands")
+        .find(|plugin| plugin.key().to_string() == SKILLS_PLUGIN)
         .and_then(|plugin| plugin.configured_plugin.settings().get("disabled"))
         .and_then(|value| serde_json::from_value::<Vec<String>>(value.clone()).ok())
         .unwrap_or_default();
@@ -105,7 +76,6 @@ pub(super) async fn selected_skill_context(
             && !disabled_by_name(&skill.name)
     };
     let mut used = BTreeSet::new();
-    let mut selected_names = BTreeSet::new();
     let mut context = Vec::new();
     let mut remaining = MAX_USER_CONTEXT_BYTES;
     for node in &mut document.0 {
@@ -140,7 +110,7 @@ pub(super) async fn selected_skill_context(
             }
             let version = fresh.version(&server).map_err(|_| {
                 AppError::Config(format!(
-                    "Dynamic MCP skill '{skill_name}' cannot be invoked as a slash skill. Read it with mcp.skills.read for per-read approval."
+                    "Dynamic MCP skill '{skill_name}' cannot be attached as a static skill reference. Read it with mcp.skills.read for per-read approval."
                 ))
             })?;
             if reference.content_hash != version {
@@ -176,7 +146,6 @@ pub(super) async fn selected_skill_context(
             if !used.insert(id) {
                 continue;
             }
-            selected_names.insert(reference.name.as_str());
             append_mcp_skill(
                 &skill_name,
                 &server,
@@ -217,76 +186,7 @@ pub(super) async fn selected_skill_context(
         if !used.insert(id) {
             continue;
         }
-        selected_names.insert(skill.name.as_str());
         append_skill(skill, &mut context, &mut remaining)?;
-    }
-    if !typed_names.is_empty() {
-        let files = executor.deepseek_file_skills(typed_names).await;
-        // A Cordis registration takes precedence over a bundled file of the
-        // same name. Select its definition before checking invocation policy.
-        let by_name: BTreeMap<_, _> = files.iter().chain(&provided)
-            .map(|skill| (skill.name.as_str(), skill))
-            .collect();
-        for name in typed_names {
-            if selected_names.contains(name.as_str()) {
-                continue;
-            }
-            if let Some(skill) = by_name.get(name.as_str()) {
-                if user_invocable(skill) {
-                    append_skill(skill, &mut context, &mut remaining)?;
-                }
-                continue;
-            }
-            if disabled_by_name(name) {
-                continue;
-            }
-            if let Some(mcp) = executor.mcp_manager()
-                && let Some((server, listed)) = mcp.find_skill_by_name(name).await
-            {
-                let (peer, fresh) = mcp
-                    .get_live_skill(&server, &listed.uri)
-                    .await
-                    .map_err(|error| {
-                        AppError::Config(format!(
-                            "Failed to load MCP skill '{name}' from '{server}': {}",
-                            error.user_message()
-                        ))
-                    })?;
-                let version = fresh.version(&server).map_err(|_| {
-                    AppError::Config(format!(
-                        "Dynamic MCP skill '{name}' from '{server}' requires per-read approval via mcp.skills.read and cannot be invoked with /{name}."
-                    ))
-                })?;
-                if !mcp.has_skill_consent(&server, &fresh.uri, &version).await {
-                    return Err(AppError::Config(format!(
-                        "MCP skill '{name}' from '{server}' requires version approval before invoking /{name}. Approve this version in the Skills library or via mcp.skills.read."
-                    )));
-                }
-                let read = mcp
-                    .read_live_skill_file(&peer, &fresh, &fresh.uri, None)
-                    .await
-                    .map_err(|error| {
-                        AppError::Config(format!(
-                            "Failed to verify MCP skill '{name}' from '{server}': {}",
-                            error.user_message()
-                        ))
-                    })?;
-                let document = agena_mcp_client::extract_text_resource(&read).map_err(|error| {
-                    AppError::Config(format!(
-                        "Failed to decode MCP skill '{name}' from '{server}': {}",
-                        error.user_message()
-                    ))
-                })?;
-                append_mcp_skill(
-                    name,
-                    &server,
-                    fresh.base_uri(),
-                    &document,
-                    &mut context,
-                    &mut remaining,
-                )?;
-            }
-        }
     }
     Ok(context)
 }
@@ -346,36 +246,4 @@ fn append_skill(
     *remaining -= block.len();
     context.push(block);
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn doc(text: &str) -> ComposerDocument {
-        ComposerDocument(vec![ComposerNode::Text {
-            text: text.to_owned(),
-        }])
-    }
-
-    #[test]
-    fn typed_skill_names_parses_kebab_tokens_and_respects_leading_escape() {
-        assert_eq!(
-            typed_skill_names(
-                &doc("/first check /second-2 /first /usr/bin https://example.test/skip //escaped /Upper /-bad /bad- /two--parts /"),
-                false,
-            ),
-            vec!["first", "second-2"]
-        );
-        assert_eq!(
-            typed_skill_names(&doc("/first and /second"), true),
-            vec!["second"]
-        );
-        assert_eq!(
-            typed_skill_names(&doc("plain /first"), true),
-            vec!["first"]
-        );
-        let long = format!("/{}", "a".repeat(65));
-        assert!(typed_skill_names(&doc(&long), false).is_empty());
-    }
 }

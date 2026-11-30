@@ -17,7 +17,7 @@ use tokio::{sync::oneshot, time::Instant};
 
 use super::*;
 
-pub(super) const RECONNECT_TOOL: &str = "agena.mcp.servers.reconnect";
+pub(super) const RECONNECT_TOOL: &str = "agena.mcp.connections.reconnect";
 
 #[derive(Clone)]
 pub(super) struct ManagedAuthority {

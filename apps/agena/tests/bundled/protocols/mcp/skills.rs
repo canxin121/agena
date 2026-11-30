@@ -365,7 +365,7 @@ async fn answer_skill_read_for(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mcp_skills_unified_catalog_slash_commands_and_durable_version_consent() -> TestResult {
+async fn mcp_skills_unified_catalog_skill_picker_and_durable_version_consent() -> TestResult {
     const SERVER: &str = "catalog";
     let peer = Arc::new(SkillPeer::default());
     let server_state = peer.clone();
@@ -439,11 +439,39 @@ async fn mcp_skills_unified_catalog_slash_commands_and_durable_version_consent()
             ensure!(!detail_before.summary.mcp.as_ref().unwrap().consented);
             assert_eq!(peer.reads.load(Ordering::Relaxed), 0);
 
-            // 3. Invoking /review-checklist before version approval fails closed without remote reads.
-            let unconsented_slash = user.send("/review-checklist check this").await;
+            let mcp_skill_doc = |text: &str, version: &str| {
+                agena_domain::ComposerDocument(vec![
+                    agena_domain::ComposerNode::Text {
+                        text: text.to_owned(),
+                    },
+                    agena_domain::ComposerNode::Activity {
+                        activity: Box::new(agena_domain::ComposerActivity {
+                            id: agena_domain::ActivityId::new(),
+                            payload: agena_domain::ActivityPayload::SkillReference(
+                                agena_domain::SkillReferenceActivity {
+                                    name: "review-checklist".into(),
+                                    description: "Fixture MCP checklist skill".into(),
+                                    content_hash: version.to_owned(),
+                                    source: format!("mcp:{SERVER}"),
+                                    external_agent: None,
+                                    skill_id: Some(mcp_id.clone()),
+                                    aliases: Vec::new(),
+                                },
+                            ),
+                            provenance: agena_domain::ActivityProvenance::default(),
+                        }),
+                    },
+                ])
+            };
+
+            // 3. Attaching the MCP skill via SkillReferenceActivity before version approval
+            //    fails closed without remote reads.
+            let unconsented_ref = user
+                .send_document(mcp_skill_doc("check this", &version_v1), Default::default())
+                .await;
             ensure!(
-                unconsented_slash.is_err(),
-                "unconsented /review-checklist slash command must fail closed"
+                unconsented_ref.is_err(),
+                "unconsented MCP skill reference must fail closed"
             );
             assert_eq!(peer.reads.load(Ordering::Relaxed), 0);
 
@@ -486,18 +514,38 @@ async fn mcp_skills_unified_catalog_slash_commands_and_durable_version_consent()
                 .await?;
             ensure!(resource.content.contains("Fixture checklist supporting text."));
 
-            // 6. Slash command /review-checklist now injects verified MCP skill instructions!
+            // 6. Typing /review-checklist in message text stays ordinary text; attaching
+            //    the consented MCP skill via SkillReferenceActivity injects verified instructions.
             case.model()
                 .expect(
-                    RequestMatch::user_text("/review-checklist verify document")
-                        .and(|req| req.body.to_string().contains("Use the fixture checklist.")),
+                    RequestMatch::user_text("/review-checklist plain text")
+                        .and(|req| !req.body.to_string().contains("<agena_selected_skill>")),
                 )
-                .reply(Reply::text("checklist applied"));
-            user.send("/review-checklist verify document")
+                .reply(Reply::text("ordinary text"));
+            user.send("/review-checklist plain text")
                 .await?
                 .wait_settled()
                 .await?
                 .assert_succeeded()?;
+
+            case.model()
+                .expect(
+                    RequestMatch::user_text("picker selected mcp skill").and(|req| {
+                        let body = req.body.to_string();
+                        body.contains("<agena_selected_skill>")
+                            && body.contains("Skill review-checklist from mcp:")
+                            && body.contains("Use the fixture checklist.")
+                    }),
+                )
+                .reply(Reply::text("checklist applied"));
+            user.send_document(
+                mcp_skill_doc("picker selected mcp skill", &version_v1),
+                Default::default(),
+            )
+            .await?
+            .wait_settled()
+            .await?
+            .assert_succeeded()?;
 
             // 7. Manifest version change automatically invalidates prior consent.
             peer.version_changed.store(true, Ordering::Relaxed);
@@ -512,8 +560,22 @@ async fn mcp_skills_unified_catalog_slash_commands_and_durable_version_consent()
             ensure!(version_v2 != version_v1);
             ensure!(!meta_v2.consented, "version change must invalidate consent");
             ensure!(
-                user.send("/review-checklist after version change").await.is_err(),
-                "slash command must fail closed after version change"
+                user.send_document(
+                    mcp_skill_doc("after version change stale", &version_v1),
+                    Default::default(),
+                )
+                .await
+                .is_err(),
+                "stale MCP skill reference must fail closed after version change"
+            );
+            ensure!(
+                user.send_document(
+                    mcp_skill_doc("after version change unconsented", &version_v2),
+                    Default::default(),
+                )
+                .await
+                .is_err(),
+                "unconsented MCP skill reference must fail closed after version change"
             );
 
             // 8. REST approve & revoke endpoints manage durable consent directly.

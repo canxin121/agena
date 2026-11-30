@@ -722,18 +722,6 @@ impl McpConnectionManager {
             .find(|(server, skill)| agena_skills::mcp_skill_id(server, &skill.uri) == id)
     }
 
-    /// Find a connected MCP skill by its frontmatter `name`.
-    pub async fn find_skill_by_name(&self, name: &str) -> Option<(String, McpSkill)> {
-        let (skills, _) = self.list_all_skills().await;
-        skills.into_iter().find(|(_, skill)| {
-            skill
-                .frontmatter
-                .get("name")
-                .and_then(Value::as_str)
-                .is_some_and(|candidate| candidate == name)
-        })
-    }
-
     /// Load a unified `SkillDetail` for an MCP skill ID.
     /// Never fetches remote `SKILL.md` content unless durable version consent exists for the exact manifest version.
     pub async fn skill_detail_by_id(

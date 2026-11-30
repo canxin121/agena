@@ -1,20 +1,12 @@
-use std::{
-    collections::BTreeSet,
-    io::Read,
-    path::Path,
-    sync::Arc,
-};
+use std::{io::Read, path::Path, sync::Arc};
 
 use agena_domain::{AccessKind, PermissionDecision};
 use agena_plugin_host::{
-    AgentPluginFormat, AgentPluginSkill,
     agent_plugin::{ClaudeAgentMemoryScope, ClaudeAgentOptions},
     agent_plugin_data_path,
     sdk::PluginKey,
 };
-use agena_skills::{
-    MAX_DOCUMENT_BYTES, SkillInvocation, SkillManager, SkillResourceBase, SkillSummary,
-};
+use agena_skills::{MAX_DOCUMENT_BYTES, SkillManager, SkillSummary};
 
 use crate::tool::ToolExecutor;
 
@@ -23,102 +15,6 @@ const MAX_CLAUDE_AGENT_MEMORY_LINES: usize = 200;
 const MAX_CLAUDE_AGENT_MEMORY_BYTES: usize = 25 * 1024;
 
 impl ToolExecutor {
-    pub async fn deepseek_file_skills(&self, names: &[String]) -> Vec<AgentPluginSkill> {
-        if names.is_empty() || self.is_global() {
-            return Vec::new();
-        }
-        let requested = names.iter().cloned().collect::<BTreeSet<_>>();
-        match super::INSTRUCTION_READERS
-            .run({
-                let executor = self.clone();
-                move || executor.read_deepseek_file_skills(&requested)
-            })
-            .await
-        {
-            Ok(skills) => skills,
-            Err(error) => {
-                tracing::warn!(%error, "DeepSeek file skill loader failed");
-                Vec::new()
-            }
-        }
-    }
-
-    fn read_deepseek_file_skills(&self, requested: &BTreeSet<String>) -> Vec<AgentPluginSkill> {
-        let permissions = self.sandbox_permission_snapshot();
-        let allowed = |path: &Path| {
-            let actual = crate::canonicalize_mutation_path(path);
-            matches!(
-                permissions.authorize_path_access(AccessKind::Read, &actual),
-                PermissionDecision::Allow
-            )
-        };
-        let mut skills = Vec::new();
-        for plugin in self.plugin_manager().plugins() {
-            if self.ensure_not_cancelled().is_err() {
-                break;
-            }
-            let key = plugin.key();
-            if !self.plugin_is_enabled(&key) {
-                continue;
-            }
-            let Some(package) = plugin
-                .agent_plugin()
-                .filter(|package| package.format == AgentPluginFormat::DeepSeekHarness)
-            else {
-                continue;
-            };
-            let plugin_id = key.to_string();
-            let version = &plugin.manifest.version;
-            for dir in &package.skill_dirs {
-                if self.ensure_not_cancelled().is_err() {
-                    break;
-                }
-                let Some(dir_name) = dir.file_name().and_then(std::ffi::OsStr::to_str) else {
-                    continue;
-                };
-                if !requested.contains(dir_name) {
-                    continue;
-                }
-                if !dir.starts_with(&package.root)
-                    || dir.canonicalize().ok().as_deref() != Some(dir.as_path())
-                    || !allowed(dir)
-                {
-                    continue;
-                }
-                let skill_path = dir.join("SKILL.md");
-                if !allowed(&skill_path) {
-                    continue;
-                }
-                let Some(document) = read_regular_skill_document(&skill_path) else {
-                    continue;
-                };
-                let Ok(parsed) = agena_skills::parse_document(&document, Some(dir_name)) else {
-                    continue;
-                };
-                if !parsed.diagnostics.is_empty() || parsed.body.trim().is_empty() {
-                    continue;
-                }
-                let Ok(frontmatter) = agena_skills::parse_document_frontmatter(&document) else {
-                    continue;
-                };
-                let Some(invocation) = parse_deepseek_invocation(&frontmatter) else {
-                    continue;
-                };
-                skills.push(AgentPluginSkill {
-                    plugin_id: plugin_id.clone(),
-                    version: version.clone(),
-                    name: parsed.metadata.name,
-                    description: parsed.metadata.description,
-                    instructions: parsed.body,
-                    aliases: parsed.metadata.aliases,
-                    invocation: Some(invocation),
-                    resource_base: Some(SkillResourceBase::Directory { path: dir.clone() }),
-                });
-            }
-        }
-        skills
-    }
-
     pub async fn preload_claude_agent_skills(
         &self,
         plugin: &PluginKey,
@@ -155,11 +51,11 @@ impl ToolExecutor {
             .iter()
             .filter_map(|entry| Some((entry.key(), entry.agent_plugin()?)))
             .collect::<Vec<_>>();
-        let command_settings = active
+        let skill_settings = active
             .iter()
-            .find(|entry| entry.key().to_string() == "agena.commands")
+            .find(|entry| entry.key().to_string() == "agena.skills")
             .map(|entry| entry.configured_plugin().settings());
-        let command_setting = |name: &str| command_settings.as_ref()?.get(name).cloned();
+        let skill_setting = |name: &str| skill_settings.as_ref()?.get(name).cloned();
         let permissions = self.sandbox_permission_snapshot();
         let workspace = self.workspace_root();
         let library = SkillManager::new(
@@ -175,12 +71,12 @@ impl ToolExecutor {
                 .collect(),
         )
         .with_additional_roots(
-            command_setting("additional_roots")
+            skill_setting("additional_roots")
                 .and_then(|value| serde_json::from_value(value).ok())
                 .unwrap_or_default(),
         )
         .with_disabled_names(
-            command_setting("disabled")
+            skill_setting("disabled")
                 .and_then(|value| serde_json::from_value(value).ok())
                 .unwrap_or_default(),
         )
@@ -419,28 +315,4 @@ fn read_regular_skill_document(path: &Path) -> Option<String> {
         return None;
     }
     String::from_utf8(bytes).ok()
-}
-
-fn parse_deepseek_invocation(
-    frontmatter: &serde_json::Map<String, serde_json::Value>,
-) -> Option<SkillInvocation> {
-    if frontmatter.contains_key("userInvocable")
-        || frontmatter.contains_key("disableModelInvocation")
-    {
-        return None;
-    }
-    let user_invocable = match frontmatter.get("user-invocable") {
-        None => true,
-        Some(serde_json::Value::Bool(value)) => *value,
-        Some(_) => return None,
-    };
-    let disable_model = match frontmatter.get("disable-model-invocation") {
-        None => false,
-        Some(serde_json::Value::Bool(value)) => *value,
-        Some(_) => return None,
-    };
-    Some(SkillInvocation {
-        model_invocable: !disable_model,
-        user_invocable,
-    })
 }

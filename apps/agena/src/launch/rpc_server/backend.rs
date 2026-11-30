@@ -242,7 +242,6 @@ impl jsonrpc::AppServerBackend for AgenaAppServerBackend {
                     text: params.prompt,
                 }]),
                 prompt_command: None,
-                literal_leading_slash: false,
             })
             .await
             .map_err(client_backend_error)?;

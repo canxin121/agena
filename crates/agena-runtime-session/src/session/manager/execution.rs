@@ -378,7 +378,6 @@ impl SessionManager {
                                 plugin,
                                 turn: None,
                                 command: request.prompt_command,
-                                literal_leading_slash: request.literal_leading_slash,
                                 snapshots,
                                 wait: request.wait_for_turn,
                                 ingress_author: request.author,

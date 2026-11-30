@@ -542,7 +542,6 @@ impl Application {
         )
         .await?;
         request.prompt_command = params.prompt_command;
-        request.literal_leading_slash = params.literal_leading_slash;
         let outcome = self
             .session_execution_services()?
             .commands

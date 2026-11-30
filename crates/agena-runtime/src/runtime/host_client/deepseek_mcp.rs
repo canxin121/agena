@@ -50,9 +50,9 @@ impl RuntimeHostClient {
         let cleanup_ledger = &runtime.deepseek_mcp_cleanup;
         let tool = match &request {
             DeepSeekMcpManagerRequest::List | DeepSeekMcpManagerRequest::Watch { .. } => {
-                "agena.mcp.servers.status"
+                "agena.mcp.connections.list"
             }
-            DeepSeekMcpManagerRequest::Restart { .. } => "agena.mcp.servers.reconnect",
+            DeepSeekMcpManagerRequest::Restart { .. } => "agena.mcp.connections.reconnect",
             DeepSeekMcpManagerRequest::Probe { .. } => "agena.mcp.connections.test",
         };
         let (snapshot, sessions, executor) = loop {

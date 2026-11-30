@@ -28,7 +28,6 @@ pub(super) struct PendingSubmission {
     pub plugin: Option<PluginSubmission>,
     pub turn: Option<ExecutionView>,
     pub command: Option<SessionPromptCommand>,
-    pub literal_leading_slash: bool,
     pub snapshots: UserMediaSnapshots,
     pub wait: bool,
     pub ingress_author: Option<MessageAuthor>,
@@ -416,10 +415,8 @@ impl SessionManager {
                 context,
                 options,
                 mut message,
-                plugin,
                 turn,
                 snapshots,
-                literal_leading_slash,
                 ingress_author,
                 ingress_origin,
                 send_id,
@@ -448,7 +445,6 @@ impl SessionManager {
                 draft.text = settings.prompt;
                 draft.context.extend(settings.additional_context);
             }
-            let direct_prompt = plugin.is_none() && command.is_none();
             let rendered = match command {
                 Some(command) if draft.text == command.line => {
                     Some(command.render(executor).await?)
@@ -466,24 +462,11 @@ impl SessionManager {
                     .is_some_and(MessageAuthor::is_instance_operator)
                 && message.origin.as_ref().or(ingress_origin.as_ref())
                     .is_some_and(|origin| origin.platform.is_local());
-            use super::super::imported_skills::{selected_skill_context, typed_skill_names};
-            let mut typed = if direct_prompt && operator && !executor.is_global() {
-                typed_skill_names(&document, literal_leading_slash)
-            } else {
-                Vec::new()
-            };
             update_document_text(&mut document, original, text)?;
-            if !typed.is_empty() && text != original {
-                // Hooks may remove a user gesture. Added text has no user
-                // authority to invoke another skill.
-                let retained = typed_skill_names(&document, false);
-                typed.retain(|name| retained.contains(name));
-            }
-            let selected = selected_skill_context(
+            let selected = super::super::imported_skills::selected_skill_context(
                 executor,
                 &mut document,
                 operator,
-                &typed,
             )
             .await?;
             draft.context = bound_context(draft.context, &selected);

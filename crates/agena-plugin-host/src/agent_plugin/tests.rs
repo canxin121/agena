@@ -2283,7 +2283,7 @@ async fn commands_dispatch_through_the_host_command_catalog() {
 }
 
 #[tokio::test]
-async fn claude_prompt_expansion_guards_inline_skill_and_preserves_bound_context() {
+async fn claude_prompt_expansion_guards_commands_and_keeps_skills_native() {
     use agena_plugin_sdk::{CommandHostEffect, CommandInvokeInput, CommandStatus};
 
     let dir = tempfile::tempdir().unwrap();
@@ -2291,8 +2291,13 @@ async fn claude_prompt_expansion_guards_inline_skill_and_preserves_bound_context
     write(&root, CLAUDE_MANIFEST, r#"{"name":"review"}"#);
     write(
         &root,
-        "skills/explain/SKILL.md",
-        "---\nname: explain\ndescription: Explain an item\n---\nExplain $ARGUMENTS using ${CLAUDE_SKILL_DIR}.",
+        "commands/explain.md",
+        "---\ndescription: Explain an item\n---\nExplain $ARGUMENTS using ${CLAUDE_PLUGIN_ROOT}.",
+    );
+    write(
+        &root,
+        "skills/guide/SKILL.md",
+        "---\nname: guide\ndescription: Skill guide\n---\nGuide $ARGUMENTS from ${CLAUDE_SKILL_DIR}.",
     );
     write(
         &root,
@@ -2313,7 +2318,45 @@ async fn claude_prompt_expansion_guards_inline_skill_and_preserves_bound_context
         host.agent_plugin_bin_dirs().collect::<Vec<_>>(),
         [&root.join("bin")]
     );
+    // Only explicit commands/ register as slash commands; skills/ stay in Agena's native skill library.
     assert_eq!(host.command_catalog().len(), 1);
+    assert_eq!(host.command_catalog()[0].command.id, "explain");
+    assert_eq!(
+        host.agent_plugin_skill_dirs(),
+        [root.join("skills/guide"), root.join("skills/model-only")]
+    );
+    let plugin = host
+        .plugins()
+        .iter()
+        .find(|entry| entry.key().to_string() == "vendor.review")
+        .unwrap();
+    let skill_prompt = plugin
+        .agent_plugin()
+        .unwrap()
+        .prepare_claude_skill_prompt(
+            &plugin.key(),
+            &root.join("skills/guide"),
+            "---\nname: guide\ndescription: Skill guide\n---\nGuide $ARGUMENTS from ${CLAUDE_SKILL_DIR}.",
+            &CommandInvokeInput {
+                command_id: String::new(),
+                input: json!({"args":"topic"}),
+                session_id: Some(19),
+                call_id: None,
+                workspace_root: Some(root.display().to_string()),
+                slash: None,
+                raw: String::new(),
+                prompt_context: String::new(),
+                cordis_attachments: None,
+            },
+        )
+        .unwrap()
+        .unwrap()
+        .finish(Default::default())
+        .unwrap();
+    assert_eq!(
+        skill_prompt,
+        format!("Guide topic from {}.", root.join("skills/guide").display())
+    );
     let input = |args: &str| CommandInvokeInput {
         command_id: "explain".into(),
         input: json!({"args":args}),
@@ -2344,13 +2387,36 @@ async fn claude_prompt_expansion_guards_inline_skill_and_preserves_bound_context
         [CommandHostEffect::InsertPrompt {
             prompt: format!(
                 "Explain scope using {}.\n\nFollow the project checklist.",
-                root.join("skills/explain").display()
+                root.display()
             ),
         }]
     );
     assert_eq!(
         *probe.calls.lock().unwrap(),
         [(Some(19), None), (Some(19), None)]
+    );
+}
+
+#[test]
+fn codex_onboarding_skill_registers_in_skill_dirs_not_slash_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    write(
+        &root,
+        CODEX_MANIFEST,
+        r#"{"name":"onboard","version":"1.0.0","onboardingSkill":"./guides/onboarding/SKILL.md"}"#,
+    );
+    write(
+        &root,
+        "guides/onboarding/SKILL.md",
+        "---\nname: onboarding\ndescription: First run guide\n---\nWalk through setup.",
+    );
+    let package = load_agent_plugin(&root).unwrap();
+    assert_eq!(package.skill_dirs, [root.join("guides/onboarding")]);
+    assert!(
+        package.commands.is_empty(),
+        "onboardingSkill must stay a native skill, not a slash command (found {} commands)",
+        package.commands.len()
     );
 }
 

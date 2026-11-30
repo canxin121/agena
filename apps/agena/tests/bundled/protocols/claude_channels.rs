@@ -106,21 +106,30 @@ async fn imported_claude_channel_resolves_plugin_selector_and_requires_process_s
             ensure!(options.iter().any(|option| option["key"] == "credential"
                 && option["sensitive"] == true
                 && option["configured"] == false));
-            let configured = owner
-                .client()
-                .invoke_plugin_command(PLUGIN, "configure", json!({}), Some(owner.id()), None, "")
-                .await?
-                .result;
             ensure!(
-                configured.status == agena_plugin_sdk::CommandStatus::Succeeded,
-                "{configured:?}"
+                owner
+                    .client()
+                    .invoke_plugin_command(PLUGIN, "configure", json!({}), Some(owner.id()), None, "")
+                    .await
+                    .is_err(),
+                "Claude plugin skills must stay in the native skill library, not slash commands"
             );
-            let [agena_plugin_sdk::CommandHostEffect::InsertPrompt { prompt }] =
-                configured.effects.as_slice()
-            else {
-                anyhow::bail!("expected one shell-expanded configure effect: {configured:?}");
-            };
-            let directory = prompt
+            let configure_skill = owner
+                .client()
+                .list_session_skills(owner.id())
+                .await?
+                .skills
+                .into_iter()
+                .find(|skill| skill.name == "configure")
+                .context("missing imported Claude configure skill")?;
+            let skill_output = owner
+                .call_tool("agena.skills.get", json!({"id": configure_skill.id}))
+                .await?;
+            skill_output.assert_succeeded()?;
+            let document = skill_output.data()?["document"]
+                .as_str()
+                .context("rendered skill document")?;
+            let directory = document
                 .trim()
                 .strip_prefix("Channel configuration directory is ")
                 .context("channel config directory in skill output")?;

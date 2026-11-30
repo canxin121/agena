@@ -306,7 +306,7 @@ async fn imported_cordis_provider_projects_installed_skills_and_assets() -> Test
                 other.id(),
                 serde_json::from_value(json!({
                     "path":{"workspace":"readwrite","external":"readwrite"},
-                    "tools":{"default":"allow","names":{"agena.mcp.servers.status":"deny","mcp.servers.status":"deny"}},
+                    "tools":{"default":"allow","names":{"agena.mcp.connections.list":"deny","mcp.connections.list":"deny"}},
                 }))?,
             ).await?;
             ensure!(session_skill(&other, "provider-demo").await?.revision == initial.revision);
@@ -605,8 +605,7 @@ export function apply(ctx) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn imported_deepseek_slash_skills_resolve_cordis_and_disk_with_permissions_and_escaping()
--> TestResult {
+async fn imported_deepseek_skills_use_native_skill_picker_not_slash_text() -> TestResult {
     fn turn_text<'a>(full: &'a str, marker: &str) -> anyhow::Result<&'a str> {
         let index = full
             .rfind(marker)
@@ -639,104 +638,55 @@ async fn imported_deepseek_slash_skills_resolve_cordis_and_disk_with_permissions
                 "{disk_skill:?}"
             );
 
-            // 1. Normal message resolves Cordis + bundled disk skills, respects
-            //    user-invocable, Cordis precedence over disk, and ignores paths/escapes.
+            // 1. Typing /skill-name in message text does NOT trigger any plugin skill;
+            //    imported skills use Agena's native skill picker and agena.skills.get.
             case.model()
-                .expect(RequestMatch::user_text("resolve all slash cases"))
+                .expect(RequestMatch::user_text("plain slash text"))
                 .check(|request| {
                     let full = request.user_text();
-                    let text = turn_text(&full, "resolve all slash cases")?;
-                    ensure!(text.contains("Manual skill edition 0"), "{text}");
-                    ensure!(text.contains("Follow bundled disk instructions."), "{text}");
-                    ensure!(
-                        text.contains("Resolve relative resource paths against")
-                            && text.contains("bundled/skills/disk-skill"),
-                        "{text}"
-                    );
-                    ensure!(text.contains("Cordis override body"), "{text}");
+                    let text = turn_text(&full, "plain slash text")?;
+                    ensure!(!text.contains("Manual skill edition"), "{text}");
+                    ensure!(!text.contains("Follow bundled disk instructions."), "{text}");
+                    ensure!(!text.contains("Cordis override body"), "{text}");
                     ensure!(!text.contains("Model skill instructions"), "{text}");
-                    ensure!(!text.contains("Never invoke disk-hidden"), "{text}");
-                    ensure!(!text.contains("Shadowed disk override body"), "{text}");
-                    ensure!(!text.contains("Shadowed disk fallback"), "{text}");
-                    ensure!(!text.contains("Cordis hidden override"), "{text}");
                     Ok(())
                 })
-                .reply(Reply::text("resolved slash skills"));
-            user.send(
-                "resolve all slash cases /manual-only /disk-skill /override-allow /model-only /disk-hidden /override-deny /usr/bin https://example.test/manual-only //manual-only",
-            )
-            .await?
-            .wait_settled()
-            .await?
-            .assert_assistant_text("resolved slash skills")?;
+                .reply(Reply::text("treated as ordinary text"));
+            user.send("plain slash text /manual-only /disk-skill /override-allow /model-only")
+                .await?
+                .wait_settled()
+                .await?
+                .assert_assistant_text("treated as ordinary text")?;
 
-            // 2. Selecting a Cordis skill chip and typing its /name deduplicates.
+            // 2. Selecting a Cordis skill via the Skill picker attaches its verified instructions
+            //    and deduplicates repeated chips; bundled disk skills are read via agena.skills.get.
             let manual = session_skill(&user, "manual-only").await?;
+            let mut duplicate_doc = selected("picker selected manual", &manual, SLASH_PLUGIN);
+            let second_chip = selected("ignored", &manual, SLASH_PLUGIN).0.pop().unwrap();
+            duplicate_doc.0.push(second_chip);
             case.model()
-                .expect(RequestMatch::user_text("dedup chip and typed"))
+                .expect(RequestMatch::user_text("picker selected manual"))
                 .check(|request| {
                     let full = request.user_text();
-                    let text = turn_text(&full, "dedup chip and typed")?;
+                    let text = turn_text(&full, "picker selected manual")?;
                     ensure!(text.matches("Manual skill edition 0").count() == 1, "{text}");
                     Ok(())
                 })
                 .reply(Reply::text("deduplicated"));
-            user.send_document(
-                selected("dedup chip and typed /manual-only /manual-only", &manual, SLASH_PLUGIN),
-                Default::default(),
-            )
-            .await?
-            .wait_settled()
-            .await?
-            .assert_assistant_text("deduplicated")?;
+            user.send_document(duplicate_doc, Default::default())
+                .await?
+                .wait_settled()
+                .await?
+                .assert_assistant_text("deduplicated")?;
 
-            // 3. TUI // leading-slash escape (literal_leading_slash: true) suppresses
-            //    only the leading token while still resolving later /tokens; literal //
-            //    (Web) is also ignored.
-            case.model()
-                .expect(RequestMatch::user_text("and /disk-skill escaped"))
-                .check(|request| {
-                    let full = request.user_text();
-                    let text = turn_text(&full, "/manual-only and /disk-skill escaped")?;
-                    ensure!(!text.contains("Manual skill edition"), "{text}");
-                    ensure!(text.contains("Follow bundled disk instructions."), "{text}");
-                    Ok(())
-                })
-                .reply(Reply::text("escaped leading"));
-            let response = user
-                .client()
-                .submit_message(agena_api::commands::SubmitRunParams {
-                    session_id: user.id(),
-                    options: Default::default(),
-                    document: ComposerDocument(vec![ComposerNode::Text {
-                        text: "/manual-only and /disk-skill escaped".into(),
-                    }]),
-                    prompt_command: None,
-                    literal_leading_slash: true,
-                })
+            let disk_get = user
+                .call_tool("agena.skills.get", json!({"id": disk_skill.id}))
                 .await?;
-            user.attach_run(response.receipt.context("receipt")?)
-                .wait_settled()
-                .await?
-                .assert_assistant_text("escaped leading")?;
+            disk_get.assert_succeeded()?;
+            disk_get.assert_text_contains("Follow bundled disk instructions.")?;
 
-            case.model()
-                .expect(RequestMatch::user_text("//disk-skill literal"))
-                .check(|request| {
-                    let full = request.user_text();
-                    let text = turn_text(&full, "//disk-skill literal")?;
-                    ensure!(!text.contains("Follow bundled disk instructions."), "{text}");
-                    Ok(())
-                })
-                .reply(Reply::text("double slash literal"));
-            user.send("//disk-skill literal")
-                .await?
-                .wait_settled()
-                .await?
-                .assert_assistant_text("double slash literal")?;
-
-            // 4. Session path permission denies external plugin disk skill while
-            //    keeping in-process Cordis skill; disabling the plugin blocks both.
+            // 3. Session path permission denies external plugin disk skill reads via agena.skills.get,
+            //    while disabling the plugin blocks attaching its Cordis skills.
             user.client()
                 .set_session_permission(
                     user.id(),
@@ -746,21 +696,13 @@ async fn imported_deepseek_slash_skills_resolve_cordis_and_disk_with_permissions
                     }))?,
                 )
                 .await?;
-            case.model()
-                .expect(RequestMatch::user_text("external read denied"))
-                .check(|request| {
-                    let full = request.user_text();
-                    let text = turn_text(&full, "external read denied")?;
-                    ensure!(text.contains("Manual skill edition 0"), "{text}");
-                    ensure!(!text.contains("Follow bundled disk instructions."), "{text}");
-                    Ok(())
-                })
-                .reply(Reply::text("path denied"));
-            user.send("external read denied /manual-only /disk-skill")
-                .await?
-                .wait_settled()
-                .await?
-                .assert_assistant_text("path denied")?;
+            let denied_disk = user
+                .call_tool("agena.skills.get", json!({"id": disk_skill.id}))
+                .await?;
+            ensure!(
+                denied_disk.assert_succeeded().is_err(),
+                "external read denial must block disk skill"
+            );
 
             user.client()
                 .set_session_permission(
@@ -772,29 +714,27 @@ async fn imported_deepseek_slash_skills_resolve_cordis_and_disk_with_permissions
                     }))?,
                 )
                 .await?;
-            case.model()
-                .expect(RequestMatch::user_text("plugin disabled"))
-                .check(|request| {
-                    let full = request.user_text();
-                    let text = turn_text(&full, "plugin disabled")?;
-                    ensure!(!text.contains("Manual skill edition"), "{text}");
-                    ensure!(!text.contains("Follow bundled disk instructions."), "{text}");
-                    Ok(())
-                })
-                .reply(Reply::text("plugin disabled"));
-            user.send("plugin disabled /manual-only /disk-skill")
-                .await?
-                .wait_settled()
-                .await?
-                .assert_assistant_text("plugin disabled")?;
+            ensure!(
+                user.send_document(
+                    selected("plugin disabled", &manual, SLASH_PLUGIN),
+                    Default::default(),
+                )
+                .await
+                .is_err(),
+                "disabled plugin skill reference must be rejected"
+            );
 
             super::super::super::allow_permissions(&user).await?;
 
-            // 5. Queue editing re-resolves typed /skills at edit time and clears
-            //    removed /skills.
+            // 4. Queue editing re-resolves selected skill chips at edit time and clears removed chips.
             let client = user.client();
             client.set_message_queue_paused(user.id(), true).await?;
-            let cleared = user.send("queued drop /manual-only /disk-skill").await?;
+            let cleared = user
+                .send_document(
+                    selected("queued drop chip", &manual, SLASH_PLUGIN),
+                    Default::default(),
+                )
+                .await?;
             let added = user.send("queued add plain").await?;
             let cleared_id = cleared.receipt().execution_id.into();
             let added_id = added.receipt().execution_id.into();
@@ -808,6 +748,7 @@ async fn imported_deepseek_slash_skills_resolve_cordis_and_disk_with_permissions
                 .revision;
 
             command_text_for(&user, SLASH_PLUGIN, "advance", "1").await?;
+            let manual_v1 = session_skill(&user, "manual-only").await?;
             client
                 .edit_queued_message(
                     user.id(),
@@ -823,9 +764,7 @@ async fn imported_deepseek_slash_skills_resolve_cordis_and_disk_with_permissions
                     user.id(),
                     added_id,
                     added_rev,
-                    ComposerDocument(vec![ComposerNode::Text {
-                        text: "queued edit added /manual-only /disk-skill //override-allow".into(),
-                    }]),
+                    selected("queued edit added chip", &manual_v1, SLASH_PLUGIN),
                 )
                 .await?;
             command_text_for(&user, SLASH_PLUGIN, "advance", "2").await?;
@@ -837,20 +776,17 @@ async fn imported_deepseek_slash_skills_resolve_cordis_and_disk_with_permissions
                     let full = request.user_text();
                     let text = turn_text(&full, "queued edit cleared skills")?;
                     ensure!(!text.contains("Manual skill edition"), "{text}");
-                    ensure!(!text.contains("Follow bundled disk instructions."), "{text}");
                     Ok(())
                 })
                 .reply(Reply::text("cleared ok"));
             case.model()
-                .expect(RequestMatch::user_text("queued edit added"))
+                .expect(RequestMatch::user_text("queued edit added chip"))
                 .after(&first)
                 .check(|request| {
                     let full = request.user_text();
-                    let text = turn_text(&full, "queued edit added")?;
+                    let text = turn_text(&full, "queued edit added chip")?;
                     ensure!(text.contains("Manual skill edition 1"), "{text}");
                     ensure!(!text.contains("Manual skill edition 2"), "{text}");
-                    ensure!(text.contains("Follow bundled disk instructions."), "{text}");
-                    ensure!(!text.contains("Cordis override body"), "{text}");
                     Ok(())
                 })
                 .reply(Reply::text("added ok"));

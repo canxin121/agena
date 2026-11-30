@@ -2296,7 +2296,6 @@ impl AgenaCli {
                     text: prompt.to_owned(),
                 }]),
                 prompt_command: None,
-                literal_leading_slash: false,
             })
             .await
             .map_err(|error| client_error("failed to submit run through server", error))?;

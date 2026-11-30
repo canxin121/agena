@@ -801,7 +801,6 @@ pub async fn submit_message(
                 document: request.document,
                 options: request.run.options,
                 prompt_command: request.prompt_command,
-                literal_leading_slash: request.literal_leading_slash,
             })
             .await?,
     ))

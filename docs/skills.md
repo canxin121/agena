@@ -100,8 +100,10 @@ the name-based setting.
 The Skills attachment picker lists enabled, valid, user-invocable packages for
 the selected workspace and omits shadowed copies. Each attachment carries the
 exact package ID and revision. The model reads the instructions on demand with
-`agena.skills.get`. For an explicitly selected Cordis skill, Agena resolves the
-exact revision in the session and saves its instructions with the message.
+`agena.skills.get`. For an explicitly selected Cordis or consented static MCP
+skill, Agena resolves the exact revision in the session and saves its
+instructions with the message. Plugin skills from Claude, Codex, DeepSeek
+Cordis, and MCP use this same native skill flow rather than `/` slash triggers.
 Plugin command references carry the command name, source, and content hash.
 
 Move `additional_roots` and `disabled` to `plugins.list["agena.skills"].settings`

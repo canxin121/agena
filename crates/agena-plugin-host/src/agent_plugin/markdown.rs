@@ -128,7 +128,7 @@ pub(super) fn discover(
         diagnostics,
         hooks,
     };
-    let mut commands = match format {
+    let commands = match format {
         AgentPluginFormat::ClaudeCode | AgentPluginFormat::Codex => reader.commands(
             manifest.document.get("commands"),
             format == AgentPluginFormat::ClaudeCode,
@@ -142,24 +142,6 @@ pub(super) fn discover(
         ),
         AgentPluginFormat::DeepSeekHarness => Vec::new(),
     };
-    let openai = match format {
-        AgentPluginFormat::Codex => Some(&manifest.document),
-        AgentPluginFormat::AgentPluginsV1 => manifest
-            .document
-            .get("extensions")
-            .and_then(|extensions| extensions.get("com.openai"))
-            .and_then(Value::as_object)
-            .or(manifest.codex_overlay.as_ref()),
-        _ => None,
-    };
-    if let Some(onboarding) = openai.and_then(|metadata| metadata.get("onboardingSkill")) {
-        match reader.onboarding(onboarding, &commands) {
-            Ok(command) => commands.push(command),
-            Err(error) => reader
-                .diagnostics
-                .push(format!("Codex onboardingSkill: {error}")),
-        }
-    }
     let mut roles = Vec::new();
     if format == AgentPluginFormat::ClaudeCode {
         for (key, folder, style) in [
@@ -177,13 +159,12 @@ pub(super) fn discover(
     Components { commands, roles }
 }
 
-pub(super) fn discover_claude_skills(
+pub(super) fn discover_claude_skill_hooks(
     root: &Path,
     directories: &[PathBuf],
     hooks: &mut HookSet,
     diagnostics: &mut Vec<String>,
-) -> Vec<ImportedCommand> {
-    let mut commands = Vec::new();
+) {
     for directory in directories {
         let document = directory.join("SKILL.md");
         let Ok(relative) = document.strip_prefix(root) else {
@@ -196,40 +177,14 @@ pub(super) fn discover_claude_skills(
         let Ok(text) = std::str::from_utf8(&bytes) else {
             continue;
         };
-        let Ok((metadata, body)) = parse_frontmatter(text, &source) else {
+        let Ok((metadata, _body)) = parse_frontmatter(text, &source) else {
             continue;
         };
         let scope = HookScope::Skill(directory.clone());
         if let Some(declaration) = metadata.get("hooks") {
-            hooks.add_scoped(root, scope.clone(), &source, declaration, diagnostics);
+            hooks.add_scoped(root, scope, &source, declaration, diagnostics);
         }
-        if metadata["user-invocable"].as_bool() == Some(false) {
-            continue;
-        }
-        let default_name = directory
-            .file_name()
-            .and_then(std::ffi::OsStr::to_str)
-            .unwrap_or_default();
-        let name = metadata["name"].as_str().unwrap_or(default_name);
-        let text = |key| metadata[key].as_str().map(ToOwned::to_owned);
-        commands.push(ImportedCommand {
-            name: command_id(name),
-            source: source.into_owned(),
-            description: text("description"),
-            usage: text("argument-hint"),
-            body: body.to_owned(),
-            claude: Some(ClaudeMarkdown::new(&metadata)),
-            execution: if metadata["context"].as_str() == Some("fork") {
-                CommandExecution::Fork {
-                    agent: text("agent"),
-                }
-            } else {
-                CommandExecution::Prompt
-            },
-            scope,
-        });
     }
-    commands
 }
 
 pub(super) fn prepare_model_skill(
@@ -295,39 +250,6 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
-    fn onboarding(
-        &mut self,
-        value: &Value,
-        commands: &[ImportedCommand],
-    ) -> Result<ImportedCommand, String> {
-        let path = value.as_str().ok_or("expected a local SKILL.md path")?;
-        if Path::new(path)
-            .file_name()
-            .and_then(std::ffi::OsStr::to_str)
-            != Some("SKILL.md")
-        {
-            return Err("expected a local SKILL.md path".into());
-        }
-        let document = self.read_manifest_doc(path)?;
-        let name = ["onboarding", "plugin-onboarding"]
-            .into_iter()
-            .find(|name| !commands.iter().any(|command| command.name == *name))
-            .ok_or("onboarding and plugin-onboarding are already used by commands")?
-            .to_owned();
-        let description = document.field("description").map(ToOwned::to_owned);
-        let usage = document.field("argument-hint").map(ToOwned::to_owned);
-        Ok(ImportedCommand {
-            scope: HookScope::Command(name.clone()),
-            name,
-            source: document.source,
-            description,
-            usage,
-            body: document.body,
-            claude: None,
-            execution: CommandExecution::Prompt,
-        })
-    }
-
     fn commands(&mut self, value: Option<&Value>, claude: bool) -> Vec<ImportedCommand> {
         let mut commands = BTreeMap::new();
         let mut add = |reader: &mut Reader<'_>, document: Document, entry: Option<&Value>| {

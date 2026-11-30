@@ -41,7 +41,7 @@ fn session_upload_response_and_download_bind_the_original_bytes() {
     let uploaded = store_uploaded_file(
         None,
         Some(43),
-        uploads.clone(),
+        Some(uploads.clone()),
         WorkspaceFileUploadRequest {
             filename: "photo.png".into(),
             mime: Some("image/png".into()),
@@ -71,7 +71,7 @@ fn session_upload_response_and_download_bind_the_original_bytes() {
     let long = store_uploaded_file(
         None,
         Some(43),
-        uploads,
+        Some(uploads),
         WorkspaceFileUploadRequest {
             filename: long_name.clone(),
             mime: Some("image/png".into()),

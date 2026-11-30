@@ -35,7 +35,9 @@ use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use crate::part::{ShellMonitorPatternKind, ShellWatchNotifications, ShellWatchPolicy};
-use crate::process_output::{OutputCursor, select_events, text_budget};
+use crate::process_output::{
+    OutputCursor, render_notification_tail, select_events, select_tail_events, text_budget,
+};
 use agena_domain::{ProcessEvent, ProcessStatus, ProcessStream, ProcessSummary};
 use agena_process::ManagedChild;
 #[path = "monitor/watch.rs"]
@@ -130,6 +132,174 @@ pub struct MonitorRead {
     pub completion_reason: Option<String>,
 }
 
+/// Reason a `shell.wait` call resumed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellWakeReason {
+    Exited,
+    Timeout,
+    UserInput,
+}
+
+impl ShellWakeReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Exited => "exited",
+            Self::Timeout => "timeout",
+            Self::UserInput => "user_input",
+        }
+    }
+}
+
+/// Snapshot returned when `shell.wait` resumes on a background process.
+#[derive(Debug, Clone)]
+pub struct MonitorWaitSnapshot {
+    pub read: MonitorRead,
+    pub wake_reason: ShellWakeReason,
+    pub waited_ms: u64,
+    pub elapsed_ms: u64,
+    pub idle_ms: u64,
+    pub omitted_events: usize,
+    pub total_unread_events: usize,
+}
+
+/// Active waiter registration for a background process.
+///
+/// While alive, suppresses duplicate asynchronous `system_notification`
+/// completion delivery if the process finishes and this waiter delivers the
+/// terminal result directly to the caller. If dropped without delivering a
+/// terminal result (for example on tool cancellation), replays the suppressed
+/// completion notification once no waiters remain.
+pub struct MonitorWaitHandle {
+    state: Arc<MonitorState>,
+    finished_rx: tokio::sync::watch::Receiver<bool>,
+    delivered_terminal: bool,
+}
+
+impl std::fmt::Debug for MonitorWaitHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MonitorWaitHandle")
+            .field("monitor_id", &self.state.monitor_id)
+            .field("delivered_terminal", &self.delivered_terminal)
+            .finish()
+    }
+}
+
+impl MonitorWaitHandle {
+    /// Wait asynchronously until the process reaches a terminal state.
+    pub async fn wait_exited(&mut self) {
+        let _ = self.finished_rx.wait_for(|done| *done).await;
+    }
+
+    /// Collect the current status and bounded tail of unread events, advancing
+    /// the automatic cursor to the latest sequence.
+    pub fn collect_snapshot(
+        &mut self,
+        requested_wake: ShellWakeReason,
+        max_output_bytes: Option<u32>,
+        waited_ms: u64,
+    ) -> MonitorWaitSnapshot {
+        let mut inner = self
+            .state
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let global_last = self.state.last_seq.load(Ordering::Acquire);
+        let slice = select_tail_events(
+            inner.buffer.iter(),
+            inner.cursor,
+            global_last,
+            text_budget(max_output_bytes, false),
+            true,
+        );
+        inner.cursor = slice.cursor;
+        let status = inner.status;
+        let exit_code = inner.exit_code;
+        let completion_reason = inner.completion_reason.clone();
+        let ended_at_ms = inner.ended_at_ms;
+        if status != ProcessStatus::Running {
+            inner.completion_delivered = true;
+            self.delivered_terminal = true;
+        }
+        drop(inner);
+
+        let now_ms = Utc::now().timestamp_millis();
+        let elapsed_ms = ended_at_ms
+            .unwrap_or(now_ms)
+            .saturating_sub(self.state.started_at_ms)
+            .max(0) as u64;
+        let idle_ms = self
+            .state
+            .last_activity
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .elapsed()
+            .as_millis() as u64;
+        let wake_reason = if status != ProcessStatus::Running {
+            ShellWakeReason::Exited
+        } else {
+            requested_wake
+        };
+        let ready = self
+            .state
+            .watch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .ready;
+        MonitorWaitSnapshot {
+            read: MonitorRead {
+                monitor_id: self.state.monitor_id.clone(),
+                output_resource: self
+                    .state
+                    .launch
+                    .output
+                    .as_ref()
+                    .map(crate::tool::ToolOutputStreams::reference),
+                status,
+                ready,
+                events: slice.events,
+                last_seq: slice.cursor.seq,
+                next_event_offset: slice.cursor.offset,
+                has_more: false,
+                dropped_lines: self.state.dropped_lines.load(Ordering::Acquire),
+                exit_code,
+                completion_reason,
+            },
+            wake_reason,
+            waited_ms,
+            elapsed_ms,
+            idle_ms,
+            omitted_events: slice.omitted_events,
+            total_unread_events: slice.total_unread_events,
+        }
+    }
+}
+
+impl Drop for MonitorWaitHandle {
+    fn drop(&mut self) {
+        let replay_summary = {
+            let mut inner = self
+                .state
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            inner.active_waiters = inner.active_waiters.saturating_sub(1);
+            if inner.active_waiters == 0
+                && inner.status != ProcessStatus::Running
+                && inner.completion_suppressed
+                && !inner.completion_delivered
+            {
+                inner.completion_suppressed = false;
+                true
+            } else {
+                false
+            }
+        };
+        if replay_summary && let Some(listener) = self.state.listener.as_ref() {
+            listener.on_finished_with_notification(&self.state.snapshot(), true);
+        }
+    }
+}
+
 /// Outcome of a `start` action.
 #[derive(Debug, Clone)]
 pub struct MonitorStart {
@@ -159,6 +329,13 @@ pub trait MonitorListener: Send + Sync + std::fmt::Debug {
     /// forwards these as per-event `system_notification` parts.
     fn on_event(&self, event: &ProcessEvent, summary: &ProcessSummary) {}
     fn on_finished(&self, summary: &ProcessSummary) {}
+    /// Called when a process reaches a terminal state. `notify` is false when
+    /// an active `shell.wait` suppressed duplicate asynchronous session
+    /// notification delivery; activity registries still observe the transition.
+    fn on_finished_with_notification(&self, summary: &ProcessSummary, notify: bool) {
+        let _ = notify;
+        self.on_finished(summary);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -269,6 +446,14 @@ pub trait MonitorService: Send + Sync + std::fmt::Debug {
             }
         }
     }
+    fn wait_handle(&self, _id: &str) -> Result<MonitorWaitHandle, MonitorError> {
+        Err(MonitorError::Invalid(
+            "async process wait is unavailable in this runtime".into(),
+        ))
+    }
+    fn recent_output_tail(&self, _id: &str, _max_bytes: usize) -> Option<String> {
+        None
+    }
     fn stop(&self, monitor_id: &str) -> Result<MonitorStopOutcome, MonitorError>;
 }
 
@@ -291,6 +476,7 @@ struct MonitorState {
     dropped_lines: AtomicU64,
     inner: Mutex<MonitorInner>,
     changed: Condvar,
+    finished_tx: tokio::sync::watch::Sender<bool>,
     /// Optional observer notified on start/finish transitions.
     listener: Option<Arc<dyn MonitorListener>>,
 }
@@ -299,6 +485,9 @@ struct MonitorState {
 struct MonitorInner {
     spawned: bool,
     ending: bool,
+    active_waiters: usize,
+    completion_suppressed: bool,
+    completion_delivered: bool,
     cursor: OutputCursor,
     buffer: VecDeque<ProcessEvent>,
     buffered_bytes: usize,
@@ -505,6 +694,7 @@ impl MonitorService for MonitorRegistry {
 
         let handle = self.require_handle()?;
         let (abort_tx, abort_rx) = tokio::sync::oneshot::channel::<()>();
+        let (finished_tx, _finished_rx) = tokio::sync::watch::channel(false);
 
         let started_at_ms = Utc::now().timestamp_millis();
         let process_id = params
@@ -533,6 +723,9 @@ impl MonitorService for MonitorRegistry {
             inner: Mutex::new(MonitorInner {
                 spawned: false,
                 ending: false,
+                active_waiters: 0,
+                completion_suppressed: false,
+                completion_delivered: false,
                 cursor: OutputCursor::default(),
                 buffer: VecDeque::with_capacity(capacity.min(256)),
                 buffered_bytes: 0,
@@ -544,6 +737,7 @@ impl MonitorService for MonitorRegistry {
                 worker: None,
             }),
             changed: Condvar::new(),
+            finished_tx,
             listener: self.listener.clone(),
         });
 
@@ -708,6 +902,34 @@ impl MonitorService for MonitorRegistry {
             }
         }
         Ok(state.snapshot())
+    }
+
+    fn wait_handle(&self, id: &str) -> Result<MonitorWaitHandle, MonitorError> {
+        let state = self
+            .lookup(id)
+            .ok_or_else(|| MonitorError::NotFound(id.into()))?;
+        let finished_rx = {
+            let mut inner = state
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            inner.active_waiters = inner.active_waiters.saturating_add(1);
+            state.finished_tx.subscribe()
+        };
+        Ok(MonitorWaitHandle {
+            state,
+            finished_rx,
+            delivered_terminal: false,
+        })
+    }
+
+    fn recent_output_tail(&self, id: &str, max_bytes: usize) -> Option<String> {
+        let state = self.lookup(id)?;
+        let inner = state
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        render_notification_tail(inner.buffer.iter(), max_bytes)
     }
 
     fn read_output_cancellable(
@@ -1256,7 +1478,7 @@ async fn run_monitor(
             _ => {}
         }
     }
-    {
+    let suppress_notification = {
         let mut inner = state.inner.lock().unwrap();
         inner.status = final_status;
         inner.exit_code = final_exit_code;
@@ -1264,13 +1486,20 @@ async fn run_monitor(
         inner.ended_at_ms = Some(Utc::now().timestamp_millis());
         inner.abort = None;
         inner.worker = None;
-    }
+        if inner.active_waiters > 0 {
+            inner.completion_suppressed = true;
+            true
+        } else {
+            false
+        }
+    };
+    let _ = state.finished_tx.send(true);
     if let Some(output) = &state.launch.output {
         output.finish_activity(&state.snapshot()).await;
     }
     state.changed.notify_all();
     if let Some(listener) = state.listener.as_ref() {
-        listener.on_finished(&state.snapshot());
+        listener.on_finished_with_notification(&state.snapshot(), !suppress_notification);
     }
 }
 
@@ -1428,13 +1657,21 @@ async fn supervise_runner(
 
 fn mark_failed(state: &MonitorState, reason: String) {
     push_event(state, ProcessStream::Stderr, reason);
-    let mut inner = state.inner.lock().unwrap();
-    inner.status = ProcessStatus::Failed;
-    inner.completion_reason = Some("runtime_failure".to_string());
-    inner.ended_at_ms = Some(Utc::now().timestamp_millis());
-    inner.abort = None;
-    inner.worker = None;
-    drop(inner);
+    let suppress_notification = {
+        let mut inner = state.inner.lock().unwrap();
+        inner.status = ProcessStatus::Failed;
+        inner.completion_reason = Some("runtime_failure".to_string());
+        inner.ended_at_ms = Some(Utc::now().timestamp_millis());
+        inner.abort = None;
+        inner.worker = None;
+        if inner.active_waiters > 0 {
+            inner.completion_suppressed = true;
+            true
+        } else {
+            false
+        }
+    };
+    let _ = state.finished_tx.send(true);
     if let Some(output) = state.launch.output.clone() {
         let summary = state.snapshot();
         tokio::spawn(async move {
@@ -1443,7 +1680,7 @@ fn mark_failed(state: &MonitorState, reason: String) {
     }
     state.changed.notify_all();
     if let Some(listener) = state.listener.as_ref() {
-        listener.on_finished(&state.snapshot());
+        listener.on_finished_with_notification(&state.snapshot(), !suppress_notification);
     }
 }
 

@@ -5544,7 +5544,7 @@ impl BuiltinHumanRenderer {
                             });
                         } else if matches!(
                             action.as_str(),
-                            "open" | "read" | "write" | "resize" | "signal"
+                            "open" | "read" | "wait" | "write" | "resize" | "signal"
                         ) {
                             if background {
                                 blocks.extend(Self::event_log_blocks(&events));

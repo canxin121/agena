@@ -28,7 +28,8 @@ mod terminal;
 pub mod tool;
 
 pub use terminal::{
-    TerminalOwner, TerminalRead, TerminalRegistry, TerminalStartParams, display_terminal_contents,
+    TerminalOwner, TerminalRead, TerminalRegistry, TerminalStartParams, TerminalWaitHandle,
+    TerminalWaitSnapshot, display_terminal_contents,
 };
 
 pub use atomic_file::{
@@ -37,7 +38,8 @@ pub use atomic_file::{
 };
 pub use monitor::{
     MonitorError, MonitorListener, MonitorRead, MonitorRegistry, MonitorService, MonitorStart,
-    MonitorStopOutcome, ProcessReadOptions, default_monitor_registry,
+    MonitorStopOutcome, MonitorWaitHandle, MonitorWaitSnapshot, ProcessReadOptions,
+    ShellWakeReason, default_monitor_registry,
 };
 pub use monitor::{ReadParams as MonitorReadParams, StartParams as MonitorStartParams};
 

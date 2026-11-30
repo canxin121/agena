@@ -240,6 +240,8 @@ impl ToolPayloadInput {
                 }),
                 "read" => crate::part::ShellReadInput::parse_input(value)
                     .map(|input| ShellToolInput::Read { input }),
+                "wait" => crate::part::ShellWaitInput::parse_input(value)
+                    .map(|input| ShellToolInput::Wait { input }),
                 "write" => crate::part::ShellWriteInput::parse_input(value)
                     .map(|input| ShellToolInput::Write { input }),
                 action => {

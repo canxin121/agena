@@ -2207,6 +2207,7 @@ fn tool_action_label(tool_name: &str) -> String {
         "shell.watch" => "Watch command output".to_owned(),
         "shell.open" => "Open interactive terminal".to_owned(),
         "shell.read" => "Read terminal output".to_owned(),
+        "shell.wait" => "Wait for process".to_owned(),
         "shell.list" => "List processes".to_owned(),
         "shell.stop" => "Stop process".to_owned(),
         "shell.write" => "Interact with terminal".to_owned(),
@@ -2415,6 +2416,7 @@ pub fn invocation_title_subject(tool_name: &str, input: &serde_json::Value) -> S
         &["command", "description"]
     } else if [
         "shell.read",
+        "shell.wait",
         "shell.write",
         "shell.stop",
         "shell.signal",
@@ -3291,6 +3293,10 @@ mod presentation_identity_tests {
         assert_eq!(
             invocation_title_subject("shell.read", &json!({"process_id": 42})),
             "42"
+        );
+        assert_eq!(
+            invocation_title_subject("shell.wait", &json!({"process_id": "proc_42"})),
+            "proc_42"
         );
         assert!(
             invocation_title_subject("image_generation", &json!({"prompt": "private prompt"}))

@@ -156,6 +156,7 @@ pub fn builtin_agent_profiles() -> BTreeMap<String, AgentProfileConfig> {
                 ("agena.shell.spawn", PermissionMode::Allow),
                 ("agena.shell.list", PermissionMode::Allow),
                 ("agena.shell.read", PermissionMode::Allow),
+                ("agena.shell.wait", PermissionMode::Allow),
                 ("agena.shell.stop", PermissionMode::Allow),
                 ("agena.shell.open", PermissionMode::Deny),
                 ("agena.shell.watch", PermissionMode::Deny),

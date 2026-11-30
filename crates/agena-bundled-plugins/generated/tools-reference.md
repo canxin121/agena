@@ -2,7 +2,7 @@
 
 > Generated from the bundled plugin manifests. Regenerate with the `generate_tools_reference` Cargo example or `agena inspect --tools-reference`.
 
-The compiled catalog contains **31 plugins and 218 execution tools**. Open a plugin to browse its declarations and tools. Each tool lists its canonical ID, applicable session types, and declared input and output contracts.
+The compiled catalog contains **31 plugins and 219 execution tools**. Open a plugin to browse its declarations and tools. Each tool lists its canonical ID, applicable session types, and declared input and output contracts.
 
 For a running instance, use `agena plugin status` and `agena plugin inspect <plugin-id>`. Within a session, `plugins_list` and `tools_list` discover its live catalog. Pass the tool ID to `tools_help` before using `tools_call`. Output schemas describe the business payload. Some tools also return text, metadata, or attachments through the tool protocol.
 
@@ -34,7 +34,7 @@ For a running instance, use `agena plugin status` and `agena plugin inspect <plu
 | [`agena.report`](#plugin-agena.report) | Review Findings | 1 | 0 | Structured review and verification findings. |
 | [`agena.session`](#plugin-agena.session) | Sessions | 8 | 0 | Inspect and manage the current session and find conversation text. |
 | [`agena.settings`](#plugin-agena.settings) | Settings | 7 | 0 | Inspect and edit Agena's global and workspace agena.json settings. |
-| [`agena.shell`](#plugin-agena.shell) | Terminal | 10 | 0 | Shell commands: exec waits, spawn runs in background, watch monitors output events, open provides an interactive terminal/PTY; shared logs and lifecycle controls manage them. |
+| [`agena.shell`](#plugin-agena.shell) | Terminal | 11 | 0 | Shell commands: exec waits, spawn runs in background, watch monitors output events, open provides an interactive terminal/PTY; shared wait, logs and lifecycle controls manage them. |
 | [`agena.skills`](#plugin-agena.skills) | Skills | 12 | 0 | Discover, install, author, and manage complete Agent Skills packages. |
 | [`agena.slack`](#plugin-agena.slack) | Slack | 0 | 0 | Receive signed Slack message events and reply using the Slack Bot API. |
 | [`agena.telegram`](#plugin-agena.telegram) | Telegram | 0 | 9 | Telegram channel adapter: direct chats, groups and channels over the official Bot API. |
@@ -29049,11 +29049,11 @@ Validate layered agena.json settings.
 
 **Terminal**
 
-**Version** `0.1.0` · **Tools** 10 · **Authors** canxin121 · **Tags** `shell` `execute`
+**Version** `0.1.0` · **Tools** 11 · **Authors** canxin121 · **Tags** `shell` `execute`
 
-Shell commands: exec waits, spawn runs in background, watch monitors output events, open provides an interactive terminal/PTY; shared logs and lifecycle controls manage them.
+Shell commands: exec waits, spawn runs in background, watch monitors output events, open provides an interactive terminal/PTY; shared wait, logs and lifecycle controls manage them.
 
-> Execute commands, run background jobs, watch output and open interactive terminals. Shared status, logs, input, resize and stop controls manage owned processes.
+> Execute commands, run background jobs, watch output and open interactive terminals. Shared status, wait, logs, input, resize and stop controls manage owned processes.
 
 ### Tool index
 
@@ -29067,6 +29067,7 @@ Shell commands: exec waits, spawn runs in background, watch monitors output even
 | [`signal`](#tool-agena.shell.signal) | Project, Bot | Interrupt, gracefully terminate or kill an owned interactive shell terminal. |
 | [`spawn`](#tool-agena.shell.spawn) | Project, Bot | Spawn a non-interactive shell command in the background; return immediately so the AI can continue, then notify on completion. |
 | [`stop`](#tool-agena.shell.stop) | Project, Bot | Stop an owned background shell job, watched command or interactive terminal and clean up its process tree. |
+| [`wait`](#tool-agena.shell.wait) | Project, Bot | Wait for an owned background shell job or interactive terminal to exit, or return a bounded tail snapshot after timeout_ms without stopping it. |
 | [`watch`](#tool-agena.shell.watch) | Project, Bot | Start a command with readiness/selected output notifications, or attach, replace or remove the watch on an existing background shell process. |
 | [`write`](#tool-agena.shell.write) | Project, Bot | Send exact nonempty input to an interactive shell.open terminal and collect a bounded, resumable response. |
 
@@ -29325,7 +29326,7 @@ Open a persistent interactive shell terminal/PTY for a CLI, REPL or full-screen 
 
 #### Usage
 
-> Return process_id, output, last_seq, next_event_offset and state after confirmed startup. yield_time_ms (default 1000, max 30000) limits only the initial wait, never lifetime; timeout_ms is an optional lifetime deadline. Interactive exit does not send background completion notifications or wake the AI. max_output_bytes (1024–16384, default 16384) controls preview, not capture. With include_screen the available content budget is split between raw output and a bounded screen. Silence/prompt/yield is not exit. Continue with shell.read or exact-input shell.write; shell.signal interrupts/terminates/kills, shell.resize changes dimensions and shell.stop cleans up. With MXC enabled, omit resource declarations for both launch and later input; configured permissions are captured at startup. Reopen the terminal after its sandbox mode or permissions change. With MXC off, resource_guard controls both resource declaration checks and prompts for missing declarations.
+> Return process_id, output, last_seq, next_event_offset and state after confirmed startup. yield_time_ms (default 1000, max 30000) limits only the initial wait, never lifetime; timeout_ms is an optional lifetime deadline. Interactive exit does not send background completion notifications or wake the AI; use shell.wait(process_id, timeout_ms) to wait for exit or periodic progress snapshots. max_output_bytes (1024–16384, default 16384) controls preview, not capture. With include_screen the available content budget is split between raw output and a bounded screen. Silence/prompt/yield is not exit. Continue with shell.wait, shell.read or exact-input shell.write; shell.signal interrupts/terminates/kills, shell.resize changes dimensions and shell.stop cleans up. With MXC enabled, omit resource declarations for both launch and later input; configured permissions are captured at startup. Reopen the terminal after its sandbox mode or permissions change. With MXC off, resource_guard controls both resource declaration checks and prompts for missing declarations.
 
 #### Input parameters
 
@@ -29578,7 +29579,7 @@ Read bounded incremental output and state from any owned background shell job or
 
 #### Usage
 
-> Works with process_id from shell.spawn, shell.watch or shell.open. Omit since_seq and event_offset to consume unread output; explicit since_seq replays without changing the automatic cursor. A partial event returns last_seq for fully consumed events and next_event_offset for the next event; pass both as since_seq/event_offset to resume. A nonzero event_offset requires since_seq and must preserve UTF-8 boundaries. Reads/writes on one process serialize automatic consumption; cancellation leaves it alive. wait_ms defaults to 250 (max 30000) and is a bounded output wait, not completion. max_output_bytes is 1024–16384 (default 16384), counting escaping/event structure and reserving metadata. include_screen is for PTYs only; enabling it splits the content budget with a bounded screen. ready is independent of terminal status. has_more describes the rolling buffer. output_resource identifies retained content outside the rolling preview. Background completion is notified once, so do not poll merely to wait.
+> Works with process_id from shell.spawn, shell.watch or shell.open. Omit since_seq and event_offset to consume unread output; explicit since_seq replays without changing the automatic cursor. A partial event returns last_seq for fully consumed events and next_event_offset for the next event; pass both as since_seq/event_offset to resume. A nonzero event_offset requires since_seq and must preserve UTF-8 boundaries. Reads/writes on one process serialize automatic consumption; cancellation leaves it alive. wait_ms defaults to 250 (max 30000) and is a bounded output wait, not completion; use shell.wait to wait for process exit or periodic progress snapshots. max_output_bytes is 1024–16384 (default 16384), counting escaping/event structure and reserving metadata. include_screen is for PTYs only; enabling it splits the content budget with a bounded screen. ready is independent of terminal status. has_more describes the rolling buffer. output_resource identifies retained content outside the rolling preview. Background completion is notified once, so do not poll shell.read merely to wait.
 
 #### Input parameters
 
@@ -29952,7 +29953,7 @@ Spawn a non-interactive shell command in the background; return immediately so t
 
 #### Usage
 
-> Launch with closed stdin; return process_id only after actual startup and registration. Continue useful work immediately. Completion, failure, timeout or stop is delivered once as system_notification; do not poll merely to wait. Use shell.read for bounded diagnostic output, shell.list for state and shell.stop for cleanup. Omitted timeout_ms permits running until exit/stop; a supplied timeout is enforced. With MXC enabled, omit reads/writes/network; configured permissions apply. Resource declarations are checked only when MXC is off and resource_guard is enabled. Attach or replace a watch on this same process with shell.watch(process_id, policy); omit/null policy to remove it. A process-targeted watch never spawns a second command or a second background operation. Use shell.open when later interactive input is required.
+> Launch with closed stdin; return process_id only after actual startup and registration. Continue useful work immediately. Completion, failure, timeout or stop is delivered once as system_notification; do not poll with shell.read or sleep merely to wait. When only waiting remains, use shell.wait(process_id, timeout_ms) to wait for exit or periodic progress snapshots (without stopping the process on timeout), or end your turn in an interactive session to let system_notification wake you on completion. Use shell.read for bounded diagnostic output, shell.list for state and shell.stop for cleanup. Omitted timeout_ms permits running until exit/stop; a supplied timeout is enforced. With MXC enabled, omit reads/writes/network; configured permissions apply. Resource declarations are checked only when MXC is off and resource_guard is enabled. Attach or replace a watch on this same process with shell.watch(process_id, policy); omit/null policy to remove it. A process-targeted watch never spawns a second command or a second background operation. Use shell.open when later interactive input is required.
 
 #### Input parameters
 
@@ -30193,6 +30194,129 @@ Stop an owned background shell job, watched command or interactive terminal and 
         "type": "string",
         "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
       }
+    }
+  },
+  "not": {
+    "anyOf": [
+      {
+        "not": {
+          "type": "object",
+          "properties": {
+            "process_id": {}
+          },
+          "required": [
+            "process_id"
+          ]
+        }
+      },
+      {
+        "type": "object",
+        "properties": {
+          "process_id": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+              },
+              {
+                "type": "array",
+                "maxItems": 0
+              },
+              {
+                "type": "object",
+                "maxProperties": 0,
+                "properties": {}
+              }
+            ]
+          }
+        },
+        "required": [
+          "process_id"
+        ]
+      }
+    ]
+  }
+}
+```
+
+</details>
+
+<a id="tool-agena.shell.wait"></a>
+
+### wait
+
+**Tool ID** `agena.shell.wait`
+
+Wait for an owned background shell job or interactive terminal to exit, or return a bounded tail snapshot after timeout_ms without stopping it.
+
+**Tags** `query` `shell` `terminal` `interactive` `tty` `pty` `read_only`
+
+**Output delivery** `buffered` · **Sessions** Project, Bot
+
+#### Usage
+
+> Works with process_id from shell.spawn, shell.watch or shell.open. Ignores intermediate stdout/stderr chatter and returns only when the process exits, timeout_ms elapses (default 60000, max 600000), new user input arrives, or the call is cancelled. timeout_ms and cancellation never stop the process. Use a shorter timeout_ms (e.g. 60000) to periodically inspect long-running progress until completion; each return advances the automatic cursor and shows the latest unread tail within max_output_bytes (1024–16384, default 16384). When shell.wait collects a background job's exit directly, duplicate system_notification completion delivery is suppressed. For very long main-session jobs where no other work remains, you may also end your turn and let system_notification wake you on completion. include_screen is for PTYs only.
+
+#### Input parameters
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `process_id` | `string` | Yes | — | Agena process ID from shell.spawn, shell.watch or shell.open. |
+| `timeout_ms` | `integer` | No | `60000` | Maximum time in milliseconds to wait before returning a progress snapshot<br>(default 60000, max 600000). Timeout never stops the process. |
+| `max_output_bytes` | `integer / null` | No | — | Byte budget for the returned unread/tail output preview (1024–16384, default 16384). |
+| `include_screen` | `boolean` | No | `false` | Include the rendered screen of a terminal started with shell.open. |
+
+<details>
+<summary>Input JSON Schema</summary>
+
+```json
+{
+  "required": [
+    "process_id"
+  ],
+  "additionalProperties": false,
+  "description": "Wait for an owned background shell job or interactive terminal to reach a\nterminal state or elapse a bounded timeout window without stopping it.",
+  "type": "object",
+  "properties": {
+    "process_id": {
+      "description": "Agena process ID from shell.spawn, shell.watch or shell.open.",
+      "type": "string",
+      "x-agena-order": "000000",
+      "x-agena-non-empty": true,
+      "minLength": 1,
+      "not": {
+        "type": "string",
+        "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+      }
+    },
+    "timeout_ms": {
+      "description": "Maximum time in milliseconds to wait before returning a progress snapshot\n(default 60000, max 600000). Timeout never stops the process.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 1,
+      "default": 60000,
+      "x-agena-order": "000001",
+      "maximum": 600000
+    },
+    "max_output_bytes": {
+      "description": "Byte budget for the returned unread/tail output preview (1024–16384, default 16384).",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 1024,
+      "x-agena-order": "000002",
+      "maximum": 16384
+    },
+    "include_screen": {
+      "description": "Include the rendered screen of a terminal started with shell.open.",
+      "type": "boolean",
+      "default": false,
+      "x-agena-order": "000003"
     }
   },
   "not": {

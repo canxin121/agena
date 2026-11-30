@@ -169,13 +169,18 @@ impl crate::MonitorListener for MonitorActivityBridge {
     }
 
     fn on_finished(&self, summary: &ProcessSummary) {
+        self.on_finished_with_notification(summary, true);
+    }
+
+    fn on_finished_with_notification(&self, summary: &ProcessSummary, notify: bool) {
         self.registry
             .upsert(self.carry_forward(shell_activity(summary)));
-        if let Some(callback) = self
-            .on_finished
-            .lock()
-            .expect("monitor on_finished lock")
-            .as_ref()
+        if notify
+            && let Some(callback) = self
+                .on_finished
+                .lock()
+                .expect("monitor on_finished lock")
+                .as_ref()
         {
             callback(summary);
         }
@@ -349,6 +354,7 @@ pub(crate) struct BackgroundCompletionBridge {
     /// Late-bound: the session manager is assembled after the initial
     /// snapshot, so the slot starts empty and is set once the runtime exists.
     manager: Arc<Mutex<Option<Arc<SessionManager>>>>,
+    monitor: Arc<Mutex<Option<Weak<dyn crate::MonitorService>>>>,
     monitor_events: Arc<Mutex<HashMap<String, MonitorEventRoute>>>,
 }
 
@@ -415,8 +421,16 @@ impl BackgroundCompletionBridge {
     pub(crate) fn new(manager: Option<Arc<SessionManager>>) -> Self {
         Self {
             manager: Arc::new(Mutex::new(manager)),
+            monitor: Arc::new(Mutex::new(None)),
             monitor_events: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    pub(crate) fn set_monitor(&self, monitor: Option<&Arc<dyn crate::MonitorService>>) {
+        *self
+            .monitor
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = monitor.map(Arc::downgrade);
     }
 
     /// Late-bind the session manager (assembled after the initial snapshot).
@@ -501,11 +515,25 @@ impl BackgroundCompletionBridge {
             ProcessStatus::Failed => "failed",
             ProcessStatus::Running => unreachable!("complete_shell filters Running above"),
         };
+        const COMPLETION_TAIL_INLINE_BYTES: usize = 2048;
+        let output_tail = self
+            .monitor
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .and_then(|monitor| {
+                monitor.recent_output_tail(&summary.process_id, COMPLETION_TAIL_INLINE_BYTES)
+            });
         let mut summary_line = outcome
             .as_ref()
             .map(String::as_str)
             .unwrap_or_else(|failure| failure.user.fallback.as_str())
             .to_string();
+        if let Some(tail) = output_tail {
+            summary_line.push_str("\nOutput tail:\n");
+            summary_line.push_str(&tail);
+        }
         if let Some(resource) = &summary.output_resource {
             summary_line.push_str(&format!("\nOutput resource: {}", resource.resource_id));
         }

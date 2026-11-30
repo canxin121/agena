@@ -1,6 +1,8 @@
 use super::*;
 use crate::ProcessReadOptions;
-use crate::process_output::{OutputCursor, OutputSelection, select_events, text_budget};
+use crate::process_output::{
+    OutputCursor, OutputSelection, select_events, select_tail_events, text_budget,
+};
 use agena_domain::ProcessStream;
 use chrono::Utc;
 use std::{
@@ -36,6 +38,7 @@ pub(super) struct State {
     output: Option<crate::tool::ToolOutputStreams>,
     inner: Mutex<Inner>,
     changed: Condvar,
+    finished_tx: tokio::sync::watch::Sender<bool>,
     controls: mpsc::SyncSender<Request>,
     listener: Option<Arc<dyn MonitorListener>>,
 }
@@ -46,6 +49,7 @@ struct Inner {
     exit_code: Option<i32>,
     reason: Option<String>,
     ended_at_ms: Option<i64>,
+    last_output_at: Instant,
     events: VecDeque<ProcessEvent>,
     buffered_bytes: usize,
     seq: u64,
@@ -96,6 +100,7 @@ impl State {
         listener: Option<Arc<dyn MonitorListener>>,
         execution_policy: Option<String>,
     ) -> Self {
+        let (finished_tx, _finished_rx) = tokio::sync::watch::channel(false);
         Self {
             output: params.output.clone(),
             id,
@@ -109,6 +114,7 @@ impl State {
             stopping: AtomicU8::new(0),
             controls,
             changed: Condvar::new(),
+            finished_tx,
             listener,
             inner: Mutex::new(Inner {
                 spawned: false,
@@ -116,6 +122,7 @@ impl State {
                 exit_code: None,
                 reason: None,
                 ended_at_ms: None,
+                last_output_at: Instant::now(),
                 events: VecDeque::new(),
                 buffered_bytes: 0,
                 seq: 0,
@@ -299,6 +306,7 @@ impl State {
 
     fn push(inner: &mut Inner, line: String) -> ProcessEvent {
         inner.seq += 1;
+        inner.last_output_at = Instant::now();
         let event = ProcessEvent {
             seq: inner.seq,
             stream: ProcessStream::Stdout,
@@ -504,10 +512,94 @@ impl State {
                 }
             }
         }
+        let _ = self.finished_tx.send(true);
         self.changed.notify_all();
         if let Some(listener) = &self.listener {
             let summary = self.summary();
             self.observe(|| listener.on_finished(&summary));
+        }
+    }
+
+    pub fn subscribe_finished(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.finished_tx.subscribe()
+    }
+
+    pub fn collect_wait_snapshot(
+        &self,
+        requested_wake: crate::ShellWakeReason,
+        max_output_bytes: Option<u32>,
+        include_screen: bool,
+        waited_ms: u64,
+    ) -> TerminalWaitSnapshot {
+        let mut inner = lock(&self.inner);
+        let slice = select_tail_events(
+            inner.events.iter(),
+            inner.cursor,
+            inner.seq,
+            text_budget(max_output_bytes, include_screen),
+            false,
+        );
+        inner.cursor = slice.cursor;
+        let summary = self.summary_locked(&inner);
+        let idle_ms = inner.last_output_at.elapsed().as_millis() as u64;
+        let now_ms = Utc::now().timestamp_millis();
+        let elapsed_ms = summary
+            .ended_at_ms
+            .unwrap_or(now_ms)
+            .saturating_sub(self.started_at_ms)
+            .max(0) as u64;
+        let screen = inner.parser.screen();
+        let (rows, cols) = screen.size();
+        let (cursor_row, cursor_col) = screen.cursor_position();
+        let mut text = if include_screen {
+            screen.contents()
+        } else {
+            String::new()
+        };
+        let screen_end =
+            crate::process_output::prefix_end(&text, text_budget(max_output_bytes, true));
+        let truncated = screen_end < text.len();
+        text.truncate(screen_end);
+        let dropped_bytes = inner.dropped_bytes;
+        let cursor_visible = !screen.hide_cursor();
+        let alternate_screen = screen.alternate_screen();
+        let bracketed_paste = screen.bracketed_paste();
+        let application_cursor = screen.application_cursor();
+        drop(inner);
+
+        let wake_reason = if summary.status != ProcessStatus::Running {
+            crate::ShellWakeReason::Exited
+        } else {
+            requested_wake
+        };
+        TerminalWaitSnapshot {
+            read: TerminalRead {
+                summary,
+                events: slice.events,
+                output: slice.output,
+                last_seq: slice.cursor.seq,
+                next_event_offset: slice.cursor.offset,
+                has_more: false,
+                dropped_bytes,
+                screen: TerminalScreen {
+                    rows,
+                    cols,
+                    cursor_row,
+                    cursor_col: cursor_col.min(cols.saturating_sub(1)),
+                    cursor_visible,
+                    alternate_screen,
+                    bracketed_paste,
+                    application_cursor,
+                    text,
+                    truncated,
+                },
+            },
+            wake_reason,
+            waited_ms,
+            elapsed_ms,
+            idle_ms,
+            omitted_events: slice.omitted_events,
+            total_unread_events: slice.total_unread_events,
         }
     }
 

@@ -70,8 +70,9 @@ pub(crate) fn execute(
     match input {
         ShellToolInput::Exec { .. }
         | ShellToolInput::Spawn { .. }
-        | ShellToolInput::Open { .. } => Err(ToolError::plugin(
-            "shell launches must execute through the async shell path".to_string(),
+        | ShellToolInput::Open { .. }
+        | ShellToolInput::Wait { .. } => Err(ToolError::plugin(
+            "shell launches and waits must execute through the async shell path".to_string(),
         )),
         ShellToolInput::List {} => {
             let registry = process_registry(executor)?;
@@ -196,6 +197,7 @@ pub(crate) async fn execute_async(
             )
             .await
         }
+        ShellToolInput::Wait { input } => execute_wait_async(executor, input, context).await,
         _ => {
             let worker_executor = executor.clone();
             let input = input.clone();
@@ -541,6 +543,214 @@ fn read_output(
     Ok(render_logs(read, input.action()))
 }
 
+async fn wait_for_session_user_input(tool: Option<&agena_storage::kernel::ToolHandle>) {
+    match tool {
+        Some(handle) => {
+            if handle.wait_for_queued_user_input().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
+async fn execute_wait_async(
+    executor: &ToolExecutor,
+    input: &crate::part::ShellWaitInput,
+    context: ToolRuntimeContext,
+) -> Result<ToolPayloadExecution, ToolError> {
+    executor.ensure_not_cancelled()?;
+    let registry = process_registry(executor)?;
+    let owner = super::terminal_tool::owner(executor, context.session_id)?;
+    if !registry.is_owned(&input.process_id, &owner) {
+        return Err(into_tool_error(MonitorError::NotFound(
+            input.process_id.clone(),
+        )));
+    }
+    let cancel = executor.cancellation_token();
+    let cancelled = async {
+        match cancel.as_ref() {
+            Some(token) => token.cancelled().await,
+            None => std::future::pending::<()>().await,
+        }
+    };
+    let timeout = std::time::Duration::from_millis(input.timeout_ms);
+    let started = std::time::Instant::now();
+
+    if let Some(terminals) = registry.terminals()
+        && terminals.contains(&input.process_id)
+    {
+        let mut handle = terminals
+            .wait_handle(&input.process_id, &owner)
+            .map_err(into_tool_error)?;
+        let wake_reason = tokio::select! {
+            biased;
+            _ = cancelled => return Err(ToolError::Cancelled),
+            _ = handle.wait_exited() => crate::ShellWakeReason::Exited,
+            _ = wait_for_session_user_input(context.tool.as_ref()) => crate::ShellWakeReason::UserInput,
+            _ = tokio::time::sleep(timeout) => crate::ShellWakeReason::Timeout,
+        };
+        executor.ensure_not_cancelled()?;
+        let waited_ms = started.elapsed().as_millis() as u64;
+        let snapshot = handle.collect_snapshot(
+            wake_reason,
+            input.max_output_bytes,
+            input.include_screen,
+            waited_ms,
+        );
+        return Ok(super::terminal_tool::render_wait(
+            snapshot,
+            input.include_screen,
+        ));
+    }
+
+    if input.include_screen {
+        return Err(ToolError::invalid_input(
+            "include_screen is available only for shell.open terminals",
+        ));
+    }
+    let mut handle = registry
+        .wait_handle(&input.process_id)
+        .map_err(into_tool_error)?;
+    let wake_reason = tokio::select! {
+        biased;
+        _ = cancelled => return Err(ToolError::Cancelled),
+        _ = handle.wait_exited() => crate::ShellWakeReason::Exited,
+        _ = wait_for_session_user_input(context.tool.as_ref()) => crate::ShellWakeReason::UserInput,
+        _ = tokio::time::sleep(timeout) => crate::ShellWakeReason::Timeout,
+    };
+    executor.ensure_not_cancelled()?;
+    let waited_ms = started.elapsed().as_millis() as u64;
+    let snapshot = handle.collect_snapshot(wake_reason, input.max_output_bytes, waited_ms);
+    Ok(render_monitor_wait(snapshot))
+}
+
+fn render_monitor_wait(snapshot: crate::MonitorWaitSnapshot) -> ToolPayloadExecution {
+    let read = snapshot.read;
+    let process_id = read.monitor_id.clone();
+    let status = read.status;
+    let events = read.events;
+    let mut body = format!(
+        "Wait on background job {} resumed (wake_reason={}, status={}, waited_ms={}, elapsed_ms={}, idle_ms={}, last_seq={}{}{}).",
+        process_id,
+        snapshot.wake_reason.as_str(),
+        status,
+        snapshot.waited_ms,
+        snapshot.elapsed_ms,
+        snapshot.idle_ms,
+        read.last_seq,
+        read.exit_code
+            .map(|code| format!(", exit={code}"))
+            .unwrap_or_default(),
+        read.completion_reason
+            .as_ref()
+            .map(|reason| format!(", reason={reason}"))
+            .unwrap_or_default(),
+    );
+    if snapshot.omitted_events > 0 {
+        body.push_str(&format!(
+            "\n[showing the latest tail; {} earlier unread event(s) omitted from this preview — use shell.read(since_seq=...) or output_resource to inspect earlier logs]",
+            snapshot.omitted_events
+        ));
+    }
+    if !events.is_empty() {
+        body.push('\n');
+        body.push_str(&format_process_events(
+            process_id.as_str(),
+            status,
+            events.as_slice(),
+            read.last_seq,
+            read.has_more,
+            read.dropped_lines,
+            read.exit_code,
+            read.completion_reason.as_deref(),
+        ));
+    } else if status == ProcessStatus::Running {
+        body.push_str("\nNo new output during this wait window.");
+    }
+    if let Some(resource) = &read.output_resource {
+        body.push_str(&format!("\nOutput resource: {}", resource.resource_id));
+    }
+    match snapshot.wake_reason {
+        crate::ShellWakeReason::Exited => {}
+        crate::ShellWakeReason::UserInput => {
+            body.push_str("\nWait interrupted by new user input; the background job is still running. Address the user first, then call shell.wait again or stop it with shell.stop.");
+        }
+        crate::ShellWakeReason::Timeout => {
+            body.push_str("\nProcess is still running (wait timeout never stops it). Call shell.wait again for another check, shell.stop to terminate, or end your turn if only waiting remains so system_notification wakes you when it completes.");
+        }
+    }
+
+    let summary = match snapshot.wake_reason {
+        crate::ShellWakeReason::Exited => read
+            .exit_code
+            .map(|code| format!("{status} · exit {code}"))
+            .unwrap_or_else(|| status.to_string()),
+        crate::ShellWakeReason::Timeout => {
+            format!("running · waited {}s", snapshot.waited_ms / 1000)
+        }
+        crate::ShellWakeReason::UserInput => "running · user input".to_string(),
+    };
+    let mut view = ToolExecutionView::simple("Wait for process", summary, body);
+    view.metadata
+        .insert("process_id".to_string(), process_id.clone());
+    view.metadata
+        .insert("status".to_string(), status.to_string());
+    view.metadata.insert(
+        "wake_reason".to_string(),
+        snapshot.wake_reason.as_str().to_string(),
+    );
+    view.metadata
+        .insert("waited_ms".to_string(), snapshot.waited_ms.to_string());
+    view.metadata
+        .insert("elapsed_ms".to_string(), snapshot.elapsed_ms.to_string());
+    view.metadata
+        .insert("idle_ms".to_string(), snapshot.idle_ms.to_string());
+    view.metadata
+        .insert("event_count".to_string(), events.len().to_string());
+    view.metadata.insert(
+        "omitted_events".to_string(),
+        snapshot.omitted_events.to_string(),
+    );
+    view.metadata
+        .insert("last_seq".to_string(), read.last_seq.to_string());
+    view.metadata
+        .insert("has_more".to_string(), read.has_more.to_string());
+    view.metadata
+        .insert("dropped_lines".to_string(), read.dropped_lines.to_string());
+    if let Some(code) = read.exit_code {
+        view.metadata
+            .insert("exit_code".to_string(), code.to_string());
+    }
+    if let Some(reason) = read.completion_reason.as_ref() {
+        view.metadata
+            .insert("completion_reason".to_string(), reason.clone());
+    }
+
+    let output = ToolPayloadOutput::Shell {
+        terminal: None,
+        dropped_bytes: 0,
+        action: "wait".to_string(),
+        output_resource: read.output_resource.clone(),
+        shell: None,
+        background: true,
+        ready: read.ready,
+        process_id: Some(process_id),
+        status: Some(status),
+        output: None,
+        description: None,
+        events,
+        processes: Vec::new(),
+        last_seq: read.last_seq,
+        next_event_offset: read.next_event_offset,
+        has_more: read.has_more,
+        dropped_lines: read.dropped_lines,
+        exit_code: read.exit_code,
+        completion_reason: read.completion_reason,
+    };
+    ToolPayloadExecution::new(output, view)
+}
+
 fn render_watch_update(summary: ProcessSummary, enabled: bool) -> ToolPayloadExecution {
     let mut view = ToolExecutionView::simple(
         "Configure process watch",
@@ -677,7 +887,7 @@ fn render_spawn(
         "You will receive one system_notification when it ends."
     };
     let body = format!(
-        "Started background shell job {} (status={}). Continue other work now. {notifications} Do not poll merely to wait. Use shell.read for incremental diagnostics and shell.stop for cleanup.",
+        "Started background shell job {} (status={}). Continue other work now. {notifications} When only waiting remains, use shell.wait(process_id, timeout_ms) to wait for completion or periodic progress checks, or end your turn to let system_notification wake you on completion. Use shell.read for incremental diagnostics and shell.stop for cleanup.",
         summary.process_id, summary.status
     );
     let mut view = ToolExecutionView::simple(

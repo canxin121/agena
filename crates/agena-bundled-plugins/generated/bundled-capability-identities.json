@@ -3,7 +3,7 @@
   "snapshot_date": "2026-07-27",
   "counts": {
     "plugins": 31,
-    "tools": 218,
+    "tools": 219,
     "bundled_commands": 50
   },
   "plugins": [
@@ -2600,6 +2600,22 @@
           ],
           "definition_identity": "b75472dc5a05459d8dd56e8952b1769dae324065d4b575de1ce7cd6d8281c44a",
           "input_schema_sha256": "5b4e1932bb96ab7e4f4120a176186a6650fc25dda86de85dfcc235371010bf31",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.shell.wait",
+          "conditional": null,
+          "tags": [
+            "query",
+            "shell",
+            "terminal",
+            "interactive",
+            "tty",
+            "pty",
+            "read_only"
+          ],
+          "definition_identity": "2048dba7bdbc6dc1f2ac6a50a137a9d69696a0a1ed87e374b062ba5e9f502ddf",
+          "input_schema_sha256": "5a34fccd58db2c08cac00b77eadf1024ee80bef38e260e6effedf5abfecefcf2",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {

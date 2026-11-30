@@ -1551,6 +1551,30 @@ impl ToolHandle {
         self.round.session_id()
     }
 
+    /// Wait until a newer queued execution (user input / steer) appears in the
+    /// owning session. Subscribes before snapshotting so queued input arriving
+    /// during setup cannot be missed.
+    pub async fn wait_for_queued_user_input(&self) -> Result<()> {
+        let scope = self.round.attempt.scope;
+        let backend = &self.round.attempt.inner.backend;
+        let mut watch = backend.watch(scope.session, None)?;
+        loop {
+            let active = backend
+                .active_executions(scope.session, None, 128)
+                .await?;
+            if active
+                .executions
+                .iter()
+                .any(|e| e.id != scope.execution && e.phase == ExecutionPhase::Queued)
+            {
+                return Ok(());
+            }
+            if watch.recv().await.is_err() {
+                watch = backend.watch(scope.session, None)?;
+            }
+        }
+    }
+
     pub async fn request_interaction(
         &self,
         request: RequestId,

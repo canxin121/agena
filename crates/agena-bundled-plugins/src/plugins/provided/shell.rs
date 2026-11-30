@@ -1,8 +1,8 @@
 //! `agena.shell`: foreground, background, watched and interactive execution.
 
 use crate::part::{
-    ShellLaunchInput, ShellOpenInput, ShellReadInput, ShellSignal, ShellToolInput, ShellWatchInput,
-    ShellWriteInput,
+    ShellLaunchInput, ShellOpenInput, ShellReadInput, ShellSignal, ShellToolInput, ShellWaitInput,
+    ShellWatchInput, ShellWriteInput,
 };
 use crate::plugins::provided::router;
 use agena_macros::ToolInput;
@@ -62,11 +62,11 @@ pub(crate) struct ProcessSignalInput {
     display_name = "Terminal",
     icon = crate::plugin_metadata::icon(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/plugin-icons/shell.svg"))),
     authors = ["canxin121"],
-    help = "Execute commands, run background jobs, watch output and open interactive terminals. Shared status, logs, input, resize and stop controls manage owned processes.",
+    help = "Execute commands, run background jobs, watch output and open interactive terminals. Shared status, wait, logs, input, resize and stop controls manage owned processes.",
     tags(agena_plugin_host::sdk::ToolTag::Shell, agena_plugin_host::sdk::ToolTag::Execute),
-    summary = "Shell commands: exec waits, spawn runs in background, watch monitors output events, open provides an interactive terminal/PTY; shared logs and lifecycle controls manage them.",
+    summary = "Shell commands: exec waits, spawn runs in background, watch monitors output events, open provides an interactive terminal/PTY; shared wait, logs and lifecycle controls manage them.",
     translations(
-        locale("zh-CN", summary = "Shell 工具：exec 等待命令结束，spawn 在后台运行，watch 监看输出事件，open 打开交互式终端；日志和进程生命周期统一管理。", help = "执行命令、运行后台任务、监听输出或打开交互终端，并通过统一的状态、日志、输入、终端大小和停止操作管理进程。"),
+        locale("zh-CN", summary = "Shell 工具：exec 等待命令结束，spawn 在后台运行，watch 监看输出事件，open 打开交互式终端；等待、日志和进程生命周期统一管理。", help = "执行命令、运行后台任务、监听输出或打开交互终端，并通过统一的状态、等待、日志、输入、终端大小和停止操作管理进程。"),
         locale("zh-TW", summary = "Shell 工具：exec 等待命令結束，spawn 在背景執行，watch 監看輸出事件，open 開啟互動式終端；日誌與程序生命週期由同一套工具管理。"),
         locale("ja-JP", summary = "exec は終了まで待機し、spawn はバックグラウンド実行、watch は出力イベントを監視、open は対話型ターミナルを開きます。ログとプロセスのライフサイクルも一元管理します。"),
         locale("ko-KR", summary = "exec는 종료까지 기다리고, spawn은 백그라운드에서 실행하며, watch는 출력 이벤트를 감시하고, open은 대화형 터미널을 엽니다. 로그와 프로세스 수명도 함께 관리합니다."),
@@ -155,7 +155,7 @@ impl ShellPlugin {
             locale("ar-SA", summary = "شغّل أمر shell في الخلفية وعد فورًا كي يتابع الذكاء الاصطناعي عمله، ثم أرسل إشعارًا عند اكتماله."),
             locale("pt-BR", summary = "Inicie um comando shell em segundo plano, retorne logo para o trabalho continuar e avise quando terminar.")
         ),
-        help = "Launch with closed stdin; return process_id only after actual startup and registration. Continue useful work immediately. Completion, failure, timeout or stop is delivered once as system_notification; do not poll merely to wait. Use shell.read for bounded diagnostic output, shell.list for state and shell.stop for cleanup. Omitted timeout_ms permits running until exit/stop; a supplied timeout is enforced. With MXC enabled, omit reads/writes/network; configured permissions apply. Resource declarations are checked only when MXC is off and resource_guard is enabled. Attach or replace a watch on this same process with shell.watch(process_id, policy); omit/null policy to remove it. A process-targeted watch never spawns a second command or a second background operation. Use shell.open when later interactive input is required."
+        help = "Launch with closed stdin; return process_id only after actual startup and registration. Continue useful work immediately. Completion, failure, timeout or stop is delivered once as system_notification; do not poll with shell.read or sleep merely to wait. When only waiting remains, use shell.wait(process_id, timeout_ms) to wait for exit or periodic progress snapshots (without stopping the process on timeout), or end your turn in an interactive session to let system_notification wake you on completion. Use shell.read for bounded diagnostic output, shell.list for state and shell.stop for cleanup. Omitted timeout_ms permits running until exit/stop; a supplied timeout is enforced. With MXC enabled, omit reads/writes/network; configured permissions apply. Resource declarations are checked only when MXC is off and resource_guard is enabled. Attach or replace a watch on this same process with shell.watch(process_id, policy); omit/null policy to remove it. A process-targeted watch never spawns a second command or a second background operation. Use shell.open when later interactive input is required."
     )]
     async fn invoke_spawn(
         &self,
@@ -216,7 +216,7 @@ impl ShellPlugin {
             locale("ar-SA", summary = "افتح صدفة تفاعلية دائمة أو PTY لتشغيل CLI أو REPL أو برنامج ملء الشاشة، ثم تابع باستخدام shell.read وshell.write."),
             locale("pt-BR", summary = "Abra um shell/PTY interativo persistente para CLI, REPL ou programa de tela cheia e continue com shell.read e shell.write.")
         ),
-        help = "Return process_id, output, last_seq, next_event_offset and state after confirmed startup. yield_time_ms (default 1000, max 30000) limits only the initial wait, never lifetime; timeout_ms is an optional lifetime deadline. Interactive exit does not send background completion notifications or wake the AI. max_output_bytes (1024–16384, default 16384) controls preview, not capture. With include_screen the available content budget is split between raw output and a bounded screen. Silence/prompt/yield is not exit. Continue with shell.read or exact-input shell.write; shell.signal interrupts/terminates/kills, shell.resize changes dimensions and shell.stop cleans up. With MXC enabled, omit resource declarations for both launch and later input; configured permissions are captured at startup. Reopen the terminal after its sandbox mode or permissions change. With MXC off, resource_guard controls both resource declaration checks and prompts for missing declarations."
+        help = "Return process_id, output, last_seq, next_event_offset and state after confirmed startup. yield_time_ms (default 1000, max 30000) limits only the initial wait, never lifetime; timeout_ms is an optional lifetime deadline. Interactive exit does not send background completion notifications or wake the AI; use shell.wait(process_id, timeout_ms) to wait for exit or periodic progress snapshots. max_output_bytes (1024–16384, default 16384) controls preview, not capture. With include_screen the available content budget is split between raw output and a bounded screen. Silence/prompt/yield is not exit. Continue with shell.wait, shell.read or exact-input shell.write; shell.signal interrupts/terminates/kills, shell.resize changes dimensions and shell.stop cleans up. With MXC enabled, omit resource declarations for both launch and later input; configured permissions are captured at startup. Reopen the terminal after its sandbox mode or permissions change. With MXC off, resource_guard controls both resource declaration checks and prompts for missing declarations."
     )]
     async fn invoke_open(
         &self,
@@ -296,7 +296,7 @@ impl ShellPlugin {
             locale("ar-SA", summary = "اقرأ تدريجيًا حالة ومخرجات مهمة shell الخلفية أو الطرفية التفاعلية المملوكة لك، من دون إرسال إدخال."),
             locale("pt-BR", summary = "Leia aos poucos o estado e a saída limitada de um processo seu, sem enviar entrada.")
         ),
-        help = "Works with process_id from shell.spawn, shell.watch or shell.open. Omit since_seq and event_offset to consume unread output; explicit since_seq replays without changing the automatic cursor. A partial event returns last_seq for fully consumed events and next_event_offset for the next event; pass both as since_seq/event_offset to resume. A nonzero event_offset requires since_seq and must preserve UTF-8 boundaries. Reads/writes on one process serialize automatic consumption; cancellation leaves it alive. wait_ms defaults to 250 (max 30000) and is a bounded output wait, not completion. max_output_bytes is 1024–16384 (default 16384), counting escaping/event structure and reserving metadata. include_screen is for PTYs only; enabling it splits the content budget with a bounded screen. ready is independent of terminal status. has_more describes the rolling buffer. output_resource identifies retained content outside the rolling preview. Background completion is notified once, so do not poll merely to wait."
+        help = "Works with process_id from shell.spawn, shell.watch or shell.open. Omit since_seq and event_offset to consume unread output; explicit since_seq replays without changing the automatic cursor. A partial event returns last_seq for fully consumed events and next_event_offset for the next event; pass both as since_seq/event_offset to resume. A nonzero event_offset requires since_seq and must preserve UTF-8 boundaries. Reads/writes on one process serialize automatic consumption; cancellation leaves it alive. wait_ms defaults to 250 (max 30000) and is a bounded output wait, not completion; use shell.wait to wait for process exit or periodic progress snapshots. max_output_bytes is 1024–16384 (default 16384), counting escaping/event structure and reserving metadata. include_screen is for PTYs only; enabling it splits the content budget with a bounded screen. ready is independent of terminal status. has_more describes the rolling buffer. output_resource identifies retained content outside the rolling preview. Background completion is notified once, so do not poll shell.read merely to wait."
     )]
     async fn invoke_read(
         &self,
@@ -304,6 +304,31 @@ impl ShellPlugin {
         args: ShellReadInput,
     ) -> SdkResult<ToolInvokeOutput> {
         invoke(ShellToolInput::Read { input: args }, context)
+    }
+
+    #[tool(
+        tags(query, shell, ToolTag::Custom("terminal".to_owned()), interactive, ToolTag::Custom("tty".to_owned()), ToolTag::Custom("pty".to_owned()), read_only),
+        summary = "Wait for an owned background shell job or interactive terminal to exit, or return a bounded tail snapshot after timeout_ms without stopping it.",
+        translations(
+            locale("zh-CN", summary = "等待自有后台 Shell 任务或交互终端运行结束，或在超时窗口到达时返回最新输出快照（不会停止进程）。"),
+            locale("zh-TW", summary = "等待自有背景 Shell 工作或互動式終端執行結束，或在逾時視窗到達時傳回最新輸出快照（不會停止程序）。"),
+            locale("ja-JP", summary = "所有するバックグラウンドジョブや対話型ターミナルの終了を待つか、タイムアウト時にプロセスを止めずに最新出力を返します。"),
+            locale("ko-KR", summary = "소유한 백그라운드 셸 작업이나 대화형 터미널의 종료를 기다리거나, 시간 초과 시 프로세스를 중단하지 않고 최신 출력 스냅샷을 반환합니다."),
+            locale("fr-FR", summary = "Attendre la fin d’un processus shell ou terminal détenu, ou retourner un aperçu récent à l’expiration du délai sans l’arrêter."),
+            locale("de-DE", summary = "Auf das Ende eines eigenen Shell-Jobs oder Terminals warten oder nach Ablauf des Zeitfensters einen aktuellen Auszug liefern, ohne den Prozess zu stoppen."),
+            locale("es-ES", summary = "Espera a que termine un proceso shell o terminal propio, o devuelve una instantánea reciente al vencer timeout_ms sin detenerlo."),
+            locale("hi-IN", summary = "अपने बैकग्राउंड शेल कार्य या इंटरैक्टिव टर्मिनल के पूरा होने की प्रतीक्षा करें, या समय-सीमा पूरी होने पर प्रक्रिया रोके बिना नवीनतम आउटपुट दिखाएँ।"),
+            locale("ar-SA", summary = "انتظر انتهاء مهمة shell الخلفية أو الطرفية التفاعلية المملوكة لك، أو أعد لقطة بأحدث المخرجات عند انتهاء المهلة من دون إيقاف العملية."),
+            locale("pt-BR", summary = "Aguarde a conclusão de um processo shell ou terminal seu, ou retorne um resumo recente ao fim de timeout_ms sem encerrá-lo.")
+        ),
+        help = "Works with process_id from shell.spawn, shell.watch or shell.open. Ignores intermediate stdout/stderr chatter and returns only when the process exits, timeout_ms elapses (default 60000, max 600000), new user input arrives, or the call is cancelled. timeout_ms and cancellation never stop the process. Use a shorter timeout_ms (e.g. 60000) to periodically inspect long-running progress until completion; each return advances the automatic cursor and shows the latest unread tail within max_output_bytes (1024–16384, default 16384). When shell.wait collects a background job's exit directly, duplicate system_notification completion delivery is suppressed. For very long main-session jobs where no other work remains, you may also end your turn and let system_notification wake you on completion. include_screen is for PTYs only."
+    )]
+    async fn invoke_wait(
+        &self,
+        context: &ToolInvokeContext<'_>,
+        args: ShellWaitInput,
+    ) -> SdkResult<ToolInvokeOutput> {
+        invoke(ShellToolInput::Wait { input: args }, context)
     }
 
     #[tool(

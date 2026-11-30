@@ -152,6 +152,7 @@ impl AgenaRuntime {
         });
         let monitor_service =
             monitor_registry.map(|registry| Arc::new(registry) as Arc<dyn crate::MonitorService>);
+        background_completion.set_monitor(monitor_service.as_ref());
 
         let initial_snapshot = Arc::new(
             RuntimeSnapshot::build(

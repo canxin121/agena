@@ -269,6 +269,36 @@ pub fn default_terminal_cols() -> u16 {
 pub fn default_terminal_write_wait_ms() -> u64 {
     250
 }
+pub fn default_shell_wait_timeout_ms() -> u64 {
+    60_000
+}
+
+/// Wait for an owned background shell job or interactive terminal to reach a
+/// terminal state or elapse a bounded timeout window without stopping it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema, ToolInput)]
+#[input(
+    trim("process_id"),
+    non_empty("process_id"),
+    minimum("timeout_ms", 1),
+    maximum("timeout_ms", 600_000),
+    minimum("max_output_bytes", 1024),
+    maximum("max_output_bytes", 16384)
+)]
+#[serde(deny_unknown_fields)]
+pub struct ShellWaitInput {
+    /// Agena process ID from shell.spawn, shell.watch or shell.open.
+    pub process_id: String,
+    /// Maximum time in milliseconds to wait before returning a progress snapshot
+    /// (default 60000, max 600000). Timeout never stops the process.
+    #[serde(default = "default_shell_wait_timeout_ms")]
+    pub timeout_ms: u64,
+    /// Byte budget for the returned unread/tail output preview (1024–16384, default 16384).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_bytes: Option<u32>,
+    /// Include the rendered screen of a terminal started with shell.open.
+    #[serde(default)]
+    pub include_screen: bool,
+}
 
 /// Input is terminal data, not a new shell command. Never trim it or append a newline.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema, ToolInput)]
@@ -655,6 +685,11 @@ pub enum ShellToolInput {
         #[serde(flatten)]
         input: ShellReadInput,
     },
+    /// Wait for an owned background job or interactive terminal to finish or reach a timeout window.
+    Wait {
+        #[serde(flatten)]
+        input: ShellWaitInput,
+    },
     /// Write to a running PTY and collect incremental output.
     Write {
         #[serde(flatten)]
@@ -704,6 +739,7 @@ impl ShellToolInput {
             Self::List {} => "list",
             Self::Stop { .. } => "stop",
             Self::Read { .. } => "read",
+            Self::Wait { .. } => "wait",
             Self::Write { .. } => "write",
             Self::Resize { .. } => "resize",
             Self::Signal { .. } => "signal",

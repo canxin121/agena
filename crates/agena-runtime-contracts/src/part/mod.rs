@@ -17,7 +17,7 @@ pub use tool::{
     LspReferencesToolInput, LspStartToolInput, LspStartToolOutput, LspStopToolInput,
     LspStopToolOutput, LspSymbolsToolInput, OperationPart, ReadMediaInput, ReadToolInput,
     ShellCommandInput, ShellLaunchInput, ShellMonitorInput, ShellMonitorPatternKind,
-    ShellOpenInput, ShellReadInput, ShellSignal, ShellToolInput, ShellWatchInput,
+    ShellOpenInput, ShellReadInput, ShellSignal, ShellToolInput, ShellWaitInput, ShellWatchInput,
     ShellWatchNotifications, ShellWatchPolicy, ShellWriteInput, ToolSearchToolInput,
     WebFetchToolInput, WebSearchToolInput,
 };

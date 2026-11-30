@@ -271,7 +271,7 @@ pub(super) fn render(
         body.push_str("\n[partial event: use last_seq as since_seq and next_event_offset as event_offset to continue, or omit both to consume unread output]");
     }
     if summary.status == agena_domain::ProcessStatus::Running {
-        body.push_str("\nProcess is still running. Use shell.read for output and shell.write for exact input (\\r = Enter). Use shell.stop for cleanup.");
+        body.push_str("\nProcess is still running. Use shell.wait to wait for completion or a periodic progress check, shell.read for incremental output, shell.write for exact input (\\r = Enter), or shell.stop for cleanup.");
     }
     let mut view = ToolExecutionView::simple(
         format!("Terminal {action}"),
@@ -301,6 +301,138 @@ pub(super) fn render(
         description: Some(summary.description.clone()),
         // Raw incremental text is authoritative; repeating it in events and
         // process summaries multiplies model/network payloads.
+        events: Vec::new(),
+        processes: Vec::new(),
+        last_seq: read.last_seq,
+        next_event_offset: read.next_event_offset,
+        has_more: read.has_more,
+        dropped_lines: summary.dropped_lines,
+        exit_code: summary.exit_code,
+        completion_reason: summary.completion_reason.clone(),
+    };
+    ToolPayloadExecution::new(output, view)
+}
+
+const PTY_INPUT_WAIT_IDLE_MS: u64 = 15_000;
+
+pub(super) fn render_wait(
+    snapshot: crate::TerminalWaitSnapshot,
+    include_screen: bool,
+) -> ToolPayloadExecution {
+    let read = snapshot.read;
+    let summary = read.summary;
+    let waiting_for_input = summary.status == agena_domain::ProcessStatus::Running
+        && snapshot.idle_ms >= PTY_INPUT_WAIT_IDLE_MS;
+    let mut body = format!(
+        "Wait on terminal {} resumed (wake_reason={}, status={}, waited_ms={}, elapsed_ms={}, idle_ms={}, last_seq={}, dropped_bytes={}).",
+        summary.process_id,
+        snapshot.wake_reason.as_str(),
+        summary.status,
+        snapshot.waited_ms,
+        snapshot.elapsed_ms,
+        snapshot.idle_ms,
+        read.last_seq,
+        read.dropped_bytes
+    );
+    if let Some(code) = summary.exit_code {
+        body.push_str(&format!(" Exit code: {code}."));
+    }
+    if let Some(reason) = &summary.completion_reason {
+        body.push_str(&format!(" Completion: {reason}."));
+    }
+    if snapshot.omitted_events > 0 {
+        body.push_str(&format!(
+            "\n[showing the latest tail; {} earlier unread event(s) omitted from this preview — inspect output_resource for earlier bytes]",
+            snapshot.omitted_events
+        ));
+    }
+    if !read.output.is_empty() {
+        body.push_str("\nOutput tail (control sequences escaped):\n");
+        body.push_str(&display_output(&read.output));
+    } else if summary.status == agena_domain::ProcessStatus::Running {
+        body.push_str("\nNo new output during this wait window.");
+    }
+    if include_screen {
+        body.push_str(&format!(
+            "\nScreen {}x{}, cursor=({}, {}), alternate_screen={}:\n{}",
+            read.screen.cols,
+            read.screen.rows,
+            read.screen.cursor_row,
+            read.screen.cursor_col,
+            read.screen.alternate_screen,
+            read.screen.text
+        ));
+        if read.screen.truncated {
+            body.push_str("\n[screen text truncated]");
+        }
+    }
+    if let Some(resource) = &summary.output_resource {
+        body.push_str(&format!("\nOutput resource: {}", resource.resource_id));
+    }
+    match snapshot.wake_reason {
+        crate::ShellWakeReason::Exited => {}
+        crate::ShellWakeReason::UserInput => {
+            body.push_str("\nWait interrupted by new user input; the terminal is still running. Address the user first, then continue with shell.wait, shell.write or shell.stop.");
+        }
+        crate::ShellWakeReason::Timeout => {
+            if waiting_for_input {
+                body.push_str(&format!(
+                    "\nNo new output for {}s; this interactive terminal may be waiting for input. Inspect with include_screen=true or send input with shell.write (\\r = Enter), or stop with shell.stop.",
+                    snapshot.idle_ms / 1000
+                ));
+            } else {
+                body.push_str("\nTerminal is still running (wait timeout never stops it). Call shell.wait again for another check, shell.write for input, or shell.stop for cleanup.");
+            }
+        }
+    }
+
+    let summary_label = match snapshot.wake_reason {
+        crate::ShellWakeReason::Exited => summary
+            .exit_code
+            .map(|code| format!("{} · exit {code}", summary.status))
+            .unwrap_or_else(|| summary.status.to_string()),
+        crate::ShellWakeReason::Timeout => {
+            format!("running · waited {}s", snapshot.waited_ms / 1000)
+        }
+        crate::ShellWakeReason::UserInput => "running · user input".to_string(),
+    };
+    let mut view = ToolExecutionView::simple("Wait for terminal", summary_label, body);
+    view.metadata
+        .insert("process_id".into(), summary.process_id.clone());
+    view.metadata
+        .insert("status".into(), summary.status.to_string());
+    view.metadata.insert("tty".into(), "true".into());
+    view.metadata
+        .insert("wake_reason".into(), snapshot.wake_reason.as_str().into());
+    view.metadata
+        .insert("waited_ms".into(), snapshot.waited_ms.to_string());
+    view.metadata
+        .insert("elapsed_ms".into(), snapshot.elapsed_ms.to_string());
+    view.metadata
+        .insert("idle_ms".into(), snapshot.idle_ms.to_string());
+    view.metadata
+        .insert("waiting_for_input".into(), waiting_for_input.to_string());
+    view.metadata
+        .insert("omitted_events".into(), snapshot.omitted_events.to_string());
+    view.metadata
+        .insert("last_seq".into(), read.last_seq.to_string());
+    view.metadata
+        .insert("has_more".into(), read.has_more.to_string());
+    if let Some(code) = summary.exit_code {
+        view.metadata.insert("exit_code".into(), code.to_string());
+    }
+    let output = ToolPayloadOutput::Shell {
+        output_resource: summary.output_resource.clone(),
+        action: "wait".into(),
+        terminal: include_screen.then_some(read.screen),
+        dropped_bytes: read.dropped_bytes,
+        shell: None,
+        background: false,
+        ready: false,
+        process_id: Some(summary.process_id.clone()),
+        status: Some(summary.status),
+        output: Some(read.output),
+        description: Some(summary.description.clone()),
         events: Vec::new(),
         processes: Vec::new(),
         last_seq: read.last_seq,

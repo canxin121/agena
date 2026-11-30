@@ -67,6 +67,47 @@ pub struct TerminalRead {
     pub screen: TerminalScreen,
 }
 
+#[derive(Debug, Clone)]
+pub struct TerminalWaitSnapshot {
+    pub read: TerminalRead,
+    pub wake_reason: crate::ShellWakeReason,
+    pub waited_ms: u64,
+    pub elapsed_ms: u64,
+    pub idle_ms: u64,
+    pub omitted_events: usize,
+    pub total_unread_events: usize,
+}
+
+pub struct TerminalWaitHandle {
+    state: Arc<State>,
+    finished_rx: tokio::sync::watch::Receiver<bool>,
+}
+
+impl std::fmt::Debug for TerminalWaitHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TerminalWaitHandle")
+            .field("process_id", &self.state.id)
+            .finish()
+    }
+}
+
+impl TerminalWaitHandle {
+    pub async fn wait_exited(&mut self) {
+        let _ = self.finished_rx.wait_for(|done| *done).await;
+    }
+
+    pub fn collect_snapshot(
+        &self,
+        requested_wake: crate::ShellWakeReason,
+        max_output_bytes: Option<u32>,
+        include_screen: bool,
+        waited_ms: u64,
+    ) -> TerminalWaitSnapshot {
+        self.state
+            .collect_wait_snapshot(requested_wake, max_output_bytes, include_screen, waited_ms)
+    }
+}
+
 /// Project bounded, read-only terminal bytes without enabling terminal side effects.
 pub fn display_terminal_contents(bytes: &[u8], rows: u16, cols: u16) -> String {
     let mut parser = vt100::Parser::new(rows.clamp(1, 96), cols.clamp(1, 240), 0);
@@ -448,6 +489,16 @@ impl TerminalRegistry {
             state.control_cancellable(Control::Write(chars.as_bytes().to_vec()), cancel)?;
         }
         state.read_selected_locked(options, include_screen, cancel, selection)
+    }
+
+    pub fn wait_handle(
+        &self,
+        id: &str,
+        owner: &TerminalOwner,
+    ) -> Result<TerminalWaitHandle, MonitorError> {
+        let state = self.lookup(id, Some(owner))?;
+        let finished_rx = state.subscribe_finished();
+        Ok(TerminalWaitHandle { state, finished_rx })
     }
 
     pub fn resize(

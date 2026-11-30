@@ -475,9 +475,9 @@ fn capability_sections(role: SessionRelationKind, tools: &AvailableTools) -> Vec
     let has = |name: &str| tools.contains_key(name);
     let mut paragraphs = Vec::new();
 
-    if let Some(script) = tools.get("agena.tool_script.run") {
+    if let Some(shell_exec) = tools.get("agena.shell.exec") {
         paragraphs.push(format!(
-            "Prefer `{script}` for repeated or dependent tool calls when JavaScript can loop, branch, filter, or combine results. Read its contract with `tools_help`, then run the script with `tools_call`. In the script, use `tools.search` to discover names and inputs, `tools.call` to invoke tools with the session's permissions, and `return` to send back the relevant result. Call tools directly for simple single operations, user interaction, streaming, or background launches."
+            "Inside `{shell_exec}`, the `agena tool` CLI is automatically bridged to this session with your current permissions (`agena tool plugins`, `agena tool list [--plugin <id>] [--search <q>]`, `agena tool help <tool>...`, `agena tool call <tool> '<json>'` or `-` for stdin). Use it inside shell commands or scripts when looping, filtering, running calls in parallel, or combining native binaries with Agena tools. Call tools directly via `tools_call` for simple single operations, user interaction, streaming, or background launches."
         ));
     }
 
@@ -1042,7 +1042,7 @@ mod tests {
     use agena_domain::{ConversationMode, SessionConversation};
 
     const ALL_WORKFLOW_TOOLS: &[&str] = &[
-        "tool_script.run",
+        "shell.exec",
         "session.get",
         "session.model",
         "session.tokens",
@@ -1397,14 +1397,11 @@ mod tests {
     }
 
     #[test]
-    fn tool_script_guidance_uses_the_advertised_name() {
+    fn shell_tool_cli_guidance_uses_the_advertised_name() {
         for role in [SessionRelationKind::Root, SessionRelationKind::Subagent] {
-            let prompt = prompt(role, true, &["tool_script.run"]);
-            assert!(
-                prompt.contains("Prefer `tool_script.run` for repeated or dependent tool calls")
-            );
-            assert!(prompt.contains("`tools.search` to discover names and inputs"));
-            assert!(prompt.contains("`tools.call` to invoke tools with the session's permissions"));
+            let prompt = prompt(role, true, &["shell.exec"]);
+            assert!(prompt.contains("Inside `shell.exec`, the `agena tool` CLI is automatically bridged"));
+            assert!(prompt.contains("`agena tool call <tool> '<json>'`"));
         }
     }
 

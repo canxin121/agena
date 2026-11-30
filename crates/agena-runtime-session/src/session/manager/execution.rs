@@ -932,6 +932,8 @@ impl SessionManager {
                 )),
             ))
         }));
+        let bridge = self.live_shell_tool_bridge(key.0, key.1, executor.clone());
+        let executor = executor.with_shell_tool_bridge(bridge);
         let effect=async {
             let prepared=executor.prepare_invocation(&invocation,key.0,key.1).await?;
             let (invocation,shell)=executor.prepare_shell_invocation(&prepared.invocation,key.0,key.1).await?;

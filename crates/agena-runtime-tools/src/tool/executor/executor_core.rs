@@ -35,7 +35,22 @@ impl ToolExecutor {
             permission_inspector: None,
             channel_authority: None,
             channel_verifier: None,
+            shell_tool_bridge: None,
         }
+    }
+
+    pub fn with_shell_tool_bridge(
+        mut self,
+        bridge: Arc<dyn crate::shell_tool_bridge::ShellToolBridgeBackend>,
+    ) -> Self {
+        self.shell_tool_bridge = Some(bridge);
+        self
+    }
+
+    pub fn shell_tool_bridge(
+        &self,
+    ) -> Option<Arc<dyn crate::shell_tool_bridge::ShellToolBridgeBackend>> {
+        self.shell_tool_bridge.clone()
     }
 
     /// Called from blocking discovery workers before descending or opening a

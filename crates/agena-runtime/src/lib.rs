@@ -326,7 +326,8 @@ pub use runtime_status_service::{
     RuntimeStatusService, RuntimeStatusSnapshot,
 };
 pub use runtime_tool_execution_service::{
-    RuntimeToolDescriptor, RuntimeToolExecutionError, RuntimeToolExecutionService,
+    RuntimeToolDescriptor, RuntimeToolExecutionError, RuntimeToolExecutionErrorKind,
+    RuntimeToolExecutionService,
     RuntimeToolHumanPresentation, RuntimeToolResultProjection,
 };
 pub(crate) use scheduler_composition::compose_scheduler;

@@ -826,6 +826,40 @@ impl agena_runtime::RuntimeToolExecutionService for AgenaRuntime {
             .map_err(|error| agena_runtime::RuntimeToolExecutionError::from_error(&error))
     }
 
+    async fn session_tool_catalog(
+        &self,
+        session_id: i64,
+    ) -> Result<serde_json::Value, agena_runtime::RuntimeToolExecutionError> {
+        let manager = self.current_snapshot().session_manager().ok_or_else(|| {
+            agena_runtime::RuntimeToolExecutionError::new(
+                "session manager is unavailable for tool catalog",
+            )
+        })?;
+        let catalog = manager
+            .session_tool_catalog(session_id)
+            .await
+            .map_err(map_session_cli_error)?;
+        serde_json::to_value(catalog)
+            .map_err(|error| agena_runtime::RuntimeToolExecutionError::from_error(&error))
+    }
+
+    async fn invoke_session_cli_tool(
+        &self,
+        session_id: i64,
+        tool: &str,
+        input: serde_json::Value,
+    ) -> Result<agena_tool::ToolExecutionSummary, agena_runtime::RuntimeToolExecutionError> {
+        let manager = self.current_snapshot().session_manager().ok_or_else(|| {
+            agena_runtime::RuntimeToolExecutionError::new(
+                "session manager is unavailable for tool execution",
+            )
+        })?;
+        manager
+            .invoke_session_cli_tool(session_id, tool, input)
+            .await
+            .map_err(map_session_cli_error)
+    }
+
     async fn render_tool_result(
         &self,
         invocation: &agena_domain::ToolInvocation,
@@ -844,6 +878,44 @@ impl agena_runtime::RuntimeToolExecutionService for AgenaRuntime {
                 blocks: human.blocks,
             },
         }
+    }
+}
+
+fn map_session_cli_error(error: crate::AppError) -> agena_runtime::RuntimeToolExecutionError {
+    use agena_runtime::{RuntimeToolExecutionError as Err, RuntimeToolExecutionErrorKind as Kind};
+    match error {
+        crate::AppError::PolicyDenied(denial) => Err::with_kind(Kind::Denied, denial.reason),
+        crate::AppError::UserDeclined(decline) => Err::with_kind(
+            Kind::Denied,
+            decline
+                .reason
+                .unwrap_or_else(|| "Permission request was declined by the user.".to_owned()),
+        ),
+        crate::AppError::CapabilityUnavailable(unavailable) => {
+            Err::with_kind(Kind::Unsupported, unavailable.reason)
+        }
+        crate::AppError::ToolUnavailable(unavailable) => {
+            Err::with_kind(Kind::InvalidInput, unavailable.reason)
+        }
+        crate::AppError::NotFound(message) => Err::with_kind(Kind::NotFound, message),
+        crate::AppError::Tool(tool_err) => {
+            let plugin_err = (*tool_err).into_plugin_error();
+            let message = if plugin_err.failure.user.fallback.trim().is_empty() {
+                plugin_err.to_string()
+            } else {
+                plugin_err.failure.user.fallback.clone()
+            };
+            let kind = match plugin_err.kind {
+                agena_plugin_host::sdk::PluginErrorKind::PolicyDenied
+                | agena_plugin_host::sdk::PluginErrorKind::UserDeclined => Kind::Denied,
+                agena_plugin_host::sdk::PluginErrorKind::CapabilityUnavailable => Kind::Unsupported,
+                agena_plugin_host::sdk::PluginErrorKind::InvalidParams
+                | agena_plugin_host::sdk::PluginErrorKind::ToolUnavailable => Kind::InvalidInput,
+                _ => Kind::Failed,
+            };
+            Err::with_kind(kind, message)
+        }
+        other => Err::from_error(&other),
     }
 }
 

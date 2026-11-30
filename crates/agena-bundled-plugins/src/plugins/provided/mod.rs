@@ -23,7 +23,6 @@ pub mod shell;
 pub mod skills;
 pub mod team;
 pub mod telegram;
-pub(crate) mod tool_script;
 pub mod workflow;
 pub use agena_runtime_tools::tool::router;
 pub(crate) mod chatgpt;

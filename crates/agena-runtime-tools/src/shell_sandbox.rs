@@ -29,12 +29,24 @@ pub fn enabled() -> Result<bool, ToolError> {
     Ok(agena_process::sandbox::enabled())
 }
 
+#[cfg(test)]
 pub(crate) async fn protect_async(
     executor: &ToolExecutor,
     command: Vec<String>,
     cwd: &Path,
     input: &ShellCommandInput,
     env: HashMap<String, String>,
+) -> Result<(Vec<String>, HashMap<String, String>), ToolError> {
+    protect_with_overlay_async(executor, command, cwd, input, env, None).await
+}
+
+pub(crate) async fn protect_with_overlay_async(
+    executor: &ToolExecutor,
+    command: Vec<String>,
+    cwd: &Path,
+    input: &ShellCommandInput,
+    env: HashMap<String, String>,
+    bridge_overlay: Option<crate::shell_tool_bridge::BridgeSandboxOverlay>,
 ) -> Result<(Vec<String>, HashMap<String, String>), ToolError> {
     executor.ensure_not_cancelled()?;
     if !executor.sandbox_enabled() {
@@ -48,7 +60,7 @@ pub(crate) async fn protect_async(
     let cwd = cwd.to_path_buf();
     let preparation = POLICY_WORKERS.run(move || {
         let mut env = env;
-        let command = protect(&executor, command, &cwd, &input, &mut env)?;
+        let command = protect_with_overlay(&executor, command, &cwd, &input, &mut env, bridge_overlay)?;
         Ok((command, env))
     });
     tokio::select! {
@@ -68,6 +80,17 @@ pub(crate) fn protect(
     input: &ShellCommandInput,
     env: &mut HashMap<String, String>,
 ) -> Result<Vec<String>, ToolError> {
+    protect_with_overlay(executor, command, cwd, input, env, None)
+}
+
+fn protect_with_overlay(
+    executor: &ToolExecutor,
+    command: Vec<String>,
+    cwd: &Path,
+    input: &ShellCommandInput,
+    env: &mut HashMap<String, String>,
+    bridge_overlay: Option<crate::shell_tool_bridge::BridgeSandboxOverlay>,
+) -> Result<Vec<String>, ToolError> {
     let began = std::time::Instant::now();
     executor.ensure_not_cancelled()?;
     if !executor.sandbox_enabled() {
@@ -76,10 +99,28 @@ pub(crate) fn protect(
     executor.validate_sandbox_workdir(cwd)?;
     let mut policy = policy_from_settings(executor)?;
     policy.inherit_path_runtimes = true;
+    let has_bridge = bridge_overlay.is_some();
+    if let Some(overlay) = bridge_overlay {
+        if let Some(private_dir) = overlay.private_dir {
+            policy.readonly_paths.push(private_dir.clone());
+            policy.private_paths.push(private_dir);
+        }
+        if let Some(executable) = overlay.executable_path {
+            policy.runtime_paths.push(executable);
+        }
+    }
     executor.ensure_not_cancelled()?;
-    policy.timeout_ms = input.timeout_ms.map(|timeout| {
-        timeout.saturating_sub(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX))
-    });
+    // When the shell tool bridge is active, nested `agena tool call` requests
+    // may pause for interactive user approval. Let the parent shell executor's
+    // `permission_wait::timeout` + `terminate_process_tree` own the deadline
+    // instead of a blind wall-clock kill inside the sandbox launcher.
+    policy.timeout_ms = if has_bridge {
+        None
+    } else {
+        input.timeout_ms.map(|timeout| {
+            timeout.saturating_sub(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX))
+        })
+    };
     if policy.timeout_ms == Some(0) {
         return Err(ToolError::invalid_input(
             "shell timeout elapsed while preparing sandbox policy",

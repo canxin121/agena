@@ -38,6 +38,5 @@ Plugin authorship metadata refers to the plugin implementation, independently of
 | agena.skills | RiGraduationCapLine |
 | agena.slack | RiSlackLine |
 | agena.telegram | RiTelegramLine |
-| agena.tool_script | RiJavascriptLine |
 | agena.web | RiGlobalLine |
 | agena.whatsapp | RiWhatsappLine |

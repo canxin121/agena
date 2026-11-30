@@ -18,16 +18,12 @@ mod core_contracts;
 mod core_memory;
 #[path = "core_permissions.rs"]
 mod core_permissions;
-#[path = "core_tool_script.rs"]
-mod core_tool_script;
+#[path = "core_shell_tool_cli.rs"]
+mod core_shell_tool_cli;
 
 pub(super) const CASES: &[(&str, fn() -> TestResult)] = &[
     ("agena.fs", fs_edits_files_with_revision_checks),
     ("agena.shell", shell_runs_commands_and_owns_background_jobs),
-    (
-        "agena.tool_script",
-        core_tool_script::composes_session_tools_and_preserves_permissions,
-    ),
     (
         "agena.commands",
         core_contracts::commands_and_skills_use_independent_catalogs,

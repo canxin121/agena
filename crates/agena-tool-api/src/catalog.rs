@@ -26,7 +26,7 @@ pub struct CatalogPlugin {
     pub tool_count: usize,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ToolApiCatalog {
     pub tools: Vec<CatalogTool>,
     pub plugins: Vec<CatalogPlugin>,

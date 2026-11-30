@@ -42,6 +42,14 @@ pub(super) fn routes() -> Router<AppState> {
             get(rest::get_shell_process).delete(rest::stop_shell_process),
         )
         .route(
+            "/api/v1/sessions/{session_id}/tools",
+            get(rest::list_session_tools),
+        )
+        .route(
+            "/api/v1/sessions/{session_id}/tools/invoke",
+            post(rest::invoke_session_tool),
+        )
+        .route(
             "/api/v1/sessions/{session_id}/schedules",
             get(rest::list_session_schedules),
         )

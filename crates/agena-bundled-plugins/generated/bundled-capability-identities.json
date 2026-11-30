@@ -2,8 +2,8 @@
   "schema_version": 3,
   "snapshot_date": "2026-07-27",
   "counts": {
-    "plugins": 32,
-    "tools": 237,
+    "plugins": 31,
+    "tools": 236,
     "bundled_commands": 52
   },
   "plugins": [
@@ -3026,27 +3026,6 @@
         "init",
         "application.ready",
         "shutdown"
-      ],
-      "conditional": null
-    },
-    {
-      "id": "agena.tool_script",
-      "version": "0.1.0",
-      "tools": [
-        {
-          "canonical_name": "agena.tool_script.run",
-          "conditional": null,
-          "tags": [
-            "execute"
-          ],
-          "definition_identity": "01a9ea4542dcda321f4b100ed88efde10bab63e6a6505cb97a33048e8355f1ae",
-          "input_schema_sha256": "ab62ad3f3f2d281147dada86d5f939d32188e2c9dcd62a28d90e7c92dd17f154",
-          "output_schema_sha256": "04ae81602361a7427465bce620f0e862f4dd2fadd3f4d59c23c85ce3a9d97eee"
-        }
-      ],
-      "hooks": [
-        "init",
-        "tool.invoke"
       ],
       "conditional": null
     },

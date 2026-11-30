@@ -19,7 +19,7 @@ plugins and tools. The same catalog is available as a [Markdown reference](crate
 cargo doc --locked -p agena-bundled-plugins --no-deps --open
 ```
 
-Search Rustdoc for a full tool ID such as `agena.tool_script.run`. For the live
+Search Rustdoc for a full tool ID such as `agena.shell.exec`. For the live
 catalog, open **Settings → Plugins & Tools** in Agena Web or run
 `agena plugin status` followed by `agena plugin inspect <plugin-id>`.
 

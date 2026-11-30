@@ -60,18 +60,44 @@ pub struct RuntimeToolDescriptor {
     pub plugin_id: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeToolExecutionErrorKind {
+    InvalidInput,
+    NotFound,
+    Denied,
+    Unsupported,
+    Failed,
+}
+
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 #[error("runtime tool execution failed: {message}")]
 /// Error executing a runtime tool.
 pub struct RuntimeToolExecutionError {
     message: String,
+    kind: RuntimeToolExecutionErrorKind,
 }
 
 impl RuntimeToolExecutionError {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            kind: RuntimeToolExecutionErrorKind::Failed,
         }
+    }
+
+    pub fn with_kind(kind: RuntimeToolExecutionErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kind,
+        }
+    }
+
+    pub fn kind(&self) -> RuntimeToolExecutionErrorKind {
+        self.kind
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
     }
 
     pub fn from_error(error: &(dyn std::error::Error + 'static)) -> Self {
@@ -104,6 +130,30 @@ pub trait RuntimeToolExecutionService: Send + Sync {
             ));
         }
         self.execute_runtime_tool(invocation, call_id).await
+    }
+
+    /// Return the live plugin and tool catalog visible to `session_id`.
+    async fn session_tool_catalog(
+        &self,
+        _session_id: i64,
+    ) -> Result<serde_json::Value, RuntimeToolExecutionError> {
+        Err(RuntimeToolExecutionError::with_kind(
+            RuntimeToolExecutionErrorKind::Unsupported,
+            "session tool catalog is unavailable",
+        ))
+    }
+
+    /// Execute one tool in `session_id`'s workspace and permission scope.
+    async fn invoke_session_cli_tool(
+        &self,
+        _session_id: i64,
+        _tool: &str,
+        _input: serde_json::Value,
+    ) -> Result<agena_tool::ToolExecutionSummary, RuntimeToolExecutionError> {
+        Err(RuntimeToolExecutionError::with_kind(
+            RuntimeToolExecutionErrorKind::Unsupported,
+            "session CLI tool execution is unavailable",
+        ))
     }
 
     /// Render one invocation/result pair at the read boundary. Concrete

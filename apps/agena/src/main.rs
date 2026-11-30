@@ -52,6 +52,9 @@ fn main() -> ExitCode {
     if let Some(code) = agena_mcp_server::stdio_relay::try_run_worker() {
         std::process::exit(code);
     }
+    if let Some(code) = agena_runtime_tools::shell_tool_bridge::try_run_cli() {
+        std::process::exit(code);
+    }
     if let Some(code) = agena_bundled_plugins::worker::try_run_worker() {
         std::process::exit(code);
     }

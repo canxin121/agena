@@ -24,6 +24,7 @@ mod project_instructions;
 mod project_paths;
 pub mod sandbox_worker;
 pub mod shell_sandbox;
+pub mod shell_tool_bridge;
 mod terminal;
 pub mod tool;
 

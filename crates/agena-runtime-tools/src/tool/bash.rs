@@ -159,6 +159,15 @@ pub(super) async fn execute_async(
     };
     let final_analysis = analyze_command(final_command.as_str());
     let command_rewritten = final_command != input.command;
+    let permission_key = context.session_id.zip(context.call_id);
+    let bridge = match executor.shell_tool_bridge() {
+        Some(backend) => Some(crate::shell_tool_bridge::ActiveShellToolBridge::start(
+            backend,
+            executor.cancellation_token().cloned(),
+            permission_key,
+        )?),
+        None => None,
+    };
     let mut request = ShellRequest {
         // The resolved launch owns the program and the login flag; callers that
         // never resolved a user shell keep the historical platform default.
@@ -170,18 +179,29 @@ pub(super) async fn execute_async(
         env,
         timeout_ms: Some(input.timeout_ms.unwrap_or(DEFAULT_SHELL_TIMEOUT_MS)),
     };
-    (request.command, request.env) = crate::shell_sandbox::protect_async(
+    if let Some(bridge) = &bridge {
+        bridge.apply_env(&mut request.env);
+    }
+    (request.command, request.env) = crate::shell_sandbox::protect_with_overlay_async(
         executor,
         request.command,
         &request.cwd,
         input,
         request.env,
+        bridge
+            .as_ref()
+            .map(crate::shell_tool_bridge::ActiveShellToolBridge::sandbox_overlay),
     )
     .await?;
     let _worker_permit = super::shell::acquire_worker_permit().await?;
-    let execution = executor
-        .execute_shell_command_with_live(&request, context.output.clone())
-        .await?;
+    let execution = agena_async::permission_wait::scope(
+        permission_key,
+        executor.execute_shell_command_with_live(&request, context.output.clone()),
+    )
+    .await?;
+    let bridge_receipts = bridge
+        .map(crate::shell_tool_bridge::ActiveShellToolBridge::shutdown_and_receipts)
+        .unwrap_or_default();
     executor.ensure_not_cancelled()?;
 
     let hook_input = CommandAfterInput {
@@ -214,7 +234,7 @@ pub(super) async fn execute_async(
         .output
         .as_ref()
         .map(super::ToolOutputStreams::reference);
-    render_execution(
+    let mut rendered = render_execution(
         input,
         analysis,
         final_analysis,
@@ -225,7 +245,16 @@ pub(super) async fn execute_async(
         aggregated_for_display,
         launch.as_ref(),
         output_resource,
-    )
+    )?;
+    if !bridge_receipts.is_empty()
+        && let Ok(encoded) = serde_json::to_string(&bridge_receipts)
+    {
+        rendered
+            .view
+            .metadata
+            .insert("tool_bridge_calls".to_owned(), encoded);
+    }
+    Ok(rendered)
 }
 
 #[allow(clippy::too_many_arguments)]

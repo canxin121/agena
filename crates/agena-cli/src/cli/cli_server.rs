@@ -54,7 +54,7 @@ use agena_mcp_server::{ToolApiAction, dispatch_tool_api, tool_api_descriptors};
 
 pub(super) struct ServerSessionClient {
     pub(super) client: AgenaClient,
-    workspace_id: i64,
+    pub(super) workspace_id: i64,
     workspace_root: std::path::PathBuf,
 }
 
@@ -426,7 +426,7 @@ impl ServerSessionClient {
     }
 }
 
-async fn connect_server_client(cli: &AgenaCli) -> Result<AgenaClient, AppError> {
+pub(super) async fn connect_server_client(cli: &AgenaCli) -> Result<AgenaClient, AppError> {
     if !cli.overrides.is_empty() {
         return Err(AppError::Config(
             "--set overrides belong to the server and cannot be used by thin CLI session commands"
@@ -2868,7 +2868,7 @@ async fn complete_part_text(
         .map_err(|error| AppError::Internal(format!("session text was not valid UTF-8: {error}")))
 }
 
-fn client_error(context: &str, error: ClientError) -> AppError {
+pub(super) fn client_error(context: &str, error: ClientError) -> AppError {
     AppError::Config(format!("{context}: {}", error.operator_diagnostic()))
 }
 

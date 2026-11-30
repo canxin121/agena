@@ -2,7 +2,7 @@
 //!
 //! Browse [`tools_docs`] for the bundled plugin and tool reference. The index
 //! links to the settings, commands, service declarations, and tool pages.
-//! Search Rustdoc by a complete tool ID such as `agena.tool_script.run`.
+//! Search Rustdoc by a complete tool ID such as `agena.shell.exec`.
 
 #![recursion_limit = "256"]
 

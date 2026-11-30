@@ -465,7 +465,6 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
- "viperjs",
  "which",
 ]
 
@@ -485,9 +484,11 @@ dependencies = [
  "agena-plugin-marketplace",
  "agena-prompt-layers",
  "agena-runtime",
+ "agena-runtime-tools",
  "agena-storage",
  "agena-storage-layout",
  "agena-tool",
+ "agena-tool-api",
  "async-trait",
  "blake3",
  "chrono",
@@ -11157,12 +11158,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "viperjs"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6391ae8ddd812598b431c8af749c9e91e54601819f67576636cb2264ef31bc1"
 
 [[package]]
 name = "vsimd"

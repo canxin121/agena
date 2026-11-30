@@ -27,6 +27,7 @@ mod cli_run;
 mod cli_runtime_helpers;
 mod cli_server;
 mod cli_session_helpers;
+mod cli_tool;
 mod cli_validation;
 
 /// CLI-owned presentation/process error boundary.
@@ -188,6 +189,8 @@ pub enum AgenaCommand {
     Resume(ResumeArgs),
     Review(ReviewArgs),
     Sessions(SessionsCommand),
+    /// Discover and invoke Agena tools (auto-bridges inside `shell.exec`, or talks to the server).
+    Tool(ToolCommand),
     Tui(TuiArgs),
 }
 
@@ -273,6 +276,95 @@ impl AgenaCli {
             Some(_) => LaunchMode::Command(self),
         }
     }
+}
+
+#[derive(Debug, Clone, Args)]
+#[command(disable_help_subcommand = true)]
+/// Discover and invoke Agena tools from the terminal or inside `shell.exec`.
+pub struct ToolCommand {
+    /// Target a specific session ID on the server (applies its workspace, profile, and permissions).
+    #[arg(long, global = true)]
+    pub session: Option<i64>,
+    /// Target workspace directory when running without `--session`.
+    #[arg(long, global = true)]
+    pub workspace: Option<PathBuf>,
+    #[command(subcommand)]
+    pub command: ToolSubcommand,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+/// Subcommands for `agena tool`.
+pub enum ToolSubcommand {
+    /// List enabled plugins and their callable tool counts.
+    Plugins(ToolPluginsArgs),
+    /// List or search available tools.
+    List(ToolListArgs),
+    /// Show live help and input/output schemas for one or more tools.
+    Help(ToolHelpArgs),
+    /// Invoke one tool with JSON object arguments (inline, file, or `-` for stdin).
+    Call(ToolCallArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+/// Arguments for `agena tool plugins`.
+pub struct ToolPluginsArgs {
+    /// Print structured JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+/// Arguments for `agena tool list`.
+pub struct ToolListArgs {
+    /// Optional plugin ID filter (e.g. `agena.fs` or `fs`).
+    pub plugin_positional: Option<String>,
+    /// Optional plugin ID filter (e.g. `agena.fs` or `fs`).
+    #[arg(long)]
+    pub plugin: Option<String>,
+    /// Search tools by keyword.
+    #[arg(long, short = 's')]
+    pub search: Option<String>,
+    /// Maximum number of tools to return.
+    #[arg(long, short = 'n')]
+    pub limit: Option<usize>,
+    /// Print structured JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+/// Arguments for `agena tool help`.
+pub struct ToolHelpArgs {
+    /// One or more tool names (compact or canonical, e.g. `fs.stat`).
+    #[arg(required = true)]
+    pub tools: Vec<String>,
+    /// Print structured JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+/// Arguments for `agena tool call`.
+pub struct ToolCallArgs {
+    /// Tool name (compact or canonical, e.g. `fs.stat` or `agena.fs.stat`).
+    pub tool: String,
+    /// Inline JSON object arguments, or `-` to read JSON from stdin.
+    pub input: Option<String>,
+    /// Inline JSON object arguments.
+    #[arg(long = "input", short = 'i')]
+    pub input_flag: Option<String>,
+    /// Read JSON object arguments from a file path, or `-` for stdin.
+    #[arg(long, short = 'f')]
+    pub input_file: Option<String>,
+    /// Print the full `{payload, text, truncated, attachment_count}` JSON envelope.
+    #[arg(long, conflicts_with_all = ["text", "json"])]
+    pub envelope: bool,
+    /// Print the tool's human-readable text output.
+    #[arg(long, conflicts_with_all = ["envelope", "json"])]
+    pub text: bool,
+    /// Print the payload (or text string) as JSON.
+    #[arg(long, conflicts_with_all = ["envelope", "text"])]
+    pub json: bool,
 }
 
 #[derive(Debug, Clone, Args)]

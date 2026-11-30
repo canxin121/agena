@@ -658,6 +658,7 @@ pub struct ToolExecutor {
     pub(super) permission_inspector: Option<Arc<dyn ExecutionPermissionInspector>>,
     pub(super) channel_authority: Option<agena_domain::ChannelAuthority>,
     pub(super) channel_verifier: Option<Arc<dyn agena_runtime_contracts::ChannelAccessVerifier>>,
+    pub(super) shell_tool_bridge: Option<Arc<dyn crate::shell_tool_bridge::ShellToolBridgeBackend>>,
 }
 
 pub type ReadPathAuthorizer = dyn Fn(&std::path::Path) -> Result<(), ToolError> + Send + Sync;

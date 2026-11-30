@@ -156,6 +156,8 @@
 //! |---|---|---|
 //! | GET | `/api/v1/operator/tools` | `list_operator_tools()` |
 //! | POST | `/api/v1/operator/tools/invoke` | `invoke_operator_tool()` |
+//! | GET | `/api/v1/sessions/{session_id}/tools` | `list_session_tools()` |
+//! | POST | `/api/v1/sessions/{session_id}/tools/invoke` | `invoke_session_tool()` |
 //!
 //! ### `ops`
 //!

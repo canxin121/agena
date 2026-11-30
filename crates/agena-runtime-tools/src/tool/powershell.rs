@@ -40,30 +40,59 @@ pub(super) async fn execute_async(
             .shell_env_overrides_async(&cwd, context.session_id, context.call_id)
             .await?,
     );
+    let permission_key = context.session_id.zip(context.call_id);
+    let bridge = match executor.shell_tool_bridge() {
+        Some(backend) => Some(crate::shell_tool_bridge::ActiveShellToolBridge::start(
+            backend,
+            executor.cancellation_token().cloned(),
+            permission_key,
+        )?),
+        None => None,
+    };
     let mut request = ShellRequest {
         command: powershell_command_for_windows(&input.command),
         cwd,
         env,
         timeout_ms: Some(input.timeout_ms.unwrap_or(DEFAULT_SHELL_TIMEOUT_MS)),
     };
-    (request.command, request.env) = crate::shell_sandbox::protect_async(
+    if let Some(bridge) = &bridge {
+        bridge.apply_env(&mut request.env);
+    }
+    (request.command, request.env) = crate::shell_sandbox::protect_with_overlay_async(
         executor,
         request.command,
         &request.cwd,
         input,
         request.env,
+        bridge
+            .as_ref()
+            .map(crate::shell_tool_bridge::ActiveShellToolBridge::sandbox_overlay),
     )
     .await?;
     let _worker_permit = super::shell::acquire_worker_permit().await?;
-    let execution = executor
-        .execute_shell_command_with_live(&request, context.output.clone())
-        .await?;
+    let execution = agena_async::permission_wait::scope(
+        permission_key,
+        executor.execute_shell_command_with_live(&request, context.output.clone()),
+    )
+    .await?;
+    let bridge_receipts = bridge
+        .map(crate::shell_tool_bridge::ActiveShellToolBridge::shutdown_and_receipts)
+        .unwrap_or_default();
     executor.ensure_not_cancelled()?;
     let output_resource = context
         .output
         .as_ref()
         .map(super::ToolOutputStreams::reference);
-    render_execution(&request, execution, output_resource, input.max_output_bytes)
+    let mut rendered = render_execution(&request, execution, output_resource, input.max_output_bytes)?;
+    if !bridge_receipts.is_empty()
+        && let Ok(encoded) = serde_json::to_string(&bridge_receipts)
+    {
+        rendered
+            .view
+            .metadata
+            .insert("tool_bridge_calls".to_owned(), encoded);
+    }
+    Ok(rendered)
 }
 
 fn render_execution(

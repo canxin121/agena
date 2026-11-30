@@ -43,6 +43,7 @@ impl AgenaCli {
             Some(AgenaCommand::Resume(args)) => self.run_resume(args).await,
             Some(AgenaCommand::Review(args)) => self.run_review(args).await,
             Some(AgenaCommand::Sessions(command)) => self.run_sessions(command).await,
+            Some(AgenaCommand::Tool(command)) => self.run_tool(command).await,
         }
     }
 

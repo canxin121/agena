@@ -1495,6 +1495,40 @@ impl Application {
             .map_err(|error| ApplicationError::internal_error(&error))
     }
 
+    pub async fn session_tool_catalog(
+        &self,
+        session_id: i64,
+    ) -> Result<serde_json::Value, ApplicationError> {
+        let _ = crate::kernel_session_id(session_id)?;
+        self.runtime_tools()
+            .session_tool_catalog(session_id)
+            .await
+            .map_err(runtime_tool_error_to_application)
+    }
+
+    pub async fn invoke_session_cli_tool(
+        &self,
+        session_id: i64,
+        tool: &str,
+        input: Option<serde_json::Value>,
+    ) -> Result<agena_tool::ToolExecutionSummary, ApplicationError> {
+        let _ = crate::kernel_session_id(session_id)?;
+        let tool = tool.trim();
+        if tool.is_empty() {
+            return Err(ApplicationError::bad_request("tool name is required"));
+        }
+        let input = input.unwrap_or_else(|| serde_json::json!({}));
+        if !input.is_object() {
+            return Err(ApplicationError::bad_request(
+                "tool input must be a JSON object",
+            ));
+        }
+        self.runtime_tools()
+            .invoke_session_cli_tool(session_id, tool, input)
+            .await
+            .map_err(runtime_tool_error_to_application)
+    }
+
     async fn ensure_operator_workspace(&self, workspace_id: i64) -> Result<(), ApplicationError> {
         let workspace = self
             .service()
@@ -1546,5 +1580,56 @@ impl Application {
             ));
         }
         Ok(())
+    }
+}
+
+fn runtime_tool_error_to_application(
+    error: agena_runtime::RuntimeToolExecutionError,
+) -> ApplicationError {
+    use agena_failure::{
+        Failure, FailureCategory, FailureCode, FailureImpact, FailureResponsibility,
+        RecoveryDirective, RetryDirective, UserPresentation,
+    };
+    use agena_runtime::RuntimeToolExecutionErrorKind as Kind;
+
+    let message = error.message().to_owned();
+    match error.kind() {
+        Kind::InvalidInput => ApplicationError::from_failure(Failure::new(
+            FailureCode::new("tool.invalid_input"),
+            FailureCategory::InvalidInput,
+            FailureResponsibility::Caller,
+            RetryDirective::CorrectInput,
+            RecoveryDirective::None,
+            FailureImpact::RequestRejected,
+            UserPresentation::validated_with_context("tool-invalid-input", message.as_str()),
+        )),
+        Kind::NotFound => ApplicationError::from_failure(Failure::new(
+            FailureCode::new("resource.not_found"),
+            FailureCategory::NotFound,
+            FailureResponsibility::Caller,
+            RetryDirective::AfterRefresh,
+            RecoveryDirective::Refresh,
+            FailureImpact::RequestRejected,
+            UserPresentation::validated_with_context("tool-not-found", message.as_str()),
+        )),
+        Kind::Denied => ApplicationError::from_failure(Failure::new(
+            FailureCode::new("permission.denied"),
+            FailureCategory::PermissionDenied,
+            FailureResponsibility::Caller,
+            RetryDirective::Never,
+            RecoveryDirective::None,
+            FailureImpact::RequestRejected,
+            UserPresentation::validated_with_context("tool-permission-denied", message.as_str()),
+        )),
+        Kind::Unsupported => ApplicationError::from_failure(Failure::new(
+            FailureCode::new("tool.capability_unavailable"),
+            FailureCategory::PermissionRequired,
+            FailureResponsibility::Caller,
+            RetryDirective::Never,
+            RecoveryDirective::None,
+            FailureImpact::RequestRejected,
+            UserPresentation::validated_with_context("tool-unsupported", message.as_str()),
+        )),
+        Kind::Failed => ApplicationError::internal_error(&error),
     }
 }

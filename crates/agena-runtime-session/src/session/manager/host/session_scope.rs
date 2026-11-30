@@ -101,6 +101,8 @@ impl SessionManager {
                 ))
                 .map_err(|error| ToolError::invalid_input(error.to_string()))
         }));
+        let bridge = self.scoped_shell_tool_bridge(session, executor.clone());
+        let executor = executor.with_shell_tool_bridge(bridge);
 
         let checks = executor
             .collect_permission_checks_for_invocation_in_session(&invocation, Some(session))

@@ -217,12 +217,7 @@ fn restrictiveness(mode: PermissionMode) -> u8 {
 }
 
 fn canonical_policy_tool_name(name: &str) -> Option<&'static str> {
-    match name {
-        "agena.code_mode.execute" | "code_mode.execute" | "tool_script.run" => {
-            Some("agena.tool_script.run")
-        }
-        _ => ToolPermissionConfig::canonical_command_policy_tool_name(name),
-    }
+    ToolPermissionConfig::canonical_command_policy_tool_name(name)
 }
 
 fn normalize_tool_keys<T>(map: &mut BTreeMap<String, T>) {

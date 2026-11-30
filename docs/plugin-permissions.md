@@ -17,7 +17,7 @@
 }
 ```
 
-工具脚本（Tool Scripting）的插件 ID 是 `agena.tool_script`，工具的完整 ID 是 `agena.tool_script.run`。读取已有配置时，旧 `agena.code_mode` 插件设置与旧 `code_mode.execute` 工具权限按新 ID 生效。外部调用请使用 `tool_script.run` 或完整 ID。
+在 `shell.exec` 执行命令期间，宿主会自动通过临时私有 Unix socket（或 Windows 命名管道）和单次调用随机令牌（`AGENA_TOOL_SOCKET` / `AGENA_TOOL_TOKEN`）桥接 `agena tool` CLI，令脚本可以直接调用当前会话的工具并沿用会话权限与审批流程；令牌在 `shell.exec` 结束后立即吊销。`agena.shell.*`、交互式、流式、子代理与后台启动类工具禁止在嵌套 CLI 中调用。
 
 ## 模型协议与插件执行的边界
 

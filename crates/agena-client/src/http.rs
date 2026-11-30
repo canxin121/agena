@@ -2429,6 +2429,27 @@ impl AgenaClient {
         self.get_json("/api/v1/operator/tools").await
     }
 
+    pub async fn session_tools(&self, session_id: i64) -> Result<serde_json::Value, ClientError> {
+        self.get_json(&format!("/api/v1/sessions/{session_id}/tools"))
+            .await
+    }
+
+    pub async fn invoke_session_tool(
+        &self,
+        session_id: i64,
+        tool: &str,
+        input: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value, ClientError> {
+        self.post_json(
+            &format!("/api/v1/sessions/{session_id}/tools/invoke"),
+            serde_json::json!({
+                "tool": tool,
+                "input": input,
+            }),
+        )
+        .await
+    }
+
     pub async fn invoke_operator_tool(
         &self,
         workspace_id: i64,

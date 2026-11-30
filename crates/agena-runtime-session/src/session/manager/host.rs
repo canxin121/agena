@@ -14,6 +14,7 @@ mod mcp_sampling;
 mod operator;
 mod process_sandbox;
 mod session_scope;
+mod shell_bridge;
 
 // ToolInvokeInput uses this existing wire sentinel for a call without a
 // session. It never identifies a kernel session or a live transcript tool.

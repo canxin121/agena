@@ -134,7 +134,13 @@ pub(crate) async fn execute_with_sink(
 
     let timeout = async {
         match request.timeout_ms {
-            Some(timeout_ms) => tokio::time::sleep(Duration::from_millis(timeout_ms)).await,
+            Some(timeout_ms) => {
+                let _ = agena_async::permission_wait::timeout(
+                    Duration::from_millis(timeout_ms),
+                    std::future::pending::<()>(),
+                )
+                .await;
+            }
             None => std::future::pending::<()>().await,
         }
     };

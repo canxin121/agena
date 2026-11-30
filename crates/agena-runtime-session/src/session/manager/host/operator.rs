@@ -165,6 +165,8 @@ impl SessionManager {
                     .path_permission_check(access, &path.to_string_lossy());
                 runtime.block_on(manager.authorize_operator_checks(&authorizer, vec![check]))
             }));
+        let bridge = self.operator_shell_tool_bridge(call, executor.clone());
+        let executor = executor.with_shell_tool_bridge(bridge);
 
         // Authorize before hooks, then authorize their final command/path
         // effects again. Plugins owning their I/O additionally check each

@@ -1,3 +1,10 @@
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct SessionToolInvokeRequest {
+    pub tool: String,
+    #[serde(default)]
+    pub input: Option<serde_json::Value>,
+}
+
 pub async fn list_operator_tools(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, ServerError> {
@@ -17,6 +24,26 @@ pub async fn invoke_operator_tool(
     .await
 }
 
+pub async fn list_session_tools(
+    State(state): State<AppState>,
+    Path(session_id): Path<i64>,
+) -> Result<impl IntoResponse, ServerError> {
+    json_http(state.application().session_tool_catalog(session_id)).await
+}
+
+pub async fn invoke_session_tool(
+    State(state): State<AppState>,
+    Path(session_id): Path<i64>,
+    Json(request): Json<SessionToolInvokeRequest>,
+) -> Result<impl IntoResponse, ServerError> {
+    json_http(state.application().invoke_session_cli_tool(
+        session_id,
+        request.tool.as_str(),
+        request.input,
+    ))
+    .await
+}
+
 use super::{
-    AppState, IntoResponse, Json, OperatorToolInvokeRequest, ServerError, State, json_http,
+    AppState, IntoResponse, Json, OperatorToolInvokeRequest, Path, ServerError, State, json_http,
 };

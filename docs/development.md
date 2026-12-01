@@ -333,17 +333,10 @@ bun run test:notifications
 Run canonical plugin and browser transport regressions from the repository root:
 
 ```sh
+cargo test-bundled bundled::notifications::
 cargo test -p agena-bundled-plugins notifications::attention::tests
 cargo test -p agena --bin agena server::web_push::tests
 ```
-
-With Playwright and Chrome/Chromium installed, run `bun run
-test:notifications:browser` after building the web app. Set `PLAYWRIGHT_MODULE`
-to an external Playwright module path and `CHROME_BIN` to a browser executable
-when needed. The probe freezes a real Chromium page, then closes it and stops
-its worker, injects push events with CDP, and checks native registered
-notifications and worker restart. It does not mock Notification APIs or claim
-to verify an operating-system banner or Google's external delivery service.
 
 ### Frontend build gates
 
@@ -362,27 +355,13 @@ They are not part of the CI quality gate.
 
 ### Skills integration checks
 
-`cargo test -p agena-skills -p agena-bundled-plugins --lib --tests` covers package
-operations, compatibility discovery, and the skill tools' permission boundaries.
-The terminal workbench and picker regressions are included in
-`cargo test -p agena-tui-app --lib`.
+`cargo test -p agena-skills --lib --tests` and `cargo test-bundled skills` cover
+package operations, compatibility discovery, CRUD/revisions, and skill permission
+boundaries through the real `agena` server. The terminal workbench and picker
+regressions are included in `cargo test -p agena-tui-app --lib`.
 
-For a real HTTP and browser check, build the application and Web assets, then run
-the isolated probe from `packages/agena-web`:
-
-```sh
-cargo build -p agena --bin agena --locked
-bun run build
-PLAYWRIGHT_MODULE=/path/to/playwright CHROME_BIN=/path/to/chrome bun run test:skills:browser
-```
-
-The probe starts its own loopback server with temporary data and workspace
-directories. It exercises scope isolation, precedence, resource and package CRUD,
-archive uploads, browser editing and folder installation, and desktop/mobile
-layouts. It retains screenshots and the server log in the reported temporary
-directory. `AGENA_BIN` can select another freshly built Agena executable.
-Set `SKILLS_PROBE_GITHUB_URL` to additionally preview and install a public GitHub
-skill through the live downloader; the default probe needs no external service.
+See [`AGENTS.md`](../AGENTS.md) and [`apps/agena/tests/README.md`](../apps/agena/tests/README.md)
+for repository-wide testing rules and real-process test entrypoints.
 
 ## Verification matrix
 

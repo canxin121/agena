@@ -141,7 +141,7 @@ fork 和 child 拥有独立执行权限；继承条目只提供历史读取权�
 - `crates/agena-storage-sqlite/tests/branch_facts.rs`
 - `crates/agena-storage-sqlite/tests/branch_blobs.rs`
 - `crates/agena-storage-sqlite/tests/session_recovery.rs`
-- `scripts/agena/tests/test_server_lifecycle.py` 的 `SessionRestartTests`
+- `apps/agena/tests/scenarios/session_restart.rs`
 
 HTTP fixture 同时实现流式 Responses SSE 和非流式 Responses JSON。测试模型明确设置 `native_compaction: false`，因此 compact 场景验证实际的本地 summarizer 请求、checkpoint 和后续上下文选择。真实外部 provider 的原生 compact API 不包含在这些 HTTP 用例的覆盖声明中。
 
@@ -149,10 +149,7 @@ HTTP fixture 同时实现流式 Responses SSE 和非流式 Responses JSON。测�
 cargo test --locked --offline --no-fail-fast \
   -p agena-domain -p agena-storage-sqlite -p agena-runtime-session \
   -p agena-runtime-tools -p agena-application -p agena-api --lib --tests
-cargo build --locked --offline -p agena --bin agena
-AGENA_TEST_BINARY=/absolute/path/to/current/agena \
-PYTHONDONTWRITEBYTECODE=1 \
-python3 scripts/agena/tests/test_server_lifecycle.py SessionRestartTests -v
+cargo test --locked --offline -p agena --test system scenarios::session_restart -- --test-threads=1
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 python3 scripts/ci/verify-runtime-capabilities.py

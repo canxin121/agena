@@ -299,8 +299,6 @@ SQLite 实例在首次启动时创建完整架构。已有数据必须匹配当�
 ## 回归检查
 
 ```sh
-python3 scripts/ci/check-task-retirement.py
-python3 scripts/ci/check-global-bot-scope.py
 cargo test -p agena-storage-sqlite --test global_scope --offline --locked -- --test-threads=1
 cargo test -p agena --test system --offline --locked -- --test-threads=2
 cargo test -p agena --test system scenarios::assistant_ui --offline --locked -- --ignored --test-threads=1

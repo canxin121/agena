@@ -596,6 +596,6 @@ SQLite 3.46.0，固定生成的数据，两边使用实际初始化得到的 DDL
 
 - 以新数据目录启动成品，核对全部表名、索引、触发器与 schema 基线。SQLite `integrity_check` 返回 `ok`，`foreign_key_check` 无违规行。
 - storage、scheduler、API server、application 和 runtime session 合计 460 项 Rust 测试通过，另有 1 项由测试标记为 ignored。权限回归检查三个作用域、撤销和同毫秒游标。历史回归检查分支成员、重复选择和前后页。归档回归检查延迟 FK 提交失败、原子回滚、相同 request ID 重试及已分配段 ID 高水位。 [权限回归](../crates/agena-storage-sqlite/tests/persisted_network_permission.rs) [历史回归](../crates/agena-storage-sqlite/tests/branch_content.rs) [归档回归](../crates/agena-storage-sqlite/tests/session_branches.rs)
-- HTTP 系统场景覆盖对话、rewind、Assistant 提醒和 Telegram review。12 项在成组运行中通过，其中 fork rewind 使用实际 `/runs` 和筛选 `/parts` 验证继承与截断。并发对话在该组运行中一次遇到 kernel Busy，单独复跑通过。Python 的 7 个会话重启、流重连、分支和压缩场景通过。 [HTTP 回归](../apps/agena/tests/scenarios/rewind.rs) [生命周期测试](../scripts/agena/tests/test_server_lifecycle.py)
+- HTTP 系统场景覆盖对话、rewind、Assistant 提醒和 Telegram review。12 项在成组运行中通过，其中 fork rewind 使用实际 `/runs` 和筛选 `/parts` 验证继承与截断。并发对话在该组运行中一次遇到 kernel Busy，单独复跑通过。会话重启、流重连、分支和压缩场景已迁移为原生 Rust 系统测试。 [HTTP 回归](../apps/agena/tests/scenarios/rewind.rs) [生命周期测试](../apps/agena/tests/scenarios/session_restart.rs)
 - 两个 stdio bridge 测试在改动前的构建也会失败，当前批次跳过了这两项。Assistant 自然记忆召回场景在本轮构建和原 `master` 的成品测试中均出现同样的偏好召回失败，系统批次跳过了该项。
 - `cargo check --workspace --all-targets --offline --locked` 与 `git diff --check` 通过。本地查询计划、合成数据脚本、schema 快照与运行日志位于 `target/table-audit/`。

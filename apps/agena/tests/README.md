@@ -58,13 +58,16 @@ Shell 用例使用当前 Unix 环境的 `bash` 和常见基础命令。测试入
 |---|---|---|
 | Git 工作台 | `case.git().post("init", ...)`、`in_directory(...)`、`get_with_query(...)` | [`scenarios/git.rs`](scenarios/git.rs) |
 | 文件工作台 REST | `case.fs_workbench().post("write", ...)`、`get_with_query("read-chunk", ...)` | [`scenarios/workbench_fs.rs`](scenarios/workbench_fs.rs) |
-| 正式 CLI／插件市场 | `case.run_cli(["plugin", "list-installed"])` | [`scenarios/marketplace.rs`](scenarios/marketplace.rs) |
+| 正式 CLI／插件市场 | `case.run_cli(["plugin", "list-installed"])` | [`scenarios/marketplace.rs`](scenarios/marketplace.rs), [`scenarios/cli.rs`](scenarios/cli.rs) |
+| 会话重启、崩溃恢复与路由契约 | `case.restart()`, `case.kill()`, `case.http()` | [`scenarios/session_restart.rs`](scenarios/session_restart.rs), [`scenarios/session_routes.rs`](scenarios/session_routes.rs), [`scenarios/working_directories.rs`](scenarios/working_directories.rs) |
+| MCP OAuth 与密码认证 | 隔离 Server + HTTP/PTY 驱动 | [`scenarios/mcp_oauth.rs`](scenarios/mcp_oauth.rs) |
 | 真实 PTY／终端 SSE | `case.terminal().create(case.workspace())`、`input(...)`、`wait_output_contains(...)` | [`scenarios/terminal.rs`](scenarios/terminal.rs) |
 | 最终文件副作用 | `case.wait_file_bytes("workspace/file", expected)` | [`scenarios/terminal.rs`](scenarios/terminal.rs) |
 | 精确 TestClock／调度竞争 | `.test_clock(initial)`、`advance`、`pause_scheduler`、`wait_observed` | [`scenarios/clock.rs`](scenarios/clock.rs) |
 | FaultDriver／SQLite 提交与文件 I/O 故障 | `.kernel_faults()`、`arm`、`disk_full`、`fail_syscall`、`power_cut` | [`scenarios/control.rs`](scenarios/control.rs) |
 | 进程与定向模型连接故障 | `kill`、`restart`、`disconnect_model`，预期崩溃生命周期检查 | [`scenarios/fault_lifecycle.rs`](scenarios/fault_lifecycle.rs) |
 | 多协议 ModelDriver | `.model_protocol(ModelProtocol::Gemini)` 与通用 `Reply`／`RequestMatch` | [`scenarios/native.rs`](scenarios/native.rs) |
+| 真实浏览器 / tmux 端到端验收（`#[ignore]`） | `ui_drivers/` 下的 Web/TUI 驱动脚本 | [`scenarios/assistant_ui.rs`](scenarios/assistant_ui.rs), [`scenarios/bot_operator_ui.rs`](scenarios/bot_operator_ui.rs), [`scenarios/bot_profiles_ui.rs`](scenarios/bot_profiles_ui.rs), [`scenarios/live_delivery.rs`](scenarios/live_delivery.rs) |
 
 这些 API 只是安全的协议便利层：正常请求仍进正式 Agena HTTP/CLI，非法请求、
 未知路由和未来新增参数仍可用 `case.http()` 的原始请求入口测试。`run_cli` 另起
@@ -76,11 +79,6 @@ Shell 用例使用当前 Unix 环境的 `bash` 和常见基础命令。测试入
 `TerminalHandle::wait_output_contains()` 或 `http.open_stream()` 显式处理流和期限。
 终端命令通常会回显输入，**回显不代表命令已执行**：必须检查它写出的真实文件
 或其他副作用。`wait_file_bytes()` 就是为这个时序提供的有界断言。
-
-截至 2026-11-07 的完整 crate 级静态覆盖盘点与待补范围见
-[`docs/testing/coverage-audit.md`](../../../docs/testing/coverage-audit.md)。
-并且 `test-system` 内有一个不启动 Server 的普通 Rust 覆盖清单门禁：新增 Rust package
-未加入盘点表时，该测试会失败，防止遗漏新增模块。
 
 ## 最小工具测试
 
@@ -250,10 +248,13 @@ SDK/Host 协议测试另检验绑定的退休、取消、失败补偿和权限�
 
 ## 持续集成
 
-`.github/workflows/quality.yml` 的独立 `system-tests` job 在 Linux 上运行测试库、
-客户端、插件 Host、SDK HTTP/stdio、运行时会话和保留的内置插件契约测试，然后执行
-`cargo --locked test-system` 与 `cargo --locked test-bundled`。这两个 alias 的
-并发上限都是 2。配置的 job 总时限为 60 分钟。
+`.github/workflows/quality.yml` 的独立 `system-tests` job 在 Linux 上运行全部
+workspace 库契约测试（`cargo test-libs`）、保留的 crate 集成契约套件（`agena-storage-sqlite`、
+`agena-domain`、`agena-runtime-config`、`agena-skills`、`agena-tui-transcript`、`agena-mcp-client`、
+`agena-runtime-tools --test terminal_output`、`agena-api-server --features http --test operation_parity`、
+`agena-web-types --lib`）、SDK HTTP/stdio 传输测试，然后执行 `cargo --locked test-system`、
+4 组真实浏览器/tmux 端到端 UI 验收（`assistant_ui`、`bot_operator_ui`、`bot_profiles_ui`、`live_delivery`）
+与 `cargo --locked test-bundled`。`test-system` 和 `test-bundled` 的并发上限都是 2。配置的 job 总时限为 60 分钟。
 
 测试步骤把 `TMPDIR` 指向 runner 的专用临时目录。失败时上传保留下来的
 `agena-testkit-*/diagnostics/**`，保存 7 天，包含产品日志、模型交互和配置诊断；

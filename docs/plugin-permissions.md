@@ -206,24 +206,18 @@ HTML 搜索保留同源重定向限制。Chromium 仍自行解析并连接，因
 
 单元测试覆盖 SDK stdio/HTTP 的真实回调序列化、代理转发、只读查询、类型保留、临时权限凭证、文件副作用、AST 预览/应用、笔记本、记忆、provider 目标脱敏、搜索部分成功、浏览器跨调用错误隔离和审批耗时。
 
-真实服务回归使用 `scripts/probes/plugin_permissions.py`，只启动隔离数据库与本地 mock provider、搜索服务，验证 Ask 未回复前没有写入/出站请求、AllowOnce 后才执行、Deny/UserDeclined 不执行、Auto 准许与拒绝、取消后无副作用，还覆盖子路径拒绝、命令别名、记忆索引连带写入、批量抓取的串行审批，以及 AllowOnce 不跨调用泄漏。公共模型目录同步在这个隔离进程中禁用。运行方式：
+真实服务回归由 `apps/agena/tests/bundled/core_permissions.rs` 与 `apps/agena/tests/bundled/protocols/web.rs` 覆盖，启动隔离数据库与本地脚本模型、搜索/网页服务，验证 Ask 未回复前没有写入/出站请求、AllowOnce 后才执行、Deny/UserDeclined 不执行、Auto 准许与拒绝、取消后无副作用，还覆盖子路径拒绝、命令别名、记忆索引连带写入、批量抓取的串行审批、AllowOnce 不跨调用泄漏以及远端 DNS 代理在重载后被拒绝。运行方式：
 
 ```sh
-cargo build -p agena --bin agena
-python3 scripts/probes/plugin_permissions.py \
-  --binary target/debug/agena \
-  --output target/permission-validation/new-run
+cargo test -p agena --test bundled_plugins core_permissions -- --test-threads=1
+cargo test -p agena --test bundled_plugins protocols::web -- --test-threads=1
 ```
 
-证据目录必须是新目录；保存每个用例的会话状态、Parts、HTTP 轨迹、服务日志、二进制哈希和汇总结果。
-
-Fake-IP 实机验证使用隔离服务和本地 mock 模型，搜索和抓取实际访问公网。需要本机已经运行
-TUN 代理；常见网段无需传参，其他网段可追加 `--fake-ip-range`。脚本不修改用户会话、系统 DNS 或代理配置：
+Fake-IP 与代理网络的 DNS/IP 固定及私网拒绝契约由 `agena-bundled-plugins` 内的 `network_policy` 与 `web::plugin::sandbox_network_tests` 单元测试覆盖：
 
 ```sh
-python3 scripts/probes/web_fake_ip.py \
-  --binary target/release/agena \
-  --output target/web-validation/fake-ip-new-run
+cargo test -p agena-bundled-plugins --lib network_policy
+cargo test -p agena-bundled-plugins --lib sandbox_network_tests
 ```
 
 验证默认配置与已有显式网段配置下的多引擎真实结果、网页抓取、原生出站拒绝，以及 IP 字面量和回环地址

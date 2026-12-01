@@ -250,7 +250,7 @@ updates, authorization-code/refresh exchanges with and without a resource
 indicator, refresh replay and family revocation, and JWT invalidation after
 reset and runtime restoration. Shared tool policy is covered in
 `crates/agena-mcp-server/src/stateless_tool_policy.rs` (tool exposure and access
-policy). `scripts/agena/tests/test_mcp_oauth.py` exercises the real HTTP surface
+policy). `apps/agena/tests/scenarios/mcp_oauth.rs` exercises the real HTTP & TUI surface
 using an isolated data directory: DCR, consent, authorization-code exchange,
 refresh rotation/replay, revocation, the shared login password, password
 changes/removal, same-password restart continuity, disable/enable,
@@ -261,7 +261,5 @@ template injection, password-field handling and requested permission display.
 Run the integration tests against a freshly built binary:
 
 ```sh
-cargo build -p agena --bin agena
-AGENA_TEST_BINARY="$PWD/target/debug/agena" python3 -m unittest discover \
-  -s scripts/agena/tests -p test_mcp_oauth.py -v
+cargo test -p agena --test system scenarios::mcp_oauth -- --test-threads=1
 ```

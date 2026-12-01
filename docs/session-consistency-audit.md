@@ -165,10 +165,7 @@ bun test ./tests
 bun run build
 cd ../..
 
-cargo build --locked --offline -p agena --bin agena
-AGENA_TEST_BINARY=/absolute/path/to/current/agena \
-PYTHONDONTWRITEBYTECODE=1 \
-python3 scripts/agena/tests/test_server_lifecycle.py SessionRestartTests -v
+cargo test --locked --offline -p agena --test system scenarios::session_restart -- --test-threads=1
 
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
@@ -186,7 +183,7 @@ CARGO_NET_OFFLINE=true python3 scripts/ci/verify-runtime-capabilities.py
 - `crates/agena-api-server/src/live/tests.rs`
 - `crates/agena-api-server/src/revisions.rs`
 - `packages/agena-web/tests/chatConsistency.test.ts`
-- `scripts/agena/tests/test_server_lifecycle.py`
+- `apps/agena/tests/scenarios/session_restart.rs`
 
 ## 验证边界与交付状态
 

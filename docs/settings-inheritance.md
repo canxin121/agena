@@ -95,10 +95,9 @@ TUI 同样按各规则分区的实际文本宽度计算名称、值、来源列�
 ```sh
 cargo test --offline --locked -p agena-runtime-config --test global_defaults --test layer_settings_sources --test permission_settings
 cargo test --offline --locked -p agena-application --lib layer_source_tests
+cargo test --offline --locked -p agena --test system scenarios::settings -- --test-threads=2
 cd packages/agena-web
 bun test tests/settingsSourceControl.test.ts tests/permissionInheritanceControls.test.ts tests/runtimeSettingLayer.test.ts tests/layeredSettingsEditors.test.ts tests/sandboxSettings.test.ts
-BOT_PROBE_OFFLINE=1 PERMISSIONS_PROBE_ONLY=1 BOT_EVIDENCE=/tmp/agena-permissions node scripts/probe-bot.cjs
-BOT_PROBE_OFFLINE=1 LAYERED_SETTINGS_PROBE_ONLY=1 BOT_EVIDENCE=/tmp/agena-layered-settings node scripts/probe-bot.cjs
 ```
 
 浏览器回归加载真实设置页面，通过内存 API 隔离配置写入，覆盖来源与值的独立显示、固定同值、恢复删除、跨层值隔离、会话选择、规则分组以及桌面和移动端布局。

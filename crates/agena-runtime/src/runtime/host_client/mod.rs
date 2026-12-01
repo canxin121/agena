@@ -166,6 +166,22 @@ pub(super) struct RuntimeHostClient {
     runtime: OnceLock<super::builder::WeakAgenaRuntime>,
 }
 
+const _: fn(&RuntimeHostClient) = |client| {
+    fn assert_send_sync<T: Send + Sync>(_: &T) {}
+    let RuntimeHostClient {
+        generation,
+        config,
+        runtime,
+    } = client;
+    assert_send_sync(generation);
+    assert_send_sync(config);
+    assert_send_sync(runtime);
+};
+
+// SAFETY: Every field is exhaustively proven `Send + Sync` above.
+unsafe impl Send for RuntimeHostClient {}
+unsafe impl Sync for RuntimeHostClient {}
+
 enum McpInteractionOwner {
     Tool { session: i64, call: i64 },
     View(McpAppViewScope),

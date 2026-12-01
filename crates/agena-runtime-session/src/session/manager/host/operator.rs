@@ -23,7 +23,16 @@ impl Drop for OperatorInvocationScope {
 }
 
 impl SessionManager {
-    pub async fn execute_unscoped_tool(
+    pub fn execute_unscoped_tool(
+        &self,
+        invocation: ToolInvocation,
+        call_id: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<crate::SessionToolExecutionOutcome, AppError>>
+    {
+        Box::pin(self.execute_unscoped_tool_boxed(invocation, call_id))
+    }
+
+    async fn execute_unscoped_tool_boxed(
         &self,
         invocation: ToolInvocation,
         call_id: i64,
@@ -34,7 +43,21 @@ impl SessionManager {
 
     /// MCP callers execute directly; this selection belongs only to the
     /// invocation's frozen executor and is retained by its host callbacks.
-    pub async fn execute_unscoped_tool_with_sandbox(
+    pub fn execute_unscoped_tool_with_sandbox(
+        &self,
+        invocation: ToolInvocation,
+        call_id: i64,
+        sandbox_enabled: bool,
+    ) -> futures_util::future::BoxFuture<'_, Result<crate::SessionToolExecutionOutcome, AppError>>
+    {
+        Box::pin(self.execute_unscoped_tool_with_sandbox_boxed(
+            invocation,
+            call_id,
+            sandbox_enabled,
+        ))
+    }
+
+    async fn execute_unscoped_tool_with_sandbox_boxed(
         &self,
         invocation: ToolInvocation,
         call_id: i64,

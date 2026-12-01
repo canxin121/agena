@@ -330,7 +330,14 @@ impl SessionManager {
     }
 
     /// Read-only team snapshot for REST API, CLI, and Web UI inspection.
-    pub async fn session_team_snapshot(
+    pub fn session_team_snapshot(
+        &self,
+        session: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<Option<AgentTeamSnapshot>, AppError>> {
+        Box::pin(self.session_team_snapshot_boxed(session))
+    }
+
+    async fn session_team_snapshot_boxed(
         &self,
         session: i64,
     ) -> Result<Option<AgentTeamSnapshot>, AppError> {
@@ -343,7 +350,15 @@ impl SessionManager {
     }
 
     /// Operator/REST endpoint to stop teammates and optionally disband a session's team.
-    pub async fn shutdown_session_team(
+    pub fn shutdown_session_team(
+        &self,
+        session: i64,
+        request: AgentTeamShutdownHttpRequest,
+    ) -> futures_util::future::BoxFuture<'_, Result<Option<AgentTeamSnapshot>, AppError>> {
+        Box::pin(self.shutdown_session_team_boxed(session, request))
+    }
+
+    async fn shutdown_session_team_boxed(
         &self,
         session: i64,
         request: AgentTeamShutdownHttpRequest,
@@ -403,7 +418,15 @@ impl SessionManager {
         }
     }
 
-    pub async fn session_team_worktree_diff(
+    pub fn session_team_worktree_diff<'a>(
+        &'a self,
+        session: i64,
+        target: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<AgentTeamWorktreeDiff, AppError>> {
+        Box::pin(self.session_team_worktree_diff_boxed(session, target))
+    }
+
+    async fn session_team_worktree_diff_boxed(
         &self,
         session: i64,
         target: &str,
@@ -414,7 +437,17 @@ impl SessionManager {
         self.inspect_child_worktree_diff(child, member_name).await
     }
 
-    pub async fn session_team_worktree_integrate(
+    pub fn session_team_worktree_integrate<'a>(
+        &'a self,
+        session: i64,
+        target: &'a str,
+        request: AgentTeamWorktreeIntegrateHttpRequest,
+    ) -> futures_util::future::BoxFuture<'a, Result<AgentTeamWorktreeIntegrateResult, AppError>>
+    {
+        Box::pin(self.session_team_worktree_integrate_boxed(session, target, request))
+    }
+
+    async fn session_team_worktree_integrate_boxed(
         &self,
         session: i64,
         target: &str,
@@ -443,7 +476,16 @@ impl SessionManager {
         Ok(result)
     }
 
-    pub async fn session_team_worktree_discard(
+    pub fn session_team_worktree_discard<'a>(
+        &'a self,
+        session: i64,
+        target: &'a str,
+        request: AgentTeamWorktreeDiscardHttpRequest,
+    ) -> futures_util::future::BoxFuture<'a, Result<AgentTeamWorktreeDiscardResult, AppError>> {
+        Box::pin(self.session_team_worktree_discard_boxed(session, target, request))
+    }
+
+    async fn session_team_worktree_discard_boxed(
         &self,
         session: i64,
         target: &str,
@@ -483,7 +525,16 @@ impl SessionManager {
     }
 
     /// Entry point invoked by the built-in `agena.team` plugin via `HostClient::team_operation`.
-    pub async fn team_operation(
+    pub fn team_operation(
+        &self,
+        caller: i64,
+        call: Option<i64>,
+        operation: AgentTeamOperation,
+    ) -> futures_util::future::BoxFuture<'_, Result<Value, AppError>> {
+        Box::pin(self.team_operation_boxed(caller, call, operation))
+    }
+
+    async fn team_operation_boxed(
         &self,
         caller: i64,
         call: Option<i64>,

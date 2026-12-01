@@ -40,7 +40,15 @@ impl SessionManager {
     /// The plugin host callback dispatcher has already validated the caller's
     /// callback authority. This path grants no transcript authority: the
     /// returned execution is delivered to the calling plugin only.
-    pub async fn execute_session_scoped_tool(
+    pub fn execute_session_scoped_tool(
+        &self,
+        session: i64,
+        invocation: ToolInvocation,
+    ) -> futures_util::future::BoxFuture<'_, Result<ToolInvocationExecution, AppError>> {
+        Box::pin(self.execute_session_scoped_tool_boxed(session, invocation))
+    }
+
+    async fn execute_session_scoped_tool_boxed(
         &self,
         session: i64,
         invocation: ToolInvocation,

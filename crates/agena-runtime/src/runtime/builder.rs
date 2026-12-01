@@ -31,6 +31,11 @@ mod provider_catalog;
 use provider_catalog::*;
 
 const PROVIDER_CLIENT_VERSION_REFRESH_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+type BoxedRuntimeTaskFuture = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<RuntimeBackgroundTaskOutcome, AppError>> + Send>,
+>;
+type BoxedRuntimeTaskFactory = Box<dyn FnOnce(CancellationToken) -> BoxedRuntimeTaskFuture + Send>;
 const PROVIDER_CLIENT_VERSION_SETTINGS_POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const PROVIDER_CLIENT_VERSION_RETRY_BASE: Duration = Duration::from_secs(5 * 60);
 const PROVIDER_CLIENT_VERSION_RETRY_MAX: Duration = Duration::from_secs(6 * 60 * 60);
@@ -82,7 +87,18 @@ impl AgenaRuntime {
 
     /// Isolated runtime tests can disable automatic maintenance while keeping
     /// ordinary lifecycle admission active.
-    pub(super) async fn new_with_maintenance(
+    pub(super) fn new_with_maintenance(
+        config: RuntimeCompositionConfig,
+        automatic_maintenance: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Arc<Self>, AppError>> + Send>>
+    {
+        Box::pin(Self::new_with_maintenance_impl(
+            config,
+            automatic_maintenance,
+        ))
+    }
+
+    async fn new_with_maintenance_impl(
         config: RuntimeCompositionConfig,
         automatic_maintenance: bool,
     ) -> Result<Arc<Self>, AppError> {
@@ -1970,6 +1986,44 @@ pub(crate) struct AgenaRuntime {
     shared: Arc<AgenaRuntimeShared>,
 }
 
+// Exhaustive compile-time proof that `AgenaRuntimeShared` is `Send + Sync`.
+const _: fn(&AgenaRuntimeShared) = |shared| {
+    fn assert_send_sync<T: Send + Sync>(_: &T) {}
+    let AgenaRuntimeShared {
+        inner,
+        activities,
+        live_signals,
+        agent_bridge,
+        background_completion,
+        automatic_maintenance,
+        assistant_service,
+        session_api_backend,
+        application_activation,
+        shutdown_completion,
+    } = shared;
+    assert_send_sync(inner);
+    assert_send_sync(activities);
+    assert_send_sync(live_signals);
+    assert_send_sync(agent_bridge);
+    assert_send_sync(background_completion);
+    assert_send_sync(automatic_maintenance);
+    assert_send_sync(assistant_service);
+    assert_send_sync(session_api_backend);
+    assert_send_sync(application_activation);
+    assert_send_sync(shutdown_completion);
+};
+
+// SAFETY: Every field of `AgenaRuntimeShared` is exhaustively proven `Send + Sync`
+// above. Explicit impls break the mutually-recursive auto-trait cycle across
+// `AgenaRuntime`, `WeakAgenaRuntime`, `RuntimeSnapshot`, `RuntimeHostClient`,
+// and `AssistantRuntime` so `rustc` proves `Send + Sync` in O(1).
+unsafe impl Send for AgenaRuntime {}
+unsafe impl Sync for AgenaRuntime {}
+unsafe impl Send for WeakAgenaRuntime {}
+unsafe impl Sync for WeakAgenaRuntime {}
+unsafe impl Send for AgenaRuntimeShared {}
+unsafe impl Sync for AgenaRuntimeShared {}
+
 impl std::ops::Deref for AgenaRuntime {
     type Target = AgenaRuntimeShared;
 
@@ -2279,7 +2333,16 @@ impl AgenaRuntime {
         self.reload_with_cause(RuntimeReloadCause::Manual).await
     }
 
-    pub(crate) async fn reload_with_cause(
+    pub(crate) fn reload_with_cause<'a>(
+        &'a self,
+        cause: RuntimeReloadCause,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<RuntimeReloadReport, AppError>> + Send + 'a>,
+    > {
+        Box::pin(self.reload_with_cause_impl(cause))
+    }
+
+    async fn reload_with_cause_impl(
         &self,
         cause: RuntimeReloadCause,
     ) -> Result<RuntimeReloadReport, AppError> {
@@ -2428,6 +2491,25 @@ impl AgenaRuntime {
             + Send
             + 'static,
     {
+        self.spawn_boxed_background_task(
+            kind,
+            origin,
+            title.into(),
+            dedupe_key,
+            cancellable,
+            Box::new(move |cancel| Box::pin(work(cancel))),
+        )
+    }
+
+    fn spawn_boxed_background_task(
+        &self,
+        kind: RuntimeBackgroundTaskKind,
+        origin: RuntimeBackgroundTaskOrigin,
+        title: String,
+        dedupe_key: Option<String>,
+        cancellable: bool,
+        work: BoxedRuntimeTaskFactory,
+    ) -> Result<RuntimeBackgroundTaskStart, RuntimeBackgroundTaskControlError> {
         if self.is_shutdown() {
             return Err(RuntimeBackgroundTaskControlError::Shutdown);
         }

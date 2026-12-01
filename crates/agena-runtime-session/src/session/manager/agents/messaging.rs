@@ -130,7 +130,16 @@ impl SessionManager {
         }))
     }
 
-    pub async fn message_agent(
+    pub fn message_agent(
+        &self,
+        caller: i64,
+        call: Option<i64>,
+        request: AgentMessageRequest,
+    ) -> futures_util::future::BoxFuture<'_, Result<AgentMessageReceipt, AppError>> {
+        Box::pin(self.message_agent_boxed(caller, call, request))
+    }
+
+    async fn message_agent_boxed(
         &self,
         caller: i64,
         call: Option<i64>,
@@ -160,7 +169,16 @@ impl SessionManager {
         })
     }
 
-    pub async fn wait_agent(
+    pub fn wait_agent(
+        &self,
+        caller: i64,
+        call: Option<i64>,
+        request: AgentWaitRequest,
+    ) -> futures_util::future::BoxFuture<'_, Result<AgentWaitResponse, AppError>> {
+        Box::pin(self.wait_agent_boxed(caller, call, request))
+    }
+
+    async fn wait_agent_boxed(
         &self,
         caller: i64,
         call: Option<i64>,
@@ -280,7 +298,16 @@ impl SessionManager {
         }
     }
 
-    pub async fn followup_agent(
+    pub fn followup_agent(
+        &self,
+        caller: i64,
+        call: Option<i64>,
+        request: AgentMessageRequest,
+    ) -> futures_util::future::BoxFuture<'_, Result<AgentHandle, AppError>> {
+        Box::pin(self.followup_agent_boxed(caller, call, request))
+    }
+
+    async fn followup_agent_boxed(
         &self,
         caller: i64,
         call: Option<i64>,
@@ -381,7 +408,16 @@ impl SessionManager {
         }
     }
 
-    pub async fn cancel_agent(
+    pub fn cancel_agent(
+        &self,
+        caller: i64,
+        call: Option<i64>,
+        request: AgentTargetRequest,
+    ) -> futures_util::future::BoxFuture<'_, Result<AgentMessageReceipt, AppError>> {
+        Box::pin(self.cancel_agent_boxed(caller, call, request))
+    }
+
+    async fn cancel_agent_boxed(
         &self,
         caller: i64,
         call: Option<i64>,

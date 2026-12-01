@@ -4,7 +4,16 @@ use super::*;
 use agena_plugin_host::sdk::host_api::{HostPreparedProcessSandbox, HostProcessResources};
 
 impl SessionManager {
-    pub async fn prepare_host_process_sandbox(
+    pub fn prepare_host_process_sandbox(
+        &self,
+        session: i64,
+        call: i64,
+        resources: HostProcessResources,
+    ) -> futures_util::future::BoxFuture<'_, Result<HostPreparedProcessSandbox, AppError>> {
+        Box::pin(self.prepare_host_process_sandbox_boxed(session, call, resources))
+    }
+
+    async fn prepare_host_process_sandbox_boxed(
         &self,
         session: i64,
         call: i64,
@@ -14,7 +23,16 @@ impl SessionManager {
             .await
     }
 
-    pub async fn prepare_host_worker_sandbox(
+    pub fn prepare_host_worker_sandbox(
+        &self,
+        session: i64,
+        call: i64,
+        resources: HostProcessResources,
+    ) -> futures_util::future::BoxFuture<'_, Result<HostPreparedProcessSandbox, AppError>> {
+        Box::pin(self.prepare_host_worker_sandbox_boxed(session, call, resources))
+    }
+
+    async fn prepare_host_worker_sandbox_boxed(
         &self,
         session: i64,
         call: i64,

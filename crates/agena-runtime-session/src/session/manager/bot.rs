@@ -360,7 +360,16 @@ impl SessionManager {
         Ok(target)
     }
 
-    pub async fn bot_operation(
+    pub fn bot_operation(
+        &self,
+        source: i64,
+        call: i64,
+        request: BotRequest,
+    ) -> futures_util::future::BoxFuture<'_, Result<Value, AppError>> {
+        Box::pin(self.bot_operation_boxed(source, call, request))
+    }
+
+    async fn bot_operation_boxed(
         &self,
         source: i64,
         call: i64,

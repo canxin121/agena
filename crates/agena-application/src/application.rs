@@ -61,6 +61,78 @@ pub struct Application {
     pub(crate) file_changes: Arc<crate::application_file_changes::FileChangesProjectionCache>,
 }
 
+// Exhaustive compile-time proof that every field of `Application` is `Send + Sync`
+// (coinductively breaking the self-referential `acp: Option<Arc<Application>>` cycle).
+const _: fn(&Application) = |app| {
+    fn assert_send_sync<T: Send + Sync>(_: &T) {}
+    let Application {
+        workspace_root,
+        instance_id,
+        server_identity,
+        _session_api_backend,
+        provider_catalog,
+        model_catalog_runtime,
+        plugin_runtime,
+        runtime_configuration,
+        runtime_config_settings,
+        runtime_control,
+        runtime_authentication,
+        runtime_draft_authentication,
+        runtime_status,
+        runtime_tools,
+        assistant_service,
+        live_signals,
+        service,
+        notifications,
+        notification_aggregator,
+        acp,
+        session_queries,
+        execution_control,
+        execution_commands,
+        tool_execution,
+        plugin_commands,
+        part_documents,
+        operation_io,
+        session_api_backend,
+        server_control,
+        file_changes,
+    } = app;
+    assert_send_sync(workspace_root);
+    assert_send_sync(instance_id);
+    assert_send_sync(server_identity);
+    assert_send_sync(_session_api_backend);
+    assert_send_sync(provider_catalog);
+    assert_send_sync(model_catalog_runtime);
+    assert_send_sync(plugin_runtime);
+    assert_send_sync(runtime_configuration);
+    assert_send_sync(runtime_config_settings);
+    assert_send_sync(runtime_control);
+    assert_send_sync(runtime_authentication);
+    assert_send_sync(runtime_draft_authentication);
+    assert_send_sync(runtime_status);
+    assert_send_sync(runtime_tools);
+    assert_send_sync(assistant_service);
+    assert_send_sync(live_signals);
+    assert_send_sync(service);
+    assert_send_sync(notifications);
+    assert_send_sync(notification_aggregator);
+    assert_send_sync(acp);
+    assert_send_sync(session_queries);
+    assert_send_sync(execution_control);
+    assert_send_sync(execution_commands);
+    assert_send_sync(tool_execution);
+    assert_send_sync(plugin_commands);
+    assert_send_sync(part_documents);
+    assert_send_sync(operation_io);
+    assert_send_sync(session_api_backend);
+    assert_send_sync(server_control);
+    assert_send_sync(file_changes);
+};
+
+// SAFETY: Every field is exhaustively proven `Send + Sync` above.
+unsafe impl Send for Application {}
+unsafe impl Sync for Application {}
+
 #[derive(Default)]
 struct NotificationAggregator {
     started: AtomicBool,

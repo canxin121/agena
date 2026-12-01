@@ -351,7 +351,14 @@ impl SessionManager {
         Ok(document)
     }
 
-    pub async fn continue_session(
+    pub fn continue_session(
+        &self,
+        request: SessionExecutionRequest,
+    ) -> futures_util::future::BoxFuture<'_, Result<Session, AppError>> {
+        Box::pin(self.continue_session_boxed(request))
+    }
+
+    async fn continue_session_boxed(
         &self,
         request: SessionExecutionRequest,
     ) -> Result<Session, AppError> {
@@ -359,13 +366,28 @@ impl SessionManager {
         self.start_continue_session(request).await?;
         self.get_session(id).await
     }
-    pub async fn start_continue_session(
+    pub fn start_continue_session(
+        &self,
+        request: SessionExecutionRequest,
+    ) -> futures_util::future::BoxFuture<'_, Result<crate::SessionExecutionCommandOutcome, AppError>>
+    {
+        Box::pin(self.start_continue_session_boxed(request))
+    }
+
+    async fn start_continue_session_boxed(
         &self,
         request: SessionExecutionRequest,
     ) -> Result<crate::SessionExecutionCommandOutcome, AppError> {
         self.start_existing(request, false).await
     }
-    pub async fn compact_session(
+    pub fn compact_session(
+        &self,
+        request: SessionExecutionRequest,
+    ) -> futures_util::future::BoxFuture<'_, Result<Session, AppError>> {
+        Box::pin(self.compact_session_boxed(request))
+    }
+
+    async fn compact_session_boxed(
         &self,
         request: SessionExecutionRequest,
     ) -> Result<Session, AppError> {
@@ -374,7 +396,15 @@ impl SessionManager {
         self.wait_session_idle(session).await;
         self.get_session(session).await
     }
-    pub async fn start_compact_session(
+    pub fn start_compact_session(
+        &self,
+        request: SessionExecutionRequest,
+    ) -> futures_util::future::BoxFuture<'_, Result<crate::SessionExecutionCommandOutcome, AppError>>
+    {
+        Box::pin(self.start_compact_session_boxed(request))
+    }
+
+    async fn start_compact_session_boxed(
         &self,
         request: SessionExecutionRequest,
     ) -> Result<crate::SessionExecutionCommandOutcome, AppError> {
@@ -1536,7 +1566,14 @@ impl SessionManager {
     /// Host callbacks that must act inside an existing session (compact, reply,
     /// queue promotion) resolve options exactly as the interactive transports
     /// do, instead of inventing a model or falling back to a global default.
-    pub async fn session_run_options(&self, id: i64) -> Result<SessionRunOptions, AppError> {
+    pub fn session_run_options(
+        &self,
+        id: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<SessionRunOptions, AppError>> {
+        Box::pin(self.session_run_options_boxed(id))
+    }
+
+    async fn session_run_options_boxed(&self, id: i64) -> Result<SessionRunOptions, AppError> {
         if let Some(agent) = self.external_agent(session_id(id)?).await? {
             return Ok(SessionRunOptions::for_external_agent(agent));
         }
@@ -1787,7 +1824,14 @@ fn mode_request_override_for_adapter(
 }
 
 impl SessionManager {
-    pub async fn compaction_status(&self, id: i64) -> Result<PromptWindowStatus, AppError> {
+    pub fn compaction_status(
+        &self,
+        id: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<PromptWindowStatus, AppError>> {
+        Box::pin(self.compaction_status_boxed(id))
+    }
+
+    async fn compaction_status_boxed(&self, id: i64) -> Result<PromptWindowStatus, AppError> {
         let session = session_id(id)?;
         let mut status = (*self
             .kernel()

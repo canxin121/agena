@@ -219,6 +219,88 @@ pub struct SessionManager {
     shutdown: CancellationToken,
 }
 
+// Exhaustive compile-time proof that every field of `SessionManager` is `Send + Sync`
+// (coinductively breaking the self-referential `acp_scope: Arc<OnceCell<Arc<Self>>>` cycle).
+const _: fn(&SessionManager) = |manager| {
+    fn assert_send_sync<T: Send + Sync>(_: &T) {}
+    let SessionManager {
+        kernel_runtime,
+        acp_scope,
+        acp_workspace_source,
+        state,
+        global_state,
+        global_config_generation,
+        workspace_security_cache,
+        configuration_lock,
+        prompt_hydrator,
+        active,
+        admission,
+        agent_settlements,
+        auxiliary_tasks,
+        control_tasks,
+        attempt_controls,
+        sessions,
+        external_idle_peers,
+        external_control_plane,
+        external_agent_inputs,
+        tools,
+        operator_calls,
+        bot_operations,
+        agent_preparation,
+        checkpoint_locks,
+        team_locks,
+        session_tree_budgets,
+        pending_agent_settlements,
+        delivery_scan,
+        host_sequences,
+        workspace,
+        channel_verifier,
+        memory_preferences,
+        mcp_app_views,
+        shutdown,
+    } = manager;
+    assert_send_sync(kernel_runtime);
+    assert_send_sync(acp_scope);
+    assert_send_sync(acp_workspace_source);
+    assert_send_sync(state);
+    assert_send_sync(global_state);
+    assert_send_sync(global_config_generation);
+    assert_send_sync(workspace_security_cache);
+    assert_send_sync(configuration_lock);
+    assert_send_sync(prompt_hydrator);
+    assert_send_sync(active);
+    assert_send_sync(admission);
+    assert_send_sync(agent_settlements);
+    assert_send_sync(auxiliary_tasks);
+    assert_send_sync(control_tasks);
+    assert_send_sync(attempt_controls);
+    assert_send_sync(sessions);
+    assert_send_sync(external_idle_peers);
+    assert_send_sync(external_control_plane);
+    assert_send_sync(external_agent_inputs);
+    assert_send_sync(tools);
+    assert_send_sync(operator_calls);
+    assert_send_sync(bot_operations);
+    assert_send_sync(agent_preparation);
+    assert_send_sync(checkpoint_locks);
+    assert_send_sync(team_locks);
+    assert_send_sync(session_tree_budgets);
+    assert_send_sync(pending_agent_settlements);
+    assert_send_sync(delivery_scan);
+    assert_send_sync(host_sequences);
+    assert_send_sync(workspace);
+    assert_send_sync(channel_verifier);
+    assert_send_sync(memory_preferences);
+    assert_send_sync(mcp_app_views);
+    assert_send_sync(shutdown);
+};
+
+// SAFETY: Every field is exhaustively proven `Send + Sync` above. Explicit impls
+// break the self-referential auto-trait cycle and prevent rustc from re-walking
+// thousands of transitive fields per async function.
+unsafe impl Send for SessionManager {}
+unsafe impl Sync for SessionManager {}
+
 impl SessionManager {
     /// Instance-owned memory namespace for sessions without a project.
     pub fn global_memory_root(&self) -> std::path::PathBuf {
@@ -291,7 +373,14 @@ impl SessionManager {
     pub fn access_control_config(&self) -> agena_domain::AccessControlConfig {
         self.global_state.load().config.access_control.clone()
     }
-    pub async fn verify_channel_session(&self, id: i64) -> Result<(), AppError> {
+    pub fn verify_channel_session(
+        &self,
+        id: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(self.verify_channel_session_boxed(id))
+    }
+
+    async fn verify_channel_session_boxed(&self, id: i64) -> Result<(), AppError> {
         let session = session_id(id)?;
         let config = self
             .kernel()
@@ -407,7 +496,11 @@ impl SessionManager {
         self.kernel().clone()
     }
 
-    pub async fn enable_acp_scope(&self) -> Result<(), AppError> {
+    pub fn enable_acp_scope(&self) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(self.enable_acp_scope_boxed())
+    }
+
+    async fn enable_acp_scope_boxed(&self) -> Result<(), AppError> {
         self.acp_scope
             .get_or_try_init(|| async {
                 let kernel = agena_storage_sqlite::open_acp_kernel()
@@ -519,7 +612,11 @@ impl SessionManager {
             }
         }
     }
-    pub async fn maintenance_tick(&self) -> Result<(), AppError> {
+    pub fn maintenance_tick(&self) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(self.maintenance_tick_boxed())
+    }
+
+    async fn maintenance_tick_boxed(&self) -> Result<(), AppError> {
         self.kernel_runtime
             .maintenance
             .collect_history_snapshots()
@@ -597,7 +694,11 @@ impl SessionManager {
         }
     }
 
-    pub async fn shutdown(&self) -> Result<(), AppError> {
+    pub fn shutdown(&self) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(self.shutdown_boxed())
+    }
+
+    async fn shutdown_boxed(&self) -> Result<(), AppError> {
         self.request_shutdown();
         if let Some(acp) = self.acp_scope.get() {
             let (main, external) = tokio::join!(self.drain_shutdown(), acp.drain_shutdown());

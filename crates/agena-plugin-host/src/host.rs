@@ -641,6 +641,65 @@ pub struct PluginHost {
     hook_runs: Arc<Mutex<Vec<HookRunRecord>>>,
 }
 
+// Exhaustive compile-time proof that every field of `PluginHost` is `Send + Sync`.
+// Adding any field without checking it here fails to compile.
+const _: fn(&PluginHost) = |host| {
+    fn assert_send_sync<T: Send + Sync>(_: &T) {}
+    let PluginHost {
+        sandbox_enabled,
+        plugins,
+        plugins_by_id,
+        tool_registry,
+        command_registry,
+        command_pipeline,
+        tool_before_pipeline,
+        tool_after_pipeline,
+        lifecycle,
+        statuses,
+        logs,
+        configured_plugins,
+        activation_blocks,
+        activation_epochs,
+        reload_plan,
+        profile_resolution,
+        prefetched_manifests,
+        service_bindings,
+        timeouts,
+        _host_handle,
+        transferred_to_successor,
+        shutdown_result,
+        hook_runs,
+    } = host;
+    assert_send_sync(sandbox_enabled);
+    assert_send_sync(plugins);
+    assert_send_sync(plugins_by_id);
+    assert_send_sync(tool_registry);
+    assert_send_sync(command_registry);
+    assert_send_sync(command_pipeline);
+    assert_send_sync(tool_before_pipeline);
+    assert_send_sync(tool_after_pipeline);
+    assert_send_sync(lifecycle);
+    assert_send_sync(statuses);
+    assert_send_sync(logs);
+    assert_send_sync(configured_plugins);
+    assert_send_sync(activation_blocks);
+    assert_send_sync(activation_epochs);
+    assert_send_sync(reload_plan);
+    assert_send_sync(profile_resolution);
+    assert_send_sync(prefetched_manifests);
+    assert_send_sync(service_bindings);
+    assert_send_sync(timeouts);
+    assert_send_sync(_host_handle);
+    assert_send_sync(transferred_to_successor);
+    assert_send_sync(shutdown_result);
+    assert_send_sync(hook_runs);
+};
+
+// SAFETY: Every field is exhaustively proven `Send + Sync` above. Explicit impls
+// short-circuit rustc's recursive auto-trait solver in downstream async crates.
+unsafe impl Send for PluginHost {}
+unsafe impl Sync for PluginHost {}
+
 fn tool_hook_context(
     plugin: &LoadedPlugin,
     tool_name: &str,
@@ -910,6 +969,62 @@ pub struct HostHandle {
     /// session, call, workspace, or tool capability in plugin→host callbacks.
     callback_authorities: Arc<Mutex<HashMap<String, CallbackAuthorityRecord>>>,
 }
+
+const _: fn(&HostHandle) = |handle| {
+    fn assert_send_sync<T: Send + Sync>(_: &T) {}
+    let HostHandle {
+        inner,
+        tokens,
+        callback_routes,
+        callback_base_url,
+        tool_registry,
+        scoped_tools,
+        command_registry,
+        command_generation,
+        plugin_indices,
+        plugin_names,
+        hook_catalog,
+        tool_registry_events,
+        tool_registry_event_listener,
+        statuses,
+        logs,
+        display,
+        host_notifications,
+        themes,
+        quotas,
+        plugin_transports,
+        service_bindings,
+        effect_scopes,
+        callback_authorities,
+    } = handle;
+    assert_send_sync(inner);
+    assert_send_sync(tokens);
+    assert_send_sync(callback_routes);
+    assert_send_sync(callback_base_url);
+    assert_send_sync(tool_registry);
+    assert_send_sync(scoped_tools);
+    assert_send_sync(command_registry);
+    assert_send_sync(command_generation);
+    assert_send_sync(plugin_indices);
+    assert_send_sync(plugin_names);
+    assert_send_sync(hook_catalog);
+    assert_send_sync(tool_registry_events);
+    assert_send_sync(tool_registry_event_listener);
+    assert_send_sync(statuses);
+    assert_send_sync(logs);
+    assert_send_sync(display);
+    assert_send_sync(host_notifications);
+    assert_send_sync(themes);
+    assert_send_sync(quotas);
+    assert_send_sync(plugin_transports);
+    assert_send_sync(service_bindings);
+    assert_send_sync(effect_scopes);
+    assert_send_sync(callback_authorities);
+};
+
+// SAFETY: Every field is exhaustively proven `Send + Sync` above.
+unsafe impl Send for HostHandle {}
+unsafe impl Sync for HostHandle {}
 
 #[derive(Debug, Clone)]
 struct CallbackAuthorityRecord {

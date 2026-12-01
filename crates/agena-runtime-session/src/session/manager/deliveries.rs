@@ -39,7 +39,18 @@ impl SessionManager {
         Ok(conditions)
     }
 
-    pub async fn deliver_scheduled_job(
+    pub fn deliver_scheduled_job(
+        &self,
+        id: i64,
+        job: String,
+        delivery: String,
+        prompt: String,
+        provenance: Option<agena_scheduler::ScheduledJobLaunchProvenance>,
+    ) -> futures_util::future::BoxFuture<'_, Result<bool, AppError>> {
+        Box::pin(self.deliver_scheduled_job_boxed(id, job, delivery, prompt, provenance))
+    }
+
+    async fn deliver_scheduled_job_boxed(
         &self,
         id: i64,
         job: String,
@@ -126,7 +137,14 @@ impl SessionManager {
         }
         Ok(consumed)
     }
-    pub async fn recover_background_deliveries(&self, limit: usize) -> Result<usize, AppError> {
+    pub fn recover_background_deliveries(
+        &self,
+        limit: usize,
+    ) -> futures_util::future::BoxFuture<'_, Result<usize, AppError>> {
+        Box::pin(self.recover_background_deliveries_boxed(limit))
+    }
+
+    async fn recover_background_deliveries_boxed(&self, limit: usize) -> Result<usize, AppError> {
         if self.shutdown.is_cancelled() {
             return Ok(0);
         }

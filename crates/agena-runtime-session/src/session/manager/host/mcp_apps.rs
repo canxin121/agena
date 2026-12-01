@@ -37,7 +37,17 @@ impl SessionManager {
         .await
     }
 
-    pub async fn resolve_mcp_app_elicitation(
+    pub fn resolve_mcp_app_elicitation<'a>(
+        &'a self,
+        scope: &'a McpAppViewScope,
+        source: &'a str,
+        request: McpElicitation,
+        cancellation: CancellationToken,
+    ) -> futures_util::future::BoxFuture<'a, Result<McpElicitationReply, AppError>> {
+        Box::pin(self.resolve_mcp_app_elicitation_boxed(scope, source, request, cancellation))
+    }
+
+    async fn resolve_mcp_app_elicitation_boxed(
         &self,
         scope: &McpAppViewScope,
         source: &str,
@@ -84,7 +94,18 @@ impl SessionManager {
         })
     }
 
-    pub async fn call_mcp_app_view_tool(
+    pub fn call_mcp_app_view_tool(
+        &self,
+        session: i64,
+        call: i64,
+        target: Uuid,
+        arguments: Map<String, Value>,
+        cancellation: CancellationToken,
+    ) -> futures_util::future::BoxFuture<'_, Result<McpAppToolResult, AppError>> {
+        Box::pin(self.call_mcp_app_view_tool_boxed(session, call, target, arguments, cancellation))
+    }
+
+    async fn call_mcp_app_view_tool_boxed(
         &self,
         session: i64,
         call: i64,

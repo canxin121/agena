@@ -14,7 +14,17 @@ impl SessionManager {
     /// that exact ownership with the persisted claim epoch proves retirement
     /// without inferring completion from session idleness. A foreign epoch can
     /// never prove normal settlement, including after a graceful restart.
-    pub async fn execution_attempt(
+    pub fn execution_attempt(
+        &self,
+        id: i64,
+        execution: ExecutionId,
+        generation: AttemptGeneration,
+    ) -> futures_util::future::BoxFuture<'_, Result<Option<crate::SessionExecutionAttempt>, AppError>>
+    {
+        Box::pin(self.execution_attempt_boxed(id, execution, generation))
+    }
+
+    async fn execution_attempt_boxed(
         &self,
         id: i64,
         execution: ExecutionId,
@@ -100,7 +110,14 @@ impl SessionManager {
     /// Managed session artifacts belong to the workspace recorded on the
     /// session, not the server's default executor or a child task's cwd.
     /// Resolve the same durable identity used by the session-media reader.
-    pub async fn session_workspace_root(&self, id: i64) -> Result<std::path::PathBuf, AppError> {
+    pub fn session_workspace_root(
+        &self,
+        id: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<std::path::PathBuf, AppError>> {
+        Box::pin(self.session_workspace_root_boxed(id))
+    }
+
+    async fn session_workspace_root_boxed(&self, id: i64) -> Result<std::path::PathBuf, AppError> {
         self.session_workspace_root_optional(id)
             .await?
             .ok_or_else(|| {
@@ -110,7 +127,14 @@ impl SessionManager {
             })
     }
 
-    pub async fn session_workspace_root_optional(
+    pub fn session_workspace_root_optional(
+        &self,
+        id: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<Option<std::path::PathBuf>, AppError>> {
+        Box::pin(self.session_workspace_root_optional_boxed(id))
+    }
+
+    async fn session_workspace_root_optional_boxed(
         &self,
         id: i64,
     ) -> Result<Option<std::path::PathBuf>, AppError> {
@@ -170,7 +194,14 @@ impl SessionManager {
     /// Callers that cached a session id — channel scopes, reminders — use this
     /// instead of matching an error string: a deleted conversation reads as
     /// absent, and any other failure stays a real error.
-    pub async fn session_exists(&self, id: i64) -> Result<bool, AppError> {
+    pub fn session_exists(
+        &self,
+        id: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<bool, AppError>> {
+        Box::pin(self.session_exists_boxed(id))
+    }
+
+    async fn session_exists_boxed(&self, id: i64) -> Result<bool, AppError> {
         match self.kernel().reader.metadata(session_id(id)?).await {
             Ok(_) => Ok(true),
             Err(KernelError::NotFound(_)) => Ok(false),
@@ -178,7 +209,14 @@ impl SessionManager {
         }
     }
 
-    pub async fn get_session(&self, id: i64) -> Result<Session, AppError> {
+    pub fn get_session(
+        &self,
+        id: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<Session, AppError>> {
+        Box::pin(self.get_session_boxed(id))
+    }
+
+    async fn get_session_boxed(&self, id: i64) -> Result<Session, AppError> {
         self.get_session_with_state(id, None).await
     }
 
@@ -309,7 +347,16 @@ impl SessionManager {
     }
 
     /// Resolve the ordered system prompt before per-run plugin hooks.
-    pub async fn prompt_preview(
+    pub fn prompt_preview<'a>(
+        &'a self,
+        id: SessionId,
+        model: &'a agena_domain::ModelRef,
+    ) -> futures_util::future::BoxFuture<'a, Result<agena_prompt_layers::PromptResolution, AppError>>
+    {
+        Box::pin(self.prompt_preview_boxed(id, model))
+    }
+
+    async fn prompt_preview_boxed(
         &self,
         id: SessionId,
         model: &agena_domain::ModelRef,
@@ -635,7 +682,16 @@ impl SessionManager {
     }
 
     /// Read the persisted sender for one exact execution, including after restart.
-    pub async fn channel_execution_authority(
+    pub fn channel_execution_authority(
+        &self,
+        id: i64,
+        execution: ExecutionId,
+    ) -> futures_util::future::BoxFuture<'_, Result<Option<agena_domain::ChannelAuthority>, AppError>>
+    {
+        Box::pin(self.channel_execution_authority_boxed(id, execution))
+    }
+
+    async fn channel_execution_authority_boxed(
         &self,
         id: i64,
         execution: ExecutionId,
@@ -656,7 +712,16 @@ impl SessionManager {
         .await
     }
 
-    pub async fn verify_channel_execution(
+    pub fn verify_channel_execution(
+        &self,
+        id: i64,
+        execution: ExecutionId,
+    ) -> futures_util::future::BoxFuture<'_, Result<Option<agena_domain::ChannelAuthority>, AppError>>
+    {
+        Box::pin(self.verify_channel_execution_boxed(id, execution))
+    }
+
+    async fn verify_channel_execution_boxed(
         &self,
         id: i64,
         execution: ExecutionId,
@@ -824,7 +889,14 @@ impl SessionManager {
         );
         Ok(context)
     }
-    pub async fn list_session_summaries(
+    pub fn list_session_summaries(
+        &self,
+        request: SessionListRequest,
+    ) -> futures_util::future::BoxFuture<'_, Result<Vec<SessionSummary>, AppError>> {
+        Box::pin(self.list_session_summaries_boxed(request))
+    }
+
+    async fn list_session_summaries_boxed(
         &self,
         request: SessionListRequest,
     ) -> Result<Vec<SessionSummary>, AppError> {
@@ -850,7 +922,14 @@ impl SessionManager {
         }
         Ok(result)
     }
-    pub async fn get_session_summary(&self, id: i64) -> Result<SessionSummary, AppError> {
+    pub fn get_session_summary(
+        &self,
+        id: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<SessionSummary, AppError>> {
+        Box::pin(self.get_session_summary_boxed(id))
+    }
+
+    async fn get_session_summary_boxed(&self, id: i64) -> Result<SessionSummary, AppError> {
         let summary = self
             .kernel()
             .reader
@@ -883,7 +962,17 @@ impl SessionManager {
             last_message_at: summary.last_message_at_ms.map(timestamp),
         }
     }
-    pub async fn list_session_tree(&self, root: i64) -> Result<Vec<SessionSummaryView>, AppError> {
+    pub fn list_session_tree(
+        &self,
+        root: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<Vec<SessionSummaryView>, AppError>> {
+        Box::pin(self.list_session_tree_boxed(root))
+    }
+
+    async fn list_session_tree_boxed(
+        &self,
+        root: i64,
+    ) -> Result<Vec<SessionSummaryView>, AppError> {
         const MAX_TREE_SESSIONS: usize = 10_000;
 
         let root = session_id(root)?;
@@ -939,7 +1028,15 @@ impl SessionManager {
         }
         Ok(result)
     }
-    pub async fn is_descendant_session(
+    pub fn is_descendant_session(
+        &self,
+        descendant: i64,
+        ancestor: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<bool, AppError>> {
+        Box::pin(self.is_descendant_session_boxed(descendant, ancestor))
+    }
+
+    async fn is_descendant_session_boxed(
         &self,
         descendant: i64,
         ancestor: i64,
@@ -965,7 +1062,14 @@ impl SessionManager {
             "session lineage exceeds maximum depth".into(),
         ))
     }
-    pub async fn session_usage_async(&self, session: &Session) -> Result<SessionUsage, AppError> {
+    pub fn session_usage_async<'a>(
+        &'a self,
+        session: &'a Session,
+    ) -> futures_util::future::BoxFuture<'a, Result<SessionUsage, AppError>> {
+        Box::pin(self.session_usage_async_boxed(session))
+    }
+
+    async fn session_usage_async_boxed(&self, session: &Session) -> Result<SessionUsage, AppError> {
         if session.external_agent.is_some() {
             let id = session_id(session.id)?;
             let context = read_with_busy_retry(id, "external_agent_context", || {
@@ -1135,7 +1239,14 @@ impl SessionManager {
         .clone();
         Ok(summary)
     }
-    pub async fn usage_stats(
+    pub fn usage_stats(
+        &self,
+        query: agena_domain::UsageStatsQuery,
+    ) -> futures_util::future::BoxFuture<'_, Result<agena_domain::UsageStats, AppError>> {
+        Box::pin(self.usage_stats_boxed(query))
+    }
+
+    async fn usage_stats_boxed(
         &self,
         query: agena_domain::UsageStatsQuery,
     ) -> Result<agena_domain::UsageStats, AppError> {
@@ -1151,7 +1262,15 @@ impl SessionManager {
             .map_err(kernel_error)?;
         Ok(accumulator.finish(&query, Utc::now()))
     }
-    pub async fn pending_interactive_requests(
+    pub fn pending_interactive_requests<'a>(
+        &'a self,
+        root: &'a SessionControlSnapshot,
+    ) -> futures_util::future::BoxFuture<'a, Result<Vec<PendingInteractiveRequestContext>, AppError>>
+    {
+        Box::pin(self.pending_interactive_requests_boxed(root))
+    }
+
+    async fn pending_interactive_requests_boxed(
         &self,
         root: &SessionControlSnapshot,
     ) -> Result<Vec<PendingInteractiveRequestContext>, AppError> {

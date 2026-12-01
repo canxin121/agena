@@ -22,6 +22,28 @@ pub(super) struct AssistantRuntime {
     wake: Notify,
 }
 
+const _: fn(&AssistantRuntime) = |assistant| {
+    fn assert_send_sync<T: Send + Sync>(_: &T) {}
+    let AssistantRuntime {
+        runtime,
+        companion,
+        companion_gate,
+        integrations,
+        integration_gate,
+        wake,
+    } = assistant;
+    assert_send_sync(runtime);
+    assert_send_sync(companion);
+    assert_send_sync(companion_gate);
+    assert_send_sync(integrations);
+    assert_send_sync(integration_gate);
+    assert_send_sync(wake);
+};
+
+// SAFETY: Every field is exhaustively proven `Send + Sync` above.
+unsafe impl Send for AssistantRuntime {}
+unsafe impl Sync for AssistantRuntime {}
+
 impl AssistantRuntime {
     pub(super) fn new(
         runtime: WeakAgenaRuntime,

@@ -9,7 +9,22 @@ use agena_domain::{
 };
 
 impl SessionManager {
-    pub async fn prepare_session_profile(
+    pub fn prepare_session_profile(
+        &self,
+        workspace_id: Option<i64>,
+        configuration: SessionConfiguration,
+        requested: Option<String>,
+        use_default: bool,
+    ) -> futures_util::future::BoxFuture<'_, Result<SessionConfiguration, AppError>> {
+        Box::pin(self.prepare_session_profile_boxed(
+            workspace_id,
+            configuration,
+            requested,
+            use_default,
+        ))
+    }
+
+    async fn prepare_session_profile_boxed(
         &self,
         workspace_id: Option<i64>,
         mut configuration: SessionConfiguration,
@@ -81,7 +96,15 @@ impl SessionManager {
 
     /// Change the selected profile atomically without replacing independent
     /// session prompt/permission/model overrides. This also repairs missing profiles.
-    pub async fn set_session_profile(
+    pub fn set_session_profile(
+        &self,
+        id: i64,
+        profile: Option<String>,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(self.set_session_profile_boxed(id, profile))
+    }
+
+    async fn set_session_profile_boxed(
         &self,
         id: i64,
         profile: Option<String>,
@@ -120,7 +143,17 @@ impl SessionManager {
         Ok(())
     }
 
-    pub async fn create_session(&self, request: SessionCreateRequest) -> Result<Session, AppError> {
+    pub fn create_session(
+        &self,
+        request: SessionCreateRequest,
+    ) -> futures_util::future::BoxFuture<'_, Result<Session, AppError>> {
+        Box::pin(self.create_session_boxed(request))
+    }
+
+    async fn create_session_boxed(
+        &self,
+        request: SessionCreateRequest,
+    ) -> Result<Session, AppError> {
         let manager = self.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
@@ -232,7 +265,15 @@ impl SessionManager {
         }
         self.get_session(metadata.id.get()).await
     }
-    pub async fn rename_session(&self, id: i64, title: String) -> Result<Session, AppError> {
+    pub fn rename_session(
+        &self,
+        id: i64,
+        title: String,
+    ) -> futures_util::future::BoxFuture<'_, Result<Session, AppError>> {
+        Box::pin(self.rename_session_boxed(id, title))
+    }
+
+    async fn rename_session_boxed(&self, id: i64, title: String) -> Result<Session, AppError> {
         self.kernel()
             .sessions
             .update_metadata(
@@ -254,7 +295,15 @@ impl SessionManager {
     /// before the selection is committed. A run that carries a smaller model
     /// instead goes through [`Self::update_session_selection`], which does not
     /// gate — the run loop compacts automatically there.
-    pub async fn switch_session_selection(
+    pub fn switch_session_selection(
+        &self,
+        id: i64,
+        options: SessionRunOptions,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(self.switch_session_selection_boxed(id, options))
+    }
+
+    async fn switch_session_selection_boxed(
         &self,
         id: i64,
         options: SessionRunOptions,
@@ -262,7 +311,14 @@ impl SessionManager {
         self.ensure_model_fits_session(id, &options.model).await?;
         self.persist_submission_selection(id, options).await
     }
-    pub async fn clear_session_selection(&self, id: i64) -> Result<(), AppError> {
+    pub fn clear_session_selection(
+        &self,
+        id: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(self.clear_session_selection_boxed(id))
+    }
+
+    async fn clear_session_selection_boxed(&self, id: i64) -> Result<(), AppError> {
         self.require_writable_bot_history(id).await?;
         let session = session_id(id)?;
         let snapshot = self
@@ -305,7 +361,15 @@ impl SessionManager {
         Ok(())
     }
 
-    pub async fn update_session_selection(
+    pub fn update_session_selection(
+        &self,
+        id: i64,
+        options: SessionRunOptions,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(self.update_session_selection_boxed(id, options))
+    }
+
+    async fn update_session_selection_boxed(
         &self,
         id: i64,
         options: SessionRunOptions,
@@ -473,7 +537,15 @@ impl SessionManager {
         }
         Ok(())
     }
-    pub async fn set_session_model_override(
+    pub fn set_session_model_override(
+        &self,
+        id: i64,
+        model: ModelRef,
+    ) -> futures_util::future::BoxFuture<'_, Result<Session, AppError>> {
+        Box::pin(self.set_session_model_override_boxed(id, model))
+    }
+
+    async fn set_session_model_override_boxed(
         &self,
         id: i64,
         model: ModelRef,
@@ -490,7 +562,15 @@ impl SessionManager {
             .map_err(kernel_error)?;
         self.get_session(id).await
     }
-    pub async fn set_session_permission(
+    pub fn set_session_permission(
+        &self,
+        id: i64,
+        permission: agena_domain::PermissionConfig,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(self.set_session_permission_boxed(id, permission))
+    }
+
+    async fn set_session_permission_boxed(
         &self,
         id: i64,
         permission: agena_domain::PermissionConfig,
@@ -499,7 +579,15 @@ impl SessionManager {
             .await
     }
 
-    pub async fn set_session_permission_profile(
+    pub fn set_session_permission_profile(
+        &self,
+        id: i64,
+        profile: Option<String>,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(self.set_session_permission_profile_boxed(id, profile))
+    }
+
+    async fn set_session_permission_profile_boxed(
         &self,
         id: i64,
         profile: Option<String>,
@@ -567,7 +655,14 @@ impl SessionManager {
         }
         Ok(())
     }
-    pub async fn fork_session(
+    pub fn fork_session(
+        &self,
+        request: crate::SessionForkRequest,
+    ) -> futures_util::future::BoxFuture<'_, Result<Session, AppError>> {
+        Box::pin(self.fork_session_boxed(request))
+    }
+
+    async fn fork_session_boxed(
         &self,
         request: crate::SessionForkRequest,
     ) -> Result<Session, AppError> {
@@ -617,7 +712,14 @@ impl SessionManager {
         }
         self.get_session(fork.id.get()).await
     }
-    pub async fn rewind_session(
+    pub fn rewind_session(
+        &self,
+        request: crate::SessionRewindRequest,
+    ) -> futures_util::future::BoxFuture<'_, Result<(Session, ComposerDocument), AppError>> {
+        Box::pin(self.rewind_session_boxed(request))
+    }
+
+    async fn rewind_session_boxed(
         &self,
         request: crate::SessionRewindRequest,
     ) -> Result<(Session, ComposerDocument), AppError> {
@@ -686,7 +788,15 @@ impl SessionManager {
     /// Both modes settle any in-flight run first, so a provider stream cannot
     /// append past the new boundary. `History` also retires the transcript the
     /// client shows; `Context` keeps it readable and only clears the prompt.
-    pub async fn clear_session(
+    pub fn clear_session(
+        &self,
+        id: i64,
+        mode: crate::SessionClearMode,
+    ) -> futures_util::future::BoxFuture<'_, Result<Session, AppError>> {
+        Box::pin(self.clear_session_boxed(id, mode))
+    }
+
+    async fn clear_session_boxed(
         &self,
         id: i64,
         mode: crate::SessionClearMode,
@@ -711,7 +821,14 @@ impl SessionManager {
             state.executor.release_session_mcp(id).await;
         }
     }
-    pub async fn delete_session(&self, id: i64) -> Result<(), AppError> {
+    pub fn delete_session(
+        &self,
+        id: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(self.delete_session_boxed(id))
+    }
+
+    async fn delete_session_boxed(&self, id: i64) -> Result<(), AppError> {
         self.cancel_active_execution_with_outcome(id).await?;
         if let Some(monitors) = self.tool_executor().monitor_registry() {
             monitors.stop_session(id);
@@ -725,7 +842,19 @@ impl SessionManager {
         self.stop_session_lsp(id).await;
         Ok(())
     }
-    pub async fn withdraw_user_message(&self, id: i64, message: i64) -> Result<Session, AppError> {
+    pub fn withdraw_user_message(
+        &self,
+        id: i64,
+        message: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<Session, AppError>> {
+        Box::pin(self.withdraw_user_message_boxed(id, message))
+    }
+
+    async fn withdraw_user_message_boxed(
+        &self,
+        id: i64,
+        message: i64,
+    ) -> Result<Session, AppError> {
         self.require_writable_bot_history(id).await?;
         self.kernel()
             .sessions
@@ -756,7 +885,14 @@ impl SessionManager {
         }
         Ok(())
     }
-    pub async fn active_execution(&self, id: i64) -> Option<agena_domain::ExecutionLifecycle> {
+    pub fn active_execution(
+        &self,
+        id: i64,
+    ) -> futures_util::future::BoxFuture<'_, Option<agena_domain::ExecutionLifecycle>> {
+        Box::pin(self.active_execution_boxed(id))
+    }
+
+    async fn active_execution_boxed(&self, id: i64) -> Option<agena_domain::ExecutionLifecycle> {
         self.kernel()
             .reader
             .control_snapshot(session_id(id).ok()?, 128)
@@ -765,17 +901,36 @@ impl SessionManager {
             .active_execution
             .clone()
     }
-    pub async fn is_run_active(&self, id: i64) -> bool {
+    pub fn is_run_active(&self, id: i64) -> futures_util::future::BoxFuture<'_, bool> {
+        Box::pin(self.is_run_active_boxed(id))
+    }
+
+    async fn is_run_active_boxed(&self, id: i64) -> bool {
         self.active_execution(id).await.is_some()
     }
-    pub async fn cancel_active_execution_with_outcome(
+    pub fn cancel_active_execution_with_outcome(
+        &self,
+        id: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<CancellationOutcome, AppError>> {
+        Box::pin(self.cancel_active_execution_with_outcome_boxed(id))
+    }
+
+    async fn cancel_active_execution_with_outcome_boxed(
         &self,
         id: i64,
     ) -> Result<CancellationOutcome, AppError> {
         self.cancel_session_tree(id, false).await
     }
 
-    pub async fn set_message_queue_paused(&self, id: i64, paused: bool) -> Result<(), AppError> {
+    pub fn set_message_queue_paused(
+        &self,
+        id: i64,
+        paused: bool,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(self.set_message_queue_paused_boxed(id, paused))
+    }
+
+    async fn set_message_queue_paused_boxed(&self, id: i64, paused: bool) -> Result<(), AppError> {
         if !paused {
             self.require_writable_bot_history(id).await?;
         }
@@ -947,7 +1102,15 @@ impl SessionManager {
         .into())
     }
 
-    pub async fn cancel_execution_with_outcome(
+    pub fn cancel_execution_with_outcome(
+        &self,
+        id: i64,
+        execution: ExecutionId,
+    ) -> futures_util::future::BoxFuture<'_, Result<CancellationOutcome, AppError>> {
+        Box::pin(self.cancel_execution_with_outcome_boxed(id, execution))
+    }
+
+    async fn cancel_execution_with_outcome_boxed(
         &self,
         id: i64,
         execution: ExecutionId,
@@ -996,7 +1159,16 @@ impl SessionManager {
     /// Commit a generation-checked fence before signalling external effects.
     /// The accepted cancellation owns its handoff even if the HTTP waiter goes
     /// away while the kernel is committing the command.
-    pub async fn cancel_execution_attempt_with_outcome(
+    pub fn cancel_execution_attempt_with_outcome(
+        &self,
+        id: i64,
+        execution: ExecutionId,
+        generation: AttemptGeneration,
+    ) -> futures_util::future::BoxFuture<'_, Result<CancellationOutcome, AppError>> {
+        Box::pin(self.cancel_execution_attempt_with_outcome_boxed(id, execution, generation))
+    }
+
+    async fn cancel_execution_attempt_with_outcome_boxed(
         &self,
         id: i64,
         execution: ExecutionId,
@@ -1092,7 +1264,15 @@ impl SessionManager {
         Ok(CancellationResult::CancellationRequested.into())
     }
 
-    pub async fn steer_input(&self, id: i64, document: ComposerDocument) -> Result<(), AppError> {
+    pub fn steer_input(
+        &self,
+        id: i64,
+        document: ComposerDocument,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(self.steer_input_boxed(id, document))
+    }
+
+    async fn steer_input_boxed(&self, id: i64, document: ComposerDocument) -> Result<(), AppError> {
         let session = session_id(id)?;
         if self.external_agent(session).await?.is_some() {
             self.require_writable_bot_history(id).await?;
@@ -1117,7 +1297,14 @@ impl SessionManager {
             .await?;
         Ok(())
     }
-    pub async fn reply_permission(
+    pub fn reply_permission(
+        &self,
+        request: crate::SessionPermissionReplyRequest,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(self.reply_permission_boxed(request))
+    }
+
+    async fn reply_permission_boxed(
         &self,
         request: crate::SessionPermissionReplyRequest,
     ) -> Result<(), AppError> {
@@ -1305,7 +1492,14 @@ impl SessionManager {
         // whether this reply succeeded.
         Ok(())
     }
-    pub async fn reply_user_input(
+    pub fn reply_user_input(
+        &self,
+        request: crate::SessionExecutionReplyRequest<agena_domain::UserInputReply>,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(self.reply_user_input_boxed(request))
+    }
+
+    async fn reply_user_input_boxed(
         &self,
         request: crate::SessionExecutionReplyRequest<agena_domain::UserInputReply>,
     ) -> Result<(), AppError> {
@@ -1354,7 +1548,15 @@ impl SessionManager {
             .map_err(|error| interaction_error(error, "user input", interaction))?;
         Ok(())
     }
-    pub async fn mark_interactive_request_presented(
+    pub fn mark_interactive_request_presented(
+        &self,
+        id: i64,
+        request: String,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(self.mark_interactive_request_presented_boxed(id, request))
+    }
+
+    async fn mark_interactive_request_presented_boxed(
         &self,
         id: i64,
         request: String,

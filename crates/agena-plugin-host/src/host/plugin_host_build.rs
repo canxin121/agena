@@ -97,19 +97,29 @@ fn record_runtime_restart(
     decision.triggered_by.dedup();
 }
 
+type HostBuildFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<Arc<PluginHost>, HostError>> + Send>>;
+
 impl PluginHost {
-    pub async fn new(build: PluginHostBuildConfig) -> Result<Arc<PluginHost>, HostError> {
+    pub fn new(build: PluginHostBuildConfig) -> HostBuildFuture {
         let dispatcher = build
             .previous
             .as_ref()
             .map(|host| host._host_handle.callback_dispatcher())
             .unwrap_or_default();
-        Self::new_with_callback_dispatcher(build, dispatcher).await
+        Self::new_with_callback_dispatcher(build, dispatcher)
     }
 
     /// Compose a host against a dispatcher that may already be serving its
     /// first initialization callbacks. Reloads must preserve the lineage.
-    pub async fn new_with_callback_dispatcher(
+    pub fn new_with_callback_dispatcher(
+        build: PluginHostBuildConfig,
+        dispatcher: crate::PluginCallbackDispatcher,
+    ) -> HostBuildFuture {
+        Box::pin(Self::new_with_callback_dispatcher_impl(build, dispatcher))
+    }
+
+    async fn new_with_callback_dispatcher_impl(
         build: PluginHostBuildConfig,
         dispatcher: crate::PluginCallbackDispatcher,
     ) -> Result<Arc<PluginHost>, HostError> {

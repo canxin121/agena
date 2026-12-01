@@ -4,7 +4,18 @@
 use super::*;
 
 impl SessionManager {
-    pub async fn submit_integration_instruction(
+    pub fn submit_integration_instruction<'a>(
+        &'a self,
+        target: i64,
+        key: &'a str,
+        binding_id: &'a str,
+        epoch: i64,
+        text: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<ExecutionView, AppError>> {
+        Box::pin(self.submit_integration_instruction_boxed(target, key, binding_id, epoch, text))
+    }
+
+    async fn submit_integration_instruction_boxed(
         &self,
         target: i64,
         key: &str,
@@ -97,7 +108,16 @@ impl SessionManager {
         Ok(execution)
     }
 
-    pub async fn integration_execution_result(
+    pub fn integration_execution_result(
+        &self,
+        id: i64,
+        execution: ExecutionId,
+        generation: AttemptGeneration,
+    ) -> futures_util::future::BoxFuture<'_, Result<Option<String>, AppError>> {
+        Box::pin(self.integration_execution_result_boxed(id, execution, generation))
+    }
+
+    async fn integration_execution_result_boxed(
         &self,
         id: i64,
         execution: ExecutionId,

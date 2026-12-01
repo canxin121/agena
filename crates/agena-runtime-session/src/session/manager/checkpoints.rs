@@ -191,7 +191,14 @@ impl SessionManager {
         }
     }
 
-    pub async fn list_session_checkpoints(
+    pub fn list_session_checkpoints(
+        &self,
+        session_id_raw: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<SessionCheckpointListResponse, AppError>> {
+        Box::pin(self.list_session_checkpoints_boxed(session_id_raw))
+    }
+
+    async fn list_session_checkpoints_boxed(
         &self,
         session_id_raw: i64,
     ) -> Result<SessionCheckpointListResponse, AppError> {
@@ -210,7 +217,15 @@ impl SessionManager {
         Ok(SessionCheckpointListResponse { checkpoints })
     }
 
-    pub async fn session_checkpoint_diff(
+    pub fn session_checkpoint_diff(
+        &self,
+        session_id_raw: i64,
+        target_entry_id: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<SessionCheckpointDiffResponse, AppError>> {
+        Box::pin(self.session_checkpoint_diff_boxed(session_id_raw, target_entry_id))
+    }
+
+    async fn session_checkpoint_diff_boxed(
         &self,
         session_id_raw: i64,
         target_entry_id: i64,

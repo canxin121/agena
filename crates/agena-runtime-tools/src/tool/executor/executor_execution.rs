@@ -1,9 +1,20 @@
 static BUILTIN_BLOCKING_WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
 
+type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
 impl ToolExecutor {
     /// Native async shell preparation, including environment and command
     /// policy hooks.
-    pub async fn prepare_shell_invocation(
+    pub fn prepare_shell_invocation<'a>(
+        &'a self,
+        invocation: &'a ToolInvocation,
+        session_id: i64,
+        call_id: i64,
+    ) -> BoxFuture<'a, Result<(ToolInvocation, Option<PreparedShellCommand>), ToolError>> {
+        Box::pin(self.prepare_shell_invocation_impl(invocation, session_id, call_id))
+    }
+
+    async fn prepare_shell_invocation_impl(
         &self,
         invocation: &ToolInvocation,
         session_id: i64,
@@ -69,7 +80,16 @@ impl ToolExecutor {
 
     /// Prepare an invocation while awaiting all plugin hooks on the owning
     /// Tokio runtime.
-    pub async fn prepare_invocation(
+    pub fn prepare_invocation<'a>(
+        &'a self,
+        invocation: &'a ToolInvocation,
+        session_id: i64,
+        call_id: i64,
+    ) -> BoxFuture<'a, Result<PreparedToolInvocation, ToolError>> {
+        Box::pin(self.prepare_invocation_impl(invocation, session_id, call_id))
+    }
+
+    async fn prepare_invocation_impl(
         &self,
         invocation: &ToolInvocation,
         session_id: i64,
@@ -267,7 +287,15 @@ impl ToolExecutor {
 
     /// One execution lifecycle. A tool may emit zero or many intermediate
     /// events; both cases return one final outcome through this future.
-    pub async fn execute_invocation(
+    pub fn execute_invocation<'a>(
+        &'a self,
+        invocation: &'a ToolInvocation,
+        context: crate::tool::ToolRuntimeContext,
+    ) -> BoxFuture<'a, Result<ToolInvocationExecution, ToolError>> {
+        Box::pin(self.execute_invocation_boxed(invocation, context))
+    }
+
+    async fn execute_invocation_boxed(
         &self,
         invocation: &ToolInvocation,
         context: crate::tool::ToolRuntimeContext,
@@ -294,7 +322,7 @@ impl ToolExecutor {
             executor.sandbox_enabled(),
             agena_plugin_host::sdk::host_api::run_in_isolated_host_callback_context(
                 callback_context,
-                executor.execute_invocation_inner(invocation, context),
+                Box::pin(executor.execute_invocation_inner(invocation, context)),
             ),
         )
         .await;

@@ -69,7 +69,14 @@ impl SessionManager {
     }
 
     /// Return the live tool & plugin catalog visible to `session`.
-    pub async fn session_tool_catalog(
+    pub fn session_tool_catalog(
+        &self,
+        session: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<agena_tool_api::ToolApiCatalog, AppError>> {
+        Box::pin(self.session_tool_catalog_boxed(session))
+    }
+
+    async fn session_tool_catalog_boxed(
         &self,
         session: i64,
     ) -> Result<agena_tool_api::ToolApiCatalog, AppError> {
@@ -81,7 +88,17 @@ impl SessionManager {
     }
 
     /// Execute one tool in `session`'s workspace and policy scope for CLI/API callers.
-    pub async fn invoke_session_cli_tool(
+    pub fn invoke_session_cli_tool<'a>(
+        &'a self,
+        session: i64,
+        tool_name: &'a str,
+        input: serde_json::Value,
+    ) -> futures_util::future::BoxFuture<'a, Result<agena_tool::ToolExecutionSummary, AppError>>
+    {
+        Box::pin(self.invoke_session_cli_tool_boxed(session, tool_name, input))
+    }
+
+    async fn invoke_session_cli_tool_boxed(
         &self,
         session: i64,
         tool_name: &str,

@@ -4,7 +4,14 @@ use super::*;
 impl SessionManager {
     /// Scheduled contact does not interrupt a foreground turn or permission
     /// dialog. With a held dispatch boundary, notice + wake are one commit.
-    pub async fn retire_channel_session(&self, id: i64) -> Result<(), AppError> {
+    pub fn retire_channel_session(
+        &self,
+        id: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(self.retire_channel_session_boxed(id))
+    }
+
+    async fn retire_channel_session_boxed(&self, id: i64) -> Result<(), AppError> {
         let snapshot = self
             .kernel()
             .reader
@@ -20,7 +27,14 @@ impl SessionManager {
         Ok(())
     }
 
-    pub async fn companion_notice_ready(&self, id: i64) -> Result<bool, AppError> {
+    pub fn companion_notice_ready(
+        &self,
+        id: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<bool, AppError>> {
+        Box::pin(self.companion_notice_ready_boxed(id))
+    }
+
+    async fn companion_notice_ready_boxed(&self, id: i64) -> Result<bool, AppError> {
         if self.is_run_active(id).await {
             return Ok(false);
         }
@@ -35,7 +49,17 @@ impl SessionManager {
             && snapshot.pending_interactions.interactions.is_empty())
     }
 
-    pub async fn deliver_companion_notice(
+    pub fn deliver_companion_notice<'a>(
+        &'a self,
+        id: i64,
+        origin: i64,
+        key: &'a str,
+        text: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<bool, AppError>> {
+        Box::pin(self.deliver_companion_notice_boxed(id, origin, key, text))
+    }
+
+    async fn deliver_companion_notice_boxed(
         &self,
         id: i64,
         origin: i64,
@@ -46,7 +70,16 @@ impl SessionManager {
             .await
     }
 
-    pub async fn deliver_integration_notice(
+    pub fn deliver_integration_notice<'a>(
+        &'a self,
+        id: i64,
+        key: &'a str,
+        text: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<bool, AppError>> {
+        Box::pin(self.deliver_integration_notice_boxed(id, key, text))
+    }
+
+    async fn deliver_integration_notice_boxed(
         &self,
         id: i64,
         key: &str,
@@ -140,7 +173,16 @@ impl SessionManager {
     /// Returns the actual direct user-message identity behind a live model
     /// tool call. A background notification/control execution cannot reuse an
     /// old user's words as fresh authority.
-    pub async fn require_current_user_quote(
+    pub fn require_current_user_quote<'a>(
+        &'a self,
+        id: i64,
+        call: i64,
+        quote: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<i64, AppError>> {
+        Box::pin(self.require_current_user_quote_boxed(id, call, quote))
+    }
+
+    async fn require_current_user_quote_boxed(
         &self,
         id: i64,
         call: i64,
@@ -197,7 +239,16 @@ impl SessionManager {
     /// or persona. Only explicitly granted project access uses the source cwd;
     /// parent permissions and ceilings remain independent upper bounds.
     /// Policy changes use a new scope identity instead of mutating old grants.
-    pub async fn ensure_channel_session(
+    pub fn ensure_channel_session<'a>(
+        &'a self,
+        source_id: i64,
+        scope_key: &'a str,
+        authority: agena_domain::ChannelAuthority,
+    ) -> futures_util::future::BoxFuture<'a, Result<i64, AppError>> {
+        Box::pin(self.ensure_channel_session_boxed(source_id, scope_key, authority))
+    }
+
+    async fn ensure_channel_session_boxed(
         &self,
         source_id: i64,
         scope_key: &str,
@@ -348,7 +399,19 @@ impl SessionManager {
     /// `author`/`origin` are the host-verified identity of the external
     /// message. They are stored with the entry so the model can be told who
     /// spoke and where, and so a later reader never has to guess.
-    pub async fn submit_managed_message(
+    pub fn submit_managed_message(
+        &self,
+        id: i64,
+        delivery_key: String,
+        text: String,
+        author: Option<agena_domain::MessageAuthor>,
+        origin: Option<agena_domain::MessageOrigin>,
+    ) -> futures_util::future::BoxFuture<'_, Result<crate::SessionExecutionCommandOutcome, AppError>>
+    {
+        Box::pin(self.submit_managed_message_boxed(id, delivery_key, text, author, origin))
+    }
+
+    async fn submit_managed_message_boxed(
         &self,
         id: i64,
         delivery_key: String,
@@ -372,7 +435,19 @@ impl SessionManager {
     /// plain text: the document may carry attachments and inline-UI activity
     /// nodes, and the host still owns hooks, permissions, the kernel and the
     /// supervisor exactly as it does for a text-only message.
-    pub async fn submit_managed_document(
+    pub fn submit_managed_document(
+        &self,
+        id: i64,
+        delivery_key: String,
+        document: ComposerDocument,
+        author: Option<agena_domain::MessageAuthor>,
+        origin: Option<agena_domain::MessageOrigin>,
+    ) -> futures_util::future::BoxFuture<'_, Result<crate::SessionExecutionCommandOutcome, AppError>>
+    {
+        Box::pin(self.submit_managed_document_boxed(id, delivery_key, document, author, origin))
+    }
+
+    async fn submit_managed_document_boxed(
         &self,
         id: i64,
         delivery_key: String,

@@ -151,6 +151,47 @@ pub(crate) struct RuntimeSnapshot {
     pending_session_reconfiguration: parking_lot::Mutex<Option<PendingSessionReconfiguration>>,
 }
 
+const _: fn(&RuntimeSnapshot) = |snapshot| {
+    fn assert_send_sync<T: Send + Sync>(_: &T) {}
+    let RuntimeSnapshot {
+        client_identity,
+        plugin_shutdown,
+        global_plugins,
+        global_plugin_config,
+        browser_sessions,
+        desktop_windows,
+        _global_mcp_manager,
+        _global_plugin_shutdown,
+        _global_lsp_maintenance,
+        state,
+        resolution_meta,
+        host_client,
+        global_host_client,
+        callback_server,
+        pending_session_reconfiguration,
+    } = snapshot;
+    assert_send_sync(client_identity);
+    assert_send_sync(plugin_shutdown);
+    assert_send_sync(global_plugins);
+    assert_send_sync(global_plugin_config);
+    assert_send_sync(browser_sessions);
+    assert_send_sync(desktop_windows);
+    assert_send_sync(_global_mcp_manager);
+    assert_send_sync(_global_plugin_shutdown);
+    assert_send_sync(_global_lsp_maintenance);
+    assert_send_sync(state);
+    assert_send_sync(resolution_meta);
+    assert_send_sync(host_client);
+    assert_send_sync(global_host_client);
+    assert_send_sync(callback_server);
+    assert_send_sync(pending_session_reconfiguration);
+};
+
+// SAFETY: Every field is exhaustively proven `Send + Sync` above. Explicit impls
+// short-circuit cyclic auto-trait evaluation in `agena-runtime` and downstream crates.
+unsafe impl Send for RuntimeSnapshot {}
+unsafe impl Sync for RuntimeSnapshot {}
+
 impl RuntimeSnapshot {
     pub(crate) async fn build(
         generation: u64,
@@ -204,7 +245,32 @@ impl RuntimeSnapshot {
         .await
     }
 
-    async fn build_inner(
+    #[allow(clippy::too_many_arguments)]
+    fn build_inner<'a>(
+        generation: u64,
+        loader: &'a ConfigLoader<ProcessEnvironment>,
+        load_request: &'a LoadConfigRequest,
+        workspace_root: &'a Path,
+        databases: SnapshotDatabases,
+        existing_session_manager: Option<Arc<SessionManager>>,
+        previous: Option<Arc<RuntimeSnapshot>>,
+        monitor_registry: Option<Arc<dyn crate::MonitorService>>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Self, AppError>> + Send + 'a>>
+    {
+        Box::pin(Self::build_inner_impl(
+            generation,
+            loader,
+            load_request,
+            workspace_root,
+            databases,
+            existing_session_manager,
+            previous,
+            monitor_registry,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn build_inner_impl(
         generation: u64,
         loader: &ConfigLoader<ProcessEnvironment>,
         load_request: &LoadConfigRequest,

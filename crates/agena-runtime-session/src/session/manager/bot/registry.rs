@@ -400,7 +400,14 @@ impl SessionManager {
         Ok(Some((profile, owner)))
     }
 
-    pub async fn list_bot_profiles(&self, include_archived: bool) -> Result<BotList, AppError> {
+    pub fn list_bot_profiles(
+        &self,
+        include_archived: bool,
+    ) -> futures_util::future::BoxFuture<'_, Result<BotList, AppError>> {
+        Box::pin(self.list_bot_profiles_boxed(include_archived))
+    }
+
+    async fn list_bot_profiles_boxed(&self, include_archived: bool) -> Result<BotList, AppError> {
         let items: Vec<_> = self
             .bots()
             .list(include_archived)
@@ -416,11 +423,25 @@ impl SessionManager {
         })
     }
 
-    pub async fn get_bot_profile(&self, id: Uuid) -> Result<BotProfile, AppError> {
+    pub fn get_bot_profile(
+        &self,
+        id: Uuid,
+    ) -> futures_util::future::BoxFuture<'_, Result<BotProfile, AppError>> {
+        Box::pin(self.get_bot_profile_boxed(id))
+    }
+
+    async fn get_bot_profile_boxed(&self, id: Uuid) -> Result<BotProfile, AppError> {
         self.bot_or_not_found(id).await
     }
 
-    pub async fn bot_context(&self, source: i64) -> Result<Value, AppError> {
+    pub fn bot_context(
+        &self,
+        source: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<Value, AppError>> {
+        Box::pin(self.bot_context_boxed(source))
+    }
+
+    async fn bot_context_boxed(&self, source: i64) -> Result<Value, AppError> {
         let configuration = self
             .kernel()
             .reader
@@ -449,7 +470,16 @@ impl SessionManager {
         }))
     }
 
-    pub async fn bot_profile_operation(
+    pub fn bot_profile_operation(
+        &self,
+        source: i64,
+        call: i64,
+        request: BotProfileRequest,
+    ) -> futures_util::future::BoxFuture<'_, Result<Value, AppError>> {
+        Box::pin(self.bot_profile_operation_boxed(source, call, request))
+    }
+
+    async fn bot_profile_operation_boxed(
         &self,
         source: i64,
         call: i64,
@@ -508,7 +538,14 @@ impl SessionManager {
         }))
     }
 
-    pub async fn create_bot_profile(&self, create: BotCreate) -> Result<BotProfile, AppError> {
+    pub fn create_bot_profile(
+        &self,
+        create: BotCreate,
+    ) -> futures_util::future::BoxFuture<'_, Result<BotProfile, AppError>> {
+        Box::pin(self.create_bot_profile_boxed(create))
+    }
+
+    async fn create_bot_profile_boxed(&self, create: BotCreate) -> Result<BotProfile, AppError> {
         validate_key(&create.request_key)?;
         let persona = create.persona.clone().unwrap_or_default();
         validate_name(&create.name, &persona)?;
@@ -565,7 +602,15 @@ impl SessionManager {
         Ok(created)
     }
 
-    pub async fn update_bot_profile(
+    pub fn update_bot_profile(
+        &self,
+        id: Uuid,
+        update: BotUpdate,
+    ) -> futures_util::future::BoxFuture<'_, Result<BotProfile, AppError>> {
+        Box::pin(self.update_bot_profile_boxed(id, update))
+    }
+
+    async fn update_bot_profile_boxed(
         &self,
         id: Uuid,
         update: BotUpdate,
@@ -616,7 +661,15 @@ impl SessionManager {
         Ok(updated)
     }
 
-    pub async fn archive_bot_profile(
+    pub fn archive_bot_profile(
+        &self,
+        id: Uuid,
+        archive: BotArchive,
+    ) -> futures_util::future::BoxFuture<'_, Result<BotProfile, AppError>> {
+        Box::pin(self.archive_bot_profile_boxed(id, archive))
+    }
+
+    async fn archive_bot_profile_boxed(
         &self,
         id: Uuid,
         archive: BotArchive,
@@ -714,7 +767,14 @@ impl SessionManager {
     /// Resolve the conversation a client should open for this Bot.
     ///
     /// A deleted canonical root is replaced with a fresh conversation.
-    pub async fn ensure_named_bot_session(&self, id: Uuid) -> Result<BotSession, AppError> {
+    pub fn ensure_named_bot_session(
+        &self,
+        id: Uuid,
+    ) -> futures_util::future::BoxFuture<'_, Result<BotSession, AppError>> {
+        Box::pin(self.ensure_named_bot_session_boxed(id))
+    }
+
+    async fn ensure_named_bot_session_boxed(&self, id: Uuid) -> Result<BotSession, AppError> {
         let _gate = self.bot_creation_gate().lock_owned().await;
         let bot = self.bot_or_not_found(id).await?;
         if bot.archived {
@@ -727,7 +787,13 @@ impl SessionManager {
     }
 
     /// Open the oldest active Bot, creating the default Bot when none exists.
-    pub async fn ensure_default_bot_profile(&self) -> Result<BotProfile, AppError> {
+    pub fn ensure_default_bot_profile(
+        &self,
+    ) -> futures_util::future::BoxFuture<'_, Result<BotProfile, AppError>> {
+        Box::pin(self.ensure_default_bot_profile_boxed())
+    }
+
+    async fn ensure_default_bot_profile_boxed(&self) -> Result<BotProfile, AppError> {
         let _gate = self.bot_creation_gate().lock_owned().await;
         match self.default_bot().await? {
             Some(bot) => Ok(bot),
@@ -779,7 +845,15 @@ impl SessionManager {
 
     /// Open the one local conversation, creating it when absent. A supplied
     /// title applies only to creation, so retries preserve an existing title.
-    pub async fn create_bot_conversation_for(
+    pub fn create_bot_conversation_for(
+        &self,
+        id: Uuid,
+        title: Option<String>,
+    ) -> futures_util::future::BoxFuture<'_, Result<BotSession, AppError>> {
+        Box::pin(self.create_bot_conversation_for_boxed(id, title))
+    }
+
+    async fn create_bot_conversation_for_boxed(
         &self,
         id: Uuid,
         title: Option<String>,
@@ -805,7 +879,11 @@ impl SessionManager {
         Ok(BotSession::new(session, &bot))
     }
 
-    pub async fn ensure_bot_session(&self) -> Result<i64, AppError> {
+    pub fn ensure_bot_session(&self) -> futures_util::future::BoxFuture<'_, Result<i64, AppError>> {
+        Box::pin(self.ensure_bot_session_boxed())
+    }
+
+    async fn ensure_bot_session_boxed(&self) -> Result<i64, AppError> {
         let bot = self.ensure_default_bot_profile().await?;
         self.ensure_named_bot_session(bot.id)
             .await
@@ -813,7 +891,14 @@ impl SessionManager {
     }
 
     /// The Bot owning a conversation, active or archived.
-    pub async fn bot_profile_for_session(
+    pub fn bot_profile_for_session(
+        &self,
+        source: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<Option<BotProfile>, AppError>> {
+        Box::pin(self.bot_profile_for_session_boxed(source))
+    }
+
+    async fn bot_profile_for_session_boxed(
         &self,
         source: i64,
     ) -> Result<Option<BotProfile>, AppError> {
@@ -897,7 +982,14 @@ impl SessionManager {
     }
 
     /// True when this conversation belongs to a Bot, archived or not.
-    pub async fn is_reserved_bot_session(&self, source: i64) -> Result<bool, AppError> {
+    pub fn is_reserved_bot_session(
+        &self,
+        source: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<bool, AppError>> {
+        Box::pin(self.is_reserved_bot_session_boxed(source))
+    }
+
+    async fn is_reserved_bot_session_boxed(&self, source: i64) -> Result<bool, AppError> {
         Ok(self.session_owner(source).await?.is_some())
     }
 }

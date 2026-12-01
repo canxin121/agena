@@ -63,7 +63,16 @@ impl SessionManager {
         }
         Ok(live)
     }
-    pub async fn require_host_invocation_permission(
+    pub fn require_host_invocation_permission(
+        &self,
+        session: i64,
+        call: i64,
+        invocation: ToolInvocation,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(self.require_host_invocation_permission_boxed(session, call, invocation))
+    }
+
+    async fn require_host_invocation_permission_boxed(
         &self,
         session: i64,
         call: i64,
@@ -101,7 +110,16 @@ impl SessionManager {
 
     /// Read-only resolution of remembered rules. This never classifies an
     /// automatic action, creates an interaction, or turns `Ask` into a grant.
-    pub async fn query_host_permission(
+    pub fn query_host_permission(
+        &self,
+        session: Option<i64>,
+        check: agena_tool::ToolPermissionCheck,
+    ) -> futures_util::future::BoxFuture<'_, Result<agena_domain::PermissionDecision, AppError>>
+    {
+        Box::pin(self.query_host_permission_boxed(session, check))
+    }
+
+    async fn query_host_permission_boxed(
         &self,
         session: Option<i64>,
         check: agena_tool::ToolPermissionCheck,
@@ -149,7 +167,17 @@ impl SessionManager {
 
     /// Authorize plugin-owned I/O under the current live tool capability.
     /// Integer IDs alone cannot create an approval authority.
-    pub async fn require_host_path_permission(
+    pub fn require_host_path_permission(
+        &self,
+        session: i64,
+        call: i64,
+        kind: agena_domain::PathKind,
+        path: String,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(self.require_host_path_permission_boxed(session, call, kind, path))
+    }
+
+    async fn require_host_path_permission_boxed(
         &self,
         session: i64,
         call: i64,
@@ -171,7 +199,16 @@ impl SessionManager {
         .await
     }
 
-    pub async fn require_host_network_permission(
+    pub fn require_host_network_permission(
+        &self,
+        session: i64,
+        call: i64,
+        target: String,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(self.require_host_network_permission_boxed(session, call, target))
+    }
+
+    async fn require_host_network_permission_boxed(
         &self,
         session: i64,
         call: i64,
@@ -183,7 +220,16 @@ impl SessionManager {
         .await
     }
 
-    pub async fn require_host_instance_config_read(
+    pub fn require_host_instance_config_read(
+        &self,
+        session: i64,
+        call: i64,
+        path: std::path::PathBuf,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(self.require_host_instance_config_read_boxed(session, call, path))
+    }
+
+    async fn require_host_instance_config_read_boxed(
         &self,
         session: i64,
         call: i64,
@@ -195,7 +241,16 @@ impl SessionManager {
         .await
     }
 
-    pub async fn require_host_pinned_http_permission(
+    pub fn require_host_pinned_http_permission(
+        &self,
+        session: i64,
+        call: i64,
+        target: String,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(self.require_host_pinned_http_permission_boxed(session, call, target))
+    }
+
+    async fn require_host_pinned_http_permission_boxed(
         &self,
         session: i64,
         call: i64,
@@ -293,7 +348,16 @@ impl SessionManager {
             .map_err(tool_error)
     }
 
-    pub async fn request_host_user_input(
+    pub fn request_host_user_input(
+        &self,
+        session: i64,
+        call: i64,
+        input: crate::part::AskUserToolInput,
+    ) -> futures_util::future::BoxFuture<'_, Result<AskUserResponse, AppError>> {
+        Box::pin(self.request_host_user_input_boxed(session, call, input))
+    }
+
+    async fn request_host_user_input_boxed(
         &self,
         session: i64,
         call: i64,
@@ -517,7 +581,16 @@ impl SessionManager {
             }
         }
     }
-    pub async fn execute_host_invoked_tool(
+    pub fn execute_host_invoked_tool(
+        &self,
+        session: i64,
+        call: i64,
+        invocation: ToolInvocation,
+    ) -> futures_util::future::BoxFuture<'_, Result<ToolInvocationExecution, AppError>> {
+        Box::pin(self.execute_host_invoked_tool_boxed(session, call, invocation))
+    }
+
+    async fn execute_host_invoked_tool_boxed(
         &self,
         session: i64,
         call: i64,

@@ -30,7 +30,18 @@ enum SamplingOwner<'a> {
 }
 
 impl SessionManager {
-    pub async fn resolve_mcp_sampling(
+    pub fn resolve_mcp_sampling<'a>(
+        &'a self,
+        session: i64,
+        call: i64,
+        server: &'a str,
+        request: McpSamplingRequest,
+        cancellation: CancellationToken,
+    ) -> futures_util::future::BoxFuture<'a, Result<Option<McpSamplingReply>, AppError>> {
+        Box::pin(self.resolve_mcp_sampling_boxed(session, call, server, request, cancellation))
+    }
+
+    async fn resolve_mcp_sampling_boxed(
         &self,
         session: i64,
         call: i64,
@@ -48,7 +59,24 @@ impl SessionManager {
         .await
     }
 
-    pub async fn resolve_mcp_app_sampling(
+    pub fn resolve_mcp_app_sampling<'a>(
+        &'a self,
+        scope: &'a McpAppViewScope,
+        source: &'a str,
+        release_prompt: &'static str,
+        request: McpSamplingRequest,
+        cancellation: CancellationToken,
+    ) -> futures_util::future::BoxFuture<'a, Result<Option<McpSamplingReply>, AppError>> {
+        Box::pin(self.resolve_mcp_app_sampling_boxed(
+            scope,
+            source,
+            release_prompt,
+            request,
+            cancellation,
+        ))
+    }
+
+    async fn resolve_mcp_app_sampling_boxed(
         &self,
         scope: &McpAppViewScope,
         source: &str,

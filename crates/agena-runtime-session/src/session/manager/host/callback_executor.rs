@@ -25,7 +25,18 @@ impl SessionManager {
         Ok(executor)
     }
 
-    pub async fn host_callback_executor(
+    pub fn host_callback_executor(
+        &self,
+        session: Option<i64>,
+        call: Option<i64>,
+    ) -> futures_util::future::BoxFuture<
+        '_,
+        Result<(ToolExecutor, Option<SessionExecutionContext>), AppError>,
+    > {
+        Box::pin(self.host_callback_executor_boxed(session, call))
+    }
+
+    async fn host_callback_executor_boxed(
         &self,
         session: Option<i64>,
         call: Option<i64>,
@@ -33,7 +44,15 @@ impl SessionManager {
         self.prepare_callback_executor(session, call, true).await
     }
 
-    pub async fn host_resource_callback_executor(
+    pub fn host_resource_callback_executor(
+        &self,
+        session: Option<i64>,
+        call: Option<i64>,
+    ) -> futures_util::future::BoxFuture<'_, Result<ToolExecutor, AppError>> {
+        Box::pin(self.host_resource_callback_executor_boxed(session, call))
+    }
+
+    async fn host_resource_callback_executor_boxed(
         &self,
         session: Option<i64>,
         call: Option<i64>,

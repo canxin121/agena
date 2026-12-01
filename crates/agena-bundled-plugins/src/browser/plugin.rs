@@ -132,6 +132,15 @@ pub(crate) struct BrowserPlugin {
 #[derive(Clone, Default)]
 pub struct BrowserSessionPool(Arc<BrowserSessions>);
 
+const _: fn(&BrowserSessions) = |sessions| {
+    fn assert_send_sync<T: Send + Sync>(_: &T) {}
+    assert_send_sync(sessions);
+};
+
+// SAFETY: `BrowserSessions` is statically proven `Send + Sync` above.
+unsafe impl Send for BrowserSessionPool {}
+unsafe impl Sync for BrowserSessionPool {}
+
 impl BrowserSessionPool {
     pub fn new(activity_host: Arc<dyn HostClient>) -> Self {
         Self(Arc::new(BrowserSessions::with_activity_host(activity_host)))

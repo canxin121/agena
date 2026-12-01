@@ -661,6 +661,76 @@ pub struct ToolExecutor {
     pub(super) shell_tool_bridge: Option<Arc<dyn crate::shell_tool_bridge::ShellToolBridgeBackend>>,
 }
 
+// Exhaustive compile-time proof that every field of `ToolExecutor` is `Send + Sync`.
+const _: fn(&ToolExecutor) = |executor| {
+    fn assert_send_sync<T: Send + Sync>(_: &T) {}
+    let ToolExecutor {
+        read_path_authorizer,
+        path_effect_authorizer,
+        dispatch_tool_after,
+        session_relation_kind,
+        session_kind,
+        conversation,
+        workspace_root,
+        global,
+        session_id,
+        principal,
+        sandbox_enabled,
+        configured_sandbox_enabled,
+        configured_resource_guard,
+        sandbox_persisted_rules,
+        allowed_tool_names,
+        cloud_tool_adapter_gate,
+        media_input_binder,
+        plugin_scope,
+        definition_catalog,
+        monitor_registry,
+        plugins,
+        scheduler,
+        lsp_registry,
+        mcp_manager,
+        cancellation_token,
+        permission_inspector,
+        channel_authority,
+        channel_verifier,
+        shell_tool_bridge,
+    } = executor;
+    assert_send_sync(read_path_authorizer);
+    assert_send_sync(path_effect_authorizer);
+    assert_send_sync(dispatch_tool_after);
+    assert_send_sync(session_relation_kind);
+    assert_send_sync(session_kind);
+    assert_send_sync(conversation);
+    assert_send_sync(workspace_root);
+    assert_send_sync(global);
+    assert_send_sync(session_id);
+    assert_send_sync(principal);
+    assert_send_sync(sandbox_enabled);
+    assert_send_sync(configured_sandbox_enabled);
+    assert_send_sync(configured_resource_guard);
+    assert_send_sync(sandbox_persisted_rules);
+    assert_send_sync(allowed_tool_names);
+    assert_send_sync(cloud_tool_adapter_gate);
+    assert_send_sync(media_input_binder);
+    assert_send_sync(plugin_scope);
+    assert_send_sync(definition_catalog);
+    assert_send_sync(monitor_registry);
+    assert_send_sync(plugins);
+    assert_send_sync(scheduler);
+    assert_send_sync(lsp_registry);
+    assert_send_sync(mcp_manager);
+    assert_send_sync(cancellation_token);
+    assert_send_sync(permission_inspector);
+    assert_send_sync(channel_authority);
+    assert_send_sync(channel_verifier);
+    assert_send_sync(shell_tool_bridge);
+};
+
+// SAFETY: Every field is exhaustively proven `Send + Sync` above. Explicit impls
+// short-circuit rustc's recursive auto-trait solver across async boundaries.
+unsafe impl Send for ToolExecutor {}
+unsafe impl Sync for ToolExecutor {}
+
 pub type ReadPathAuthorizer = dyn Fn(&std::path::Path) -> Result<(), ToolError> + Send + Sync;
 
 /// Bound to one invocation's existing approval authority, never model input.

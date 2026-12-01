@@ -11,7 +11,18 @@ const OPENED: &str = "Continue";
 const ACCEPT: &str = "Accept";
 
 impl SessionManager {
-    pub async fn resolve_mcp_elicitation(
+    pub fn resolve_mcp_elicitation<'a>(
+        &'a self,
+        session: i64,
+        call: i64,
+        server: &'a str,
+        request: McpElicitation,
+        cancellation: CancellationToken,
+    ) -> futures_util::future::BoxFuture<'a, Result<McpElicitationReply, AppError>> {
+        Box::pin(self.resolve_mcp_elicitation_boxed(session, call, server, request, cancellation))
+    }
+
+    async fn resolve_mcp_elicitation_boxed(
         &self,
         session: i64,
         call: i64,

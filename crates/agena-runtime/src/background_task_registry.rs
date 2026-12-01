@@ -143,6 +143,19 @@ impl<E> RuntimeBackgroundTaskRegistry<E> {
         F: FnOnce(CancellationToken) -> Fut + Send + 'static,
         Fut: Future<Output = Result<RuntimeBackgroundTaskOutcome, E>> + Send + 'static,
     {
+        self.spawn_boxed(
+            spec,
+            Box::new(move |token| {
+                Box::pin(async move { work(token).await.map_err(|error| error.to_string()) })
+            }),
+        )
+    }
+
+    fn spawn_boxed(
+        &self,
+        spec: RuntimeBackgroundTaskSpec,
+        work: BoxedTaskFactory,
+    ) -> Result<RuntimeBackgroundTaskStart, RuntimeBackgroundTaskControlError> {
         let (task, token, executor, listener, ownership) = {
             let mut state = self.inner.lock();
             if state.shutdown {
@@ -232,7 +245,7 @@ impl<E> RuntimeBackgroundTaskRegistry<E> {
                             RuntimeBackgroundTaskCompletion::Succeeded { message },
                         Ok(RuntimeBackgroundTaskOutcome::Cancelled { message }) =>
                             RuntimeBackgroundTaskCompletion::Cancelled { message },
-                        Err(error) => failed_task(&task_id, &error.to_string()),
+                        Err(error) => failed_task(&task_id, &error),
                     },
                 }
             })
@@ -266,6 +279,10 @@ impl<E> RuntimeBackgroundTaskRegistry<E> {
         })
     }
 }
+
+type BoxedTaskFuture =
+    std::pin::Pin<Box<dyn Future<Output = Result<RuntimeBackgroundTaskOutcome, String>> + Send>>;
+type BoxedTaskFactory = Box<dyn FnOnce(CancellationToken) -> BoxedTaskFuture + Send>;
 
 struct WorkerFinalizer {
     registry: std::sync::Weak<Mutex<RuntimeBackgroundTaskState>>,

@@ -860,6 +860,62 @@ pub struct McpConnectionManager {
     next_spec_revision: AtomicU64,
 }
 
+// Exhaustive compile-time proof that every field of `McpConnectionManager` is `Send + Sync`
+// (coinductively breaking the self-referential `scoped_servers` cycle).
+const _: fn(&McpConnectionManager) = |manager| {
+    fn assert_send_sync<T: Send + Sync>(_: &T) {}
+    let McpConnectionManager {
+        inner,
+        client_name,
+        client_version,
+        apps_enabled,
+        token_store,
+        state_store,
+        state_lock,
+        http_network_authorizer,
+        http_background_enabled,
+        borrowed_http,
+        _legacy_app_operation,
+        connect_timeout,
+        request_timeout,
+        roots,
+        server_operations,
+        lifecycle,
+        reconnect_supervisor,
+        oauth_sessions,
+        scoped_servers,
+        app_http_connections,
+        observations,
+        next_spec_revision,
+    } = manager;
+    assert_send_sync(inner);
+    assert_send_sync(client_name);
+    assert_send_sync(client_version);
+    assert_send_sync(apps_enabled);
+    assert_send_sync(token_store);
+    assert_send_sync(state_store);
+    assert_send_sync(state_lock);
+    assert_send_sync(http_network_authorizer);
+    assert_send_sync(http_background_enabled);
+    assert_send_sync(borrowed_http);
+    assert_send_sync(_legacy_app_operation);
+    assert_send_sync(connect_timeout);
+    assert_send_sync(request_timeout);
+    assert_send_sync(roots);
+    assert_send_sync(server_operations);
+    assert_send_sync(lifecycle);
+    assert_send_sync(reconnect_supervisor);
+    assert_send_sync(oauth_sessions);
+    assert_send_sync(scoped_servers);
+    assert_send_sync(app_http_connections);
+    assert_send_sync(observations);
+    assert_send_sync(next_spec_revision);
+};
+
+// SAFETY: Every field is exhaustively proven `Send + Sync` above.
+unsafe impl Send for McpConnectionManager {}
+unsafe impl Sync for McpConnectionManager {}
+
 #[derive(Default)]
 struct Inner {
     servers: BTreeMap<String, Arc<ConnectedServer>>,

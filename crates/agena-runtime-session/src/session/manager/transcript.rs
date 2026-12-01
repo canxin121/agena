@@ -241,7 +241,15 @@ impl SessionManager {
         }
     }
 
-    pub async fn search_session_transcript(
+    pub fn search_session_transcript(
+        &self,
+        source: i64,
+        request: HostSessionSearchRequest,
+    ) -> futures_util::future::BoxFuture<'_, Result<Value, AppError>> {
+        Box::pin(self.search_session_transcript_boxed(source, request))
+    }
+
+    async fn search_session_transcript_boxed(
         &self,
         source: i64,
         request: HostSessionSearchRequest,
@@ -467,7 +475,15 @@ impl SessionManager {
         Ok(output)
     }
 
-    pub async fn read_session_transcript(
+    pub fn read_session_transcript(
+        &self,
+        source: i64,
+        request: HostSessionReadRequest,
+    ) -> futures_util::future::BoxFuture<'_, Result<Value, AppError>> {
+        Box::pin(self.read_session_transcript_boxed(source, request))
+    }
+
+    async fn read_session_transcript_boxed(
         &self,
         source: i64,
         request: HostSessionReadRequest,

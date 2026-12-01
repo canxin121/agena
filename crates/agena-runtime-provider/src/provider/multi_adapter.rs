@@ -31,6 +31,7 @@ use agena_provider::{
 pub struct ProviderModelRoute {
     pub enabled: bool,
     pub native_compaction: bool,
+    pub compaction: ModelCompactionConfig,
     /// `None` inherits tool support instead of declaring an explicit mode.
     pub agena_tool_mode: Option<AgenaToolMode>,
     pub provider_native_tools: ProviderNativeToolsConfig,
@@ -287,6 +288,7 @@ impl ModelRuntime for MultiAdapterProvider {
         fn model_speed_modes / model_speed_modes_for_adapter (&self, model: &ModelId) -> BTreeMap<String, ModelSpeedMode>;
         fn supports_prompt_continuation / supports_prompt_continuation_for_adapter (&self, model: &ModelId) -> bool;
         fn native_compaction_enabled / native_compaction_enabled_for_adapter (&self, model: &ModelId) -> bool;
+        fn compaction_config / compaction_config_for_adapter (&self, model: &ModelId) -> ModelCompactionConfig;
         fn prompt_cache_shape / prompt_cache_shape_for_adapter (&self, model: &ModelId) -> Option<PromptCacheShape>;
         fn provider_native_tools_config / provider_native_tools_config_for_adapter (&self, model: &ModelId) -> ProviderNativeToolsConfig;
         fn agena_tool_mode / agena_tool_mode_for_adapter (&self, model: &ModelId) -> AgenaToolMode;
@@ -491,6 +493,18 @@ impl ModelRuntime for MultiAdapterProvider {
             .get(&(adapter_id.to_string(), model.to_string()))
             .map(|route| route.native_compaction)
             .unwrap_or(true)
+    }
+
+    fn compaction_config_for_adapter(
+        &self,
+        adapter_id: Option<&AdapterId>,
+        model: &ModelId,
+    ) -> ModelCompactionConfig {
+        let adapter_id = self.selected_adapter(adapter_id, model);
+        self.routes
+            .get(&(adapter_id.to_string(), model.to_string()))
+            .map(|route| route.compaction)
+            .unwrap_or_default()
     }
 
     fn prompt_cache_shape_for_adapter(

@@ -515,6 +515,7 @@ pub fn provider_model_overlay_from_definition(
     ResolvedProviderModelConfig {
         enabled: true,
         native_compaction: true,
+        compaction: agena_domain::ModelCompactionConfig::default(),
         agena_tools,
         definition,
     }

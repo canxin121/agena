@@ -747,6 +747,7 @@ pub(crate) struct ProviderModelConfigDraft {
     pub(crate) model_id: String,
     pub(crate) enabled: bool,
     pub(crate) native_compaction: bool,
+    pub(crate) compaction: agena_domain::ModelCompactionConfig,
     /// Catalog entry this route is explicitly matched to. Preserved across an
     /// edit so saving a model does not drop a corrected match.
     pub(crate) catalog_model_id: Option<String>,

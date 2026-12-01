@@ -608,10 +608,11 @@ impl SessionManager {
                         return Ok(());
                     }
                 }
+                let effective_compaction = effective_compaction_policy(&options, &state);
                 let round_id=RequestId::new();
                 let round=match persist(||attempt.begin_current_round(round_id)).await{
                     Ok(receipt)=>receipt.value,
-                    Err(KernelError::Invalid(message)) if state.config.auto_compaction.enabled&&compactions<4&&(message.contains("prompt exceeds input identity budget")||message.contains("current prompt scan exceeds"))=>{
+                    Err(KernelError::Invalid(message)) if effective_compaction.enabled&&compactions<4&&(message.contains("prompt exceeds input identity budget")||message.contains("current prompt scan exceeds"))=>{
                         compactions+=1;if self.perform_compaction(&attempt,&control,&options,&state,None,true).await?{continue;}return Err(AppError::Config(message));
                     },Err(error)=>return Err(kernel_error(error)),
                 };
@@ -646,18 +647,18 @@ impl SessionManager {
                         return Err(AppError::Config(format!("additional system instructions alone need about {layer_tokens} tokens, but this model's prompt budget is {limit} tokens. Shorten the Bot's instructions, disable some prompt fragments, or choose a model with a larger context window{detail}")));
                     }
                 }
-                let budget=crate::estimate_auto_compaction_limit_tokens(metadata.limits.context_window_tokens,metadata.limits.max_input_tokens,options.max_output_tokens,state.config.auto_compaction.reserved_tokens).unwrap_or_else(||crate::estimate_prompt_tokens_from_chars(state.governor.max_prompt_chars()));
+                let budget=crate::estimate_auto_compaction_limit_tokens_for_policy(metadata.limits.context_window_tokens,metadata.limits.max_input_tokens,options.max_output_tokens,effective_compaction).unwrap_or_else(||crate::estimate_prompt_tokens_from_chars(state.governor.max_prompt_chars()));
                 let policy=compaction_policy_key(&options,&state)?;
                 let status=read_with_busy_retry(control.session,"prompt_window_status",||self.kernel().reader.prompt_window_status(control.session)).await?;
                 let disabled=status.policy_key.as_deref()==Some(policy.as_str())&&status.auto_compaction_disabled;
                 let hard_exceeded=hard_limit.is_some_and(|limit|token_estimate>limit);
-                let proactive=state.config.auto_compaction.enabled&&!disabled&&!proactive_suppressed&&compactions<4&&token_estimate>budget;
+                let proactive=effective_compaction.enabled&&!disabled&&!proactive_suppressed&&compactions<4&&token_estimate>budget;
                 if hard_exceeded||proactive{
                     // The captured round has had no provider effect. End it
                     // before a separate compaction so failed summaries cannot
                     // move its input boundary.
                     let finish=RequestId::new();persist(||round.finish(finish,None,false)).await.map_err(kernel_error)?;
-                    if state.config.auto_compaction.enabled&&!disabled&&compactions<4 {
+                    if effective_compaction.enabled&&!disabled&&compactions<4 {
                         compactions+=1;match self.perform_compaction(&attempt,&control,&options,&state,Some(token_estimate),true).await{
                             Ok(true)=>continue,Ok(false)=>{},Err(AppError::Cancelled)=>return Err(AppError::Cancelled),Err(error)=>tracing::warn!(%error,"automatic compaction did not produce a usable checkpoint"),
                         }
@@ -1678,12 +1679,24 @@ pub(super) fn permission_key(action: &PermissionAction) -> Result<String, serde_
     }
     serde_json::to_string(&action)
 }
+fn effective_compaction_policy(
+    options: &SessionRunOptions,
+    state: &ExecutionState,
+) -> agena_domain::ResolvedAutoCompactionPolicy {
+    state
+        .providers
+        .compaction_config(&options.model)
+        .unwrap_or_default()
+        .resolve_with(state.config.auto_compaction)
+}
+
 fn compaction_policy_key(
     options: &SessionRunOptions,
     state: &ExecutionState,
 ) -> Result<String, AppError> {
     use sha2::{Digest, Sha256};
     let route = state.providers.media_route_binding(&options.model)?;
+    let effective_compaction = effective_compaction_policy(options, state);
     let facts = serde_json::to_vec(&(
         crate::COMPACTION_POLICY_VERSION,
         &options.model,
@@ -1691,7 +1704,7 @@ fn compaction_policy_key(
         options.max_output_tokens,
         &options.thinking_mode,
         &options.speed_mode,
-        state.config.auto_compaction.reserved_tokens,
+        effective_compaction,
         state.governor.max_prompt_chars(),
     ))?;
     Ok(hex::encode(Sha256::digest(facts)))

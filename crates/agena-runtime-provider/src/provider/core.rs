@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 
 use crate::ProviderError;
 use agena_domain::{
-    AdapterId, Model, ModelCapabilities, ModelId, ModelMetadata, ModelSpeedMode, ModelThinkingMode,
-    ProviderId,
+    AdapterId, Model, ModelCapabilities, ModelCompactionConfig, ModelId, ModelMetadata,
+    ModelSpeedMode, ModelThinkingMode, ProviderId,
 };
 use agena_provider::AgenaToolMode;
 
@@ -199,6 +199,20 @@ pub trait ModelRuntime: Send + Sync {
     ) -> bool {
         let _ = adapter_id;
         self.native_compaction_enabled(model)
+    }
+
+    fn compaction_config(&self, model: &ModelId) -> ModelCompactionConfig {
+        let _ = model;
+        ModelCompactionConfig::default()
+    }
+
+    fn compaction_config_for_adapter(
+        &self,
+        adapter_id: Option<&AdapterId>,
+        model: &ModelId,
+    ) -> ModelCompactionConfig {
+        let _ = adapter_id;
+        self.compaction_config(model)
     }
 
     fn capability_family(&self) -> Option<CapabilityFamily> {

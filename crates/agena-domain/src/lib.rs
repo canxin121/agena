@@ -134,7 +134,9 @@ pub use activity_view::{ActivityView, DeltaMode, PartDocument, RawOutput, Render
 pub use attachment::{
     AttachmentItem, AttachmentKind, AttachmentPart, AttachmentSource, safe_attachment_filename,
 };
-pub use auto_compaction::SessionAutoCompactionConfig;
+pub use auto_compaction::{
+    ModelCompactionConfig, ResolvedAutoCompactionPolicy, SessionAutoCompactionConfig,
+};
 pub use background_activity::{
     BackgroundActivity, BackgroundActivityChangedEvent, BackgroundActivityEventReason,
     BackgroundActivityKind, BackgroundActivityStatus,

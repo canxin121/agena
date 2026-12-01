@@ -5,6 +5,7 @@
 //! declarations, and provider-service capabilities live in ordinary plugins
 //! such as `agena.chatgpt`.
 
+use agena_domain::ModelCompactionConfig;
 use serde::{Deserialize, Serialize};
 
 use crate::{AgenaToolsConfig, ConfiguredModelDefinition};
@@ -23,6 +24,10 @@ pub struct ResolvedProviderModelConfig {
     /// endpoint before falling back to Agena's text summarizer.
     #[serde(skip_serializing_if = "is_true")]
     pub native_compaction: bool,
+    /// Per-model automatic compaction overrides (inherits global session
+    /// compaction settings when omitted).
+    #[serde(default, skip_serializing_if = "ModelCompactionConfig::is_default")]
+    pub compaction: ModelCompactionConfig,
     /// Transport mode for the fixed five-function Agena Tool API.
     #[serde(skip_serializing_if = "AgenaToolsConfig::is_inherited")]
     pub agena_tools: AgenaToolsConfig,
@@ -46,6 +51,7 @@ impl<'de> Deserialize<'de> for ResolvedProviderModelConfig {
         const CURRENT_MODEL_FIELDS: &[&str] = &[
             "enabled",
             "native_compaction",
+            "compaction",
             "agena_tools",
             "lifecycle",
             "context_window_tokens",
@@ -93,6 +99,11 @@ impl<'de> Deserialize<'de> for ResolvedProviderModelConfig {
             .transpose()
             .map_err(D::Error::custom)?
             .unwrap_or(true);
+        let compaction: ModelCompactionConfig = match fields.remove("compaction") {
+            Some(serde_json::Value::Null) | None => ModelCompactionConfig::default(),
+            Some(value) => serde_json::from_value(value).map_err(D::Error::custom)?,
+        };
+        compaction.validate().map_err(D::Error::custom)?;
         let mut agena_tools: AgenaToolsConfig = match fields.remove("agena_tools") {
             Some(value) => serde_json::from_value(value).map_err(D::Error::custom)?,
             None => AgenaToolsConfig::default(),
@@ -109,6 +120,7 @@ impl<'de> Deserialize<'de> for ResolvedProviderModelConfig {
         Ok(Self {
             enabled,
             native_compaction,
+            compaction,
             agena_tools,
             definition,
         })
@@ -120,6 +132,7 @@ impl Default for ResolvedProviderModelConfig {
         Self {
             enabled: true,
             native_compaction: true,
+            compaction: ModelCompactionConfig::default(),
             agena_tools: AgenaToolsConfig::default(),
             definition: ConfiguredModelDefinition::default(),
         }

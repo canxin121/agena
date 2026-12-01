@@ -126,6 +126,7 @@ pub(crate) fn session_build_config_from_resolved(
         resource_guard: config.resource_guard,
         auto_compaction: agena_domain::SessionAutoCompactionConfig {
             enabled: config.session.compaction.auto,
+            threshold_percent: config.session.compaction.threshold_percent,
             reserved_tokens: config.session.compaction.reserved_tokens,
         },
         max_concurrent_tools: DEFAULT_MAX_CONCURRENT_TOOLS,

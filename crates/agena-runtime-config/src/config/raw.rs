@@ -673,6 +673,12 @@ impl RawConfig {
             .var("AGENA_SESSION_COMPACTION_AUTO")
             .map(|value| crate::parse_config_bool("AGENA_SESSION_COMPACTION_AUTO", value.as_str()))
             .transpose()?;
+        let mut compaction_threshold_percent = None;
+        crate::apply_config_env_number(
+            env,
+            "AGENA_SESSION_COMPACTION_THRESHOLD_PERCENT",
+            |value| compaction_threshold_percent = Some(value),
+        )?;
         let mut compaction_reserved_tokens = None;
         crate::apply_config_env_number(env, "AGENA_SESSION_COMPACTION_RESERVED_TOKENS", |value| {
             compaction_reserved_tokens = Some(value)
@@ -682,11 +688,13 @@ impl RawConfig {
             session_max_turns = Some(value)
         })?;
         let session = (compaction_auto.is_some()
+            || compaction_threshold_percent.is_some()
             || compaction_reserved_tokens.is_some()
             || session_max_turns.is_some())
         .then_some(RawSessionConfig {
             compaction: Some(RawSessionCompactionConfig {
                 auto: compaction_auto,
+                threshold_percent: compaction_threshold_percent,
                 reserved_tokens: compaction_reserved_tokens,
             }),
             max_turns: session_max_turns,
@@ -746,6 +754,13 @@ impl RawConfig {
             prompts.validate().map_err(ConfigError::Validation)?;
         }
         let session = SessionConfig::from_raw(self.session.unwrap_or_default());
+        if let Some(percent) = session.compaction.threshold_percent
+            && !(1..=100).contains(&percent)
+        {
+            return Err(ConfigError::Validation(
+                "session.compaction.threshold_percent must be between 1 and 100".into(),
+            ));
+        }
         if session.auto_title.message_interval == 0 {
             return Err(ConfigError::Validation(
                 "session.auto_title.message_interval must be greater than zero".into(),
@@ -1255,6 +1270,8 @@ pub struct RawSessionCompactionConfig {
     #[merge(strategy = option_override)]
     pub auto: Option<bool>,
     #[merge(strategy = option_override)]
+    pub threshold_percent: Option<u8>,
+    #[merge(strategy = option_override)]
     pub reserved_tokens: Option<u32>,
 }
 
@@ -1281,6 +1298,7 @@ impl SessionConfig {
             },
             compaction: SessionCompactionConfig {
                 auto: compaction.auto.unwrap_or(true),
+                threshold_percent: compaction.threshold_percent,
                 reserved_tokens: compaction.reserved_tokens,
             },
             max_turns: raw.max_turns,

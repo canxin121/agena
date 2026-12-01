@@ -44,6 +44,15 @@ impl ProviderRegistry {
         })
     }
 
+    pub fn compaction_config(
+        &self,
+        model: &ModelRef,
+    ) -> Result<agena_domain::ModelCompactionConfig, ProviderError> {
+        self.use_model_ref_provider(model, |provider, adapter_id, model_id| {
+            provider.compaction_config_for_adapter(adapter_id, model_id)
+        })
+    }
+
     pub fn prompt_cache_shape(
         &self,
         model: &ModelRef,

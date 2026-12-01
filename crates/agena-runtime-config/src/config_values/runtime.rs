@@ -145,6 +145,8 @@ impl Default for SessionAutoTitleConfig {
 pub struct SessionCompactionConfig {
     pub auto: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub threshold_percent: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reserved_tokens: Option<u32>,
 }
 
@@ -152,6 +154,7 @@ impl Default for SessionCompactionConfig {
     fn default() -> Self {
         Self {
             auto: true,
+            threshold_percent: None,
             reserved_tokens: None,
         }
     }

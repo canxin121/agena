@@ -25,3 +25,6 @@ test-native = "test -p agena --test system scenarios::native -- --test-threads=2
 # Exercise every Rust library's retained contract tests without re-running the
 # longer product system and bundled integration suites.
 test-libs = "test --workspace --lib --locked -- --test-threads=2"
+# Workspace-wide check and lint shortcuts.
+check-ws = "check --workspace --all-targets"
+clippy-ws = "clippy --workspace --all-targets -- -D warnings"

@@ -74,6 +74,35 @@ Build the executable:
 cargo build -p agena --bin agena
 ```
 
+On multi-core development workstations (e.g. 16–128 cores), use the parallel
+rustc frontend wrapper to speed up large crates on the serial critical path
+(`agena-bundled-plugins`, `agena-runtime-session`, `agena-tui-app`,
+`agena-runtime`, `agena`):
+
+```sh
+scripts/dev/cargo-fast.sh check --workspace --all-targets
+scripts/dev/cargo-fast.sh clippy --workspace --all-targets -- -D warnings
+scripts/dev/cargo-fast.sh build -p agena --bin agena
+scripts/dev/cargo-fast.sh build --release -p agena --bin agena
+```
+
+`scripts/dev/cargo-fast.sh` automatically selects `-Z threads=<N>` (default
+4..16, override with `AGENA_RUSTC_THREADS`) scoped strictly to that invocation
+without affecting CI or standard `cargo`. Both `[profile.dev]` and
+`[profile.release]` disable `incremental` on third-party/vendored dependencies
+(`package."*"`) for compiler-cache reuse (`sccache`) and compile proc-macros
+and build scripts with `opt-level = 2` (`build-override`) for fast macro
+expansion.
+
+To reclaim disk space from old crate hashes and stale incremental directories
+without invalidating active `debug` (`check`/`clippy`/`build`/`test`) or
+`release` caches, run:
+
+```sh
+python3 scripts/dev/prune-target.py --dry-run
+python3 scripts/dev/prune-target.py --apply
+```
+
 For an optimized local executable, use `cargo build --release -p agena --bin
 agena --locked`. The release profile keeps optimization level 3, enables
 incremental compilation for workspace crates, uses 256 codegen units, and

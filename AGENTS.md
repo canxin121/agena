@@ -68,6 +68,12 @@ Write non-`TestAgena` tests **only** for boundaries that real-process tests cann
 
 Before finishing a change, run the checks covering everything you touched. Always pass `--locked` (and `--offline` when working without network access) as appropriate.
 
+### Fast High-Concurrency Dev Checks & Target Pruning
+
+- On multi-core hosts, use `scripts/dev/cargo-fast.sh <subcommand> ...` (e.g. `scripts/dev/cargo-fast.sh check-ws`, `scripts/dev/cargo-fast.sh clippy-ws`, `scripts/dev/cargo-fast.sh build -p agena --bin agena`) to enable parallel `rustc` frontend threads (`-Z threads`) on heavy critical-path crates without changing CI defaults.
+- Reclaim stale `target/` artifact hashes safely without invalidating active `debug`/`release` caches via `python3 scripts/dev/prune-target.py --dry-run` and `--apply`.
+- Keep compile-time-verified `Send + Sync` barriers (with exhaustive field destructuring) intact on cyclic runtime handles (`AgenaRuntime`, `RuntimeSnapshot`, `SessionManager`, `ToolExecutor`, `PluginHost`, `HostHandle`, `McpConnectionManager`, `Application`) and keep source-hash `build.rs` metadata in `crates/agena-build-fingerprint` so edits do not invalidate `agena-bundled-plugins`'s incremental cache.
+
 ### Rust Format, Clippy & Feature Matrix
 
 ```sh

@@ -144,7 +144,7 @@ fn localized_static_plugin<P: Plugin>(
     StaticPluginRegistration::new_with_manifest_transform(
         key,
         plugin,
-        crate::plugin_tool_docs::localize_bundled_plugin_manifest,
+        agena_plugin_support::plugin_tool_docs::localize_bundled_plugin_manifest,
     )
 }
 

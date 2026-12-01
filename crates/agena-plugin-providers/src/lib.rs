@@ -1,0 +1,14 @@
+//! Official AI vendor tool plugins (OpenAI/ChatGPT, Claude, Gemini) and their
+//! shared service, realtime, upload, and cloud-media helpers.
+
+#![recursion_limit = "256"]
+
+pub mod chatgpt;
+pub mod claude;
+mod cloud_media;
+pub mod gemini;
+pub mod official_service;
+pub mod provider_api;
+
+#[cfg(test)]
+mod provider_connection_tests;

@@ -1,33 +1,9 @@
-pub mod agent;
-pub mod bot;
-pub(crate) mod chat_channels;
-mod cloud_media;
-pub mod commands;
-pub mod companion;
-pub mod cron;
-pub(crate) mod desktop;
-pub mod fs;
-pub mod inline_ui;
-pub mod interaction;
-pub mod lsp;
-pub mod mcp;
-pub mod notifications;
-pub mod planning;
-pub(crate) mod provider;
-pub(crate) mod provider_api;
-pub(crate) mod provider_tool_docs;
-pub mod report;
-pub mod session;
-pub mod settings;
-pub mod shell;
-pub mod skills;
-pub mod team;
-pub mod telegram;
-pub mod workflow;
+pub use agena_plugin_channels::{chat_channels, telegram};
+pub use agena_plugin_core::{
+    agent, bot, commands, companion, inline_ui, interaction, notifications, planning, provider,
+    report, session, settings, team, workflow,
+};
+pub use agena_plugin_mcp::mcp;
+pub use agena_plugin_providers::{chatgpt, claude, gemini, official_service, provider_api};
+pub use agena_plugin_workspace::{cron, desktop, fs, lsp, shell, skills};
 pub use agena_runtime_tools::tool::router;
-pub(crate) mod chatgpt;
-pub(crate) mod claude;
-pub(crate) mod gemini;
-pub(crate) mod official_service;
-#[cfg(test)]
-mod provider_connection_tests;

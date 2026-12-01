@@ -4,27 +4,18 @@
 //! links to the settings, commands, service declarations, and tool pages.
 //! Search Rustdoc by a complete tool ID such as `agena.shell.exec`.
 
-#![recursion_limit = "256"]
-
-mod artifact_file;
-mod browser;
 pub mod capability_manifest;
 pub mod docs_reference;
-pub mod memory;
-mod network_policy;
-mod permissions;
+#[cfg(test)]
 mod plugin_metadata;
-mod plugin_settings_docs;
-mod plugin_tool_docs;
 pub mod plugins;
-mod sandbox_operations;
-mod sandbox_worker;
 pub mod tool;
-pub mod web;
 pub mod worker;
 
-pub(crate) static BLOCKING_PLUGIN_WORKERS: tokio::sync::Semaphore =
-    tokio::sync::Semaphore::const_new(32);
+pub use agena_plugin_browser as browser;
+pub use agena_plugin_web as web;
+pub use agena_plugin_workspace::execute_sandbox_tool;
+pub use agena_plugin_workspace::memory;
 
 #[cfg(doc)]
 include!(concat!(env!("OUT_DIR"), "/tools_docs.rs"));
@@ -38,7 +29,6 @@ pub use capability_manifest::{
     bundled_capability_manifest,
 };
 pub use docs_reference::bundled_tools_markdown_reference;
-pub use sandbox_worker::execute_sandbox_tool;
 
 pub use agena_runtime_config as config;
 pub use agena_runtime_config::{LSP_PLUGIN_ID, LspConfig, MCP_PLUGIN_ID};

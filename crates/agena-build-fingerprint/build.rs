@@ -34,6 +34,14 @@ fn main() {
     let mut scopes = Vec::new();
     for name in [
         "agena-bundled-plugins",
+        "agena-plugin-support",
+        "agena-plugin-browser",
+        "agena-plugin-web",
+        "agena-plugin-providers",
+        "agena-plugin-channels",
+        "agena-plugin-mcp",
+        "agena-plugin-workspace",
+        "agena-plugin-core",
         "agena-runtime-tools",
         "agena-tool",
         "agena-web",

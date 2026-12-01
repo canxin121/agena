@@ -420,60 +420,34 @@ dependencies = [
 name = "agena-bundled-plugins"
 version = "0.1.0"
 dependencies = [
- "aes 0.8.4",
- "agena-agent-browser",
- "agena-assistant",
- "agena-async",
- "agena-build-fingerprint",
  "agena-domain",
  "agena-failure",
- "agena-macros",
  "agena-mcp-client",
- "agena-memory-index",
+ "agena-plugin-browser",
+ "agena-plugin-channels",
+ "agena-plugin-core",
  "agena-plugin-host",
+ "agena-plugin-mcp",
+ "agena-plugin-providers",
  "agena-plugin-sdk",
+ "agena-plugin-support",
+ "agena-plugin-web",
+ "agena-plugin-workspace",
  "agena-process",
- "agena-provider",
  "agena-runtime-config",
  "agena-runtime-contracts",
- "agena-runtime-plugins",
  "agena-runtime-tools",
  "agena-skills",
- "agena-storage",
- "agena-storage-layout",
- "agena-storage-sqlite",
- "agena-tool",
- "agena-web",
- "anyhow",
- "async-trait",
  "base64 0.22.1",
- "cbc",
- "chrono",
- "futures-util",
  "hex",
- "hmac 0.13.0",
- "image",
- "ipnet",
- "libc",
- "moka",
- "portable-atomic",
- "regex",
- "reqwest 0.13.4",
- "rmcp",
  "schemars",
  "serde",
  "serde_json",
  "sha2 0.11.0",
- "subtle",
  "tar",
  "tempfile",
  "tokio",
- "tokio-tungstenite 0.30.0",
- "tokio-util",
  "tracing",
- "url",
- "uuid",
- "which",
 ]
 
 [[package]]
@@ -780,6 +754,68 @@ dependencies = [
 ]
 
 [[package]]
+name = "agena-plugin-browser"
+version = "0.1.0"
+dependencies = [
+ "agena-agent-browser",
+ "agena-domain",
+ "agena-failure",
+ "agena-macros",
+ "agena-plugin-host",
+ "agena-plugin-sdk",
+ "agena-plugin-support",
+ "agena-process",
+ "agena-runtime-tools",
+ "agena-storage-layout",
+ "agena-web",
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "futures-util",
+ "image",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tokio-util",
+ "tracing",
+ "url",
+ "uuid",
+ "which",
+]
+
+[[package]]
+name = "agena-plugin-channels"
+version = "0.1.0"
+dependencies = [
+ "aes 0.8.4",
+ "agena-assistant",
+ "agena-failure",
+ "agena-macros",
+ "agena-plugin-host",
+ "agena-plugin-sdk",
+ "agena-plugin-support",
+ "async-trait",
+ "base64 0.22.1",
+ "cbc",
+ "chrono",
+ "futures-util",
+ "hex",
+ "hmac 0.13.0",
+ "reqwest 0.13.4",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "subtle",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "agena-plugin-contracts"
 version = "0.1.0"
 dependencies = [
@@ -790,6 +826,39 @@ dependencies = [
  "serde_json",
  "unicode-segmentation",
  "unicode-width 0.2.2",
+]
+
+[[package]]
+name = "agena-plugin-core"
+version = "0.1.0"
+dependencies = [
+ "agena-build-fingerprint",
+ "agena-domain",
+ "agena-failure",
+ "agena-macros",
+ "agena-plugin-host",
+ "agena-plugin-sdk",
+ "agena-plugin-support",
+ "agena-process",
+ "agena-runtime-config",
+ "agena-runtime-contracts",
+ "agena-runtime-plugins",
+ "agena-runtime-tools",
+ "agena-storage",
+ "agena-storage-sqlite",
+ "agena-tool",
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "futures-util",
+ "hex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -863,6 +932,73 @@ dependencies = [
 ]
 
 [[package]]
+name = "agena-plugin-mcp"
+version = "0.1.0"
+dependencies = [
+ "agena-async",
+ "agena-domain",
+ "agena-failure",
+ "agena-macros",
+ "agena-mcp-client",
+ "agena-plugin-host",
+ "agena-plugin-sdk",
+ "agena-plugin-support",
+ "agena-process",
+ "agena-runtime-config",
+ "agena-runtime-contracts",
+ "agena-skills",
+ "agena-storage-layout",
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "hex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "agena-plugin-providers"
+version = "0.1.0"
+dependencies = [
+ "agena-async",
+ "agena-domain",
+ "agena-failure",
+ "agena-macros",
+ "agena-plugin-host",
+ "agena-plugin-sdk",
+ "agena-plugin-support",
+ "agena-process",
+ "agena-provider",
+ "agena-runtime-tools",
+ "agena-storage-layout",
+ "agena-tool",
+ "agena-web",
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "futures-util",
+ "hex",
+ "libc",
+ "reqwest 0.13.4",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "agena-plugin-sdk"
 version = "0.1.0"
 dependencies = [
@@ -895,6 +1031,95 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "agena-plugin-support"
+version = "0.1.0"
+dependencies = [
+ "agena-domain",
+ "agena-failure",
+ "agena-plugin-host",
+ "agena-plugin-sdk",
+ "agena-process",
+ "agena-runtime-tools",
+ "agena-storage-layout",
+ "agena-tool",
+ "agena-web",
+ "base64 0.22.1",
+ "ipnet",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "agena-plugin-web"
+version = "0.1.0"
+dependencies = [
+ "agena-failure",
+ "agena-macros",
+ "agena-plugin-browser",
+ "agena-plugin-host",
+ "agena-plugin-sdk",
+ "agena-plugin-support",
+ "agena-process",
+ "agena-storage-layout",
+ "agena-web",
+ "async-trait",
+ "futures-util",
+ "moka",
+ "reqwest 0.13.4",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "agena-plugin-workspace"
+version = "0.1.0"
+dependencies = [
+ "agena-async",
+ "agena-domain",
+ "agena-failure",
+ "agena-macros",
+ "agena-mcp-client",
+ "agena-memory-index",
+ "agena-plugin-host",
+ "agena-plugin-sdk",
+ "agena-plugin-support",
+ "agena-process",
+ "agena-runtime-config",
+ "agena-runtime-contracts",
+ "agena-runtime-plugins",
+ "agena-runtime-tools",
+ "agena-skills",
+ "agena-storage",
+ "agena-storage-layout",
+ "agena-tool",
+ "agena-web",
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "hex",
+ "image",
+ "regex",
+ "reqwest 0.13.4",
+ "rmcp",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+ "which",
 ]
 
 [[package]]

@@ -497,10 +497,25 @@ mod hook_description_tests {
                 }
             }
         }
-        let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let crates_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("crates directory");
+        let declared_hooks: usize = [
+            "agena-bundled-plugins",
+            "agena-plugin-support",
+            "agena-plugin-browser",
+            "agena-plugin-web",
+            "agena-plugin-providers",
+            "agena-plugin-channels",
+            "agena-plugin-mcp",
+            "agena-plugin-workspace",
+            "agena-plugin-core",
+        ]
+        .into_iter()
+        .map(|name| declared_hook_count(&crates_root.join(name).join("src")))
+        .sum();
         assert_eq!(
-            inspected,
-            declared_hook_count(&source_root),
+            inspected, declared_hooks,
             "Every #[hook(...)] declaration must be represented by a bundled or runtime-provided manifest",
         );
     }

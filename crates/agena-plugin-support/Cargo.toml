@@ -1,0 +1,28 @@
+[package]
+name = "agena-plugin-support"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Shared foundation helpers, policies, icons, and localization tables for bundled Agena plugins"
+
+[dependencies]
+agena-domain = { workspace = true }
+agena-failure = { workspace = true }
+agena-plugin-host = { workspace = true }
+agena-plugin-sdk = { workspace = true }
+agena-process = { workspace = true }
+agena-runtime-tools = { workspace = true }
+agena-storage-layout = { workspace = true }
+agena-tool = { workspace = true }
+agena-web = { workspace = true }
+base64 = { workspace = true }
+ipnet = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+url = { workspace = true }
+
+[lints]
+workspace = true

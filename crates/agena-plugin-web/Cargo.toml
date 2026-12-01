@@ -1,0 +1,31 @@
+[package]
+name = "agena-plugin-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Bundled web fetch, crawl, and search plugin for Agena"
+
+[dependencies]
+agena-failure = { workspace = true }
+agena-macros = { workspace = true }
+agena-plugin-browser = { workspace = true }
+agena-plugin-host = { workspace = true }
+agena-plugin-sdk = { workspace = true }
+agena-plugin-support = { workspace = true }
+agena-process = { workspace = true }
+agena-storage-layout = { workspace = true }
+agena-web = { workspace = true }
+async-trait = { workspace = true }
+futures-util = { workspace = true }
+moka = { workspace = true }
+reqwest = { workspace = true, features = ["rustls", "multipart", "stream"] }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tracing = { workspace = true }
+url = { workspace = true }
+
+[lints]
+workspace = true

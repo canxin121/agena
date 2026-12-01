@@ -1,0 +1,39 @@
+[package]
+name = "agena-plugin-browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Managed Chrome runtime and interactive browser plugin for Agena"
+
+[dependencies]
+agena-agent-browser = { workspace = true }
+agena-domain = { workspace = true }
+agena-failure = { workspace = true }
+agena-macros = { workspace = true }
+agena-plugin-host = { workspace = true }
+agena-plugin-sdk = { workspace = true }
+agena-plugin-support = { workspace = true }
+agena-process = { workspace = true }
+agena-runtime-tools = { workspace = true }
+agena-storage-layout = { workspace = true }
+agena-web = { workspace = true }
+async-trait = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+futures-util = { workspace = true }
+image = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = { workspace = true }
+tokio-util = { workspace = true, features = ["rt"] }
+tracing = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }
+which = { workspace = true }
+
+[lints]
+workspace = true

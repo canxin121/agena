@@ -1,0 +1,41 @@
+[package]
+name = "agena-plugin-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Bundled session, workflow, agent, team, bot, UI, settings, and notification plugins for Agena"
+
+[dependencies]
+agena-build-fingerprint = { workspace = true }
+agena-domain = { workspace = true }
+agena-failure = { workspace = true }
+agena-macros = { workspace = true }
+agena-plugin-host = { workspace = true }
+agena-plugin-sdk = { workspace = true }
+agena-plugin-support = { workspace = true }
+agena-process = { workspace = true }
+agena-runtime-config = { workspace = true }
+agena-runtime-contracts = { workspace = true }
+agena-runtime-plugins = { workspace = true }
+agena-runtime-tools = { workspace = true }
+agena-storage = { workspace = true }
+agena-tool = { workspace = true }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+chrono = { workspace = true }
+futures-util = { workspace = true }
+hex = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+agena-storage-sqlite = { workspace = true }
+
+[lints]
+workspace = true

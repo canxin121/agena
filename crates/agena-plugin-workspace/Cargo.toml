@@ -1,0 +1,48 @@
+[package]
+name = "agena-plugin-workspace"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Bundled memory, filesystem, shell, skills, LSP, cron, and desktop plugins for Agena"
+
+[dependencies]
+agena-async = { workspace = true }
+agena-domain = { workspace = true }
+agena-failure = { workspace = true }
+agena-macros = { workspace = true }
+agena-mcp-client = { workspace = true }
+agena-memory-index = { workspace = true }
+agena-plugin-host = { workspace = true }
+agena-plugin-sdk = { workspace = true }
+agena-plugin-support = { workspace = true }
+agena-process = { workspace = true }
+agena-runtime-config = { workspace = true }
+agena-runtime-contracts = { workspace = true }
+agena-runtime-plugins = { workspace = true }
+agena-runtime-tools = { workspace = true }
+agena-skills = { workspace = true }
+agena-storage = { workspace = true }
+agena-storage-layout = { workspace = true }
+agena-tool = { workspace = true }
+agena-web = { workspace = true }
+async-trait = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+hex = { workspace = true }
+image = { workspace = true }
+regex = { workspace = true }
+reqwest = { workspace = true, features = ["rustls", "multipart", "stream"] }
+rmcp = { workspace = true, features = ["client", "transport-async-rw"] }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tracing = { workspace = true }
+uuid = { workspace = true }
+which = { workspace = true }
+
+[lints]
+workspace = true

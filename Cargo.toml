@@ -36,6 +36,14 @@ members = [
     "crates/agena-runtime-tools",
     "crates/agena-runtime-plugins",
     "crates/agena-build-fingerprint",
+    "crates/agena-plugin-support",
+    "crates/agena-plugin-browser",
+    "crates/agena-plugin-web",
+    "crates/agena-plugin-providers",
+    "crates/agena-plugin-channels",
+    "crates/agena-plugin-mcp",
+    "crates/agena-plugin-workspace",
+    "crates/agena-plugin-core",
     "crates/agena-bundled-plugins",
     "crates/agena-runtime-session",
     "crates/agena-runtime-session-core",
@@ -112,6 +120,14 @@ agena-runtime-provider-adapters = { path = "crates/agena-runtime-provider-adapte
 agena-runtime-tools = { path = "crates/agena-runtime-tools" }
 agena-runtime-plugins = { path = "crates/agena-runtime-plugins" }
 agena-build-fingerprint = { path = "crates/agena-build-fingerprint" }
+agena-plugin-support = { path = "crates/agena-plugin-support" }
+agena-plugin-browser = { path = "crates/agena-plugin-browser" }
+agena-plugin-web = { path = "crates/agena-plugin-web" }
+agena-plugin-providers = { path = "crates/agena-plugin-providers" }
+agena-plugin-channels = { path = "crates/agena-plugin-channels" }
+agena-plugin-mcp = { path = "crates/agena-plugin-mcp" }
+agena-plugin-workspace = { path = "crates/agena-plugin-workspace" }
+agena-plugin-core = { path = "crates/agena-plugin-core" }
 agena-bundled-plugins = { path = "crates/agena-bundled-plugins" }
 agena-agent-browser = { path = "third_party/agena-agent-browser" }
 agena-runtime-session = { path = "crates/agena-runtime-session" }

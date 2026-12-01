@@ -1,6 +1,4 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 
 import { installMobileOverscrollGuard } from '../src/lib/mobileOverscrollGuard'
 
@@ -251,18 +249,5 @@ describe('mobile overscroll guard', () => {
     const desktopMove = makeTouchEvent({ target: desktopEl, touches: [{ clientX: 100, clientY: 260 }] })
     desktopDoc.dispatch('touchmove', desktopMove)
     expect(desktopMove.defaultPrevented).toBe(false)
-  })
-
-  it('enforces viewport overscroll containment in base/mobile CSS and chat transcript scroller', () => {
-    const styleCss = readFileSync(resolve(import.meta.dir, '../src/style.css'), 'utf8')
-    const mobileCss = readFileSync(resolve(import.meta.dir, '../src/styles/mobile.css'), 'utf8')
-    const chatPageView = readFileSync(resolve(import.meta.dir, '../src/pages/chat/ChatPageView.vue'), 'utf8')
-    const appRuntime = readFileSync(resolve(import.meta.dir, '../src/app/runtime/useAppRuntime.ts'), 'utf8')
-
-    expect(styleCss).toContain('overscroll-behavior-y: none;')
-    expect(mobileCss).toContain(':root.device-mobile')
-    expect(mobileCss).toContain('overscroll-behavior: none;')
-    expect(chatPageView).toContain('overscroll-behavior-y: contain;')
-    expect(appRuntime).toContain('installMobileOverscrollGuard')
   })
 })

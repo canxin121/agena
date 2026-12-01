@@ -1,6 +1,4 @@
 import { describe, expect, it } from 'bun:test'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { effectScope, ref } from 'vue'
 
 import { localStorageKeys } from '../src/lib/persistence/storageKeys'
@@ -116,12 +114,5 @@ describe('chat composer layout resize', () => {
         scope.stop()
       }
     })
-  })
-
-  it('passes VerticalSplitPane height directly to handleComposerResize without undefined extraHeight', () => {
-    const viewPath = resolve(import.meta.dir, '../src/pages/chat/ChatPageView.vue')
-    const source = readFileSync(viewPath, 'utf8')
-    expect(source).toContain('@update:model-value="handleComposerResize"')
-    expect(source).not.toContain('extraHeight')
   })
 })

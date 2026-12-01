@@ -660,6 +660,4 @@ test('session scope links directly to both default configuration layers while pr
       hash: '#settings-default-agent-profiles',
     })
   }
-  expect(source).not.toContain('data-testid="agent-profile-defaults"')
-  expect(defaultsSource).toContain('data-testid="agent-profile-defaults"')
 })

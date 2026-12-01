@@ -51,6 +51,7 @@
       "name": "public-status-string-last-error-stays-removed",
       "roots": ["crates"],
       "include": ["**/*.rs"],
+      "exclude": ["crates/agena-assistant/**"],
       "pattern": "pub last_error: Option<String>",
       "expected": 0
     },

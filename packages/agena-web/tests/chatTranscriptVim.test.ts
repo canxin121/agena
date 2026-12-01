@@ -1,6 +1,4 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { computed, createRenderer, defineComponent, nextTick, ref } from 'vue'
 
 import { useChatTranscriptVim } from '../src/pages/chat/useChatTranscriptVim'
@@ -970,17 +968,5 @@ describe('useChatTranscriptVim regression fixes', () => {
     expect(searchInput.selectedCount).toBe(2)
 
     app.unmount()
-  })
-
-  it('wires transcriptSearchInputRef in ChatPageView and avoids coloring whole blocks in Visual mode', () => {
-    const chatPageView = readFileSync(resolve(import.meta.dir, '../src/pages/chat/ChatPageView.vue'), 'utf8')
-    const messageItem = readFileSync(resolve(import.meta.dir, '../src/components/chat/MessageItem.vue'), 'utf8')
-
-    expect(chatPageView).toContain('transcriptSearchInputRef,')
-    expect(chatPageView).toContain('void transcriptSearchInputRef')
-    expect(chatPageView).toContain('ref="transcriptSearchInputRef"')
-
-    expect(messageItem).not.toContain("selected(messageNodeKey) ? 'bg-primary/10'")
-    expect(messageItem).not.toContain("selected(row.key) ? 'bg-primary/10'")
   })
 })

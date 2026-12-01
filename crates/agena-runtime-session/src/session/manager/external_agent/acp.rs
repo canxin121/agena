@@ -1302,6 +1302,8 @@ impl AcpClient {
                 OpeningMessages::default(),
             );
             session.missing_previous = missing_previous;
+            self.apply_native_default_options(&mut session, &created, context, cancel)
+                .await?;
             Ok(session)
         };
         setup.await
@@ -1371,10 +1373,11 @@ impl AcpClient {
                 SessionUpdates::Opening(&mut states, replacements),
                 cancel,
             )
-            .await?;
+            .await;
         let opening = states.remove(&session.id).unwrap_or_default();
         session.state = opening.state;
         session.activity = opening.activity;
+        let response = response?;
         if legacy {
             if let Some(mode) = session
                 .state

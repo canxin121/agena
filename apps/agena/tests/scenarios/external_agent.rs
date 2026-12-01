@@ -950,6 +950,170 @@ async fn external_agent_options_validate_model_and_thinking_before_the_first_pro
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_applies_cli_settings_default_model_on_new_sessions() -> TestResult {
+    let (_bin, builder) = peers()?;
+    builder
+        .seed_file("workspace/.acp-antigravity-catalog", Vec::new())
+        .seed_file(
+            "home/.gemini/antigravity-cli/settings.json",
+            br#"{"model":"Gemini 4 Neon (XHigh)"}"#.to_vec(),
+        )
+        .run(|case| async move {
+            let ordinary = case.user().new_session().await?;
+            let workspace_id = ordinary
+                .snapshot()
+                .await?
+                .session
+                .workspace_id
+                .context("workspace id")?;
+            let create = |title: &str| {
+                let client = ordinary.client().clone();
+                let title = title.to_owned();
+                async move {
+                    client
+                        .create_session_configured(CreateSessionParams {
+                            external_agent: Some(ExternalAgent::Antigravity),
+                            workspace_id,
+                            title,
+                            parent_id: None,
+                            auto_title: false,
+                            profile: None,
+                            prompts: None,
+                        })
+                        .await
+                }
+            };
+            let model_kind = ExternalAgentOptionKind::Model;
+            let thought_kind = ExternalAgentOptionKind::ThoughtLevel;
+            fn current<'a>(
+                options: &'a agena_domain::ExternalAgentOptions,
+                kind: &ExternalAgentOptionKind,
+            ) -> Option<&'a str> {
+                options
+                    .options
+                    .iter()
+                    .find(|option| &option.kind == kind)
+                    .map(|option| option.current_value.as_str())
+            }
+
+            // 1. Inspecting options on a new Antigravity session applies the CLI
+            //    saved model (`Gemini 4 Neon (XHigh)`) while keeping selection empty.
+            let first = create("CLI default inspect").await?;
+            let first_user = case.user().attach_session(first.id).await?;
+            let inspected = first_user
+                .client()
+                .external_agent_options(first.id, None)
+                .await?;
+            ensure!(
+                inspected.selection.is_empty(),
+                "CLI default should not become a manual override: {:?}",
+                inspected.selection
+            );
+            ensure!(current(&inspected, &model_kind) == Some("gemini-4-neon"));
+            ensure!(current(&inspected, &thought_kind) == Some("xhigh"));
+            let run = first_user
+                .send("check options")
+                .await?
+                .wait_settled()
+                .await?;
+            run.assert_succeeded()?;
+            run.assert_assistant_text("model gemini-4-neon, thinking xhigh")?;
+
+            // 2. Updating CLI settings.json applies to subsequent new sessions
+            //    even when the first prompt runs without inspecting options first.
+            let settings_path = case
+                .paths()
+                .home
+                .join(".gemini/antigravity-cli/settings.json");
+            tokio::fs::write(&settings_path, r#"{"model":"Claude Opus 5.5 (Medium)"}"#).await?;
+
+            let direct = create("CLI default direct prompt").await?;
+            let direct_user = case.user().attach_session(direct.id).await?;
+            let run = direct_user
+                .send("check options")
+                .await?
+                .wait_settled()
+                .await?;
+            run.assert_succeeded()?;
+            run.assert_assistant_text("model claude-opus-5-5, thinking medium")?;
+            let live = direct_user
+                .snapshot()
+                .await?
+                .execution
+                .external_agent_options
+                .context("published native options")?;
+            ensure!(live.selection.is_empty());
+            ensure!(current(&live, &model_kind) == Some("claude-opus-5-5"));
+            ensure!(current(&live, &thought_kind) == Some("medium"));
+
+            // 3. Resuming an already-created session preserves its own model rather
+            //    than overwriting it with the newer CLI settings.json value.
+            let resumed = first_user
+                .send("check options")
+                .await?
+                .wait_settled()
+                .await?;
+            resumed.assert_succeeded()?;
+            resumed.assert_assistant_text("model gemini-4-neon, thinking xhigh")?;
+
+            // 4. Explicit Agena option choices win over CLI settings.json on new sessions.
+            let overridden_thought = create("Override thinking").await?;
+            let overridden_thought_user = case.user().attach_session(overridden_thought.id).await?;
+            let updated = overridden_thought_user
+                .client()
+                .external_agent_options(
+                    overridden_thought.id,
+                    Some(ExternalAgentOptionChange {
+                        kind: thought_kind.clone(),
+                        value: Some("low".into()),
+                    }),
+                )
+                .await?;
+            ensure!(updated.selection.get(&thought_kind).map(String::as_str) == Some("low"));
+            ensure!(!updated.selection.contains_key(&model_kind));
+            ensure!(current(&updated, &model_kind) == Some("claude-opus-5-5"));
+            ensure!(current(&updated, &thought_kind) == Some("low"));
+            let run = overridden_thought_user
+                .send("check options")
+                .await?
+                .wait_settled()
+                .await?;
+            run.assert_succeeded()?;
+            run.assert_assistant_text("model claude-opus-5-5, thinking low")?;
+
+            let overridden_model = create("Override model").await?;
+            let overridden_model_user = case.user().attach_session(overridden_model.id).await?;
+            let updated = overridden_model_user
+                .client()
+                .external_agent_options(
+                    overridden_model.id,
+                    Some(ExternalAgentOptionChange {
+                        kind: model_kind.clone(),
+                        value: Some("gemini-pro-orchestrator-neon".into()),
+                    }),
+                )
+                .await?;
+            ensure!(
+                updated.selection.get(&model_kind).map(String::as_str)
+                    == Some("gemini-pro-orchestrator-neon")
+            );
+            ensure!(current(&updated, &model_kind) == Some("gemini-pro-orchestrator-neon"));
+            ensure!(current(&updated, &thought_kind).is_none());
+            let run = overridden_model_user
+                .send("check options")
+                .await?
+                .wait_settled()
+                .await?;
+            run.assert_succeeded()?;
+            run.assert_assistant_text("model gemini-pro-orchestrator-neon")?;
+
+            ensure!(case.model().requests().is_empty());
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn antigravity_fences_cancelled_tools_and_keeps_native_history() -> TestResult {
     let (_bin, builder) = peers()?;
     builder

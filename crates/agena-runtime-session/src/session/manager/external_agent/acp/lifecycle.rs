@@ -60,9 +60,14 @@ pub(in crate::session::manager::external_agent) struct SessionContext {
     pub additional_directories: Vec<PathBuf>,
     pub system_prompt: String,
     pub selected_options: std::collections::BTreeMap<ExternalAgentOptionKind, String>,
+    pub overridden_option_kinds: BTreeSet<ExternalAgentOptionKind>,
 }
 
 impl SessionContext {
+    pub(super) fn overrides_option(&self, kind: &ExternalAgentOptionKind) -> bool {
+        self.selected_options.contains_key(kind) || self.overridden_option_kinds.contains(kind)
+    }
+
     pub(super) fn apply(
         &self,
         params: &mut Value,

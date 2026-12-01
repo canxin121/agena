@@ -137,7 +137,34 @@ def call_fixture(name, arguments):
     })["result"]
 
 
+AGY_CATALOG = PROGRAM == "agy" and Path(".acp-antigravity-catalog").is_file()
+
+
+def thought_label(value):
+    return "Extra" if value == "xhigh" else value.title()
+
+
 def config_options():
+    if AGY_CATALOG:
+        options = [
+            {"id": "model", "type": "select", "category": "model", "name": "Model",
+             "currentValue": model, "options": [
+                 {"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+                 {"value": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"},
+                 {"value": "claude-opus-5-5", "name": "Claude Opus 5.5"},
+             ]},
+        ]
+        if levels(model):
+            options.append({
+                "id": "thought_level", "type": "select", "category": "thought_level",
+                "name": "Thinking Level", "currentValue": thinking,
+                "options": [{"value": value, "name": thought_label(value)} for value in levels(model)],
+            })
+        options.append({
+            "id": "mode", "type": "select", "category": "mode", "name": "Mode",
+            "currentValue": "default", "options": [{"value": "default", "name": "Default"}],
+        })
+        return options
     return [
         {"id": "native-model", "type": "select", "category": "model", "name": "Model",
          "currentValue": model, "options": [
@@ -154,12 +181,67 @@ def config_options():
     ]
 
 
+def agy_models_payload():
+    current_id = f"{model}-{thinking}" if levels(model) and thinking else model
+    return {
+        "currentModelId": current_id,
+        "availableModels": [
+            {"modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"},
+            {"modelId": "gemini-4-neon-xhigh", "name": "Gemini 4 Neon (XHigh)"},
+            {"modelId": "gemini-4-neon-medium", "name": "Gemini 4 Neon (Medium)"},
+            {"modelId": "gemini-4-neon-low", "name": "Gemini 4 Neon (Low)"},
+            {"modelId": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"},
+            {"modelId": "claude-opus-5-5-low", "name": "Claude Opus 5.5 (Low)"},
+            {"modelId": "claude-opus-5-5-medium", "name": "Claude Opus 5.5 (Medium)"},
+            {"modelId": "claude-opus-5-5-high", "name": "Claude Opus 5.5 (High)"},
+        ],
+    }
+
+
+def setup_payload(include_session_id=False):
+    payload = {"configOptions": config_options()}
+    if AGY_CATALOG:
+        payload["models"] = agy_models_payload()
+    if include_session_id:
+        payload["sessionId"] = session
+    return payload
+
+
+def save_session_options():
+    if AGY_CATALOG and session:
+        Path(f".acp-options-{session}.json").write_text(
+            json.dumps({"model": model, "thinking": thinking})
+        )
+
+
+def load_session_options():
+    global model, thinking
+    if AGY_CATALOG and session:
+        state_file = Path(f".acp-options-{session}.json")
+        if state_file.is_file():
+            saved = json.loads(state_file.read_text())
+            model = saved["model"]
+            thinking = saved["thinking"]
+
+
+def reset_new_session_options():
+    global model, thinking
+    if AGY_CATALOG:
+        model, thinking = "gemini-4-neon", "high"
+
+
 def levels(current_model):
+    if AGY_CATALOG:
+        if current_model == "gemini-4-neon":
+            return ["low", "medium", "high", "xhigh"]
+        if current_model == "claude-opus-5-5":
+            return ["low", "medium", "high"]
+        return []
     return ["low", "high"] if current_model == "deep" else ["low"]
 
 
 session = None
-model, thinking = "fast", "low"
+model, thinking = ("gemini-4-neon", "high") if AGY_CATALOG else ("fast", "low")
 resumed = False
 loaded = False
 cancel_request = None
@@ -208,14 +290,17 @@ for line in sys.stdin:
             if resumed:
                 session = params["sessionId"]
                 assert Path(f".acp-{session}").is_file()
-                send(id=identifier, result={"configOptions": config_options()})
+                load_session_options()
+                send(id=identifier, result=setup_payload())
             else:
                 session = uuid.uuid4().hex
+                reset_new_session_options()
+                save_session_options()
                 Path(".acp-options-opened").touch()
                 Path(f".acp-{session}").write_text("")
                 with Path(".acp-new-sessions").open("a") as log:
                     log.write(session + "\n")
-                send(id=identifier, result={"sessionId": session, "configOptions": config_options()})
+                send(id=identifier, result=setup_payload(include_session_id=True))
             continue
         if PROGRAM == "agy":
             assert sys.argv[1:] == ["acp", "--process-per-session"], sys.argv
@@ -236,10 +321,13 @@ for line in sys.stdin:
             was_cold = session is None
             session = params["sessionId"]
             assert Path(f".acp-{session}").is_file()
+            load_session_options()
             if was_cold:
                 assert authorization_digest != Path(f".acp-{session}").read_text()
         else:
             session = uuid.uuid4().hex
+            reset_new_session_options()
+            save_session_options()
         Path(f".acp-{session}").write_text(authorization_digest)
         if loaded:
             update("replayed reply must not enter the Agena transcript")
@@ -248,9 +336,7 @@ for line in sys.stdin:
                     "type": "markdown", "planId": "work", "content": "The plan restored by Claude.",
                 })
                 session_update(sessionUpdate="usage_update", used=550, size=2400)
-        result = {"configOptions": config_options()}
-        if not resumed:
-            result["sessionId"] = session
+        result = setup_payload(include_session_id=not resumed)
         if not resumed and Path(".acp-catalog").is_file():
             # Claude publishes the catalog after answering session/new.
             send(id=identifier, result=result)
@@ -266,7 +352,20 @@ for line in sys.stdin:
     elif method == "session/set_config_option":
         assert params["sessionId"] == session
         value = params["value"]
-        if params["configId"] == "native-model":
+        if AGY_CATALOG and params["configId"] == "model":
+            assert value in ("gemini-4-neon", "gemini-pro-orchestrator-neon", "claude-opus-5-5"), value
+            model = value
+            available_levels = levels(model)
+            if not available_levels:
+                thinking = None
+            elif thinking not in available_levels:
+                thinking = "high"
+            save_session_options()
+        elif AGY_CATALOG and params["configId"] == "thought_level":
+            assert value in levels(model), value
+            thinking = value
+            save_session_options()
+        elif params["configId"] == "native-model":
             assert value in ("fast", "deep"), value
             model = value
             if thinking not in levels(model):
@@ -399,7 +498,10 @@ for line in sys.stdin:
             assert loaded, "expected the native conversation to be loaded"
             update("loaded")
         elif prompt == "check options":
-            update(f"model {model}, thinking {thinking}")
+            if thinking is None:
+                update(f"model {model}")
+            else:
+                update(f"model {model}, thinking {thinking}")
         elif prompt == "/compact":
             if PROGRAM == "claude-agent-acp":
                 assert not resumed

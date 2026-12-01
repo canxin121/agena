@@ -85,18 +85,18 @@ impl SessionManager {
             let session_context = if preview {
                 None
             } else {
-                Some(
-                    super::lifecycle::session_context(
-                        agent.clone(),
-                        session,
-                        &executor,
-                        &state,
-                        &context,
-                        additional_directories,
-                        None,
-                    )
-                    .await,
+                let mut session_context = super::lifecycle::session_context(
+                    agent.clone(),
+                    session,
+                    &executor,
+                    &state,
+                    &context,
+                    additional_directories,
+                    None,
                 )
+                .await;
+                session_context.overridden_option_kinds = selection.keys().cloned().collect();
+                Some(session_context)
             };
             let outcome = self
                 .external_control_plane
@@ -200,7 +200,7 @@ impl SessionManager {
                 if preview {
                     return Ok((Vec::new(), Vec::new(), None));
                 }
-                let session_context = super::lifecycle::session_context(
+                let mut session_context = super::lifecycle::session_context(
                     agent.clone(),
                     session,
                     &executor,
@@ -210,6 +210,7 @@ impl SessionManager {
                     None,
                 )
                 .await;
+                session_context.overridden_option_kinds = selection.keys().cloned().collect();
                 let mut opened = client
                     .start_with_context(
                         &cwd,

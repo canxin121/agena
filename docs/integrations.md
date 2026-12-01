@@ -350,7 +350,7 @@ Telegram 的更新确认位置属于整个 Bot。适配器因此按 Bot 统一�
 ### 开发与验收
 
 ```sh
-cargo test -p agena-bundled-plugins --lib plugins::provided::telegram --locked --offline
+cargo test -p agena-plugin-channels --lib telegram --locked --offline
 cargo test -p agena --test system scenarios::telegram --locked --offline
 cd packages/agena-web
 bun run test:telegram

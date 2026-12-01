@@ -159,7 +159,7 @@ Agena 将当前任务、历史经历和长期知识分别管理。原始会话�
 cargo test --offline -p agena-memory-index
 cargo test --offline -p agena-storage --lib memory
 cargo test --offline -p agena-application --lib memory_api
-cargo test --offline -p agena-bundled-plugins --lib memory::
+cargo test --offline -p agena-plugin-workspace --lib memory::
 cargo test --offline -p agena-runtime-session --lib session::manager::memory::tests
 cargo test --offline -p agena --test bundled_plugins memory -- --test-threads=2
 cargo test --offline -p agena --test system scenarios::assistant -- --test-threads=2

@@ -17,8 +17,8 @@ does not replace crate-level API documentation.
 | `crates/agena-runtime*` | Session runtime, providers, tools, plugins, notifications |
 | `crates/agena-storage*` | Storage traits, SQLite implementation, data-root layout |
 | `crates/agena-tui*` | Terminal UI application, components, transcript, settings, studios |
-| `crates/agena-plugin-*`, `crates/agena-mcp-*` | Plugin and MCP contracts and hosts |
-| `crates/agena-bundled-plugins` | Bundled tools and generated tool documentation |
+| `crates/agena-plugin-*`, `crates/agena-mcp-*` | Plugin/MCP contracts, hosts, and split bundled plugin domains (`support`, `browser`, `web`, `providers`, `channels`, `mcp`, `workspace`, `core`) |
+| `crates/agena-bundled-plugins` | Thin bundled-plugin registry facade, capability manifest, and generated tool documentation |
 | `packages/agena-web` | Vue 3 Web client, Vite build, icon generator |
 | `scripts/agena` | Release installers, source packaging, target matrix |
 | `scripts/ci` | Build and capability checks used by CI |
@@ -363,7 +363,7 @@ Run canonical plugin and browser transport regressions from the repository root:
 
 ```sh
 cargo test-bundled bundled::notifications::
-cargo test -p agena-bundled-plugins notifications::attention::tests
+cargo test -p agena-plugin-core notifications::attention::tests
 cargo test -p agena --bin agena server::web_push::tests
 ```
 

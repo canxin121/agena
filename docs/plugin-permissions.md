@@ -213,11 +213,11 @@ cargo test -p agena --test bundled_plugins core_permissions -- --test-threads=1
 cargo test -p agena --test bundled_plugins protocols::web -- --test-threads=1
 ```
 
-Fake-IP 与代理网络的 DNS/IP 固定及私网拒绝契约由 `agena-bundled-plugins` 内的 `network_policy` 与 `web::plugin::sandbox_network_tests` 单元测试覆盖：
+Fake-IP 与代理网络的 DNS/IP 固定及私网拒绝契约由 `agena-plugin-support` 内的 `network_policy` 与 `agena-plugin-web` 内的 `plugin::sandbox_network_tests` 单元测试覆盖：
 
 ```sh
-cargo test -p agena-bundled-plugins --lib network_policy
-cargo test -p agena-bundled-plugins --lib sandbox_network_tests
+cargo test -p agena-plugin-support --lib network_policy
+cargo test -p agena-plugin-web --lib sandbox_network_tests
 ```
 
 验证默认配置与已有显式网段配置下的多引擎真实结果、网页抓取、原生出站拒绝，以及 IP 字面量和回环地址

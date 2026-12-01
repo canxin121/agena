@@ -57,8 +57,8 @@ async fn bot_web_and_terminal_share_normal_conversation() -> TestResult {
             let evidence = std::env::temp_dir()
                 .join(format!("agena-bot-ui-evidence-{}", uuid::Uuid::new_v4()));
             for (runtime, script) in [
-                ("node", "scripts/agena/tests/probe_bot_web.cjs"),
-                ("python3", "scripts/agena/tests/probe_bot_tui.py"),
+                ("node", "apps/agena/tests/ui_drivers/probe_bot_web.cjs"),
+                ("python3", "apps/agena/tests/ui_drivers/probe_bot_tui.py"),
             ] {
                 let output = tokio::time::timeout(
                     Duration::from_secs(230),

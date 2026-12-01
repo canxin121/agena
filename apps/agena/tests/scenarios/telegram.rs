@@ -43,10 +43,24 @@ async fn bot_api(
     Json(body): Json<Value>,
 ) -> Json<Value> {
     match rest.rsplit('/').next().unwrap_or_default() {
-        "getMe" => Json(json!({
-            "ok": true,
-            "result": {"id": BOT_ID, "is_bot": true, "username": BOT_USERNAME, "first_name": "Agena"}
-        })),
+        "getMe" => {
+            if rest.starts_with("bot5555:") {
+                Json(json!({
+                    "ok": true,
+                    "result": {"id": 5555, "is_bot": true, "username": "other_agent_bot", "first_name": "Other"}
+                }))
+            } else if rest.starts_with("bot7777:") {
+                Json(json!({
+                    "ok": true,
+                    "result": {"id": 7777, "is_bot": true, "username": "work_agent_bot", "first_name": "Work"}
+                }))
+            } else {
+                Json(json!({
+                    "ok": true,
+                    "result": {"id": BOT_ID, "is_bot": true, "username": BOT_USERNAME, "first_name": "Agena"}
+                }))
+            }
+        }
         // The adapter sends `offset`; a real server would drop everything
         // before it. The fixture only ever holds one batch, so draining is the
         // same thing and keeps the acknowledgement honest.
@@ -659,6 +673,271 @@ async fn bot_owned_telegram_chat_is_created_enabled_and_answers_without_project_
             ensure!(resumed.binding.admitted == 2, "{resumed:?}");
             ensure!(resumed.channel_sessions.len() == 1, "{resumed:?}");
             ensure!(resumed.channel_sessions[0].session_id == channel.session_id);
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn telegram_bot_registry_commands_manage_credentials_conflicts_chats_and_retirement()
+-> TestResult {
+    let api = Arc::new(BotApi::default());
+    telegram_fixture(api)
+        .run(move |case| async move {
+            let client = case.client().await;
+            let ai_bot = client
+                .create_bot(&BotCreate {
+                    request_key: "telegram-registry-bot".into(),
+                    name: "Telegram Registry AI".into(),
+                    agent_profile: None,
+                    persona: None,
+                    avatar: None,
+                })
+                .await?;
+            let source = client.ensure_named_bot_session(ai_bot.id).await?;
+            let config: Value =
+                serde_json::from_slice(&tokio::fs::read(&case.paths().global_config).await?)?;
+            let mut connection = config["plugins"]["list"]["agena.telegram"]["settings"].clone();
+            connection["account"] = json!("work_agent_bot");
+
+            let work_bot = json!({
+                "id": "work",
+                "name": "Work Telegram",
+                "enabled": true,
+                "connection": connection,
+                "credential_kind": "vault",
+                "ai_bot_id": ai_bot.id,
+                "chat_access": {
+                    "mode": "whitelist",
+                    "private_enabled": false,
+                    "group_enabled": true,
+                    "channel_enabled": false,
+                    "chat_ids": ["-10088"]
+                }
+            });
+
+            // Save managed bot with vault token; stale revision must fail closed.
+            let saved = client
+                .invoke_plugin_command(
+                    "agena.telegram",
+                    "save_bot",
+                    json!({
+                        "expected_revision": 0,
+                        "bot": work_bot,
+                        "token": "7777:vault-work-secret"
+                    }),
+                    None,
+                    None,
+                    "",
+                )
+                .await?
+                .result
+                .output
+                .context("save_bot output")?;
+            let rev1 = saved["revision"].as_u64().context("revision")?;
+            ensure!(rev1 == 1, "{saved}");
+            ensure!(
+                saved["source_session_id"] == json!(source.session_id),
+                "{saved}"
+            );
+
+            let stale = client
+                .invoke_plugin_command(
+                    "agena.telegram",
+                    "save_bot",
+                    json!({
+                        "expected_revision": 0,
+                        "bot": work_bot,
+                        "token": null
+                    }),
+                    None,
+                    None,
+                    "",
+                )
+                .await;
+            ensure!(stale.is_err(), "stale revision must be rejected");
+
+            // Verify identity, then confirm mismatched token rotation fails closed
+            // without corrupting the stored verified identity.
+            let checked = client
+                .invoke_plugin_command(
+                    "agena.telegram",
+                    "check_connection",
+                    json!({"bot_id": "work"}),
+                    None,
+                    None,
+                    "",
+                )
+                .await?
+                .result
+                .output
+                .context("check_connection output")?;
+            assert_eq!(checked["username"], "work_agent_bot");
+
+            let mismatched = client
+                .invoke_plugin_command(
+                    "agena.telegram",
+                    "save_bot",
+                    json!({
+                        "expected_revision": rev1,
+                        "bot": work_bot,
+                        "token": "5555:wrong-identity-secret"
+                    }),
+                    None,
+                    None,
+                    "",
+                )
+                .await;
+            ensure!(mismatched.is_err(), "mismatched bot token must be rejected");
+
+            let inventory = client
+                .invoke_plugin_command(
+                    "agena.telegram",
+                    "bot_inventory",
+                    json!({"bot_id": "work"}),
+                    None,
+                    None,
+                    "",
+                )
+                .await?
+                .result
+                .output
+                .context("bot_inventory output")?;
+            assert_eq!(inventory["verification"]["username"], "work_agent_bot");
+
+            // Manual chat addition respects whitelist and sync creates an enabled binding.
+            let added = client
+                .invoke_plugin_command(
+                    "agena.telegram",
+                    "add_chat",
+                    json!({
+                        "bot_id": "work",
+                        "chat_id": "-10088",
+                        "kind": "group",
+                        "title": "Planning"
+                    }),
+                    None,
+                    None,
+                    "",
+                )
+                .await?
+                .result
+                .output
+                .context("add_chat output")?;
+            assert_eq!(added["room"]["title"], "Planning");
+
+            let rejected_chat = client
+                .invoke_plugin_command(
+                    "agena.telegram",
+                    "add_chat",
+                    json!({
+                        "bot_id": "work",
+                        "chat_id": "44",
+                        "kind": "group",
+                        "title": null
+                    }),
+                    None,
+                    None,
+                    "",
+                )
+                .await;
+            ensure!(
+                rejected_chat.is_err(),
+                "non-whitelisted manual chat must fail"
+            );
+
+            let synced = client
+                .invoke_plugin_command(
+                    "agena.telegram",
+                    "sync_chats",
+                    json!({"bot_id": "work"}),
+                    None,
+                    None,
+                    "",
+                )
+                .await?
+                .result
+                .output
+                .context("sync_chats output")?;
+            ensure!(synced["routing_error"].is_null(), "{synced}");
+
+            let bindings = client.integrations(source.session_id).await?.bindings;
+            ensure!(
+                bindings.iter().any(|binding| {
+                    binding.spec.provider == "agena.telegram"
+                        && binding.spec.resource.single() == Some("-10088")
+                        && binding.state == BindingState::Enabled
+                }),
+                "manual chat binding should be enabled: {bindings:?}"
+            );
+
+            // Disable, retire, and confirm retired bot ID cannot be reused.
+            let mut disabled_bot = work_bot.clone();
+            disabled_bot["enabled"] = json!(false);
+            let disabled = client
+                .invoke_plugin_command(
+                    "agena.telegram",
+                    "save_bot",
+                    json!({
+                        "expected_revision": rev1,
+                        "bot": disabled_bot,
+                        "token": null
+                    }),
+                    None,
+                    None,
+                    "",
+                )
+                .await?
+                .result
+                .output
+                .context("disable bot output")?;
+            let rev2 = disabled["revision"].as_u64().context("rev2")?;
+
+            let removed = client
+                .invoke_plugin_command(
+                    "agena.telegram",
+                    "remove_bot",
+                    json!({"expected_revision": rev2, "bot_id": "work"}),
+                    None,
+                    None,
+                    "",
+                )
+                .await?
+                .result
+                .output
+                .context("remove_bot output")?;
+            let rev3 = removed["revision"].as_u64().context("rev3")?;
+
+            let reused = client
+                .invoke_plugin_command(
+                    "agena.telegram",
+                    "save_bot",
+                    json!({
+                        "expected_revision": rev3,
+                        "bot": work_bot,
+                        "token": "7777:vault-work-secret"
+                    }),
+                    None,
+                    None,
+                    "",
+                )
+                .await;
+            ensure!(reused.is_err(), "retired bot id must not be reusable");
+
+            let catalog = client
+                .invoke_plugin_command("agena.telegram", "list_bots", json!({}), None, None, "")
+                .await?
+                .result
+                .output
+                .context("list_bots output")?;
+            ensure!(
+                !catalog["bots"]
+                    .as_array()
+                    .context("bots list")?
+                    .iter()
+                    .any(|entry| entry["id"] == "work"),
+                "retired bot should no longer appear in active catalog: {catalog}"
+            );
             Ok(())
         })
         .await

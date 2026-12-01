@@ -1350,7 +1350,10 @@ async fn custom_generic_acp_agent_catalog_and_execution() -> TestResult {
         .env("AGENA_ACP_PROVIDERS_FILE", routes)
         .env("AGENA_TEST_NEVER_FORWARD", "must-not-leak")
         .expect_plugin("agena.fs")
-        .seed_file("workspace/acp-input.txt", b"acp callback content\n".to_vec())
+        .seed_file(
+            "workspace/acp-input.txt",
+            b"acp callback content\n".to_vec(),
+        )
         .run(move |case| async move {
             let ordinary = case.user().new_session().await?;
             let workspace_id = ordinary
@@ -1459,11 +1462,7 @@ async fn custom_generic_acp_agent_catalog_and_execution() -> TestResult {
 
             // Prompt runs pure standard ACP without vendor _meta and accesses Agena MCP tools.
             read_policy(&user, case.workspace().join("acp-input.txt"), "readonly").await?;
-            let run = user
-                .send("check custom acp")
-                .await?
-                .wait_settled()
-                .await?;
+            let run = user.send("check custom acp").await?.wait_settled().await?;
             run.assert_succeeded()?;
             run.assert_text_contains("custom acp ok: acp callback content")?;
             ensure!(case.model().requests().is_empty());
@@ -1494,8 +1493,7 @@ async fn custom_generic_acp_agent_catalog_and_execution() -> TestResult {
                     ensure!(
                         sessions.len() == 1
                             && sessions[0].session.native_id == "custom-acp-session-1"
-                            && sessions[0].session.title.as_deref()
-                                == Some("Initial custom title"),
+                            && sessions[0].session.title.as_deref() == Some("Initial custom title"),
                         "{sessions:?}"
                     );
                 }

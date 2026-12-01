@@ -52,7 +52,7 @@ async fn assistant_ui(terminal: bool) -> TestResult {
             let http = case.http().await;
             let evidence = std::env::temp_dir().join(format!("agena-assistant-{}-evidence-{}", if terminal {"tui"} else {"web"}, uuid::Uuid::new_v4()));
             let mut command = tokio::process::Command::new(if terminal {"python3"} else {"node"});
-            command.arg(repository().join(if terminal {"scripts/agena/tests/probe_assistant_tui.py"} else {"packages/agena-web/scripts/probe-assistant.cjs"}))
+            command.arg(repository().join(if terminal {"apps/agena/tests/ui_drivers/probe_assistant_tui.py"} else {"apps/agena/tests/ui_drivers/probe_assistant_web.cjs"}))
                 .env("ASSISTANT_BACKEND", http.base_url()).env("ASSISTANT_SOURCE", source.id().to_string())
                 .env("ASSISTANT_EVIDENCE", &evidence).env("ASSISTANT_PROBE", "1")
                 .env("AGENA_TEST_BINARY", env!("CARGO_BIN_EXE_agena"))
@@ -86,7 +86,7 @@ async fn integration_ui(terminal: bool) -> TestResult {
         let source=case.user().new_session().await?;let http=case.http().await;
         let evidence=std::env::temp_dir().join(format!("agena-integrations-{}-evidence-{}",if terminal{"tui"}else{"web"},uuid::Uuid::new_v4()));
         let mut command=tokio::process::Command::new(if terminal{"python3"}else{"node"});
-        command.arg(repository().join(if terminal{"scripts/agena/tests/probe_assistant_tui.py"}else{"packages/agena-web/scripts/probe-assistant.cjs"}))
+        command.arg(repository().join(if terminal{"apps/agena/tests/ui_drivers/probe_assistant_tui.py"}else{"apps/agena/tests/ui_drivers/probe_assistant_web.cjs"}))
             .env("ASSISTANT_BACKEND",http.base_url()).env("ASSISTANT_SOURCE",source.id().to_string()).env("ASSISTANT_EVIDENCE",&evidence)
             .env("INTEGRATIONS_PROBE","1").env("AGENA_TEST_BINARY",env!("CARGO_BIN_EXE_agena")).current_dir(case.workspace()).kill_on_drop(true);
         let output=tokio::time::timeout(Duration::from_secs(150),command.output()).await.context("integration UI timed out")??;
@@ -123,7 +123,7 @@ async fn channel_access_ui(terminal: bool) -> TestResult {
         let http=case.http().await;
         let evidence=std::env::temp_dir().join(format!("agena-channel-access-{}-evidence-{}",if terminal{"tui"}else{"web"},uuid::Uuid::new_v4()));
         let mut command=tokio::process::Command::new(if terminal{"python3"}else{"node"});
-        command.arg(repository().join(if terminal{"scripts/agena/tests/probe_assistant_tui.py"}else{"packages/agena-web/scripts/probe-assistant.cjs"}))
+        command.arg(repository().join(if terminal{"apps/agena/tests/ui_drivers/probe_assistant_tui.py"}else{"apps/agena/tests/ui_drivers/probe_assistant_web.cjs"}))
             .env("ASSISTANT_BACKEND",http.base_url()).env("ASSISTANT_SOURCE",source.id().to_string()).env("ASSISTANT_EVIDENCE",&evidence).env("CHANNEL_ACCESS_PROBE","1")
             .env("AGENA_TEST_BINARY",env!("CARGO_BIN_EXE_agena")).current_dir(case.workspace()).kill_on_drop(true);
         let output=tokio::time::timeout(Duration::from_secs(150),command.output()).await.context("channel access UI timed out")??;

@@ -201,7 +201,7 @@ async fn resource_notifications(modern: bool) -> TestResult {
             });
             let changes = |after: &str| http.request(Method::GET, &format!("{path}/resources/changes?after={after}"))
                 .map(|request| request.header("if-match", format!("\"{revision}\"")));
-            let observe = async { Ok::<_, anyhow::Error>(http.execute(changes(catalog)?).await?) };
+            let observe = async { http.execute(changes(catalog)?).await };
             let notify = async {
                 let listener = listeners.recv().await.context("resource watch did not open a stream")?;
                 // Notification-only invalidation proves the result came from
@@ -221,7 +221,7 @@ async fn resource_notifications(modern: bool) -> TestResult {
             assert_eq!(updated["retry_after_ms"], 250);
             let catalog = updated["revision"].as_str().context("updated resource revision")?;
 
-            let observe = async { Ok::<_, anyhow::Error>(http.execute(changes(catalog)?).await?) };
+            let observe = async { http.execute(changes(catalog)?).await };
             let revoke = async {
                 let listener = listeners.recv().await.context("resource watch did not reopen")?;
                 let mut policy = serde_json::to_value(user.snapshot().await?.execution.selected_permission)?;

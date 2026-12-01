@@ -54,9 +54,7 @@ printf 'LIST=%s\nHELP_TEXT=%s\nHELP=%s\nSTAT_FLAG=%s\nSTAT=%s\nREAD_FLAG=%s\nREA
                 "expected CLI usage and compact signature in agena tool fs.stat --help output: {output}"
             );
             ensure!(
-                output.contains(&format!(
-                    "STAT_FLAG={{\"exists\":true"
-                )) || output.contains(&format!("\"size\":{}", "shell bridge marker\n".len())),
+                output.contains(&"STAT_FLAG={\"exists\":true".to_string()) || output.contains(&format!("\"size\":{}", "shell bridge marker\n".len())),
                 "expected flag-based fs.stat result: {output}"
             );
             ensure!(

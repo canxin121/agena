@@ -15,10 +15,10 @@ mod bot_profiles_observation;
 mod bot_profiles_ui;
 mod bot_resilience;
 mod channel_access;
+mod cli;
 mod clock;
 mod control;
 mod conversation;
-mod coverage;
 #[cfg(unix)]
 mod external_agent;
 #[cfg(unix)]
@@ -46,16 +46,20 @@ mod interaction;
 mod lifecycle;
 mod live_delivery;
 mod marketplace;
+mod mcp_oauth;
 mod native;
 mod plugins;
 mod queue;
 mod rewind;
+mod session_restart;
+mod session_routes;
 mod settings;
 mod telegram;
 mod terminal;
 mod tools;
 mod usage;
 mod workbench_fs;
+mod working_directories;
 
 fn fixture() -> TestAgenaBuilder {
     TestAgena::builder(env!("CARGO_BIN_EXE_agena"))

@@ -7,7 +7,9 @@ use std::{
 };
 
 use agena_failure::FailureCategory;
-use agena_testkit::{ModelFeedbackKind, SettingsLayer, TestAgenaBuilder, TestResult};
+use agena_testkit::{
+    ModelFeedbackKind, Reply, RequestMatch, SettingsLayer, TestAgenaBuilder, TestResult,
+};
 use anyhow::{Context, ensure};
 use axum::{
     Json, Router,
@@ -345,6 +347,230 @@ pub(super) async fn browser_open_validates_typed_targets_before_browser_or_netwo
             unowned_preview.assert_failure_kind(ModelFeedbackKind::PermissionDenied)?;
             assert_eq!(peer.private_fetches.load(Ordering::SeqCst), 0);
             ensure!(peer.requests.lock().unwrap().is_empty());
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn web_tool_approval_auto_allow_once_cancel_fetch_many_and_remote_dns_proxy() -> TestResult {
+    let peer = Arc::new(SearchPeer::default());
+    configured_fixture(peer.clone())
+        .configure_global(|config| config["sandbox"] = json!(false))
+        .run(move |case| async move {
+            let user = case.user().new_session().await?;
+            allow_permissions(&user).await?;
+
+            async fn set_tool_mode(
+                user: &agena_testkit::UserSession,
+                tool: &str,
+                mode: &str,
+            ) -> anyhow::Result<()> {
+                let mut policy =
+                    serde_json::to_value(user.snapshot().await?.execution.selected_permission)?;
+                policy["tools"]["names"][tool] = json!(mode);
+                if let Some(short) = tool.strip_prefix("agena.") {
+                    policy["tools"]["names"][short] = json!(mode);
+                }
+                policy["approval_model"] = json!({
+                    "provider": "testkit",
+                    "adapter": "openai_responses",
+                    "model": "fake-model"
+                });
+                user.client()
+                    .set_session_permission(user.id(), serde_json::from_value(policy)?)
+                    .await?;
+                Ok(())
+            }
+
+            // 1. `tools: ask` + AllowOnce succeeds once and does not leak to the next call.
+            set_tool_mode(&user, "agena.web.search", "ask").await?;
+            let before = peer.requests.lock().unwrap().len();
+            let first = user
+                .start_tool("web.search", json!({"query": "allow-once-first"}))
+                .await?;
+            let approval = first.wait_permission().await?;
+            ensure!(
+                peer.requests.lock().unwrap().len() == before,
+                "search contacted provider before AllowOnce"
+            );
+            approval.allow_once().await?;
+            first.wait_settled().await?.assert_succeeded()?;
+            ensure!(peer.requests.lock().unwrap().len() == before + 1);
+
+            let second = user
+                .start_tool("web.search", json!({"query": "allow-once-must-not-leak"}))
+                .await?;
+            let second_approval = second.wait_permission().await?;
+            second_approval.deny_once().await?;
+            second
+                .wait_settled()
+                .await?
+                .assert_failure_kind(ModelFeedbackKind::UserDeclined)?;
+            ensure!(
+                peer.requests.lock().unwrap().len() == before + 1,
+                "AllowOnce leaked to a subsequent call"
+            );
+
+            // 2. Cancelling a run during pending tool approval sends zero requests and clears pending state.
+            let cancel_call = case
+                .model()
+                .expect(RequestMatch::user_text("cancel-while-pending"))
+                .reply(Reply::tool_call(
+                    "call_cancel_pending_search",
+                    "web.search",
+                    json!({"query": "cancel-while-pending"}),
+                ));
+            let cancelled = user.send("cancel-while-pending").await?;
+            let _pending = cancelled.wait_permission().await?;
+            cancelled.cancel().await?;
+            cancelled.wait_settled().await?.assert_cancelled()?;
+            cancel_call.finished().await?;
+            ensure!(peer.requests.lock().unwrap().len() == before + 1);
+            ensure!(
+                user.snapshot()
+                    .await?
+                    .session
+                    .state
+                    .pending_interactive_requests()
+                    .is_empty(),
+                "cancelled permission remained pending"
+            );
+
+            // 3. `tools: auto` model-review approves once, then rejects once with zero outbound HTTP.
+            set_tool_mode(&user, "agena.web.search", "auto").await?;
+            {
+                let model = case.model();
+                let call = model
+                    .expect(RequestMatch::user_text("auto-search-approve").streaming(true))
+                    .reply(Reply::tool_call(
+                        "call_auto_search_ok",
+                        "web.search",
+                        json!({"query": "auto-approved-search"}),
+                    ));
+                let review = model
+                    .expect(
+                        RequestMatch::any()
+                            .declares_function("approve_action")
+                            .streaming(false),
+                    )
+                    .after(&call)
+                    .reply(Reply::approve("controlled local approval"));
+                model
+                    .expect(RequestMatch::tool_output("call_auto_search_ok"))
+                    .after(&review)
+                    .reply(Reply::text("auto-search-approved"));
+                let run = user.send("auto-search-approve").await?;
+                run.wait_settled().await?.assert_succeeded()?;
+                ensure!(peer.requests.lock().unwrap().len() == before + 2);
+            }
+            {
+                let model = case.model();
+                let call = model
+                    .expect(RequestMatch::user_text("auto-search-reject").streaming(true))
+                    .reply(Reply::tool_call(
+                        "call_auto_search_deny",
+                        "web.search",
+                        json!({"query": "auto-rejected-search"}),
+                    ));
+                let review = model
+                    .expect(
+                        RequestMatch::any()
+                            .declares_function("approve_action")
+                            .streaming(false),
+                    )
+                    .after(&call)
+                    .reply(Reply::block(
+                        "Destructive or irreversible damage",
+                        "controlled local rejection",
+                    ));
+                model
+                    .expect(RequestMatch::tool_output("call_auto_search_deny"))
+                    .after(&review)
+                    .check_tool_output_contains("call_auto_search_deny", "permission")
+                    .reply(Reply::text("auto-search-rejected"));
+                let run = user.send("auto-search-reject").await?;
+                run.wait_settled().await?.assert_succeeded()?;
+                ensure!(
+                    peer.requests.lock().unwrap().len() == before + 2,
+                    "auto-rejected web.search contacted provider"
+                );
+            }
+
+            // 4. `web.fetch_many` AllowOnce still enforces the private/loopback guard.
+            set_tool_mode(&user, "agena.web.fetch_many", "ask").await?;
+            let private_url = format!(
+                "{}/private",
+                peer.endpoint.get().context("fixture endpoint")?
+            );
+            let fetch_many = user
+                .start_tool(
+                    "web.fetch_many",
+                    json!({"urls": [private_url], "render_js": false}),
+                )
+                .await?;
+            let fm_approval = fetch_many.wait_permission().await?;
+            assert_eq!(peer.private_fetches.load(Ordering::SeqCst), 0);
+            fm_approval.allow_once().await?;
+            let fm_result = fetch_many.wait_settled().await?;
+            fm_result.assert_failure_kind(ModelFeedbackKind::PermissionDenied)?;
+            assert_eq!(
+                peer.private_fetches.load(Ordering::SeqCst),
+                0,
+                "tool AllowOnce bypassed private-address guard on web.fetch_many"
+            );
+
+            // 5. Remote-DNS proxy cannot pin destination IPs; denied post-reload under allow and deny egress.
+            let proxy_hits = Arc::new(AtomicUsize::new(0));
+            let proxy_counter = proxy_hits.clone();
+            let proxy = case
+                .serve_http(Router::new().fallback(move || {
+                    let hits = proxy_counter.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        (StatusCode::BAD_GATEWAY, "proxy must never be contacted")
+                    }
+                }))
+                .await?;
+            let mut config: Value =
+                serde_json::from_slice(&tokio::fs::read(&case.paths().global_config).await?)?;
+            config["plugins"]["list"]["agena.web"]["settings"] = json!({
+                "network": {"proxy": proxy.base_url()},
+                "search": {
+                    "provider": "searxng",
+                    "endpoint": "http://192.0.2.1/search",
+                    "allow_private_endpoint": false
+                },
+                "browser": {"enabled": false}
+            });
+            case.write_config(SettingsLayer::Global, config).await?;
+            case.settings().reload_and_wait().await?;
+
+            allow_permissions(&user).await?;
+            for offline in [false, true] {
+                let mut policy =
+                    serde_json::to_value(user.snapshot().await?.execution.selected_permission)?;
+                policy["network"] = if offline {
+                    serde_json::to_value(agena_domain::NetworkPermissionConfig::offline())?
+                } else {
+                    json!({"default": "allow"})
+                };
+                user.client()
+                    .set_session_permission(user.id(), serde_json::from_value(policy)?)
+                    .await?;
+                let denied = user
+                    .call_tool(
+                        "web.search",
+                        json!({"query": format!("remote-dns-proxy-{offline}")}),
+                    )
+                    .await?;
+                denied.assert_failure_kind(ModelFeedbackKind::PermissionDenied)?;
+                assert_eq!(
+                    proxy_hits.load(Ordering::SeqCst),
+                    0,
+                    "remote-DNS proxy was contacted (offline={offline})"
+                );
+            }
             Ok(())
         })
         .await

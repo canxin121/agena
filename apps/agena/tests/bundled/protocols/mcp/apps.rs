@@ -91,7 +91,8 @@ fn app_reply(
                 "serverInfo": {"name": "local-app-peer", "version": "1"}
             });
             if peer.offers_task {
-                initialized["capabilities"]["tasks"] = json!({"cancel":{},"requests":{"tools":{"call":{}}}});
+                initialized["capabilities"]["tasks"] =
+                    json!({"cancel":{},"requests":{"tools":{"call":{}}}});
             }
             Some(initialized)
         }
@@ -137,18 +138,21 @@ fn app_reply(
             "content": [{"type": "text", "text": "App action acknowledged"}],
             "structuredContent": {"received": params["arguments"]["value"]},
         })),
-        "tools/call" if peer.offers_task && params["name"] == "app_task"
-            && params["task"].is_object() && owns_app() =>
+        "tools/call"
+            if peer.offers_task
+                && params["name"] == "app_task"
+                && params["task"].is_object()
+                && owns_app() =>
         {
             Some(json!({"task":task_info("originating-peer-task", "working")}))
         }
-        "tasks/get" if peer.offers_task && params["taskId"] == "originating-peer-task"
-            && owns_app() =>
+        "tasks/get"
+            if peer.offers_task && params["taskId"] == "originating-peer-task" && owns_app() =>
         {
             Some(task_info("originating-peer-task", "completed"))
         }
-        "tasks/result" if peer.offers_task && params["taskId"] == "originating-peer-task"
-            && owns_app() =>
+        "tasks/result"
+            if peer.offers_task && params["taskId"] == "originating-peer-task" && owns_app() =>
         {
             Some(json!({
                 "content": [{"type":"text", "text":"Originating MCP task completed"}],
@@ -164,7 +168,8 @@ fn app_reply(
                     }}}
                 })];
                 if peer.resource_catalog_version.load(Ordering::Relaxed) == 2 {
-                    resources.push(json!({"uri":"fixture://later-report","name":"Second page report"}));
+                    resources
+                        .push(json!({"uri":"fixture://later-report","name":"Second page report"}));
                 }
                 Some(json!({"resources": resources}))
             } else {
@@ -443,7 +448,9 @@ async fn session_app_bridge_negotiates_wildcard_csp_and_device_permissions() -> 
             };
             let body = match result {
                 Some(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-                None => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Unavailable"}}),
+                None => {
+                    json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Unavailable"}})
+                }
             };
             let mut response = Json(body).into_response();
             if request["method"] == "initialize" {

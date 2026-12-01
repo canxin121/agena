@@ -354,7 +354,7 @@ exec google-chrome --proxy-server={} "$@" --window-size=800,600 --force-device-s
             assert!(parts.iter().any(|part| part.presentation.as_ref().is_some_and(|view| {
                 view.blocks.iter().any(|block| matches!(block, agena_domain::ViewBlock::BrowserPage {
                     page_id, ..
-                } if page_id == &page))
+                } if page_id == page))
             })));
             assert!(!serde_json::to_string(&parts)?.contains(PASSWORD));
 

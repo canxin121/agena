@@ -318,6 +318,95 @@ async fn shell_runs_commands_and_owns_background_jobs() -> TestResult {
         .await
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shell_wait_and_shell_open_handle_exit_timeout_and_pty_screen() -> TestResult {
+    super::fixture_without_memory()
+        .env("AGENA_SANDBOX", "disabled")
+        .expect_plugin("agena.shell")
+        .run(|case| async move {
+            let user = user(&case).await?;
+
+            // 1. Background job: wait returns bounded tail on timeout without stopping it, then collects exit.
+            let bg = call(
+                &user,
+                "shell.spawn",
+                json!({
+                    "shell": "bash",
+                    "command": "for i in $(seq 1 60); do printf 'step-%03d %0120d\\n' \"$i\" 0; done; sleep 4; echo FINAL_WAIT_MARKER",
+                    "reads": [], "writes": [], "network": [],
+                    "timeout_ms": 20000
+                }),
+            )
+            .await?;
+            let bg_pid = string(bg.data()?, "/process_id")?;
+
+            let mid = call(
+                &user,
+                "shell.wait",
+                json!({"process_id": bg_pid, "timeout_ms": 350, "max_output_bytes": 1024}),
+            )
+            .await?;
+            let mid_data = mid.data()?;
+            assert_eq!(mid_data["metadata"]["wake_reason"], "timeout", "expected timeout snapshot: {mid_data}");
+            assert_eq!(mid_data["status"], "running", "timeout must not stop job: {mid_data}");
+
+            let done = call(
+                &user,
+                "shell.wait",
+                json!({"process_id": bg_pid, "timeout_ms": 10000}),
+            )
+            .await?;
+            let done_data = done.data()?;
+            assert_eq!(done_data["metadata"]["wake_reason"], "exited", "expected exited wait: {done_data}");
+            assert_eq!(done_data["status"], "exited");
+            assert_eq!(done_data["exit_code"], 0);
+            done.assert_text_contains("FINAL_WAIT_MARKER")?;
+
+            // 2. Interactive PTY (`shell.open`): timeout snapshot keeps PTY alive with screen, then second wait collects exit.
+            let pty = call(
+                &user,
+                "shell.open",
+                json!({
+                    "shell": "bash",
+                    "command": "echo PTY_WAIT_READY; sleep 4; echo PTY_WAIT_DONE",
+                    "reads": [], "writes": [], "network": [],
+                    "yield_time_ms": 250,
+                    "include_screen": true,
+                    "timeout_ms": 20000
+                }),
+            )
+            .await?;
+            let pty_pid = string(pty.data()?, "/process_id")?;
+
+            let pty_mid = call(
+                &user,
+                "shell.wait",
+                json!({"process_id": pty_pid, "timeout_ms": 250, "include_screen": true}),
+            )
+            .await?;
+            let pty_mid_data = pty_mid.data()?;
+            if pty_mid_data["status"] == "running" {
+                assert_eq!(pty_mid_data["metadata"]["wake_reason"], "timeout");
+                let pty_done = call(
+                    &user,
+                    "shell.wait",
+                    json!({"process_id": pty_pid, "timeout_ms": 10000}),
+                )
+                .await?;
+                assert_eq!(pty_done.data()?["metadata"]["wake_reason"], "exited");
+                assert_eq!(pty_done.data()?["exit_code"], 0);
+                pty_done.assert_text_contains("PTY_WAIT_DONE")?;
+            } else {
+                assert_eq!(pty_mid_data["metadata"]["wake_reason"], "exited");
+                assert_eq!(pty_mid_data["exit_code"], 0);
+                pty_mid.assert_text_contains("PTY_WAIT_DONE")?;
+            }
+            Ok(())
+        })
+        .await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn skills_manage_resources_revisions_and_availability() -> TestResult {
     const FIRST: &str = "---\nname: testkit-managed-skill\ndescription: Testkit managed skill fixture.\n---\n# Instructions\nskill-first-marker\n";

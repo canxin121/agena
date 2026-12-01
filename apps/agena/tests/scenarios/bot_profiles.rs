@@ -989,3 +989,170 @@ async fn long_persona_is_stored_and_a_small_context_model_reports_a_readable_bud
             Ok(())
         }).await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bot_profiles_avatars_persist_validate_and_follow_identity() -> TestResult {
+    const RED_AVATAR: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+    const BLUE_AVATAR: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC";
+
+    fixture()
+        .case_timeout(Duration::from_secs(120))
+        .run(|case| async move {
+            let http = case.http().await;
+            let created: BotProfile = http
+                .send_json(
+                    Method::POST,
+                    "/api/v1/bots",
+                    &json!({
+                        "request_key": "avatar-create",
+                        "name": "Avatar Bot",
+                        "avatar": RED_AVATAR
+                    }),
+                )
+                .await?
+                .require_success()?
+                .json()?;
+            ensure!(created.avatar.is_some(), "expected normalized avatar");
+
+            // Idempotent create replay returns identical avatar.
+            let replayed: BotProfile = http
+                .send_json(
+                    Method::POST,
+                    "/api/v1/bots",
+                    &json!({
+                        "request_key": "avatar-create",
+                        "name": "Avatar Bot",
+                        "avatar": RED_AVATAR
+                    }),
+                )
+                .await?
+                .require_success()?
+                .json()?;
+            assert_eq!(replayed, created);
+
+            // Editing name without avatar field preserves existing avatar.
+            let renamed: BotProfile = http
+                .send_json(
+                    Method::PUT,
+                    &format!("/api/v1/bots/{}", created.id),
+                    &json!({
+                        "request_key": "avatar-rename",
+                        "expected_revision": created.revision,
+                        "name": "Avatar Bot Renamed",
+                        "persona": created.persona
+                    }),
+                )
+                .await?
+                .require_success()?
+                .json()?;
+            assert_eq!(renamed.avatar, created.avatar);
+
+            // Invalid avatar payloads must be rejected without changing revision or avatar.
+            for invalid in [
+                "not-a-data-uri",
+                "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+            ] {
+                rejected(
+                    http.send_json(
+                        Method::PUT,
+                        &format!("/api/v1/bots/{}", created.id),
+                        &json!({
+                            "request_key": format!("invalid-avatar-{}", invalid.len()),
+                            "expected_revision": renamed.revision,
+                            "name": renamed.name,
+                            "persona": renamed.persona,
+                            "avatar": invalid
+                        }),
+                    )
+                    .await?,
+                    &["avatar", "image", "data", "invalid", "unsupported"],
+                )?;
+            }
+            assert_eq!(profile(&case, created.id).await?, renamed);
+
+            // Replace avatar, delete local conversation, recreate and restart -> avatar persists.
+            let replaced: BotProfile = http
+                .send_json(
+                    Method::PUT,
+                    &format!("/api/v1/bots/{}", created.id),
+                    &json!({
+                        "request_key": "avatar-replace",
+                        "expected_revision": renamed.revision,
+                        "name": renamed.name,
+                        "persona": renamed.persona,
+                        "avatar": BLUE_AVATAR
+                    }),
+                )
+                .await?
+                .require_success()?
+                .json()?;
+            ensure!(replaced.avatar.is_some() && replaced.avatar != renamed.avatar);
+
+            let old_session = ensure_named(&case, created.id).await?.session_id;
+            http.send_bytes(
+                Method::DELETE,
+                &format!("/api/v1/sessions/{old_session}"),
+                None,
+                vec![],
+            )
+            .await?
+            .require_success()?;
+            let new_session = ensure_named(&case, created.id).await?.session_id;
+            ensure!(new_session != old_session);
+
+            case.restart().await?;
+            let after_restart = profile(&case, created.id).await?;
+            assert_eq!(after_restart.avatar, replaced.avatar);
+
+            // Explicit null clears avatar and persists across restart; archive retains read-only profile.
+            let http = case.http().await;
+            let cleared: BotProfile = http
+                .send_json(
+                    Method::PUT,
+                    &format!("/api/v1/bots/{}", created.id),
+                    &json!({
+                        "request_key": "avatar-clear",
+                        "expected_revision": after_restart.revision,
+                        "name": after_restart.name,
+                        "persona": after_restart.persona,
+                        "avatar": null
+                    }),
+                )
+                .await?
+                .require_success()?
+                .json()?;
+            assert_eq!(cleared.avatar, None);
+
+            let restored: BotProfile = http
+                .send_json(
+                    Method::PUT,
+                    &format!("/api/v1/bots/{}", created.id),
+                    &json!({
+                        "request_key": "avatar-restore",
+                        "expected_revision": cleared.revision,
+                        "name": cleared.name,
+                        "persona": cleared.persona,
+                        "avatar": RED_AVATAR
+                    }),
+                )
+                .await?
+                .require_success()?
+                .json()?;
+            let archived: BotProfile = http
+                .send_json(
+                    Method::POST,
+                    &format!("/api/v1/bots/{}/archive", created.id),
+                    &json!({
+                        "request_key": "avatar-archive",
+                        "expected_revision": restored.revision
+                    }),
+                )
+                .await?
+                .require_success()?
+                .json()?;
+            assert_eq!(archived.avatar, restored.avatar);
+            assert!(archived.archived);
+            Ok(())
+        })
+        .await
+}

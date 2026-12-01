@@ -572,7 +572,9 @@ async fn mcp_tool_streams_real_progress_and_persists_async_tasks_in_sqlite() -> 
             // 3. Resume on an already-settled task returns its public view cleanly without error.
             let resumed = client.resume_mcp_task(&entry.local_id).await?;
             ensure!(resumed.local_id == entry.local_id);
-            ensure!(resumed.status == agena_api::mcp_connections::McpPersistedTaskStatus::Completed);
+            ensure!(
+                resumed.status == agena_api::mcp_connections::McpPersistedTaskStatus::Completed
+            );
             ensure!(resumed.server_task_id.is_none());
 
             // 4. Cancel on an already-settled task is idempotent and preserves Completed state.

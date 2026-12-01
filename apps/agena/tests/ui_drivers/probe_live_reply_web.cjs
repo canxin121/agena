@@ -41,7 +41,7 @@ async function main() {
   assert(['127.0.0.1','localhost','[::1]'].includes(new URL(backend).hostname))
   const cases = JSON.parse(process.env.LIVE_CASES)
   const evidence = process.env.LIVE_EVIDENCE
-  const web = path.resolve(__dirname, '../../../packages/agena-web')
+  const web = path.resolve(__dirname, '../../../../packages/agena-web')
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'agena-live-browser-'))
   await fs.mkdir(evidence, {recursive:true})
   let server, chrome, cdp

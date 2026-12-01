@@ -44,7 +44,7 @@ async fn bot_profiles_ui_web_and_tui_select_edit_and_continue_two_named_bots() -
             let evidence=std::env::temp_dir().join(format!("agena-multi-bot-ui-evidence-{}",uuid::Uuid::new_v4()));
             let http=case.http().await;
             let mut failures = Vec::new();
-            for (runtime,script) in [("node","scripts/agena/tests/probe_multi_bot_web.cjs"),("python3","scripts/agena/tests/probe_multi_bot_tui.py")] {
+            for (runtime,script) in [("node","apps/agena/tests/ui_drivers/probe_multi_bot_web.cjs"),("python3","apps/agena/tests/ui_drivers/probe_multi_bot_tui.py")] {
                 let output=tokio::time::timeout(Duration::from_secs(300),tokio::process::Command::new(runtime)
                     .arg(repository.join(script)).env("BOT_BACKEND",http.base_url())
                     .env("BOT_PROFILE_A",serde_json::to_string(&a)?).env("BOT_PROFILE_B",serde_json::to_string(&b)?)

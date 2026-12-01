@@ -40,7 +40,7 @@ async fn live_reply_web_and_tui_without_refresh() -> TestResult {
         println!("LIVE_REPLY_EVIDENCE {}", evidence.display());
         for (runtime, script) in [("node", "probe_live_reply_web.cjs"), ("python3", "probe_live_reply_tui.py")] {
             let output = tokio::time::timeout(Duration::from_secs(150), tokio::process::Command::new(runtime)
-                .arg(repository.join("scripts/agena/tests").join(script))
+                .arg(repository.join("apps/agena/tests/ui_drivers").join(script))
                 .env("LIVE_BACKEND", case.http().await.base_url())
                 .env("LIVE_CASES", serde_json::to_string(&cases)?)
                 .env("LIVE_EVIDENCE", &evidence)

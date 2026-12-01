@@ -583,8 +583,7 @@ async fn server_task_handoff(modern: bool, extension_view: bool) -> TestResult {
                 ensure!(state.get("inputRequests").is_none(), "{state}");
                 let read = json!({"method":"tasks/result","params":{"taskId":id}});
                 let read_result = async {
-                    http.execute(relay(&leftover, &read)?).await?.require_success()?.json().map_err(Into::into)
-                };
+                    http.execute(relay(&leftover, &read)?).await?.require_success()?.json()};
                 let respond = async {
                     let calls = format!("{leftover}/calls");
                     let mut next = calls.clone();

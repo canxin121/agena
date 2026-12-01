@@ -111,7 +111,7 @@ async function main() {
     'Use an isolated local Agena fixture',
   )
   assert(Number.isSafeInteger(source) && source > 0, 'ASSISTANT_SOURCE must name the fixture conversation')
-  const web = path.resolve(__dirname, '..')
+  const web = path.resolve(__dirname, '../../../../packages/agena-web')
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'agena-assistant-browser-'))
   const evidence = process.env.ASSISTANT_EVIDENCE || temporary
   await fs.mkdir(evidence, { recursive: true })

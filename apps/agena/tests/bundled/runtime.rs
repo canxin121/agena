@@ -1217,7 +1217,11 @@ async fn team_coordinates_members_tasks_messaging_and_survives_restart() -> Test
                 .expect(RequestMatch::tool_output("call_team_spawn_implementer"))
                 .after(&lead_spawn_implementer)
                 .check(|request| model_tool_succeeded(request, "call_team_spawn_implementer"))
-                .reply(Reply::tool_call("call_lead_mid_status", "team.status", json!({})));
+                .reply(Reply::tool_call(
+                    "call_lead_mid_status",
+                    "team.status",
+                    json!({}),
+                ));
 
             // `team.status` contract is now in context, so `.held()` holds this round directly.
             let lead_status = model
@@ -1911,4 +1915,3 @@ async fn team_worktree_review_integrate_and_discard_end_to_end() -> TestResult {
         })
         .await
 }
-

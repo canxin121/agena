@@ -553,3 +553,234 @@ async fn memory_http_requires_canonical_kind_and_each_mutation_revision() -> Tes
         })
         .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn memory_journal_recovery_requires_write_permission_and_rolls_back_when_writable()
+-> TestResult {
+    memory_fixture()
+        .configure_global(|config| {
+            config["sandbox"] = json!(false);
+        })
+        .run(|case| async move {
+            let layout = agena_storage_layout::StorageLayout::new(case.paths().data_dir.clone());
+            let memory_dir = layout.memory_dir(case.workspace());
+            std::fs::create_dir_all(&memory_dir)?;
+            let target = memory_dir.join("protected.md");
+            let journal = memory_dir.join(".memory-transaction.json");
+            std::fs::write(&target, "interrupted publication")?;
+            std::fs::write(
+                &journal,
+                json!({
+                    "schema_version": 1,
+                    "entries": [{"name": "protected.md", "previous": "last committed revision"}]
+                })
+                .to_string(),
+            )?;
+
+            // Deny write to protected.md specifically while allowing writes to other memory files.
+            let session = case.user().new_session().await?;
+            session
+                .client()
+                .set_session_permission(
+                    session.id(),
+                    serde_json::from_value(json!({
+                        "tools": {"default": "allow"},
+                        "path": {
+                            "workspace": "readwrite",
+                            "external": "readwrite",
+                            "rules": {
+                                (target.to_string_lossy().as_ref()): "readonly"
+                            }
+                        }
+                    }))?,
+                )
+                .await?;
+            session
+                .call_tool(
+                    "memory.write",
+                    json!({"name": "after-crash", "kind": "fact", "content": "should block recovery"}),
+                )
+                .await?
+                .assert_failed()?;
+            assert_eq!(std::fs::read_to_string(&target)?, "interrupted publication");
+            ensure!(journal.exists(), "journal must remain when target is readonly");
+            ensure!(!memory_dir.join(".memory.lock").exists());
+
+            // Once writable, recovery rolls back protected.md and clears the journal.
+            super::allow_permissions(&session).await?;
+            call(
+                &session,
+                "memory.write",
+                json!({"name": "after-crash", "kind": "fact", "content": "committed after rollback"}),
+            )
+            .await?;
+            assert_eq!(std::fs::read_to_string(&target)?, "last committed revision");
+            ensure!(!journal.exists(), "journal should be cleared after recovery");
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn memory_automatic_maintenance_extracts_episode_and_respects_disabled_preference()
+-> TestResult {
+    use reqwest::Method;
+    use serde_json::Value;
+    use std::time::Duration;
+
+    fixture()
+        .expect_plugin("agena.memory")
+        .case_timeout(Duration::from_secs(120))
+        .seed_file("workspace/db.txt", b"database=postgresql\n".to_vec())
+        .configure_global(|config| {
+            config["sandbox"] = json!(false);
+            config["plugins"]["list"]["agena.memory"] = json!({
+                "package": {"kind": "static"},
+                "settings": {
+                    "maintenance": {
+                        "enabled": true,
+                        "idle_seconds": 5,
+                        "min_user_messages": 1,
+                        "cooldown_seconds": 0,
+                        "max_output_tokens": 1024
+                    }
+                }
+            });
+        })
+        .run(|case| async move {
+            let session = user(&case).await?;
+            let read_step = case
+                .model()
+                .expect(RequestMatch::user_text("自动记忆迁移数据库到 PostgreSQL"))
+                .reply(Reply::tool_call(
+                    "call_read_db",
+                    "fs.read",
+                    json!({"file_path": "db.txt"}),
+                ));
+            let final_step = case
+                .model()
+                .expect(RequestMatch::tool_output("call_read_db"))
+                .after(&read_step)
+                .reply(Reply::text("已确认数据库配置为 PostgreSQL。"));
+
+            session
+                .send("自动记忆迁移数据库到 PostgreSQL")
+                .await?
+                .wait_settled()
+                .await?
+                .assert_assistant_text("已确认数据库配置为 PostgreSQL。")?;
+            final_step.finished().await?;
+
+            // Locate the exact user entry_id from the persisted session parts
+            // during the 5s idle window and script the background extraction reply.
+            let http = case.http().await;
+            let parts: Value = http
+                .get(&format!("/api/v1/sessions/{}/parts?limit=64", session.id()))
+                .await?
+                .require_success()?
+                .json()?;
+            let user_entry_id = parts["parts"]
+                .as_array()
+                .context("session parts")?
+                .iter()
+                .find(|part| part["role"] == "user")
+                .and_then(|part| part["part_id"].as_i64())
+                .with_context(|| format!("missing user part_id in parts: {parts}"))?;
+
+            let episode_json = json!({
+                "title": "PostgreSQL database migration",
+                "decisions": [{
+                    "text": "Use PostgreSQL for the project database.",
+                    "evidence": [user_entry_id]
+                }],
+                "outcomes": [],
+                "open_work": [],
+                "lessons": []
+            });
+            let is_maintenance = |request: &agena_testkit::ModelRequest| {
+                request.body["instructions"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("You maintain a concise historical episode"))
+            };
+            let maintenance = case
+                .model()
+                .expect(RequestMatch::new("memory maintenance", is_maintenance))
+                .reply(Reply::text(episode_json.to_string()))
+                .with_timeout(Duration::from_secs(30));
+            maintenance.finished().await?;
+
+            // Poll /api/v1/memories until the extracted episode lands on disk.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+            let mut found_episode = false;
+            while tokio::time::Instant::now() < deadline {
+                let memories: Vec<Value> = http
+                    .get("/api/v1/memories")
+                    .await?
+                    .require_success()?
+                    .json()?;
+                if memories.iter().any(|m| {
+                    m["metadata"]["kind"] == "episode"
+                        || m["name"]
+                            .as_str()
+                            .is_some_and(|n| n.contains("episode") || n.contains("postgresql"))
+                }) {
+                    found_episode = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+            ensure!(
+                found_episode,
+                "automatic maintenance did not persist an episode"
+            );
+
+            // Disable memory_enabled in assistant preferences and confirm a new turn
+            // does NOT invoke any background maintenance model call.
+            let assistant: Value = http
+                .get(&format!("/api/v1/sessions/{}/assistant", session.id()))
+                .await?
+                .require_success()?
+                .json()?;
+            let rev = assistant["profile"]["revision"]
+                .as_i64()
+                .context("assistant revision")?;
+            http.send_json(
+                Method::PUT,
+                &format!("/api/v1/sessions/{}/assistant", session.id()),
+                &json!({
+                    "request_key": "disable-memory-maintenance",
+                    "expected_revision": rev,
+                    "patch": {"memory_enabled": false}
+                }),
+            )
+            .await?
+            .require_success()?;
+
+            let second = user(&case).await?;
+            let second_reply = case
+                .model()
+                .expect(RequestMatch::user_text("关闭记忆后的普通对话"))
+                .reply(Reply::text("不会触发后台记忆提取。"));
+            second
+                .send("关闭记忆后的普通对话")
+                .await?
+                .wait_settled()
+                .await?
+                .assert_assistant_text("不会触发后台记忆提取。")?;
+            second_reply.finished().await?;
+
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            let maintenance_calls = case
+                .model()
+                .requests()
+                .into_iter()
+                .filter(|r| is_maintenance(r))
+                .count();
+            assert_eq!(
+                maintenance_calls, 1,
+                "disabled memory_enabled must not trigger a second maintenance call"
+            );
+            Ok(())
+        })
+        .await
+}

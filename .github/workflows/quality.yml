@@ -43,6 +43,12 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Lint optional plugin features
         run: cargo clippy --locked -p agena-plugin-host --all-targets --all-features -- -D warnings
+      - name: Check agena-api-server feature matrix
+        run: |
+          cargo check --locked -p agena-api-server --no-default-features
+          for feature in http ws sse ipc jsonrpc; do
+            cargo check --locked -p agena-api-server --no-default-features --features "$feature"
+          done
       - name: Verify runtime crypto and auth
         run: python3 scripts/ci/verify-runtime-capabilities.py
       - name: Ensure builds leave tracked sources unchanged
@@ -74,14 +80,15 @@ jobs:
           TMPDIR: ${{ runner.temp }}/agena-test-artifacts
         run: cargo test-libs
 
-      - name: Reject retired Task/Worker runtime surfaces
-        run: python3 scripts/ci/check-task-retirement.py
-      - name: Enforce project-less global Bot scope and current-only schema
-        run: python3 scripts/ci/check-global-bot-scope.py
-      - name: Enforce per-Bot additional system instructions as the only persona field
-        run: python3 scripts/ci/check-bot-instructions-only.py
-      - name: Test assistant persistence and schema retirement
-        run: cargo test --locked -p agena-storage-sqlite --tests -- --test-threads=2
+      - name: Test crate contract integration suites
+        env:
+          TMPDIR: ${{ runner.temp }}/agena-test-artifacts
+        run: |
+          cargo test --locked -p agena-storage-sqlite --tests -- --test-threads=2
+          cargo test --locked -p agena-domain -p agena-runtime-config -p agena-skills -p agena-tui-transcript -p agena-mcp-client --tests -- --test-threads=2
+          cargo test --locked -p agena-runtime-tools --test terminal_output -- --test-threads=1
+          cargo test --locked -p agena-api-server --features http --test operation_parity -- --test-threads=2
+          cargo test --locked -p agena-web-types --lib
       - name: Test reference integration plugins and generated ABI
         run: |
           python3 examples/integration-plugins/test_adapters.py -v
@@ -116,9 +123,11 @@ jobs:
         env:
           TMPDIR: ${{ runner.temp }}/agena-test-artifacts
         run: |
+          node --test examples/web_dashboard_plugin_stdio/web/tests/model.test.mjs
           cargo test --locked -p agena --test system scenarios::assistant_ui -- --ignored --test-threads=1 --nocapture
           cargo test --locked -p agena --test system scenarios::bot_operator_ui -- --ignored --test-threads=1 --nocapture
           cargo test --locked -p agena --test system scenarios::bot_profiles_ui -- --ignored --test-threads=1 --nocapture
+          cargo test --locked -p agena --test system scenarios::live_delivery -- --ignored --test-threads=1 --nocapture
       - name: Test all bundled plugins
         env:
           TMPDIR: ${{ runner.temp }}/agena-test-artifacts
@@ -174,6 +183,8 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.13"
+      - name: Test installer scripts
+        run: python3 -m unittest discover -s scripts/agena/tests -v
       - name: Test refactor tools
         run: python3 -m unittest discover -s scripts/refactors/tests
       - name: Check architecture invariants

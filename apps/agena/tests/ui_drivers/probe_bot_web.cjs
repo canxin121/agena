@@ -110,7 +110,7 @@ async function main() {
   assert(backend && ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(backend).hostname))
   const source = Number(process.env.BOT_PROJECT_SESSION)
   assert(Number.isSafeInteger(source) && source > 0)
-  const web = path.resolve(__dirname, '../../../packages/agena-web')
+  const web = path.resolve(__dirname, '../../../../packages/agena-web')
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'agena-bot-browser-'))
   const evidence = process.env.BOT_EVIDENCE || temporary
   await fs.mkdir(evidence, {recursive:true})

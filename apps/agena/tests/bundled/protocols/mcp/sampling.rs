@@ -319,10 +319,19 @@ async fn imported_mcp_sampling_supports_media_tools_and_include_context() -> Tes
                 .expect(RequestMatch::user_text(MEDIA_PROMPT))
                 .check(|request| {
                     let body = request.body.to_string();
-                    ensure!(body.contains(SHARED_CONTEXT_TURN), "missing includeContext: {body}");
-                    ensure!(body.contains("lookup_metric"), "missing tool declaration: {body}");
+                    ensure!(
+                        body.contains(SHARED_CONTEXT_TURN),
+                        "missing includeContext: {body}"
+                    );
+                    ensure!(
+                        body.contains("lookup_metric"),
+                        "missing tool declaration: {body}"
+                    );
                     ensure!(body.contains("tools_call"), "missing gateway tool: {body}");
-                    ensure!(body.contains("image/png"), "missing image attachment: {body}");
+                    ensure!(
+                        body.contains("image/png"),
+                        "missing image attachment: {body}"
+                    );
                     Ok(())
                 })
                 .reply(Reply::function_call(
@@ -341,7 +350,10 @@ async fn imported_mcp_sampling_supports_media_tools_and_include_context() -> Tes
                 .reply(Reply::text(FINAL_SUMMARY));
 
             let run = user
-                .start_tool("mcp.tools.call", json!({"server":NAME,"name":"sample_advanced"}))
+                .start_tool(
+                    "mcp.tools.call",
+                    json!({"server":NAME,"name":"sample_advanced"}),
+                )
                 .await?;
             approve_all(
                 &run,

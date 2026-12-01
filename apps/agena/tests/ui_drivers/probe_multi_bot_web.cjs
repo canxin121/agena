@@ -130,7 +130,7 @@ async function main() {
   const b = JSON.parse(process.env.BOT_PROFILE_B)
   assert(a.id !== b.id && a.local_session_id !== b.local_session_id)
   const source = Number(process.env.BOT_PROJECT_SESSION)
-  const web = path.resolve(__dirname, '../../../packages/agena-web')
+  const web = path.resolve(__dirname, '../../../../packages/agena-web')
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'agena-multi-bot-browser-'))
   const evidence = process.env.BOT_EVIDENCE || temporary
   await fs.mkdir(evidence, {recursive:true})

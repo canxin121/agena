@@ -332,10 +332,8 @@ pub trait SessionExecutionCommandService: Send + Sync {
     async fn session_team(
         &self,
         _session: i64,
-    ) -> Result<
-        Option<agena_domain::agent_teams::AgentTeamSnapshot>,
-        SessionExecutionCommandError,
-    > {
+    ) -> Result<Option<agena_domain::agent_teams::AgentTeamSnapshot>, SessionExecutionCommandError>
+    {
         Ok(None)
     }
 
@@ -343,10 +341,8 @@ pub trait SessionExecutionCommandService: Send + Sync {
         &self,
         _session: i64,
         _request: agena_domain::agent_teams::AgentTeamShutdownHttpRequest,
-    ) -> Result<
-        Option<agena_domain::agent_teams::AgentTeamSnapshot>,
-        SessionExecutionCommandError,
-    > {
+    ) -> Result<Option<agena_domain::agent_teams::AgentTeamSnapshot>, SessionExecutionCommandError>
+    {
         Ok(None)
     }
 
@@ -354,7 +350,8 @@ pub trait SessionExecutionCommandService: Send + Sync {
         &self,
         _session: i64,
         _target: String,
-    ) -> Result<agena_domain::agent_teams::AgentTeamWorktreeDiff, SessionExecutionCommandError> {
+    ) -> Result<agena_domain::agent_teams::AgentTeamWorktreeDiff, SessionExecutionCommandError>
+    {
         Err(SessionExecutionCommandError::from_failure(
             crate::service_failure::unexpected_service_failure(
                 "session.team.worktree.unavailable",

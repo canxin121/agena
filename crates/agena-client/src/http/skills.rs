@@ -43,8 +43,11 @@ impl AgenaClient {
 
     pub async fn list_session_skills(&self, session_id: i64) -> Result<SkillCatalog, ClientError> {
         let mut url = self.endpoint("/api/v1/skills");
-        url.query_pairs_mut().append_pair("session_id", &session_id.to_string());
-        let response = self.send_request(reqwest::Method::GET, url, None, None).await?;
+        url.query_pairs_mut()
+            .append_pair("session_id", &session_id.to_string());
+        let response = self
+            .send_request(reqwest::Method::GET, url, None, None)
+            .await?;
         self.parse_json(response).await
     }
 

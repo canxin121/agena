@@ -83,7 +83,7 @@ impl Transcript {
 
     pub(super) fn begin_turn_command(&mut self, command: Option<String>) {
         self.routed_command = command;
-        self.pre_turn_context = self.state.context.clone();
+        self.pre_turn_context = self.state.context;
         self.pre_turn_options = self.state.options.clone();
         self.pre_turn_plans = self.state.plans.clone();
         self.emitted_visible_output = false;
@@ -471,11 +471,8 @@ impl Transcript {
             .session_id
             .as_deref()
             .map(|id| self.child_label(id).unwrap_or(id).to_owned());
-        let part = build_external_agent_notice_part(
-            turn.agent.label(),
-            child_label.as_deref(),
-            notice,
-        );
+        let part =
+            build_external_agent_notice_part(turn.agent.label(), child_label.as_deref(), notice);
         let encoded = serde_json::to_string(&part)?;
         let command = RequestId::new();
         persist(|| turn.attempt.notice(command, encoded.clone()))
@@ -1455,7 +1452,10 @@ mod tests {
         };
         let part = build_external_agent_notice_part("Antigravity", Some("Worker"), &notice);
         assert_eq!(part.kind, "external_agent_warning");
-        assert_eq!(part.title.as_deref(), Some("Worker · Context nearing limit"));
+        assert_eq!(
+            part.title.as_deref(),
+            Some("Worker · Context nearing limit")
+        );
         assert_eq!(part.summary, "First summary line");
         assert_eq!(
             part.detail.as_deref(),

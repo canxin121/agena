@@ -806,4 +806,17 @@ mod public_root_identity_tests {
             assert!(names.contains(name), "missing named Bot contract: {name}");
         }
     }
+
+    #[test]
+    fn committed_agena_state_ts_matches_generated_module() {
+        let generated = super::module_source_result().expect("valid public schemas");
+        let committed_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/agena-web/src/generated/agenaState.ts");
+        let committed = std::fs::read_to_string(&committed_path)
+            .expect("packages/agena-web/src/generated/agenaState.ts must exist");
+        assert!(
+            committed == generated,
+            "packages/agena-web/src/generated/agenaState.ts is out of sync; regenerate with: cargo run -p agena-web-types > packages/agena-web/src/generated/agenaState.ts"
+        );
+    }
 }

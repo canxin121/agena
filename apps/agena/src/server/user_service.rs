@@ -330,7 +330,10 @@ fn write_private_file(path: &Path, contents: &[u8]) -> Result<()> {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn service_path_env() -> Option<String> {
-    build_service_path(std::env::var_os("PATH").as_deref(), home_dir().ok().as_deref())
+    build_service_path(
+        std::env::var_os("PATH").as_deref(),
+        home_dir().ok().as_deref(),
+    )
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -888,7 +891,10 @@ mod tests {
         assert!(entries.contains(&local_bin));
         assert!(entries.contains(&bun_bin));
         assert_eq!(
-            entries.iter().filter(|p| *p == &PathBuf::from("/custom/first")).count(),
+            entries
+                .iter()
+                .filter(|p| *p == &PathBuf::from("/custom/first"))
+                .count(),
             1
         );
     }
@@ -905,7 +911,9 @@ mod tests {
         .unwrap();
         assert!(unit.contains("Environment=\"PATH=/home/user/.local/bin:/usr/bin\"\n"));
         assert!(unit.contains("Environment=\"AGENA_SERVER_PASSWORD=secret\"\n"));
-        assert!(unit.contains("ExecStart=\"/home/user/.local/share/agena/bin/agena\" \"server\"\n"));
+        assert!(
+            unit.contains("ExecStart=\"/home/user/.local/share/agena/bin/agena\" \"server\"\n")
+        );
     }
 
     #[cfg(target_os = "linux")]

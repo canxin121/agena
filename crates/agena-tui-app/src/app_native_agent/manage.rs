@@ -197,10 +197,7 @@ impl App {
                     if provider.supported.is_empty() {
                         format!("{header}: {target}")
                     } else {
-                        format!(
-                            "{header} [{}]: {target}",
-                            provider.supported.join(", ")
-                        )
+                        format!("{header} [{}]: {target}", provider.supported.join(", "))
                     }
                 })
                 .collect::<Vec<_>>()
@@ -438,7 +435,10 @@ impl App {
             .map(|status| status.accounts.as_slice())
             .filter(|accounts| !accounts.is_empty())
             .unwrap_or(auth.accounts.as_slice());
-        for account in accounts.iter().filter(|account| account.active || live.is_some()) {
+        for account in accounts
+            .iter()
+            .filter(|account| account.active || live.is_some())
+        {
             let line = [
                 Some(account.label.as_str()),
                 account.name.as_deref(),

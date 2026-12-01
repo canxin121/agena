@@ -99,17 +99,18 @@ impl AcpClient {
             )
         });
         let session_caps = client.capabilities;
-        let result = result.map(|(index, archive, batch_get, watch)| {
-            ExternalAgentIndexCapabilities {
-                index,
-                archive,
-                batch_get,
-                watch,
-                title: session_caps.is_some_and(|caps| caps.lifecycle.title),
-                delete: session_caps.is_some_and(|caps| caps.delete),
-                fork: session_caps.is_some_and(|caps| caps.lifecycle.fork),
-            }
-        });
+        let result =
+            result.map(
+                |(index, archive, batch_get, watch)| ExternalAgentIndexCapabilities {
+                    index,
+                    archive,
+                    batch_get,
+                    watch,
+                    title: session_caps.is_some_and(|caps| caps.lifecycle.title),
+                    delete: session_caps.is_some_and(|caps| caps.delete),
+                    fork: session_caps.is_some_and(|caps| caps.lifecycle.fork),
+                },
+            );
         match result {
             Ok(capabilities) if capabilities.index => Ok(Some((client, capabilities))),
             result => {

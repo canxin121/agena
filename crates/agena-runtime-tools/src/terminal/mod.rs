@@ -103,8 +103,12 @@ impl TerminalWaitHandle {
         include_screen: bool,
         waited_ms: u64,
     ) -> TerminalWaitSnapshot {
-        self.state
-            .collect_wait_snapshot(requested_wake, max_output_bytes, include_screen, waited_ms)
+        self.state.collect_wait_snapshot(
+            requested_wake,
+            max_output_bytes,
+            include_screen,
+            waited_ms,
+        )
     }
 }
 

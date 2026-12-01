@@ -8,8 +8,9 @@ use std::{
 };
 
 use agena_domain::mcp_app_tools::{
-    MCP_APP_TOOL_MESSAGE_LIMIT, McpAppPrompt, McpAppToolCall, McpAppToolCalls, McpAppToolDefinition,
-    McpAppToolReply, McpAppToolRequest, McpAppToolResult, McpAppViewBinding, McpAppViewScope,
+    MCP_APP_TOOL_MESSAGE_LIMIT, McpAppPrompt, McpAppToolCall, McpAppToolCalls,
+    McpAppToolDefinition, McpAppToolReply, McpAppToolRequest, McpAppToolResult, McpAppViewBinding,
+    McpAppViewScope,
 };
 use agena_mcp_client::McpElicitationHandler;
 use agena_plugin_host::sdk::schema_validation::CompiledSchema;
@@ -285,9 +286,15 @@ impl McpAppViews {
     ) -> Result<McpAppViewOperation, McpAppViewError> {
         let view = self.get(&scope.binding, scope.view)?;
         drop(view.live_state()?);
-        let permit = view.guest_requests.clone().try_acquire_owned()
+        let permit = view
+            .guest_requests
+            .clone()
+            .try_acquire_owned()
             .map_err(|_| McpAppViewError::Capacity)?;
-        Ok(McpAppViewOperation { view, _permit: permit })
+        Ok(McpAppViewOperation {
+            view,
+            _permit: permit,
+        })
     }
 
     pub(crate) fn view_cancellation(
@@ -299,10 +306,7 @@ impl McpAppViews {
         Ok(view.closed.clone())
     }
 
-    pub(crate) fn view_name(
-        &self,
-        scope: &McpAppViewScope,
-    ) -> Result<String, McpAppViewError> {
+    pub(crate) fn view_name(&self, scope: &McpAppViewScope) -> Result<String, McpAppViewError> {
         let view = self.get(&scope.binding, scope.view)?;
         drop(view.live_state()?);
         Ok(view.name.clone())
@@ -316,12 +320,14 @@ impl McpAppViews {
     ) -> Result<Option<String>, McpAppViewError> {
         bounded_message(&prompt)?;
         let view = self.get(&scope.binding, scope.view)?;
-        let reply = view.request(
-            McpAppToolRequest::Prompt { prompt },
-            Instant::now() + APP_REQUEST_TIMEOUT,
-            cancellation,
-            None,
-        ).await?;
+        let reply = view
+            .request(
+                McpAppToolRequest::Prompt { prompt },
+                Instant::now() + APP_REQUEST_TIMEOUT,
+                cancellation,
+                None,
+            )
+            .await?;
         match reply {
             ViewResponse::Frame(McpAppToolReply::Input { answer }) => Ok(answer),
             _ => Err(McpAppViewError::InvalidResult),
@@ -393,7 +399,9 @@ impl McpAppViews {
         };
         match (&pending.call.request, &reply) {
             (McpAppToolRequest::Prompt { prompt }, McpAppToolReply::Input { answer })
-                if answer.as_ref().is_none_or(|answer| valid_prompt_answer(prompt, answer)) => {}
+                if answer
+                    .as_ref()
+                    .is_none_or(|answer| valid_prompt_answer(prompt, answer)) => {}
             (McpAppToolRequest::Prompt { .. }, _) | (_, McpAppToolReply::Input { .. }) => {
                 return Err(McpAppViewError::Invalid("Invalid MCP App answer.".into()));
             }
@@ -611,7 +619,11 @@ impl McpAppViews {
 fn valid_prompt_answer(prompt: &McpAppPrompt, answer: &str) -> bool {
     !answer.trim().is_empty()
         && (prompt.question.custom_option_index().is_some()
-            || prompt.question.options.iter().any(|option| option.label == answer))
+            || prompt
+                .question
+                .options
+                .iter()
+                .any(|option| option.label == answer))
 }
 
 impl Registry {

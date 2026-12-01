@@ -4970,7 +4970,11 @@ mod tests {
     #[tokio::test]
     async fn revoke_refresh_token_family_reports_whether_state_changed() {
         let oauth = test_oauth_state();
-        assert!(!oauth.revoke_refresh_token_family("unknown-token", None).await);
+        assert!(
+            !oauth
+                .revoke_refresh_token_family("unknown-token", None)
+                .await
+        );
         let issued = oauth
             .issue_tokens(
                 TEST_CLIENT,
@@ -4981,7 +4985,15 @@ mod tests {
             )
             .unwrap();
         let rt = issued.refresh_token.as_deref().unwrap();
-        assert!(oauth.revoke_refresh_token_family(rt, Some(TEST_CLIENT)).await);
-        assert!(!oauth.revoke_refresh_token_family(rt, Some(TEST_CLIENT)).await);
+        assert!(
+            oauth
+                .revoke_refresh_token_family(rt, Some(TEST_CLIENT))
+                .await
+        );
+        assert!(
+            !oauth
+                .revoke_refresh_token_family(rt, Some(TEST_CLIENT))
+                .await
+        );
     }
 }

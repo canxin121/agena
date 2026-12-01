@@ -197,3 +197,78 @@ async fn ordinary_byte_checkpoint_does_not_publish_control_changes() {
         .unwrap();
     runtime.ports.clone().shutdown().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tool_handle_wait_for_queued_user_input_wakes_on_steer() {
+    let runtime = open_kernel_runtime("sqlite::memory:").await.unwrap();
+    let workspace = runtime.workspaces.ensure_id("/steer-wait").await.unwrap();
+    let kernel = runtime.ports;
+    let session = kernel
+        .sessions
+        .create(RequestId::new(), workspace, "steer wait".into())
+        .await
+        .unwrap()
+        .value
+        .id;
+    let first_exec = kernel
+        .sessions
+        .send(
+            RequestId::new(),
+            session,
+            ComposerDocument(vec![ComposerNode::Text {
+                text: "start long job".into(),
+            }]),
+        )
+        .await
+        .unwrap()
+        .value;
+    let attempt = kernel
+        .executor
+        .claim(RequestId::new(), session, first_exec.id)
+        .await
+        .unwrap()
+        .value;
+    let round = attempt
+        .begin_current_round(RequestId::new())
+        .await
+        .unwrap()
+        .value;
+    let tool = round
+        .begin_tool(
+            RequestId::new(),
+            ToolStart {
+                call_id: "wait-1".into(),
+                name: "shell.wait".into(),
+                input: serde_json::json!({"process_id": "proc_1"}),
+            },
+        )
+        .await
+        .unwrap()
+        .value;
+
+    let waiter = tokio::spawn(async move { tool.wait_for_queued_user_input().await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        !waiter.is_finished(),
+        "waiter should block before user steer"
+    );
+
+    kernel
+        .sessions
+        .send(
+            RequestId::new(),
+            session,
+            ComposerDocument(vec![ComposerNode::Text {
+                text: "actually stop and check something else".into(),
+            }]),
+        )
+        .await
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(3), waiter)
+        .await
+        .expect("waiter should wake immediately on queued user input")
+        .unwrap()
+        .unwrap();
+    kernel.shutdown().await.unwrap();
+}

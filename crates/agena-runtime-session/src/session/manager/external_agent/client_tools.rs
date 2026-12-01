@@ -453,22 +453,34 @@ mod tests {
 
     #[test]
     fn terminal_command_rejects_dangerous_env_non_array_args_and_nul_bytes() {
-        assert!(terminal_command(&json!({
-            "command": "echo",
-            "args": "not-an-array"
-        }))
-        .is_err());
-        assert!(terminal_command(&json!({
-            "command": "echo",
-            "env": {"FOO": "bar"}
-        }))
-        .is_err());
-        assert!(terminal_command(&json!({
-            "command": "echo",
-            "args": ["ok\0bad"]
-        }))
-        .is_err());
-        for blocked in ["PATH", "LD_PRELOAD", "NODE_OPTIONS", "AGENA_DATA_DIR", "HTTP_PROXY"] {
+        assert!(
+            terminal_command(&json!({
+                "command": "echo",
+                "args": "not-an-array"
+            }))
+            .is_err()
+        );
+        assert!(
+            terminal_command(&json!({
+                "command": "echo",
+                "env": {"FOO": "bar"}
+            }))
+            .is_err()
+        );
+        assert!(
+            terminal_command(&json!({
+                "command": "echo",
+                "args": ["ok\0bad"]
+            }))
+            .is_err()
+        );
+        for blocked in [
+            "PATH",
+            "LD_PRELOAD",
+            "NODE_OPTIONS",
+            "AGENA_DATA_DIR",
+            "HTTP_PROXY",
+        ] {
             assert!(
                 terminal_command(&json!({
                     "command": "echo",

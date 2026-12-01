@@ -1121,9 +1121,7 @@ pub struct AgentTeamTaskDraft {
     pub blocked_by: Vec<String>,
 }
 
-#[derive(
-    Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
-)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[input(trim("name"), non_empty("name"))]
 #[serde(deny_unknown_fields)]
 pub struct AgentTeamCreateRequest {
@@ -1147,9 +1145,7 @@ pub struct AgentTeamStatusRequest {
     pub include_tasks: bool,
 }
 
-#[derive(
-    Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
-)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[input(
     trim("name", "prompt"),
     non_empty("name", "prompt"),
@@ -1188,9 +1184,7 @@ pub struct AgentTeamSpawnRequest {
     pub max_cost_microusd: Option<u64>,
 }
 
-#[derive(
-    Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
-)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[input(trim("task_id", "assignee"), non_empty("task_id", "assignee"))]
 #[serde(deny_unknown_fields)]
 pub struct AgentTeamAssignRequest {
@@ -1238,9 +1232,7 @@ pub struct AgentTeamTaskClaimRequest {
     pub task_id: Option<String>,
 }
 
-#[derive(
-    Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
-)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[input(trim("task_id"), non_empty("task_id"))]
 #[serde(deny_unknown_fields)]
 pub struct AgentTeamTaskUpdateRequest {
@@ -1275,9 +1267,7 @@ pub struct AgentTeamTaskUpdateRequest {
     pub notify_lead: bool,
 }
 
-#[derive(
-    Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
-)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[input(trim("to", "message"), non_empty("to", "message"))]
 #[serde(deny_unknown_fields)]
 pub struct AgentTeamMessageRequest {
@@ -1290,9 +1280,7 @@ pub struct AgentTeamMessageRequest {
     pub wake: bool,
 }
 
-#[derive(
-    Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
-)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[input(trim("message"), non_empty("message"))]
 #[serde(deny_unknown_fields)]
 pub struct AgentTeamBroadcastRequest {
@@ -1322,9 +1310,7 @@ pub struct AgentTeamShutdownRequest {
     pub summary: Option<String>,
 }
 
-#[derive(
-    Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
-)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[input(trim("target"), non_empty("target"))]
 #[serde(deny_unknown_fields)]
 pub struct AgentTeamWorktreeDiffRequest {
@@ -1332,9 +1318,7 @@ pub struct AgentTeamWorktreeDiffRequest {
     pub target: String,
 }
 
-#[derive(
-    Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
-)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[input(trim("target"), non_empty("target"))]
 #[serde(deny_unknown_fields)]
 pub struct AgentTeamWorktreeIntegrateRequest {
@@ -1348,9 +1332,7 @@ pub struct AgentTeamWorktreeIntegrateRequest {
     pub cleanup_after: bool,
 }
 
-#[derive(
-    Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
-)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[input(trim("target"), non_empty("target"))]
 #[serde(deny_unknown_fields)]
 pub struct AgentTeamWorktreeDiscardRequest {

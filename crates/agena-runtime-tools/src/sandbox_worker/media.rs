@@ -231,7 +231,11 @@ mod tests {
             ..Default::default()
         };
         let input = PathBuf::from("/workspace/media.png");
-        let narrowed = media_policy(&original, &[input.clone()], Path::new("/private/worker"));
+        let narrowed = media_policy(
+            &original,
+            std::slice::from_ref(&input),
+            Path::new("/private/worker"),
+        );
         assert_eq!(narrowed.readonly_paths, vec![input]);
         assert_eq!(
             narrowed.readwrite_paths,

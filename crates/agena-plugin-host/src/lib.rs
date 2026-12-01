@@ -45,10 +45,6 @@ pub use activation::{
     plugin_activation_epochs,
 };
 pub use agena_plugin_sdk as sdk;
-pub use secret_settings::{
-    PLUGIN_SECRETS_NAMESPACE, STORED_SENSITIVE_SENTINEL, is_sentinel_value,
-    plugin_secret_full_key, plugin_settings_secret_name,
-};
 pub use config::{
     ConfiguredPlugin, HttpAuth, PluginActivationConfig, PluginHostConfig, PluginPackage,
     PluginPolicyConfig, PluginSignature, PluginsConfig, RestartPolicy, TimeoutsConfig,
@@ -84,6 +80,10 @@ pub use host::{
 #[cfg(feature = "signing")]
 pub use loader::{verify_sha256, verify_signature, verify_signature_bytes};
 pub use logs::{PluginLogRecord, PluginLogStore};
+pub use secret_settings::{
+    PLUGIN_SECRETS_NAMESPACE, STORED_SENSITIVE_SENTINEL, is_sentinel_value, plugin_secret_full_key,
+    plugin_settings_secret_name,
+};
 
 pub use profiles::{
     PluginProfile, PluginProfileAction, PluginProfileChange, PluginProfileEntry,

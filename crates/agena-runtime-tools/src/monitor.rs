@@ -1818,3 +1818,77 @@ fn build_command(command: &str) -> Command {
         cmd
     }
 }
+
+#[cfg(all(test, unix))]
+mod waiter_replay_tests {
+    use super::*;
+    use crate::{MonitorStartParams, TerminalOwner};
+    use std::sync::atomic::AtomicUsize;
+
+    #[derive(Debug, Default)]
+    struct RecordingListener {
+        notify_count: AtomicUsize,
+    }
+
+    impl MonitorListener for RecordingListener {
+        fn on_finished(&self, summary: &ProcessSummary) {
+            self.on_finished_with_notification(summary, true);
+        }
+
+        fn on_finished_with_notification(&self, _summary: &ProcessSummary, notify: bool) {
+            if notify {
+                self.notify_count.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_waiter_replays_suppressed_completion_notification() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = Arc::new(RecordingListener::default());
+        let registry = MonitorRegistry::from_handle(tokio::runtime::Handle::current())
+            .with_monitor_listener(listener.clone());
+        let pid = registry
+            .start(MonitorStartParams {
+                output: None,
+                argv: None,
+                owner: Some(TerminalOwner {
+                    workspace: dir.path().to_path_buf(),
+                    session_id: Some(1),
+                }),
+                process_id: None,
+                command: "sleep 0.1; echo hello_after_cancel".to_owned(),
+                description: "cancelled waiter replay".to_owned(),
+                workdir: dir.path().to_path_buf(),
+                timeout_ms: Some(20_000),
+                persistent: false,
+                monitored: false,
+                watch: None,
+                include_pattern: None,
+                success_pattern: None,
+                failure_pattern: None,
+                quiet_period_ms: None,
+                max_buffered_lines: None,
+                capture_stderr: true,
+                env: std::env::vars().collect(),
+            })
+            .unwrap()
+            .summary
+            .process_id;
+
+        let mut handle = registry.wait_handle(&pid).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), handle.wait_exited())
+            .await
+            .expect("process should exit");
+        assert_eq!(listener.notify_count.load(Ordering::SeqCst), 0);
+
+        drop(handle);
+        assert_eq!(listener.notify_count.load(Ordering::SeqCst), 1);
+
+        let tail = registry.recent_output_tail(&pid, 2048).unwrap_or_default();
+        assert!(
+            tail.contains("hello_after_cancel"),
+            "expected recent_output_tail to contain output, got: {tail}"
+        );
+    }
+}

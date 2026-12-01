@@ -16,10 +16,10 @@ const MAX_PATTERN_BYTES: usize = 256;
 
 impl ExternalTurn {
     pub(super) async fn interaction_agent_label(&self, params: &Value) -> String {
-        if let Some(session) = params["sessionId"].as_str() {
-            if let Some(child) = self.native_child_label(session).await {
-                return format!("{} · {child}", self.agent.label());
-            }
+        if let Some(session) = params["sessionId"].as_str()
+            && let Some(child) = self.native_child_label(session).await
+        {
+            return format!("{} · {child}", self.agent.label());
         }
         self.agent.label().to_owned()
     }
@@ -616,9 +616,7 @@ fn has_nested_quantifier(pattern: &str) -> bool {
             }
             ')' => {
                 closed_quantified = stack.pop().unwrap_or(false);
-                if closed_quantified
-                    && let Some(parent) = stack.last_mut()
-                {
+                if closed_quantified && let Some(parent) = stack.last_mut() {
                     *parent = true;
                 }
             }
@@ -649,7 +647,9 @@ mod tests {
         assert!(has_nested_quantifier("(a*)*"));
         assert!(has_nested_quantifier("([a-z]+){2,5}"));
         assert!(has_nested_quantifier("((a|aa)+)+"));
-        assert!(!has_nested_quantifier("^[a-z0-9._-]+@[a-z0-9.-]+\\.[a-z]{2,}$"));
+        assert!(!has_nested_quantifier(
+            "^[a-z0-9._-]+@[a-z0-9.-]+\\.[a-z]{2,}$"
+        ));
         assert!(!has_nested_quantifier("^v\\d+\\.\\d+\\.\\d+$"));
         assert!(!has_nested_quantifier("[a+]+"));
     }

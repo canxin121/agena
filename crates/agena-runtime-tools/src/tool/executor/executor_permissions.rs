@@ -975,7 +975,11 @@ mod session_role_tests {
             tool("agena.agent", "cancel", vec![ToolTag::Agent]),
             tool("agena.agent", "message", vec![ToolTag::Agent]),
             tool("agena.agent", "wait", vec![ToolTag::Agent]),
-            tool("agena.team", "status", vec![ToolTag::Agent, ToolTag::ReadOnly]),
+            tool(
+                "agena.team",
+                "status",
+                vec![ToolTag::Agent, ToolTag::ReadOnly],
+            ),
             tool("agena.team", "task_create", vec![ToolTag::Agent]),
             tool("agena.team", "task_claim", vec![ToolTag::Agent]),
             tool("agena.team", "task_update", vec![ToolTag::Agent]),

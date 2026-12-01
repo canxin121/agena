@@ -473,8 +473,15 @@ impl McpOAuthSessionManager {
         binding_revision: String,
         registration: McpOAuthRegistration,
     ) -> McpResult<McpOAuthDeviceStart> {
-        self.begin_device_internal(server, endpoint, scopes, binding_revision, registration, None)
-            .await
+        self.begin_device_internal(
+            server,
+            endpoint,
+            scopes,
+            binding_revision,
+            registration,
+            None,
+        )
+        .await
     }
 
     pub async fn begin_device_authorized(
@@ -815,12 +822,14 @@ impl McpOAuthSessionManager {
             let granted_scopes = object
                 .get("scope")
                 .and_then(serde_json::Value::as_str)
-                .map(|raw| raw.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
+                .map(|raw| {
+                    raw.split_whitespace()
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                })
                 .unwrap_or_default();
-            let token_response: OAuthTokenResponse =
-                serde_json::from_value(value).map_err(|_| {
-                    McpError::Auth("Could not decode the OAuth token response.".into())
-                })?;
+            let token_response: OAuthTokenResponse = serde_json::from_value(value)
+                .map_err(|_| McpError::Auth("Could not decode the OAuth token response.".into()))?;
             let now_secs = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
@@ -839,7 +848,9 @@ impl McpOAuthSessionManager {
                     .with_issuer(issuer),
                 )
                 .await
-                .map_err(|_| McpError::Auth("Could not persist the MCP OAuth credential.".into()))?;
+                .map_err(|_| {
+                    McpError::Auth("Could not persist the MCP OAuth credential.".into())
+                })?;
             self.pending_device.lock().await.remove(flow_id);
             return Ok(McpOAuthDevicePollOutcome {
                 status: McpOAuthDevicePollStatus::Authorized,
@@ -1199,9 +1210,9 @@ async fn discover_device_metadata(
         let base_path = base.path().trim_matches('/');
         let mut metadata_urls = Vec::new();
         if !base_path.is_empty() {
-            if let Ok(url) =
-                base_origin.join(&format!("/.well-known/oauth-authorization-server/{base_path}"))
-            {
+            if let Ok(url) = base_origin.join(&format!(
+                "/.well-known/oauth-authorization-server/{base_path}"
+            )) {
                 metadata_urls.push(url);
             }
             if let Ok(url) =

@@ -197,7 +197,7 @@ pub(super) async fn fetch(
                     "search redirect limit exceeded".into(),
                 ));
             }
-            if matches!(response.status().as_u16(), 301 | 302 | 303) {
+            if matches!(response.status().as_u16(), 301..=303) {
                 next.form = None;
             }
             next.url = target;

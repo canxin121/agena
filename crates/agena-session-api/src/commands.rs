@@ -13,6 +13,7 @@ use agena_domain::{ComposerDocument, ExecutionId};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 /// A validated command sent to the runtime, expressed as typed parameters.
+#[allow(clippy::large_enum_variant)]
 pub enum Command {
     /// Product operations shared by HTTP and plugin callers.
     Business(crate::business::BusinessCommand),

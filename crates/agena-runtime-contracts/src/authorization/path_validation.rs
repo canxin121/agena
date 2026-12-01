@@ -140,6 +140,180 @@ pub fn validate_permission_config_for_workspace(
     Ok(())
 }
 
+struct ResolvedRule {
+    source: String,
+    mode: PathPermissionMode,
+    identity: PathBuf,
+    expanded: PathBuf,
+}
+
+fn invalid(pattern: &str, reason: impl Into<String>) -> PermissionConfigError {
+    PermissionConfigError::InvalidPathRule {
+        pattern: pattern.into(),
+        reason: reason.into(),
+    }
+}
+
+fn expand_path(
+    pattern: &str,
+    workspace: Option<&Path>,
+) -> Result<Vec<PathBuf>, PermissionConfigError> {
+    for alias in ["workspace", "state", "home", "tmp"] {
+        let prefix = format!("<{alias}>");
+        let Some(suffix) = pattern.strip_prefix(&prefix) else {
+            continue;
+        };
+        let suffix = suffix.trim_start_matches('/');
+        let roots = match alias {
+            "workspace" => vec![
+                workspace
+                    .ok_or_else(|| {
+                        invalid(
+                            pattern,
+                            "a concrete owning workspace is required to resolve <workspace>",
+                        )
+                    })?
+                    .to_path_buf(),
+            ],
+            "state" => vec![
+                agena_storage_layout::StorageLayout::current().workspace_dir(
+                    workspace.ok_or_else(|| {
+                        invalid(
+                            pattern,
+                            "a concrete owning workspace is required to resolve <state>",
+                        )
+                    })?,
+                ),
+            ],
+            "home" => vec![crate::permission::home_dir().ok_or_else(|| {
+                invalid(
+                    pattern,
+                    "the current user's home directory cannot be resolved",
+                )
+            })?],
+            "tmp" => crate::permission::temp_roots(),
+            _ => unreachable!(),
+        };
+        let mut paths = Vec::new();
+        for root in roots {
+            // Alias roots have one captured identity. This also handles the
+            // platform's /tmp -> /private/tmp and relocated home directories.
+            let root = canonical_resource_path(&root).map_err(|reason| invalid(pattern, reason))?;
+            let path = if suffix.is_empty() {
+                root
+            } else {
+                root.join(suffix)
+            };
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+        return Ok(paths);
+    }
+    let path = PathBuf::from(pattern);
+    if !path.is_absolute() {
+        return Err(invalid(
+            pattern,
+            "the path is not absolute on this host; use a supported path alias or a local absolute path",
+        ));
+    }
+    Ok(vec![path])
+}
+
+/// Resolve every existing ancestor and retain a missing tail. Errors other
+/// than NotFound are not treated as missing permissions or ignored resources.
+pub(crate) fn canonical_resource_path(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err(format!("{} must be an absolute path", path.display()));
+    }
+    let mut probe = path.to_path_buf();
+    let mut pending: Vec<OsString> = Vec::new();
+    loop {
+        match std::fs::symlink_metadata(&probe) {
+            Ok(_) => {
+                let mut resolved = std::fs::canonicalize(&probe)
+                    .map_err(|error| format!("cannot resolve {}: {error}", probe.display()))?;
+                if !pending.is_empty()
+                    && !std::fs::metadata(&resolved)
+                        .map_err(|error| format!("cannot inspect {}: {error}", resolved.display()))?
+                        .is_dir()
+                {
+                    return Err(format!(
+                        "{} is a file, not a parent directory",
+                        resolved.display()
+                    ));
+                }
+                for component in pending.iter().rev() {
+                    resolved.push(component);
+                }
+                return Ok(resolved);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let leaf = probe
+                    .file_name()
+                    .ok_or_else(|| {
+                        format!("no existing filesystem ancestor for {}", path.display())
+                    })?
+                    .to_owned();
+                if !probe.pop() {
+                    return Err(format!(
+                        "no existing filesystem ancestor for {}",
+                        path.display()
+                    ));
+                }
+                pending.push(leaf);
+            }
+            Err(error) => return Err(format!("cannot inspect {}: {error}", probe.display())),
+        }
+    }
+}
+
+fn same_path_spelling(left: &Path, right: &Path) -> bool {
+    crate::permission::path_identity::equal(left, right)
+}
+
+fn path_within(path: &Path, root: &Path) -> bool {
+    crate::permission::path_identity::within(path, root)
+}
+
+pub(crate) fn same_existing_file(left: &Path, right: &Path) -> Result<bool, String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let inspect = |path: &Path| match std::fs::metadata(path) {
+            Ok(metadata) => Ok(Some((metadata.dev(), metadata.ino()))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("cannot inspect {}: {error}", path.display())),
+        };
+        let left = inspect(left)?;
+        let right = inspect(right)?;
+        Ok(left.is_some() && left == right)
+    }
+    #[cfg(windows)]
+    {
+        use mxc_sdk::mxc_common::filesystem_object::{
+            ExistingObjectComparison, compare_existing_filesystem_objects,
+        };
+
+        // Match MXC's volume + 128-bit FileIdInfo identity, including hard links
+        // and ReFS. A missing output is Different; an uninspectable object must
+        // not be assumed distinct from a resource with conflicting permissions.
+        match compare_existing_filesystem_objects(left, right) {
+            ExistingObjectComparison::Same => Ok(true),
+            ExistingObjectComparison::Different => Ok(false),
+            ExistingObjectComparison::Unknown => Err(format!(
+                "cannot determine filesystem identity for {} and {}; check access to these resources and try again",
+                left.display(),
+                right.display(),
+            )),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        Ok(same_path_spelling(left, right))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,179 +584,5 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("use its real path"), "{error}");
-    }
-}
-
-struct ResolvedRule {
-    source: String,
-    mode: PathPermissionMode,
-    identity: PathBuf,
-    expanded: PathBuf,
-}
-
-fn invalid(pattern: &str, reason: impl Into<String>) -> PermissionConfigError {
-    PermissionConfigError::InvalidPathRule {
-        pattern: pattern.into(),
-        reason: reason.into(),
-    }
-}
-
-fn expand_path(
-    pattern: &str,
-    workspace: Option<&Path>,
-) -> Result<Vec<PathBuf>, PermissionConfigError> {
-    for alias in ["workspace", "state", "home", "tmp"] {
-        let prefix = format!("<{alias}>");
-        let Some(suffix) = pattern.strip_prefix(&prefix) else {
-            continue;
-        };
-        let suffix = suffix.trim_start_matches('/');
-        let roots = match alias {
-            "workspace" => vec![
-                workspace
-                    .ok_or_else(|| {
-                        invalid(
-                            pattern,
-                            "a concrete owning workspace is required to resolve <workspace>",
-                        )
-                    })?
-                    .to_path_buf(),
-            ],
-            "state" => vec![
-                agena_storage_layout::StorageLayout::current().workspace_dir(
-                    workspace.ok_or_else(|| {
-                        invalid(
-                            pattern,
-                            "a concrete owning workspace is required to resolve <state>",
-                        )
-                    })?,
-                ),
-            ],
-            "home" => vec![crate::permission::home_dir().ok_or_else(|| {
-                invalid(
-                    pattern,
-                    "the current user's home directory cannot be resolved",
-                )
-            })?],
-            "tmp" => crate::permission::temp_roots(),
-            _ => unreachable!(),
-        };
-        let mut paths = Vec::new();
-        for root in roots {
-            // Alias roots have one captured identity. This also handles the
-            // platform's /tmp -> /private/tmp and relocated home directories.
-            let root = canonical_resource_path(&root).map_err(|reason| invalid(pattern, reason))?;
-            let path = if suffix.is_empty() {
-                root
-            } else {
-                root.join(suffix)
-            };
-            if !paths.contains(&path) {
-                paths.push(path);
-            }
-        }
-        return Ok(paths);
-    }
-    let path = PathBuf::from(pattern);
-    if !path.is_absolute() {
-        return Err(invalid(
-            pattern,
-            "the path is not absolute on this host; use a supported path alias or a local absolute path",
-        ));
-    }
-    Ok(vec![path])
-}
-
-/// Resolve every existing ancestor and retain a missing tail. Errors other
-/// than NotFound are not treated as missing permissions or ignored resources.
-pub(crate) fn canonical_resource_path(path: &Path) -> Result<PathBuf, String> {
-    if !path.is_absolute() {
-        return Err(format!("{} must be an absolute path", path.display()));
-    }
-    let mut probe = path.to_path_buf();
-    let mut pending: Vec<OsString> = Vec::new();
-    loop {
-        match std::fs::symlink_metadata(&probe) {
-            Ok(_) => {
-                let mut resolved = std::fs::canonicalize(&probe)
-                    .map_err(|error| format!("cannot resolve {}: {error}", probe.display()))?;
-                if !pending.is_empty()
-                    && !std::fs::metadata(&resolved)
-                        .map_err(|error| format!("cannot inspect {}: {error}", resolved.display()))?
-                        .is_dir()
-                {
-                    return Err(format!(
-                        "{} is a file, not a parent directory",
-                        resolved.display()
-                    ));
-                }
-                for component in pending.iter().rev() {
-                    resolved.push(component);
-                }
-                return Ok(resolved);
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let leaf = probe
-                    .file_name()
-                    .ok_or_else(|| {
-                        format!("no existing filesystem ancestor for {}", path.display())
-                    })?
-                    .to_owned();
-                if !probe.pop() {
-                    return Err(format!(
-                        "no existing filesystem ancestor for {}",
-                        path.display()
-                    ));
-                }
-                pending.push(leaf);
-            }
-            Err(error) => return Err(format!("cannot inspect {}: {error}", probe.display())),
-        }
-    }
-}
-
-fn same_path_spelling(left: &Path, right: &Path) -> bool {
-    crate::permission::path_identity::equal(left, right)
-}
-
-fn path_within(path: &Path, root: &Path) -> bool {
-    crate::permission::path_identity::within(path, root)
-}
-
-pub(crate) fn same_existing_file(left: &Path, right: &Path) -> Result<bool, String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let inspect = |path: &Path| match std::fs::metadata(path) {
-            Ok(metadata) => Ok(Some((metadata.dev(), metadata.ino()))),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(format!("cannot inspect {}: {error}", path.display())),
-        };
-        let left = inspect(left)?;
-        let right = inspect(right)?;
-        Ok(left.is_some() && left == right)
-    }
-    #[cfg(windows)]
-    {
-        use mxc_sdk::mxc_common::filesystem_object::{
-            ExistingObjectComparison, compare_existing_filesystem_objects,
-        };
-
-        // Match MXC's volume + 128-bit FileIdInfo identity, including hard links
-        // and ReFS. A missing output is Different; an uninspectable object must
-        // not be assumed distinct from a resource with conflicting permissions.
-        match compare_existing_filesystem_objects(left, right) {
-            ExistingObjectComparison::Same => Ok(true),
-            ExistingObjectComparison::Different => Ok(false),
-            ExistingObjectComparison::Unknown => Err(format!(
-                "cannot determine filesystem identity for {} and {}; check access to these resources and try again",
-                left.display(),
-                right.display(),
-            )),
-        }
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        Ok(same_path_spelling(left, right))
     }
 }

@@ -1875,7 +1875,11 @@ impl SessionManager {
         let executor = state.executor.for_session_context_async(&context).await;
         const COMPACTION_PROMPT: &str = "Summarize the conversation for the next assistant continuation. Preserve user instructions, decisions, implementation state, exact paths and identifiers, unfinished work, and tool outcomes. Omit repetition. Return only the compact checkpoint text. Do not perform work or call tools.";
         let native = state.providers.native_compaction_enabled(&options.model)?;
-        let bindings = if state.providers.agena_tool_mode(&options.model)?.is_disabled() {
+        let bindings = if state
+            .providers
+            .agena_tool_mode(&options.model)?
+            .is_disabled()
+        {
             Vec::new()
         } else {
             agena_tool_api::ToolApiRegistry.definitions()

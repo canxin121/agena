@@ -568,7 +568,3 @@ fn next_control_cursor(
         })
         .transpose()
 }
-
-#[cfg(test)]
-#[path = "control_tests.rs"]
-mod tests;

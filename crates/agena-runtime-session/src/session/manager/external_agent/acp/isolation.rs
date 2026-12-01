@@ -95,9 +95,7 @@ pub(super) fn wrap(
             .into_iter()
             .flatten()
             .flat_map(|rule| rule.to.iter().flatten())
-            .any(|peer| {
-                matches!(peer.cidr.trim(), "0.0.0.0/0" | "::/0") && peer.except.is_empty()
-            });
+            .any(|peer| matches!(peer.cidr.trim(), "0.0.0.0/0" | "::/0") && peer.except.is_empty());
         if allows_any {
             return Err(AppError::Config(
                 "ACP process isolation requires scoped egress targets rather than unrestricted wildcard CIDRs."

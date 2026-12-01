@@ -315,14 +315,14 @@ impl DesktopPlugin {
         let mut handles = self.handles.lock().map_err(PluginError::internal)?;
         let now = Instant::now();
         handles.retain(|_, state| state.expires > now);
-        if handles.len() >= MAX_TRACKED_SESSIONS && !handles.contains_key(&session) {
-            if let Some(oldest) = handles
+        if handles.len() >= MAX_TRACKED_SESSIONS
+            && !handles.contains_key(&session)
+            && let Some(oldest) = handles
                 .iter()
                 .min_by_key(|(_, state)| state.expires)
                 .map(|(id, _)| *id)
-            {
-                handles.remove(&oldest);
-            }
+        {
+            handles.remove(&oldest);
         }
         let mut previous = handles
             .remove(&session)

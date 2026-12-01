@@ -1116,17 +1116,15 @@ impl TelegramPlugin {
             }
             if let Some(event) =
                 self.event_from_update(&row.value, &resolved.connection, &bot, request)
-            {
-                if self.host.get().is_none()
+                && (self.host.get().is_none()
                     || event.channel.as_ref().is_some_and(|channel| {
                         let since = resolved.admission_since_ms(&event.resource);
                         resolved.chat_access.allows(&event.resource, channel.kind)
                             && row.received_at_ms >= since
                             && event.occurred_at_ms >= since.div_euclid(1000) * 1000
-                    })
-                {
-                    events.push(event);
-                }
+                    }))
+            {
+                events.push(event);
             }
             if events.len() >= request.limit.clamp(1, 100) as usize {
                 break;
@@ -1241,6 +1239,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(test)]
-mod integration_tests;

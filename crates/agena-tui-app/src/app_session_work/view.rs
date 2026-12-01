@@ -225,7 +225,10 @@ impl App {
                 text.push_str(&format!("\n{}", failure.user.fallback));
             }
             Some(text)
-        } else if matches!(state.detail, Some(Detail::File(_) | Detail::TeamWorktree(_))) {
+        } else if matches!(
+            state.detail,
+            Some(Detail::File(_) | Detail::TeamWorktree(_))
+        ) {
             Some(state.diff.clone())
         } else if state.tab == Tab::Status {
             Some(retry.map(|r| r.message).unwrap_or_default())
@@ -235,21 +238,22 @@ impl App {
         if let Some(text) = text {
             let key = (text.clone(), body.width, theme::accent_color());
             if state.render_key.as_ref() != Some(&key) {
-                state.rendered =
-                    if matches!(state.detail, Some(Detail::File(..) | Detail::TeamWorktree(..)))
-                        && error.is_none()
-                        && !text.is_empty()
-                    {
-                        agena_tui_transcript::render_diff_document(&text, body.width)
-                            .into_iter()
-                            .map(|l| l.rich_line.unwrap_or_else(|| Line::styled(l.text, l.style)))
-                            .collect()
-                    } else {
-                        crate::sanitize_terminal_text(&text)
-                            .lines()
-                            .map(|l| Line::from(l.to_owned()))
-                            .collect()
-                    };
+                state.rendered = if matches!(
+                    state.detail,
+                    Some(Detail::File(..) | Detail::TeamWorktree(..))
+                ) && error.is_none()
+                    && !text.is_empty()
+                {
+                    agena_tui_transcript::render_diff_document(&text, body.width)
+                        .into_iter()
+                        .map(|l| l.rich_line.unwrap_or_else(|| Line::styled(l.text, l.style)))
+                        .collect()
+                } else {
+                    crate::sanitize_terminal_text(&text)
+                        .lines()
+                        .map(|l| Line::from(l.to_owned()))
+                        .collect()
+                };
                 if state.rendered.is_empty() {
                     state.rendered.push(Line::from(self.i18n.text(
                         if state.detail_task.is_some() {

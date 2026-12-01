@@ -193,7 +193,7 @@ fn subtree_grants_preserve_secret_and_readonly_children() {
     }}}))
     .sandbox_permission_snapshot(&root);
     let projected = snapshot
-        .filesystem_restrictions(&[root.clone()], &[root.clone()])
+        .filesystem_restrictions(std::slice::from_ref(&root), std::slice::from_ref(&root))
         .unwrap();
     assert!(projected.denied_paths.contains(&root.join("secret")));
     assert!(projected.readonly_paths.contains(&root.join("locked")));
@@ -202,7 +202,7 @@ fn subtree_grants_preserve_secret_and_readonly_children() {
         snapshot.check_granted_path(
             AccessKind::Read,
             &root.join("secret/key"),
-            &[root.clone()],
+            std::slice::from_ref(&root),
             &[]
         ),
         PermissionDecision::Deny { .. }
@@ -211,7 +211,7 @@ fn subtree_grants_preserve_secret_and_readonly_children() {
         snapshot.check_granted_path(
             AccessKind::Read,
             &root.join("locked/file"),
-            &[root.clone()],
+            std::slice::from_ref(&root),
             &[]
         ),
         PermissionDecision::Allow
@@ -220,8 +220,8 @@ fn subtree_grants_preserve_secret_and_readonly_children() {
         snapshot.check_granted_path(
             AccessKind::Write,
             &root.join("locked/file"),
-            &[root.clone()],
-            &[root]
+            std::slice::from_ref(&root),
+            std::slice::from_ref(&root)
         ),
         PermissionDecision::Deny { .. }
     ));
@@ -239,7 +239,7 @@ fn root_approval_covers_default_auto_but_not_more_specific_ask() {
         snapshot.check_granted_path(
             AccessKind::Read,
             &root.join("ordinary/file"),
-            &[root.clone()],
+            std::slice::from_ref(&root),
             &[]
         ),
         PermissionDecision::Allow
@@ -248,7 +248,7 @@ fn root_approval_covers_default_auto_but_not_more_specific_ask() {
         snapshot.check_granted_path(
             AccessKind::Read,
             &root.join("private/file"),
-            &[root.clone()],
+            std::slice::from_ref(&root),
             &[]
         ),
         PermissionDecision::Deny { .. }
@@ -272,7 +272,7 @@ fn unsupported_globs_do_not_use_current_files_as_a_policy() {
             .sandbox_permission_snapshot(&root);
         assert!(
             matches!(
-                snapshot.filesystem_restrictions(&[root.clone()], &[]),
+                snapshot.filesystem_restrictions(std::slice::from_ref(&root), &[]),
                 Err(SandboxPolicyError::Unsupported { .. })
             ),
             "{pattern}"
@@ -289,7 +289,7 @@ fn single_allowed_probe_name_does_not_erase_subtree_deny() {
     }}}))
     .sandbox_permission_snapshot(&root);
     let restrictions = snapshot
-        .filesystem_restrictions(&[root.clone()], &[])
+        .filesystem_restrictions(std::slice::from_ref(&root), &[])
         .unwrap();
     assert!(restrictions.denied_paths.contains(&root.join("secret")));
 }
@@ -330,12 +330,12 @@ fn write_grants_do_not_silently_grant_unapproved_reads() {
         principal(serde_json::json!({"path":{"workspace":{"read":"ask","write":"allow"}}}))
             .sandbox_permission_snapshot(&root);
     assert!(matches!(
-        snapshot.filesystem_restrictions(&[], &[root.clone()]),
+        snapshot.filesystem_restrictions(&[], std::slice::from_ref(&root)),
         Err(SandboxPolicyError::ReadApprovalRequired { .. })
     ));
     assert!(
         snapshot
-            .filesystem_restrictions(&[root.clone()], &[root])
+            .filesystem_restrictions(std::slice::from_ref(&root), std::slice::from_ref(&root))
             .is_ok()
     );
 }

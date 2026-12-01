@@ -111,7 +111,7 @@ async fn authorized_provider_http_client_for_route(
     let addresses = authorized_provider_addresses(
         host,
         url,
-        Duration::from_secs(connection.connect_timeout_secs.max(1).min(30)),
+        Duration::from_secs(connection.connect_timeout_secs.clamp(1, 30)),
     )
     .await?;
     let route = crate::sandbox_operations::http_route(

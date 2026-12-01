@@ -582,6 +582,7 @@ impl KernelMaintenance {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)]
 pub enum Mutation {
     DetachedGlobal(DetachGlobalResult),
     PromptWindowStatus(PromptWindowStatus),

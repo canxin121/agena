@@ -25,14 +25,13 @@ pub(crate) fn profile_catalog(
             profiles.insert(name.clone(), next);
         }
     }
-    if !global {
-        if let Some(effective) = sources
+    if !global
+        && let Some(effective) = sources
             .effective
             .get("profiles")
             .and_then(serde_json::Value::as_object)
-        {
-            profiles = effective.clone();
-        }
+    {
+        profiles = effective.clone();
     }
     let origins: serde_json::Map<String, serde_json::Value> = profiles
         .keys()
@@ -106,60 +105,59 @@ fn merge_builtin_profile(
         );
         result.insert("context".into(), serde_json::Value::Object(context));
     }
-    if let Some(value) = overlay.get("permission") {
-        if let (Ok(previous), Ok(patch)) = (
+    if let Some(value) = overlay.get("permission")
+        && let (Ok(previous), Ok(patch)) = (
             serde_json::from_value::<agena_domain::PermissionConfig>(
                 base.get("permission")
                     .cloned()
                     .unwrap_or_else(|| serde_json::json!({})),
             ),
             serde_json::from_value::<agena_domain::PermissionConfig>(value.clone()),
-        ) {
-            if let Ok(permission) = serde_json::to_value(previous.merged_with(&patch)) {
-                result.insert("permission".into(), permission);
-            }
-        }
+        )
+        && let Ok(permission) = serde_json::to_value(previous.merged_with(&patch))
+    {
+        result.insert("permission".into(), permission);
     }
-    if let Some(value) = overlay.get("prompts") {
-        if let (Ok(mut previous), Ok(patch)) = (
+    if let Some(value) = overlay.get("prompts")
+        && let (Ok(mut previous), Ok(patch)) = (
             serde_json::from_value::<PromptLayer>(
                 base.get("prompts")
                     .cloned()
                     .unwrap_or_else(|| serde_json::json!({})),
             ),
             serde_json::from_value::<PromptLayer>(value.clone()),
-        ) {
-            if patch.mode == LayerMode::Replace {
-                previous = patch;
-            } else {
-                if previous
-                    .inline
-                    .iter()
-                    .any(|fragment| patch.disabled.contains(&fragment.id))
-                {
-                    previous.order.retain(|id| !id.is_reusable_builtin());
-                }
-                previous.order.retain(|id| !patch.disabled.contains(id));
-                previous
-                    .inline
-                    .retain(|fragment| !patch.disabled.contains(&fragment.id));
-                for id in patch.disabled {
-                    if !previous.disabled.contains(&id) {
-                        previous.disabled.push(id);
-                    }
-                }
-                for id in patch.order {
-                    previous.order.retain(|old| old != &id);
-                    previous.order.push(id);
-                }
-                for fragment in patch.inline {
-                    previous.inline.retain(|old| old.id != fragment.id);
-                    previous.inline.push(fragment);
+        )
+    {
+        if patch.mode == LayerMode::Replace {
+            previous = patch;
+        } else {
+            if previous
+                .inline
+                .iter()
+                .any(|fragment| patch.disabled.contains(&fragment.id))
+            {
+                previous.order.retain(|id| !id.is_reusable_builtin());
+            }
+            previous.order.retain(|id| !patch.disabled.contains(id));
+            previous
+                .inline
+                .retain(|fragment| !patch.disabled.contains(&fragment.id));
+            for id in patch.disabled {
+                if !previous.disabled.contains(&id) {
+                    previous.disabled.push(id);
                 }
             }
-            if let Ok(prompts) = serde_json::to_value(previous) {
-                result.insert("prompts".into(), prompts);
+            for id in patch.order {
+                previous.order.retain(|old| old != &id);
+                previous.order.push(id);
             }
+            for fragment in patch.inline {
+                previous.inline.retain(|old| old.id != fragment.id);
+                previous.inline.push(fragment);
+            }
+        }
+        if let Ok(prompts) = serde_json::to_value(previous) {
+            result.insert("prompts".into(), prompts);
         }
     }
     serde_json::Value::Object(result)

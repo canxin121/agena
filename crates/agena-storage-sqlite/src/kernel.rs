@@ -1806,6 +1806,7 @@ impl KernelBackend for Backend {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn writer(
     database: KernelDatabase,
     mut receiver: mpsc::Receiver<Work>,
@@ -1994,13 +1995,13 @@ async fn writer(
                     receiver.close();
                     cache.close();
                     live.fail_closed("history snapshot collection outcome is unknown");
-                } else if acp_views && result.is_ok() {
-                    if let Err(error) =
+                } else if acp_views
+                    && result.is_ok()
+                    && let Err(error) =
                         session_storage::collect_acp_views(&database, &feed, &cache, &blob_pins)
                             .await
-                    {
-                        tracing::warn!(%error, "ephemeral ACP view collection failed");
-                    }
+                {
+                    tracing::warn!(%error, "ephemeral ACP view collection failed");
                 }
                 let _ = response.send(result);
                 continue;

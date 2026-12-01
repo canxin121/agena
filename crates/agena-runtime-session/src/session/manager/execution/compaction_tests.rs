@@ -856,39 +856,48 @@ async fn local_compaction_preserves_prefix_tools_and_cache_key_for_warm_cache_hi
         .unwrap();
     assert!(committed);
 
-    let recorded = requests.lock().unwrap();
-    assert_eq!(recorded.len(), 1);
-    let req = &recorded[0];
-    assert!(
-        !req.disable_tools,
-        "warm-cache compaction should preserve tool declarations instead of rewriting history"
-    );
-    assert!(
-        !req.tool_api_functions.is_empty(),
-        "warm-cache compaction should include the same Tool API bindings as normal turns"
-    );
-    assert_eq!(
-        req.prompt_cache_key.as_deref(),
-        Some(session_prompt_cache_key(session).as_str())
-    );
-    assert!(
-        req.system
-            .as_deref()
-            .is_some_and(|sys| !sys.starts_with("Summarize the conversation")),
-        "warm-cache compaction must not overwrite the cached system prompt"
-    );
-    let last_turn = req.turns.last().expect("trailing compaction prompt turn");
-    assert_eq!(last_turn.role, agena_domain::Role::User);
-    assert!(
-        last_turn.as_text_lossy().contains("Summarize the conversation"),
-        "compaction instruction should be appended as the final user turn"
-    );
-    drop(recorded);
+    {
+        let recorded = requests.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        let req = &recorded[0];
+        assert!(
+            !req.disable_tools,
+            "warm-cache compaction should preserve tool declarations instead of rewriting history"
+        );
+        assert!(
+            !req.tool_api_functions.is_empty(),
+            "warm-cache compaction should include the same Tool API bindings as normal turns"
+        );
+        assert_eq!(
+            req.prompt_cache_key.as_deref(),
+            Some(session_prompt_cache_key(session).as_str())
+        );
+        assert!(
+            req.system
+                .as_deref()
+                .is_some_and(|sys| !sys.starts_with("Summarize the conversation")),
+            "warm-cache compaction must not overwrite the cached system prompt"
+        );
+        let last_turn = req.turns.last().expect("trailing compaction prompt turn");
+        assert_eq!(last_turn.role, agena_domain::Role::User);
+        assert!(
+            last_turn
+                .as_text_lossy()
+                .contains("Summarize the conversation"),
+            "compaction instruction should be appended as the final user turn"
+        );
+    }
     attempt
         .finish(RequestId::new(), ExecutionPhase::Succeeded)
         .await
         .unwrap();
-    manager.kernel_runtime.ports.clone().shutdown().await.unwrap();
+    manager
+        .kernel_runtime
+        .ports
+        .clone()
+        .shutdown()
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -969,20 +978,27 @@ async fn local_compaction_falls_back_to_disabled_tools_if_warm_request_returns_e
         .unwrap();
     assert!(committed);
 
-    let recorded = requests.lock().unwrap();
-    assert_eq!(recorded.len(), 2);
-    assert!(!recorded[0].disable_tools);
-    assert!(recorded[1].disable_tools);
-    assert!(
-        recorded[1]
-            .system
-            .as_deref()
-            .is_some_and(|sys| sys.starts_with("Summarize the conversation"))
-    );
-    drop(recorded);
+    {
+        let recorded = requests.lock().unwrap();
+        assert_eq!(recorded.len(), 2);
+        assert!(!recorded[0].disable_tools);
+        assert!(recorded[1].disable_tools);
+        assert!(
+            recorded[1]
+                .system
+                .as_deref()
+                .is_some_and(|sys| sys.starts_with("Summarize the conversation"))
+        );
+    }
     attempt
         .finish(RequestId::new(), ExecutionPhase::Succeeded)
         .await
         .unwrap();
-    manager.kernel_runtime.ports.clone().shutdown().await.unwrap();
+    manager
+        .kernel_runtime
+        .ports
+        .clone()
+        .shutdown()
+        .await
+        .unwrap();
 }

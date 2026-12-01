@@ -224,7 +224,13 @@ fn external_agent_slash_command_filter_excludes_agena_session_commands_and_keeps
             "{excluded:?} should be hidden in ACP sessions"
         );
     }
-    for kept in [Action::Help, Action::Model, Action::Status, Action::Settings, Action::Copy] {
+    for kept in [
+        Action::Help,
+        Action::Model,
+        Action::Status,
+        Action::Settings,
+        Action::Copy,
+    ] {
         assert!(
             crate::commands::command_applies_to_external_agent(kept),
             "{kept:?} should stay available in ACP sessions"

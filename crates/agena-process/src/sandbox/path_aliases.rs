@@ -394,7 +394,7 @@ mod tests {
         let link = directory.path().join("link");
         std::fs::create_dir(&target).unwrap();
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        let values = identities(&[link.clone()]).unwrap();
+        let values = identities(std::slice::from_ref(&link)).unwrap();
         assert!(values.contains(&link));
         assert!(values.contains(&target.canonicalize().unwrap()));
         assert_eq!(values.len(), 2);

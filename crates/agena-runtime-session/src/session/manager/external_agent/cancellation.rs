@@ -556,7 +556,11 @@ mod tests {
             }),
         );
         assert_eq!(work.items.len(), 1);
-        assert!(work.items.values().all(|item| item.active && item.cancel_id.is_some()));
+        assert!(
+            work.items
+                .values()
+                .all(|item| item.active && item.cancel_id.is_some())
+        );
         work.observe(
             "root",
             &json!({
@@ -564,6 +568,10 @@ mod tests {
                 "state": "idle"
             }),
         );
-        assert!(work.items.values().all(|item| !item.active && item.cancel_id.is_none()));
+        assert!(
+            work.items
+                .values()
+                .all(|item| !item.active && item.cancel_id.is_none())
+        );
     }
 }

@@ -657,34 +657,34 @@ fn execute_worker_request(
     let reads = request.read_paths.clone();
     let writes = request.write_paths.clone();
     let filter_workspace = request.workspace_root.clone();
-    let filter = agena_tool::path_filter::PathFilter::<ToolError>::new(move |path| {
-        match snapshot.check_granted_path(AccessKind::Read, path, &reads, &writes) {
-            PermissionDecision::Allow => Ok(()),
-            PermissionDecision::Deny { reason }
-            | PermissionDecision::Ask { reason }
-            | PermissionDecision::Auto { reason } => {
-                let action = agena_domain::PermissionAction::PathAccess {
-                    access_kind: "read".to_owned(),
-                    workspace_root: filter_workspace.to_string_lossy().into_owned(),
-                    target_path: path.to_string_lossy().into_owned(),
-                };
-                Err(ToolError::PolicyDenied(Box::new(
-                    agena_domain::PolicyDeniedResult {
-                        action: action.clone(),
-                        related_actions: Vec::new(),
-                        denied_actions: vec![action],
-                        explanation: reason.clone(),
-                        reason,
-                        source: Some("sandbox_policy".into()),
-                        scope: None,
-                        operator: None,
-                        authority: agena_domain::PermissionAuthorityKind::StaticPolicy,
-                        rule_id: None,
-                        rule_revision_ms: None,
-                        trace: Vec::new(),
-                    },
-                )))
-            }
+    let filter = agena_tool::path_filter::PathFilter::<ToolError>::new(move |path| match snapshot
+        .check_granted_path(AccessKind::Read, path, &reads, &writes)
+    {
+        PermissionDecision::Allow => Ok(()),
+        PermissionDecision::Deny { reason }
+        | PermissionDecision::Ask { reason }
+        | PermissionDecision::Auto { reason } => {
+            let action = agena_domain::PermissionAction::PathAccess {
+                access_kind: "read".to_owned(),
+                workspace_root: filter_workspace.to_string_lossy().into_owned(),
+                target_path: path.to_string_lossy().into_owned(),
+            };
+            Err(ToolError::PolicyDenied(Box::new(
+                agena_domain::PolicyDeniedResult {
+                    action: action.clone(),
+                    related_actions: Vec::new(),
+                    denied_actions: vec![action],
+                    explanation: reason.clone(),
+                    reason,
+                    source: Some("sandbox_policy".into()),
+                    scope: None,
+                    operator: None,
+                    authority: agena_domain::PermissionAuthorityKind::StaticPolicy,
+                    rule_id: None,
+                    rule_revision_ms: None,
+                    trace: Vec::new(),
+                },
+            )))
         }
     });
     let predicate = filter.predicate();
@@ -983,16 +983,17 @@ mod tests {
         let scratch_probe = scratch_path.join("probe.txt");
         fs::write(&scratch_probe, "private").unwrap();
 
-        let permission: agena_domain::PermissionConfig = serde_json::from_value(serde_json::json!({
-            "path": {
-                "workspace": "readwrite",
-                "external": "deny",
-                "rules": {
-                    "<workspace>/secret": "deny"
+        let permission: agena_domain::PermissionConfig =
+            serde_json::from_value(serde_json::json!({
+                "path": {
+                    "workspace": "readwrite",
+                    "external": "deny",
+                    "rules": {
+                        "<workspace>/secret": "deny"
+                    }
                 }
-            }
-        }))
-        .unwrap();
+            }))
+            .unwrap();
         let executor = ToolExecutor::new(
             &root,
             ExecutionPrincipal::new(

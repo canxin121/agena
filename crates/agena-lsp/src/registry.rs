@@ -1534,7 +1534,11 @@ mod tests {
             "unexpected error: {error}"
         );
         assert!(error.to_string().contains("typescript"));
-        assert!(error.to_string().contains("agena-definitely-missing-ts-lsp"));
+        assert!(
+            error
+                .to_string()
+                .contains("agena-definitely-missing-ts-lsp")
+        );
     }
 
     #[cfg(unix)]

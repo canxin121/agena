@@ -326,6 +326,7 @@ pub struct ExecutionAttemptView {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum EntryPayload {
     User {
         document: ComposerDocument,
@@ -1574,9 +1575,7 @@ impl ToolHandle {
         let backend = &self.round.attempt.inner.backend;
         let mut watch = backend.watch(scope.session, None)?;
         loop {
-            let active = backend
-                .active_executions(scope.session, None, 128)
-                .await?;
+            let active = backend.active_executions(scope.session, None, 128).await?;
             if active
                 .executions
                 .iter()

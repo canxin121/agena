@@ -304,9 +304,9 @@ impl SessionManager {
 }
 
 pub(super) fn option_offers(options: &[ExternalAgentOption], kind: &Kind, value: &str) -> bool {
-    options
-        .iter()
-        .any(|option| &option.kind == kind && option.choices.iter().any(|choice| choice.value == value))
+    options.iter().any(|option| {
+        &option.kind == kind && option.choices.iter().any(|choice| choice.value == value)
+    })
 }
 
 pub(super) fn config_options(response: &Value) -> Vec<ExternalAgentOption> {

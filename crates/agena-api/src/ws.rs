@@ -17,6 +17,7 @@ pub type RequestId = SmolStr;
 /// Messages flowing client → server over the WS.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum ClientMessage {
     /// Send a command. Server responds with [`ServerMessage::CommandResult`]
     /// or [`ServerMessage::Error`] keyed by `id`.

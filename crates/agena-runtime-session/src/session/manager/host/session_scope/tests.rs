@@ -302,8 +302,8 @@ async fn registered_working_directories_compile_into_only_the_owning_sandbox() {
     );
     let (left, right) = (left.unwrap(), right.unwrap());
     assert_ne!(left.added, right.added);
-    assert_eq!(left.directories, [extra.clone()]);
-    assert_eq!(right.directories, [extra.clone()]);
+    assert_eq!(left.directories, std::slice::from_ref(&extra));
+    assert_eq!(right.directories, std::slice::from_ref(&extra));
     assert!(matches!(
         manager.add_session_working_directory(other, request).await,
         Err(AppError::PolicyDenied(_))
@@ -334,7 +334,7 @@ async fn registered_working_directories_compile_into_only_the_owning_sandbox() {
     );
     assert_eq!(
         snapshot.authorized_additional_working_directories(),
-        [extra.clone()]
+        std::slice::from_ref(&extra)
     );
     let isolated = isolated.sandbox_permission_snapshot();
     assert!(matches!(
@@ -403,7 +403,10 @@ async fn working_directory_access_modes_update_and_removal_enforce_sandbox_bound
     assert!(reg.added && !reg.updated);
     assert_eq!(reg.access, SessionWorkingDirectoryAccess::ReadOnly);
     assert_eq!(reg.entries.len(), 1);
-    assert_eq!(reg.entries[0].access, SessionWorkingDirectoryAccess::ReadOnly);
+    assert_eq!(
+        reg.entries[0].access,
+        SessionWorkingDirectoryAccess::ReadOnly
+    );
 
     let executor = manager
         .host_resource_callback_executor(Some(fixture.session), None)

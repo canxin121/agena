@@ -210,7 +210,7 @@ mod tests {
             };
             assert_eq!(dialog.initial_value, original["permission"]);
             assert_eq!(
-                serde_json::from_str::<JsonValue>(&dialog.editor.input.text()).unwrap(),
+                serde_json::from_str::<JsonValue>(dialog.editor.input.text()).unwrap(),
                 original["permission"]
             );
             let mutation = permission_raw_mutation(&dialog, r#"{"path":{"workspace":"readonly"}}"#)

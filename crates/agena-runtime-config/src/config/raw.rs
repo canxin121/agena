@@ -1263,16 +1263,16 @@ impl SessionConfig {
         let compaction = raw.compaction.unwrap_or_default();
         let title = raw.auto_title.unwrap_or_default();
         let defaults = crate::SessionAutoTitleConfig::default();
-        let subagent_budget = raw.subagent_budget.map(|budget| {
-            crate::SubagentBudgetConfig {
+        let subagent_budget = raw
+            .subagent_budget
+            .map(|budget| crate::SubagentBudgetConfig {
                 max_active_subagents: budget.max_active_subagents,
                 max_tree_tokens: budget.max_tree_tokens,
                 max_tree_cost_microusd: budget.max_tree_cost_microusd,
                 max_rollout_units: budget.max_rollout_units,
                 on_exceed: budget.on_exceed.unwrap_or_default(),
                 throttled_concurrency_cap: budget.throttled_concurrency_cap,
-            }
-        });
+            });
         Self {
             auto_title: crate::SessionAutoTitleConfig {
                 enabled: title.enabled.unwrap_or(defaults.enabled),
@@ -1628,7 +1628,10 @@ mod subagent_budget_tests {
         assert_eq!(budget.max_tree_tokens, Some(50000));
         assert_eq!(budget.max_tree_cost_microusd, Some(250000));
         assert_eq!(budget.max_rollout_units, Some(12.5));
-        assert_eq!(budget.on_exceed, crate::BudgetExceedAction::ThrottleSubagents);
+        assert_eq!(
+            budget.on_exceed,
+            crate::BudgetExceedAction::ThrottleSubagents
+        );
         assert_eq!(budget.throttled_concurrency_cap, Some(1));
 
         for invalid in [

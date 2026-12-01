@@ -101,7 +101,8 @@ impl SessionManager {
                 .effective_workspace_root
                 .as_deref()
                 .unwrap_or(&workspace);
-            let effective = config.effective_permission_with_base(&base_permission, configuration)?;
+            let effective =
+                config.effective_permission_with_base(&base_permission, configuration)?;
             validate_configuration_permissions(
                 &effective,
                 configuration,

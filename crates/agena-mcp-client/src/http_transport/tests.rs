@@ -209,6 +209,7 @@ async fn websocket_sends_json_rpc_and_closes_with_its_authority() {
     let url = Url::parse(&format!("http://{}/ws", listener.local_addr().unwrap())).unwrap();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
+        #[allow(clippy::result_large_err)]
         let mut socket = accept_hdr_async(stream, |request: &Request, mut response: Response| {
             assert_eq!(request.uri().path(), "/ws");
             assert_eq!(request.headers()["authorization"], "Bearer fixture");
@@ -261,7 +262,8 @@ async fn every_mcp_request_rechecks_numeric_authority_before_io() {
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
         let mut buffer = [0_u8; 4096];
-        stream.read(&mut buffer).await.unwrap();
+        let read = stream.read(&mut buffer).await.unwrap();
+        assert!(read > 0);
         stream
             .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
             .await

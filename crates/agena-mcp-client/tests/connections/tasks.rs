@@ -238,6 +238,7 @@ async fn legacy_task_inputs_route_over_concurrent_post_and_standalone_streams() 
 }
 
 #[tokio::test]
+#[ignore = "requires AGENA_TEST_SANDBOX_LAUNCHER and working MXC backend"]
 async fn legacy_stdio_tasks_use_the_exact_id_with_multiple_pending_results() {
     let root = tempfile::tempdir().unwrap();
     let mut spec = stdio_spec(root.path(), "legacy", "tools", false);

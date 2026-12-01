@@ -277,19 +277,19 @@ pub(super) async fn import(
     }
     let previous =
         if let Some(existing) = existing_link(connection, workspace, agent.clone(), link).await? {
-        if replace_view != Some(existing) {
-            return Ok(Mutation::Session(Box::new(
-                reads::metadata(connection, existing).await?,
-            )));
-        }
-        require_idle(connection, existing).await?;
-        let metadata = reads::metadata(connection, existing).await?;
-        let configuration = super::lifecycle::configuration(connection, existing).await?;
-        super::lifecycle::delete(connection, existing).await?;
-        Some((metadata, configuration))
-    } else {
-        None
-    };
+            if replace_view != Some(existing) {
+                return Ok(Mutation::Session(Box::new(
+                    reads::metadata(connection, existing).await?,
+                )));
+            }
+            require_idle(connection, existing).await?;
+            let metadata = reads::metadata(connection, existing).await?;
+            let configuration = super::lifecycle::configuration(connection, existing).await?;
+            super::lifecycle::delete(connection, existing).await?;
+            Some((metadata, configuration))
+        } else {
+            None
+        };
     let (previous_metadata, mut configuration) = match previous {
         Some((metadata, config)) => (Some(metadata), config),
         None => (None, SessionConfiguration::default()),
@@ -755,7 +755,8 @@ pub(super) async fn scan_round_continuity(
     let checkpoint: Option<i64> = window_state
         .try_get("checkpoint_entry_id")
         .map_err(storage)?;
-    let through_sequence: Option<i64> = window_state.try_get("through_sequence").map_err(storage)?;
+    let through_sequence: Option<i64> =
+        window_state.try_get("through_sequence").map_err(storage)?;
     let through_ordinal: Option<i64> = window_state.try_get("through_ordinal").map_err(storage)?;
 
     let unobserved_deliveries: std::collections::HashSet<i64> = sqlx::query_scalar(
@@ -804,14 +805,18 @@ pub(super) async fn scan_round_continuity(
             revision: Option<EntryRevision>,
             payload: &EntryPayload,
         ) -> Result<()> {
-            let bytes =
-                serde_json::to_vec(&(id, generation, round_id, revision, payload)).map_err(storage)?;
+            let bytes = serde_json::to_vec(&(id, generation, round_id, revision, payload))
+                .map_err(storage)?;
             hash.update(bytes.len().to_le_bytes());
             hash.update(bytes);
             Ok(())
         }
 
-        fn process_row(&mut self, row: &sea_orm::sqlx::sqlite::SqliteRow, is_checkpoint: bool) -> Result<()> {
+        fn process_row(
+            &mut self,
+            row: &sea_orm::sqlx::sqlite::SqliteRow,
+            is_checkpoint: bool,
+        ) -> Result<()> {
             let id_raw: i64 = row.try_get("id").map_err(storage)?;
             let kind: &str = row.try_get("kind").map_err(storage)?;
             let msg_id_raw: i64 = row.try_get("message_id").map_err(storage)?;
@@ -876,20 +881,18 @@ pub(super) async fn scan_round_continuity(
                 self.has_prior_turns = true;
             }
 
-            let generation = AttemptGeneration::try_from(
-                row.try_get::<i64, _>("generation").map_err(storage)?,
-            )
-            .map_err(storage)?;
+            let generation =
+                AttemptGeneration::try_from(row.try_get::<i64, _>("generation").map_err(storage)?)
+                    .map_err(storage)?;
             let round_id = row
                 .try_get::<Option<i64>, _>("round_id")
                 .map_err(storage)?
                 .map(RoundId::try_from)
                 .transpose()
                 .map_err(storage)?;
-            let revision = EntryRevision::try_from(
-                row.try_get::<i64, _>("revision").map_err(storage)?,
-            )
-            .map_err(storage)?;
+            let revision =
+                EntryRevision::try_from(row.try_get::<i64, _>("revision").map_err(storage)?)
+                    .map_err(storage)?;
             let is_structured: bool = row.try_get::<i64, _>("is_structured").map_err(storage)? != 0;
 
             let payload = match kind {
@@ -1061,7 +1064,9 @@ pub(super) async fn scan_round_continuity(
     };
 
     if let Some(checkpoint_id) = checkpoint {
-        let sql = format!("SELECT {CONTINUITY_SELECT_COLS} FROM agena_entries e {CONTINUITY_JOINS} WHERE e.id=?2");
+        let sql = format!(
+            "SELECT {CONTINUITY_SELECT_COLS} FROM agena_entries e {CONTINUITY_JOINS} WHERE e.id=?2"
+        );
         if let Some(row) = sqlx::query(&sql)
             .bind(session.get())
             .bind(checkpoint_id)

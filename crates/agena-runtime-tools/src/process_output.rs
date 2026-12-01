@@ -188,7 +188,9 @@ pub(crate) fn select_tail_events<'a>(
     kept_rev.reverse();
     let omitted_events = total_unread_events
         .saturating_sub(kept_rev.len())
-        .saturating_add(usize::from(truncated_first && total_unread_events == kept_rev.len()));
+        .saturating_add(usize::from(
+            truncated_first && total_unread_events == kept_rev.len(),
+        ));
     let mut output = String::new();
     for event in &kept_rev {
         output.push_str(&event.line);

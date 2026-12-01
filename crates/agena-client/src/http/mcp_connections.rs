@@ -277,7 +277,9 @@ impl AgenaClient {
 
     pub async fn list_mcp_tasks(&self) -> Result<McpTaskListResponse, ClientError> {
         let url = self.endpoint("/api/v1/mcp/tasks");
-        let response = self.send_request(reqwest::Method::GET, url, None, None).await?;
+        let response = self
+            .send_request(reqwest::Method::GET, url, None, None)
+            .await?;
         self.parse_json(response).await
     }
 

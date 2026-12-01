@@ -1123,43 +1123,43 @@ impl AssistantRuntime {
         };
         // The outbox may wait across profile edits or membership removal.
         // Recheck the exact original execution immediately before delivery.
-        if let Some(route) = &d.route {
-            if let Some(session) = route.session_id {
-                let prefix = format!("{}:", b.id);
-                let suffix = d.id.strip_prefix(&prefix).unwrap_or_default();
-                let authorized = if suffix.starts_with("attention:") {
-                    self.manager()?
-                        .verify_channel_session(session)
+        if let Some(route) = &d.route
+            && let Some(session) = route.session_id
+        {
+            let prefix = format!("{}:", b.id);
+            let suffix = d.id.strip_prefix(&prefix).unwrap_or_default();
+            let authorized = if suffix.starts_with("attention:") {
+                self.manager()?
+                    .verify_channel_session(session)
+                    .await
+                    .is_ok()
+            } else if let Some((execution, _generation)) = suffix.split_once(':') {
+                match execution.parse::<agena_domain::ExecutionId>() {
+                    Ok(execution) => match self
+                        .manager()?
+                        .verify_channel_execution(session, execution)
                         .await
-                        .is_ok()
-                } else if let Some((execution, _generation)) = suffix.split_once(':') {
-                    match execution.parse::<agena_domain::ExecutionId>() {
-                        Ok(execution) => match self
-                            .manager()?
-                            .verify_channel_execution(session, execution)
-                            .await
-                        {
-                            Ok(Some(authority)) => {
-                                authority.actor == route.actor
-                                    && authority.identity == route.identity
-                                    && authority.resource == route.resource
-                                    && authority.thread == route.thread
-                                    && authority.kind == route.kind
-                                    && authority.epoch == route.epoch
-                            }
-                            _ => false,
-                        },
-                        Err(_) => false,
-                    }
-                } else {
-                    false
-                };
-                if !authorized {
-                    d.state = "suppressed".into();
-                    d.error = Some("channel permission assignment changed before delivery".into());
-                    self.integrations.finish_delivery(d).await?;
-                    return Ok(());
+                    {
+                        Ok(Some(authority)) => {
+                            authority.actor == route.actor
+                                && authority.identity == route.identity
+                                && authority.resource == route.resource
+                                && authority.thread == route.thread
+                                && authority.kind == route.kind
+                                && authority.epoch == route.epoch
+                        }
+                        _ => false,
+                    },
+                    Err(_) => false,
                 }
+            } else {
+                false
+            };
+            if !authorized {
+                d.state = "suppressed".into();
+                d.error = Some("channel permission assignment changed before delivery".into());
+                self.integrations.finish_delivery(d).await?;
+                return Ok(());
             }
         }
         // Once claimed, a pause cannot retract a send already handed to the

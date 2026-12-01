@@ -59,6 +59,7 @@ pub struct HostSessionReadRequest {
 ///
 /// These wrap the shared `agena_session_api` enums rather than re-declaring
 /// them, so plugin reach matches the REST and WebSocket surfaces exactly.
+#[allow(clippy::large_enum_variant)]
 pub enum SessionOp {
     Query(agena_session_api::queries::Query),
     Command(agena_session_api::commands::Command),

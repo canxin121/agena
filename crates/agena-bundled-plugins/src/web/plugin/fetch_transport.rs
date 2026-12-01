@@ -545,10 +545,11 @@ mod tests {
                     .unwrap_err()
             };
             assert_eq!(error.kind, agena_plugin_sdk::PluginErrorKind::PolicyDenied);
-            let requests = seen.lock().unwrap();
-            assert_eq!(requests.len(), 2);
-            assert_eq!(requests[1], next);
-            drop(requests);
+            {
+                let requests = seen.lock().unwrap();
+                assert_eq!(requests.len(), 2);
+                assert_eq!(requests[1], next);
+            }
             assert_eq!(
                 denied.accept().unwrap_err().kind(),
                 std::io::ErrorKind::WouldBlock

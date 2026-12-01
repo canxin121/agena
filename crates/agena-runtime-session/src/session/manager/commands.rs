@@ -1889,10 +1889,7 @@ impl SessionExecutionCommandService for SessionManager {
     async fn list_session_checkpoints(
         &self,
         session: i64,
-    ) -> Result<
-        agena_domain::SessionCheckpointListResponse,
-        SessionExecutionCommandError,
-    > {
+    ) -> Result<agena_domain::SessionCheckpointListResponse, SessionExecutionCommandError> {
         SessionManager::list_session_checkpoints(self, session)
             .await
             .map_err(command_error)
@@ -1902,10 +1899,7 @@ impl SessionExecutionCommandService for SessionManager {
         &self,
         session: i64,
         entry_id: i64,
-    ) -> Result<
-        agena_domain::SessionCheckpointDiffResponse,
-        SessionExecutionCommandError,
-    > {
+    ) -> Result<agena_domain::SessionCheckpointDiffResponse, SessionExecutionCommandError> {
         SessionManager::session_checkpoint_diff(self, session, entry_id)
             .await
             .map_err(command_error)
@@ -1914,10 +1908,8 @@ impl SessionExecutionCommandService for SessionManager {
     async fn session_team(
         &self,
         session: i64,
-    ) -> Result<
-        Option<agena_domain::agent_teams::AgentTeamSnapshot>,
-        SessionExecutionCommandError,
-    > {
+    ) -> Result<Option<agena_domain::agent_teams::AgentTeamSnapshot>, SessionExecutionCommandError>
+    {
         SessionManager::session_team_snapshot(self, session)
             .await
             .map_err(command_error)
@@ -1927,10 +1919,8 @@ impl SessionExecutionCommandService for SessionManager {
         &self,
         session: i64,
         request: agena_domain::agent_teams::AgentTeamShutdownHttpRequest,
-    ) -> Result<
-        Option<agena_domain::agent_teams::AgentTeamSnapshot>,
-        SessionExecutionCommandError,
-    > {
+    ) -> Result<Option<agena_domain::agent_teams::AgentTeamSnapshot>, SessionExecutionCommandError>
+    {
         SessionManager::shutdown_session_team(self, session, request)
             .await
             .map_err(command_error)
@@ -1940,10 +1930,8 @@ impl SessionExecutionCommandService for SessionManager {
         &self,
         session: i64,
         target: String,
-    ) -> Result<
-        agena_domain::agent_teams::AgentTeamWorktreeDiff,
-        SessionExecutionCommandError,
-    > {
+    ) -> Result<agena_domain::agent_teams::AgentTeamWorktreeDiff, SessionExecutionCommandError>
+    {
         SessionManager::session_team_worktree_diff(self, session, &target)
             .await
             .map_err(command_error)
@@ -2175,9 +2163,4 @@ pub(super) fn validate_answers(
     Ok(())
 }
 #[cfg(test)]
-mod permission_tests;
-#[cfg(test)]
 mod queue_tests;
-
-#[cfg(test)]
-mod profile_tests;

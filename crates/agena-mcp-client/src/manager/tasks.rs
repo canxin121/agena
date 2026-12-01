@@ -84,11 +84,7 @@ fn progress_token_key(token: &ProgressToken) -> String {
 }
 
 impl ProgressRegistry {
-    pub(super) fn register(
-        self: &Self,
-        token: &ProgressToken,
-        callback: ProgressCallback,
-    ) -> String {
+    pub(super) fn register(&self, token: &ProgressToken, callback: ProgressCallback) -> String {
         let key = progress_token_key(token);
         let replayed = {
             let mut inner = self.0.lock().unwrap_or_else(|error| error.into_inner());
@@ -111,9 +107,9 @@ impl ProgressRegistry {
                 Some(Arc::clone(callback))
             } else {
                 let now = Instant::now();
-                inner
-                    .pending
-                    .retain(|_, (seen, _)| now.saturating_duration_since(*seen) <= PENDING_PROGRESS_TTL);
+                inner.pending.retain(|_, (seen, _)| {
+                    now.saturating_duration_since(*seen) <= PENDING_PROGRESS_TTL
+                });
                 if inner.pending.len() >= MAX_PENDING_PROGRESS_TOKENS
                     && !inner.pending.contains_key(&key)
                     && let Some(oldest) = inner
@@ -214,7 +210,7 @@ impl McpTaskPersistence {
                 tasks.drain(0..overflow);
             }
         }
-        tasks.sort_by(|left, right| right.updated_at_ms.cmp(&left.updated_at_ms));
+        tasks.sort_by_key(|task| std::cmp::Reverse(task.updated_at_ms));
         let payload = serde_json::to_string(&PersistedTasksDocument {
             tasks: tasks.clone(),
         })
@@ -225,7 +221,10 @@ impl McpTaskPersistence {
     pub(super) async fn upsert(&self, record: McpPersistedTask) -> McpResult<()> {
         let _guard = self.lock.lock().await;
         let mut tasks = self.load_unlocked().await.unwrap_or_default();
-        if let Some(existing) = tasks.iter_mut().find(|item| item.local_id == record.local_id) {
+        if let Some(existing) = tasks
+            .iter_mut()
+            .find(|item| item.local_id == record.local_id)
+        {
             *existing = record;
         } else {
             tasks.push(record);
@@ -240,13 +239,13 @@ impl McpTaskPersistence {
     ) -> McpResult<Option<McpPersistedTask>> {
         let _guard = self.lock.lock().await;
         let mut tasks = self.load_unlocked().await.unwrap_or_default();
-        let updated = if let Some(existing) = tasks.iter_mut().find(|item| item.local_id == local_id)
-        {
-            mutate(existing);
-            Some(existing.clone())
-        } else {
-            None
-        };
+        let updated =
+            if let Some(existing) = tasks.iter_mut().find(|item| item.local_id == local_id) {
+                mutate(existing);
+                Some(existing.clone())
+            } else {
+                None
+            };
         if updated.is_some() {
             self.save_unlocked(&mut tasks).await?;
         }
@@ -285,7 +284,14 @@ fn format_request_error(error: &RequestError) -> String {
 
 fn redacted_message(server: &ConnectedServer, message: Option<String>) -> Option<String> {
     message
-        .map(|text| server.redactions.text(text).chars().take(512).collect::<String>())
+        .map(|text| {
+            server
+                .redactions
+                .text(text)
+                .chars()
+                .take(512)
+                .collect::<String>()
+        })
         .filter(|text| !text.is_empty())
 }
 
@@ -677,8 +683,10 @@ impl ToolCall {
             // cancellation after a local timeout or protocol failure.
             send_cancellation(&task.peer, request).await;
             if !self.persisted_settled
-                && let (Some(tracker), Some(server)) =
-                    (self.persisted_tracker.as_ref(), self.persisted_server.as_ref())
+                && let (Some(tracker), Some(server)) = (
+                    self.persisted_tracker.as_ref(),
+                    self.persisted_server.as_ref(),
+                )
             {
                 tracker
                     .finish_cancelled(server, Some("MCP task cancelled by host.".into()))
@@ -1036,7 +1044,8 @@ impl TaskRegistry {
         // association. A POST stream specifically tied to another request
         // cannot use this task's interaction handler.
         if matches!(origin, Some(InboundStreamOrigin::OutboundRequest(_)))
-            && !bound.is_some_and(|bound| bound.incoming.sender.same_channel(&route.incoming.sender))
+            && !bound
+                .is_some_and(|bound| bound.incoming.sender.same_channel(&route.incoming.sender))
         {
             return Err(ErrorData::invalid_params(
                 "MCP task association does not match the stream",
@@ -1177,7 +1186,12 @@ impl McpConnectionManager {
                         continue;
                     };
                     if let Err(error) = self
-                        .poll_persisted_http_once(&persistence, &server, &task.local_id, server_task_id)
+                        .poll_persisted_http_once(
+                            &persistence,
+                            &server,
+                            &task.local_id,
+                            server_task_id,
+                        )
                         .await
                     {
                         tracing::debug!(
@@ -1224,7 +1238,8 @@ impl McpConnectionManager {
                 match result.task.payload {
                     TaskPayload::Completed { result } => {
                         let call_result: CallToolResult =
-                            serde_json::from_value(Value::Object(result)).map_err(McpError::from)?;
+                            serde_json::from_value(Value::Object(result))
+                                .map_err(McpError::from)?;
                         tracker.finish_completed(server, &call_result).await;
                     }
                     TaskPayload::Failed { error } => {
@@ -1309,8 +1324,11 @@ impl McpConnectionManager {
             let latest = latest_progress.clone();
             Arc::new(move |update| latest.record(&update))
         };
-        let tracker =
-            PersistedTaskTracker::for_existing(&persistence, record.local_id.clone(), latest_progress);
+        let tracker = PersistedTaskTracker::for_existing(
+            &persistence,
+            record.local_id.clone(),
+            latest_progress,
+        );
         let mut seed = Task::new(server_task_id.clone(), TaskStatus::Working, "", "");
         if let Some(message) = record.status_message.clone() {
             seed = seed.with_status_message(message);
@@ -1524,15 +1542,27 @@ mod tests {
 
         let stdio = recovered.iter().find(|t| t.local_id == "stdio-1").unwrap();
         assert_eq!(stdio.status, McpPersistedTaskStatus::Interrupted);
-        assert!(stdio.server_task_id.is_none(), "public view must redact server_task_id");
+        assert!(
+            stdio.server_task_id.is_none(),
+            "public view must redact server_task_id"
+        );
 
         let http = recovered.iter().find(|t| t.local_id == "http-1").unwrap();
         assert_eq!(http.status, McpPersistedTaskStatus::Working);
-        assert!(http.server_task_id.is_none(), "public view must redact server_task_id");
+        assert!(
+            http.server_task_id.is_none(),
+            "public view must redact server_task_id"
+        );
 
         // Attempting to resume the interrupted stdio task fails cleanly.
-        let err = manager_b.resume_persisted_task("stdio-1", None).await.unwrap_err();
-        assert!(err.to_string().contains("Stdio MCP tasks cannot be resumed"));
+        let err = manager_b
+            .resume_persisted_task("stdio-1", None)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Stdio MCP tasks cannot be resumed")
+        );
 
         // Cancelling the HTTP task marks it cancelled durably.
         let cancelled = manager_b.cancel_persisted_task("http-1").await.unwrap();

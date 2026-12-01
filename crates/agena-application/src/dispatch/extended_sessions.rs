@@ -253,10 +253,10 @@ impl Application {
                 )
             }
             SessionCommand::BeginUpload(purpose) => {
-                if let UploadPurpose::Attachment { session_id, .. } = &purpose {
-                    if self.service().get_session(*session_id).await?.is_none() {
-                        return Err(ApplicationError::not_found("The session was not found."));
-                    }
+                if let UploadPurpose::Attachment { session_id, .. } = &purpose
+                    && self.service().get_session(*session_id).await?.is_none()
+                {
+                    return Err(ApplicationError::not_found("The session was not found."));
                 }
                 let temp = self
                     .run_blocking(|_| tempfile::NamedTempFile::new())

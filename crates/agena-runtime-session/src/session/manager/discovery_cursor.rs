@@ -20,16 +20,6 @@ fn continuations() -> &'static StdMutex<HashMap<String, DiscoveryContinuation>> 
     CONTINUATIONS.get_or_init(Default::default)
 }
 
-#[cfg(test)]
-pub(super) fn expire_for_test(token: &str) {
-    continuations()
-        .lock()
-        .unwrap()
-        .get_mut(token)
-        .unwrap()
-        .created = Instant::now() - CURSOR_TTL - Duration::from_secs(1);
-}
-
 pub(super) fn resume<T: DeserializeOwned>(
     token: &Option<String>,
     scope: &Value,

@@ -305,7 +305,7 @@ mod tool_media_tests {
         ProviderError,
         provider::{CompletionResponse, ModelRuntime},
     };
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use base64::engine::general_purpose::STANDARD;
 
     #[test]
     fn global_upload_name_binds_the_selected_content_hash() {

@@ -15,12 +15,11 @@ use std::time::Duration;
 use http::{HeaderName, HeaderValue};
 use rmcp::model::{
     ClientCapabilities, ClientInfo, ClientRequest, ContentBlock as RmcpContentBlock, CustomRequest,
-    ElicitRequestParams, ElicitResult, ElicitationCapability,
-    FormElicitationCapability, GetPromptRequest, GetPromptRequestParams, Implementation,
-    ListRootsResult, PaginatedRequestParams, ProtocolVersion, ReadResourceRequest,
-    ReadResourceRequestParams, ResourceContents as RmcpResourceContents, Role, Root,
-    RootsCapabilities, ServerNotification, ServerResult, SubscriptionFilter, Tool,
-    UrlElicitationCapability,
+    ElicitRequestParams, ElicitResult, ElicitationCapability, FormElicitationCapability,
+    GetPromptRequest, GetPromptRequestParams, Implementation, ListRootsResult,
+    PaginatedRequestParams, ProtocolVersion, ReadResourceRequest, ReadResourceRequestParams,
+    ResourceContents as RmcpResourceContents, Role, Root, RootsCapabilities, ServerNotification,
+    ServerResult, SubscriptionFilter, Tool, UrlElicitationCapability,
 };
 use rmcp::service::{
     NotificationContext, Peer, RequestContext, RoleClient, RunningService, ServiceError,
@@ -55,14 +54,14 @@ mod elicitation;
 mod scoped;
 mod skills;
 mod tasks;
-pub use tasks::{McpProgressUpdate, McpTaskObserver, McpTaskViewInputs};
 pub use elicitation::{McpElicitationHandler, respond_to_app_sampling, respond_to_app_tool_inputs};
+use scoped::ScopedServerKey;
 pub use scoped::{McpConnectionObservation, McpSandboxContext, StdioResourceDeclarations};
 pub use skills::{
     McpSkill, McpSkillPage, McpSkillResources, build_mcp_skill_summary, extract_text_resource,
     mcp_skill_files, mcp_skill_metadata_from_frontmatter, sanitize_relative_skill_path,
 };
-use scoped::ScopedServerKey;
+pub use tasks::{McpProgressUpdate, McpTaskObserver, McpTaskViewInputs};
 
 static TOOL_CATALOGS: agena_async::BlockingPool = agena_async::BlockingPool::new(2);
 static TOOL_SNAPSHOTS: agena_async::BlockingPool = agena_async::BlockingPool::new(2);
@@ -147,6 +146,7 @@ async fn request_with_elicitation(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 /// Specification of an MCP server.
 pub enum ServerSpec {
     Stdio {
@@ -649,7 +649,13 @@ impl ClientHandler for AgenaMcpClientHandler {
     ) {
         let message = params
             .message
-            .map(|text| self.redactions.text(text).chars().take(512).collect::<String>())
+            .map(|text| {
+                self.redactions
+                    .text(text)
+                    .chars()
+                    .take(512)
+                    .collect::<String>()
+            })
             .filter(|text| !text.is_empty());
         self.events.progress.dispatch(
             &params.progress_token,
@@ -1106,11 +1112,7 @@ impl McpConnectionManager {
     /// The lifecycle read guard and per-server operation guard must already be
     /// held. Reconnect resolves its stored definition under the same guard, so
     /// a concurrent removal cannot resurrect a deleted connection.
-    async fn connect_server_locked(
-        &self,
-        name: &str,
-        stored: StoredServerSpec,
-    ) -> McpResult<()> {
+    async fn connect_server_locked(&self, name: &str, stored: StoredServerSpec) -> McpResult<()> {
         self.retire_scoped_server(name).await;
         if self
             .inner
@@ -1591,7 +1593,8 @@ impl McpConnectionManager {
         arguments: Option<Value>,
         handler: Option<&dyn McpElicitationHandler>,
     ) -> McpResult<(CallToolResult, Uuid)> {
-        self.call_tool_on_peer(server, tool, arguments, handler, None).await
+        self.call_tool_on_peer(server, tool, arguments, handler, None)
+            .await
     }
 
     pub async fn call_tool_observed(
@@ -2381,6 +2384,7 @@ async fn connect_stdio(
         .await?)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn connect_http(
     client_handler: AgenaMcpClientHandler,
     server_name: &str,

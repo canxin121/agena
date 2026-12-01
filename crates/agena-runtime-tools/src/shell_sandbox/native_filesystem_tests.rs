@@ -286,11 +286,13 @@ printf 'DONE\n'
         "native toolchain probe failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     eprintln!("=== native MXC toolchain probe output ===\n{stdout}");
-    assert!(stdout.contains("DONE"), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(
+        stdout.contains("DONE"),
+        "stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
     let host_has_tool = |name: &str| {
-        std::env::var_os("PATH").is_some_and(|paths| {
-            std::env::split_paths(&paths).any(|dir| dir.join(name).is_file())
-        })
+        std::env::var_os("PATH")
+            .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
     };
     if host_has_tool("cargo") {
         assert!(stdout.contains("found:cargo="), "{stdout}");
@@ -299,7 +301,10 @@ printf 'DONE\n'
     }
     if host_has_tool("bun") {
         assert!(stdout.contains("found:bun="), "{stdout}");
-        if workspace.join("packages/agena-web/tests/acpParity.test.ts").is_file() {
+        if workspace
+            .join("packages/agena-web/tests/acpParity.test.ts")
+            .is_file()
+        {
             assert!(stdout.contains("bun-test-acp-parity:ok"), "{stdout}");
         }
     }

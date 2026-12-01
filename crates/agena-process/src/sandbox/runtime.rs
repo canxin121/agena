@@ -773,10 +773,10 @@ fn is_package_manager_prefix(prefix: &Path) -> bool {
     #[cfg(unix)]
     {
         // `/opt/<pkg>`, `/home/linuxbrew/.linuxbrew`, `/nix/store/<pkg>`
-        if let Some(parent) = prefix.parent() {
-            if parent == Path::new("/opt") || parent == Path::new("/nix/store") {
-                return true;
-            }
+        if let Some(parent) = prefix.parent()
+            && (parent == Path::new("/opt") || parent == Path::new("/nix/store"))
+        {
+            return true;
         }
         if prefix == Path::new("/home/linuxbrew/.linuxbrew") {
             return true;

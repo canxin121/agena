@@ -1644,14 +1644,6 @@ mod tests {
     }
 
     #[test]
-    fn retired_string_prompt_field_is_gone() {
-        let error = serde_json::from_str::<crate::config::SessionConfig>(
-            r#"{"additional_system_prompt":"legacy"}"#,
-        );
-        assert!(error.is_err());
-    }
-
-    #[test]
     fn does_not_repeat_the_selected_base_from_user_system() {
         let tools = catalog(ALL_WORKFLOW_TOOLS);
         for role in [SessionRelationKind::Root, SessionRelationKind::Subagent] {

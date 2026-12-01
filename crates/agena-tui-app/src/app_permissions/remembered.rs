@@ -316,7 +316,7 @@ mod tests {
 
     #[test]
     fn permission_remembered_scope_filters_include_effective_and_bot_sources() {
-        let rules = vec![
+        let rules = [
             rule(1, "global", None, None),
             rule(2, "workspace", Some(7), None),
             rule(3, "workspace", Some(8), None),

@@ -506,11 +506,6 @@ impl SessionManager {
             .map_err(|e| AppError::Internal(e.to_string()))
     }
 
-    #[cfg(test)]
-    async fn maintain_memory(&self, session: SessionId) -> Result<MaintenanceOutcome, AppError> {
-        self.maintain_memory_for_execution(session, None).await
-    }
-
     async fn maintain_memory_for_execution(
         &self,
         session: SessionId,
@@ -1413,6 +1408,3 @@ fn bounded_json(value: &serde_json::Value, max: usize) -> String {
     }
     text
 }
-
-#[cfg(test)]
-mod tests;

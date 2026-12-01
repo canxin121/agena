@@ -289,9 +289,9 @@ fn parse_injected_agena_mcp_function(name: &str) -> Option<agena_domain::ToolApi
     None
 }
 
-fn strip_external_agent_prefix<'a>(
-    content: &'a agena_runtime_contracts::part_content::ToolCallContent,
-) -> (Option<&'a str>, &'a str) {
+fn strip_external_agent_prefix(
+    content: &agena_runtime_contracts::part_content::ToolCallContent,
+) -> (Option<&str>, &str) {
     let raw_name = content.name.trim();
     let agent_label = serde_json::from_value::<agena_domain::ExternalAgent>(
         content.input.get("agent").cloned().unwrap_or_default(),
@@ -611,7 +611,10 @@ fn render_external_agent_tool_presentation(
             agena_tool::normalize_tool_title(format!("Write {target}"))
         }
         Some(
-            "edit_file" | "replace_file_content" | "multi_replace_file_content" | "Edit"
+            "edit_file"
+            | "replace_file_content"
+            | "multi_replace_file_content"
+            | "Edit"
             | "MultiEdit",
         ) => {
             let target = raw_path
@@ -1033,9 +1036,13 @@ mod external_agent_presentation_tests {
             ..Default::default()
         };
         let output_blocks = BuiltinHumanRenderer::external_agent_blocks(&output).unwrap();
-        let doc = render_external_agent_tool_presentation(&content, None, Vec::new(), output_blocks);
+        let doc =
+            render_external_agent_tool_presentation(&content, None, Vec::new(), output_blocks);
 
-        assert!(doc.title.starts_with("Run command · rg -n 'struct AcpClient' crates/acp.rs"));
+        assert!(
+            doc.title
+                .starts_with("Run command · rg -n 'struct AcpClient' crates/acp.rs")
+        );
         assert!(doc.title.ends_with(" · passed"));
         assert!(!doc.title.contains("Created At"));
         assert!(!doc.title.starts_with("Rs"));
@@ -1087,7 +1094,8 @@ mod external_agent_presentation_tests {
             ..Default::default()
         };
         let output_blocks = BuiltinHumanRenderer::external_agent_blocks(&output).unwrap();
-        let doc = render_external_agent_tool_presentation(&content, None, Vec::new(), output_blocks);
+        let doc =
+            render_external_agent_tool_presentation(&content, None, Vec::new(), output_blocks);
 
         assert_eq!(doc.title, "Read Cargo.toml · L1-L3");
         assert_eq!(doc.summary, "");
@@ -1121,7 +1129,8 @@ mod external_agent_presentation_tests {
             ..Default::default()
         };
         let output_blocks = BuiltinHumanRenderer::external_agent_blocks(&output).unwrap();
-        let doc = render_external_agent_tool_presentation(&content, None, Vec::new(), output_blocks);
+        let doc =
+            render_external_agent_tool_presentation(&content, None, Vec::new(), output_blocks);
 
         assert_eq!(doc.title, "plugins_list");
         assert_eq!(doc.summary, "agena.fs");

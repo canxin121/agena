@@ -1108,6 +1108,7 @@ impl From<UiFailure> for UiErrorNotice {
 pub(super) type UiResult<T> = std::result::Result<T, UiFailure>;
 
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub(super) enum Overlay {
     InlineUi(crate::app_inline_ui::InlineUiDialog),
     TranscriptSearch(LineInputOverlay),
@@ -1133,6 +1134,7 @@ pub(super) enum Overlay {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub(super) enum Route {
     Main,
     Usage(UsageDashboardState),

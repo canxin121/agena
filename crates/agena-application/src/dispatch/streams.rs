@@ -67,10 +67,10 @@ impl Application {
                     None
                 };
                 tokio::spawn(async move {
-                    if let Some(snapshot) = initial {
-                        if !send(&tx, "session_snapshot", snapshot).await {
-                            return;
-                        }
+                    if let Some(snapshot) = initial
+                        && !send(&tx, "session_snapshot", snapshot).await
+                    {
+                        return;
                     }
                     loop {
                         tokio::select! {

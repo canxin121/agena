@@ -353,8 +353,7 @@ async fn drain_stderr_tail(
     stderr_done: &mut watch::Receiver<bool>,
 ) -> String {
     if !*stderr_done.borrow() {
-        let _ =
-            tokio::time::timeout(STDERR_DRAIN_WAIT, stderr_done.wait_for(|done| *done)).await;
+        let _ = tokio::time::timeout(STDERR_DRAIN_WAIT, stderr_done.wait_for(|done| *done)).await;
     }
     stderr_tail
         .lock()
@@ -365,9 +364,7 @@ async fn drain_stderr_tail(
 async fn inspect_exit_status(child: &Arc<Mutex<Option<ManagedChild>>>) -> Option<ExitStatus> {
     for attempt in 0..EXIT_STATUS_POLL_ATTEMPTS {
         if let Ok(mut guard) = child.try_lock() {
-            let Some(process) = guard.as_mut() else {
-                return None;
-            };
+            let process = guard.as_mut()?;
             match process.try_wait() {
                 Ok(Some(status)) => return Some(status),
                 Ok(None) => {}

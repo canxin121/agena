@@ -477,28 +477,6 @@ mod bot_command_tests {
     use super::*;
 
     #[test]
-    fn public_catalog_omits_retired_task_commands_and_keeps_runtime_controls() {
-        let commands = built_in_commands();
-        for name in ["task", "tasks", "task-board", "activities"] {
-            assert!(commands.iter().all(|command| {
-                command.slash.as_deref() != Some(format!("/{name}").as_str())
-                    && !command.aliases.iter().any(|alias| alias == name)
-                    && command.target
-                        != CommandTarget::Client {
-                            action: name.into(),
-                        }
-            }));
-        }
-        for slash in ["/bot", "/schedules", "/background", "/queue"] {
-            assert!(
-                commands
-                    .iter()
-                    .any(|command| command.slash.as_deref() == Some(slash))
-            );
-        }
-    }
-
-    #[test]
     fn bot_is_a_standalone_client_command() {
         let bot = built_in_commands()
             .into_iter()

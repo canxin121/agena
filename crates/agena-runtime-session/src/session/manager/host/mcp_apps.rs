@@ -8,8 +8,7 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use super::{
-    AppError, AskUserResponse, CancellationToken, SessionManager,
-    mcp_elicitation::prompt_mcp_input,
+    AppError, AskUserResponse, CancellationToken, SessionManager, mcp_elicitation::prompt_mcp_input,
 };
 use crate::McpAppViewError;
 use crate::part::AskUserToolInput;
@@ -21,12 +20,21 @@ impl SessionManager {
         params: Value,
         cancellation: CancellationToken,
     ) -> McpResult<Value> {
-        let name = self.mcp_app_views.view_name(&scope)
+        let name = self
+            .mcp_app_views
+            .view_name(&scope)
             .map_err(|_| McpError::SamplingDeclined)?;
-        let interactions = ViewUserInteractions { manager: self, scope: &scope };
+        let interactions = ViewUserInteractions {
+            manager: self,
+            scope: &scope,
+        };
         agena_mcp_client::manager::respond_to_app_sampling(
-            &format!("App {name}"), params, &interactions, cancellation,
-        ).await
+            &format!("App {name}"),
+            params,
+            &interactions,
+            cancellation,
+        )
+        .await
     }
 
     pub async fn resolve_mcp_app_elicitation(
@@ -38,7 +46,8 @@ impl SessionManager {
     ) -> Result<McpElicitationReply, AppError> {
         prompt_mcp_input(source, &request, |dialog, _| {
             self.request_mcp_app_input(scope, dialog, &cancellation)
-        }).await
+        })
+        .await
     }
 
     pub(super) async fn request_mcp_app_input(
@@ -48,15 +57,30 @@ impl SessionManager {
         cancellation: &CancellationToken,
     ) -> Result<AskUserResponse, AppError> {
         let [question] = input.questions.as_slice() else {
-            return Err(AppError::Config("An MCP App prompt requires one question.".into()));
+            return Err(AppError::Config(
+                "An MCP App prompt requires one question.".into(),
+            ));
         };
-        let prompt = McpAppPrompt { title: input.title, question: question.clone() };
-        let answer = agena_async::permission_wait::waiting(
-            self.mcp_app_views.prompt(scope, prompt, cancellation),
-        ).await.map_err(app_view_error)?;
+        let prompt = McpAppPrompt {
+            title: input.title,
+            question: question.clone(),
+        };
+        let answer = agena_async::permission_wait::waiting(self.mcp_app_views.prompt(
+            scope,
+            prompt,
+            cancellation,
+        ))
+        .await
+        .map_err(app_view_error)?;
         Ok(match answer {
-            Some(reply) => AskUserResponse { reply, ..Default::default() },
-            None => AskUserResponse { cancelled: true, ..Default::default() },
+            Some(reply) => AskUserResponse {
+                reply,
+                ..Default::default()
+            },
+            None => AskUserResponse {
+                cancelled: true,
+                ..Default::default()
+            },
         })
     }
 
@@ -109,7 +133,8 @@ impl McpElicitationHandler for ViewUserInteractions<'_> {
         request: McpElicitation,
         cancellation: CancellationToken,
     ) -> McpElicitationReply {
-        self.manager.resolve_mcp_app_elicitation(self.scope, app, request, cancellation)
+        self.manager
+            .resolve_mcp_app_elicitation(self.scope, app, request, cancellation)
             .await
             .unwrap_or_else(|_| McpElicitationReply::new(McpElicitationAction::Cancel))
     }
@@ -120,10 +145,18 @@ impl McpElicitationHandler for ViewUserInteractions<'_> {
         request: McpSamplingRequest,
         cancellation: CancellationToken,
     ) -> McpResult<McpSamplingReply> {
-        self.manager.resolve_mcp_app_sampling(
-            self.scope, app, "Return model output to the MCP App", request, cancellation,
-        )
-            .await.ok().flatten().ok_or(McpError::SamplingDeclined)
+        self.manager
+            .resolve_mcp_app_sampling(
+                self.scope,
+                app,
+                "Return model output to the MCP App",
+                request,
+                cancellation,
+            )
+            .await
+            .ok()
+            .flatten()
+            .ok_or(McpError::SamplingDeclined)
     }
 }
 

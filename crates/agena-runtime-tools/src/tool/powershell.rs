@@ -83,7 +83,8 @@ pub(super) async fn execute_async(
         .output
         .as_ref()
         .map(super::ToolOutputStreams::reference);
-    let mut rendered = render_execution(&request, execution, output_resource, input.max_output_bytes)?;
+    let mut rendered =
+        render_execution(&request, execution, output_resource, input.max_output_bytes)?;
     if !bridge_receipts.is_empty()
         && let Ok(encoded) = serde_json::to_string(&bridge_receipts)
     {

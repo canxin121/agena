@@ -4,12 +4,15 @@ use agena_mcp_client::apps::{
     APP_MESSAGE_LIMIT, APP_MIME_TYPE, McpAppBinding, app_resource, app_resource_uri,
     has_app_mime_type, is_app_uri, tool_visible_to,
 };
-use agena_mcp_client::protocol::{ListResourcesResult, ToolDescriptor};
 use agena_mcp_client::manager::{McpTaskObserver, McpTaskViewInputs};
+use agena_mcp_client::protocol::{ListResourcesResult, ToolDescriptor};
 use agena_mcp_client::{McpError, McpHttpTransport, ServerSpec};
 use agena_plugin_host::sdk::{
     PluginErrorKind,
-    host_api::{McpAppCatalogSnapshot, McpAppCatalogWatch, McpAppServerTaskPort, current_host_callback_context},
+    host_api::{
+        McpAppCatalogSnapshot, McpAppCatalogWatch, McpAppServerTaskPort,
+        current_host_callback_context,
+    },
 };
 
 static APP_CATALOGS: agena_async::BlockingPool = agena_async::BlockingPool::new(2);
@@ -587,12 +590,22 @@ impl McpPlugin {
                 notification_progress: Some(notification_progress),
                 view: Some(&view),
             };
-            connection.manager.call_tool_observed(&input.server, &input.name, arguments, self, &observer).await
+            connection
+                .manager
+                .call_tool_observed(&input.server, &input.name, arguments, self, &observer)
+                .await
         } else {
-            connection.manager.call_tool_with_elicitation(
-                &input.server, &input.name, arguments, self.app_interactions(),
-            ).await
-        }.map_err(|error| PluginError::internal_error(&error))?;
+            connection
+                .manager
+                .call_tool_with_elicitation(
+                    &input.server,
+                    &input.name,
+                    arguments,
+                    self.app_interactions(),
+                )
+                .await
+        }
+        .map_err(|error| PluginError::internal_error(&error))?;
         bounded_app_output(result, APP_MESSAGE_LIMIT)
     }
 
@@ -660,8 +673,7 @@ impl McpPlugin {
                 .take(12)
                 .filter_map(Value::as_str)
             {
-                let Some((origin, targets)) =
-                    browser_csp_origin(origin, field == "connectDomains")
+                let Some((origin, targets)) = browser_csp_origin(origin, field == "connectDomains")
                 else {
                     continue;
                 };
@@ -745,10 +757,10 @@ fn browser_device_permissions(value: Option<&Value>) -> Option<serde_json::Map<S
     let declared = value?.as_object()?;
     let mut accepted = serde_json::Map::new();
     for key in ["camera", "microphone", "geolocation", "clipboardWrite"] {
-        let requested = match declared.get(key) {
-            Some(Value::Object(_)) | Some(Value::Bool(true)) => true,
-            _ => false,
-        };
+        let requested = matches!(
+            declared.get(key),
+            Some(Value::Object(_)) | Some(Value::Bool(true))
+        );
         if requested {
             accepted.insert(key.to_owned(), serde_json::json!({}));
         }
@@ -786,7 +798,7 @@ fn browser_csp_origin(value: &str, websocket: bool) -> Option<(String, Vec<Strin
     if value.len() > 256
         || !value
             .bytes()
-            .all(|ch| ch.is_ascii_alphanumeric() || b":/.[-]_*" .contains(&ch))
+            .all(|ch| ch.is_ascii_alphanumeric() || b":/.[-]_*".contains(&ch))
     {
         return None;
     }

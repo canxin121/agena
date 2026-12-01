@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 
+use agena_domain::AgentIsolation;
 use agena_domain::agent_teams::{
     AgentTeamMemberSnapshot, AgentTeamShutdownHttpRequest, AgentTeamSnapshot, AgentTeamTask,
     AgentTeamTaskStatus, AgentTeamWorktreeDiff, AgentTeamWorktreeDiscardHttpRequest,
@@ -15,13 +16,12 @@ use agena_domain::agent_teams::{
     MAX_TASK_TITLE_LEN, MAX_TEAM_STATE_BYTES, MAX_TEAM_TASKS, project_team_tasks,
     validate_task_dependencies, validate_team_name,
 };
-use agena_domain::AgentIsolation;
 use agena_plugin_host::sdk::host_api::{
-    AgentMessageRequest, AgentSpawnRequest, AgentTargetRequest,
-    AgentTeamAssignRequest, AgentTeamBroadcastRequest, AgentTeamCreateRequest,
-    AgentTeamMessageRequest, AgentTeamOperation, AgentTeamShutdownRequest, AgentTeamSpawnRequest,
-    AgentTeamStatusRequest, AgentTeamTaskClaimRequest, AgentTeamTaskCreateRequest,
-    AgentTeamTaskDraft, AgentTeamTaskUpdateRequest,
+    AgentMessageRequest, AgentSpawnRequest, AgentTargetRequest, AgentTeamAssignRequest,
+    AgentTeamBroadcastRequest, AgentTeamCreateRequest, AgentTeamMessageRequest, AgentTeamOperation,
+    AgentTeamShutdownRequest, AgentTeamSpawnRequest, AgentTeamStatusRequest,
+    AgentTeamTaskClaimRequest, AgentTeamTaskCreateRequest, AgentTeamTaskDraft,
+    AgentTeamTaskUpdateRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -142,7 +142,10 @@ impl SessionManager {
         Ok((owner, name, is_lead))
     }
 
-    async fn live_team_children(&self, lead: SessionId) -> Result<Vec<SessionSummaryView>, AppError> {
+    async fn live_team_children(
+        &self,
+        lead: SessionId,
+    ) -> Result<Vec<SessionSummaryView>, AppError> {
         let page = read_with_busy_retry(lead, "team_children", || {
             self.kernel().reader.query_summaries(SummaryQuery {
                 parent_id: Some(lead),
@@ -287,7 +290,11 @@ impl SessionManager {
             updated_at_ms: team.updated_at_ms,
             members,
             task_counts,
-            tasks: if include_tasks { task_views } else { Vec::new() },
+            tasks: if include_tasks {
+                task_views
+            } else {
+                Vec::new()
+            },
             budget,
         })
     }
@@ -377,8 +384,7 @@ impl SessionManager {
         let found = children
             .into_iter()
             .find(|child| {
-                child.agent_name.as_deref() == Some(needle)
-                    || child.id.get().to_string() == needle
+                child.agent_name.as_deref() == Some(needle) || child.id.get().to_string() == needle
             })
             .ok_or_else(|| AppError::Config(format!("teammate `{needle}` not found in team")))?;
         let name = found
@@ -485,7 +491,8 @@ impl SessionManager {
     ) -> Result<Value, AppError> {
         if let AgentTeamOperation::Wait(wait_req) = operation {
             let response = self.wait_agent(caller, call, wait_req).await?;
-            return serde_json::to_value(response).map_err(|error| AppError::Internal(error.to_string()));
+            return serde_json::to_value(response)
+                .map_err(|error| AppError::Internal(error.to_string()));
         }
         self.agent_callback(caller, call)?;
         let caller_id = session_id(caller)?;
@@ -829,7 +836,9 @@ impl SessionManager {
                 .await?
                 .filter(|team| team.active)
                 .ok_or_else(|| {
-                    AppError::Config("no active team in this session; call team.create first".into())
+                    AppError::Config(
+                        "no active team in this session; call team.create first".into(),
+                    )
                 })?;
             let task = team
                 .tasks
@@ -859,7 +868,12 @@ impl SessionManager {
             if !task_snapshot.description.is_empty() {
                 text.push_str(&format!("\nDetails: {}", task_snapshot.description));
             }
-            if let Some(note) = req.message.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(note) = req
+                .message
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 text.push_str(&format!("\nLead note: {note}"));
             }
             text.push_str(
@@ -946,7 +960,12 @@ impl SessionManager {
                 AppError::Config("no active team in this session; call team.create first".into())
             })?;
         let (views, counts) = project_team_tasks(&team.tasks);
-        let chosen_id = if let Some(requested) = req.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let chosen_id = if let Some(requested) = req
+            .task_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             let view = views
                 .iter()
                 .find(|v| v.task.id == requested)
@@ -1036,7 +1055,9 @@ impl SessionManager {
                 .await?
                 .filter(|team| team.active)
                 .ok_or_else(|| {
-                    AppError::Config("no active team in this session; call team.create first".into())
+                    AppError::Config(
+                        "no active team in this session; call team.create first".into(),
+                    )
                 })?;
             let (before_views, _) = project_team_tasks(&team.tasks);
             let before_ready: BTreeSet<String> = before_views
@@ -1100,11 +1121,8 @@ impl SessionManager {
                     }
                 }
                 if !req.remove_blocked_by.is_empty() {
-                    let remove: BTreeSet<&str> = req
-                        .remove_blocked_by
-                        .iter()
-                        .map(|s| s.trim())
-                        .collect();
+                    let remove: BTreeSet<&str> =
+                        req.remove_blocked_by.iter().map(|s| s.trim()).collect();
                     task.blocked_by.retain(|dep| !remove.contains(dep.as_str()));
                 }
                 if let Some(summary) = req.result_summary {
@@ -1336,7 +1354,12 @@ impl SessionManager {
         req: AgentTeamShutdownRequest,
     ) -> Result<Value, AppError> {
         let children = self.live_team_children(lead).await?;
-        let targets: Vec<SessionSummaryView> = if let Some(target) = req.target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let targets: Vec<SessionSummaryView> = if let Some(target) = req
+            .target
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             let found = children
                 .into_iter()
                 .find(|child| {

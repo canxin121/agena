@@ -358,7 +358,9 @@ impl McpPlugin {
         input: &McpServerInput,
     ) -> SdkResult<ToolInvokeOutput> {
         if let Some(connection) = self.app_connection(context, Some(&input.server)).await? {
-            return connection.list_resource_templates(input.cursor.clone()).await;
+            return connection
+                .list_resource_templates(input.cursor.clone())
+                .await;
         }
         let manager = self.authorize_server(&input.server).await?;
         let result = manager
@@ -563,7 +565,11 @@ impl McpPlugin {
             .get()
             .ok_or_else(|| PluginError::internal("MCP permission host is not initialized"))?;
         let called = host
-            .call_mcp_app_view_tool(target, input.arguments.clone(), context.cancellation.clone())
+            .call_mcp_app_view_tool(
+                target,
+                input.arguments.clone(),
+                context.cancellation.clone(),
+            )
             .await?;
         let mut result: CallToolResult = serde_json::from_value(called.result)
             .map_err(|_| PluginError::invalid_params("Invalid MCP App tool response."))?;
@@ -628,7 +634,9 @@ impl McpPlugin {
             app.await?
         };
         if let Some(connection) = connection {
-            return self.call_app_tool(input, connection, app_task.as_ref()).await;
+            return self
+                .call_app_tool(input, connection, app_task.as_ref())
+                .await;
         }
         let name = input.name.trim();
         if name.is_empty() {
@@ -719,8 +727,8 @@ impl McpPlugin {
                 };
                 let notify_tx = tx.clone();
                 let notify_label = name.to_owned();
-                let notify_progress = std::sync::Arc::new(
-                    move |update: agena_mcp_client::McpProgressUpdate| {
+                let notify_progress =
+                    std::sync::Arc::new(move |update: agena_mcp_client::McpProgressUpdate| {
                         let (completed, total, unit) =
                             normalize_mcp_progress(update.progress, update.total);
                         let phase = update
@@ -737,8 +745,7 @@ impl McpPlugin {
                             total,
                             unit,
                         }));
-                    },
-                );
+                    });
                 let observer = agena_mcp_client::manager::McpTaskObserver {
                     legacy_ttl_ms: None,
                     cancellation: &context.cancellation,

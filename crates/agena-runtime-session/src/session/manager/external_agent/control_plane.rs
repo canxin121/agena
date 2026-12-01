@@ -24,8 +24,9 @@ use std::{
 use agena_domain::{
     ExternalAgent, ExternalAgentArchiveFilter, ExternalAgentAuth, ExternalAgentCommand,
     ExternalAgentHistoryPreview, ExternalAgentIndexCapabilities, ExternalAgentIndexedSession,
-    ExternalAgentOption, ExternalAgentOptionChange, ExternalAgentOptionKind, ExternalAgentProviders,
-    ExternalAgentSessionCapabilities, ExternalAgentSessionInfo, ResolvedExternalAgent,
+    ExternalAgentOption, ExternalAgentOptionChange, ExternalAgentOptionKind,
+    ExternalAgentProviders, ExternalAgentSessionCapabilities, ExternalAgentSessionInfo,
+    ResolvedExternalAgent,
 };
 use agena_storage::kernel::{
     ExternalAgentHistoryAnchor, ExternalAgentHistoryTurn, ExternalAgentLink, ExternalAgentState,
@@ -183,6 +184,7 @@ pub(super) enum ControlReplayMode {
     Preview(Option<u64>),
 }
 
+#[allow(clippy::large_enum_variant)]
 pub(super) enum ControlReplayOutcome {
     Replayed {
         record: ExternalAgentSessionInfo,
@@ -338,11 +340,7 @@ impl ControlPlane {
         }
     }
 
-    pub(super) fn record_client_memo(
-        &self,
-        spec: &ResolvedExternalAgent,
-        client: &acp::AcpClient,
-    ) {
+    pub(super) fn record_client_memo(&self, spec: &ResolvedExternalAgent, client: &acp::AcpClient) {
         let Some(version) = client.negotiated_version() else {
             return;
         };
@@ -423,7 +421,10 @@ impl ControlPlane {
         spec_fp: &AgentSpecFingerprint,
         filter: ExternalAgentArchiveFilter,
         cwd: &Path,
-    ) -> Option<(Vec<ExternalAgentIndexedSession>, ExternalAgentIndexCapabilities)> {
+    ) -> Option<(
+        Vec<ExternalAgentIndexedSession>,
+        ExternalAgentIndexCapabilities,
+    )> {
         let key = SnapshotKey {
             spec: spec_fp.clone(),
             filter: archive_filter_key(filter),
@@ -617,7 +618,8 @@ impl ControlPlane {
                 _ = shutdown_token.cancelled() => return,
                 _ = tokio::time::sleep(CONTROL_IDLE_TTL) => {}
             }
-            let elapsed_ms = now_millis().saturating_sub(slot_ref.last_used_ms.load(Ordering::Relaxed));
+            let elapsed_ms =
+                now_millis().saturating_sub(slot_ref.last_used_ms.load(Ordering::Relaxed));
             if Duration::from_millis(elapsed_ms) < CONTROL_IDLE_TTL {
                 return;
             }
@@ -795,6 +797,7 @@ impl ControlPlane {
         while set.join_next().await.is_some() {}
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn list_standard_history(
         &self,
         spec: &ResolvedExternalAgent,
@@ -816,7 +819,9 @@ impl ControlPlane {
                 spec: control_fp.clone(),
                 scoped_cwd: cwd_scoped.then(|| cwd.to_path_buf()),
             };
-            let slot = self.acquire_slot(slot_key.clone(), control_tasks, shutdown).await;
+            let slot = self
+                .acquire_slot(slot_key.clone(), control_tasks, shutdown)
+                .await;
             let mut guard = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return Err(AppError::Cancelled),
@@ -977,7 +982,9 @@ impl ControlPlane {
                 spec: control_fp.clone(),
                 scoped_cwd: cwd_scoped.then(|| cwd.to_path_buf()),
             };
-            let slot = self.acquire_slot(slot_key.clone(), control_tasks, shutdown).await;
+            let slot = self
+                .acquire_slot(slot_key.clone(), control_tasks, shutdown)
+                .await;
             let mut guard = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return Err(AppError::Cancelled),
@@ -1121,6 +1128,7 @@ impl ControlPlane {
             let pooled = guard.as_mut().expect("control-plane client initialized");
             let was_cross_cwd = pooled.spawn_cwd != cwd;
 
+            #[allow(clippy::large_enum_variant)]
             enum AttemptStep {
                 Done(ControlReplayOutcome),
                 NotListed,
@@ -1610,7 +1618,9 @@ impl ControlPlane {
             let pooled = guard.as_mut().expect("control-plane client initialized");
             let was_cross_cwd = pooled.spawn_cwd != cwd;
 
-            let rpc_result = super::auth::inspect_auth_on_client(&mut pooled.client, spec, cwd, false, cancel).await;
+            let rpc_result =
+                super::auth::inspect_auth_on_client(&mut pooled.client, spec, cwd, false, cancel)
+                    .await;
             if let Some(version) = pooled.client.negotiated_version() {
                 let caps = pooled.client.cached_lifecycle_capabilities();
                 self.record_memo_entry(&control_spec, version, caps);
@@ -1806,7 +1816,10 @@ impl ControlPlane {
             let pooled = guard.as_mut().expect("control-plane client initialized");
             let was_cross_cwd = pooled.spawn_cwd != cwd;
 
-            let rpc_result = pooled.client.set_native_title(native_id, title, cancel).await;
+            let rpc_result = pooled
+                .client
+                .set_native_title(native_id, title, cancel)
+                .await;
             if let Some(version) = pooled.client.negotiated_version() {
                 let caps = pooled.client.cached_lifecycle_capabilities();
                 self.record_memo_entry(&control_spec, version, caps);
@@ -1911,7 +1924,10 @@ impl ControlPlane {
             let pooled = guard.as_mut().expect("control-plane client initialized");
             let was_cross_cwd = pooled.spawn_cwd != cwd;
 
-            let rpc_result = pooled.client.release_native(native_id, delete, cancel).await;
+            let rpc_result = pooled
+                .client
+                .release_native(native_id, delete, cancel)
+                .await;
             if let Some(version) = pooled.client.negotiated_version() {
                 let caps = pooled.client.cached_lifecycle_capabilities();
                 self.record_memo_entry(&control_spec, version, caps);
@@ -2194,7 +2210,10 @@ impl ControlPlane {
 }
 
 impl SessionManager {
-    pub(super) async fn prepare_exclusive_external_agent_spawn(&self, spec: &ResolvedExternalAgent) {
+    pub(super) async fn prepare_exclusive_external_agent_spawn(
+        &self,
+        spec: &ResolvedExternalAgent,
+    ) {
         if !supports_concurrent_control_plane(spec) {
             self.external_control_plane.evict_agent_sync(&spec.id).await;
         }
@@ -2285,10 +2304,7 @@ mod tests {
         );
         assert_eq!(control_plane_spec(&custom_agy).args, custom_agy.args);
 
-        let claude = sample_spec(
-            ExternalAgent::ClaudeCode,
-            &["acp", "--process-per-session"],
-        );
+        let claude = sample_spec(ExternalAgent::ClaudeCode, &["acp", "--process-per-session"]);
         assert_eq!(control_plane_spec(&claude).args, claude.args);
     }
 
@@ -2324,7 +2340,11 @@ mod tests {
         );
 
         let (ws_b, _) = plane
-            .lookup_snapshot(&fp, ExternalAgentArchiveFilter::Unarchived, Path::new("/ws/b"))
+            .lookup_snapshot(
+                &fp,
+                ExternalAgentArchiveFilter::Unarchived,
+                Path::new("/ws/b"),
+            )
             .expect("cross-workspace snapshot hit");
         assert_eq!(ws_b.len(), 1);
         assert_eq!(ws_b[0].session.native_id, "s2");
@@ -2332,7 +2352,11 @@ mod tests {
         // Different archive filter must miss.
         assert!(
             plane
-                .lookup_snapshot(&fp, ExternalAgentArchiveFilter::Archived, Path::new("/ws/b"))
+                .lookup_snapshot(
+                    &fp,
+                    ExternalAgentArchiveFilter::Archived,
+                    Path::new("/ws/b")
+                )
                 .is_none()
         );
 

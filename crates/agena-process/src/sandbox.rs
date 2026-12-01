@@ -3080,7 +3080,6 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let existing = dir.path().join("present.txt");
-        let missing = dir.path().join("absent.txt");
         std::fs::write(&existing, b"ok").unwrap();
         let existing = existing.canonicalize().unwrap();
         let missing = dir.path().canonicalize().unwrap().join("absent.txt");

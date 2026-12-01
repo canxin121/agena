@@ -405,8 +405,8 @@ impl ActiveShellToolBridge {
     pub fn shutdown_and_receipts(self) -> Vec<BridgeCallReceipt> {
         self.cancel.cancel();
         self.server.abort();
-        let receipts = std::mem::take(&mut *self.receipts.lock());
-        receipts
+
+        std::mem::take(&mut *self.receipts.lock())
     }
 }
 
@@ -1729,13 +1729,12 @@ fn array_item_schema<'a>(node: &'a Value, root: &'a Value) -> Option<&'a Value> 
             if rv.get("type").and_then(Value::as_str) == Some("null") {
                 continue;
             }
-            if let Some(items) = array_item_schema(rv, root) {
+            {
+                let items = array_item_schema(rv, root)?;
                 if found.is_some() {
                     return None;
                 }
                 found = Some(items);
-            } else {
-                return None;
             }
         }
         return found;
@@ -1975,10 +1974,10 @@ fn coerce_typed_value(raw: &str, type_name: &str, flag_name: &str) -> Result<Val
 
 fn coerce_open_value(raw: &str) -> Value {
     let trimmed = raw.trim();
-    if trimmed.starts_with('{') || trimmed.starts_with('[') {
-        if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
-            return parsed;
-        }
+    if (trimmed.starts_with('{') || trimmed.starts_with('['))
+        && let Ok(parsed) = serde_json::from_str::<Value>(trimmed)
+    {
+        return parsed;
     }
     Value::String(raw.to_owned())
 }

@@ -497,12 +497,9 @@ async fn register_working_directory(
                 .max_by_key(|entry| entry.path.components().count())
                 .is_some_and(|parent| parent.access == access);
         if !covered {
-            configuration
-                .additional_working_directories
-                .push(agena_domain::SessionWorkingDirectory::new(
-                    directory.to_owned(),
-                    access,
-                ));
+            configuration.additional_working_directories.push(
+                agena_domain::SessionWorkingDirectory::new(directory.to_owned(), access),
+            );
             added = true;
             write_configuration(connection, session, &configuration).await?;
         }

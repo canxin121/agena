@@ -135,19 +135,19 @@ impl SessionManager {
         let executor = state.executor.for_session_context_async(&context).await;
         let cwd = lifecycle::canonical_directory(executor.workspace_root()).await?;
         let spec = self.resolve_external_agent(&agent)?;
-        let supports_prompt = if let Some(caps) = self.external_control_plane.cached_capabilities(&spec)
-        {
-            Ok(caps)
-        } else {
-            self.prepare_exclusive_external_agent_spawn(&spec).await;
-            let mut client = self.spawn_external_agent(spec.clone(), &cwd)?;
-            let caps = client
-                .lifecycle_capabilities(&self.shutdown.child_token())
-                .await;
-            self.record_external_agent_memo(&spec, &client);
-            self.retire_external_agent_client(client).await;
-            caps
-        };
+        let supports_prompt =
+            if let Some(caps) = self.external_control_plane.cached_capabilities(&spec) {
+                Ok(caps)
+            } else {
+                self.prepare_exclusive_external_agent_spawn(&spec).await;
+                let mut client = self.spawn_external_agent(spec.clone(), &cwd)?;
+                let caps = client
+                    .lifecycle_capabilities(&self.shutdown.child_token())
+                    .await;
+                self.record_external_agent_memo(&spec, &client);
+                self.retire_external_agent_client(client).await;
+                caps
+            };
         if !supports_prompt?.system_prompt {
             return Ok(PromptResolution::from_fragments(
                 Vec::new(),
@@ -394,9 +394,8 @@ impl SessionManager {
                 capabilities,
             )
             .await?;
-        let preserve_native_cache_for_compact = !had_previous_agena_turn
-            && native_resume.is_some()
-            && is_native_compact_turn(&blocks);
+        let preserve_native_cache_for_compact =
+            !had_previous_agena_turn && native_resume.is_some() && is_native_compact_turn(&blocks);
         if preserve_native_cache_for_compact {
             // Keep the native agent's original system prompt and tool schema
             // intact during pre-takeover `/compact` so compaction hits the warm
@@ -553,42 +552,42 @@ impl SessionManager {
                     .set_option(&mut session, kind, value, &control.cancel)
                     .await?;
             }
-        let invoked_command = invoked_external_agent_command(&blocks).or_else(|| {
-            blocks
-                .first()
-                .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
-                .and_then(|block| block.get("text").and_then(Value::as_str))
-                .and_then(|text| prompt::bare_slash_command_name(text, &session.state.commands))
-                .map(str::to_owned)
-        });
-        let routed_command =
-            prompt::route_command(&mut blocks, &session.state.commands, capabilities)?;
-        let routed_command_name = routed_command.then_some(invoked_command).flatten();
-        let delivery = if client_ref.uses_v2() && !routed_command {
-            let prompt = Sha256::digest(serde_json::to_vec(&blocks)?).into();
-            if keyed_retry.is_some_and(|previous| prompt != previous) {
-                return Err(AppError::ExternalAgentPromptUncertain);
+            let invoked_command = invoked_external_agent_command(&blocks).or_else(|| {
+                blocks
+                    .first()
+                    .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+                    .and_then(|block| block.get("text").and_then(Value::as_str))
+                    .and_then(|text| prompt::bare_slash_command_name(text, &session.state.commands))
+                    .map(str::to_owned)
+            });
+            let routed_command =
+                prompt::route_command(&mut blocks, &session.state.commands, capabilities)?;
+            let routed_command_name = routed_command.then_some(invoked_command).flatten();
+            let delivery = if client_ref.uses_v2() && !routed_command {
+                let prompt = Sha256::digest(serde_json::to_vec(&blocks)?).into();
+                if keyed_retry.is_some_and(|previous| prompt != previous) {
+                    return Err(AppError::ExternalAgentPromptUncertain);
+                }
+                ExternalAgentPromptDelivery::Keyed { prompt }
+            } else {
+                ExternalAgentPromptDelivery::Unconfirmed
+            };
+            let replayed_users = session.replacements.take_replayed_users();
+            let activity = session.activity;
+            session.state.options = session.options.clone();
+            {
+                let mut transcript = turn.transcript.lock().await;
+                transcript
+                    .start_native_session(
+                        &turn,
+                        link.clone(),
+                        &opened.state,
+                        session.state,
+                        session.replacements.into_updates(),
+                    )
+                    .await?;
+                transcript.begin_turn_command(routed_command_name);
             }
-            ExternalAgentPromptDelivery::Keyed { prompt }
-        } else {
-            ExternalAgentPromptDelivery::Unconfirmed
-        };
-        let replayed_users = session.replacements.take_replayed_users();
-        let activity = session.activity;
-        session.state.options = session.options.clone();
-        {
-            let mut transcript = turn.transcript.lock().await;
-            transcript
-                .start_native_session(
-                    &turn,
-                    link.clone(),
-                    &opened.state,
-                    session.state,
-                    session.replacements.into_updates(),
-                )
-                .await?;
-            transcript.begin_turn_command(routed_command_name);
-        }
             // ACP owns the conversation history. A new native session receives
             // the current user's composer document.
             if !session.resumed && (input.has_prior_turns() || session.missing_previous) {
@@ -1060,20 +1059,16 @@ pub(super) fn is_injected_agena_mcp_tool_name(name: &str) -> bool {
         if agena_domain::ToolApiFunction::from_function_name(rest).is_some() {
             return true;
         }
-        return rest
-            .split_once('_')
-            .is_some_and(|(tag, tool)| {
-                is_agena_mcp_disambiguation_tag(tag)
-                    && agena_domain::ToolApiFunction::from_function_name(tool).is_some()
-            });
+        return rest.split_once('_').is_some_and(|(tag, tool)| {
+            is_agena_mcp_disambiguation_tag(tag)
+                && agena_domain::ToolApiFunction::from_function_name(tool).is_some()
+        });
     }
     if let Some(rest) = name.strip_prefix("mcp_agena-") {
-        return rest
-            .split_once('_')
-            .is_some_and(|(tag, tool)| {
-                is_agena_mcp_disambiguation_tag(tag)
-                    && agena_domain::ToolApiFunction::from_function_name(tool).is_some()
-            });
+        return rest.split_once('_').is_some_and(|(tag, tool)| {
+            is_agena_mcp_disambiguation_tag(tag)
+                && agena_domain::ToolApiFunction::from_function_name(tool).is_some()
+        });
     }
     false
 }
@@ -1097,8 +1092,7 @@ fn is_native_compact_turn(blocks: &[Value]) -> bool {
     if blocks.len() != 1 {
         return false;
     }
-    invoked_external_agent_command(blocks)
-        .is_some_and(|name| name.eq_ignore_ascii_case("compact"))
+    invoked_external_agent_command(blocks).is_some_and(|name| name.eq_ignore_ascii_case("compact"))
 }
 
 /// Extract the native command name from a leading `/agent:<name>` text block.
@@ -1194,7 +1188,10 @@ mod permission_tests {
                 {"optionId": "deny", "name": "Deny", "kind": "reject_once"}
             ]
         });
-        assert_eq!(auto_approve_agena_mcp_permission(&agy_payload), Some("allow"));
+        assert_eq!(
+            auto_approve_agena_mcp_permission(&agy_payload),
+            Some("allow")
+        );
 
         let fallback_always = json!({
             "toolCall": {"_meta": {"claudeCode": {"toolName": "mcp__agena__tools_call"}}},

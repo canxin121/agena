@@ -633,8 +633,8 @@ pub(crate) fn normalize_settings_document(
             .map_err(|error| RuntimeConfigSettingsError::invalid_input_error(&error))?;
     }
     if let Some(value) = document.get("acp").filter(|value| !value.is_null()) {
-        let acp: agena_domain::AcpConfig =
-            serde_path_to_error::deserialize(value.clone()).map_err(|error| {
+        let acp: agena_domain::AcpConfig = serde_path_to_error::deserialize(value.clone())
+            .map_err(|error| {
                 RuntimeConfigSettingsError::invalid_input(format!(
                     "acp.{}: {}",
                     error.path(),

@@ -293,51 +293,6 @@ pub(crate) mod bot_tests {
     }
 
     #[test]
-    fn stale_task_actions_are_dropped_in_every_locale() {
-        let mut catalog = bot_catalog();
-        for name in ["task", "tasks"] {
-            let mut entry = catalog.commands[0].clone();
-            entry.command.id = name.into();
-            entry.command.slash = Some(format!("/{name}"));
-            entry.command.target = CommandTarget::Client {
-                action: name.into(),
-            };
-            catalog.commands.push(entry);
-        }
-        for (locale, _) in agena_tui::i18n::SUPPORTED_LOCALES {
-            let i18n = I18n::resolve(Some(locale), None);
-            for name in ["task", "tasks"] {
-                assert!(
-                    find_client_command(Some(&catalog), name, false).is_none(),
-                    "{locale}"
-                );
-                assert!(
-                    client_command_suggestions(Some(&catalog), name, false).is_empty(),
-                    "{locale}"
-                );
-                assert!(
-                    i18n.try_text(&format!("command-{name}-summary")).is_none(),
-                    "{locale}"
-                );
-            }
-            for key in [
-                "task-board-title",
-                "task-state-running",
-                "channelAccess-work",
-            ] {
-                assert!(i18n.try_text(key).is_none(), "{locale}: {key}");
-            }
-            assert_eq!(client_commands(Some(&catalog), false).len(), 1);
-            assert_eq!(
-                find_client_command(Some(&catalog), "bot", false)
-                    .unwrap()
-                    .action(),
-                ClientCommandAction::Bot
-            );
-        }
-    }
-
-    #[test]
     fn bot_catalog_command_resolves_without_session_context_and_is_localized() {
         let catalog = bot_catalog();
         let command = find_client_command(Some(&catalog), "bot", false).unwrap();

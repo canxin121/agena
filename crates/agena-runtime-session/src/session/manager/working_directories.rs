@@ -101,8 +101,11 @@ impl SessionManager {
                 .find(|entry| entry.path == directory)
                 .cloned();
             let covered_same = directory == root
-                || (access == SessionWorkingDirectoryAccess::Inherit && directory.starts_with(&root))
-                || existing.as_ref().is_some_and(|entry| entry.access == access)
+                || (access == SessionWorkingDirectoryAccess::Inherit
+                    && directory.starts_with(&root))
+                || existing
+                    .as_ref()
+                    .is_some_and(|entry| entry.access == access)
                 || (existing.is_none()
                     && context
                         .additional_working_directories

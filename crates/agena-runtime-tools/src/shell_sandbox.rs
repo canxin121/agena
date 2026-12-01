@@ -54,13 +54,14 @@ pub(crate) async fn protect_with_overlay_async(
     }
     let cancel = executor.cancellation_token().cloned();
     let deadline =
-        std::time::Duration::from_millis(input.timeout_ms.unwrap_or(30_000).min(30_000).max(1));
+        std::time::Duration::from_millis(input.timeout_ms.unwrap_or(30_000).clamp(1, 30_000));
     let executor = executor.clone();
     let input = input.clone();
     let cwd = cwd.to_path_buf();
     let preparation = POLICY_WORKERS.run(move || {
         let mut env = env;
-        let command = protect_with_overlay(&executor, command, &cwd, &input, &mut env, bridge_overlay)?;
+        let command =
+            protect_with_overlay(&executor, command, &cwd, &input, &mut env, bridge_overlay)?;
         Ok((command, env))
     });
     tokio::select! {
@@ -443,15 +444,15 @@ pub(crate) fn declared_network_targets(declarations: &[String]) -> Result<Vec<St
                 "network effects require a concrete host or IP, optionally with a port; use a single \"*\" to request the configured native policy",
             ));
         }
-        if let Some((scheme, _)) = declaration.split_once("://") {
-            if !matches!(
+        if let Some((scheme, _)) = declaration.split_once("://")
+            && !matches!(
                 scheme.to_ascii_lowercase().as_str(),
                 "http" | "https" | "tcp" | "udp" | "icmp" | "ws" | "wss" | "ssh" | "ftp"
-            ) {
-                return Err(ToolError::invalid_input(
-                    "unsupported network declaration scheme; use tcp://, udp://, icmp:// or an HTTP(S) URL",
-                ));
-            }
+            )
+        {
+            return Err(ToolError::invalid_input(
+                "unsupported network declaration scheme; use tcp://, udp://, icmp:// or an HTTP(S) URL",
+            ));
         }
         if declaration.starts_with("icmp://") && target.port().is_some() {
             return Err(ToolError::invalid_input(
@@ -989,7 +990,8 @@ mod tests {
                 .unwrap();
         assert_eq!(protected, argv);
         assert_eq!(environment, env);
-        let policy = policy_for_paths(&direct, &[root.clone()], &[], &input.network).unwrap();
+        let policy =
+            policy_for_paths(&direct, std::slice::from_ref(&root), &[], &input.network).unwrap();
         assert!(policy.disabled);
         assert_eq!(policy.readonly_paths, vec![root]);
     }
@@ -1060,7 +1062,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        assert_eq!(policy.readwrite_paths, [output.clone()]);
+        assert_eq!(policy.readwrite_paths, std::slice::from_ref(&output));
         assert!(policy.readonly_paths.contains(&input));
         assert!(policy.readonly_paths.contains(&locked));
         assert!(!policy.readonly_paths.contains(&output));

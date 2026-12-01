@@ -35,7 +35,6 @@ pub use manager::{
     McpSkill, McpSkillPage, McpSkillResources, build_mcp_skill_summary, extract_text_resource,
     mcp_skill_files, mcp_skill_metadata_from_frontmatter, sanitize_relative_skill_path,
 };
-pub use state_store::{InMemoryMcpStateStore, McpStateStore};
 pub use oauth::{
     McpOAuthDevicePollOutcome, McpOAuthRegistration, McpOAuthSessionManager, McpOAuthStart,
     oauth_credential_binding,
@@ -47,6 +46,7 @@ pub use protocol::{
     ToolDescriptor,
 };
 pub use redaction::McpRedactions;
+pub use state_store::{InMemoryMcpStateStore, McpStateStore};
 pub use token_store::{
     FileOAuthCredentialStore, FileTokenStore, MCP_SECRET_NAMESPACE, OAuthCredentialHealth,
     OAuthCredentialState, OAuthExpiryState, TokenStoreError,

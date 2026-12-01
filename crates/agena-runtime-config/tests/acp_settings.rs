@@ -62,7 +62,10 @@ fn global_acp_config_round_trips_and_validates() {
     assert_eq!(spec.name, "Codex CLI");
     assert_eq!(spec.command, "codex-acp");
     assert_eq!(spec.args, vec!["--stdio"]);
-    assert_eq!(spec.env.get("CODEX_PROFILE").map(String::as_str), Some("work"));
+    assert_eq!(
+        spec.env.get("CODEX_PROFILE").map(String::as_str),
+        Some("work")
+    );
     assert!(!spec.client_tools);
     assert!(resolved.acp.resolve(&ExternalAgent::Antigravity).is_none());
     assert!(resolved.acp.resolve(&ExternalAgent::ClaudeCode).is_some());
@@ -92,7 +95,11 @@ fn workspace_cannot_configure_instance_owned_acp_agents() {
     let workspace_root = root.path().join("project");
     let workspace = workspace_root.join(".agena/agena.json");
     fs::create_dir_all(workspace.parent().unwrap()).unwrap();
-    fs::write(&global, serde_json::to_vec(&json!({"acp": acp_config()})).unwrap()).unwrap();
+    fs::write(
+        &global,
+        serde_json::to_vec(&json!({"acp": acp_config()})).unwrap(),
+    )
+    .unwrap();
     fs::write(&workspace, "{}").unwrap();
     let before = fs::read(&workspace).unwrap();
 
@@ -144,8 +151,7 @@ fn workspace_cannot_configure_instance_owned_acp_agents() {
 
 #[test]
 fn project_merge_never_overrides_global_acp_config() {
-    let mut global =
-        serde_json::from_value::<RawConfig>(json!({"acp": acp_config()})).unwrap();
+    let mut global = serde_json::from_value::<RawConfig>(json!({"acp": acp_config()})).unwrap();
     let project = serde_json::from_value::<RawConfig>(json!({
         "acp": {
             "agents": {

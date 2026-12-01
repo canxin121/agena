@@ -102,7 +102,10 @@ impl Application {
                     "server": app.binding.server, "uri": app.binding.uri,
                 }),
                 AppRequestOptions {
-                    catalogs: McpAppCatalogWatches { tools: Some(tools.clone()), resources: None },
+                    catalogs: McpAppCatalogWatches {
+                        tools: Some(tools.clone()),
+                        resources: None,
+                    },
                     ..Default::default()
                 },
             )
@@ -202,19 +205,35 @@ impl Application {
     ) -> Result<Value, ApplicationError> {
         use McpAppServerRequest as Request;
 
-        let app = self.bound_mcp_app_at_revision(binding.session_id, binding.part_id, &binding.revision).await?;
+        let app = self
+            .bound_mcp_app_at_revision(binding.session_id, binding.part_id, &binding.revision)
+            .await?;
         let views = self.mcp_app_views()?;
-        let get = |id: &str| views.server_task(&binding, view, id).map_err(mcp_app_view_error);
+        let get = |id: &str| {
+            views
+                .server_task(&binding, view, id)
+                .map_err(mcp_app_view_error)
+        };
         let request = match request {
             Request::Get { task_id } => return Ok(get(&task_id)?.status()),
             Request::Update {
                 task_id,
                 input_responses,
-            } => return get(&task_id)?.update(input_responses).await.map_err(mcp_app_view_error),
-            Request::Result { task_id } => {
-                return get(&task_id)?.legacy_result().await.map_err(mcp_app_view_error);
+            } => {
+                return get(&task_id)?
+                    .update(input_responses)
+                    .await
+                    .map_err(mcp_app_view_error);
             }
-            Request::Cancel { task_id } => return get(&task_id)?.request_cancel().map_err(mcp_app_view_error),
+            Request::Result { task_id } => {
+                return get(&task_id)?
+                    .legacy_result()
+                    .await
+                    .map_err(mcp_app_view_error);
+            }
+            Request::Cancel { task_id } => {
+                return get(&task_id)?.request_cancel().map_err(mcp_app_view_error);
+            }
             request => request,
         };
 
@@ -286,7 +305,9 @@ impl Application {
             _ => McpAppCatalogWatch::default(),
         };
         let read_catalog = |watch| async move {
-            let app = self.bound_mcp_app_at_revision(session_id, part_id, revision).await?;
+            let app = self
+                .bound_mcp_app_at_revision(session_id, part_id, revision)
+                .await?;
             self.mcp_app_catalog(session_id, &app, catalog, watch).await
         };
         let mut current = read_catalog(watch).await?;
@@ -344,10 +365,17 @@ impl Application {
                 },
             ),
         };
-        self.execute_mcp_app_request(session_id, app, tool, input, AppRequestOptions {
-            catalogs, ..Default::default()
-        })
-            .await?;
+        self.execute_mcp_app_request(
+            session_id,
+            app,
+            tool,
+            input,
+            AppRequestOptions {
+                catalogs,
+                ..Default::default()
+            },
+        )
+        .await?;
         watch.snapshot().ok_or_else(unavailable_app)
     }
 
@@ -556,9 +584,9 @@ fn mcp_app_sampling_error(error: agena_mcp_client::McpError) -> ApplicationError
         McpError::SamplingUnsupported => ApplicationError::bad_request(
             "MCP App sampling supports text messages and independent model output.",
         ),
-        McpError::SamplingDeclined => ApplicationError::conflict(
-            "The MCP App sampling request was declined or cancelled.",
-        ),
+        McpError::SamplingDeclined => {
+            ApplicationError::conflict("The MCP App sampling request was declined or cancelled.")
+        }
         _ => ApplicationError::conflict_with_diagnostic("MCP App sampling was unavailable.", error),
     }
 }

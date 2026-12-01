@@ -453,10 +453,10 @@ impl SessionManager {
             self.authorize_session_scoped_checks(
                 lead.get(),
                 &executor,
-                vec![executor.path_permission_check(
-                    AccessKind::Write,
-                    &target_repo.to_string_lossy(),
-                )],
+                vec![
+                    executor
+                        .path_permission_check(AccessKind::Write, &target_repo.to_string_lossy()),
+                ],
             )
             .await?;
         }
@@ -488,16 +488,18 @@ impl SessionManager {
                 }
             )
         };
-        Ok(agena_domain::agent_teams::AgentTeamWorktreeIntegrateResult {
-            member_name,
-            agent_id: child.get(),
-            applied: !check_only && (outcome.tracked_files > 0 || outcome.untracked_files > 0),
-            check_only,
-            cleaned_up,
-            tracked_files: outcome.tracked_files,
-            untracked_files: outcome.untracked_files,
-            message,
-        })
+        Ok(
+            agena_domain::agent_teams::AgentTeamWorktreeIntegrateResult {
+                member_name,
+                agent_id: child.get(),
+                applied: !check_only && (outcome.tracked_files > 0 || outcome.untracked_files > 0),
+                check_only,
+                cleaned_up,
+                tracked_files: outcome.tracked_files,
+                untracked_files: outcome.untracked_files,
+                message,
+            },
+        )
     }
 
     pub(in crate::session::manager) async fn discard_child_worktree(
@@ -790,8 +792,12 @@ fn apply_agent_worktree_to_source(
     let mut untracked_payloads: Vec<(PathBuf, Vec<u8>)> = Vec::with_capacity(untracked.len());
     for rel in &untracked {
         let src = checkout.join(rel);
-        let meta = std::fs::symlink_metadata(&src)
-            .map_err(|error| config_error(format!("cannot stat untracked file {}: {error}", rel.display())))?;
+        let meta = std::fs::symlink_metadata(&src).map_err(|error| {
+            config_error(format!(
+                "cannot stat untracked file {}: {error}",
+                rel.display()
+            ))
+        })?;
         if meta.file_type().is_symlink() {
             return Err(config_error(format!(
                 "refusing to integrate symlink `{}` from worktree",
@@ -801,8 +807,12 @@ fn apply_agent_worktree_to_source(
         if !meta.file_type().is_file() {
             continue;
         }
-        let bytes = std::fs::read(&src)
-            .map_err(|error| config_error(format!("cannot read untracked file {}: {error}", rel.display())))?;
+        let bytes = std::fs::read(&src).map_err(|error| {
+            config_error(format!(
+                "cannot read untracked file {}: {error}",
+                rel.display()
+            ))
+        })?;
         let dst = target_repo.join(rel);
         if let Ok(dst_meta) = std::fs::symlink_metadata(&dst) {
             if dst_meta.file_type().is_symlink() {
@@ -839,9 +849,11 @@ fn apply_agent_worktree_to_source(
             .spawn()
             .map_err(|error| config_error(format!("git apply --check failed to spawn: {error}")))?;
         if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(&patch_bytes)
-                .map_err(|error| config_error(format!("writing patch to git apply --check failed: {error}")))?;
+            stdin.write_all(&patch_bytes).map_err(|error| {
+                config_error(format!(
+                    "writing patch to git apply --check failed: {error}"
+                ))
+            })?;
         }
         let check = child
             .wait_with_output()
@@ -864,9 +876,9 @@ fn apply_agent_worktree_to_source(
                 .spawn()
                 .map_err(|error| config_error(format!("git apply failed to spawn: {error}")))?;
             if let Some(mut stdin) = child.stdin.take() {
-                stdin
-                    .write_all(&patch_bytes)
-                    .map_err(|error| config_error(format!("writing patch to git apply failed: {error}")))?;
+                stdin.write_all(&patch_bytes).map_err(|error| {
+                    config_error(format!("writing patch to git apply failed: {error}"))
+                })?;
             }
             let apply = child
                 .wait_with_output()
@@ -882,11 +894,15 @@ fn apply_agent_worktree_to_source(
             let dst = target_repo.join(rel);
             if let Some(parent) = dst.parent() {
                 std::fs::create_dir_all(parent).map_err(|error| {
-                    config_error(format!("cannot create parent dir for {}: {error}", rel.display()))
+                    config_error(format!(
+                        "cannot create parent dir for {}: {error}",
+                        rel.display()
+                    ))
                 })?;
             }
-            std::fs::write(&dst, bytes)
-                .map_err(|error| config_error(format!("cannot write {}: {error}", rel.display())))?;
+            std::fs::write(&dst, bytes).map_err(|error| {
+                config_error(format!("cannot write {}: {error}", rel.display()))
+            })?;
         }
     }
 

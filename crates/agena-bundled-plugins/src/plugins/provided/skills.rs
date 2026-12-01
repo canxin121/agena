@@ -857,7 +857,10 @@ impl SkillsPlugin {
                 "MCP skills require a project session with user interaction",
             ));
         }
-        let dynamic = matches!(skill.resources, agena_mcp_client::McpSkillResources::Dynamic(_));
+        let dynamic = matches!(
+            skill.resources,
+            agena_mcp_client::McpSkillResources::Dynamic(_)
+        );
         let version = if dynamic {
             None
         } else {
@@ -951,12 +954,15 @@ impl SkillsPlugin {
         let document = agena_mcp_client::extract_text_resource(&read)
             .map_err(|error| PluginError::internal_error(&error))?;
         let disabled = self.disabled_skill_names();
-        let summary = agena_mcp_client::build_mcp_skill_summary(&server, &skill, &disabled, consented);
+        let summary =
+            agena_mcp_client::build_mcp_skill_summary(&server, &skill, &disabled, consented);
         let files = agena_mcp_client::mcp_skill_files(&skill);
         let detail = SkillDetail {
             summary: summary.clone(),
             document: document.clone(),
-            metadata: Some(agena_mcp_client::mcp_skill_metadata_from_frontmatter(&skill)),
+            metadata: Some(agena_mcp_client::mcp_skill_metadata_from_frontmatter(
+                &skill,
+            )),
             files: files.clone(),
         };
         let text = format!(
@@ -982,7 +988,11 @@ impl SkillsPlugin {
         ))
     }
 
-    async fn read_mcp_skill_resource(&self, id: &str, relative: &str) -> SdkResult<ToolInvokeOutput> {
+    async fn read_mcp_skill_resource(
+        &self,
+        id: &str,
+        relative: &str,
+    ) -> SdkResult<ToolInvokeOutput> {
         let mcp = self.mcp_manager.as_ref().ok_or_else(|| {
             PluginError::invalid_params("MCP bridge is unavailable for remote skills.")
         })?;
@@ -1063,7 +1073,9 @@ impl SkillsPlugin {
                 "skills host for this session is unavailable",
             ));
         }
-        Err(PluginError::internal("skills permission host is unavailable"))
+        Err(PluginError::internal(
+            "skills permission host is unavailable",
+        ))
     }
 
     fn manager(&self) -> SdkResult<SkillManager> {
@@ -1106,7 +1118,11 @@ impl SkillsPlugin {
         self.run_with_manager(manager, operation).await
     }
 
-    async fn run_with_manager(&self, manager: SkillManager, operation: SkillWorkerOperation) -> SdkResult<Value> {
+    async fn run_with_manager(
+        &self,
+        manager: SkillManager,
+        operation: SkillWorkerOperation,
+    ) -> SdkResult<Value> {
         let host = self.permission_host()?;
         if crate::sandbox_operations::enabled() {
             let mutation = operation.is_mutation();
@@ -1166,10 +1182,18 @@ impl SkillsPlugin {
         self.authorize_id_with(manager, id, write).await
     }
 
-    async fn authorize_id_with(&self, manager: SkillManager, id: &str, write: bool) -> SdkResult<PathBuf> {
+    async fn authorize_id_with(
+        &self,
+        manager: SkillManager,
+        id: &str,
+        write: bool,
+    ) -> SdkResult<PathBuf> {
         let path: PathBuf = parse(
-            self.run_with_manager(manager, SkillWorkerOperation::ResolvePath { id: id.to_owned() })
-                .await?,
+            self.run_with_manager(
+                manager,
+                SkillWorkerOperation::ResolvePath { id: id.to_owned() },
+            )
+            .await?,
         )?;
         if path.to_string_lossy().starts_with("plugin://") {
             if write {

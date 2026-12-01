@@ -935,7 +935,7 @@ mod tests {
                 .editor
                 .as_ref()
                 .expect("global JSON editor opens directly");
-            let draft: serde_json::Value = serde_json::from_str(&editor.input.text()).unwrap();
+            let draft: serde_json::Value = serde_json::from_str(editor.input.text()).unwrap();
             assert_eq!(
                 draft,
                 permission

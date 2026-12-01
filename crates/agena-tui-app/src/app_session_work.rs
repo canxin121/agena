@@ -50,6 +50,7 @@ enum Detail {
 pub(crate) type FilePage = agena_api::resource::SessionFileChangesResource;
 
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum WorkResult {
     Files(FilePage),
     Diff(String, bool),
@@ -200,7 +201,10 @@ impl App {
                     }
             });
         let detail_due = panel_open
-            && matches!(state.detail, Some(Detail::File(_) | Detail::TeamWorktree(_)))
+            && matches!(
+                state.detail,
+                Some(Detail::File(_) | Detail::TeamWorktree(_))
+            )
             && state.detail_task.is_none()
             && state.detail_at.is_none_or(|at| {
                 now.duration_since(at)

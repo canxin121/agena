@@ -672,7 +672,10 @@ fn file_links_cjk_emphasis_bare_filenames_and_math_tables_render_cleanly() {
     );
     assert!(!rendered.contains("[stdio.rs]("), "{rendered}");
     assert!(!rendered.contains("[a.rs]("), "{rendered}");
-    assert!(rendered.contains("中文（括号）测试 第一步：打开"), "{rendered}");
+    assert!(
+        rendered.contains("中文（括号）测试 第一步：打开"),
+        "{rendered}"
+    );
     assert!(!rendered.contains("**中文"), "{rendered}");
     assert!(!rendered.contains("**第一步"), "{rendered}");
     assert!(!rendered.contains("http://stdio.rs"), "{rendered}");

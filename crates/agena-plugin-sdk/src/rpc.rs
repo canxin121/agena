@@ -107,6 +107,7 @@ impl From<i64> for RequestId {
 /// Either side of the wire receives a [`Frame`] and must demux it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
+#[allow(clippy::large_enum_variant)]
 pub enum Frame {
     Request(Request),
     Response(Response),

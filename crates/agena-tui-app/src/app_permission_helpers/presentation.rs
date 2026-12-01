@@ -25,8 +25,7 @@ fn canonical_permission(permission: &PermissionConfig) -> PermissionConfig {
     {
         let mode = entries
             .iter()
-            .filter(|(pattern, _)| is_read_only_class(pattern))
-            .next_back()
+            .rfind(|(pattern, _)| is_read_only_class(pattern))
             .map(|(_, mode)| *mode);
         if let Some(mode) = mode {
             // The runtime applies the last matching class entry. Preserve that
@@ -206,8 +205,7 @@ pub(crate) fn read_only_class_mode(permission: &PermissionConfig) -> Option<Perm
     match permission.tools.as_ref()?.rules.get("*")? {
         ToolPermissionRules::Ordered(entries) => entries
             .iter()
-            .filter(|(pattern, _)| is_read_only_class(pattern))
-            .next_back()
+            .rfind(|(pattern, _)| is_read_only_class(pattern))
             .map(|(_, mode)| *mode),
         ToolPermissionRules::Mode(_) => None,
     }

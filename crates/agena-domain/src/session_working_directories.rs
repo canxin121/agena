@@ -158,8 +158,14 @@ mod tests {
         assert_eq!(
             legacy,
             vec![
-                SessionWorkingDirectory::new("/tmp/a".into(), SessionWorkingDirectoryAccess::Inherit),
-                SessionWorkingDirectory::new("/tmp/b".into(), SessionWorkingDirectoryAccess::Inherit),
+                SessionWorkingDirectory::new(
+                    "/tmp/a".into(),
+                    SessionWorkingDirectoryAccess::Inherit
+                ),
+                SessionWorkingDirectory::new(
+                    "/tmp/b".into(),
+                    SessionWorkingDirectoryAccess::Inherit
+                ),
             ]
         );
 

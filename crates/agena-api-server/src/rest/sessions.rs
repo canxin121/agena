@@ -359,7 +359,9 @@ pub async fn replace_session_selection(
     ))
 }
 
-pub async fn list_external_agents(State(state): State<AppState>) -> Result<impl IntoResponse, ServerError> {
+pub async fn list_external_agents(
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, ServerError> {
     Ok((
         [(axum::http::header::CACHE_CONTROL, "no-store")],
         Json(
@@ -377,8 +379,7 @@ pub async fn external_agent_auth_by_agent(
     Path(agent): Path<String>,
     Json(action): Json<agena_domain::ExternalAgentAuthAction>,
 ) -> Result<impl IntoResponse, ServerError> {
-    let agent = agena_domain::ExternalAgent::try_from(agent)
-        .map_err(|error| ServerError::bad_request(error))?;
+    let agent = agena_domain::ExternalAgent::try_from(agent).map_err(ServerError::bad_request)?;
     Ok((
         [(axum::http::header::CACHE_CONTROL, "no-store")],
         Json(
@@ -395,8 +396,7 @@ pub async fn external_agent_providers_by_agent(
     State(state): State<AppState>,
     Path(agent): Path<String>,
 ) -> Result<impl IntoResponse, ServerError> {
-    let agent = agena_domain::ExternalAgent::try_from(agent)
-        .map_err(|error| ServerError::bad_request(error))?;
+    let agent = agena_domain::ExternalAgent::try_from(agent).map_err(ServerError::bad_request)?;
     Ok((
         [(axum::http::header::CACHE_CONTROL, "no-store")],
         Json(

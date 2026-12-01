@@ -14,7 +14,6 @@ pub async fn prepare_stdio_sandbox(
         reads: resources.reads.clone(),
         writes: resources.writes.clone(),
         network: resources.network.clone(),
-        ..Default::default()
     })
     .await
     .map(Some)

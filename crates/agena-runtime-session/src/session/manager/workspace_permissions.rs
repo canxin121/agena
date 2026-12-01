@@ -278,8 +278,12 @@ impl SessionManager {
         })
         .await
         .map_err(|error| AppError::internal_error(&error))?;
-        self.workspace_security_cache
-            .insert(project_path, global_generation, stamp, outcome.clone());
+        self.workspace_security_cache.insert(
+            project_path,
+            global_generation,
+            stamp,
+            outcome.clone(),
+        );
         outcome.map_err(AppError::Config)
     }
 }

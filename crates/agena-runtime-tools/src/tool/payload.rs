@@ -183,8 +183,8 @@ impl ToolPayloadInput {
             (
                 "agena",
                 "shell",
-                action @ ("exec" | "spawn" | "watch" | "open" | "list" | "read" | "stop" | "write"
-                | "resize" | "signal"),
+                action @ ("exec" | "spawn" | "watch" | "open" | "list" | "read" | "wait" | "stop"
+                | "write" | "resize" | "signal"),
             ) => ("shell", Some(action)),
             ("agena", "cron", "create") => ("cron_create", None),
             ("agena", "cron", "list") => ("cron_list", None),

@@ -268,6 +268,7 @@ pub(crate) struct ChoiceOverlay {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum ChoiceOverlayAction {
     NativeAgent(Box<crate::app_native_agent::NativeAgentMenu>),
     Exit,

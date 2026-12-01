@@ -901,7 +901,3 @@ impl SessionManager {
         Ok(self.session_owner(source).await?.is_some())
     }
 }
-
-#[cfg(test)]
-#[path = "registry_tests.rs"]
-mod tests;

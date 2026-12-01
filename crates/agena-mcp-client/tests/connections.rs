@@ -223,6 +223,7 @@ impl Drop for HttpFixture {
 }
 
 #[tokio::test]
+#[ignore = "requires AGENA_TEST_SANDBOX_LAUNCHER and working MXC backend"]
 async fn legacy_resource_and_prompt_only_server_connects_without_tools_list() {
     let root = tempfile::tempdir().unwrap();
     let manager = manager();
@@ -295,6 +296,7 @@ async fn legacy_resource_and_prompt_only_server_connects_without_tools_list() {
 }
 
 #[tokio::test]
+#[ignore = "requires AGENA_TEST_SANDBOX_LAUNCHER and working MXC backend"]
 async fn modern_stdio_discovers_and_receives_catalog_subscription_changes() {
     let root = tempfile::tempdir().unwrap();
     let manager = manager();
@@ -343,6 +345,7 @@ async fn modern_stdio_discovers_and_receives_catalog_subscription_changes() {
 }
 
 #[tokio::test]
+#[ignore = "requires AGENA_TEST_SANDBOX_LAUNCHER and working MXC backend"]
 async fn closed_stdio_transport_is_hidden_and_supervisor_reconnects_it() {
     let root = tempfile::tempdir().unwrap();
     let manager = Arc::new(manager());
@@ -403,6 +406,7 @@ async fn closed_stdio_transport_is_hidden_and_supervisor_reconnects_it() {
 }
 
 #[tokio::test]
+#[ignore = "requires AGENA_TEST_SANDBOX_LAUNCHER and working MXC backend"]
 async fn per_connection_request_timeout_applies_to_calls() {
     let root = tempfile::tempdir().unwrap();
     let manager = manager();

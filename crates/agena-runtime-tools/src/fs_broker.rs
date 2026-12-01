@@ -395,12 +395,11 @@ impl PendingFile {
 
 impl Drop for PendingFile {
     fn drop(&mut self) {
-        if self.active {
-            if let Err(error) = self.parent.remove_file(&self.name) {
-                if error.kind() != io::ErrorKind::NotFound {
-                    tracing::warn!(%error, "could not remove sandbox publication temporary file");
-                }
-            }
+        if self.active
+            && let Err(error) = self.parent.remove_file(&self.name)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, "could not remove sandbox publication temporary file");
         }
     }
 }

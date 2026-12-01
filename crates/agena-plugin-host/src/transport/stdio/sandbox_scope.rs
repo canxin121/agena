@@ -76,12 +76,11 @@ impl CallbackBoundary {
             .read()
             .unwrap_or_else(|error| error.into_inner())
             .as_ref()
+            && context.is_none_or(|context| !scope.accepts(context))
         {
-            if context.is_none_or(|context| !scope.accepts(context)) {
-                return Err(denied(
-                    "outbound call does not match the plugin process scope",
-                ));
-            }
+            return Err(denied(
+                "outbound call does not match the plugin process scope",
+            ));
         }
         let token = context.and_then(|context| context.authority_token.clone());
         if let Some(token) = &token {

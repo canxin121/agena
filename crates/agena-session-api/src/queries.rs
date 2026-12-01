@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 /// A validated read-only query sent to the runtime.
+#[allow(clippy::large_enum_variant)]
 pub enum Query {
     /// Product operations shared by HTTP and plugin callers.
     Business(crate::business::BusinessQuery),

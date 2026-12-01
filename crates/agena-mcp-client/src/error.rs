@@ -84,7 +84,9 @@ impl McpError {
                 "The MCP server returned an incompatible protocol response.".into()
             }
             Self::Shutdown => "The MCP client is shutting down.".into(),
-            Self::UnconfirmedClosure => "The previous MCP connection did not confirm closure.".into(),
+            Self::UnconfirmedClosure => {
+                "The previous MCP connection did not confirm closure.".into()
+            }
             Self::SamplingUnsupported | Self::CapabilityUnavailable { .. } => {
                 "The MCP connection does not support this capability.".into()
             }

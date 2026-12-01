@@ -36,10 +36,10 @@ pub fn normalize_network_settings_document(document: &mut Value) {
         if !network.is_object() || is_legacy_network(network) || network.get("version").is_some() {
             return;
         }
-        if let Ok(parsed) = serde_json::from_value::<NetworkPermissionConfig>(network.clone()) {
-            if let Ok(canonical) = serde_json::to_value(parsed) {
-                *network = canonical;
-            }
+        if let Ok(parsed) = serde_json::from_value::<NetworkPermissionConfig>(network.clone())
+            && let Ok(canonical) = serde_json::to_value(parsed)
+        {
+            *network = canonical;
         }
     }
     if let Some(value) = document.get_mut("permission") {
@@ -86,10 +86,8 @@ pub(crate) fn initialize_network_field_object(value: &mut Value, segments: &[Str
             | ["access_control", "profiles", _, "permission", "network"]
             | ["access_control", "users", _, "overrides", "network"]
     );
-    if network {
-        if let Some(object) = value.as_object_mut().filter(|object| object.is_empty()) {
-            object.insert("version".to_owned(), Value::from(2));
-        }
+    if network && let Some(object) = value.as_object_mut().filter(|object| object.is_empty()) {
+        object.insert("version".to_owned(), Value::from(2));
     }
 }
 

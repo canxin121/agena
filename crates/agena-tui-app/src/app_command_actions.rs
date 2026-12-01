@@ -661,7 +661,10 @@ mod dirs_command_tests {
 
     #[test]
     fn parses_list_add_shorthand_quoted_and_remove_forms() {
-        assert_eq!(parse_dirs_command_args("").unwrap(), DirsCommandAction::List);
+        assert_eq!(
+            parse_dirs_command_args("").unwrap(),
+            DirsCommandAction::List
+        );
         assert_eq!(
             parse_dirs_command_args("list").unwrap(),
             DirsCommandAction::List

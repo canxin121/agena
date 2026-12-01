@@ -326,7 +326,10 @@ impl ToolApiCatalog {
                 ("watch", "service readiness and background process watch"),
                 ("open", "interactive shell/terminal/PTY"),
                 ("read", "job/terminal output without input"),
-                ("wait", "wait for job/terminal exit or periodic progress snapshot"),
+                (
+                    "wait",
+                    "wait for job/terminal exit or periodic progress snapshot",
+                ),
                 ("write", "terminal input"),
                 ("stop", "process-tree cleanup"),
                 ("signal", "terminal interruption/control"),

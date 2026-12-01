@@ -365,12 +365,12 @@ impl SessionManager {
             })
             .await?;
             for execution in &page.executions {
-                if execution.phase == ExecutionPhase::Running {
-                    if running.replace(execution.id).is_some() {
-                        return Err(AppError::Config(
-                            "ambiguous channel execution identity".into(),
-                        ));
-                    }
+                if execution.phase == ExecutionPhase::Running
+                    && running.replace(execution.id).is_some()
+                {
+                    return Err(AppError::Config(
+                        "ambiguous channel execution identity".into(),
+                    ));
                 }
             }
             if !page.has_more {

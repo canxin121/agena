@@ -140,8 +140,11 @@ mod tests {
             .readonly_paths
             .push(target.parent().unwrap().to_owned());
         let narrowed = restrict_read(&policy, &target).unwrap();
-        assert_eq!(narrowed.readonly_paths, [target.clone()]);
-        assert_eq!(narrowed.default_denied_paths, [workspace.clone()]);
+        assert_eq!(narrowed.readonly_paths, std::slice::from_ref(&target));
+        assert_eq!(
+            narrowed.default_denied_paths,
+            std::slice::from_ref(&workspace)
+        );
 
         let sibling = workspace.join("secret.txt");
         std::fs::write(&sibling, "secret").unwrap();
@@ -202,7 +205,7 @@ mod tests {
             restrict_read(&policy, &alias_target)
                 .unwrap()
                 .readonly_paths,
-            [target.clone()]
+            std::slice::from_ref(&target)
         );
         policy.denied_paths.push(workspace.join("input"));
         assert_eq!(

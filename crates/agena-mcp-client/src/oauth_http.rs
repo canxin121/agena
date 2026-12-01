@@ -145,9 +145,7 @@ impl AuthorizedOAuthHttpClient {
                     .headers()
                     .get(reqwest::header::LOCATION)
                     .and_then(|value| value.to_str().ok())
-                    .ok_or_else(|| {
-                        http_error("The OAuth redirect is missing a valid location.")
-                    })?;
+                    .ok_or_else(|| http_error("The OAuth redirect is missing a valid location."))?;
                 let next = request
                     .url()
                     .join(location)
@@ -161,9 +159,9 @@ impl AuthorizedOAuthHttpClient {
                     ));
                 }
                 if next.origin() != request.url().origin() {
-                    let contains_body = request.body().is_some_and(|body| {
-                        body.as_bytes().is_none_or(|bytes| !bytes.is_empty())
-                    });
+                    let contains_body = request
+                        .body()
+                        .is_some_and(|body| body.as_bytes().is_none_or(|bytes| !bytes.is_empty()));
                     if request
                         .headers()
                         .contains_key(reqwest::header::AUTHORIZATION)

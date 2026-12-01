@@ -137,11 +137,7 @@ impl SessionManager {
     }
 
     /// Best-effort shadow workspace capture immediately before a project user turn executes.
-    pub(super) async fn capture_turn_checkpoint(
-        &self,
-        session: SessionId,
-        entry_id: EntryId,
-    ) {
+    pub(super) async fn capture_turn_checkpoint(&self, session: SessionId, entry_id: EntryId) {
         let workspace = match self.resolve_checkpoint_workspace(session).await {
             Ok(Some(path)) => path,
             Ok(None) => return,
@@ -176,7 +172,9 @@ impl SessionManager {
             }
         };
         stored.version = 1;
-        stored.entries.retain(|item| item.entry_id != entry_id.get());
+        stored
+            .entries
+            .retain(|item| item.entry_id != entry_id.get());
         stored.entries.push(StoredCheckpoint {
             entry_id: entry_id.get(),
             tree_oid,

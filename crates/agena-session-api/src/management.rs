@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "domain", content = "request", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum ManagementQuery {
     Settings(SettingsQuery),
     Providers(ProviderQuery),
@@ -39,6 +40,7 @@ pub enum ManagementQuery {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "domain", content = "request", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum ManagementCommand {
     Settings(SettingsCommand),
     Providers(ProviderCommand),
@@ -101,6 +103,7 @@ pub enum SettingsCommand {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum ProviderQuery {
     ConfiguredModels {
         provider_id: String,
@@ -534,6 +537,20 @@ impl ManagementQuery {
     }
 }
 
+impl ManagementCommand {
+    pub fn session_id(&self) -> Option<i64> {
+        match self {
+            Self::Plugins(
+                PluginCommand::InvokeTool { session_id, .. }
+                | PluginCommand::InvokeCommand { session_id, .. }
+                | PluginCommand::InvokeWebCommand { session_id, .. },
+            ) => *session_id,
+            Self::PermissionRulesBatch(request) => request.session_id,
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -595,19 +612,5 @@ mod tests {
                 ..
             })
         ));
-    }
-}
-
-impl ManagementCommand {
-    pub fn session_id(&self) -> Option<i64> {
-        match self {
-            Self::Plugins(
-                PluginCommand::InvokeTool { session_id, .. }
-                | PluginCommand::InvokeCommand { session_id, .. }
-                | PluginCommand::InvokeWebCommand { session_id, .. },
-            ) => *session_id,
-            Self::PermissionRulesBatch(request) => request.session_id,
-            _ => None,
-        }
     }
 }

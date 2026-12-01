@@ -680,9 +680,9 @@ impl Replay {
                                 .filter(|name| !name.trim().is_empty())
                                 .map(|name| format!("/{name}")),
                             Some("resource_link") => block["uri"].as_str().map(str::to_owned),
-                            Some("resource") => block["resource"]["text"]
-                                .as_str()
-                                .map(str::to_owned),
+                            Some("resource") => {
+                                block["resource"]["text"].as_str().map(str::to_owned)
+                            }
                             _ => None,
                         };
                         match snippet {
@@ -728,7 +728,10 @@ impl Replay {
                     }
                 }
                 Record::Blocks { .. } | Record::Tool(_) | Record::Omitted => omitted_content = true,
-                Record::Compaction(_) | Record::Notice(_) | Record::Anchor(_) | Record::Discarded => {}
+                Record::Compaction(_)
+                | Record::Notice(_)
+                | Record::Anchor(_)
+                | Record::Discarded => {}
             }
         }
         ExternalAgentHistoryPreview {
@@ -761,8 +764,7 @@ impl Replay {
                 Record::Blocks { key, blocks } if key.role == Role::User => {
                     let (document, blobs) = projection.user(blocks, media_allowed).await?;
                     if !document.is_empty() {
-                        let cursor =
-                            self.cursors.for_user(key.id.as_deref(), preceding.as_ref());
+                        let cursor = self.cursors.for_user(key.id.as_deref(), preceding.as_ref());
                         turns.push(ExternalAgentHistoryTurn {
                             user: document,
                             cursor,
@@ -902,7 +904,7 @@ fn retain_recent_turns(
     let available_turns = discarded_turns + turns.len();
     let mut retained_turns = 0;
     for turn in turns.iter().rev() {
-        let Some(size) = projected_size(turn).filter(|size| size + 1 <= remaining) else {
+        let Some(size) = projected_size(turn).filter(|size| *size < remaining) else {
             break;
         };
         remaining -= size + 1;
@@ -958,7 +960,7 @@ fn fit_latest_reply(turn: &mut ExternalAgentHistoryTurn, budget: usize) -> Resul
         .checked_sub(projected_size(turn).ok_or_else(history_budget)?)
         .ok_or_else(history_budget)?;
     for mut part in response.into_iter().rev() {
-        if let Some(size) = projected_size(&part).filter(|size| size + 1 <= remaining) {
+        if let Some(size) = projected_size(&part).filter(|size| *size < remaining) {
             remaining -= size + 1;
             turn.response.push(part);
             continue;
@@ -1058,7 +1060,11 @@ impl ReplayTool {
             .or_else(|| bounded_string(&fields["name"], 512))
             .unwrap_or_else(|| "Tool call".into());
         let mut input = json!({"agent": projection.agent});
-        for (wire, stored) in [("kind", "kind"), ("name", "name"), ("locations", "locations")] {
+        for (wire, stored) in [
+            ("kind", "kind"),
+            ("name", "name"),
+            ("locations", "locations"),
+        ] {
             if let Some(value) = fields.get(wire) {
                 input[stored] = value.clone();
             }

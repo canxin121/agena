@@ -95,7 +95,10 @@ fn strip_blockquote_prefix(line: &str) -> &str {
             break;
         }
         pos += 1;
-        if bytes.get(pos).is_some_and(|byte| matches!(byte, b' ' | b'\t')) {
+        if bytes
+            .get(pos)
+            .is_some_and(|byte| matches!(byte, b' ' | b'\t'))
+        {
             pos += 1;
         }
     }
@@ -674,7 +677,10 @@ mod tests {
             .join("\n");
         assert!(rendered.contains("中文（括号）测试"), "{rendered}");
         assert!(!rendered.contains("**中文"), "{rendered}");
-        assert!(rendered.contains("stdio.rs (file:///tmp/my dir/stdio.rs#L5)"), "{rendered}");
+        assert!(
+            rendered.contains("stdio.rs (file:///tmp/my dir/stdio.rs#L5)"),
+            "{rendered}"
+        );
         assert!(!rendered.contains("[stdio.rs]("), "{rendered}");
         assert!(rendered.contains("☑ 已完成"), "{rendered}");
         assert!(rendered.contains("☐ 待处理"), "{rendered}");

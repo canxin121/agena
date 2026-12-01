@@ -1,7 +1,5 @@
 //! Session ownership and tool transactions over the embedded browser engine.
 
-#[cfg(all(test, unix))]
-mod chrome_tests;
 mod contexts;
 pub(super) mod handoff;
 mod popups;

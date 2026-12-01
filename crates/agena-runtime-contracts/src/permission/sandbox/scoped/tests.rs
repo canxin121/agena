@@ -34,12 +34,12 @@ fn approved_writable_child_of_readonly_parent_has_no_ancestor_restriction() {
     .sandbox_permission_snapshot(&root);
     for grant in [root.join("output"), root.join("output/new.txt")] {
         let restricted = snapshot
-            .filesystem_restrictions(&[], &[grant.clone()])
+            .filesystem_restrictions(&[], std::slice::from_ref(&grant))
             .unwrap();
         assert!(restricted.readonly_paths.is_empty());
         assert!(restricted.readwrite_paths.is_empty());
         assert!(restricted.denied_paths.is_empty());
-        assert!(writable(&snapshot, &grant, &[grant.clone()]));
+        assert!(writable(&snapshot, &grant, std::slice::from_ref(&grant)));
         assert!(!writable(&snapshot, &root.join("outside.txt"), &[grant]));
     }
 }
@@ -188,13 +188,13 @@ fn persisted_denial_cannot_be_reopened_by_a_static_write_grant() {
                 mode: PermissionMode::Deny,
             }]);
         let restricted = snapshot
-            .filesystem_restrictions(&[], &[root.clone()])
+            .filesystem_restrictions(&[], std::slice::from_ref(&root))
             .unwrap();
         assert!(restricted.readwrite_paths.is_empty());
         assert!(!writable(
             &snapshot,
             &root.join("data/generated/file"),
-            &[root.clone()]
+            std::slice::from_ref(&root)
         ));
         assert!(
             snapshot

@@ -126,9 +126,10 @@ impl ApplicationService {
         session_id: i64,
     ) -> ApplicationResult<agena_domain::agent_teams::AgentTeamSessionResponse> {
         self.ensure_session_exists(session_id).await?;
-        let commands = self.session_commands.as_ref().ok_or_else(|| {
-            ApplicationError::internal("Agent teams require the session runtime")
-        })?;
+        let commands = self
+            .session_commands
+            .as_ref()
+            .ok_or_else(|| ApplicationError::internal("Agent teams require the session runtime"))?;
         let team = commands
             .session_team(session_id)
             .await
@@ -142,9 +143,10 @@ impl ApplicationService {
         request: agena_domain::agent_teams::AgentTeamShutdownHttpRequest,
     ) -> ApplicationResult<agena_domain::agent_teams::AgentTeamSessionResponse> {
         self.ensure_session_exists(session_id).await?;
-        let commands = self.session_commands.as_ref().ok_or_else(|| {
-            ApplicationError::internal("Agent teams require the session runtime")
-        })?;
+        let commands = self
+            .session_commands
+            .as_ref()
+            .ok_or_else(|| ApplicationError::internal("Agent teams require the session runtime"))?;
         let team = commands
             .shutdown_session_team(session_id, request)
             .await
@@ -158,9 +160,10 @@ impl ApplicationService {
         target: String,
     ) -> ApplicationResult<agena_domain::agent_teams::AgentTeamWorktreeDiff> {
         self.ensure_session_exists(session_id).await?;
-        let commands = self.session_commands.as_ref().ok_or_else(|| {
-            ApplicationError::internal("Agent teams require the session runtime")
-        })?;
+        let commands = self
+            .session_commands
+            .as_ref()
+            .ok_or_else(|| ApplicationError::internal("Agent teams require the session runtime"))?;
         commands
             .session_team_worktree_diff(session_id, target)
             .await
@@ -174,9 +177,10 @@ impl ApplicationService {
         request: agena_domain::agent_teams::AgentTeamWorktreeIntegrateHttpRequest,
     ) -> ApplicationResult<agena_domain::agent_teams::AgentTeamWorktreeIntegrateResult> {
         self.ensure_session_exists(session_id).await?;
-        let commands = self.session_commands.as_ref().ok_or_else(|| {
-            ApplicationError::internal("Agent teams require the session runtime")
-        })?;
+        let commands = self
+            .session_commands
+            .as_ref()
+            .ok_or_else(|| ApplicationError::internal("Agent teams require the session runtime"))?;
         commands
             .session_team_worktree_integrate(session_id, target, request)
             .await
@@ -190,9 +194,10 @@ impl ApplicationService {
         request: agena_domain::agent_teams::AgentTeamWorktreeDiscardHttpRequest,
     ) -> ApplicationResult<agena_domain::agent_teams::AgentTeamWorktreeDiscardResult> {
         self.ensure_session_exists(session_id).await?;
-        let commands = self.session_commands.as_ref().ok_or_else(|| {
-            ApplicationError::internal("Agent teams require the session runtime")
-        })?;
+        let commands = self
+            .session_commands
+            .as_ref()
+            .ok_or_else(|| ApplicationError::internal("Agent teams require the session runtime"))?;
         commands
             .session_team_worktree_discard(session_id, target, request)
             .await
@@ -590,9 +595,7 @@ impl ApplicationService {
             )
             .await
             .map_err(crate::kernel_error)?;
-        if persist_acp_state
-            && let Some(commands) = self.session_commands.as_ref()
-        {
+        if persist_acp_state && let Some(commands) = self.session_commands.as_ref() {
             let _ = commands.sync_acp_session_state(session_id).await;
         }
         self.get_session(session_id)

@@ -522,10 +522,16 @@ mod tests {
             bare_slash_command_name("  /compact focus on auth", &[]),
             Some("compact")
         );
-        assert_eq!(bare_slash_command_name("/plan build it", &commands), Some("plan"));
+        assert_eq!(
+            bare_slash_command_name("/plan build it", &commands),
+            Some("plan")
+        );
         assert_eq!(bare_slash_command_name("/run-workflow", &commands), None);
         assert_eq!(bare_slash_command_name("//compact", &commands), None);
-        assert_eq!(bare_slash_command_name("/home/user/file.rs", &commands), None);
+        assert_eq!(
+            bare_slash_command_name("/home/user/file.rs", &commands),
+            None
+        );
         assert_eq!(bare_slash_command_name("/unknown", &commands), None);
     }
 

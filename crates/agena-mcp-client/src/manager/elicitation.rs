@@ -6,9 +6,9 @@ use agena_domain::mcp_elicitation::{McpElicitation, McpElicitationAction, McpEli
 use agena_domain::mcp_sampling::{McpSamplingReply, McpSamplingRequest};
 use rmcp::ErrorData;
 use rmcp::model::{
-    ClientRequest, DEFAULT_MRTR_MAX_ROUNDS, ElicitRequestParams,
-    ElicitResult, ElicitationAction, GetExtensions, InputRequest, InputRequests, InputResponses,
-    ListRootsResult, ProtocolVersion, RequestId, ServerResult,
+    ClientRequest, DEFAULT_MRTR_MAX_ROUNDS, ElicitRequestParams, ElicitResult, ElicitationAction,
+    GetExtensions, InputRequest, InputRequests, InputResponses, ListRootsResult, ProtocolVersion,
+    RequestId, ServerResult,
 };
 use rmcp::service::{
     AssociatedRequestData, Peer, PeerRequestOptions, RequestContext, RoleClient, ServiceError,
@@ -23,8 +23,8 @@ use super::{
     AgenaMcpClientHandler, ConnectedServer,
     tasks::{MAX_APP_TASK_INPUTS, McpTaskViewInputs, TaskRegistry},
 };
-use crate::{McpError, McpRedactions, McpResult};
 use crate::http_transport::ScopedHttpRequest;
+use crate::{McpError, McpRedactions, McpResult};
 
 mod sampling;
 
@@ -111,7 +111,10 @@ impl IncomingRoute {
     pub(super) fn new(server: &ConnectedServer, sender: mpsc::Sender<Incoming>) -> Self {
         Self {
             sender,
-            scope: server.peer.outbound_extension::<ScopedHttpRequest>().cloned(),
+            scope: server
+                .peer
+                .outbound_extension::<ScopedHttpRequest>()
+                .cloned(),
         }
     }
 
@@ -123,8 +126,13 @@ impl IncomingRoute {
     }
 }
 
-pub(super) fn associated_incoming(context: &RequestContext<RoleClient>) -> Option<&mpsc::Sender<Incoming>> {
-    let route = context.extensions.get::<AssociatedRequestData>()?.get::<IncomingRoute>()?;
+pub(super) fn associated_incoming(
+    context: &RequestContext<RoleClient>,
+) -> Option<&mpsc::Sender<Incoming>> {
+    let route = context
+        .extensions
+        .get::<AssociatedRequestData>()?
+        .get::<IncomingRoute>()?;
     route.attach_reply_scope(context);
     Some(&route.sender)
 }
@@ -145,7 +153,9 @@ async fn server_request(
     tasks: &TaskRegistry,
 ) -> Result<ElicitResult, ErrorData> {
     let task = tasks.legacy_route(&context)?;
-    let sender = task.as_ref().map(|route| &route.incoming.sender)
+    let sender = task
+        .as_ref()
+        .map(|route| &route.incoming.sender)
         .or_else(|| associated_incoming(&context));
     let request = request?;
     let Some(sender) = sender else {
@@ -245,7 +255,9 @@ pub(super) async fn request_with_progress(
     mut request: ClientRequest,
     handler: Option<&dyn McpElicitationHandler>,
     continuation_started: &mut bool,
-    progress_callback: Option<std::sync::Arc<dyn Fn(super::tasks::McpProgressUpdate) + Send + Sync>>,
+    progress_callback: Option<
+        std::sync::Arc<dyn Fn(super::tasks::McpProgressUpdate) + Send + Sync>,
+    >,
     mut retained_guards: Option<&mut Vec<super::tasks::ProgressGuard>>,
 ) -> Result<ServerResult, RequestError> {
     let mut state_only_rounds = 0;
@@ -440,8 +452,14 @@ pub async fn respond_to_app_sampling(
 ) -> McpResult<Value> {
     let params = serde_json::from_value(params)?;
     let request = sampling::decode(params)?;
-    let reply = sampling::respond(app, &McpRedactions::default(), request, Some(handler), cancellation)
-        .await?;
+    let reply = sampling::respond(
+        app,
+        &McpRedactions::default(),
+        request,
+        Some(handler),
+        cancellation,
+    )
+    .await?;
     Ok(serde_json::to_value(reply)?)
 }
 
@@ -482,7 +500,9 @@ async fn exchange_with_progress(
     mut request: ClientRequest,
     handler: Option<&dyn McpElicitationHandler>,
     continuation_started: &mut bool,
-    progress_callback: Option<std::sync::Arc<dyn Fn(super::tasks::McpProgressUpdate) + Send + Sync>>,
+    progress_callback: Option<
+        std::sync::Arc<dyn Fn(super::tasks::McpProgressUpdate) + Send + Sync>,
+    >,
     retained_guards: Option<&mut Vec<super::tasks::ProgressGuard>>,
 ) -> Result<ServerResult, ServiceError> {
     let Some(handler) = handler else {
@@ -491,7 +511,9 @@ async fn exchange_with_progress(
     let (sender, incoming) = mpsc::channel::<Incoming>(8);
     request
         .extensions_mut()
-        .insert(AssociatedRequestData::new(IncomingRoute::new(server, sender)));
+        .insert(AssociatedRequestData::new(IncomingRoute::new(
+            server, sender,
+        )));
     with_incoming(
         server,
         Some(handler),
@@ -522,7 +544,9 @@ pub(super) async fn send(
 pub(super) async fn send_with_progress(
     server: &ConnectedServer,
     request: ClientRequest,
-    progress_callback: Option<std::sync::Arc<dyn Fn(super::tasks::McpProgressUpdate) + Send + Sync>>,
+    progress_callback: Option<
+        std::sync::Arc<dyn Fn(super::tasks::McpProgressUpdate) + Send + Sync>,
+    >,
     retained_guards: Option<&mut Vec<super::tasks::ProgressGuard>>,
 ) -> Result<ServerResult, ServiceError> {
     let mut options = PeerRequestOptions::no_options();

@@ -22,11 +22,12 @@ impl SandboxPermissionSnapshot {
         if !self.workspace_root.as_os_str().is_empty() {
             candidates.push(self.workspace_root.clone());
         }
-        candidates.extend(
-            self.path_layers
+        candidates.extend(self.path_layers.iter().flat_map(|layer| {
+            layer
+                .additional_working_directories
                 .iter()
-                .flat_map(|layer| layer.additional_working_directories.iter().map(|entry| entry.path.clone())),
-        );
+                .map(|entry| entry.path.clone())
+        }));
         candidates.extend(self.protected_paths.native_readonly_paths().cloned());
         candidates.extend(self.protected_paths.git_directories().cloned());
         candidates.extend(self.protected_paths.private_roots().cloned());
@@ -381,7 +382,7 @@ mod tests {
         }}))
         .sandbox_permission_snapshot(&root);
         let scope = snapshot.filesystem_policy().unwrap();
-        assert_eq!(scope.readwrite_paths, [root.clone()]);
+        assert_eq!(scope.readwrite_paths, std::slice::from_ref(&root));
         assert!(scope.readonly_paths.is_empty());
         assert_eq!(scope.denied_paths, [root.join("secrets")]);
     }
@@ -497,7 +498,7 @@ mod tests {
             let scope = snapshot.filesystem_policy().unwrap();
             assert_eq!(scope.readonly_paths, [workspace.join("input")]);
             assert!(scope.readwrite_paths.is_empty());
-            assert_eq!(scope.denied_paths, [runtime.clone()]);
+            assert_eq!(scope.denied_paths, std::slice::from_ref(&runtime));
             // Class defaults never become a denied ancestor that would block input.
             assert!(!scope.denied_paths.contains(&workspace));
         }
@@ -593,7 +594,7 @@ mod tests {
         }}))
         .sandbox_permission_snapshot(&root);
         let scope = snapshot.filesystem_policy().unwrap();
-        assert_eq!(scope.readwrite_paths, [root.clone()]);
+        assert_eq!(scope.readwrite_paths, std::slice::from_ref(&root));
         assert_eq!(scope.readonly_paths, [root.join("reference")]);
         assert!(scope.denied_paths.is_empty());
     }
@@ -601,7 +602,7 @@ mod tests {
     #[test]
     fn project_config_is_readonly_even_with_a_matching_settings_grant() {
         let fixture = IdentityFixture::new();
-        let workspace = &normalized_paths(&[fixture.0.clone()]).unwrap()[0];
+        let workspace = &normalized_paths(std::slice::from_ref(&fixture.0)).unwrap()[0];
         let configuration = agena_storage_layout::project_config_path(workspace);
         let principal = principal(serde_json::json!({"path":{
             "workspace":"readwrite", "external":"deny",
@@ -634,7 +635,7 @@ mod tests {
     #[test]
     fn linked_git_worktree_protects_configuration_and_keeps_index_writable() {
         let fixture = IdentityFixture::new();
-        let root = &normalized_paths(&[fixture.0.clone()]).unwrap()[0];
+        let root = &normalized_paths(std::slice::from_ref(&fixture.0)).unwrap()[0];
         let workspace = root.join("checkout");
         let common = root.join("repo/.git");
         let gitdir = common.join("worktrees/checkout");
@@ -704,7 +705,7 @@ mod tests {
         }}))
         .sandbox_permission_snapshot(&workspace);
         let scope = snapshot.filesystem_policy().unwrap();
-        assert_eq!(scope.readwrite_paths, [workspace.clone()]);
+        assert_eq!(scope.readwrite_paths, std::slice::from_ref(&workspace));
         assert!(scope.readonly_paths.is_empty());
         assert!(matches!(
             snapshot.authorize_path_access(AccessKind::Write, &workspace.join(".git/config")),
@@ -717,7 +718,7 @@ mod tests {
         use agena_storage_layout::StorageLayout;
 
         let fixture = IdentityFixture::new();
-        let workspace = &normalized_paths(&[fixture.0.clone()]).unwrap()[0];
+        let workspace = &normalized_paths(std::slice::from_ref(&fixture.0)).unwrap()[0];
         let layout = StorageLayout::new(workspace.join("instance"));
         let state = PathBuf::from(normalize_path_string(&layout.workspace_dir(workspace)));
         let foreign_state = layout.workspace_dir(&workspace.join("other-project"));
@@ -730,7 +731,7 @@ mod tests {
         snapshot.protected_paths = ProtectedPaths::for_workspace(workspace, &layout, None);
         let scope = snapshot.filesystem_policy().unwrap();
         let worker = snapshot
-            .filesystem_restrictions(&[], &[workspace.clone()])
+            .filesystem_restrictions(&[], std::slice::from_ref(workspace))
             .unwrap();
         for path in [
             layout.database_path(),
@@ -776,7 +777,7 @@ mod tests {
             .sandbox_permission_snapshot(&root)
             .filesystem_policy()
             .unwrap();
-        assert_eq!(scope.readwrite_paths, [root.clone()]);
+        assert_eq!(scope.readwrite_paths, std::slice::from_ref(&root));
         assert_eq!(scope.readonly_paths, [root.join("reference")]);
     }
 
@@ -894,7 +895,7 @@ mod tests {
             .with_persisted_rules(vec![deny.clone()])
             .filesystem_policy()
             .unwrap();
-        assert_eq!(restricted.readwrite_paths, [root.clone()]);
+        assert_eq!(restricted.readwrite_paths, std::slice::from_ref(&root));
         assert_eq!(
             restricted.readonly_paths,
             [root.join("output"), root.join("output/generated")]

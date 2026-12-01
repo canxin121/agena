@@ -582,10 +582,12 @@ mod tests {
 
     #[test]
     fn session_mode_pending_snapshot_preserves_other_raw_modes_and_parallel_false() {
-        let mut state = crate::RunOptionsState::default();
-        state.raw_selection = Some(selection(
-            json!({"speed_mode":"slow","parallel_tool_calls":false}),
-        ));
+        let mut state = crate::RunOptionsState {
+            raw_selection: Some(selection(
+                json!({"speed_mode":"slow","parallel_tool_calls":false}),
+            )),
+            ..Default::default()
+        };
         state.apply_model_mode_input(SessionModelModeStep::ThinkingMode, "high");
         state.apply_model_mode_input(SessionModelModeStep::Verbosity, "low");
         let request = state.model_stack_request().unwrap();
@@ -598,10 +600,12 @@ mod tests {
 
     #[test]
     fn session_mode_clear_is_explicit_in_a_nonempty_patch_and_survives_followup_modes() {
-        let mut state = crate::RunOptionsState::default();
-        state.raw_selection = Some(selection(
-            json!({"thinking_mode":"high","parallel_tool_calls":false}),
-        ));
+        let mut state = crate::RunOptionsState {
+            raw_selection: Some(selection(
+                json!({"thinking_mode":"high","parallel_tool_calls":false}),
+            )),
+            ..Default::default()
+        };
         state.apply_model_mode_input(SessionModelModeStep::ThinkingMode, "");
         let cleared = state.model_stack_request().unwrap();
         assert_eq!(cleared.thinking_mode.as_deref(), Some(""));

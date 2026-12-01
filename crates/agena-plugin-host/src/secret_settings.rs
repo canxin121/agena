@@ -8,7 +8,8 @@ use serde_json::{Map, Value};
 /// Masked sentinel returned by settings APIs when a sensitive field has a value
 /// stored in the encrypted plugin secret store. Submitting this sentinel back
 /// preserves the stored secret without writing plaintext to config files.
-pub const STORED_SENSITIVE_SENTINEL: &str = "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}";
+pub const STORED_SENSITIVE_SENTINEL: &str =
+    "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}";
 
 /// Namespace shared with `agena_runtime_plugins::plugins::storage::PluginFileSecretStore`.
 pub const PLUGIN_SECRETS_NAMESPACE: &str = "agena.plugin";
@@ -135,7 +136,10 @@ mod tests {
     #[test]
     fn secret_key_derivation_and_sentinel_detection_are_consistent() {
         let key: PluginKey = "acme.demo".parse().unwrap();
-        assert_eq!(plugin_settings_secret_name("/api/token"), "settings/api/token");
+        assert_eq!(
+            plugin_settings_secret_name("/api/token"),
+            "settings/api/token"
+        );
         assert_eq!(
             plugin_secret_full_key(&key, "settings/api_key"),
             format!("plugin/{}/settings/api_key", hex::encode(b"acme.demo"))
@@ -143,6 +147,9 @@ mod tests {
         assert!(is_sentinel_value(&json!(STORED_SENSITIVE_SENTINEL)));
         assert!(is_sentinel_value(&json!([STORED_SENSITIVE_SENTINEL])));
         assert!(!is_sentinel_value(&json!("real-secret")));
-        assert!(!is_sentinel_value(&json!([STORED_SENSITIVE_SENTINEL, "extra"])));
+        assert!(!is_sentinel_value(&json!([
+            STORED_SENSITIVE_SENTINEL,
+            "extra"
+        ])));
     }
 }

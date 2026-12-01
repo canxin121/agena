@@ -112,20 +112,19 @@ impl PersistentHttp {
             .with_json_response(true)
             .with_allowed_origins([origin.clone()])
             .with_cancellation_token(shutdown.clone());
-        let service = agena_mcp_server::streamable_http_service(
-            SwitchableBackend(active.clone()),
-            config,
-        );
+        let service =
+            agena_mcp_server::streamable_http_service(SwitchableBackend(active.clone()), config);
         let descriptor = json!({
             "type": "http", "name": "agena", "url": format!("{origin}/mcp"),
             "headers": [{"name": "Authorization", "value": authorization}]
         });
-        let app = Router::new().route_service("/mcp", service).layer(
-            middleware::from_fn_with_state(
-                (shutdown.clone(), active.clone(), authorization, origin),
-                authorize_persistent,
-            ),
-        );
+        let app =
+            Router::new()
+                .route_service("/mcp", service)
+                .layer(middleware::from_fn_with_state(
+                    (shutdown.clone(), active.clone(), authorization, origin),
+                    authorize_persistent,
+                ));
         let server_shutdown = shutdown.clone();
         let server = tokio::spawn(async move {
             axum::serve(listener, app)

@@ -512,6 +512,85 @@ fn is_near_duplicate(
     existing.any(|value| simhash::hamming_distance(candidate, value) <= max_distance)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn enqueue_links(
+    start_url: &Url,
+    page: &FetchedPage,
+    current_depth: u32,
+    same_host_only: bool,
+    queue: &mut VecDeque<(Url, u32)>,
+    seen_urls: &mut HashSet<String>,
+    max_urls: usize,
+    truncated: &mut bool,
+) {
+    for link in &page.links {
+        enqueue_url(
+            start_url,
+            link,
+            current_depth,
+            same_host_only,
+            queue,
+            seen_urls,
+            max_urls,
+            truncated,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enqueue_document_links(
+    start_url: &Url,
+    document: &StoredDocument,
+    current_depth: u32,
+    same_host_only: bool,
+    queue: &mut VecDeque<(Url, u32)>,
+    seen_urls: &mut HashSet<String>,
+    max_urls: usize,
+    truncated: &mut bool,
+) {
+    for link in &document.links {
+        enqueue_url(
+            start_url,
+            link,
+            current_depth,
+            same_host_only,
+            queue,
+            seen_urls,
+            max_urls,
+            truncated,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enqueue_url(
+    start_url: &Url,
+    raw: &str,
+    current_depth: u32,
+    same_host_only: bool,
+    queue: &mut VecDeque<(Url, u32)>,
+    seen_urls: &mut HashSet<String>,
+    max_urls: usize,
+    truncated: &mut bool,
+) {
+    let Ok(url) = prepare_fetch_url(raw) else {
+        return;
+    };
+    if same_host_only && url.host_str() != start_url.host_str() {
+        return;
+    }
+    if seen_urls.contains(url.as_str()) {
+        return;
+    }
+    if seen_urls.len() >= max_urls {
+        *truncated = true;
+        return;
+    }
+    if seen_urls.insert(url.to_string()) {
+        queue.push_back((url, current_depth + 1));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -621,84 +700,5 @@ mod tests {
         assert_eq!(second.cached_count, 4);
         assert_eq!(fetcher.fetched.load(Ordering::Relaxed), 4);
         assert_eq!(fetcher.authorized.load(Ordering::Relaxed), 4);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn enqueue_links(
-    start_url: &Url,
-    page: &FetchedPage,
-    current_depth: u32,
-    same_host_only: bool,
-    queue: &mut VecDeque<(Url, u32)>,
-    seen_urls: &mut HashSet<String>,
-    max_urls: usize,
-    truncated: &mut bool,
-) {
-    for link in &page.links {
-        enqueue_url(
-            start_url,
-            link,
-            current_depth,
-            same_host_only,
-            queue,
-            seen_urls,
-            max_urls,
-            truncated,
-        );
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn enqueue_document_links(
-    start_url: &Url,
-    document: &StoredDocument,
-    current_depth: u32,
-    same_host_only: bool,
-    queue: &mut VecDeque<(Url, u32)>,
-    seen_urls: &mut HashSet<String>,
-    max_urls: usize,
-    truncated: &mut bool,
-) {
-    for link in &document.links {
-        enqueue_url(
-            start_url,
-            link,
-            current_depth,
-            same_host_only,
-            queue,
-            seen_urls,
-            max_urls,
-            truncated,
-        );
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn enqueue_url(
-    start_url: &Url,
-    raw: &str,
-    current_depth: u32,
-    same_host_only: bool,
-    queue: &mut VecDeque<(Url, u32)>,
-    seen_urls: &mut HashSet<String>,
-    max_urls: usize,
-    truncated: &mut bool,
-) {
-    let Ok(url) = prepare_fetch_url(raw) else {
-        return;
-    };
-    if same_host_only && url.host_str() != start_url.host_str() {
-        return;
-    }
-    if seen_urls.contains(url.as_str()) {
-        return;
-    }
-    if seen_urls.len() >= max_urls {
-        *truncated = true;
-        return;
-    }
-    if seen_urls.insert(url.to_string()) {
-        queue.push_back((url, current_depth + 1));
     }
 }

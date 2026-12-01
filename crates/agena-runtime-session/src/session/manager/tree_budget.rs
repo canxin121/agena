@@ -54,7 +54,10 @@ fn subagent_budget_exceeded_reason(
 }
 
 impl SessionManager {
-    pub(in crate::session::manager) async fn root_session_id(&self, session: SessionId) -> SessionId {
+    pub(in crate::session::manager) async fn root_session_id(
+        &self,
+        session: SessionId,
+    ) -> SessionId {
         let mut current = session;
         for _ in 0..8 {
             let Ok(config) = self.kernel().reader.configuration(current).await else {

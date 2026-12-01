@@ -251,7 +251,9 @@ pub fn validate_team_name(raw: &str) -> Result<String, String> {
 }
 
 /// Build views and summary counts for a task board, computing open blockers and readiness.
-pub fn project_team_tasks(tasks: &[AgentTeamTask]) -> (Vec<AgentTeamTaskView>, AgentTeamTaskCounts) {
+pub fn project_team_tasks(
+    tasks: &[AgentTeamTask],
+) -> (Vec<AgentTeamTaskView>, AgentTeamTaskCounts) {
     let statuses: BTreeMap<&str, AgentTeamTaskStatus> = tasks
         .iter()
         .map(|task| (task.id.as_str(), task.status))
@@ -366,7 +368,10 @@ mod tests {
 
     #[test]
     fn validates_team_names() {
-        assert_eq!(validate_team_name("  core-team_1.0 ").unwrap(), "core-team_1.0");
+        assert_eq!(
+            validate_team_name("  core-team_1.0 ").unwrap(),
+            "core-team_1.0"
+        );
         assert!(validate_team_name("").is_err());
         assert!(validate_team_name("bad/team").is_err());
         assert!(validate_team_name("bad name").is_err());

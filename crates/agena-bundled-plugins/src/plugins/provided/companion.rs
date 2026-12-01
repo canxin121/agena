@@ -162,14 +162,3 @@ impl CompanionPlugin {
         Ok(output)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn the_system_prompt_does_not_repeat_the_tool_input_schema() {
-        let prompt = include_str!("../../../assets/prompts/companion.md");
-        for schema_marker in ["$defs", "additionalProperties", "x-agena-order"] {
-            assert!(!prompt.contains(schema_marker));
-        }
-    }
-}

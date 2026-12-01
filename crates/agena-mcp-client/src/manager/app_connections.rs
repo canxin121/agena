@@ -185,9 +185,7 @@ impl McpConnectionManager {
                     .filter(|(_, entry)| Arc::strong_count(&entry.manager) == 1)
                     .min_by_key(|(_, entry)| entry.last_used)
                     .map(|(&key, _)| key);
-                let Some(oldest) = oldest else {
-                    return None;
-                };
+                let oldest = oldest?;
                 retired.extend(entries.remove(&oldest));
             }
             retired.extend(entries.insert(

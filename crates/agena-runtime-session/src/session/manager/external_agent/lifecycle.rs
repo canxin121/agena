@@ -319,7 +319,16 @@ impl SessionManager {
                 .await?;
             let executor = state.executor.for_session_context_async(&context).await;
             let directories = directories_for_agent(&executor, &cwd, directories).await?;
-            session_context(agent.clone(), *id, &executor, &state, &context, directories, None).await
+            session_context(
+                agent.clone(),
+                *id,
+                &executor,
+                &state,
+                &context,
+                directories,
+                None,
+            )
+            .await
         } else {
             acp::SessionContext::default()
         };
@@ -442,9 +451,11 @@ impl SessionManager {
                         ExternalAgentWorkspaceResult::Imported { session_id }
                     })
                 }
-                control_plane::ControlReplayOutcome::NeedsIndexFallback(_) => Err(AppError::Config(
-                    "That native conversation is not listed in this workspace.".into(),
-                )),
+                control_plane::ControlReplayOutcome::NeedsIndexFallback(_) => {
+                    Err(AppError::Config(
+                        "That native conversation is not listed in this workspace.".into(),
+                    ))
+                }
             };
         }
         self.prepare_exclusive_external_agent_spawn(&spec).await;
@@ -727,7 +738,8 @@ impl SessionManager {
             let resolved = directories_for_agent(&executor, &cwd, directories).await?;
             let can_skip_spawn = if resolved.is_empty() {
                 true
-            } else if let Some(capabilities) = self.external_control_plane.cached_capabilities(&spec)
+            } else if let Some(capabilities) =
+                self.external_control_plane.cached_capabilities(&spec)
             {
                 if !capabilities.additional_directories {
                     return Err(AppError::Config(
@@ -864,9 +876,13 @@ impl SessionManager {
                         .history(session, None, 1)
                         .await
                         .map_err(kernel_error)?;
-                    let head = history.entries.first().map(|entry| entry.id).ok_or_else(|| {
-                        AppError::Config("Cannot fork a session without history.".into())
-                    })?;
+                    let head = history
+                        .entries
+                        .first()
+                        .map(|entry| entry.id)
+                        .ok_or_else(|| {
+                            AppError::Config("Cannot fork a session without history.".into())
+                        })?;
                     let before = if let Some(message_id) = before_message_id {
                         let status = self
                             .external_control_plane
@@ -957,9 +973,12 @@ impl SessionManager {
                         title,
                     };
                     let result = persist(|| {
-                        self.kernel()
-                            .sessions
-                            .fork_external_agent(request, session, through, fork.clone())
+                        self.kernel().sessions.fork_external_agent(
+                            request,
+                            session,
+                            through,
+                            fork.clone(),
+                        )
                     })
                     .await
                     .map_err(kernel_error);
@@ -1015,13 +1034,11 @@ impl SessionManager {
                 _ => unreachable!(),
             }
         }
-        let invalidates_control_plane = !matches!(action, ExternalAgentSessionAction::SetDirectories { .. });
+        let invalidates_control_plane =
+            !matches!(action, ExternalAgentSessionAction::SetDirectories { .. });
         self.prepare_exclusive_external_agent_spawn(&spec).await;
-        let mut client = self.spawn_external_agent_with_directories(
-            spec.clone(),
-            &cwd,
-            &native_directories,
-        )?;
+        let mut client =
+            self.spawn_external_agent_with_directories(spec.clone(), &cwd, &native_directories)?;
         if matches!(action, ExternalAgentSessionAction::Delete) {
             // Claude v1 maps Delete to Archive on legacy AIR connections.
             client.use_plain_delete();

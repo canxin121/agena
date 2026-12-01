@@ -270,7 +270,9 @@ impl SandboxPermissionSnapshot {
     }
 
     pub fn is_protected_path(&self, access: AccessKind, target: &Path) -> bool {
-        self.blocked || !target.is_absolute() || self.protected_paths.check(access, target).is_some()
+        self.blocked
+            || !target.is_absolute()
+            || self.protected_paths.check(access, target).is_some()
     }
 
     pub fn authorize_path_access(&self, access: AccessKind, target: &Path) -> PermissionDecision {
@@ -586,14 +588,13 @@ impl SandboxPermissionSnapshot {
                     let mode = if recursive {
                         layer.rules[index + 1..]
                             .iter()
-                            .filter(|later| {
+                            .rfind(|later| {
                                 later.access.matches(AccessKind::Read)
                                     && later
                                         .patterns
                                         .iter()
                                         .any(|pattern| pattern.covers_subtree(&path))
                             })
-                            .next_back()
                             .map_or(rule.mode, |later| later.mode)
                     } else {
                         rule.mode
@@ -769,7 +770,10 @@ impl SandboxPathPolicy {
         workspace: &'a Path,
     ) -> impl Iterator<Item = (&'a Path, agena_domain::SessionWorkingDirectoryAccess)> {
         (!workspace.as_os_str().is_empty())
-            .then_some((workspace, agena_domain::SessionWorkingDirectoryAccess::Inherit))
+            .then_some((
+                workspace,
+                agena_domain::SessionWorkingDirectoryAccess::Inherit,
+            ))
             .into_iter()
             .chain(
                 self.additional_working_directories

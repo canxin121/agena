@@ -270,7 +270,7 @@ impl App {
         let preferred_item = dialog.state.selected_item().map(|item| item.label.as_str());
         match self.build_permission_studio_overlay(
             dialog.source.clone(),
-            dialog.page.clone(),
+            dialog.page,
             preferred_section,
             preferred_item,
             dialog.state.focus(),

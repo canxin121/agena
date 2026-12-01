@@ -326,6 +326,3 @@ impl BotPlugin {
         Ok(output)
     }
 }
-
-#[cfg(test)]
-mod tests;

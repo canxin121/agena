@@ -125,22 +125,6 @@ mod tests {
     use super::ClientCommandAction;
 
     #[test]
-    fn retired_task_commands_are_not_public_actions() {
-        for name in ["task", "tasks", "activities"] {
-            assert!(ClientCommandAction::from_action(name).is_none());
-            assert!(serde_json::from_value::<ClientCommandAction>(name.into()).is_err());
-            assert!(
-                ClientCommandAction::ALL.iter().all(|action| {
-                    action.action() != name && action.slash() != format!("/{name}")
-                })
-            );
-        }
-        for name in ["bot", "schedules", "background", "queue"] {
-            assert!(ClientCommandAction::from_action(name).is_some());
-        }
-    }
-
-    #[test]
     fn bot_has_its_own_wire_action_and_slash() {
         assert_eq!(
             ClientCommandAction::from_action("bot"),

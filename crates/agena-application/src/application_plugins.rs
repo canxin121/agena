@@ -490,9 +490,7 @@ fn secret_store_for_plugin_settings() -> agena_secret_store::FileSecretStore {
     agena_secret_store::FileSecretStore::new(agena_plugin_host::PLUGIN_SECRETS_NAMESPACE)
 }
 
-fn sensitive_masked_placeholder(
-    node: &agena_plugin_host::sdk::SettingsNode,
-) -> serde_json::Value {
+fn sensitive_masked_placeholder(node: &agena_plugin_host::sdk::SettingsNode) -> serde_json::Value {
     use agena_plugin_host::sdk::SettingsNodeKind;
     match &node.kind {
         SettingsNodeKind::List { .. } => {

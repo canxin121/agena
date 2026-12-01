@@ -144,9 +144,7 @@ impl SessionManager {
             McpSamplingIncludeContext::ThisServer => {
                 format!("Included MCP context (thisServer: {server})")
             }
-            McpSamplingIncludeContext::AllServers => {
-                "Included MCP context (allServers)".to_owned()
-            }
+            McpSamplingIncludeContext::AllServers => "Included MCP context (allServers)".to_owned(),
             McpSamplingIncludeContext::None => return Ok(None),
         };
         if lines.is_empty() {
@@ -168,7 +166,11 @@ impl SessionManager {
         let (session, state, owner_cancel) = match owner {
             SamplingOwner::Tool { session, call } => {
                 let (_, control) = self.live_tool(session, call)?;
-                (control.session, control.state.clone(), control.cancel.clone())
+                (
+                    control.session,
+                    control.state.clone(),
+                    control.cancel.clone(),
+                )
             }
             SamplingOwner::View(scope) => {
                 let cancel = self
@@ -209,8 +211,8 @@ impl SessionManager {
         let included_context = self
             .build_sampling_included_context(session, source, request.include_context)
             .await?;
-        let tools_enabled = !request.tools.is_empty()
-            && request.tool_choice != Some(McpSamplingToolChoice::None);
+        let tools_enabled =
+            !request.tools.is_empty() && request.tool_choice != Some(McpSamplingToolChoice::None);
 
         let mut preview = format!(
             "Model {}\nOutput limit {max_tokens} tokens\n",
@@ -277,13 +279,11 @@ impl SessionManager {
                             .map(|item| match item {
                                 McpSamplingToolResultBlock::Text(text) => text.clone(),
                                 McpSamplingToolResultBlock::Image { mime_type, data } => {
-                                    let bytes =
-                                        STANDARD.decode(data).map(|b| b.len()).unwrap_or(0);
+                                    let bytes = STANDARD.decode(data).map(|b| b.len()).unwrap_or(0);
                                     format!("[Image: {mime_type}, {bytes} bytes]")
                                 }
                                 McpSamplingToolResultBlock::Audio { mime_type, data } => {
-                                    let bytes =
-                                        STANDARD.decode(data).map(|b| b.len()).unwrap_or(0);
+                                    let bytes = STANDARD.decode(data).map(|b| b.len()).unwrap_or(0);
                                     format!("[Audio: {mime_type}, {bytes} bytes]")
                                 }
                             })
@@ -347,21 +347,20 @@ impl SessionManager {
         };
 
         let mut turns = Vec::with_capacity(request.messages.len());
-        let push_part = |turns: &mut Vec<CompletionInputRun>,
-                         role: Role,
-                         part: CompletionInputPart| {
-            if let Some(last) = turns.last_mut()
-                && last.role == role
-            {
-                last.parts.push(part);
-            } else {
-                turns.push(CompletionInputRun {
-                    role,
-                    parts: vec![part],
-                    provider_state: Default::default(),
-                });
-            }
-        };
+        let push_part =
+            |turns: &mut Vec<CompletionInputRun>, role: Role, part: CompletionInputPart| {
+                if let Some(last) = turns.last_mut()
+                    && last.role == role
+                {
+                    last.parts.push(part);
+                } else {
+                    turns.push(CompletionInputRun {
+                        role,
+                        parts: vec![part],
+                        provider_state: Default::default(),
+                    });
+                }
+            };
         for message in request.messages {
             for block in message.content {
                 match block {
@@ -513,7 +512,9 @@ impl SessionManager {
         drop(permit);
 
         if response.text.len() > MAX_INPUT_BYTES {
-            return Err(AppError::Config("MCP sampling response exceeds byte budget".into()));
+            return Err(AppError::Config(
+                "MCP sampling response exceeds byte budget".into(),
+            ));
         }
         if !tools_enabled && !response.tool_calls.is_empty() {
             return Err(AppError::Config("unsupported MCP sampling response".into()));
@@ -530,8 +531,7 @@ impl SessionManager {
                 tool_use_count += 1;
                 reply_blocks.push(McpSamplingReplyBlock::ToolUse { id, name, input });
             }
-            if request.tool_choice == Some(McpSamplingToolChoice::Required) && tool_use_count == 0
-            {
+            if request.tool_choice == Some(McpSamplingToolChoice::Required) && tool_use_count == 0 {
                 return Err(AppError::Config(
                     "MCP sampling model did not emit a required tool call".into(),
                 ));
@@ -602,7 +602,12 @@ impl SamplingToolRegistry {
         self.original_to_wire
             .get(original)
             .cloned()
-            .unwrap_or_else(|| format!("mcp_sampling.{}", sanitize_sampling_tool_segment(original, 0)))
+            .unwrap_or_else(|| {
+                format!(
+                    "mcp_sampling.{}",
+                    sanitize_sampling_tool_segment(original, 0)
+                )
+            })
     }
 
     fn resolve_original(&self, candidate: &str) -> Option<&str> {
@@ -672,7 +677,9 @@ fn sampling_tools_prompt(
         Some(McpSamplingToolChoice::Required) => {
             "You MUST invoke at least one of these tools using `tools_call` with `tool` set to the listed `mcp_sampling.*` name."
         }
-        _ => "When calling a tool, invoke `tools_call` with `tool` set to the listed `mcp_sampling.*` name and `input` set to an object matching its inputSchema.",
+        _ => {
+            "When calling a tool, invoke `tools_call` with `tool` set to the listed `mcp_sampling.*` name and `input` set to an object matching its inputSchema."
+        }
     };
     let mut out = format!("# Available MCP sampling tools\n{requirement}\n");
     for tool in tools {
@@ -711,10 +718,13 @@ fn decode_sampling_tool_call(
         };
         let input = match object.get("input") {
             Some(Value::Object(map)) => map.clone(),
-            Some(Value::String(raw)) => serde_json::from_str::<Map<String, Value>>(raw)
-                .map_err(|_| {
-                    AppError::Config("MCP sampling tool input string must decode to an object".into())
-                })?,
+            Some(Value::String(raw)) => {
+                serde_json::from_str::<Map<String, Value>>(raw).map_err(|_| {
+                    AppError::Config(
+                        "MCP sampling tool input string must decode to an object".into(),
+                    )
+                })?
+            }
             None => Map::new(),
             _ => {
                 return Err(AppError::Config(

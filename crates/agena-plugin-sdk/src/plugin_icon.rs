@@ -91,7 +91,7 @@ fn valid_base64(value: &str) -> bool {
         && if padding == 0 {
             value.len() % 4 != 1
         } else {
-            value.len() % 4 == 0
+            value.len().is_multiple_of(4)
         }
 }
 

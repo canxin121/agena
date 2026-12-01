@@ -22,7 +22,12 @@ use super::{
     associated_incoming, oneshot,
 };
 
-fn validate_image(mime_type: &str, data: &str, media_count: &mut usize, media_bytes: &mut usize) -> McpResult<()> {
+fn validate_image(
+    mime_type: &str,
+    data: &str,
+    media_count: &mut usize,
+    media_bytes: &mut usize,
+) -> McpResult<()> {
     let mime = mime_type.trim().to_ascii_lowercase();
     if !matches!(
         mime.as_str(),
@@ -37,7 +42,9 @@ fn validate_image(mime_type: &str, data: &str, media_count: &mut usize, media_by
         "image/png" => decoded.starts_with(b"\x89PNG\r\n\x1a\n"),
         "image/jpeg" => decoded.starts_with(&[0xff, 0xd8, 0xff]),
         "image/gif" => decoded.starts_with(b"GIF87a") || decoded.starts_with(b"GIF89a"),
-        "image/webp" => decoded.len() >= 12 && &decoded[0..4] == b"RIFF" && &decoded[8..12] == b"WEBP",
+        "image/webp" => {
+            decoded.len() >= 12 && &decoded[0..4] == b"RIFF" && &decoded[8..12] == b"WEBP"
+        }
         _ => false,
     };
     if !valid_magic {
@@ -48,7 +55,12 @@ fn validate_image(mime_type: &str, data: &str, media_count: &mut usize, media_by
     Ok(())
 }
 
-fn validate_audio(mime_type: &str, data: &str, media_count: &mut usize, media_bytes: &mut usize) -> McpResult<()> {
+fn validate_audio(
+    mime_type: &str,
+    data: &str,
+    media_count: &mut usize,
+    media_bytes: &mut usize,
+) -> McpResult<()> {
     let mime = mime_type.trim().to_ascii_lowercase();
     if !matches!(
         mime.as_str(),
@@ -376,9 +388,12 @@ pub(super) async fn continue_sampling(
 fn redact_value(redactions: &crate::McpRedactions, value: Value) -> Value {
     match value {
         Value::String(text) => Value::String(redactions.text(text)),
-        Value::Array(items) => {
-            Value::Array(items.into_iter().map(|v| redact_value(redactions, v)).collect())
-        }
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|v| redact_value(redactions, v))
+                .collect(),
+        ),
         Value::Object(map) => Value::Object(
             map.into_iter()
                 .map(|(k, v)| (k, redact_value(redactions, v)))
@@ -476,17 +491,10 @@ pub(super) fn app_input(
                 .tools
                 .iter()
                 .map(|tool| {
-                    let schema = tool
-                        .input_schema
-                        .as_object()
-                        .cloned()
-                        .unwrap_or_default();
+                    let schema = tool.input_schema.as_object().cloned().unwrap_or_default();
                     Tool::new(
                         tool.name.clone(),
-                        tool.description
-                            .as_ref()
-                            .map(redact)
-                            .unwrap_or_default(),
+                        tool.description.as_ref().map(redact).unwrap_or_default(),
                         Arc::new(schema),
                     )
                 })
@@ -515,13 +523,9 @@ fn app_response(response: Value) -> Option<Value> {
             SamplingMessageContentBlock::Text(text) => {
                 Some(SamplingMessageContentBlock::text(text.text))
             }
-            SamplingMessageContentBlock::ToolUse(tool_use) => {
-                Some(SamplingMessageContentBlock::tool_use(
-                    tool_use.id,
-                    tool_use.name,
-                    tool_use.input,
-                ))
-            }
+            SamplingMessageContentBlock::ToolUse(tool_use) => Some(
+                SamplingMessageContentBlock::tool_use(tool_use.id, tool_use.name, tool_use.input),
+            ),
             _ => None,
         }
     };
@@ -625,10 +629,7 @@ mod tests {
                     Role::User,
                     vec![
                         SamplingMessageContentBlock::text("inspect this image"),
-                        SamplingMessageContentBlock::Image(ImageContent::new(
-                            PNG_2X1,
-                            "image/png",
-                        )),
+                        SamplingMessageContentBlock::Image(ImageContent::new(PNG_2X1, "image/png")),
                         SamplingMessageContentBlock::Audio(AudioContent::new(
                             STANDARD.encode(b"RIFF0000WAVE"),
                             "audio/wav",
@@ -657,12 +658,21 @@ mod tests {
         params.tools = Some(vec![Tool::new(
             "lookup",
             "Lookup an entry",
-            Arc::new(json!({"type": "object", "properties": {"q": {"type": "string"}}}).as_object().unwrap().clone()),
+            Arc::new(
+                json!({"type": "object", "properties": {"q": {"type": "string"}}})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
         )]);
         params.tool_choice = Some(ToolChoice::required());
 
-        let decoded = decode(params).expect("valid sampling request with media, tools, and context");
-        assert_eq!(decoded.include_context, McpSamplingIncludeContext::ThisServer);
+        let decoded =
+            decode(params).expect("valid sampling request with media, tools, and context");
+        assert_eq!(
+            decoded.include_context,
+            McpSamplingIncludeContext::ThisServer
+        );
         assert_eq!(decoded.tools.len(), 1);
         assert_eq!(decoded.tool_choice, Some(McpSamplingToolChoice::Required));
         assert_eq!(decoded.messages.len(), 3);
@@ -681,10 +691,8 @@ mod tests {
         assert!(matches!(decode(spoofed), Err(McpError::Malformed(_))));
 
         // ToolChoice::Required without tools must be rejected.
-        let mut missing_tools = CreateMessageRequestParams::new(
-            vec![SamplingMessage::user_text("hi")],
-            64,
-        );
+        let mut missing_tools =
+            CreateMessageRequestParams::new(vec![SamplingMessage::user_text("hi")], 64);
         missing_tools.tool_choice = Some(ToolChoice::required());
         assert!(matches!(decode(missing_tools), Err(McpError::Malformed(_))));
     }

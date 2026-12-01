@@ -610,9 +610,11 @@ impl SessionManager {
                             .unwrap_or(lookup);
                         let request = RequestId::new();
                         let _ = persist(|| {
-                            self.kernel()
-                                .sessions
-                                .detach_external_agent(request, id, stored_link.clone())
+                            self.kernel().sessions.detach_external_agent(
+                                request,
+                                id,
+                                stored_link.clone(),
+                            )
                         })
                         .await;
                     }
@@ -666,9 +668,11 @@ impl SessionManager {
                             .unwrap_or(lookup);
                         let request = RequestId::new();
                         let _ = persist(|| {
-                            self.kernel()
-                                .sessions
-                                .detach_external_agent(request, id, stored_link.clone())
+                            self.kernel().sessions.detach_external_agent(
+                                request,
+                                id,
+                                stored_link.clone(),
+                            )
                         })
                         .await;
                     }
@@ -730,9 +734,7 @@ fn local_view_state_label(view: agena_storage_sqlite::AcpLocalViewState) -> Opti
         SessionStateKind::AwaitingInteraction => Some("requires_action"),
         SessionStateKind::Running | SessionStateKind::Creating => Some("running"),
         SessionStateKind::Failed => Some("failed"),
-        SessionStateKind::Ready
-            if view.running_executions > 0 || view.queued_executions > 0 =>
-        {
+        SessionStateKind::Ready if view.running_executions > 0 || view.queued_executions > 0 => {
             Some("running")
         }
         SessionStateKind::Ready => None,

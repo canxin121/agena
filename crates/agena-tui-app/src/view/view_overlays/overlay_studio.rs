@@ -123,15 +123,17 @@ impl App {
                 pointer::key(crossterm::event::KeyCode::Down),
             )),
         );
-        for index in state.offset()
-            ..rows
-                .len()
-                .min(state.offset() + workbench.body.height as usize)
+        for (offset, row) in rows
+            .iter()
+            .skip(state.offset())
+            .take(workbench.body.height as usize)
+            .enumerate()
         {
+            let index = state.offset() + offset;
             pointer::register(
                 Rect::new(
                     workbench.body.x,
-                    workbench.body.y + (index - state.offset()) as u16,
+                    workbench.body.y + offset as u16,
                     workbench.body.width,
                     1,
                 ),
@@ -143,7 +145,7 @@ impl App {
                 None,
             );
             if dialog.editable
-                && let crate::PermissionStudioRow::Item { section, item } = rows[index]
+                && let crate::PermissionStudioRow::Item { section, item } = *row
                 && let Some(source) = dialog.state.sections()[section].items[item].source
                 && (!matches!(dialog.source, crate::PermissionStudioSource::GlobalConfig)
                     || source == crate::PermissionStudioValueSource::Current)

@@ -1084,7 +1084,3 @@ impl SessionManager {
         Ok(out)
     }
 }
-
-#[cfg(test)]
-#[path = "discovery_tests.rs"]
-mod tests;

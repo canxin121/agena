@@ -186,13 +186,7 @@ impl NativeMessages {
         let mut changed = update.snapshot;
         let mut added_bytes = 0usize;
         for block in blocks {
-            if message
-                .document
-                .blocks
-                .last()
-                .and_then(ViewBlock::block_id)
-                == Some(TRUNCATED)
-            {
+            if message.document.blocks.last().and_then(ViewBlock::block_id) == Some(TRUNCATED) {
                 break;
             }
             let block_id = format!("content-{}", message.document.blocks.len());

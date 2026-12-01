@@ -2591,7 +2591,12 @@ mod tool_input_projection_tests {
         let session = runtime
             .ports
             .sessions
-            .create_configured(RequestId::new(), workspace, "ACP".into(), Default::default())
+            .create_configured(
+                RequestId::new(),
+                workspace,
+                "ACP".into(),
+                Default::default(),
+            )
             .await
             .unwrap()
             .value
@@ -2667,11 +2672,20 @@ mod tool_input_projection_tests {
         assert!(compaction_part.message_boundary);
         assert_eq!(compaction_part.run_id, Some(compaction_entry_id.get()));
         assert_eq!(compaction_part.run_state.as_deref(), Some("completed"));
-        assert_eq!(compaction_part.summary.as_deref(), Some("Compacted summary."));
+        assert_eq!(
+            compaction_part.summary.as_deref(),
+            Some("Compacted summary.")
+        );
         assert_eq!(compaction_part.content["outcome"], json!("compacted"));
         assert_eq!(compaction_part.content["run_kind"], json!("compaction"));
-        assert_eq!(compaction_part.content["checkpoint"]["before_tokens"], json!(24000));
-        assert_eq!(compaction_part.content["checkpoint"]["after_tokens"], json!(5200));
+        assert_eq!(
+            compaction_part.content["checkpoint"]["before_tokens"],
+            json!(24000)
+        );
+        assert_eq!(
+            compaction_part.content["checkpoint"]["after_tokens"],
+            json!(5200)
+        );
 
         let error_entry = reader.entry(session, error_notice_id).await.unwrap();
         let error_part = project_kernel_entry(reader, session, &error_entry)

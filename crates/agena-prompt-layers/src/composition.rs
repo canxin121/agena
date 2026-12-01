@@ -46,70 +46,6 @@ pub fn validate_compositions(
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn id(name: &str) -> FragmentId {
-        FragmentId::parse(name).unwrap()
-    }
-
-    fn composed(name: &str, parts: &[&str]) -> PromptFragment {
-        let mut fragment = PromptFragment::new(id(name), "");
-        fragment.parts = parts.iter().map(|name| id(name)).collect();
-        fragment
-    }
-
-    #[test]
-    fn nested_references_render_in_order_and_keep_conditions() {
-        let mut with_tools = PromptFragment::new(id("tools"), "Cite the retrieved sources.");
-        with_tools.when.requires_tools = Some(true);
-        let mut library: BTreeMap<_, _> = [
-            PromptFragment::new(id("opening"), "Start here."),
-            with_tools,
-            PromptFragment::new(id("close"), "End here."),
-            composed("inner", &["opening", "tools"]),
-            composed("answer", &["inner", "close"]),
-        ]
-        .into_iter()
-        .map(|fragment| (fragment.id.clone(), fragment))
-        .collect();
-        let layer = PromptLayer {
-            order: vec![id("answer")],
-            ..Default::default()
-        };
-        let resolve_answer = |library: &_, tools_enabled| {
-            resolve(
-                &[LayerSource::new(PromptScope::Global, &layer, library)],
-                &PromptContext {
-                    tools_enabled,
-                    ..Default::default()
-                },
-            )
-            .unwrap()
-        };
-        validate_compositions(&library, PromptScope::Global).unwrap();
-        let offline = resolve_answer(&library, false);
-        assert_eq!(offline.text, "Start here.\n\nEnd here.");
-        assert_eq!(offline.warnings[0].id, id("tools"));
-        library.get_mut(&id("close")).unwrap().body = "Updated ending.".into();
-        assert_eq!(
-            resolve_answer(&library, true).text,
-            "Start here.\n\nCite the retrieved sources.\n\nUpdated ending."
-        );
-    }
-
-    #[test]
-    fn unused_compositions_are_checked_for_missing_parts_and_cycles() {
-        let mut library = BTreeMap::from([(id("a"), composed("a", &["b"]))]);
-        let error = validate_compositions(&library, PromptScope::Global).unwrap_err();
-        assert!(error.to_string().contains("component `b` is missing"));
-        library.insert(id("b"), composed("b", &["a"]));
-        let error = validate_compositions(&library, PromptScope::Global).unwrap_err();
-        assert!(error.to_string().contains("form a cycle"));
-    }
-}
-
 fn walk<'a>(
     fragment: &'a PromptFragment,
     source: &'a LayerSource<'_>,
@@ -200,4 +136,68 @@ pub(super) fn render_fragment(
         },
     )?;
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(name: &str) -> FragmentId {
+        FragmentId::parse(name).unwrap()
+    }
+
+    fn composed(name: &str, parts: &[&str]) -> PromptFragment {
+        let mut fragment = PromptFragment::new(id(name), "");
+        fragment.parts = parts.iter().map(|name| id(name)).collect();
+        fragment
+    }
+
+    #[test]
+    fn nested_references_render_in_order_and_keep_conditions() {
+        let mut with_tools = PromptFragment::new(id("tools"), "Cite the retrieved sources.");
+        with_tools.when.requires_tools = Some(true);
+        let mut library: BTreeMap<_, _> = [
+            PromptFragment::new(id("opening"), "Start here."),
+            with_tools,
+            PromptFragment::new(id("close"), "End here."),
+            composed("inner", &["opening", "tools"]),
+            composed("answer", &["inner", "close"]),
+        ]
+        .into_iter()
+        .map(|fragment| (fragment.id.clone(), fragment))
+        .collect();
+        let layer = PromptLayer {
+            order: vec![id("answer")],
+            ..Default::default()
+        };
+        let resolve_answer = |library: &_, tools_enabled| {
+            resolve(
+                &[LayerSource::new(PromptScope::Global, &layer, library)],
+                &PromptContext {
+                    tools_enabled,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        validate_compositions(&library, PromptScope::Global).unwrap();
+        let offline = resolve_answer(&library, false);
+        assert_eq!(offline.text, "Start here.\n\nEnd here.");
+        assert_eq!(offline.warnings[0].id, id("tools"));
+        library.get_mut(&id("close")).unwrap().body = "Updated ending.".into();
+        assert_eq!(
+            resolve_answer(&library, true).text,
+            "Start here.\n\nCite the retrieved sources.\n\nUpdated ending."
+        );
+    }
+
+    #[test]
+    fn unused_compositions_are_checked_for_missing_parts_and_cycles() {
+        let mut library = BTreeMap::from([(id("a"), composed("a", &["b"]))]);
+        let error = validate_compositions(&library, PromptScope::Global).unwrap_err();
+        assert!(error.to_string().contains("component `b` is missing"));
+        library.insert(id("b"), composed("b", &["a"]));
+        let error = validate_compositions(&library, PromptScope::Global).unwrap_err();
+        assert!(error.to_string().contains("form a cycle"));
+    }
 }

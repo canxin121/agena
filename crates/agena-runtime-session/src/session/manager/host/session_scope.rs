@@ -69,14 +69,16 @@ impl SessionManager {
         let app_task = matches!(origin, ScopedToolOrigin::McpApp)
             .then(sdk::host_api::mcp_app_server_task)
             .flatten();
-        let _admission = (!catalog_wait).then(|| self.reserve_execution()).transpose()?;
+        let _admission = (!catalog_wait)
+            .then(|| self.reserve_execution())
+            .transpose()?;
         let call = next_session_scoped_call();
         let session_key = session_id(session)?;
         let state = self.state_for_session(session_key).await?;
         let context = self.execution_context_value(session_key).await?;
         let cancel = self.shutdown.child_token();
-        let _cancel_app_on_drop = matches!(origin, ScopedToolOrigin::McpApp)
-            .then(|| cancel.clone().drop_guard());
+        let _cancel_app_on_drop =
+            matches!(origin, ScopedToolOrigin::McpApp).then(|| cancel.clone().drop_guard());
         let executor = state
             .executor
             .for_session_context_async(&context)
@@ -156,7 +158,11 @@ impl SessionManager {
             tool: None,
         };
         let mut execution = match origin {
-            ScopedToolOrigin::Host => executor.execute_invocation(&invocation, runtime_context).await,
+            ScopedToolOrigin::Host => {
+                executor
+                    .execute_invocation(&invocation, runtime_context)
+                    .await
+            }
             ScopedToolOrigin::McpApp => {
                 executor
                     .without_tool_after_hooks()

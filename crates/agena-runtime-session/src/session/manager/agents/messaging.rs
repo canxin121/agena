@@ -6,7 +6,10 @@ use agena_plugin_host::sdk::host_api::{
 };
 
 impl SessionManager {
-    pub(in crate::session::manager) async fn agent_group(&self, caller: SessionId) -> Result<SessionId, AppError> {
+    pub(in crate::session::manager) async fn agent_group(
+        &self,
+        caller: SessionId,
+    ) -> Result<SessionId, AppError> {
         let configuration = read_with_busy_retry(caller, "configuration", || {
             self.kernel().reader.configuration(caller)
         })
@@ -177,7 +180,11 @@ impl SessionManager {
                 caller,
                 call,
                 control.as_deref(),
-                self.wait_agent_mailbox(session, control.as_deref(), Duration::from_millis(timeout)),
+                self.wait_agent_mailbox(
+                    session,
+                    control.as_deref(),
+                    Duration::from_millis(timeout),
+                ),
             )
             .await;
         outcome.map(|reason| AgentWaitResponse { reason })

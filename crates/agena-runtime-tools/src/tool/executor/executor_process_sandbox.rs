@@ -483,7 +483,6 @@ mod tests {
                 reads: vec!["/not-authorized".into()],
                 writes: vec!["missing-and-not-configured".into()],
                 network: vec!["not a valid target".into()],
-                ..Default::default()
             })
             .unwrap();
         assert!(

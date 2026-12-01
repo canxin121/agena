@@ -149,7 +149,7 @@ pub async fn invoke(service: Service<'_>, input: RealtimeInput) -> Result<ToolIn
     let addresses = official_service::authorized_provider_addresses(
         service.host,
         permission_url.as_str(),
-        std::time::Duration::from_secs(service.connection.connect_timeout_secs.max(1).min(30)),
+        std::time::Duration::from_secs(service.connection.connect_timeout_secs.clamp(1, 30)),
     )
     .await?;
     let headers = official_service::provider_headers(&service.connection)?;

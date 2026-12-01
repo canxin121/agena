@@ -661,8 +661,13 @@ pub(super) fn row_state(row: &Value) -> Option<String> {
     }
     let normalized = match trimmed.to_ascii_lowercase().as_str() {
         "running" | "in_progress" | "in-progress" | "busy" | "active" => "running",
-        "requires_action" | "requires-action" | "awaiting_interaction" | "awaiting-interaction"
-        | "waiting" | "needs_input" | "needs-input" => "requires_action",
+        "requires_action"
+        | "requires-action"
+        | "awaiting_interaction"
+        | "awaiting-interaction"
+        | "waiting"
+        | "needs_input"
+        | "needs-input" => "requires_action",
         "failed" | "error" | "errored" => "failed",
         _ => return Some(trimmed.to_owned()),
     };
@@ -732,8 +737,10 @@ mod tests {
             Some("failed")
         );
         assert_eq!(
-            row_state(&json!({ "_meta": { "jetbrains": { "air": { "state": "requires_action" } } } }))
-                .as_deref(),
+            row_state(
+                &json!({ "_meta": { "jetbrains": { "air": { "state": "requires_action" } } } })
+            )
+            .as_deref(),
             Some("requires_action")
         );
         assert_eq!(

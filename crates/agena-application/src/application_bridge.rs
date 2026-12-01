@@ -67,6 +67,7 @@ impl Application {
     }
 }
 
+#[allow(clippy::result_large_err)]
 fn encode_result(
     result: impl serde::Serialize,
     tasks: Vec<String>,

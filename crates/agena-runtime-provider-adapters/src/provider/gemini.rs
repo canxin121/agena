@@ -827,6 +827,7 @@ fn build_gemini_tools(
 }
 
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 enum GeminiStreamEvent {
     TextDelta(String),
     ThinkingDelta(String),

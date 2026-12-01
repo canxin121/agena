@@ -269,7 +269,9 @@ impl HttpRequestExecutor for McpRequestExecutor {
                 self.remote_session_open.store(opened, Ordering::Release);
             }
         }
-        if response.as_ref().is_ok_and(|response| response.status().is_success())
+        if response
+            .as_ref()
+            .is_ok_and(|response| response.status().is_success())
             && let (Some(events), Some(endpoint)) = (&self.app_events, endpoint)
         {
             events.remember(endpoint);

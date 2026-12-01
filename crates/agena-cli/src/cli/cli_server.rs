@@ -18,18 +18,17 @@ use super::{
     MemoryListOutput, MemorySubcommand, MemorySummaryOutput, OutputFormat, PermissionModeArg,
     PermissionReplyKindArg, PermissionScopeArg, PermissionsArgs, PermissionsListArgs,
     PermissionsOutput, PermissionsSubcommand, PermissionsWriteArgs, PluginArchitectureArgs,
-    PluginInspectArgs, PluginLogOutputFormat, PluginLogsArgs, PluginSettingsArgs,
-    PluginStatusArgs, PluginStatusOutput,
-    PrArgs, PrOutput, ProviderCapabilitiesOutput, ProviderCommand, ProviderListArgs,
-    ProviderListOutput, ProviderModelsOutput, ProviderSubcommand, ProviderSummary, ResumeArgs,
-    ReviewArgs, SessionDetail, SessionForkOutput, SessionListArgs, SessionListOutput,
-    SessionListView, SessionOutput, SessionsCommand, SessionsSubcommand, ToolDescriptor, UsageArgs,
-    UsageOutputFormat, async_trait, browser_login_redirect_uri, filter_session_summaries_by_view,
-    format_apply_output, format_debug_session_output, format_plugin_logs_output,
-    normalize_login_provider, normalized_mcp_server_name, paginate_session_summaries,
-    permission_rule_output, prompt_browser_login, prompt_device_login, render_serialized,
-    render_usage_text, review_prompt, session_summary_from_resource, title_from_prompt,
-    usage_stats_query_from_args,
+    PluginInspectArgs, PluginLogOutputFormat, PluginLogsArgs, PluginSettingsArgs, PluginStatusArgs,
+    PluginStatusOutput, PrArgs, PrOutput, ProviderCapabilitiesOutput, ProviderCommand,
+    ProviderListArgs, ProviderListOutput, ProviderModelsOutput, ProviderSubcommand,
+    ProviderSummary, ResumeArgs, ReviewArgs, SessionDetail, SessionForkOutput, SessionListArgs,
+    SessionListOutput, SessionListView, SessionOutput, SessionsCommand, SessionsSubcommand,
+    ToolDescriptor, UsageArgs, UsageOutputFormat, async_trait, browser_login_redirect_uri,
+    filter_session_summaries_by_view, format_apply_output, format_debug_session_output,
+    format_plugin_logs_output, normalize_login_provider, normalized_mcp_server_name,
+    paginate_session_summaries, permission_rule_output, prompt_browser_login, prompt_device_login,
+    render_serialized, render_usage_text, review_prompt, session_summary_from_resource,
+    title_from_prompt, usage_stats_query_from_args,
 };
 use agena_api::{
     commands::{
@@ -1280,9 +1279,7 @@ impl AgenaCli {
             })?;
             let key = raw_key.trim();
             if key.is_empty() {
-                return Err(AppError::Config(
-                    "--option requires a non-empty key".into(),
-                ));
+                return Err(AppError::Config("--option requires a non-empty key".into()));
             }
             let parsed = serde_json::from_str::<serde_json::Value>(raw_value)
                 .unwrap_or_else(|_| serde_json::Value::String(raw_value.to_owned()));
@@ -1764,13 +1761,14 @@ impl AgenaCli {
                         })?;
                     render_serialized(OutputFormat::Json, &response)
                 } else {
-                    let response = server
-                        .client
-                        .session_team(args.session_id)
-                        .await
-                        .map_err(|error| {
-                            client_error("failed to fetch session agent team", error)
-                        })?;
+                    let response =
+                        server
+                            .client
+                            .session_team(args.session_id)
+                            .await
+                            .map_err(|error| {
+                                client_error("failed to fetch session agent team", error)
+                            })?;
                     render_serialized(OutputFormat::Json, &response)
                 }
             }
@@ -1780,14 +1778,18 @@ impl AgenaCli {
                         .client
                         .session_checkpoint_diff(args.session_id, entry_id)
                         .await
-                        .map_err(|error| client_error("failed to inspect checkpoint diff", error))?;
+                        .map_err(|error| {
+                            client_error("failed to inspect checkpoint diff", error)
+                        })?;
                     render_serialized(OutputFormat::Json, &diff)
                 } else {
                     let list = server
                         .client
                         .list_session_checkpoints(args.session_id)
                         .await
-                        .map_err(|error| client_error("failed to list session checkpoints", error))?;
+                        .map_err(|error| {
+                            client_error("failed to list session checkpoints", error)
+                        })?;
                     render_serialized(OutputFormat::Json, &list)
                 }
             }
@@ -1813,7 +1815,10 @@ impl AgenaCli {
                         args.thinking
                             .map(|value| (ExternalAgentOptionKind::ThoughtLevel, value))
                     })
-                    .or_else(|| args.mode.map(|value| (ExternalAgentOptionKind::Mode, value)))
+                    .or_else(|| {
+                        args.mode
+                            .map(|value| (ExternalAgentOptionKind::Mode, value))
+                    })
                     .or(generic)
                     .map(|(kind, value)| ExternalAgentOptionChange {
                         kind,

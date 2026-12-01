@@ -241,7 +241,7 @@ mod tests {
         let missing = root.join("missing-link");
         std::fs::create_dir(&readable).unwrap();
         std::fs::create_dir(&blocked).unwrap();
-        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o0)).unwrap();
         symlink(root.join("missing-target"), &missing).unwrap();
         let blocked_readable = super::super::host_access::can_delegate(&blocked, false).unwrap();
         let policy = SandboxPolicy {
@@ -349,7 +349,12 @@ mod tests {
             readwrite_paths: vec![root.clone()],
             ..Default::default()
         };
-        let prepared = partition(&policy, &root.join("temp"), &[executable.clone()]).unwrap();
+        let prepared = partition(
+            &policy,
+            &root.join("temp"),
+            std::slice::from_ref(&executable),
+        )
+        .unwrap();
         assert!(contains_grant(&prepared.readwrite_paths, &output));
         assert!(!contains_grant(&prepared.readwrite_paths, &executable));
         assert!(!contains_grant(&prepared.readwrite_paths, &trusted));

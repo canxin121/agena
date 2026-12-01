@@ -61,6 +61,7 @@ pub use agena_api::extended_sessions::SessionMetadataUpdate as SessionUpdateRequ
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 /// Request to update the permission configuration of a session.
+#[allow(clippy::large_enum_variant)]
 pub enum SessionPermissionUpdateRequest {
     Custom {
         permission: agena_api::resource::PermissionConfigResource,

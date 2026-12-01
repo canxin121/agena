@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     ffi::{OsStr, OsString},
@@ -6,8 +8,6 @@ use std::{
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt as _;
 
 use agena_domain::{
     ExternalAgent, ExternalAgentAuthStatus, ExternalAgentOption, ExternalAgentOptionKind,
@@ -535,7 +535,10 @@ fn augment_agent_path(inherited: Option<&OsStr>, home: Option<&Path>) -> Option<
 
 fn is_bare_program_name(program: &str) -> bool {
     let mut components = Path::new(program).components();
-    matches!((components.next(), components.next()), (Some(Component::Normal(_)), None))
+    matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(_)), None)
+    )
 }
 
 #[cfg(unix)]
@@ -641,17 +644,19 @@ pub(super) fn is_isolated(agent: &ExternalAgent) -> bool {
 
 fn agent_environment(command: &mut Command, effective_path: Option<&OsStr>) {
     // Inherit the user's native environment and strip only Agena's own variables.
-    command.env_clear().envs(
-        std::env::vars_os().filter(|(key, _)| {
+    command
+        .env_clear()
+        .envs(std::env::vars_os().filter(|(key, _)| {
             let upper = key.to_string_lossy().to_ascii_uppercase();
             !upper.starts_with("AGENA_") && upper != "PATH"
-        }),
-    );
+        }));
     if let Some(path) = effective_path {
         command.env("PATH", path);
     }
     let no_proxy = match std::env::var("no_proxy").or_else(|_| std::env::var("NO_PROXY")) {
-        Ok(existing) if !existing.trim().is_empty() => format!("{existing},127.0.0.1,localhost,::1"),
+        Ok(existing) if !existing.trim().is_empty() => {
+            format!("{existing},127.0.0.1,localhost,::1")
+        }
         _ => "127.0.0.1,localhost,::1".into(),
     };
     command
@@ -774,7 +779,8 @@ impl AcpClient {
             Version::V2
         };
         let (initialized, version) = loop {
-            let mut params = requested.initialize_params(self.spec.client_tools, self.terminal_auth);
+            let mut params =
+                requested.initialize_params(self.spec.client_tools, self.terminal_auth);
             if requested == Version::V1
                 && self.agent == ExternalAgent::ClaudeCode
                 && !self.air_index
@@ -1118,8 +1124,7 @@ impl AcpClient {
             .isolation
             .as_ref()
             .map(isolation::Isolation::relay_socket);
-        let bridge =
-            mcp::Bridge::start(turn, kind, relay, &mut self.persistent_http_mcp).await?;
+        let bridge = mcp::Bridge::start(turn, kind, relay, &mut self.persistent_http_mcp).await?;
         self.mcp = bridge.acp_endpoint();
         self.mcp_activity = Some(bridge.tool_progress());
         Ok(Some(bridge))
@@ -1287,7 +1292,7 @@ impl AcpClient {
                     AppError::Internal("external agent did not return a session ID".into())
                 })?;
             if let Some(work) = &self.native_work {
-                work.set_root(Some(&id));
+                work.set_root(Some(id));
             }
             let mut session = opened(
                 id.to_owned(),
@@ -1991,12 +1996,13 @@ impl AcpClient {
                             {
                                 inactivity.observe_update(true, &update);
                             }
-                            let replaying_history = messages.as_ref().is_some_and(|(_, captured)| {
-                                captured
-                                    .replayed_users
-                                    .as_ref()
-                                    .is_some_and(|replay| !replay.complete)
-                            });
+                            let replaying_history =
+                                messages.as_ref().is_some_and(|(_, captured)| {
+                                    captured
+                                        .replayed_users
+                                        .as_ref()
+                                        .is_some_and(|replay| !replay.complete)
+                                });
                             if !replaying_history {
                                 if let Some(state) = states.get_mut(session) {
                                     state.observe(session, session, &update);
@@ -2161,7 +2167,11 @@ impl AcpClient {
         self.url_elicitations.retain(|_, deadline| *deadline > now);
     }
 
-    fn pending_url(&mut self, kind: InteractionKind, params: &Value) -> Result<Option<String>, Reply> {
+    fn pending_url(
+        &mut self,
+        kind: InteractionKind,
+        params: &Value,
+    ) -> Result<Option<String>, Reply> {
         if kind != InteractionKind::Form || params["mode"] != "url" {
             return Ok(None);
         }
@@ -2746,11 +2756,18 @@ impl AcpClient {
         self.mcp_activity = None;
         let mut replies = JoinSet::new();
         let result = self
-            .read_idle(kernel, resume, state, host, idle_timeout, &mut replies, cancel)
+            .read_idle(
+                kernel,
+                resume,
+                state,
+                host,
+                idle_timeout,
+                &mut replies,
+                cancel,
+            )
             .await;
-        let had_interactions = !self.pending.is_empty()
-            || !self.url_elicitations.is_empty()
-            || !replies.is_empty();
+        let had_interactions =
+            !self.pending.is_empty() || !self.url_elicitations.is_empty() || !replies.is_empty();
         self.native_work = None;
         self.live_auth = None;
         self.withdraw_interactions();
@@ -2797,11 +2814,10 @@ impl AcpClient {
         let mut idle_deadline = idle_timeout.map(|timeout| Instant::now() + timeout);
         let mut messages = NativeMessages::default();
         loop {
-            let has_active_subagents = state
-                .details
-                .subagents
-                .values()
-                .any(|child| matches!(child.state.as_deref(), Some("running" | "requires_action")));
+            let has_active_subagents =
+                state.details.subagents.values().any(|child| {
+                    matches!(child.state.as_deref(), Some("running" | "requires_action"))
+                });
             let can_idle_expire = idle_deadline.is_some()
                 && self.pending.is_empty()
                 && replies.is_empty()
@@ -3052,12 +3068,16 @@ mod path_tests {
     fn augment_agent_path_preserves_precedence_and_adds_user_local_bin() {
         let home = tempfile::tempdir().unwrap();
         let local_bin = home.path().join(".local").join("bin");
-        let agy_bin = home.path().join(".gemini").join("antigravity-cli").join("bin");
+        let agy_bin = home
+            .path()
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("bin");
         std::fs::create_dir_all(&local_bin).unwrap();
         std::fs::create_dir_all(&agy_bin).unwrap();
 
-        let inherited = std::env::join_paths([PathBuf::from("/usr/bin"), PathBuf::from("/bin")])
-            .unwrap();
+        let inherited =
+            std::env::join_paths([PathBuf::from("/usr/bin"), PathBuf::from("/bin")]).unwrap();
         let augmented = augment_agent_path(Some(inherited.as_os_str()), Some(home.path())).unwrap();
         let entries: Vec<PathBuf> = std::env::split_paths(&augmented).collect();
 

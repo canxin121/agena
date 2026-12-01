@@ -389,8 +389,10 @@ impl McpConnectionManager {
         let Some(raw) = self.state_store.get_json(STATE_KEY_SKILL_CONSENTS).await? else {
             return Ok(Vec::new());
         };
-        let mut items: Vec<agena_skills::McpSkillConsent> = serde_json::from_str(&raw)
-            .map_err(|error| McpError::Malformed(format!("corrupt MCP skill consent store: {error}")))?;
+        let mut items: Vec<agena_skills::McpSkillConsent> =
+            serde_json::from_str(&raw).map_err(|error| {
+                McpError::Malformed(format!("corrupt MCP skill consent store: {error}"))
+            })?;
         items.sort_by(|left, right| (&left.server, &left.uri).cmp(&(&right.server, &right.uri)));
         Ok(items)
     }
@@ -686,7 +688,10 @@ impl McpConnectionManager {
     pub async fn skill_catalog_summaries(
         &self,
         disabled_names: &[String],
-    ) -> (Vec<agena_skills::SkillSummary>, Vec<agena_skills::SkillDiagnostic>) {
+    ) -> (
+        Vec<agena_skills::SkillSummary>,
+        Vec<agena_skills::SkillDiagnostic>,
+    ) {
         let (skills, errors) = self.list_all_skills().await;
         let consents = self.list_skill_consents().await.unwrap_or_default();
         let summaries = skills
@@ -735,10 +740,14 @@ impl McpConnectionManager {
         let (peer, fresh_skill) = self.get_live_skill(&server_name, &skill.uri).await?;
         let version = fresh_skill.version(&server_name).ok();
         let consented = match &version {
-            Some(ver) => self.has_skill_consent(&server_name, &fresh_skill.uri, ver).await,
+            Some(ver) => {
+                self.has_skill_consent(&server_name, &fresh_skill.uri, ver)
+                    .await
+            }
             None => false,
         };
-        let summary = build_mcp_skill_summary(&server_name, &fresh_skill, disabled_names, consented);
+        let summary =
+            build_mcp_skill_summary(&server_name, &fresh_skill, disabled_names, consented);
         let files = mcp_skill_files(&fresh_skill);
         let document = if consented {
             let read = self
@@ -767,8 +776,13 @@ impl McpConnectionManager {
             return Ok(None);
         };
         let (peer, fresh_skill) = self.get_live_skill(&server_name, &skill.uri).await?;
-        let version = fresh_skill.version(&server_name).map_err(|_| McpError::PermissionDenied)?;
-        if !self.has_skill_consent(&server_name, &fresh_skill.uri, &version).await {
+        let version = fresh_skill
+            .version(&server_name)
+            .map_err(|_| McpError::PermissionDenied)?;
+        if !self
+            .has_skill_consent(&server_name, &fresh_skill.uri, &version)
+            .await
+        {
             return Err(McpError::PermissionDenied);
         }
         let clean = sanitize_relative_skill_path(relative_path)?;
@@ -787,7 +801,10 @@ impl McpConnectionManager {
 }
 
 fn is_valid_sha256_hex(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn server_supports_skills(server: &ConnectedServer) -> bool {
@@ -822,9 +839,7 @@ pub fn build_mcp_skill_summary(
         .unwrap_or_default()
         .to_owned();
     let (dynamic, file_count, version) = match &skill.resources {
-        McpSkillResources::Files(files) => {
-            (false, Some(files.len()), skill.version(server).ok())
-        }
+        McpSkillResources::Files(files) => (false, Some(files.len()), skill.version(server).ok()),
         McpSkillResources::Dynamic(_) => (true, None, None),
     };
     let effective_consented = !dynamic && consented && version.is_some();
@@ -945,9 +960,7 @@ pub fn sanitize_relative_skill_path(path: &str) -> McpResult<String> {
         || trimmed.starts_with('/')
         || trimmed.contains('\\')
         || trimmed.contains('\0')
-        || trimmed
-            .split('/')
-            .any(|seg| matches!(seg, "" | "." | ".."))
+        || trimmed.split('/').any(|seg| matches!(seg, "" | "." | ".."))
     {
         return Err(McpError::Malformed(
             "MCP skill resource path must be relative to the skill directory".into(),
@@ -1022,9 +1035,18 @@ mod consent_tests {
         );
 
         // Revocation persists across restart.
-        assert!(restarted.revoke_skill_consent("srv", &skill_v1.uri).await.unwrap());
+        assert!(
+            restarted
+                .revoke_skill_consent("srv", &skill_v1.uri)
+                .await
+                .unwrap()
+        );
         let after_revoke = McpConnectionManager::new("test", "1.0").with_state_store(store);
-        assert!(!after_revoke.has_skill_consent("srv", &skill_v1.uri, &v1).await);
+        assert!(
+            !after_revoke
+                .has_skill_consent("srv", &skill_v1.uri, &v1)
+                .await
+        );
         assert!(after_revoke.list_skill_consents().await.unwrap().is_empty());
     }
 }

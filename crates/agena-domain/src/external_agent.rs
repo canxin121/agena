@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 /// An installed agent that owns the conversation's inference and tool loop.
 /// Built-in IDs are `antigravity` and `claude-code`; custom ACP agents use any
 /// validated lowercase ASCII slug configured under `acp.agents`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(try_from = "String", into = "String")]
 #[schemars(with = "String")]
 pub enum ExternalAgent {
@@ -107,7 +109,9 @@ impl AcpConfig {
             let prefix = format!("acp.agents.{}", agent.id());
             if let Some(name) = &entry.name {
                 let trimmed = name.trim();
-                if trimmed.is_empty() || trimmed.len() > 128 || trimmed.chars().any(char::is_control)
+                if trimmed.is_empty()
+                    || trimmed.len() > 128
+                    || trimmed.chars().any(char::is_control)
                 {
                     return Err(format!(
                         "{prefix}.name must be a non-empty string up to 128 bytes without control characters"
@@ -253,7 +257,9 @@ fn valid_configured_env_name(name: &str) -> bool {
     };
     name.len() <= 128
         && (first.is_ascii_alphabetic() || first == b'_')
-        && bytes.iter().all(|ch| ch.is_ascii_alphanumeric() || *ch == b'_')
+        && bytes
+            .iter()
+            .all(|ch| ch.is_ascii_alphanumeric() || *ch == b'_')
         && !name.to_ascii_uppercase().starts_with("AGENA_")
 }
 
@@ -666,9 +672,9 @@ impl TryFrom<String> for ExternalAgent {
             "antigravity" => Ok(Self::Antigravity),
             "claude-code" => Ok(Self::ClaudeCode),
             id if valid_external_agent_id(id) => Ok(Self::Custom(value)),
-            _ => Err(
-                "external agent ID must be 1..=64 lowercase ASCII letters, digits, '-' or '_'",
-            ),
+            _ => {
+                Err("external agent ID must be 1..=64 lowercase ASCII letters, digits, '-' or '_'")
+            }
         }
     }
 }
@@ -718,7 +724,10 @@ mod tests {
 
     #[test]
     fn command_input_strips_prefix_and_rejects_escaped_or_control_names() {
-        assert_eq!(external_agent_command_input("/agent:compact"), Some("compact"));
+        assert_eq!(
+            external_agent_command_input("/agent:compact"),
+            Some("compact")
+        );
         assert_eq!(
             external_agent_command_input("  /AGENT:review  --all "),
             Some("review  --all ")
@@ -796,7 +805,10 @@ mod tests {
             assert!(!parsed.is_builtin());
             let json = serde_json::to_string(&parsed).unwrap();
             assert_eq!(json, format!("\"{valid}\""));
-            assert_eq!(serde_json::from_str::<ExternalAgent>(&json).unwrap(), parsed);
+            assert_eq!(
+                serde_json::from_str::<ExternalAgent>(&json).unwrap(),
+                parsed
+            );
         }
 
         let too_long = "a".repeat(65);
@@ -931,7 +943,10 @@ mod tests {
 
         assert_eq!(default_catalog[1].id, ExternalAgent::Antigravity);
         assert_eq!(default_catalog[1].command, "agy");
-        assert_eq!(default_catalog[1].args, vec!["acp", "--process-per-session"]);
+        assert_eq!(
+            default_catalog[1].args,
+            vec!["acp", "--process-per-session"]
+        );
         assert!(!default_catalog[1].client_tools);
         assert!(default_catalog[1].builtin);
 

@@ -94,6 +94,7 @@ impl PageEvents {
 }
 
 #[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
 enum RequestAuthority {
     Agent {
         context: host_api::HostCallbackContext,

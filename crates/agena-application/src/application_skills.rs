@@ -175,11 +175,7 @@ impl Application {
         require_revision(&request.expected_revision)?;
         let manager = self.workspace_skill_manager(workspace).await?;
         self.run_blocking(move |_| {
-            manager.update(
-                &id,
-                &request.document,
-                Some(&request.expected_revision),
-            )
+            manager.update(&id, &request.document, Some(&request.expected_revision))
         })
         .await?
         .map_err(skill_error)
@@ -213,11 +209,7 @@ impl Application {
         require_revision(&request.expected_revision)?;
         let manager = self.workspace_skill_manager(workspace).await?;
         self.run_blocking(move |_| {
-            manager.set_enabled(
-                &id,
-                request.enabled,
-                Some(&request.expected_revision),
-            )
+            manager.set_enabled(&id, request.enabled, Some(&request.expected_revision))
         })
         .await?
         .map_err(skill_error)
@@ -239,11 +231,9 @@ impl Application {
                 .read_consented_skill_resource_by_id(&id, &path)
                 .await
                 .map_err(|error| match error {
-                    agena_mcp_client::McpError::PermissionDenied => {
-                        ApplicationError::bad_request(
-                            "Approve this MCP skill version before reading its supporting files.",
-                        )
-                    }
+                    agena_mcp_client::McpError::PermissionDenied => ApplicationError::bad_request(
+                        "Approve this MCP skill version before reading its supporting files.",
+                    ),
                     other => ApplicationError::bad_request_with_diagnostic(
                         "The MCP skill resource could not be loaded.",
                         other.user_message(),

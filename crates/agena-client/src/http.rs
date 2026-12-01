@@ -1030,8 +1030,11 @@ impl AgenaClient {
         session: i64,
         request: agena_domain::agent_teams::AgentTeamShutdownHttpRequest,
     ) -> Result<agena_domain::agent_teams::AgentTeamSessionResponse, ClientError> {
-        self.post_json(&format!("/api/v1/sessions/{session}/team/shutdown"), request)
-            .await
+        self.post_json(
+            &format!("/api/v1/sessions/{session}/team/shutdown"),
+            request,
+        )
+        .await
     }
 
     pub async fn session_team_worktree_diff(

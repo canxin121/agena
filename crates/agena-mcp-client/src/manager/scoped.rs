@@ -453,10 +453,12 @@ impl McpConnectionManager {
         manager.state_store = self.state_store.clone();
         manager.state_lock = self.state_lock.clone();
         let manager = Arc::new(manager);
-        manager.inner.write().await.specs.insert(
-            name.to_owned(),
-            StoredServerSpec { spec, ..stored },
-        );
+        manager
+            .inner
+            .write()
+            .await
+            .specs
+            .insert(name.to_owned(), StoredServerSpec { spec, ..stored });
         if let Err(error) = manager.connect_sandbox(name, connection).await {
             manager.shutdown_local().await;
             return Err(error);

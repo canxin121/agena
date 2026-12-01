@@ -186,6 +186,10 @@ pub(crate) use agena_runtime_session::{
 };
 pub(crate) use agena_runtime_session::{AbortOnDrop, spawn_abortable, spawn_detached};
 pub use agena_runtime_session::{
+    McpAppServerTask, McpAppServerTaskProtocol, McpAppViewError, McpAppViews,
+    SessionToolExecutionError, SessionToolExecutionOutcome, SessionToolExecutionService,
+};
+pub use agena_runtime_session::{
     RewindMode, SessionCreateRequest, SessionExecutionReplyRequest, SessionExecutionRequest,
     SessionForkRequest, SessionPermissionReplyRequest, SessionRewindRequest, SessionRunOptions,
     SessionUserRunRequest,
@@ -201,10 +205,6 @@ pub use agena_runtime_session::{
 };
 pub use agena_runtime_session::{
     SessionPluginCommandError, SessionPluginCommandRequest, SessionPluginCommandService,
-};
-pub use agena_runtime_session::{
-    McpAppServerTask, McpAppServerTaskProtocol, McpAppViewError, McpAppViews,
-    SessionToolExecutionError, SessionToolExecutionOutcome, SessionToolExecutionService,
 };
 pub(crate) use agena_runtime_session::{
     estimate_auto_compaction_limit_tokens, estimate_auto_compaction_reserve_tokens,
@@ -327,8 +327,7 @@ pub use runtime_status_service::{
 };
 pub use runtime_tool_execution_service::{
     RuntimeToolDescriptor, RuntimeToolExecutionError, RuntimeToolExecutionErrorKind,
-    RuntimeToolExecutionService,
-    RuntimeToolHumanPresentation, RuntimeToolResultProjection,
+    RuntimeToolExecutionService, RuntimeToolHumanPresentation, RuntimeToolResultProjection,
 };
 pub(crate) use scheduler_composition::compose_scheduler;
 pub(crate) use services::RuntimeServiceBundle;

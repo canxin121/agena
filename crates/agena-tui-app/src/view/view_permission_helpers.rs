@@ -63,7 +63,7 @@ pub(crate) fn permission_studio_columns(
         .filter(|item| !has_sources || item.source.is_some())
         .map(|item| {
             UnicodeWidthStr::width(
-                sanitize_display_text(&permission_studio_table_label(
+                sanitize_display_text(permission_studio_table_label(
                     item,
                     section.id,
                     label_budget,

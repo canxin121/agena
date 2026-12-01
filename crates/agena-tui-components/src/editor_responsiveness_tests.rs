@@ -147,32 +147,3 @@ fn rendering_tail_keeps_exact_byte_ranges_and_element_highlighting() {
             .any(|span| span.style.add_modifier.contains(Modifier::BOLD))
     );
 }
-
-#[test]
-#[ignore = "manual microbenchmark; timings are diagnostic, not a pass/fail budget"]
-fn editor_layout_microbenchmark() {
-    let editor = Editor::from_text("long prompt text 界 ".repeat(3000));
-    let expected = editor.reference_wrapped_view(100, 8);
-    let actual = editor.render_wrapped_view(100, 8);
-    assert_eq!(actual.lines, expected.lines);
-    let measure = |mut draw: Box<dyn FnMut()>| {
-        let mut samples = Vec::new();
-        for _ in 0..15 {
-            let start = std::time::Instant::now();
-            draw();
-            samples.push(start.elapsed().as_secs_f64() * 1000.0);
-        }
-        samples.sort_by(f64::total_cmp);
-        samples[7]
-    };
-    let before = measure(Box::new(|| {
-        std::hint::black_box(editor.reference_wrapped_view(100, 8));
-    }));
-    let after = measure(Box::new(|| {
-        std::hint::black_box(editor.render_wrapped_view(100, 8));
-    }));
-    eprintln!(
-        "editor render-only microbenchmark: {} bytes, debug test profile, median of 15, before={before:.3}ms after={after:.3}ms",
-        editor.text().len()
-    );
-}

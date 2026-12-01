@@ -209,7 +209,11 @@ async fn imported_native_session_over_8_mib_supports_anchor_and_consecutive_resu
     let exec3 = runtime
         .ports
         .sessions
-        .send(RequestId::new(), session, user_doc("Follow-up 3 after withdraw"))
+        .send(
+            RequestId::new(),
+            session,
+            user_doc("Follow-up 3 after withdraw"),
+        )
         .await
         .unwrap()
         .value;

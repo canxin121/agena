@@ -47,6 +47,7 @@ impl BusinessQuery {
 /// Business writes executed by the same application use cases as HTTP.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum BusinessCommand {
     CreateBot(BotCreate),
     UpdateBot {

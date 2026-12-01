@@ -170,6 +170,33 @@ impl ScopedStdioTransport {
 }
 
 impl Inner {
+    async fn ensure_bootstrap_scope(&self) -> Result<(), TransportError> {
+        let _context = current_host_callback_context()
+            .filter(|context| context.authority_token.is_some())
+            .ok_or_else(|| denied("stdio plugin execution requires an active host-issued scope"))?;
+        let binding = self
+            .binding
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| denied("stdio plugin has no bound host"))?;
+        let host = binding
+            .host
+            .upgrade()
+            .ok_or_else(|| TransportError::disconnected("stdio plugin host was dropped"))?;
+        if !host.is_current_effect_scope(&self.recipe.plugin_id, &binding.owner)
+            || !binding.owner.is_accepting()
+        {
+            return Err(denied("stdio plugin belongs to a stale host generation"));
+        }
+        if binding.initialization.is_none() {
+            return Err(denied(
+                "stdio plugin has not completed bootstrap initialization",
+            ));
+        }
+        Ok(())
+    }
+
     async fn process_for_current_call(
         self: &Arc<Self>,
     ) -> Result<Arc<StdioTransport>, TransportError> {
@@ -207,10 +234,10 @@ impl Inner {
             .map_err(TransportError::Plugin)?;
         let key =
             ProcessKey::from_prepared(prepared, &self.recipe.runtime_paths, completion.as_ref())?;
-        if let Some(process) = self.processes.lock().await.get(&key).cloned() {
-            if process.is_running().await {
-                return Ok(process);
-            }
+        if let Some(process) = self.processes.lock().await.get(&key).cloned()
+            && process.is_running().await
+        {
+            return Ok(process);
         }
 
         // Serialize startup and disposal. Existing instances remain concurrent;
@@ -219,10 +246,10 @@ impl Inner {
         if self.closed.load(Ordering::Acquire) {
             return Err(TransportError::disconnected("stdio plugin is closing"));
         }
-        if let Some(process) = self.processes.lock().await.get(&key).cloned() {
-            if process.is_running().await {
-                return Ok(process);
-            }
+        if let Some(process) = self.processes.lock().await.get(&key).cloned()
+            && process.is_running().await
+        {
+            return Ok(process);
         }
         let obsolete = {
             let mut processes = self.processes.lock().await;
@@ -416,7 +443,20 @@ impl PluginTransport for ScopedStdioTransport {
         params: serde_json::Value,
     ) -> Result<serde_json::Value, TransportError> {
         match method {
-            method::META_MANIFEST | method::META_INIT | method::META_SHUTDOWN => {
+            method::META_MANIFEST
+            | method::META_INIT
+            | method::META_SHUTDOWN
+            | method::META_PING => self.inner.bootstrap.dispatch(method, params).await,
+            method::META_READY => {
+                self.inner.ensure_bootstrap_scope().await?;
+                self.inner.bootstrap.dispatch(method, params).await
+            }
+            method::COMMAND_INVOKE
+                if current_host_callback_context().is_some_and(|context| {
+                    context.authority_token.is_some() && context.session_id.is_none()
+                }) =>
+            {
+                self.inner.ensure_bootstrap_scope().await?;
                 self.inner.bootstrap.dispatch(method, params).await
             }
             _ => self.process().await?.dispatch(method, params).await,
@@ -541,8 +581,7 @@ fn configured_entrypoint(
     if !python && !node {
         return Ok(Vec::new());
     }
-    for index in 0..arguments.len() {
-        let argument = &arguments[index];
+    for argument in arguments.iter_mut() {
         if matches!(
             argument.as_str(),
             "-c" | "-m" | "-e" | "--eval" | "-p" | "--print"
@@ -570,8 +609,8 @@ fn configured_entrypoint(
             // Unknown flag operands must not be mistaken for executable code.
             return Ok(Vec::new());
         }
-        let entry = std::fs::canonicalize(base.join(argument))?;
-        arguments[index] = entry
+        let entry = std::fs::canonicalize(base.join(&*argument))?;
+        *argument = entry
             .to_str()
             .ok_or_else(|| TransportError::Io("stdio entry point path is not UTF-8".into()))?
             .to_owned();

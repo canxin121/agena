@@ -472,6 +472,142 @@ pub(crate) async fn save_provider_adapter_matches(
     })
 }
 
+#[derive(Debug, Clone)]
+pub struct ProviderModelDraftDetails {
+    pub value: JsonValue,
+    pub catalog_defaults: Option<JsonValue>,
+    pub catalog_model_id: Option<String>,
+}
+
+pub(crate) fn provider_model_draft_details(
+    app: &Application,
+    draft: &ProviderConfigDraft,
+    adapter_id: &str,
+    model_id: &str,
+    provider_model: Option<&agena_api::resource::ProviderModelResource>,
+) -> std::result::Result<ProviderModelDraftDetails, crate::ApplicationError> {
+    let adapter_id =
+        required_trimmed(adapter_id, "adapter_id").map_err(crate::ApplicationError::internal)?;
+    let model_id =
+        required_trimmed(model_id, "model_id").map_err(crate::ApplicationError::internal)?;
+    let model_id = canonical_provider_model_id(adapter_id, model_id);
+    let mut catalog_lookup_ids = [model_id.clone()]
+        .into_iter()
+        .chain(
+            provider_model
+                .map(provider_model_catalog_lookup_candidates)
+                .into_iter()
+                .flatten(),
+        )
+        .collect::<Vec<_>>();
+    let configured = if let Some(provider_id) = draft.source_provider_id.as_deref() {
+        let path = provider_model_settings_path(provider_id, adapter_id, model_id.as_str());
+        let value = app
+            .runtime_config_settings()
+            .read_file_settings(agena_runtime::ConfigSettingsGetInput {
+                target: agena_runtime::ConfigSettingsPathInput { path: Some(path) },
+                source: agena_runtime::ConfigSettingsSource::File,
+            })
+            .map_err(|error| {
+                crate::ApplicationError::internal(format!(
+                    "failed to read configured provider model: {error}"
+                ))
+            })?
+            .value;
+        (!value.is_null()).then_some(value)
+    } else {
+        None
+    };
+
+    let pinned_catalog_id = configured
+        .as_ref()
+        .and_then(|value| value.get("catalog_model_id"))
+        .and_then(JsonValue::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
+    if let Some(pinned) = pinned_catalog_id.as_ref() {
+        catalog_lookup_ids.push(pinned.clone());
+    }
+    let catalog_entries = app.lookup_model_catalog_models(&catalog_lookup_ids);
+    let matched_catalog = pinned_catalog_id
+        .as_deref()
+        .and_then(|pinned| {
+            catalog_entries
+                .iter()
+                .find(|entry| entry.model_id == pinned)
+        })
+        .or_else(|| {
+            preferred_catalog_model_for_lookup_ids(
+                &catalog_entries,
+                &catalog_lookup_candidates(model_id.as_str()),
+            )
+        })
+        .or_else(|| {
+            provider_model.and_then(|model| {
+                preferred_catalog_model_for_provider_model(&catalog_entries, model)
+            })
+        });
+
+    let provider_id_for_catalog = draft
+        .source_provider_id
+        .as_deref()
+        .or_else(|| {
+            let trimmed = draft.provider_id.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        })
+        .or_else(|| provider_model.map(|model| model.provider_id.as_str()));
+
+    let catalog_defaults = matched_catalog
+        .map(|entry| {
+            provider_model_overlay_to_json(catalog_model_to_provider_model_overlay(
+                entry,
+                provider_id_for_catalog,
+            ))
+        })
+        .transpose()
+        .map_err(|error| {
+            crate::ApplicationError::internal_error_with_context(
+                "failed to serialize catalog model defaults",
+                &error,
+            )
+        })?;
+    let catalog_model_id = matched_catalog.map(|entry| entry.model_id.clone());
+
+    let value = if let Some(configured) = configured {
+        // Return the route's stored fields verbatim. The entry it names is the
+        // base at read time, so copying the entry's values into `value` would
+        // turn "follow this entry" into a frozen snapshot on the next save.
+        configured
+    } else if matched_catalog.is_some() {
+        if let Some(provider_model) = provider_model {
+            generated_provider_model_settings(&catalog_entries, model_id.as_str(), provider_model)
+                .map_err(|error| {
+                crate::ApplicationError::internal_error_with_context(
+                    "failed to serialize generated provider model settings",
+                    &error,
+                )
+            })?
+        } else {
+            JsonValue::Object(JsonMap::new())
+        }
+    } else {
+        provider_model_json_for_model_id(&catalog_entries, model_id.as_str(), provider_model)
+            .map_err(|error| {
+                crate::ApplicationError::internal_error_with_context(
+                    "failed to serialize provider model settings",
+                    &error,
+                )
+            })?
+    };
+
+    Ok(ProviderModelDraftDetails {
+        value,
+        catalog_defaults,
+        catalog_model_id,
+    })
+}
+
 pub(crate) fn provider_model_draft_value(
     app: &Application,
     draft: &ProviderConfigDraft,
@@ -719,6 +855,22 @@ pub(crate) async fn save_provider_model_value(
         model
             .entry("catalog_model_id".to_owned())
             .or_insert(JsonValue::Null);
+        match model.get_mut("compaction") {
+            Some(JsonValue::Object(compaction)) => {
+                for key in [
+                    "auto",
+                    "threshold_percent",
+                    "threshold_tokens",
+                    "reserved_tokens",
+                ] {
+                    compaction.entry(key.to_owned()).or_insert(JsonValue::Null);
+                }
+            }
+            None => {
+                model.insert("compaction".to_owned(), JsonValue::Null);
+            }
+            _ => {}
+        }
         for field in agena_api::resource::model_catalog::ROUTE_DEFINITION_FIELDS {
             model.entry((*field).to_owned()).or_insert(JsonValue::Null);
         }

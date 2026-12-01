@@ -109,17 +109,68 @@ impl Application {
         save::provider_model_draft_value(self, draft, adapter_id, model_id, provider_model)
     }
 
+    pub fn provider_model_draft_details(
+        &self,
+        draft: &ProviderConfigDraft,
+        adapter_id: &str,
+        model_id: &str,
+        provider_model: Option<&agena_api::resource::ProviderModelResource>,
+    ) -> Result<save::ProviderModelDraftDetails, ApplicationError> {
+        save::provider_model_draft_details(self, draft, adapter_id, model_id, provider_model)
+    }
+
     pub fn provider_model_catalog_template_value(
         &self,
         catalog_model_id: &str,
         model_value: serde_json::Value,
         clear: bool,
     ) -> Result<serde_json::Value, ApplicationError> {
+        self.provider_model_catalog_template_details(
+            catalog_model_id,
+            model_value,
+            clear,
+            None,
+            None,
+        )
+        .map(|details| details.value)
+    }
+
+    pub fn provider_model_catalog_template_details(
+        &self,
+        catalog_model_id: &str,
+        model_value: serde_json::Value,
+        clear: bool,
+        provider_id: Option<&str>,
+        model_id: Option<&str>,
+    ) -> Result<save::ProviderModelDraftDetails, ApplicationError> {
         // Selecting an entry records its id on the route; every other field the
         // route sets overrides that entry. Clearing removes the id so the route
         // resolves the catalog automatically again.
-        let result = if clear {
-            agena_api::resource::model_catalog::clear_catalog_template_from_model_value(model_value)
+        let (value, matched_catalog) = if clear {
+            let value =
+                agena_api::resource::model_catalog::clear_catalog_template_from_model_value(
+                    model_value,
+                )
+                .map_err(|error| {
+                    ApplicationError::bad_request_with_diagnostic(
+                        "The model configuration is invalid.",
+                        error,
+                    )
+                })?;
+            let auto_catalog = model_id
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .and_then(|id| {
+                    let candidates =
+                        agena_api::resource::model_catalog::catalog_lookup_candidates(id);
+                    let entries = self.lookup_model_catalog_models(&candidates);
+                    agena_api::resource::model_catalog::preferred_catalog_model_for_lookup_ids(
+                        &entries,
+                        &candidates,
+                    )
+                    .cloned()
+                });
+            (value, auto_catalog)
         } else {
             let catalog_model_id = catalog_model_id.trim();
             let catalog = self
@@ -127,16 +178,40 @@ impl Application {
                 .into_iter()
                 .find(|entry| entry.model_id == catalog_model_id)
                 .ok_or_else(|| ApplicationError::not_found("catalog model not found"))?;
-            agena_api::resource::model_catalog::apply_catalog_template_to_model_value(
+            let value = agena_api::resource::model_catalog::apply_catalog_template_to_model_value(
                 model_value,
                 &catalog,
             )
+            .map_err(|error| {
+                ApplicationError::bad_request_with_diagnostic(
+                    "The model configuration is invalid.",
+                    error,
+                )
+            })?;
+            (value, Some(catalog))
         };
-        result.map_err(|error| {
-            ApplicationError::bad_request_with_diagnostic(
-                "The model configuration is invalid.",
-                error,
-            )
+        let provider_id = provider_id.map(str::trim).filter(|value| !value.is_empty());
+        let catalog_defaults = matched_catalog
+            .as_ref()
+            .map(|entry| {
+                agena_api::resource::model_catalog::provider_model_overlay_to_json(
+                    agena_api::resource::model_catalog::catalog_model_to_provider_model_overlay(
+                        entry,
+                        provider_id,
+                    ),
+                )
+            })
+            .transpose()
+            .map_err(|error| {
+                ApplicationError::internal_error_with_context(
+                    "failed to serialize catalog model defaults",
+                    &error,
+                )
+            })?;
+        Ok(save::ProviderModelDraftDetails {
+            value,
+            catalog_defaults,
+            catalog_model_id: matched_catalog.map(|entry| entry.model_id),
         })
     }
 

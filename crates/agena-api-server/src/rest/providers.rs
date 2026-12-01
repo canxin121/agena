@@ -136,6 +136,10 @@ pub struct ProviderStudioCatalogTemplateRequest {
     /// Remove the route's catalog match so it resolves automatically again.
     #[serde(default)]
     pub clear: bool,
+    #[serde(default)]
+    pub provider_id: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -215,10 +219,10 @@ pub async fn get_provider_studio_model_draft(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioModelDraftRequest>,
 ) -> Result<impl IntoResponse, ServerError> {
-    let value = state
+    let details = state
         .application()
         .run_blocking(move |app| {
-            app.provider_model_draft_value(
+            app.provider_model_draft_details(
                 &request.draft,
                 request.adapter_id.as_str(),
                 request.model_id.as_str(),
@@ -228,22 +232,32 @@ pub async fn get_provider_studio_model_draft(
         .await
         .map_err(server_error_from_application)?
         .map_err(server_error_from_application)?;
-    Ok(Json(serde_json::json!({ "value": value })))
+    Ok(Json(serde_json::json!({
+        "value": details.value,
+        "catalog_defaults": details.catalog_defaults,
+        "catalog_model_id": details.catalog_model_id,
+    })))
 }
 
 pub async fn apply_provider_studio_catalog_template(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioCatalogTemplateRequest>,
 ) -> Result<impl IntoResponse, ServerError> {
-    let value = state
+    let details = state
         .application()
-        .provider_model_catalog_template_value(
+        .provider_model_catalog_template_details(
             request.catalog_model_id.trim(),
             request.model_value,
             request.clear,
+            request.provider_id.as_deref(),
+            request.model_id.as_deref(),
         )
         .map_err(server_error_from_application)?;
-    Ok(Json(serde_json::json!({ "value": value })))
+    Ok(Json(serde_json::json!({
+        "value": details.value,
+        "catalog_defaults": details.catalog_defaults,
+        "catalog_model_id": details.catalog_model_id,
+    })))
 }
 
 pub async fn save_provider_studio_draft(

@@ -35,6 +35,7 @@ members = [
     "crates/agena-runtime-provider-adapters",
     "crates/agena-runtime-tools",
     "crates/agena-runtime-plugins",
+    "crates/agena-build-fingerprint",
     "crates/agena-bundled-plugins",
     "crates/agena-runtime-session",
     "crates/agena-runtime-session-core",
@@ -110,6 +111,7 @@ agena-runtime-provider = { path = "crates/agena-runtime-provider" }
 agena-runtime-provider-adapters = { path = "crates/agena-runtime-provider-adapters" }
 agena-runtime-tools = { path = "crates/agena-runtime-tools" }
 agena-runtime-plugins = { path = "crates/agena-runtime-plugins" }
+agena-build-fingerprint = { path = "crates/agena-build-fingerprint" }
 agena-bundled-plugins = { path = "crates/agena-bundled-plugins" }
 agena-agent-browser = { path = "third_party/agena-agent-browser" }
 agena-runtime-session = { path = "crates/agena-runtime-session" }
@@ -354,6 +356,21 @@ incremental = true
 lto = false
 codegen-units = 256
 
+# Dependencies change infrequently: disable incremental tracking on third-party
+# and vendored crates so they remain eligible for compiler caches (e.g. sccache)
+# and do not bloat target/debug/incremental.
+[profile.dev.package."*"]
+incremental = false
+codegen-units = 16
+
+# Compile proc-macros (agena-macros, agena-macro-core, serde_derive, schemars,
+# clap_derive, sea-orm-macros) and build scripts with optimizations so macro
+# expansion during check/clippy/build/test runs dramatically faster.
+[profile.dev.build-override]
+opt-level = 2
+codegen-units = 16
+incremental = false
+
 [profile.release]
 # Optimized local builds must reuse codegen after edits. Whole-program LTO and
 # a single codegen unit made even a one-line change re-optimize the large CLI.
@@ -366,6 +383,11 @@ opt-level = 3
 # Dependencies change infrequently: keep them eligible for compiler caches,
 # including the patched path dependencies under third_party/.
 [profile.release.package."*"]
+codegen-units = 16
+incremental = false
+
+[profile.release.build-override]
+opt-level = 2
 codegen-units = 16
 incremental = false
 

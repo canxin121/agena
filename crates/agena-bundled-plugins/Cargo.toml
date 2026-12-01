@@ -7,6 +7,7 @@ rust-version.workspace = true
 description = "Agena's bundled plugin implementations and factory registrations"
 
 [dependencies]
+agena-build-fingerprint = { workspace = true }
 agena-skills = { workspace = true }
 agena-assistant = { workspace = true }
 anyhow = { workspace = true }
@@ -62,9 +63,6 @@ url = { workspace = true }
 default = []
 plugin-wasm = ["agena-plugin-host/wasm"]
 plugin-signing = ["agena-plugin-host/signing"]
-
-[build-dependencies]
-sha2 = { workspace = true }
 
 [lints]
 workspace = true

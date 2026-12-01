@@ -37,7 +37,10 @@ pub(super) fn write_pages(manifest: &Path, out: &Path) {
         source.push_str("}\n");
     }
     source.push_str("}\n");
-    fs::write(out.join("tools_docs.rs"), source).expect("write bundled Rustdoc pages");
+    let target = out.join("tools_docs.rs");
+    if fs::read_to_string(&target).ok().as_deref() != Some(source.as_str()) {
+        fs::write(target, source).expect("write bundled Rustdoc pages");
+    }
 }
 
 struct Section<'a> {

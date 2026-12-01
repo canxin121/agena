@@ -410,6 +410,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "agena-build-fingerprint"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.11.0",
+]
+
+[[package]]
 name = "agena-bundled-plugins"
 version = "0.1.0"
 dependencies = [
@@ -417,6 +424,7 @@ dependencies = [
  "agena-agent-browser",
  "agena-assistant",
  "agena-async",
+ "agena-build-fingerprint",
  "agena-domain",
  "agena-failure",
  "agena-macros",

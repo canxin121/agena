@@ -479,11 +479,16 @@ impl SessionPlugin {
             },
             Err(_) => None,
         };
-        let build = serde_json::json!({"package_version":env!("CARGO_PKG_VERSION"),"target":env!("AGENA_TOOL_BUILD_TARGET"),"source_fingerprint":env!("AGENA_TOOL_SOURCE_FINGERPRINT"),"source_scope":env!("AGENA_TOOL_SOURCE_SCOPE")});
+        let build = serde_json::json!({
+            "package_version": env!("CARGO_PKG_VERSION"),
+            "target": agena_build_fingerprint::tool_build_target(),
+            "source_fingerprint": agena_build_fingerprint::tool_source_fingerprint(),
+            "source_scope": agena_build_fingerprint::tool_source_scope(),
+        });
         lines.push(format!(
             "Compiled tool-runtime source: {} ({})",
-            env!("AGENA_TOOL_SOURCE_FINGERPRINT"),
-            env!("AGENA_TOOL_BUILD_TARGET")
+            agena_build_fingerprint::tool_source_fingerprint(),
+            agena_build_fingerprint::tool_build_target()
         ));
         lines.push(format!(
             "Visible tool catalogue: {}",

@@ -1,0 +1,13 @@
+[package]
+name = "agena-build-fingerprint"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Compiled-in source fingerprint for Agena's tool runtime"
+
+[build-dependencies]
+sha2 = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,11 +1,43 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { RiCpuLine, RiRefreshLine } from '@remixicon/vue'
 import ModelSelectionSettings from './ModelSelectionSettings.vue'
 import SettingsCard from './SettingsCard.vue'
+import SettingsProjectPicker from './SettingsProjectPicker.vue'
+import SettingsSessionPicker from './SettingsSessionPicker.vue'
+import { buildSettingsScopes } from './settingsScopeCatalog'
+import { useSettingsSessionTarget } from './settingsSessionScope'
 import IconButton from '@/components/ui/IconButton.vue'
+import OptionPicker from '@/components/ui/OptionPicker.vue'
+import { useDirectorySessionStore } from '@/stores/directorySessionStore'
+import { useDirectoryStore } from '@/stores/directory'
 
-defineProps<{ scope: string; sessionId?: string }>()
+const props = defineProps<{ scope: string; sessionId?: string; showScopeControls?: boolean }>()
+const route = useRoute()
+const router = useRouter()
+const sessionTarget = useSettingsSessionTarget()
+const directory = useDirectoryStore()
+const directories = useDirectorySessionStore()
+
+const scopeOptions = computed(() =>
+  buildSettingsScopes('models-providers', 'default-models').map(({ id, label, description }) => ({
+    value: id,
+    label,
+    description,
+  })),
+)
+
+function selectScope(nextScope: string) {
+  if (!scopeOptions.value.some((candidate) => candidate.value === nextScope) || props.scope === nextScope) return
+  void router.replace({ path: route.path, query: { ...route.query, scope: nextScope }, hash: route.hash })
+}
+
+function selectProject(id: string) {
+  const entry = directories.directoriesById[String(id || '').trim()]
+  if (!entry?.path) return
+  directory.setDirectory(entry.path)
+}
 
 type ModelEditor = {
   refresh: () => Promise<void>
@@ -31,17 +63,41 @@ defineExpose({ refresh, dirty, saving })
 </script>
 
 <template>
-  <SettingsCard :title="$st('Models')" :icon="RiCpuLine" data-model-settings>
+  <SettingsCard :title="$st('Default models')" :icon="RiCpuLine" data-model-settings>
     <template #actions>
-      <IconButton
-        size="sm"
-        :loading="loading"
-        :disabled="saving"
-        :tooltip="$st('Refresh model settings')"
-        :aria-label="$st('Refresh model settings')"
-        @click="refresh"
-        ><RiRefreshLine class="h-4 w-4" aria-hidden="true"
-      /></IconButton>
+      <div class="flex flex-wrap items-center justify-end gap-1.5">
+        <template v-if="showScopeControls">
+          <OptionPicker
+            :model-value="scope"
+            :options="scopeOptions"
+            :title="$st('Configuration scope')"
+            :include-empty="false"
+            size="sm"
+            data-settings-scope
+            @update:model-value="selectScope"
+          />
+          <SettingsSessionPicker
+            v-if="scope === 'session'"
+            :model-value="sessionTarget.sessionId.value"
+            @select="sessionTarget.selectSession"
+          />
+          <SettingsProjectPicker
+            v-else-if="scope === 'workspace'"
+            class="min-w-0"
+            :title="directory.currentDirectory"
+            @select="selectProject"
+          />
+        </template>
+        <IconButton
+          size="sm"
+          :loading="loading"
+          :disabled="saving"
+          :tooltip="$st('Refresh model settings')"
+          :aria-label="$st('Refresh model settings')"
+          @click="refresh"
+          ><RiRefreshLine class="h-4 w-4" aria-hidden="true"
+        /></IconButton>
+      </div>
     </template>
     <p v-if="catalogError" class="mb-2 break-words text-xs text-destructive" role="alert">{{ catalogError }}</p>
     <table class="model-settings-table" role="table" :aria-label="$st('Models')">

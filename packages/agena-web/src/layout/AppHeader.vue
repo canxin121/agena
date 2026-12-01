@@ -142,7 +142,7 @@ function getRememberedSettingsRoute(): string {
   } catch {
     // ignore
   }
-  return '/settings/interface'
+  return '/settings/models-providers'
 }
 
 function openSettings() {

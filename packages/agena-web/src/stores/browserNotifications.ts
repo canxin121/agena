@@ -283,7 +283,7 @@ export const useBrowserNotificationsStore = defineStore('browserNotifications', 
         const notification = await showBrowserNotification('Agena', {
           body: String(i18n.global.t('browserNotifications.testBody')),
           tag: 'agena:notification-test',
-          data: { url: '/settings/interface?view=web-appearance' },
+          data: { url: '/settings/interface?view=conversation#settings-notifications' },
         })
         testState.value = notification ? 'delivered' : 'failed'
       }

@@ -10,18 +10,27 @@ import { buildSettingsScopes } from '../settingsScopeCatalog'
 import { useSettingsSessionTarget } from '../settingsSessionScope'
 import { PERMISSION_ACCESS_VIEW } from './permissionNavigation'
 
-const props = defineProps<{
-  scope: string
-  sessionId?: string
-  workspaceTarget: string
-  configPath?: string
-  disabled?: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    scope: string
+    activePage?: string
+    title?: string
+    sessionId?: string
+    workspaceTarget: string
+    configPath?: string
+    disabled?: boolean
+  }>(),
+  {
+    activePage: PERMISSION_ACCESS_VIEW,
+    title: '',
+  },
+)
 const route = useRoute()
 const router = useRouter()
 const target = useSettingsSessionTarget()
 const targetId = computed(() => props.sessionId || target.sessionId.value)
 const sessionScope = computed(() => props.scope === 'session' || props.scope === 'effective')
+const heading = computed(() => props.title || st('Access & safeguards'))
 const scopeLabels = computed<Record<string, string>>(() => ({
   effective: st('Effective'),
   global: st('Global'),
@@ -29,7 +38,7 @@ const scopeLabels = computed<Record<string, string>>(() => ({
   session: st('Current session'),
 }))
 const scopes = computed(() =>
-  buildSettingsScopes('permissions', PERMISSION_ACCESS_VIEW).map((scope) => ({
+  buildSettingsScopes('permissions', props.activePage || PERMISSION_ACCESS_VIEW).map((scope) => ({
     value: scope.id,
     label: scope.label,
     description: scope.description,
@@ -50,10 +59,7 @@ function selectWorkspace(id: string) {
 
 <template>
   <header class="permission-access-toolbar" data-permission-toolbar>
-    <div class="permission-toolbar-heading">
-      <h1>{{ $st('Access permissions') }}</h1>
-      <slot name="status" />
-    </div>
+    <h1 class="sr-only">{{ heading }}</h1>
     <div class="permission-toolbar-context">
       <div class="permission-scope-picker" data-permission-scope>
         <OptionPicker
@@ -93,7 +99,10 @@ function selectWorkspace(id: string) {
         <code dir="ltr" class="truncate text-[13px]">{{ configPath }}</code>
       </div>
     </div>
-    <div class="permission-toolbar-actions"><slot name="actions" /></div>
+    <div class="permission-toolbar-actions">
+      <slot name="status" />
+      <slot name="actions" />
+    </div>
   </header>
 </template>
 
@@ -102,27 +111,13 @@ function selectWorkspace(id: string) {
 .permission-access-toolbar {
   @apply sticky top-0 z-30 border-b border-border/80 bg-background;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-areas:
-    'heading actions'
-    'context context';
+    'context'
+    'actions';
   align-items: center;
-  gap: 0.5rem 0.875rem;
-  padding: 0.25rem 0 0.625rem;
-}
-.permission-toolbar-heading {
-  grid-area: heading;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.25rem 0.625rem;
-  min-width: 0;
-}
-.permission-toolbar-heading h1 {
-  font-size: clamp(1.125rem, 2.1cqi, 1.5rem);
-  font-weight: 650;
-  line-height: 1.25;
-  letter-spacing: -0.02em;
+  gap: 0.375rem 0.75rem;
+  padding: 0.125rem 0 0.5rem;
 }
 .permission-toolbar-context {
   grid-area: context;
@@ -150,23 +145,14 @@ function selectWorkspace(id: string) {
   align-items: center;
   justify-content: flex-end;
   flex-wrap: wrap;
-  gap: 0.25rem;
+  gap: 0.375rem;
   min-width: 0;
 }
-@container permissions (min-width: 62rem) {
+@container permissions (min-width: 48rem) {
   .permission-access-toolbar {
-    grid-template-columns: minmax(0, max-content) minmax(0, 1fr) auto;
-    grid-template-areas: 'heading context actions';
-    column-gap: 1rem;
-  }
-}
-@container permissions (max-width: 37rem) {
-  .permission-access-toolbar:has([data-permission-savebar]) {
-    grid-template-areas:
-      'heading heading'
-      'context context'
-      'actions actions';
-    row-gap: 0.375rem;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: 'context actions';
+    column-gap: 0.875rem;
   }
 }
 </style>

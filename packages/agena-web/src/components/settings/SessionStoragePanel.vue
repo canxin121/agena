@@ -374,9 +374,8 @@ async function runCleanup() {
   }
 }
 
-function refresh() {
-  void loadInventory(true)
-  if (selected.value) void loadDetail(selected.value, true)
+async function refresh() {
+  await Promise.all([loadInventory(true), selected.value ? loadDetail(selected.value, true) : Promise.resolve()])
 }
 
 async function compactDatabase() {
@@ -409,21 +408,20 @@ onScopeDispose(() => {
   detailRequest?.abort()
   stopPolling()
 })
+
+defineExpose({ refresh })
 </script>
 
 <template>
   <section
-    class="storage-workbench mx-auto min-w-0 max-w-6xl space-y-4"
+    class="storage-workbench min-w-0 space-y-4"
     :aria-label="st('Storage management')"
     data-testid="session-storage"
   >
-    <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
-      <div>
-        <h2 class="text-lg font-semibold tracking-tight">{{ st('Storage management') }}</h2>
-        <p class="mt-1 text-sm text-muted-foreground">
-          {{ st('Review stored data and recover space by conversation.') }}
-        </p>
-      </div>
+    <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+      <p class="text-sm text-muted-foreground">
+        {{ st('Review stored data and recover space by conversation.') }}
+      </p>
       <Button variant="outline" size="sm" :disabled="inventoryLoading" @click="refresh">
         <RiRefreshLine class="size-4" :class="{ 'animate-spin': inventoryLoading }" aria-hidden="true" />
         {{ t('common.refresh') }}

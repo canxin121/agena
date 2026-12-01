@@ -1,14 +1,15 @@
 /**
  * Scope-aware settings pages read or write one configuration layer at a time:
- * the effective (merged) view, the global layer, the current workspace, or the
- * current session. The page toolbar holds the scope selector.
+ * the global layer, the current workspace, the current session, or the
+ * read-only effective (merged) view. Editable scopes always appear first so
+ * opening a page lands directly on an actionable layer.
  */
 
 import type { SettingsTab } from './sidebar/settingsSidebarNavigation'
 import { settingsText as st } from '../../i18n/settingsText'
 import { isPermissionAccessView, PERMISSION_ACCESS_VIEW } from './permissions/permissionNavigation'
 
-export const SETTINGS_SCOPE_IDS = ['effective', 'global', 'workspace', 'session'] as const
+export const SETTINGS_SCOPE_IDS = ['global', 'workspace', 'session', 'effective'] as const
 
 export type SettingsScopeId = (typeof SETTINGS_SCOPE_IDS)[number]
 
@@ -24,13 +25,7 @@ type SettingsScopeSource = {
   description: () => string
 }
 
-// Every permission page compares the same four layers, so they share one set.
 const PERMISSION_SCOPE_SOURCES: readonly SettingsScopeSource[] = [
-  {
-    id: 'effective',
-    label: () => st('Effective Permission'),
-    description: () => st('Read-only merged policy.'),
-  },
   {
     id: 'global',
     label: () => st('Global Permission'),
@@ -46,9 +41,14 @@ const PERMISSION_SCOPE_SOURCES: readonly SettingsScopeSource[] = [
     label: () => st('Current Session Permission'),
     description: () => st('Applies only to the selected session.'),
   },
+  {
+    id: 'effective',
+    label: () => st('Effective Permission'),
+    description: () => st('Read-only merged policy.'),
+  },
 ]
 
-const SESSION_SETTINGS_SCOPE_SOURCES: readonly SettingsScopeSource[] = [
+const MODEL_SETTINGS_SCOPE_SOURCES: readonly SettingsScopeSource[] = [
   {
     id: 'global',
     label: () => st('Global layer'),
@@ -60,19 +60,18 @@ const SESSION_SETTINGS_SCOPE_SOURCES: readonly SettingsScopeSource[] = [
     description: () => st('Overrides for this workspace.'),
   },
   {
-    id: 'effective',
-    label: () => st('Effective settings'),
-    description: () => st('Read-only merged settings.'),
-  },
-  {
     id: 'session',
     label: () => st('Current session'),
     description: () => st('Applies only to the selected conversation.'),
   },
+  {
+    id: 'effective',
+    label: () => st('Effective settings'),
+    description: () => st('Read-only merged settings.'),
+  },
 ]
 
-// The advanced editor writes one explicit layer; the effective value stays a
-// read-only comparison section inside the page.
+// Explicit file-backed layer editors; effective values remain a separate read-only comparison.
 const LAYER_SCOPE_SOURCES: readonly SettingsScopeSource[] = [
   {
     id: 'global',
@@ -87,10 +86,13 @@ const LAYER_SCOPE_SOURCES: readonly SettingsScopeSource[] = [
 ]
 
 const SETTINGS_PAGE_SCOPE_SOURCES: Partial<Record<SettingsTab, Record<string, readonly SettingsScopeSource[]>>> = {
+  'models-providers': {
+    'default-models': MODEL_SETTINGS_SCOPE_SOURCES,
+  },
   permissions: {
     profiles: LAYER_SCOPE_SOURCES.filter((scope) => scope.id === 'global'),
     assignments: LAYER_SCOPE_SOURCES.filter((scope) => scope.id === 'global'),
-    access: PERMISSION_SCOPE_SOURCES,
+    [PERMISSION_ACCESS_VIEW]: PERMISSION_SCOPE_SOURCES,
   },
   'runtime-session': {
     'acp-agents': LAYER_SCOPE_SOURCES.filter((scope) => scope.id === 'global'),
@@ -111,7 +113,7 @@ const SETTINGS_PAGE_SCOPE_SOURCES: Partial<Record<SettingsTab, Record<string, re
         description: () => st('Arrange the prompts selected for this session.'),
       },
     ],
-    'session-behavior': SESSION_SETTINGS_SCOPE_SOURCES,
+    'session-behavior': LAYER_SCOPE_SOURCES,
   },
   diagnostics: {
     'advanced-settings': LAYER_SCOPE_SOURCES,
@@ -127,8 +129,17 @@ export function normalizeSettingsScopeId(value: unknown): string {
 function settingsScopeSources(section: SettingsTab | string, page: unknown): readonly SettingsScopeSource[] {
   const sources = SETTINGS_PAGE_SCOPE_SOURCES[section as SettingsTab]
   if (!sources) return []
-  const id =
-    section === 'permissions' && isPermissionAccessView(page) ? PERMISSION_ACCESS_VIEW : normalizeSettingsScopeId(page)
+  let id = normalizeSettingsScopeId(page)
+  if (section === 'permissions') {
+    if (isPermissionAccessView(page)) id = PERMISSION_ACCESS_VIEW
+  } else if (
+    section === 'models-providers' &&
+    ['provider-studio', 'model-settings', 'defaults', 'approval-model', 'client-versions'].includes(id)
+  ) {
+    id = 'default-models'
+  } else if (section === 'runtime-session' && id === 'compaction') {
+    id = 'session-behavior'
+  }
   return sources[id] || []
 }
 

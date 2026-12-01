@@ -10,6 +10,7 @@ import * as keyboardNavigation from '../../src/lib/keyboardNavigation'
 import * as pluginHub from '../../src/features/pluginWeb/hub'
 import { runtimeSettingBaseValue } from '../../src/lib/runtimeSettingLayer'
 import * as permissionNavigation from '../../src/components/settings/permissions/permissionNavigation'
+import * as settingsDestination from '../../src/components/settings/settingsDestination'
 import { resolveSettingsSessionId } from '../../src/components/settings/settingsSessionScope'
 import { isAcpSessionId, sessionApiPath } from '../../src/lib/acpSession'
 
@@ -267,6 +268,7 @@ export async function createPermissionEditor(
       },
     },
     './permissions/permissionNavigation': permissionNavigation,
+    './settingsDestination': settingsDestination,
     './settingsSessionScope': { resolveSettingsSessionId },
   }
   if (options.useRuntimeTransport) {

@@ -82,7 +82,8 @@ test('session create preserves default, explicit selection, and explicit no-prof
 
 test('agent profiles have a distinct AI settings entry and a current-session scope', () => {
   const category = buildSettingsNavigationCategories().find((item) => item.id === 'ai-session')!
-  expect(category.children?.find((item) => item.id === 'agent-profiles')?.view).toBe('agent-profiles')
+  const profiles = category.children?.find((item) => item.id === 'agent-profiles')
+  expect(profiles?.view).toBe('agent-profiles')
   expect(buildSettingsScopes('runtime-session', 'agent-profiles').map((scope) => scope.id)).toEqual([
     'global',
     'workspace',

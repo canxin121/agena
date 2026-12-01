@@ -16,10 +16,13 @@ import {
 
 const { t } = useI18n()
 type ActionLabelMap = Record<ShortcutActionId, string>
-const props = defineProps<{ labels: ActionLabelMap }>()
+const props = withDefaults(defineProps<{ labels: ActionLabelMap; defaultExpanded?: boolean; embedded?: boolean }>(), {
+  defaultExpanded: false,
+  embedded: false,
+})
 const recording = ref<ShortcutActionId | null>(null)
 const status = ref('')
-const expanded = ref(false)
+const expanded = ref(props.defaultExpanded)
 const panelId = useId()
 
 function toggleEditor() {
@@ -78,8 +81,9 @@ function record(event: KeyboardEvent, action: ShortcutActionId) {
 </script>
 
 <template>
-  <section class="rounded-md border border-border/60 p-2">
+  <section :class="embedded ? 'min-w-0' : 'rounded-md border border-border/60 p-2'">
     <button
+      v-if="!embedded"
       type="button"
       :aria-expanded="expanded"
       :aria-controls="panelId"
@@ -88,25 +92,25 @@ function record(event: KeyboardEvent, action: ShortcutActionId) {
     >
       {{ t('keyboard.customizeShortcuts') }}
     </button>
-    <div v-if="expanded" :id="panelId">
-      <p class="py-2 text-xs text-muted-foreground">{{ t('keyboard.shortcutScope') }}</p>
-      <div class="space-y-3">
+    <div v-if="embedded || expanded" :id="panelId">
+      <p class="pb-2 text-xs text-muted-foreground" :class="{ 'pt-2': !embedded }">{{ t('keyboard.shortcutScope') }}</p>
+      <div class="divide-y divide-border/50">
         <div
           v-for="action in SHORTCUT_ACTIONS"
           :key="action"
           role="group"
           :aria-label="labels[action]"
-          class="flex flex-wrap items-center gap-2 text-xs"
+          class="flex flex-wrap items-center gap-2 py-2 text-xs first:pt-0"
           :data-shortcut-action="action"
         >
-          <span class="min-w-32 flex-1">{{ labels[action] }}</span>
-          <span class="break-words font-mono">{{
+          <span class="min-w-32 flex-1 font-medium text-foreground/90">{{ labels[action] }}</span>
+          <span class="break-words rounded bg-muted/60 px-1.5 py-0.5 font-mono text-[11px]">{{
             shortcutBindings(action, keyboardOverrides).map(formatShortcut).join(' / ') ||
             t('keyboard.shortcutDisabled')
           }}</span>
           <button
             type="button"
-            class="rounded border border-border px-2 py-1 focus-visible:ring-2 focus-visible:ring-ring"
+            class="rounded border border-border px-2 py-1 hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring"
             :aria-pressed="recording === action"
             @click="startRecording(action)"
             @blur="recording === action && (recording = null)"
@@ -116,24 +120,24 @@ function record(event: KeyboardEvent, action: ShortcutActionId) {
           </button>
           <button
             type="button"
-            class="rounded px-2 py-1 hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring"
+            class="rounded px-2 py-1 text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             @click="save({ ...keyboardOverrides, [action]: [] })"
           >
             {{ t('keyboard.disableShortcut') }}
           </button>
           <button
             type="button"
-            class="rounded px-2 py-1 hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring"
+            class="rounded px-2 py-1 text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             @click="reset(action)"
           >
             {{ t('keyboard.resetShortcut') }}
           </button>
         </div>
       </div>
-      <p role="status" aria-live="polite" class="min-h-6 py-2 text-xs">{{ status }}</p>
+      <p role="status" aria-live="polite" class="min-h-5 py-1.5 text-xs text-muted-foreground">{{ status }}</p>
       <button
         type="button"
-        class="rounded border border-border px-2 py-1 text-xs focus-visible:ring-2 focus-visible:ring-ring"
+        class="rounded border border-border px-2.5 py-1 text-xs hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring"
         @click="reset()"
       >
         {{ t('keyboard.resetAllShortcuts') }}

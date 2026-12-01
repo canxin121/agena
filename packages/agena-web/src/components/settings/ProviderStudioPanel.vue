@@ -8,6 +8,7 @@ import {
   RiEditLine,
   RiPlugLine,
   RiRefreshLine,
+  RiResetLeftLine,
   RiKey2Line,
   RiSettings3Line,
 } from '@remixicon/vue'
@@ -121,6 +122,9 @@ const authMessage = ref('')
 
 const editingModel = ref<{ adapterId: string; modelId: string } | null>(null)
 const modelValue = ref<LooseRecord | null>(null)
+const modelCatalogDefaults = ref<LooseRecord | null>(null)
+const modelCatalogDefaultsByKey = ref<Record<string, LooseRecord | null>>({})
+const editingFieldDrafts = ref<Record<string, string>>({})
 const modelJson = ref('')
 const modelJsonDirty = ref(false)
 const modelLoading = ref(false)
@@ -266,6 +270,16 @@ const modelToolModeOptions = computed(() => [
   { value: 'disabled', label: st('Disabled'), description: st('Do not advertise Agena tools for this model.') },
 ])
 
+const modelCompactionAutoOptions = computed(() => [
+  {
+    value: '',
+    label: st('Inherit global'),
+    description: st('Follow the global or workspace session auto-compaction switch.'),
+  },
+  { value: 'true', label: st('Enabled'), description: st('Always enable automatic compaction for this model.') },
+  { value: 'false', label: st('Disabled'), description: st('Disable automatic compaction for this model.') },
+])
+
 const modelLifecycleOptions = computed(() => [
   { value: '', label: st('Default / unset') },
   { value: 'active', label: st('Active') },
@@ -276,6 +290,48 @@ const modelLifecycleOptions = computed(() => [
   { value: 'deprecated', label: st('Deprecated') },
 ])
 
+const MODEL_CATALOG_DEFINITION_KEYS = [
+  'display_name',
+  'lifecycle',
+  'description',
+  'context_window_tokens',
+  'max_input_tokens',
+  'max_output_tokens',
+  'supports_parallel_tool_calls',
+  'features',
+  'input',
+  'output_modalities',
+  'thinking_modes',
+  'speed_modes',
+  'supports_verbosity',
+  'default_verbosity',
+  'verbosity_levels',
+  'provider_default_verbosity',
+  'default_temperature',
+  'default_top_p',
+  'default_top_k',
+  'assistant_reasoning_interleaved',
+  'assistant_reasoning_field',
+  'knowledge_cutoff',
+  'release_date',
+  'last_updated',
+  'open_weights',
+  'pricing',
+] as const
+
+const EDITABLE_CATALOG_FIELD_KEYS = new Set<string>([
+  'display_name',
+  'lifecycle',
+  'description',
+  'context_window_tokens',
+  'max_input_tokens',
+  'max_output_tokens',
+  'supports_parallel_tool_calls',
+  'features',
+  'input',
+  'output_modalities',
+])
+
 const modelFields = computed<ModelField[]>(() => [
   {
     key: 'model_id',
@@ -284,6 +340,33 @@ const modelFields = computed<ModelField[]>(() => [
     help: st('The provider model identifier is fixed by the route.'),
   },
   { key: 'enabled', label: st('Enabled'), kind: 'boolean' },
+  {
+    key: 'compaction.auto',
+    label: st('Auto-compaction'),
+    kind: 'select',
+    options: modelCompactionAutoOptions.value,
+  },
+  {
+    key: 'compaction.threshold_percent',
+    label: st('Trigger at context (%)'),
+    kind: 'number',
+    placeholder: st('1–100 (optional)'),
+    help: st('Proactively compact once prompt tokens reach this percentage of the model’s usable input budget.'),
+  },
+  {
+    key: 'compaction.threshold_tokens',
+    label: st('Trigger at tokens'),
+    kind: 'number',
+    placeholder: st('e.g. 200000'),
+    help: st('Optional absolute token threshold for proactive compaction (capped by the model’s usable limit).'),
+  },
+  {
+    key: 'compaction.reserved_tokens',
+    label: st('Reserved headroom (tokens)'),
+    kind: 'number',
+    placeholder: st('Optional override'),
+    help: st('Reserve this many tokens below the usable input limit before auto-compaction triggers.'),
+  },
   { key: 'native_compaction', label: st('Native compaction'), kind: 'boolean' },
   {
     key: 'supports_parallel_tool_calls',
@@ -336,13 +419,28 @@ const modelFields = computed<ModelField[]>(() => [
 
 const modelFieldGroups = computed(() =>
   [
-    { title: st('Model identity'), keys: ['model_id', 'display_name', 'lifecycle', 'description'] },
-    { title: st('Token limits'), keys: ['context_window_tokens', 'max_input_tokens', 'max_output_tokens'] },
+    { id: 'identity', title: st('Model identity'), keys: ['model_id', 'display_name', 'lifecycle', 'description'] },
     {
+      id: 'limits',
+      title: st('Token limits'),
+      keys: ['context_window_tokens', 'max_input_tokens', 'max_output_tokens'],
+    },
+    {
+      id: 'compaction',
+      title: st('Context compaction'),
+      keys: [
+        'compaction.auto',
+        'compaction.threshold_percent',
+        'compaction.threshold_tokens',
+        'compaction.reserved_tokens',
+        'native_compaction',
+      ],
+    },
+    {
+      id: 'capabilities',
       title: st('Capabilities and behavior'),
       keys: [
         'enabled',
-        'native_compaction',
         'supports_parallel_tool_calls',
         'agena_tools.mode',
         'features',
@@ -794,6 +892,8 @@ function clearModelStudioState() {
   adapterModels.value = []
   selectedModelKeys.value = new Set()
   modelConfigValues.value = {}
+  modelCatalogDefaults.value = null
+  modelCatalogDefaultsByKey.value = {}
   catalogMatches.value = {}
   manualCatalogSelections.value = {}
   clearedCatalogSelections.value = new Set()
@@ -1685,27 +1785,49 @@ async function openModelEditor(adapterId: string, model: ProviderModel) {
   modelError.value = ''
   catalogPickerOpen.value = false
   modelValue.value = null
+  modelCatalogDefaults.value = null
+  clearEditingFieldDrafts()
   setModelJsonText('')
-  const staged = modelConfigValues.value[modelKey(adapterId, model.id)]
-  if (staged) {
+  const key = modelKey(adapterId, model.id)
+  const staged = modelConfigValues.value[key]
+  if (staged && Object.prototype.hasOwnProperty.call(modelCatalogDefaultsByKey.value, key)) {
     modelValue.value = canonicalizeModelConfig(staged)
+    modelCatalogDefaults.value = modelCatalogDefaultsByKey.value[key]
+      ? canonicalizeModelConfig(modelCatalogDefaultsByKey.value[key]!)
+      : null
     setModelJsonText(JSON.stringify(modelValue.value, null, 2))
     modelLoading.value = false
     return
   }
   try {
-    const response = await apiJson<{ value?: JsonValue }>('/api/v1/provider-studio/draft/model', {
+    const response = await apiJson<{
+      value?: JsonValue
+      catalog_defaults?: JsonValue | null
+      catalog_model_id?: string | null
+    }>('/api/v1/provider-studio/draft/model', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ draft: draft.value, adapter_id: adapterId, model_id: model.id, provider_model: model }),
     })
     if (requestGeneration !== modelEditorGeneration) return
-    modelValue.value = canonicalizeModelConfig(response?.value ?? {})
+    const loadedDefaults =
+      response?.catalog_defaults &&
+      typeof response.catalog_defaults === 'object' &&
+      !Array.isArray(response.catalog_defaults)
+        ? canonicalizeModelConfig(response.catalog_defaults)
+        : null
+    modelCatalogDefaults.value = loadedDefaults
+    modelCatalogDefaultsByKey.value = {
+      ...modelCatalogDefaultsByKey.value,
+      [key]: loadedDefaults ? clone(loadedDefaults) : null,
+    }
+    modelValue.value = staged ? canonicalizeModelConfig(staged) : canonicalizeModelConfig(response?.value ?? {})
     setModelJsonText(JSON.stringify(modelValue.value, null, 2))
   } catch (reason) {
     if (requestGeneration !== modelEditorGeneration) return
     modelError.value = reason instanceof Error ? reason.message : String(reason)
     modelValue.value = null
+    modelCatalogDefaults.value = null
     setModelJsonText('')
   } finally {
     if (requestGeneration === modelEditorGeneration) modelLoading.value = false
@@ -1724,6 +1846,8 @@ function closeModelEditor(discardPending = false) {
   catalogPickerOpen.value = false
   modelLoading.value = false
   modelValue.value = null
+  modelCatalogDefaults.value = null
+  clearEditingFieldDrafts()
   setModelJsonText('')
   modelError.value = ''
   return true
@@ -1744,19 +1868,40 @@ async function applyCatalogTemplate(catalog: CatalogPickerModel) {
   catalogApplying.value = true
   modelError.value = ''
   try {
-    const response = await apiJson<{ value?: JsonValue }>('/api/v1/provider-studio/draft/model/catalog-template', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ catalog_model_id: catalog.model_id, model_value: current }),
-    })
+    const providerId = String(draft.value?.source_provider_id || draft.value?.provider_id || '').trim() || undefined
+    const response = await apiJson<{ value?: JsonValue; catalog_defaults?: JsonValue | null }>(
+      '/api/v1/provider-studio/draft/model/catalog-template',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          catalog_model_id: catalog.model_id,
+          model_value: current,
+          provider_id: providerId,
+          model_id: editing.modelId,
+        }),
+      },
+    )
     if (editorGeneration !== modelEditorGeneration || applyGeneration !== catalogApplyGeneration) return
     const next = canonicalizeModelConfig(response.value ?? {})
+    const nextDefaults =
+      response.catalog_defaults &&
+      typeof response.catalog_defaults === 'object' &&
+      !Array.isArray(response.catalog_defaults)
+        ? canonicalizeModelConfig(response.catalog_defaults)
+        : null
     modelValue.value = next
+    modelCatalogDefaults.value = nextDefaults
+    clearEditingFieldDrafts()
     setModelJsonText(JSON.stringify(next, null, 2))
     stageCurrentModelValue(next, true)
     // The route now names this entry, which becomes its base. Any field left
     // unset keeps following that entry, including through catalog refreshes.
     const key = modelKey(editing.adapterId, editing.modelId)
+    modelCatalogDefaultsByKey.value = {
+      ...modelCatalogDefaultsByKey.value,
+      [key]: nextDefaults ? clone(nextDefaults) : null,
+    }
     selectModelRoute(editing.adapterId, editing.modelId)
     const cleared = new Set(clearedCatalogSelections.value)
     cleared.delete(key)
@@ -1789,17 +1934,38 @@ async function clearCatalogTemplate() {
   catalogApplying.value = true
   modelError.value = ''
   try {
-    const response = await apiJson<{ value?: JsonValue }>('/api/v1/provider-studio/draft/model/catalog-template', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ model_value: current, clear: true }),
-    })
+    const providerId = String(draft.value?.source_provider_id || draft.value?.provider_id || '').trim() || undefined
+    const response = await apiJson<{ value?: JsonValue; catalog_defaults?: JsonValue | null }>(
+      '/api/v1/provider-studio/draft/model/catalog-template',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model_value: current,
+          clear: true,
+          provider_id: providerId,
+          model_id: editing.modelId,
+        }),
+      },
+    )
     if (editorGeneration !== modelEditorGeneration || applyGeneration !== catalogApplyGeneration) return
     const next = canonicalizeModelConfig(response.value ?? {})
+    const nextDefaults =
+      response.catalog_defaults &&
+      typeof response.catalog_defaults === 'object' &&
+      !Array.isArray(response.catalog_defaults)
+        ? canonicalizeModelConfig(response.catalog_defaults)
+        : null
     modelValue.value = next
+    modelCatalogDefaults.value = nextDefaults
+    clearEditingFieldDrafts()
     setModelJsonText(JSON.stringify(next, null, 2))
     stageCurrentModelValue(next, true)
     const key = modelKey(editing.adapterId, editing.modelId)
+    modelCatalogDefaultsByKey.value = {
+      ...modelCatalogDefaultsByKey.value,
+      [key]: nextDefaults ? clone(nextDefaults) : null,
+    }
     const cleared = new Set(clearedCatalogSelections.value)
     cleared.add(key)
     clearedCatalogSelections.value = cleared
@@ -1815,6 +1981,90 @@ async function clearCatalogTemplate() {
   }
 }
 
+const hasCatalogDefinitionOverrides = computed(() =>
+  Boolean(
+    modelValue.value &&
+    MODEL_CATALOG_DEFINITION_KEYS.some((key) => rawModelPathValue(modelValue.value, key) !== undefined),
+  ),
+)
+
+/** Copy all matched catalog values into the route as independent custom settings. */
+function copyCatalogToCustom() {
+  const editing = editingModel.value
+  if (!editing || !modelValue.value || !modelCatalogDefaults.value || catalogApplying.value) return
+  let base: LooseRecord
+  try {
+    base = modelJsonDirty.value ? syncModelValueFromJson() : modelValue.value
+  } catch (reason) {
+    modelError.value = reason instanceof Error ? reason.message : String(reason)
+    return
+  }
+  const next = clone(base)
+  for (const key of MODEL_CATALOG_DEFINITION_KEYS) {
+    if (next[key] === undefined && modelCatalogDefaults.value[key] !== undefined) {
+      next[key] = clone(modelCatalogDefaults.value[key])
+    }
+  }
+  delete next.catalog_model_id
+  modelValue.value = next
+  clearEditingFieldDrafts()
+  setModelJsonText(JSON.stringify(next, null, 2))
+  selectModelRoute(editing.adapterId, editing.modelId)
+  stageCurrentModelValue(next, true)
+  const key = modelKey(editing.adapterId, editing.modelId)
+  const cleared = new Set(clearedCatalogSelections.value)
+  cleared.add(key)
+  clearedCatalogSelections.value = cleared
+  const selections = { ...manualCatalogSelections.value }
+  delete selections[key]
+  manualCatalogSelections.value = selections
+  modelError.value = ''
+}
+
+/** Clear custom definition overrides so the route follows the catalog entry again. */
+function resetAllCatalogOverrides() {
+  const editing = editingModel.value
+  if (!editing || !modelValue.value || catalogApplying.value) return
+  let base: LooseRecord
+  try {
+    base = modelJsonDirty.value ? syncModelValueFromJson() : modelValue.value
+  } catch (reason) {
+    modelError.value = reason instanceof Error ? reason.message : String(reason)
+    return
+  }
+  const next = clone(base)
+  for (const key of MODEL_CATALOG_DEFINITION_KEYS) {
+    delete next[key]
+  }
+  modelValue.value = next
+  clearEditingFieldDrafts()
+  setModelJsonText(JSON.stringify(next, null, 2))
+  selectModelRoute(editing.adapterId, editing.modelId)
+  stageCurrentModelValue(next, true)
+  modelError.value = ''
+}
+
+function resetModelFieldToCatalog(key: string) {
+  const editing = editingModel.value
+  if (!editing || !modelValue.value || catalogApplying.value) return
+  let base: LooseRecord
+  try {
+    base = modelJsonDirty.value ? syncModelValueFromJson() : modelValue.value
+  } catch (reason) {
+    modelError.value = reason instanceof Error ? reason.message : String(reason)
+    return
+  }
+  const next = cloneModelPath(base, key)
+  deleteModelPath(next, key)
+  clearEditingFieldDraft(key)
+  modelValue.value = next
+  modelJsonDirty.value = false
+  scheduleModelJsonSync()
+  selectModelRoute(editing.adapterId, editing.modelId)
+  stageCurrentModelValue(next, key === 'display_name' || key === 'native_compaction')
+  modelError.value = ''
+}
+
 /** Ensure the edited route is part of the saved selection. */
 function selectModelRoute(adapterId: string, modelId: string) {
   selectedAdapterIds.value = new Set([...selectedAdapterIds.value, adapterId])
@@ -1826,16 +2076,32 @@ function selectModelRoute(adapterId: string, modelId: string) {
   if (deleted.delete(key)) pendingDeletedModelKeys.value = deleted
 }
 
-function modelPathValue(key: string): any {
-  if (!modelValue.value) return undefined
+function rawModelPathValue(target: LooseRecord | null, key: string): any {
+  if (!target) return undefined
   const parts = key.split('.')
-  let current: any = modelValue.value
+  let current: any = target
   for (const part of parts) current = current?.[part]
   return current
 }
 
+function modelPathValue(key: string): any {
+  return rawModelPathValue(modelValue.value, key)
+}
+
+function effectiveModelPathValue(key: string): any {
+  const explicit = rawModelPathValue(modelValue.value, key)
+  if (explicit !== undefined) return explicit
+  return rawModelPathValue(modelCatalogDefaults.value, key)
+}
+
+function modelFieldSource(key: string): 'catalog' | 'custom' | null {
+  if (!EDITABLE_CATALOG_FIELD_KEYS.has(key) || !modelCatalogDefaults.value) return null
+  if (rawModelPathValue(modelCatalogDefaults.value, key) === undefined) return null
+  return rawModelPathValue(modelValue.value, key) !== undefined ? 'custom' : 'catalog'
+}
+
 function modelCapabilityValue(key: 'features' | 'input'): { supported: string[]; unsupported: string[] } {
-  const value = modelValue.value?.[key]
+  const value = effectiveModelPathValue(key)
   if (Array.isArray(value)) return { supported: value.map(String), unsupported: [] }
   const object = record(value)
   return {
@@ -1846,7 +2112,15 @@ function modelCapabilityValue(key: 'features' | 'input'): { supported: string[];
 
 function modelFieldValue(key: string): string {
   if (key === 'model_id') return editingModel.value?.modelId || ''
+  if (key === 'compaction.auto') {
+    const current = modelPathValue(key)
+    if (current === true) return 'true'
+    if (current === false) return 'false'
+    return ''
+  }
   if (key === 'agena_tools.mode' && modelPathValue(key) === undefined) {
+    const catalogMode = rawModelPathValue(modelCatalogDefaults.value, key)
+    if (typeof catalogMode === 'string' && catalogMode) return catalogMode
     const editing = editingModel.value
     const model = adapterModels.value
       .find((adapter) => adapter.adapter_id === editing?.adapterId)
@@ -1855,7 +2129,7 @@ function modelFieldValue(key: string): string {
   }
   if (key === 'features' || key === 'input') return modelCapabilityValue(key).supported.join(', ')
   if (key === 'thinking_modes' || key === 'speed_modes') {
-    const value = modelPathValue(key)
+    const value = effectiveModelPathValue(key)
     if (!value || typeof value !== 'object' || Array.isArray(value)) return ''
     const object = record(value)
     const names =
@@ -1865,17 +2139,110 @@ function modelFieldValue(key: string): string {
     if (names.length > 0) return names.join(', ')
     return typeof object.default === 'string' ? object.default : ''
   }
-  const current = modelPathValue(key)
+  const current = key.startsWith('compaction.') ? modelPathValue(key) : effectiveModelPathValue(key)
   if (current === undefined || current === null) return ''
   if (typeof current === 'boolean') return current ? 'true' : 'false'
   if (Array.isArray(current)) return current.map(String).join(', ')
   return typeof current === 'string' ? current : JSON.stringify(current)
 }
 
-function modelFieldBooleanValue(key: string): boolean {
-  const current = modelPathValue(key)
-  return current !== false
+function clearEditingFieldDrafts() {
+  editingFieldDrafts.value = {}
 }
+
+function clearEditingFieldDraft(key: string) {
+  if (!(key in editingFieldDrafts.value)) return
+  const next = { ...editingFieldDrafts.value }
+  delete next[key]
+  editingFieldDrafts.value = next
+}
+
+function displayModelFieldValue(key: string): string {
+  return key in editingFieldDrafts.value ? editingFieldDrafts.value[key] : modelFieldValue(key)
+}
+
+function onModelFieldInput(field: ModelField, rawValue: string | number) {
+  const text = String(rawValue)
+  editingFieldDrafts.value = { ...editingFieldDrafts.value, [field.key]: text }
+  if (field.kind === 'csv') return
+  if (!text.trim() && modelFieldSource(field.key) !== null) return
+  setModelFieldValue(field.key, text)
+}
+
+function onModelFieldBlur(field: ModelField) {
+  if (!(field.key in editingFieldDrafts.value)) return
+  const text = editingFieldDrafts.value[field.key]
+  if (field.kind === 'csv' || !text.trim()) {
+    setModelFieldValue(field.key, text)
+  }
+  if (!modelError.value || !text.trim()) {
+    clearEditingFieldDraft(field.key)
+  }
+}
+
+function modelFieldBooleanValue(key: string): boolean {
+  if (key === 'enabled' || key === 'native_compaction') {
+    return modelPathValue(key) !== false
+  }
+  const current = effectiveModelPathValue(key)
+  return current === true
+}
+
+const compactionTriggerPreview = computed(() => {
+  if (!modelValue.value) return ''
+  const compaction = record(modelValue.value.compaction)
+  if (compaction.auto === false) {
+    return st('Automatic compaction is disabled for this model.')
+  }
+  const positiveInt = (value: unknown): number | null =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : null
+  const contextWindow = positiveInt(effectiveModelPathValue('context_window_tokens'))
+  const maxInput = positiveInt(effectiveModelPathValue('max_input_tokens'))
+  const maxOutput = positiveInt(effectiveModelPathValue('max_output_tokens'))
+  let usableInput: number | null = null
+  if (contextWindow) {
+    const outputReserve = maxOutput
+      ? Math.min(maxOutput, Math.floor(contextWindow / 2))
+      : Math.min(4096, Math.floor(contextWindow / 2))
+    const byWindow = Math.max(1, contextWindow - outputReserve)
+    usableInput = maxInput ? Math.min(maxInput, byWindow) : byWindow
+  } else if (maxInput) {
+    usableInput = maxInput
+  }
+  if (!usableInput) return ''
+
+  const percent =
+    typeof compaction.threshold_percent === 'number' &&
+    compaction.threshold_percent >= 1 &&
+    compaction.threshold_percent <= 100
+      ? Math.floor(compaction.threshold_percent)
+      : null
+  const thresholdTokens = positiveInt(compaction.threshold_tokens)
+  const reservedOverride =
+    typeof compaction.reserved_tokens === 'number' && compaction.reserved_tokens >= 0
+      ? Math.floor(compaction.reserved_tokens)
+      : null
+  const hasModelTrigger = percent !== null || thresholdTokens !== null || reservedOverride !== null
+  if (!hasModelTrigger) {
+    return st('Inherits global compaction settings (model usable input budget: ~{limit} tokens).', {
+      limit: usableInput.toLocaleString(),
+    })
+  }
+  const defaultHeadroom = Math.min(
+    Math.max(4096, Math.min(20000, Math.floor(((contextWindow ?? usableInput) * 5) / 100))),
+    Math.floor(usableInput / 8),
+  )
+  const headroom = reservedOverride ?? defaultHeadroom
+  const safeLimit = Math.max(Math.min(512, usableInput), Math.max(0, usableInput - headroom))
+  let target = safeLimit
+  if (percent !== null) target = Math.min(target, Math.floor((usableInput * percent) / 100))
+  if (thresholdTokens !== null) target = Math.min(target, thresholdTokens)
+  target = Math.max(Math.min(512, usableInput), target)
+  return st('Triggers auto-compaction around {trigger} tokens (model usable input budget: ~{limit} tokens).', {
+    trigger: target.toLocaleString(),
+    limit: usableInput.toLocaleString(),
+  })
+})
 
 function csvTokens(value: string): string[] {
   return [
@@ -1938,14 +2305,28 @@ function setModelFieldValue(key: string, value: string | number | boolean) {
     return
   }
   const next = cloneModelPath(base, key)
-  if (field.kind === 'boolean') {
+  if (key === 'compaction.auto') {
+    const text = String(value).trim()
+    if (!text) deleteModelPath(next, key)
+    else setModelPath(next, key, text === 'true')
+  } else if (field.kind === 'boolean') {
     setModelPath(next, key, Boolean(value))
   } else if (field.kind === 'number') {
     const text = String(value).trim()
     if (!text) deleteModelPath(next, key)
     else {
       const parsed = Number(text)
-      if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      if (key === 'compaction.threshold_percent') {
+        if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 100) {
+          modelError.value = st('{label} must be an integer between 1 and 100.', { label: field.label })
+          return
+        }
+      } else if (key === 'compaction.threshold_tokens') {
+        if (!Number.isSafeInteger(parsed) || parsed < 1) {
+          modelError.value = st('{label} must be a positive integer.', { label: field.label })
+          return
+        }
+      } else if (!Number.isSafeInteger(parsed) || parsed < 0) {
         modelError.value = st('{label} must be an unsigned integer.', { label: field.label })
         return
       }
@@ -1981,6 +2362,14 @@ function setModelFieldValue(key: string, value: string | number | boolean) {
     else if (!text.trim() && key === 'lifecycle') deleteModelPath(next, key)
     else setModelPath(next, key, text)
   }
+  if (
+    next.compaction &&
+    typeof next.compaction === 'object' &&
+    !Array.isArray(next.compaction) &&
+    Object.keys(next.compaction).length === 0
+  ) {
+    delete next.compaction
+  }
   modelValue.value = next
   modelJsonDirty.value = false
   scheduleModelJsonSync()
@@ -2004,6 +2393,7 @@ function syncModelValueFromJson(): LooseRecord {
 function applyModelJson() {
   try {
     const next = syncModelValueFromJson()
+    clearEditingFieldDrafts()
     setModelJsonText(JSON.stringify(next, null, 2))
     stageCurrentModelValue(next, true)
     modelError.value = ''
@@ -2053,6 +2443,9 @@ async function deleteModel(adapterId: string, modelId: string) {
   const nextValues = { ...modelConfigValues.value }
   delete nextValues[key]
   modelConfigValues.value = nextValues
+  const nextDefaults = { ...modelCatalogDefaultsByKey.value }
+  delete nextDefaults[key]
+  modelCatalogDefaultsByKey.value = nextDefaults
   const nextSelections = { ...manualCatalogSelections.value }
   delete nextSelections[key]
   manualCatalogSelections.value = nextSelections
@@ -2154,7 +2547,25 @@ useSettingsDraftGuard({
   busy: () => mutationBusy.value,
   unload: () => providerDirty.value || saving.value,
   dialog: () => ({ title: st('Discard unsaved provider changes?') }),
-  sameTarget: (to, from) => to.path === from.path && to.query.view === from.query.view,
+  sameTarget: (to, from) => {
+    const viewOf = (value: unknown) => {
+      const raw = String((Array.isArray(value) ? value[0] : value) || '')
+        .trim()
+        .toLowerCase()
+      return !raw ||
+        [
+          'default-models',
+          'provider-studio',
+          'model-settings',
+          'defaults',
+          'approval-model',
+          'client-versions',
+        ].includes(raw)
+        ? 'default-models'
+        : raw
+    }
+    return to.path === from.path && viewOf(to.query.view) === viewOf(from.query.view)
+  },
 })
 defineExpose({ refresh: refreshActiveProvider })
 
@@ -2754,13 +3165,37 @@ watch(visible, onAuthVisibility, { flush: 'sync' })
                                 }}
                               </div>
                               <p class="mt-1 text-xs text-muted-foreground">
-                                {{ $st('Apply a catalog template, then adjust the model settings below.') }}
+                                {{
+                                  modelCatalogDefaults
+                                    ? $st(
+                                        'Fields below are pre-filled from this catalog entry. Edit any field to override it, or copy all values into a standalone custom definition.',
+                                      )
+                                    : $st(
+                                        'Choose a catalog model to pre-fill limits and capabilities, or fill in custom values below.',
+                                      )
+                                }}
                               </p>
                               <p v-if="catalogApplying" class="mt-1 text-xs font-medium text-primary" role="status">
                                 {{ $st('Applying catalog template…') }}
                               </p>
                             </div>
                             <div class="flex min-w-0 flex-wrap gap-2">
+                              <Button
+                                v-if="modelCatalogDefaults && hasCatalogDefinitionOverrides"
+                                variant="ghost"
+                                size="sm"
+                                :disabled="catalogApplying"
+                                @click.stop="resetAllCatalogOverrides()"
+                                >{{ $st('Reset overrides to catalog') }}</Button
+                              >
+                              <Button
+                                v-if="modelCatalogDefaults"
+                                variant="ghost"
+                                size="sm"
+                                :disabled="catalogApplying"
+                                @click.stop="copyCatalogToCustom()"
+                                >{{ $st('Copy to custom') }}</Button
+                              >
                               <Button
                                 v-if="
                                   catalogMatchIsManual(editingModel.adapterId, editingModel.modelId) &&
@@ -2796,7 +3231,7 @@ watch(visible, onAuthVisibility, { flush: 'sync' })
                           @select="applyCatalogTemplate($event)"
                           @close="catalogPickerOpen = false"
                         />
-                        <section v-for="group in modelFieldGroups" :key="group.title" class="min-w-0">
+                        <section v-for="group in modelFieldGroups" :key="group.id" class="min-w-0">
                           <h3 class="mb-3 border-b border-border/60 pb-2 text-sm font-medium">{{ group.title }}</h3>
                           <div class="settings-control-grid">
                             <div
@@ -2815,6 +3250,29 @@ watch(visible, onAuthVisibility, { flush: 'sync' })
                                   <span v-if="field.kind === 'readonly'" class="text-[10px] text-muted-foreground">{{
                                     $st('read-only')
                                   }}</span>
+                                  <div v-else-if="modelFieldSource(field.key)" class="flex shrink-0 items-center gap-1">
+                                    <span
+                                      class="rounded px-1.5 py-px text-[10px] font-medium"
+                                      :class="
+                                        modelFieldSource(field.key) === 'custom'
+                                          ? 'bg-primary/10 text-primary'
+                                          : 'bg-muted/60 text-muted-foreground'
+                                      "
+                                    >
+                                      {{ modelFieldSource(field.key) === 'custom' ? $st('Custom') : $st('Catalog') }}
+                                    </span>
+                                    <button
+                                      v-if="modelFieldSource(field.key) === 'custom'"
+                                      type="button"
+                                      class="inline-flex h-4 w-4 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                                      :title="$st('Revert to catalog value')"
+                                      :aria-label="$st('Revert to catalog value')"
+                                      :disabled="catalogApplying"
+                                      @click.stop="resetModelFieldToCatalog(field.key)"
+                                    >
+                                      <RiResetLeftLine class="h-3 w-3" aria-hidden="true" />
+                                    </button>
+                                  </div>
                                 </div>
                                 <div
                                   v-if="field.kind === 'readonly'"
@@ -2837,8 +3295,14 @@ watch(visible, onAuthVisibility, { flush: 'sync' })
                                   :id="`provider-model-${field.key.replaceAll('.', '-')}`"
                                   :model-value="modelFieldValue(field.key)"
                                   :options="field.options || []"
-                                  :include-empty="field.key === 'lifecycle'"
-                                  :empty-label="field.key === 'lifecycle' ? $st('Default / unset') : undefined"
+                                  :include-empty="field.key === 'lifecycle' || field.key === 'compaction.auto'"
+                                  :empty-label="
+                                    field.key === 'lifecycle'
+                                      ? $st('Default / unset')
+                                      : field.key === 'compaction.auto'
+                                        ? $st('Inherit global')
+                                        : undefined
+                                  "
                                   :title="field.label"
                                   :disabled="catalogApplying"
                                   @update:model-value="setModelFieldValue(field.key, $event)"
@@ -2846,29 +3310,24 @@ watch(visible, onAuthVisibility, { flush: 'sync' })
                                 <textarea
                                   v-else-if="field.kind === 'textarea'"
                                   :id="`provider-model-${field.key.replaceAll('.', '-')}`"
-                                  :value="modelFieldValue(field.key)"
+                                  :value="displayModelFieldValue(field.key)"
                                   :placeholder="field.placeholder"
                                   :disabled="catalogApplying"
                                   rows="3"
                                   class="w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm outline-none focus:border-ring"
-                                  @input="setModelFieldValue(field.key, ($event.target as HTMLTextAreaElement).value)"
+                                  @input="onModelFieldInput(field, ($event.target as HTMLTextAreaElement).value)"
+                                  @blur="onModelFieldBlur(field)"
                                 />
                                 <Input
                                   v-else
                                   :id="`provider-model-${field.key.replaceAll('.', '-')}`"
-                                  :model-value="modelFieldValue(field.key)"
+                                  :model-value="displayModelFieldValue(field.key)"
                                   :type="field.kind === 'number' ? 'number' : 'text'"
                                   :placeholder="field.placeholder"
                                   :disabled="catalogApplying"
                                   :class="field.kind === 'csv' || field.kind === 'number' ? 'font-mono' : ''"
-                                  @update:model-value="
-                                    field.kind === 'csv' ? undefined : setModelFieldValue(field.key, $event)
-                                  "
-                                  @change="
-                                    field.kind === 'csv'
-                                      ? setModelFieldValue(field.key, ($event.target as HTMLInputElement).value)
-                                      : undefined
-                                  "
+                                  @update:model-value="onModelFieldInput(field, $event)"
+                                  @blur="onModelFieldBlur(field)"
                                 />
                                 <div v-if="field.help" class="text-xs leading-relaxed text-muted-foreground">
                                   {{ field.help }}
@@ -2876,6 +3335,12 @@ watch(visible, onAuthVisibility, { flush: 'sync' })
                               </div>
                             </div>
                           </div>
+                          <p
+                            v-if="group.id === 'compaction' && compactionTriggerPreview"
+                            class="mt-2.5 text-xs text-muted-foreground"
+                          >
+                            {{ compactionTriggerPreview }}
+                          </p>
                         </section>
                         <details class="min-w-0 rounded-lg border border-border/60" :open="modelJsonDirty || undefined">
                           <summary class="cursor-pointer px-3 py-2.5 text-xs font-medium">

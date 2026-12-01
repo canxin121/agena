@@ -179,6 +179,7 @@ const { canDiscard } = useSettingsDraftGuard({
   busy: () => saving.value,
   unload: () => dirty.value,
   dialog: () => ({ description: t('settings.acpAgents.unsavedWarning') }),
+  sameTarget: (to, from) => to.path === from.path && to.query.view === from.query.view,
 })
 
 function isRowOpen(row: AgentRow): boolean {

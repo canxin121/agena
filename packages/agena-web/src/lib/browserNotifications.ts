@@ -152,7 +152,9 @@ export function createBrowserNotifier(options: {
             body: options.message(event.kind),
             tag: `agena:push:${event.id}`,
             data: {
-              url: sid ? `/chat?sessionId=${encodeURIComponent(sid)}` : '/settings/interface?view=web-appearance',
+              url: sid
+                ? `/chat?sessionId=${encodeURIComponent(sid)}`
+                : '/settings/interface?view=conversation#settings-notifications',
             },
           },
           () => !disposed && options.openSession(sid),

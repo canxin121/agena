@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { RiArrowLeftLine } from '@remixicon/vue'
 import SettingsSectionWorkbench from './workbench/SettingsSectionWorkbench.vue'
 import { buildSettingsSubpages, SETTINGS_DEFAULT_SUBPAGE } from './settingsNavigationCatalog'
+import Button from '@/components/ui/Button.vue'
 import type { SkillInstallSource, SkillScope } from '@/lib/skillsApi'
 
 const SkillLibraryPanel = defineAsyncComponent(() => import('./skills/SkillLibraryPanel.vue'))
@@ -17,6 +19,9 @@ const installSeed = ref<{ source: SkillInstallSource; scope: SkillScope } | null
 function openInstall(seed?: { source: SkillInstallSource; scope: SkillScope }) {
   installSeed.value = seed || null
   void router.push({ path: route.path, query: { view: 'install' }, hash: route.hash })
+}
+function openLibrary() {
+  void router.push({ path: route.path, query: { view: 'library' } })
 }
 function installed(id: string) {
   void router.push({ path: route.path, query: { view: 'library', skill: id }, hash: route.hash })
@@ -34,14 +39,23 @@ defineExpose({
     :pages="pages"
     :active-page="activePage"
     :default-page="SETTINGS_DEFAULT_SUBPAGE.skills"
-    v-slot="{ activePage }"
+    :hide-header="activePage === 'library'"
   >
-    <SkillLibraryPanel
-      v-if="activePage === 'library'"
-      ref="panel"
-      @install="openInstall()"
-      @install-from-source="openInstall"
-    />
-    <SkillInstallPanel v-else ref="panel" :initial-source="installSeed" @installed="installed" />
+    <template #header-actions="{ activePage: currentPage }">
+      <Button v-if="currentPage === 'install'" variant="outline" size="sm" @click="openLibrary">
+        <RiArrowLeftLine class="mr-1.5 h-3.5 w-3.5 rtl:rotate-180" aria-hidden="true" />
+        {{ $st('Skill library') }}
+      </Button>
+    </template>
+
+    <template #default="{ activePage: currentPage }">
+      <SkillLibraryPanel
+        v-if="currentPage === 'library'"
+        ref="panel"
+        @install="openInstall()"
+        @install-from-source="openInstall"
+      />
+      <SkillInstallPanel v-else ref="panel" :initial-source="installSeed" @installed="installed" />
+    </template>
   </SettingsSectionWorkbench>
 </template>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, type Component } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import {
   RiAddLine,
   RiChat4Line,
@@ -23,6 +24,8 @@ import Dialog from '@/components/ui/Dialog.vue'
 import KeyboardShortcutEditor from '@/components/KeyboardShortcutEditor.vue'
 import { keyboardOverrides } from '@/app/runtime/keyboardPreferences'
 import { formatShortcut, shortcutBindings, type ShortcutActionId } from '@/app/runtime/keyboardShortcutActions'
+import { buildShortcutActionLabels } from '@/app/runtime/keyboardShortcutLabels'
+import { shortcutsSettingsDestination } from '@/components/settings/settingsDestination'
 import { reloadAgenaRuntime } from '@/lib/reload'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
@@ -35,29 +38,12 @@ function getModifierLabel(): string {
 
 const ui = useUiStore()
 const settings = useSettingsStore()
+const router = useRouter()
 
 const { t } = useI18n()
 
 const mod = computed(() => getModifierLabel())
-const shortcutLabelKeys: Record<ShortcutActionId, string> = {
-  help: 'showKeyboardShortcuts',
-  settings: 'openSettings',
-  sidebar: 'toggleSessionSidebar',
-  composer: 'focusChatInput',
-  'new-session': 'createNewSession',
-  theme: 'cycleTheme',
-  'tab-chat': 'openChat',
-  'tab-files': 'openFiles',
-  'tab-preview': 'openPreview',
-  'tab-terminal': 'openTerminal',
-  'tab-git': 'openGitPanel',
-}
-const shortcutLabels = computed(
-  () =>
-    Object.fromEntries(
-      Object.entries(shortcutLabelKeys).map(([id, key]) => [id, String(t(`help.dialog.shortcuts.${key}`))]),
-    ) as Record<ShortcutActionId, string>,
-)
+const shortcutLabels = computed(() => buildShortcutActionLabels(t))
 const keysFor = (action: ShortcutActionId) =>
   shortcutBindings(action, keyboardOverrides.value).map(formatShortcut).join(' / ') ||
   String(t('keyboard.shortcutDisabled'))
@@ -221,6 +207,11 @@ async function setTheme(mode: 'light' | 'dark' | 'system') {
     await settings.save({ useSystemTheme: false, themeVariant: mode }).catch(() => {})
   }
 }
+
+function openShortcutsSettings() {
+  ui.isHelpDialogOpen = false
+  void router.push(shortcutsSettingsDestination())
+}
 </script>
 
 <template>
@@ -312,7 +303,18 @@ async function setTheme(mode: 'light' | 'dark' | 'system') {
           </div>
         </section>
 
-        <KeyboardShortcutEditor :labels="shortcutLabels" />
+        <div class="space-y-1.5">
+          <KeyboardShortcutEditor :labels="shortcutLabels" />
+          <div class="flex justify-end">
+            <button
+              type="button"
+              class="rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-secondary/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              @click="openShortcutsSettings"
+            >
+              {{ t('help.dialog.shortcuts.openSettings') }}
+            </button>
+          </div>
+        </div>
 
         <section v-for="section in sections" :key="section.category">
           <div class="text-[11px] font-semibold tracking-wider uppercase text-muted-foreground mb-2">

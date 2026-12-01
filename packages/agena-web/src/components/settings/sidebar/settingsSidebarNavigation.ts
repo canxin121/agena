@@ -1,4 +1,4 @@
-/** Legacy route sections stay stable; the sidebar groups them by user task. */
+/** Legacy route sections stay stable; the sidebar groups them into flat task sections. */
 
 export const SETTINGS_TAB_IDS = [
   'models-providers',
@@ -18,35 +18,49 @@ export const SETTINGS_CATEGORY_IDS = [
   'extensions',
   'security',
   'appearance',
-  'operations',
   'records',
+  'operations',
 ] as const
 export type SettingsCategoryId = (typeof SETTINGS_CATEGORY_IDS)[number]
 export type SettingsSidebarGroupId = 'all' | 'core' | 'application' | 'system'
 export type SettingsSidebarIconKey =
   | 'models-providers'
+  | 'model-catalog'
+  | 'agents'
+  | 'acp-agents'
+  | 'prompts'
+  | 'prompt-library'
+  | 'session-behavior'
   | 'permissions'
+  | 'permission-templates'
+  | 'channel-bindings'
   | 'plugins-tools'
   | 'skills'
   | 'mcp-connections'
   | 'mcp-server'
   | 'runtime-session'
   | 'interface'
+  | 'conversation'
+  | 'usage'
+  | 'memories'
+  | 'storage'
   | 'diagnostics'
+  | 'advanced'
 
 export type SettingsSidebarNavigationNode = {
   id: string
   label: string
   description?: string
+  icon?: SettingsSidebarIconKey
   keywords?: string[]
   // The displayed task may live in any legacy route section.
   section?: SettingsTab
   view?: string
-  // One task may contain several legacy subpages shown as local page tabs.
+  hash?: string
+  // One task may contain several legacy subpages shown via in-page actions.
   relatedViews?: string[]
-  // Search can open the matching internal subpage instead of always opening
-  // the group's default (for example marketplace -> Plugin Marketplace).
-  searchTargets?: Array<{ view: string; label: string; keywords: string[] }>
+  // Search can open a matching internal page or anchor section directly.
+  searchTargets?: Array<{ view: string; scope?: string; hash?: string; label: string; keywords: string[] }>
   // A scope row selects one configuration layer of its parent page: it carries
   // both the page view and the scope id, so the row is its own destination.
   scope?: string
@@ -66,6 +80,7 @@ export type SettingsSidebarDestination = {
   section: SettingsTab
   view: string
   scope?: string
+  hash?: string
 }
 
 export type SettingsSidebarTabRow = {
@@ -74,6 +89,7 @@ export type SettingsSidebarTabRow = {
   section: SettingsTab
   view?: string
   scope?: string
+  hash?: string
   label: string
   icon?: SettingsSidebarIconKey
   depth: number
@@ -84,8 +100,9 @@ export type SettingsSidebarTabRow = {
 }
 
 export type SettingsSidebarRenderGroup = {
-  id: SettingsSidebarGroupId
+  id: SettingsSidebarGroupId | SettingsCategoryId
   labelKey: string
+  label?: string
   items: SettingsSidebarTabRow[]
 }
 
@@ -190,7 +207,7 @@ export function settingsTabFromRouteValue(value: unknown): SettingsTab | null {
   return isSettingsTab(section) ? section : null
 }
 
-export function normalizeRememberedSettingsRoute(value: unknown, fallback: SettingsTab = 'interface'): string {
+export function normalizeRememberedSettingsRoute(value: unknown, fallback: SettingsTab = 'models-providers'): string {
   const parsed = settingsTabFromRouteValue(value)
   return settingsPathForTab(parsed || fallback)
 }
@@ -245,11 +262,14 @@ function filterNavigationNode(
     matchesSidebarQuery(query, [target.label, ...target.keywords]),
   )
   const matchedTarget =
-    matchingTargets?.find((target) => target.view === node.view) ||
-    (matchingTargets?.length === 1 ? matchingTargets[0] : undefined)
+    matchingTargets?.length === 1
+      ? matchingTargets[0]
+      : matchingTargets?.find((target) => target.view === node.view && !target.hash)
   return {
     ...node,
     view: matchedTarget?.view || node.view,
+    scope: matchedTarget?.scope || node.scope,
+    hash: matchedTarget?.hash || node.hash,
     children: selfMatches ? node.children : matchingChildren,
   }
 }
@@ -308,8 +328,9 @@ function flattenNavigationNode(args: {
     section,
     view: args.node.view,
     scope: args.node.scope,
+    hash: args.node.hash,
     label: args.node.label,
-    icon: args.icon,
+    icon: args.node.icon ?? args.icon,
     depth: args.depth,
     active,
     branchActive,
@@ -344,6 +365,49 @@ export function buildSettingsSidebarGroups(args: {
   const activeView = normalizeSettingsSidebarQuery(args.activeView || '')
   const activeScope = normalizeSettingsSidebarQuery(args.activeScope || '')
   const expandedNodeKeys = args.expandedNodeKeys || new Set<string>()
+
+  // Category-based navigation renders each category as a permanently visible
+  // section heading with flat depth-0 task rows underneath.
+  const isCategoryLayout =
+    args.tabs.length > 0 && args.tabs.every((tab) => tab.group === 'all' && !isSettingsTab(tab.id))
+  if (isCategoryLayout) {
+    const rendered: SettingsSidebarRenderGroup[] = []
+    for (const category of args.tabs) {
+      const categoryMatches =
+        Boolean(query) && matchesSidebarQuery(query, [category.label, category.id, ...(category.keywords || [])])
+      const children = category.children || []
+      const visibleChildren = children
+        .map((child) => {
+          if (!query) return child
+          const matched = filterNavigationNode(child, query)
+          return matched || (categoryMatches ? child : null)
+        })
+        .filter((child): child is SettingsSidebarNavigationNode => Boolean(child))
+      if (!visibleChildren.length) continue
+      const items = visibleChildren.flatMap((child) =>
+        flattenNavigationNode({
+          node: child,
+          section: child.section || 'models-providers',
+          activeTab: args.activeTab,
+          activeView,
+          activeScope,
+          expandedNodeKeys,
+          forceExpanded: Boolean(query),
+          key: `${category.id}/${child.id}`,
+          depth: 0,
+          icon: child.icon || category.icon,
+        }),
+      )
+      rendered.push({
+        id: category.id as SettingsCategoryId,
+        labelKey: '',
+        label: category.label,
+        items,
+      })
+    }
+    return rendered
+  }
+
   const groups = new Map<SettingsSidebarGroupId, SettingsSidebarTabRow[]>([
     ['all', []],
     ['core', []],
@@ -353,8 +417,6 @@ export function buildSettingsSidebarGroups(args: {
 
   for (const tab of args.tabs) {
     const onlyChild = tab.children?.length === 1 ? tab.children[0] : undefined
-    // A single page with the same name is the section's destination, not a
-    // second navigation level. Keep the page view for routing and highlighting.
     const directPage =
       onlyChild && onlyChild.label === tab.label && !onlyChild.scope && !onlyChild.children?.length
         ? onlyChild
@@ -377,7 +439,7 @@ export function buildSettingsSidebarGroups(args: {
     groups.get(tab.group)?.push(
       ...flattenNavigationNode({
         node: filteredRoot,
-        section: isSettingsTab(tab.id) ? tab.id : tab.children?.[0]?.section || 'interface',
+        section: isSettingsTab(tab.id) ? tab.id : tab.children?.[0]?.section || 'models-providers',
         activeTab: args.activeTab,
         activeView,
         activeScope,

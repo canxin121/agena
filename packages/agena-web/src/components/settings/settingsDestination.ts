@@ -5,6 +5,9 @@ import { normalizeSettingsSubpageId } from './workbench/settingsSectionNavigatio
 
 export const AGENT_PROFILE_DEFAULTS_HASH = '#settings-default-agent-profiles'
 export const PROMPT_LIBRARY_HASH = '#settings-prompt-library'
+export const APPROVAL_MODEL_HASH = '#settings-approval-model'
+export const SHORTCUTS_SETTINGS_HASH = '#settings-shortcuts'
+export const MCP_SERVER_HASH = '#settings-mcp-server'
 
 export function isAgentProfileDefaultsHash(hash: string): boolean {
   return hash === AGENT_PROFILE_DEFAULTS_HASH || hash === '#default-agent-profiles'
@@ -16,14 +19,23 @@ export function movedSettingsPage(
   hash = '',
 ): SettingsSidebarDestination | undefined {
   const id = normalizeSettingsSubpageId(view)
+  if (section === 'mcp-server') {
+    return { section: 'diagnostics', view: 'runtime' }
+  }
   if (section === 'runtime-session' && hash === PROMPT_LIBRARY_HASH) {
     return { section: 'runtime-session', view: 'prompt-library' }
   }
+  if (section === 'runtime-session' && id === 'client-versions') {
+    return { section: 'models-providers', view: 'default-models' }
+  }
+  if (section === 'runtime-session' && id === 'session-behavior' && isAgentProfileDefaultsHash(hash)) {
+    return { section: 'runtime-session', view: 'agent-profiles' }
+  }
   if (
-    (section === 'models-providers' && ['model-settings', 'defaults', 'approval-model'].includes(id)) ||
-    (section === 'runtime-session' && id === 'agent-profiles' && isAgentProfileDefaultsHash(hash))
+    section === 'models-providers' &&
+    ['model-settings', 'defaults', 'approval-model', 'provider-studio', 'client-versions'].includes(id)
   ) {
-    return { section: 'runtime-session', view: 'session-behavior' }
+    return { section: 'models-providers', view: 'default-models' }
   }
   return undefined
 }
@@ -72,11 +84,32 @@ export function agentProfileDefaultsDestination(scope: 'global' | 'workspace', q
   return {
     path: '/settings/runtime-session',
     query: settingsQueryForDestination(
-      { section: 'runtime-session', view: 'session-behavior', scope },
+      { section: 'runtime-session', view: 'agent-profiles', scope },
       'runtime-session',
       query,
     ),
     hash: AGENT_PROFILE_DEFAULTS_HASH,
+  }
+}
+
+export function approvalModelSettingsDestination(scope: string = 'global', query: LocationQuery = {}) {
+  const resolvedScope = scope === 'workspace' ? 'workspace' : 'global'
+  return {
+    path: '/settings/models-providers',
+    query: settingsQueryForDestination(
+      { section: 'models-providers', view: 'default-models', scope: resolvedScope },
+      'models-providers',
+      query,
+    ),
+    hash: APPROVAL_MODEL_HASH,
+  }
+}
+
+export function shortcutsSettingsDestination(query: LocationQuery = {}) {
+  return {
+    path: '/settings/interface',
+    query: settingsQueryForDestination({ section: 'interface', view: 'conversation' }, 'interface', query),
+    hash: SHORTCUTS_SETTINGS_HASH,
   }
 }
 

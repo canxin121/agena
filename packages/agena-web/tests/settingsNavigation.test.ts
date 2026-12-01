@@ -33,29 +33,38 @@ describe('current plugin settings route contract', () => {
   })
 })
 
-test('sandbox switches are reachable in permissions with global and workspace scopes', () => {
+test('sandbox and saved approval links resolve inside unified access with editable scopes first', () => {
+  const pages = buildSettingsSubpages('permissions')
   expect(legacyPermissionAccessScope('sandbox', undefined)).toBe('global')
+  expect(legacyPermissionAccessScope('safeguards', undefined)).toBe('global')
   expect(legacyPermissionAccessScope('sandbox', 'workspace')).toBeUndefined()
   expect(legacyPermissionAccessScope('overview', 'global')).toBe('effective')
   expect(permissionAccessHash('sandbox')).toBe('#permission-sandbox')
+  expect(permissionAccessHash('safeguards')).toBe('#permission-sandbox')
+  expect(permissionAccessHash('saved-rules')).toBe('#permission-saved-rules')
+  expect(permissionAccessHash('rules')).toBe('#permission-saved-rules')
+  expect(resolveSettingsSubpage('sandbox', '', pages, 'access')).toBe('access')
+  expect(resolveSettingsSubpage('safeguards', '', pages, 'access')).toBe('access')
+  expect(resolveSettingsSubpage('saved-rules', '', pages, 'access')).toBe('access')
+  expect(resolveSettingsSubpage('rules', '', pages, 'access')).toBe('access')
   expect(
     settingsQueryForDestination({ section: 'permissions', view: 'access', scope: 'workspace' }, 'permissions', {}),
   ).toEqual({ view: 'access', scope: 'workspace' })
 })
 
-test('access is the default editor and old permission pages resolve without losing their scope', () => {
+test('access is the default editor and old permission pages resolve with editable scopes first', () => {
   const pages = buildSettingsSubpages('permissions')
   const ids = pages.map((page) => page.id)
-  expect(ids).toEqual(['profiles', 'assignments', 'access'])
+  expect(ids).toEqual(['access', 'profiles', 'assignments'])
   expect(SETTINGS_DEFAULT_SUBPAGE.permissions).toBe('access')
-  for (const oldView of ['filesystem', 'network', 'tools', 'sandbox', 'overview']) {
+  for (const oldView of ['filesystem', 'network', 'tools', 'sandbox', 'saved-rules', 'overview']) {
     expect(resolveSettingsSubpage(oldView, '', pages, 'access')).toBe('access')
     expect(resolveSettingsSubpage('', oldView, pages, 'access')).toBe('access')
     expect(buildSettingsScopes('permissions', oldView).map((scope) => scope.id)).toEqual([
-      'effective',
       'global',
       'workspace',
       'session',
+      'effective',
     ])
     expect(permissionSectionFromHash(permissionAccessHash(oldView))).toBe(oldView === 'overview' ? undefined : oldView)
   }
@@ -71,18 +80,17 @@ test('access is the default editor and old permission pages resolve without losi
 test('prompt library bookmarks open the dedicated editor with two editable scopes', () => {
   const pages = buildSettingsSubpages('runtime-session')
   expect(pages.map((page) => page.id)).toEqual([
-    'storage',
     'agent-profiles',
     'system-prompt',
     'prompt-library',
-    'acp-agents',
-    'client-versions',
     'session-behavior',
+    'acp-agents',
+    'storage',
   ])
   expect(buildSettingsScopes('runtime-session', 'acp-agents').map((scope) => scope.id)).toEqual(['global'])
-  expect(resolveSettingsSubpage('prompt-library', '', pages, 'session-behavior')).toBe('prompt-library')
-  expect(resolveSettingsSubpage('', 'prompt-library', pages, 'session-behavior')).toBe('prompt-library')
-  expect(resolveSettingsSubpage('prompt-layers', '', pages, 'session-behavior')).toBe('system-prompt')
+  expect(resolveSettingsSubpage('prompt-library', '', pages, 'agent-profiles')).toBe('prompt-library')
+  expect(resolveSettingsSubpage('', 'prompt-library', pages, 'agent-profiles')).toBe('prompt-library')
+  expect(resolveSettingsSubpage('prompt-layers', '', pages, 'agent-profiles')).toBe('system-prompt')
   expect(buildSettingsScopes('runtime-session', 'system-prompt').map((scope) => scope.id)).toEqual([
     'global',
     'workspace',
@@ -98,39 +106,64 @@ test('prompt library bookmarks open the dedicated editor with two editable scope
   ])
 })
 
-test('Session settings owns the model scopes and legacy model and default profile links', () => {
+test('consolidated pages absorb legacy subpages and redirect cleanly without secondary tabs', () => {
   const pages = buildSettingsSubpages('models-providers')
-  expect(pages.map((page) => page.id)).toEqual(['provider-studio', 'model-catalog'])
-  for (const view of ['model-settings', 'defaults', 'approval-model']) {
+  expect(pages.map((page) => page.id)).toEqual(['default-models', 'model-catalog'])
+  expect(SETTINGS_DEFAULT_SUBPAGE['models-providers']).toBe('default-models')
+  for (const view of ['model-settings', 'defaults', 'approval-model', 'provider-studio', 'client-versions']) {
     expect(movedSettingsPage('models-providers', view)).toEqual({
-      section: 'runtime-session',
-      view: 'session-behavior',
+      section: 'models-providers',
+      view: 'default-models',
     })
   }
-  expect(movedSettingsPage('models-providers', 'model-catalog')).toBeUndefined()
-  expect(movedSettingsPage('models-providers', 'provider-studio')).toBeUndefined()
-  expect(movedSettingsPage('runtime-session', 'agent-profiles')).toBeUndefined()
-  expect(movedSettingsPage('runtime-session', 'agent-profiles', '#default-agent-profiles')).toEqual({
-    section: 'runtime-session',
-    view: 'session-behavior',
+  expect(movedSettingsPage('runtime-session', 'client-versions')).toEqual({
+    section: 'models-providers',
+    view: 'default-models',
   })
+  expect(movedSettingsPage('models-providers', 'model-catalog')).toBeUndefined()
+  expect(movedSettingsPage('models-providers', 'default-models')).toBeUndefined()
+  expect(movedSettingsPage('runtime-session', 'agent-profiles')).toBeUndefined()
+  expect(movedSettingsPage('runtime-session', 'session-behavior')).toBeUndefined()
+  expect(movedSettingsPage('runtime-session', 'acp-agents')).toBeUndefined()
+  expect(movedSettingsPage('runtime-session', 'session-behavior', '#settings-default-agent-profiles')).toEqual({
+    section: 'runtime-session',
+    view: 'agent-profiles',
+  })
+  expect(movedSettingsPage('mcp-server', 'connection')).toEqual({
+    section: 'diagnostics',
+    view: 'runtime',
+  })
+  expect(buildSettingsScopes('models-providers', 'default-models').map((scope) => scope.id)).toEqual([
+    'global',
+    'workspace',
+    'session',
+    'effective',
+  ])
   const runtime = buildSettingsSubpages('runtime-session')
-  expect(resolveSettingsSubpage('compaction', '', runtime, 'session-behavior')).toBe('session-behavior')
-  expect(SETTINGS_DEFAULT_SUBPAGE['runtime-session']).toBe('session-behavior')
+  expect(resolveSettingsSubpage('compaction', '', runtime, 'agent-profiles')).toBe('session-behavior')
+  expect(resolveSettingsSubpage('session-behavior', '', runtime, 'agent-profiles')).toBe('session-behavior')
+  expect(resolveSettingsSubpage('acp-agents', '', runtime, 'agent-profiles')).toBe('acp-agents')
+  expect(SETTINGS_DEFAULT_SUBPAGE['runtime-session']).toBe('agent-profiles')
   expect(buildSettingsScopes('runtime-session', 'session-behavior').map((scope) => scope.id)).toEqual([
     'global',
     'workspace',
-    'effective',
+  ])
+  expect(buildSettingsScopes('runtime-session', 'agent-profiles').map((scope) => scope.id)).toEqual([
+    'global',
+    'workspace',
     'session',
   ])
 })
 
-test('Web conversation and notification bookmarks open Web preferences', () => {
+test('Chat & interaction and Appearance & terminal absorb notification, shortcut, and TUI bookmarks', () => {
   const pages = buildSettingsSubpages('interface')
-  expect(pages.map((page) => page.id)).toEqual(['tui', 'web-appearance'])
-  for (const view of ['conversation', 'notifications']) {
-    expect(resolveSettingsSubpage(view, '', pages, 'web-appearance')).toBe('web-appearance')
-  }
+  expect(pages.map((page) => page.id)).toEqual(['conversation', 'web-appearance'])
+  expect(SETTINGS_DEFAULT_SUBPAGE.interface).toBe('conversation')
+  expect(resolveSettingsSubpage('conversation', '', pages, 'conversation')).toBe('conversation')
+  expect(resolveSettingsSubpage('notifications', '', pages, 'conversation')).toBe('conversation')
+  expect(resolveSettingsSubpage('shortcuts', '', pages, 'conversation')).toBe('conversation')
+  expect(resolveSettingsSubpage('web-appearance', '', pages, 'conversation')).toBe('web-appearance')
+  expect(resolveSettingsSubpage('tui', '', pages, 'conversation')).toBe('web-appearance')
 })
 
 test('settings destinations preserve the explicit target and pane without carrying the retired chat query', () => {

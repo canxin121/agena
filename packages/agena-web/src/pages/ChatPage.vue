@@ -93,7 +93,14 @@ import {
   manageNativeAgentSession,
   useExternalAgentCatalog,
 } from '@/features/sessions/api/nativeAgentSessions'
-import { formatExternalAgentLabel, sessionStateIsBusy, type ExternalAgentCommand, type ExternalAgentOptions, type ExternalAgentSuggestion, type MessageFold } from '@/types/chat'
+import {
+  formatExternalAgentLabel,
+  sessionStateIsBusy,
+  type ExternalAgentCommand,
+  type ExternalAgentOptions,
+  type ExternalAgentSuggestion,
+  type MessageFold,
+} from '@/types/chat'
 import { isAcpSessionId, sessionApiPath } from '@/lib/acpSession'
 import { hasAcpViewBinding, recoverAcpView, updateAcpViewBindingTitle } from '@/lib/acpViewRecovery'
 import {
@@ -310,23 +317,19 @@ watch(
           const recovered = await tryRecoverExpiredAcpView(sid, () => current && isAcp.value)
           if (recovered || !current || !isAcp.value) return
         }
-        acpViewError.value = failure?.status === 404
-          ? t('chat.nativeAgent.viewExpired')
-          : failure instanceof Error ? failure.message : String(failure)
+        acpViewError.value =
+          failure?.status === 404
+            ? t('chat.nativeAgent.viewExpired')
+            : failure instanceof Error
+              ? failure.message
+              : String(failure)
       })
   },
   { immediate: true },
 )
 
 watch(
-  [
-    isAcp,
-    () => chat.selectedSessionId,
-    () => chat.selectedSession,
-    acpViewLoaded,
-    acpViewError,
-    acpViewRecovering,
-  ],
+  [isAcp, () => chat.selectedSessionId, () => chat.selectedSession, acpViewLoaded, acpViewError, acpViewRecovering],
   ([acp, sid, selected, loaded, err, recovering]) => {
     if (!acp || !sid || !isAcpSessionId(sid) || !loaded || selected || err || recovering) return
     if (sessionWasDeleted(sid)) return
@@ -338,14 +341,11 @@ watch(
   },
 )
 
-watch(
-  [isAcp, () => chat.selectedSessionId, () => chat.selectedSession?.title],
-  ([acp, sid, title]) => {
-    if (acp && sid && isAcpSessionId(sid) && title) {
-      updateAcpViewBindingTitle(sid, title)
-    }
-  },
-)
+watch([isAcp, () => chat.selectedSessionId, () => chat.selectedSession?.title], ([acp, sid, title]) => {
+  if (acp && sid && isAcpSessionId(sid) && title) {
+    updateAcpViewBindingTitle(sid, title)
+  }
+})
 
 const orphanDraft = ref('')
 const draft = computed<string>({
@@ -488,9 +488,10 @@ async function attachSkill(skillKey: string) {
   const sessionId = chat.selectedSessionId
   const directory = sessionDirectory.value
   const native = nativeSkills.value.find((item) => skillCatalogKey(item) === skillKey)
-  const managed = skillCatalogDirectory === directory && !skillCatalogLoading.value
-    ? skillCatalog.value.find((item) => skillCatalogKey(item) === skillKey)
-    : undefined
+  const managed =
+    skillCatalogDirectory === directory && !skillCatalogLoading.value
+      ? skillCatalog.value.find((item) => skillCatalogKey(item) === skillKey)
+      : undefined
   const skill = native ?? managed
   if (!skill) return
   if (attachedFiles.value.some((file) => skillReferenceKeyFromAttachment(file) === skillKey)) {
@@ -565,12 +566,7 @@ watch(
   () => [route.path, route.query, workspaceChatTabTitle.value, workspaceAcpTabTitle.value, bot.name.value] as const,
   ([path, _query, chatTitle, acpTitle, botName]) => {
     if (path !== '/chat' && path !== '/bot' && path !== '/acp') return
-    const nextTitle =
-      path === '/bot'
-        ? botName || String(t('bot.title'))
-        : path === '/acp'
-          ? acpTitle
-          : chatTitle
+    const nextTitle = path === '/bot' ? botName || String(t('bot.title')) : path === '/acp' ? acpTitle : chatTitle
     const scopedWindowId = String(workspacePane?.windowId.value || '').trim()
     if (scopedWindowId) {
       ui.setWorkspaceWindowTitle(scopedWindowId, nextTitle)
@@ -700,9 +696,10 @@ const chatCommands = useChatCommands({
     const label = externalAgentLabel.value
     if (!sessionId || !label) return null
     const preview = agentCommandPreview.value
-    const commands = previewCommandSessionId.value === sessionId && preview?.sessionId === sessionId
-      ? preview.commands
-      : chat.selectedSessionExecution?.external_agent_commands ?? []
+    const commands =
+      previewCommandSessionId.value === sessionId && preview?.sessionId === sessionId
+        ? preview.commands
+        : (chat.selectedSessionExecution?.external_agent_commands ?? [])
     return { sessionId, label, commands }
   }),
   onSend: send,
@@ -736,13 +733,15 @@ watch([previewCommandSessionId, commandOpen], ([sessionId, open], _previous, onC
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ preview: true }),
     signal: controller.signal,
-  }).then((options) => {
-    if (!controller.signal.aborted) {
-      agentCommandPreview.value = { sessionId, commands: options.preview_commands ?? [] }
-    }
-  }).catch(() => {
-    // The native session publishes its own catalog once opened.
   })
+    .then((options) => {
+      if (!controller.signal.aborted) {
+        agentCommandPreview.value = { sessionId, commands: options.preview_commands ?? [] }
+      }
+    })
+    .catch(() => {
+      // The native session publishes its own catalog once opened.
+    })
 })
 
 const promptHistory = useComposerPromptHistory()
@@ -1393,8 +1392,16 @@ function handleDraftKeydown(e: KeyboardEvent) {
   }
   if (handleComposerWordKeydown(e)) return
   if (handleComposerCursorKeydown(e)) return
-  if (e.key === 'Enter' && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
-    && !commandOpen.value && !isImeComposing(e) && canSteerExternalAgent.value) {
+  if (
+    e.key === 'Enter' &&
+    e.altKey &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    !e.shiftKey &&
+    !commandOpen.value &&
+    !isImeComposing(e) &&
+    canSteerExternalAgent.value
+  ) {
     e.preventDefault()
     void steerExternalAgent()
     return
@@ -1733,7 +1740,11 @@ const acpCompactSubmitting = ref(false)
 const compactBeforeNextSend = ref(false)
 const staleCacheClockMs = ref(Date.now())
 let staleCacheTimer: number | null =
-  typeof window !== 'undefined' ? window.setInterval(() => { staleCacheClockMs.value = Date.now() }, 60_000) : null
+  typeof window !== 'undefined'
+    ? window.setInterval(() => {
+        staleCacheClockMs.value = Date.now()
+      }, 60_000)
+    : null
 
 const sessionHasCompletedTurn = computed(() => hasCompletedAssistantTurn(chat.messages))
 
@@ -1756,9 +1767,7 @@ const canCompactSession = computed(() => {
 })
 
 const hasInFlightExternalCompaction = computed(() =>
-  (chat.selectedSessionExecution?.external_agent_details?.compactions ?? []).some((item) =>
-    isRunInFlight(item.status),
-  ),
+  (chat.selectedSessionExecution?.external_agent_details?.compactions ?? []).some((item) => isRunInFlight(item.status)),
 )
 
 const compactingSession = computed(
@@ -1868,11 +1877,7 @@ async function handleRevertFromMessageGuarded(messageId: string, mode: 'fork' | 
   if (effectiveInPlace) {
     const idx = chat.messages.findIndex((entry) => String(entry.info.id) === String(messageId))
     const discardedTurns =
-      idx >= 0
-        ? chat.messages
-            .slice(idx + 1)
-            .filter((entry) => String(entry.info.role || '') === 'user').length
-        : 0
+      idx >= 0 ? chat.messages.slice(idx + 1).filter((entry) => String(entry.info.role || '') === 'user').length : 0
     const isExt = Boolean(externalAgentLabel.value)
     const exactContext = sessionUsage.value?.tokensValue ?? null
     const estimatedTokens = isExt && !exactContext ? estimateTranscriptTokens(chat.messages) : null
@@ -1945,8 +1950,7 @@ async function guardAcpOptionChange(change: {
 
 async function updateAcpDirectoriesGuarded(directories: string[]): Promise<string[]> {
   const current = acpSessionStatus.additionalDirectories.value
-  const normalize = (list: readonly string[]) =>
-    [...new Set(list.map((item) => item.trim()).filter(Boolean))].sort()
+  const normalize = (list: readonly string[]) => [...new Set(list.map((item) => item.trim()).filter(Boolean))].sort()
   const prevNorm = normalize(current)
   const nextNorm = normalize(directories)
   if (prevNorm.length === nextNorm.length && prevNorm.every((item, index) => item === nextNorm[index])) {
@@ -2035,39 +2039,56 @@ watch(
   },
 )
 
-const canSteerExternalAgent = computed(() => Boolean(externalAgentLabel.value)
-  && showComposerStopAction.value && Boolean(draft.value.trim())
-  && attachedFiles.value.length === 0 && pendingAttachments.value.length === 0 && !sending.value)
+const canSteerExternalAgent = computed(
+  () =>
+    Boolean(externalAgentLabel.value) &&
+    showComposerStopAction.value &&
+    Boolean(draft.value.trim()) &&
+    attachedFiles.value.length === 0 &&
+    pendingAttachments.value.length === 0 &&
+    !sending.value,
+)
 
 const externalAgentSuggestions = computed(
   () => chat.selectedSessionExecution?.external_agent_details?.suggestions ?? [],
 )
 
-const canFillExternalAgentSuggestion = computed(() =>
-  Boolean(externalAgentLabel.value) && !acpSessionStatus.isReadOnly.value && bot.ownsConversation() && !sending.value
-  && !draft.value && attachedFiles.value.length === 0 && pendingAttachments.value.length === 0,
+const canFillExternalAgentSuggestion = computed(
+  () =>
+    Boolean(externalAgentLabel.value) &&
+    !acpSessionStatus.isReadOnly.value &&
+    bot.ownsConversation() &&
+    !sending.value &&
+    !draft.value &&
+    attachedFiles.value.length === 0 &&
+    pendingAttachments.value.length === 0,
 )
 
 async function fillExternalAgentSuggestion(suggestion: ExternalAgentSuggestion) {
   const sid = chat.selectedSessionId
-  if (!canFillExternalAgentSuggestion.value ||
-    !chat.selectedSessionExecution?.external_agent_details?.suggestions?.includes(suggestion)) return
-  const document: JsonValue[] = suggestion.prompt.map((block) => block.type === 'text'
-    ? block
-    : {
-        type: 'activity',
-        activity: {
-          id: globalThis.crypto.randomUUID(),
-          payload: {
-            activity_type: 'resource',
-            kind: 'url',
-            reference: { reference_type: 'url', url: block.uri },
-            name: block.name,
-            ...(block.mimeType === undefined ? {} : { media_type: block.mimeType }),
-            ...(block.size === undefined ? {} : { size_bytes: block.size }),
+  if (
+    !canFillExternalAgentSuggestion.value ||
+    !chat.selectedSessionExecution?.external_agent_details?.suggestions?.includes(suggestion)
+  )
+    return
+  const document: JsonValue[] = suggestion.prompt.map((block) =>
+    block.type === 'text'
+      ? block
+      : {
+          type: 'activity',
+          activity: {
+            id: globalThis.crypto.randomUUID(),
+            payload: {
+              activity_type: 'resource',
+              kind: 'url',
+              reference: { reference_type: 'url', url: block.uri },
+              name: block.name,
+              ...(block.mimeType === undefined ? {} : { media_type: block.mimeType }),
+              ...(block.size === undefined ? {} : { size_bytes: block.size }),
+            },
           },
         },
-      })
+  )
   const { text, segments, files } = queuedEditorState(document)
   draft.value = text
   attachedFiles.value = files
@@ -2534,7 +2555,7 @@ async function executeBuiltInCommand(command: BuiltInCommand, rawArgs = ''): Pro
       else toasts.push('error', t('chat.toasts.sessionRequiredForCommand', { command: 'timeline' }))
       return
     case 'settings':
-      await router.push('/settings/interface')
+      await router.push('/settings')
       return
     case 'model':
       await modelSelection.toggleComposerPicker('model')
@@ -2901,7 +2922,9 @@ async function sendReady(sid: string | null) {
         matchedCommand?.command.kind === 'builtin' &&
         matchedCommand.command.action === 'plan' &&
         matchedCommand.args.trim()
-          ? commands.value.find((candidate) => candidate.kind === 'external' && candidate.name.toLowerCase() === 'agent:plan')
+          ? commands.value.find(
+              (candidate) => candidate.kind === 'external' && candidate.name.toLowerCase() === 'agent:plan',
+            )
           : null
       if (externalPlanCommand) {
         const qualified = `/${externalPlanCommand.name} ${matchedCommand!.args.trim()}`
@@ -2943,21 +2966,26 @@ async function sendReady(sid: string | null) {
 
   if (!bot.canSendConversation() || !sid || chat.selectedSessionId !== sid) return
 
-  if (!externalAgentLabel.value && (!modelSelection.selectedProviderId.value || !modelSelection.selectedModelId.value)) {
+  if (
+    !externalAgentLabel.value &&
+    (!modelSelection.selectedProviderId.value || !modelSelection.selectedModelId.value)
+  ) {
     toasts.push('error', t('chat.toasts.selectModelBeforeSending'))
     return
   }
 
-  const runCfg = externalAgentLabel.value ? {} : deriveSendRunConfig({
-    selectedProviderId: modelSelection.selectedProviderId.value,
-    selectedAdapterId: modelSelection.selectedAdapterId.value,
-    selectedModelId: modelSelection.selectedModelId.value,
-    selectedThinkingMode: modelSelection.selectedThinkingMode.value,
-    selectedSpeedMode: modelSelection.selectedSpeedMode.value,
-    modelSource: modelSelection.modelSource.value,
-    thinkingModeSource: modelSelection.thinkingModeSource.value,
-    speedModeSource: modelSelection.speedModeSource.value,
-  })
+  const runCfg = externalAgentLabel.value
+    ? {}
+    : deriveSendRunConfig({
+        selectedProviderId: modelSelection.selectedProviderId.value,
+        selectedAdapterId: modelSelection.selectedAdapterId.value,
+        selectedModelId: modelSelection.selectedModelId.value,
+        selectedThinkingMode: modelSelection.selectedThinkingMode.value,
+        selectedSpeedMode: modelSelection.selectedSpeedMode.value,
+        modelSource: modelSelection.modelSource.value,
+        thinkingModeSource: modelSelection.thinkingModeSource.value,
+        speedModeSource: modelSelection.speedModeSource.value,
+      })
 
   // UX: if the editor is expanded, collapse it on send.
   if (editorFullscreen.value && !editorClosing.value) {
@@ -2971,7 +2999,11 @@ async function sendReady(sid: string | null) {
     outgoingSegments.some((part) => part.type === 'text' && part.text.trim()) || !text
       ? outgoingSegments
       : [{ type: 'text', text }, ...outgoingSegments]
-  const composed = composeOutgoingText(messageSegments, filesSnapshot, String(t('chat.messageItem.fileFallback')).trim())
+  const composed = composeOutgoingText(
+    messageSegments,
+    filesSnapshot,
+    String(t('chat.messageItem.fileFallback')).trim(),
+  )
 
   // Remove only the submitted draft and files. A newer edit or attachment
   // staged while this send was preparing belongs to the next message.
@@ -3538,7 +3570,9 @@ onBeforeUnmount(() => {
 <template>
   <div class="flex h-full min-h-0 flex-col">
     <AcpWelcome
-      v-if="isAcp && (!isAcpSessionId(chat.selectedSessionId) || acpViewRecovering || acpViewError || !chat.selectedSession)"
+      v-if="
+        isAcp && (!isAcpSessionId(chat.selectedSessionId) || acpViewRecovering || acpViewError || !chat.selectedSession)
+      "
       :loading="acpViewRecovering || (isAcpSessionId(chat.selectedSessionId) && !acpViewError && !acpViewLoaded)"
       :error="acpViewRecovering ? '' : acpViewError || (acpViewLoaded ? String(t('chat.nativeAgent.viewExpired')) : '')"
       @open-sidebar="openAcpSidebar"

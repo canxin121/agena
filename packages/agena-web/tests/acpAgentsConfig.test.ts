@@ -86,10 +86,7 @@ describe('acpAgentsConfig helpers', () => {
 
   test('validates custom agent drafts before saving', () => {
     const draft = blankCustomAcpAgentDraft()
-    expect(validateAcpAgentDraft(draft, [], true).map((e) => e.code)).toEqual([
-      'invalid_id',
-      'missing_command',
-    ])
+    expect(validateAcpAgentDraft(draft, [], true).map((e) => e.code)).toEqual(['invalid_id', 'missing_command'])
 
     draft.id = 'claude-code'
     draft.command = 'custom-claude'
@@ -113,10 +110,10 @@ describe('acpAgentsConfig helpers', () => {
     expect(validateAcpAgentDraft(draft, [], true)).toEqual([])
   })
 
-  test('settings navigation exposes ACP agents under Extensions & connections', () => {
+  test('settings navigation exposes External agents as its own direct page under Models & agents', () => {
     const categories = buildSettingsNavigationCategories()
-    const extensions = categories.find((cat) => cat.id === 'extensions')
-    expect(extensions?.children?.some((task) => task.id === 'acp-agents' && task.view === 'acp-agents')).toBe(true)
+    const aiSession = categories.find((cat) => cat.id === 'ai-session')
+    expect(aiSession?.children?.some((task) => task.id === 'acp-agents' && task.view === 'acp-agents')).toBe(true)
 
     const rows = buildSettingsSidebarGroups({
       query: 'codex',
@@ -124,6 +121,6 @@ describe('acpAgentsConfig helpers', () => {
       activeTab: 'interface',
       activeView: 'web-appearance',
     }).flatMap((group) => group.items)
-    expect(rows.some((row) => row.key === 'extensions/acp-agents' && row.view === 'acp-agents')).toBe(true)
+    expect(rows.some((row) => row.key === 'ai-session/acp-agents' && row.view === 'acp-agents')).toBe(true)
   })
 })

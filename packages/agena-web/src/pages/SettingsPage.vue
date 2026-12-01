@@ -11,6 +11,8 @@ import {
   RiChat3Line,
   RiListCheck2,
   RiToolsLine,
+  RiShieldCheckLine,
+  RiKeyboardLine,
 } from '@remixicon/vue'
 
 import { useSettingsStore, type Settings } from '../stores/settings'
@@ -24,13 +26,17 @@ import SettingsCard from '@/components/settings/SettingsCard.vue'
 import SettingsRow from '@/components/settings/SettingsRow.vue'
 import SettingsToggle from '@/components/settings/SettingsToggle.vue'
 import BrowserNotificationsPanel from '@/components/settings/BrowserNotificationsPanel.vue'
+import KeyboardShortcutEditor from '@/components/KeyboardShortcutEditor.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import IconButton from '@/components/ui/IconButton.vue'
 import OptionPicker from '@/components/ui/OptionPicker.vue'
 import SettingsSidebar from '@/components/settings/sidebar/SettingsSidebar.vue'
 import {
   AGENT_PROFILE_DEFAULTS_HASH,
+  APPROVAL_MODEL_HASH,
+  MCP_SERVER_HASH,
   PROMPT_LIBRARY_HASH,
+  SHORTCUTS_SETTINGS_HASH,
   isAgentProfileDefaultsHash,
   movedSettingsPage,
   settingsQueryForDestination,
@@ -65,9 +71,17 @@ import {
 import WorkspacePageSidebar from '@/layout/WorkspacePageSidebar.vue'
 import { localStorageKeys } from '@/lib/persistence/storageKeys'
 import { apiJson } from '@/lib/api'
+import {
+  CACHE_BUST_THRESHOLD_PRESETS,
+  setCacheBustGuardPrefs,
+  useCacheBustGuardPrefs,
+  type CacheBustGuardPolicy,
+} from '@/lib/cacheBustGuard'
+import { formatUsageCount } from '@/lib/usageFormatting'
 import { buildLocalePickerOptions } from '@/pages/loginLocaleOptions'
 import { useWorkspacePaneContext } from '@/app/workspace/workspacePaneContext'
 import { usePaneVisibility } from '@/composables/usePaneVisibility'
+import { buildShortcutActionLabels } from '@/app/runtime/keyboardShortcutLabels'
 import {
   BUILTIN_CHAT_ACTIVITY_KINDS,
   normalizeChatActivityKindCatalog,
@@ -85,7 +99,6 @@ const PermissionsWorkbenchPanel = defineAsyncComponent(
 const PluginsToolsPanel = defineAsyncComponent(() => import('@/components/settings/PluginsToolsPanel.vue'))
 const SkillsPanel = defineAsyncComponent(() => import('@/components/settings/SkillsPanel.vue'))
 const McpConnectionsPanel = defineAsyncComponent(() => import('@/components/settings/McpConnectionsPanel.vue'))
-const McpServerControlPanel = defineAsyncComponent(() => import('@/components/settings/McpServerControlPanel.vue'))
 const RuntimeSessionPanel = defineAsyncComponent(() => import('@/components/settings/RuntimeSessionPanel.vue'))
 const SessionStoragePanel = defineAsyncComponent(() => import('@/components/settings/SessionStoragePanel.vue'))
 const InterfaceSettingsPanel = defineAsyncComponent(() => import('@/components/settings/InterfaceSettingsPanel.vue'))
@@ -104,9 +117,10 @@ const { t, te } = useI18n()
 
 const SETTINGS_LAST_SECTION_KEY = localStorageKeys.settings.lastRoute
 
-const DEFAULT_SECTION: SettingsTab = 'interface'
+const DEFAULT_SECTION: SettingsTab = 'models-providers'
 
 const interfacePages = computed(() => buildSettingsSubpages('interface'))
+const runtimeSessionPages = computed(() => buildSettingsSubpages('runtime-session'))
 
 function readInitialSection(): SettingsTab {
   const routeSection = settingsTabFromRouteValue(route.params.section)
@@ -142,10 +156,12 @@ const activeView = computed(() => {
 // Every scoped page resolves the same configuration layers; its workbench owns
 // the visible selector while the route keeps the choice shareable.
 const activeScopes = computed(() => buildSettingsScopes(activeSection.value, activeView.value))
-// Runtime settings pages with distinct scope choices remember those choices independently.
+// Pages with distinct scope choices remember those choices independently.
 const scopeStorageKey = computed(() =>
   settingsScopeStorageKey(
-    ['session-behavior', 'prompt-library', 'system-prompt'].includes(activeView.value)
+    ['default-models', 'session-behavior', 'agent-profiles', 'prompt-library', 'system-prompt'].includes(
+      activeView.value,
+    )
       ? `${activeSection.value}.${activeView.value}`
       : activeSection.value,
   ),
@@ -156,9 +172,8 @@ const activeScope = computed(() => {
     if (legacyScope) return legacyScope
   }
   if (
-    activeView.value === 'session-behavior' &&
-    (requestedView.value === 'compaction' ||
-      (requestedView.value === 'agent-profiles' && isAgentProfileDefaultsHash(route.hash)))
+    (activeView.value === 'session-behavior' && requestedView.value === 'compaction') ||
+    (activeView.value === 'agent-profiles' && isAgentProfileDefaultsHash(route.hash))
   ) {
     return route.query.scope === 'workspace' ? 'workspace' : 'global'
   }
@@ -190,11 +205,38 @@ watch(
 
 function legacyViewAnchor(): string {
   if (activeSection.value === 'permissions') return permissionAccessHash(requestedView.value)
-  if (activeSection.value === 'interface' && ['conversation', 'notifications'].includes(requestedView.value))
-    return '#settings-' + requestedView.value
-  if (activeView.value === 'session-behavior') {
-    if (requestedView.value === 'compaction') return '#settings-context-management'
-    if (requestedView.value === 'approval-model' && activeScope.value !== 'session') return '#settings-approval-model'
+  if (activeSection.value === 'models-providers' && activeView.value === 'default-models') {
+    if (requestedView.value === 'provider-studio') return '#settings-providers'
+    if (requestedView.value === 'client-versions') return '#settings-client-versions'
+    if (requestedView.value === 'approval-model' && activeScope.value !== 'session') return APPROVAL_MODEL_HASH
+  }
+  if (
+    activeSection.value === 'runtime-session' &&
+    activeView.value === 'session-behavior' &&
+    requestedView.value === 'compaction'
+  ) {
+    return '#settings-context-management'
+  }
+  if (activeSection.value === 'interface' && activeView.value === 'conversation') {
+    if (requestedView.value === 'notifications') return '#settings-notifications'
+    if (requestedView.value === 'shortcuts') return SHORTCUTS_SETTINGS_HASH
+  }
+  if (activeSection.value === 'interface' && activeView.value === 'web-appearance' && requestedView.value === 'tui') {
+    return '#settings-tui'
+  }
+  if (
+    activeSection.value === 'diagnostics' &&
+    activeView.value === 'memories' &&
+    requestedView.value === 'memory-settings'
+  ) {
+    return '#settings-memory-settings'
+  }
+  if (
+    activeSection.value === 'diagnostics' &&
+    activeView.value === 'runtime' &&
+    requestedSection.value === 'mcp-server'
+  ) {
+    return MCP_SERVER_HASH
   }
   return ''
 }
@@ -226,7 +268,7 @@ watch(
     const hash =
       activeView.value === 'prompt-library' && route.hash === PROMPT_LIBRARY_HASH
         ? ''
-        : activeView.value === 'session-behavior' && isAgentProfileDefaultsHash(route.hash)
+        : activeView.value === 'agent-profiles' && isAgentProfileDefaultsHash(route.hash)
           ? AGENT_PROFILE_DEFAULTS_HASH
           : route.hash || legacyViewAnchor()
     if (
@@ -248,19 +290,19 @@ watch(
   { immediate: true },
 )
 const runtimeSessionPanel = ref<{ refresh: () => Promise<void> } | null>(null)
+const sessionStoragePanel = ref<{ refresh: () => Promise<void> } | null>(null)
 const diagnosticsPanel = ref<{ refresh: () => Promise<void> } | null>(null)
 const interfacePanel = ref<{ refresh: () => Promise<void> } | null>(null)
 const pluginsToolsPanel = ref<{ refresh: () => Promise<void> } | null>(null)
 const skillsPanel = ref<{ refresh: () => Promise<void> } | null>(null)
 const mcpConnectionsPanel = ref<{ refresh: () => Promise<void> } | null>(null)
-const mcpServerPanel = ref<{ refresh: () => Promise<void> } | null>(null)
 const modelsProvidersPanel = ref<{ refresh: () => Promise<void> } | null>(null)
 const permissionsPanel = ref<{ refresh: () => Promise<void> } | null>(null)
 
 function goToSettingsDestination(destination: SettingsSidebarDestination) {
   const path = settingsPathForTab(destination.section)
   const query = settingsQueryForDestination(destination, activeSection.value, route.query)
-  void router.push({ path, query })
+  void router.push({ path, query, hash: destination.hash || '' })
   if (ui.isCompactLayout) ui.setSessionSwitcherOpen(false)
 }
 
@@ -274,17 +316,17 @@ async function refreshSettingsSidebar() {
     await skillsPanel.value?.refresh()
   } else if (activeSection.value === 'mcp-connections') {
     await mcpConnectionsPanel.value?.refresh()
-  } else if (activeSection.value === 'mcp-server') {
-    await mcpServerPanel.value?.refresh()
   } else if (activeSection.value === 'models-providers') {
     await modelsProvidersPanel.value?.refresh()
   } else if (activeSection.value === 'permissions') {
     await permissionsPanel.value?.refresh()
+  } else if (activeSection.value === 'runtime-session' && activeView.value === 'storage') {
+    await sessionStoragePanel.value?.refresh()
   } else if (activeSection.value === 'runtime-session') {
     await runtimeSessionPanel.value?.refresh()
   } else if (activeSection.value === 'diagnostics') {
     await diagnosticsPanel.value?.refresh()
-  } else if (activeView.value === 'tui') {
+  } else if (activeSection.value === 'interface' && activeView.value === 'web-appearance') {
     await interfacePanel.value?.refresh()
   } else if (needsChatToolCatalog.value) await loadChatToolCatalog()
   await settings.refresh()
@@ -327,8 +369,6 @@ watch(
   (path) => {
     const fullPath = String(path || '')
     if (!fullPath.startsWith('/settings')) return
-    // Keep the previous behavior of opening the settings sidebar when arriving
-    // on the page in a non-compact layout.
     if (ui.isCompactLayout) return
     ui.setSidebarOpen(true, { preserveWidth: true })
   },
@@ -371,11 +411,9 @@ function makeSetting<K extends keyof Settings>(key: K, fallback: NonNullable<Set
   return computed<NonNullable<Settings[K]>>({
     get() {
       const v = settings.data?.[key]
-      // IMPORTANT: Only return the value without mutation side effects.
       return (v ?? fallback) as NonNullable<Settings[K]>
     },
     set(value: NonNullable<Settings[K]>) {
-      // Direct store update without forcing a recursive re-compute of this same getter.
       void settings.save({ [key]: value } as Pick<Settings, K>)
     },
   })
@@ -400,6 +438,7 @@ const uiLocale = computed<AppLocale>({
 })
 
 const localePickerOptions = computed(() => buildLocalePickerOptions((key) => String(t(key))))
+const shortcutLabels = computed(() => buildShortcutActionLabels(t))
 
 const themeVariantPickerOptions = computed(() => [
   { value: 'light', label: String(t('settings.appearance.theme.options.light')) },
@@ -422,9 +461,6 @@ const monoFontPickerOptions = computed(() => [
 const showChatTimestamps = makeSetting('showChatTimestamps', true)
 const showReasoningTraces = makeSetting('showReasoningTraces', true)
 
-// The stored value wins, but before the user ever touches the switch the
-// effective default is device-based (desktop on, mobile off), so the checkbox
-// shows the mode the transcript is actually running.
 const chatTranscriptVim = computed<boolean>({
   get() {
     return resolveTranscriptVimEnabled(settings.data?.chatTranscriptVim, ui.isMobileDevice)
@@ -435,6 +471,43 @@ const chatTranscriptVim = computed<boolean>({
 })
 
 const chatActivityAutoCollapseOnIdle = makeSetting('chatActivityAutoCollapseOnIdle', true)
+
+const cacheGuardPrefs = useCacheBustGuardPrefs()
+const cacheGuardPolicyOptions = computed(() => [
+  {
+    value: 'ask',
+    label: String(t('chat.cacheGuard.settings.policyAsk')),
+    description: String(t('chat.cacheGuard.settings.policyAskDesc')),
+  },
+  {
+    value: 'compact_first',
+    label: String(t('chat.cacheGuard.settings.policyCompactFirst')),
+    description: String(t('chat.cacheGuard.settings.policyCompactFirstDesc')),
+  },
+  {
+    value: 'apply_directly',
+    label: String(t('chat.cacheGuard.settings.policyApplyDirectly')),
+    description: String(t('chat.cacheGuard.settings.policyApplyDirectlyDesc')),
+  },
+])
+const cacheGuardThresholdOptions = computed(() =>
+  CACHE_BUST_THRESHOLD_PRESETS.map((tokens) => ({
+    value: String(tokens),
+    label: `${formatUsageCount(tokens)} tokens`,
+    description: tokens === 50_000 ? String(t('chat.cacheGuard.settings.thresholdRecommended')) : undefined,
+  })),
+)
+function updateCacheGuardPolicy(value: string) {
+  if (value === 'ask' || value === 'compact_first' || value === 'apply_directly') {
+    setCacheBustGuardPrefs({ policy: value as CacheBustGuardPolicy })
+  }
+}
+function updateCacheGuardThreshold(value: string) {
+  const num = Number(value)
+  if (Number.isFinite(num) && num > 0) {
+    setCacheBustGuardPrefs({ thresholdTokens: num })
+  }
+}
 
 const transcriptActivityDefaultExpanded = computed({
   get: () => transcriptPreferences.activityDefaultExpanded,
@@ -483,9 +556,7 @@ const toolCatalogError = ref('')
 const toolCatalogQuery = ref('')
 let toolCatalogLoaded = false
 let toolCatalogController: AbortController | undefined
-const needsChatToolCatalog = computed(
-  () => activeSection.value === 'interface' && activeView.value === 'web-appearance',
-)
+const needsChatToolCatalog = computed(() => activeSection.value === 'interface' && activeView.value === 'conversation')
 
 async function loadChatToolCatalog() {
   if (!visible.value || !needsChatToolCatalog.value || toolCatalogLoading.value) return
@@ -541,8 +612,6 @@ function activityKindDescription(item: ChatActivityKindCatalogItem): string {
   return item.id
 }
 
-/// Runtime tool summaries arrive with UI-only manifest translations; the
-/// permission editor shows the client language and falls back to English.
 function localizedToolSummary(item: ToolCatalogItem): string {
   const locale = normalizeAppLocale(i18n.global.locale.value)
   const translations = item.summary_translations || {}
@@ -641,7 +710,7 @@ const dirtyHint = computed(
             {{ dirtyHint }}
           </div>
 
-          <!-- Browser preferences and server-backed TUI preferences each have their own scope. -->
+          <!-- Interface & experience: Chat & interaction, Appearance & terminal -->
           <SettingsSectionWorkbench
             v-if="activeSection === 'interface'"
             section="interface"
@@ -650,10 +719,14 @@ const dirtyHint = computed(
             :default-page="SETTINGS_DEFAULT_SUBPAGE.interface"
             v-slot="{ activePage }"
           >
-            <InterfaceSettingsPanel v-if="activePage === 'tui'" ref="interfacePanel" />
-            <div v-else class="settings-columns">
-              <div class="settings-stack">
-                <SettingsCard :title="t('settings.appearance.theme.label')" :icon="RiPaletteLine">
+            <!-- Appearance & terminal (Web + TUI) -->
+            <div v-if="activePage === 'web-appearance'" class="settings-stack">
+              <div class="settings-columns">
+                <SettingsCard
+                  :title="t('settings.appearance.theme.label')"
+                  :description="$st('Saved in this browser.')"
+                  :icon="RiPaletteLine"
+                >
                   <SettingsRow
                     :title="t('settings.appearance.language.label')"
                     :description="t('settings.appearance.language.help')"
@@ -682,71 +755,98 @@ const dirtyHint = computed(
                     />
                   </SettingsRow>
                 </SettingsCard>
-                <SettingsCard :title="t('settings.appearance.fonts.label')" :icon="RiFontSize">
-                  <div class="settings-control-grid">
-                    <div class="min-w-0 space-y-1">
-                      <div class="text-xs font-medium text-muted-foreground">
-                        {{ t('settings.appearance.fonts.ui') }}
+                <div class="settings-stack">
+                  <SettingsCard :title="t('settings.appearance.fonts.label')" :icon="RiFontSize">
+                    <div class="settings-control-grid">
+                      <div class="min-w-0 space-y-1">
+                        <div class="text-xs font-medium text-muted-foreground">
+                          {{ t('settings.appearance.fonts.ui') }}
+                        </div>
+                        <OptionPicker
+                          v-model="uiFont"
+                          :options="uiFontPickerOptions"
+                          :title="t('settings.appearance.fonts.ui')"
+                          :search-placeholder="t('settings.appearance.fonts.search')"
+                          :include-empty="false"
+                        />
                       </div>
-                      <OptionPicker
-                        v-model="uiFont"
-                        :options="uiFontPickerOptions"
-                        :title="t('settings.appearance.fonts.ui')"
-                        :search-placeholder="t('settings.appearance.fonts.search')"
-                        :include-empty="false"
-                      />
-                    </div>
-                    <div class="min-w-0 space-y-1">
-                      <div class="text-xs font-medium text-muted-foreground">
-                        {{ t('settings.appearance.fonts.mono') }}
+                      <div class="min-w-0 space-y-1">
+                        <div class="text-xs font-medium text-muted-foreground">
+                          {{ t('settings.appearance.fonts.mono') }}
+                        </div>
+                        <OptionPicker
+                          v-model="monoFont"
+                          :options="monoFontPickerOptions"
+                          :title="t('settings.appearance.fonts.mono')"
+                          :search-placeholder="t('settings.appearance.fonts.search')"
+                          :include-empty="false"
+                        />
                       </div>
-                      <OptionPicker
-                        v-model="monoFont"
-                        :options="monoFontPickerOptions"
-                        :title="t('settings.appearance.fonts.mono')"
-                        :search-placeholder="t('settings.appearance.fonts.search')"
-                        :include-empty="false"
-                      />
                     </div>
-                  </div>
-                </SettingsCard>
-                <SettingsCard :title="t('settings.appearance.sizing.label')" :icon="RiLayoutLine">
-                  <div class="settings-control-grid">
-                    <label class="grid min-w-0 gap-1 text-xs font-medium text-muted-foreground">
-                      {{ t('settings.appearance.sizing.fontSize') }}
-                      <input v-model.number="fontSize" type="number" min="70" max="140" class="settings-number-input" />
-                    </label>
-                    <label class="grid min-w-0 gap-1 text-xs font-medium text-muted-foreground">
-                      {{ t('settings.appearance.sizing.padding') }}
-                      <input v-model.number="padding" type="number" min="70" max="140" class="settings-number-input" />
-                    </label>
-                    <label class="grid min-w-0 gap-1 text-xs font-medium text-muted-foreground">
-                      {{ t('settings.appearance.sizing.cornerRadius') }}
-                      <input
-                        v-model.number="cornerRadius"
-                        type="number"
-                        min="0"
-                        max="28"
-                        class="settings-number-input"
-                      />
-                    </label>
-                    <label class="grid min-w-0 gap-1 text-xs font-medium text-muted-foreground">
-                      {{ t('settings.appearance.sizing.inputBarOffset') }}
-                      <input
-                        v-model.number="inputBarOffset"
-                        type="number"
-                        min="-40"
-                        max="80"
-                        class="settings-number-input"
-                      />
-                    </label>
-                  </div>
-                </SettingsCard>
+                  </SettingsCard>
+                  <SettingsCard :title="t('settings.appearance.sizing.label')" :icon="RiLayoutLine">
+                    <div class="settings-control-grid">
+                      <label class="grid min-w-0 gap-1 text-xs font-medium text-muted-foreground">
+                        {{ t('settings.appearance.sizing.fontSize') }}
+                        <input
+                          v-model.number="fontSize"
+                          type="number"
+                          min="70"
+                          max="140"
+                          class="settings-number-input"
+                        />
+                      </label>
+                      <label class="grid min-w-0 gap-1 text-xs font-medium text-muted-foreground">
+                        {{ t('settings.appearance.sizing.padding') }}
+                        <input
+                          v-model.number="padding"
+                          type="number"
+                          min="70"
+                          max="140"
+                          class="settings-number-input"
+                        />
+                      </label>
+                      <label class="grid min-w-0 gap-1 text-xs font-medium text-muted-foreground">
+                        {{ t('settings.appearance.sizing.cornerRadius') }}
+                        <input
+                          v-model.number="cornerRadius"
+                          type="number"
+                          min="0"
+                          max="28"
+                          class="settings-number-input"
+                        />
+                      </label>
+                      <label class="grid min-w-0 gap-1 text-xs font-medium text-muted-foreground">
+                        {{ t('settings.appearance.sizing.inputBarOffset') }}
+                        <input
+                          v-model.number="inputBarOffset"
+                          type="number"
+                          min="-40"
+                          max="80"
+                          class="settings-number-input"
+                        />
+                      </label>
+                    </div>
+                  </SettingsCard>
+                </div>
               </div>
+
+              <section id="settings-tui" class="scroll-mt-14 space-y-2">
+                <div class="flex items-baseline justify-between gap-2 px-0.5">
+                  <h2 class="text-sm font-semibold tracking-tight">{{ $st('Terminal TUI') }}</h2>
+                  <span class="text-xs text-muted-foreground">{{ $st('Synced with server configuration.') }}</span>
+                </div>
+                <InterfaceSettingsPanel ref="interfacePanel" />
+              </section>
+            </div>
+
+            <!-- Chat & interaction (display, cache guard, notifications, shortcuts, activity) -->
+            <div v-else class="settings-columns">
               <div class="settings-stack">
                 <SettingsCard
                   id="settings-conversation"
                   :title="t('settings.appearance.chat.label')"
+                  :description="$st('Saved in this browser.')"
                   :icon="RiChat3Line"
                 >
                   <SettingsRow :title="t('settings.appearance.chat.showTimestamps')" toggle>
@@ -775,8 +875,60 @@ const dirtyHint = computed(
                     <SettingsToggle v-model="chatTranscriptVim" :label="t('settings.appearance.chat.transcriptVim')" />
                   </SettingsRow>
                 </SettingsCard>
-                <BrowserNotificationsPanel id="settings-notifications" />
-                <SettingsCard :title="t('settings.appearance.chat.activityDetails')" :icon="RiListCheck2">
+
+                <SettingsCard
+                  id="settings-prompt-cache-protection"
+                  :title="String(t('chat.cacheGuard.settings.cardTitle'))"
+                  :description="String(t('chat.cacheGuard.settings.cardDescription'))"
+                  :icon="RiShieldCheckLine"
+                >
+                  <SettingsRow
+                    :title="String(t('chat.cacheGuard.settings.policyLabel'))"
+                    :description="String(t('chat.cacheGuard.settings.policyDescription'))"
+                  >
+                    <OptionPicker
+                      :model-value="cacheGuardPrefs.policy"
+                      :options="cacheGuardPolicyOptions"
+                      :title="String(t('chat.cacheGuard.settings.policyLabel'))"
+                      :include-empty="false"
+                      size="sm"
+                      @update:model-value="updateCacheGuardPolicy"
+                    />
+                  </SettingsRow>
+                  <SettingsRow
+                    :title="String(t('chat.cacheGuard.settings.thresholdLabel'))"
+                    :description="String(t('chat.cacheGuard.settings.thresholdDescription'))"
+                  >
+                    <OptionPicker
+                      :model-value="String(cacheGuardPrefs.thresholdTokens)"
+                      :options="cacheGuardThresholdOptions"
+                      :title="String(t('chat.cacheGuard.settings.thresholdLabel'))"
+                      :include-empty="false"
+                      size="sm"
+                      @update:model-value="updateCacheGuardThreshold"
+                    />
+                  </SettingsRow>
+                </SettingsCard>
+
+                <BrowserNotificationsPanel id="settings-notifications" class="scroll-mt-14" />
+              </div>
+
+              <div class="settings-stack">
+                <SettingsCard
+                  id="settings-shortcuts"
+                  class="scroll-mt-14"
+                  :title="t('keyboard.customizeShortcuts')"
+                  :description="$st('Saved in this browser.')"
+                  :icon="RiKeyboardLine"
+                >
+                  <KeyboardShortcutEditor :labels="shortcutLabels" :default-expanded="true" embedded />
+                </SettingsCard>
+
+                <SettingsCard
+                  :title="t('settings.appearance.chat.activityDetails')"
+                  :description="$st('Synced with server configuration.')"
+                  :icon="RiListCheck2"
+                >
                   <SettingsRow
                     :title="$st('Expand activity parts by default unless a type has its own setting')"
                     toggle
@@ -807,8 +959,10 @@ const dirtyHint = computed(
                   </div>
                 </SettingsCard>
               </div>
+
               <SettingsCard
                 :title="t('settings.appearance.chat.toolDetails')"
+                :description="$st('Synced with server configuration.')"
                 class="settings-columns-wide"
                 :icon="RiToolsLine"
                 :count="toolActivityOptions.length"
@@ -892,6 +1046,8 @@ const dirtyHint = computed(
           <ModelsProvidersPanel
             ref="modelsProvidersPanel"
             :active-page="activeView"
+            :scope="activeScope"
+            :session-id="sessionTarget.sessionId.value"
             v-else-if="activeSection === 'models-providers'"
           />
 
@@ -919,24 +1075,21 @@ const dirtyHint = computed(
             :active-page="activeView"
           />
 
-          <!-- MCP Server -->
-          <SettingsSectionWorkbench
-            v-else-if="activeSection === 'mcp-server'"
-            section="mcp-server"
-            :pages="activePages"
-            :active-page="activeView"
-            :default-page="SETTINGS_DEFAULT_SUBPAGE['mcp-server']"
-          >
-            <McpServerControlPanel ref="mcpServerPanel" />
-          </SettingsSectionWorkbench>
-
           <!-- Runtime & Session -->
-          <SessionStoragePanel
+          <SettingsSectionWorkbench
             v-else-if="activeSection === 'runtime-session' && activeView === 'storage'"
-            :target-session-id="settingsSessionId(route.query.targetSessionId)"
-            :target-bot-id="typeof route.query.storageBot === 'string' ? route.query.storageBot : undefined"
-            @select="sessionTarget.selectSession"
-          />
+            section="runtime-session"
+            :pages="runtimeSessionPages"
+            :active-page="activeView"
+            :default-page="SETTINGS_DEFAULT_SUBPAGE['runtime-session']"
+          >
+            <SessionStoragePanel
+              ref="sessionStoragePanel"
+              :target-session-id="settingsSessionId(route.query.targetSessionId)"
+              :target-bot-id="typeof route.query.storageBot === 'string' ? route.query.storageBot : undefined"
+              @select="sessionTarget.selectSession"
+            />
+          </SettingsSectionWorkbench>
           <RuntimeSessionPanel
             ref="runtimeSessionPanel"
             :active-page="activeView"

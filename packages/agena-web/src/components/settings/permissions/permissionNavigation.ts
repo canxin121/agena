@@ -1,5 +1,5 @@
 export const PERMISSION_ACCESS_VIEW = 'access'
-export const PERMISSION_ACCESS_SECTIONS = ['filesystem', 'network', 'tools', 'sandbox'] as const
+export const PERMISSION_ACCESS_SECTIONS = ['filesystem', 'network', 'tools', 'sandbox', 'saved-rules'] as const
 export type PermissionAccessSection = (typeof PERMISSION_ACCESS_SECTIONS)[number]
 
 export function permissionWorkspaceTarget(value: unknown): string {
@@ -10,6 +10,8 @@ export function permissionAccessSection(value: unknown): PermissionAccessSection
   const normalized = String(value || '')
     .trim()
     .toLowerCase()
+  if (normalized === 'safeguards') return 'sandbox'
+  if (normalized === 'rules') return 'saved-rules'
   return PERMISSION_ACCESS_SECTIONS.find((section) => section === normalized)
 }
 
@@ -21,8 +23,11 @@ export function isPermissionAccessView(value: unknown): boolean {
 }
 
 export function legacyPermissionAccessScope(view: unknown, scope: unknown): 'effective' | 'global' | undefined {
-  if (view === 'overview') return 'effective'
-  if (view === 'sandbox' && !scope) return 'global'
+  const normalized = String(view || '')
+    .trim()
+    .toLowerCase()
+  if (normalized === 'overview') return 'effective'
+  if ((normalized === 'sandbox' || normalized === 'safeguards') && !scope) return 'global'
   return undefined
 }
 

@@ -656,7 +656,7 @@ test('session scope links directly to both default configuration layers while pr
   for (const scope of ['global', 'workspace'] as const) {
     expect(panel.defaultSettingsDestination(scope)).toEqual({
       path: '/settings/runtime-session',
-      query: { view: 'session-behavior', scope, targetSessionId: '9' },
+      query: { view: 'agent-profiles', scope, targetSessionId: '9' },
       hash: '#settings-default-agent-profiles',
     })
   }

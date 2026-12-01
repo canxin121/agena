@@ -1,13 +1,10 @@
 <script setup lang="ts">
 import { useSettingsDraftGuard } from './useSettingsDraftGuard'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, useId, watch, type Ref } from 'vue'
-import {
-  RouterLink,
-  useRoute,
-  useRouter,
-} from 'vue-router'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch, type Ref } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
   RiAddLine,
+  RiArrowRightLine,
   RiCheckLine,
   RiCloseLine,
   RiCodeSSlashLine,
@@ -36,8 +33,10 @@ import PermissionAccessToolbar from './permissions/PermissionAccessToolbar.vue'
 import PermissionPolicyRow from './permissions/PermissionPolicyRow.vue'
 import PluginPermissionEditor from './permissions/PluginPermissionEditor.vue'
 import PermissionHelp from './permissions/PermissionHelp.vue'
-import SettingsSourceControl from './SettingsSourceControl.vue'
+import PermissionsPanel from './PermissionsPanel.vue'
 import SandboxSettingsPanel from './SandboxSettingsPanel.vue'
+import SettingsSourceControl from './SettingsSourceControl.vue'
+import { approvalModelSettingsDestination } from './settingsDestination'
 import {
   isPermissionAccessView,
   legacyPermissionAccessScope,
@@ -150,7 +149,12 @@ const sections = computed(() => [
 ])
 const chat = useChatStoreUnscoped()
 const toasts = useToastsStore()
-const PermissionsPanel = defineAsyncComponent(() => import('@/components/settings/PermissionsPanel.vue'))
+
+type PermissionDomainFilter = 'all' | 'filesystem' | 'network' | 'tools' | 'safeguards'
+const activeDomain = ref<PermissionDomainFilter>('all')
+const approvalModelDestination = computed(() => approvalModelSettingsDestination(selectedSource.value, route.query))
+const rulesPanel = ref<{ refresh: () => Promise<void>; busy?: boolean } | null>(null)
+const sandboxPanel = ref<{ refresh: () => Promise<void> } | null>(null)
 
 const loading = ref(false)
 const saving = ref(false)
@@ -168,8 +172,6 @@ const profileOptions = computed(() =>
 const savedConfig = ref<PermissionConfig>({})
 const rawEditorOpen = ref(false)
 const rawJsonErrorId = useId()
-const rulesPanel = ref<{ refresh: () => Promise<void>; busy?: boolean } | null>(null)
-const sandboxSettings = ref<InstanceType<typeof SandboxSettingsPanel> | null>(null)
 const rawPending = computed(() => rawJson.value !== JSON.stringify(config.value, null, 2))
 const networkPending = computed(
   () => networkJson.value !== JSON.stringify(config.value.network || { version: 2 }, null, 2),
@@ -181,16 +183,9 @@ const dirty = computed(
     networkPending.value ||
     Boolean(networkRuleDraft.value),
 )
-const sandboxSaving = computed(() => sandboxSettings.value?.saving === true)
 const editingDisabled = computed(
   () =>
-    !canEdit.value ||
-    !loaded.value ||
-    loading.value ||
-    saving.value ||
-    sandboxSaving.value ||
-    props.draftDisabled ||
-    linkedPermission.value,
+    !canEdit.value || !loaded.value || loading.value || saving.value || props.draftDisabled || linkedPermission.value,
 )
 const formDisabled = computed(() => editingDisabled.value || rawPending.value || networkPending.value)
 // The workbench owns source selection; this editor only normalizes the layer.
@@ -766,11 +761,25 @@ const domainColumns = computed(() => {
     ...section,
     groups: ruleGroups.value.filter((group) => group.section === section.id),
   }))
+  if (activeDomain.value !== 'all') {
+    return [{ id: activeDomain.value, domains: domains.filter((domain) => domain.id === activeDomain.value) }]
+  }
   return [
     { id: 'resources', domains: domains.filter((domain) => domain.id !== 'tools') },
     { id: 'tools', domains: domains.filter((domain) => domain.id === 'tools') },
   ]
 })
+const domainFilterOptions = computed<Array<{ id: PermissionDomainFilter; label: string; count?: number }>>(() => [
+  { id: 'all', label: st('All domains'), count: ruleGroups.value.reduce((sum, g) => sum + g.rows.length, 0) },
+  ...sections.value.map((section) => ({
+    id: section.id,
+    label: section.label,
+    count: ruleGroups.value
+      .filter((group) => group.section === section.id)
+      .reduce((sum, group) => sum + group.rows.length, 0),
+  })),
+  ...(!profileEditor.value ? [{ id: 'safeguards' as const, label: st('Sandbox & saved approvals') }] : []),
+])
 
 function selectRuleRow(row: PermissionRuleRow, selected: boolean) {
   if (!row.selectable) return
@@ -1958,8 +1967,7 @@ async function save() {
 }
 
 async function applyPermissionProfile() {
-  if (profileEditor.value || !canEdit.value || !loaded.value || loading.value || saving.value || sandboxSaving.value)
-    return
+  if (profileEditor.value || !canEdit.value || !loaded.value || loading.value || saving.value) return
   const id = chosenProfile.value
   if (id === appliedProfile.value || (id && !Object.hasOwn(permissionProfiles.value ?? {}, id))) return
   const key = contextKey.value
@@ -2026,7 +2034,7 @@ async function clearSource() {
 
 useSettingsDraftGuard({
   dirty: () => dirty.value || drafts.size > 0,
-  busy: () => Boolean(saving.value || sandboxSaving.value || rulesPanel.value?.busy),
+  busy: () => Boolean(saving.value || rulesPanel.value?.busy),
   enabled: () => !profileEditor.value,
   unload: () => dirty.value || drafts.size > 0,
   dialog: () => ({
@@ -2059,7 +2067,7 @@ useSettingsDraftGuard({
 })
 async function refresh() {
   if (saving.value) return
-  await Promise.allSettled([load(), rulesPanel.value?.refresh(), sandboxSettings.value?.refresh()])
+  await Promise.allSettled([load(), sandboxPanel.value?.refresh(), rulesPanel.value?.refresh()])
 }
 defineExpose({ refresh, pendingRule, applyPendingRule })
 function sectionHash(section: PermissionAccessSection) {
@@ -2077,15 +2085,30 @@ async function scrollToPermissionElement(selector: string) {
   element.scrollIntoView({ block: 'start' })
   element.focus({ preventScroll: true })
 }
+function domainFilterForSection(section: PermissionAccessSection): PermissionDomainFilter {
+  return section === 'sandbox' || section === 'saved-rules' ? 'safeguards' : section
+}
 function scrollToSection(section: PermissionAccessSection) {
+  const targetDomain = domainFilterForSection(section)
+  if (activeDomain.value !== 'all' && activeDomain.value !== targetDomain) activeDomain.value = targetDomain
   return scrollToPermissionElement(sectionHash(section))
 }
 function selectSection(section: PermissionAccessSection) {
+  const targetDomain = domainFilterForSection(section)
+  if (activeDomain.value !== 'all' && activeDomain.value !== targetDomain) activeDomain.value = targetDomain
   const hash = sectionHash(section)
   if (profileEditor.value || route.hash === hash) void scrollToSection(section)
   else void router.replace({ path: route.path, query: route.query, hash })
 }
 function selectRuleGroup(kind: PermissionRuleKind) {
+  const targetSection = ruleGroups.value.find((group) => group.kind === kind)?.section as
+    | 'filesystem'
+    | 'network'
+    | 'tools'
+    | undefined
+  if (targetSection && activeDomain.value !== 'all' && activeDomain.value !== targetSection) {
+    activeDomain.value = targetSection
+  }
   const hash = ruleGroupHash(kind)
   if (profileEditor.value || route.hash === hash)
     void scrollToPermissionElement(`[data-permission-rule-table="${kind}"]`)
@@ -2138,10 +2161,11 @@ onBeforeUnmount(() => {
     <PermissionAccessToolbar
       v-if="!profileEditor"
       :scope="settingsScope"
+      :active-page="PERMISSION_ACCESS_VIEW"
       :session-id="sessionId"
       :workspace-target="activeWorkspaceTarget"
       :config-path="configPath"
-      :disabled="saving || sandboxSaving || Boolean(rulesPanel?.busy)"
+      :disabled="saving || Boolean(rulesPanel?.busy)"
     >
       <template #status>
         <span class="permission-status" role="status" aria-live="polite">
@@ -2214,30 +2238,16 @@ onBeforeUnmount(() => {
       <div v-for="n in 2" :key="n" class="h-36 animate-pulse rounded-xl border border-border/75 bg-card/75" />
     </div>
     <template v-else-if="loaded">
-      <SandboxSettingsPanel
-        v-if="!profileEditor"
-        :id="sectionHash('sandbox').slice(1)"
-        ref="sandboxSettings"
-        class="permission-sandbox"
-        data-permission-section="sandbox"
-        :aria-label="$st('Sandbox & resource preflight')"
-        tabindex="-1"
-        :scope="selectedSource"
-        :workspace-id="activeWorkspaceTarget"
-        :active-workspace="workspaceConfigIsActive"
-        :disabled="saving"
-        @saved="load"
-      />
       <div
         v-if="!profileEditor && canEdit"
-        class="settings-toolbar mt-2 rounded-md border border-border/70 px-2.5 py-1.5"
+        class="settings-toolbar mt-3 rounded-md border border-border/70 px-2.5 py-1.5"
         data-permission-profile-picker
       >
         <label class="flex min-w-0 flex-[1_1_14rem] flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium">
-          {{ $st('Permission profile') }}
+          {{ $st('Permission template') }}
           <select
             v-model="chosenProfile"
-            :disabled="loading || saving || sandboxSaving"
+            :disabled="loading || saving"
             class="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-sm"
           >
             <option value="">
@@ -2254,14 +2264,14 @@ onBeforeUnmount(() => {
         <Button
           v-if="chosenProfile !== appliedProfile"
           size="sm"
-          :disabled="loading || saving || sandboxSaving"
+          :disabled="loading || saving"
           @click="applyPermissionProfile"
           >{{ $st('Apply') }}</Button
         >
         <RouterLink
           :to="{ path: '/settings/permissions', query: { ...route.query, view: 'profiles', scope: 'global' } }"
           class="rounded-md px-2 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
-          >{{ $st('Manage permission profiles') }}</RouterLink
+          >{{ $st('Manage permission templates') }}</RouterLink
         >
         <p
           v-if="linkedPermission && permissionProfiles && !permissionProfiles[appliedProfile]"
@@ -2271,13 +2281,46 @@ onBeforeUnmount(() => {
           {{ $st('The selected permission configuration is missing.') }}
         </p>
       </div>
+      <div
+        class="permission-domain-filter mt-3 flex flex-wrap items-center gap-1.5"
+        role="tablist"
+        :aria-label="$st('Permission domains')"
+      >
+        <button
+          v-for="option in domainFilterOptions"
+          :key="option.id"
+          type="button"
+          role="tab"
+          :aria-selected="activeDomain === option.id"
+          class="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          :class="
+            activeDomain === option.id
+              ? 'border-primary/40 bg-primary/10 text-foreground'
+              : 'border-border/60 bg-card/40 text-muted-foreground hover:bg-muted/50 hover:text-foreground'
+          "
+          @click="activeDomain = option.id"
+        >
+          <span>{{ option.label }}</span>
+          <span
+            v-if="option.count"
+            class="rounded bg-muted/60 px-1 py-px text-[11px] tabular-nums text-muted-foreground"
+          >
+            {{ option.count }}
+          </span>
+        </button>
+      </div>
       <p
         v-if="selectedSource === 'workspace' && workspaceConfigIsActive === false"
         class="mt-3 text-xs text-muted-foreground"
       >
         {{ $st('Applied automatically to sessions in this workspace.') }}
       </p>
-      <div class="permission-domain-grid" data-permission-rule-layout>
+      <div
+        v-show="activeDomain !== 'safeguards'"
+        class="permission-domain-grid"
+        :class="{ 'is-single-domain': activeDomain !== 'all' }"
+        data-permission-rule-layout
+      >
         <div v-for="column in domainColumns" :key="column.id" class="permission-domain-column">
           <section
             v-for="domain in column.domains"
@@ -2450,6 +2493,19 @@ onBeforeUnmount(() => {
                     size="sm"
                     @update:model-value="setReadOnlyMode($event)"
                 /></PermissionPolicyRow>
+                <div
+                  v-if="!profileEditor"
+                  class="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 py-2 text-xs text-muted-foreground"
+                >
+                  <span>{{ $st('Tools set to Auto use the configured automatic approval model.') }}</span>
+                  <RouterLink
+                    :to="approvalModelDestination"
+                    class="inline-flex items-center gap-1 font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {{ $st('Configure approval model') }}
+                    <RiArrowRightLine class="h-3.5 w-3.5 rtl:rotate-180" aria-hidden="true" />
+                  </RouterLink>
+                </div>
               </template>
             </div>
             <div class="permission-domain-rules">
@@ -2836,8 +2892,33 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div v-if="!profileEditor" class="permission-secondary">
-        <PermissionsPanel ref="rulesPanel" :scope="settingsScope" :session-id="sessionId" :workspace-id="workspaceId" />
+        <div v-show="activeDomain === 'all' || activeDomain === 'safeguards'" class="space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2 px-0.5">
+            <h2 class="text-sm font-semibold tracking-tight">{{ $st('Sandbox & saved approvals') }}</h2>
+            <span class="rounded-full bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground">
+              {{ $st('Applied immediately') }}
+            </span>
+          </div>
+          <div v-if="selectedSource !== 'session'" id="permission-sandbox" class="permission-sandbox !mt-0">
+            <SandboxSettingsPanel
+              ref="sandboxPanel"
+              :scope="selectedSource"
+              :workspace-id="selectedSource === 'workspace' ? activeWorkspaceTarget || undefined : undefined"
+              :active-workspace="workspaceConfigIsActive"
+              :disabled="saving"
+            />
+          </div>
+          <div id="permission-saved-rules" class="scroll-mt-32">
+            <PermissionsPanel
+              ref="rulesPanel"
+              :scope="settingsScope"
+              :session-id="sessionId"
+              :workspace-id="workspaceId"
+            />
+          </div>
+        </div>
         <details
+          v-show="activeDomain !== 'safeguards'"
           class="permission-details permission-advanced"
           data-permission-advanced
           :open="rawEditorOpen"
@@ -3154,6 +3235,9 @@ onBeforeUnmount(() => {
 @container permissions (min-width: 58rem) {
   .permission-domain-grid {
     grid-template-columns: minmax(0, 0.94fr) minmax(0, 1.06fr);
+  }
+  .permission-domain-grid.is-single-domain {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 @container permission-domain (max-width: 24rem) {

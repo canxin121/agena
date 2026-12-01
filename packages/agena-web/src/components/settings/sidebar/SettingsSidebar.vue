@@ -39,8 +39,7 @@ const query = ref('')
 const expandedNodeKeys = ref<Set<string>>(new Set())
 const queryNorm = computed(() => normalizeSettingsSidebarQuery(query.value))
 
-// One visual category may contain pages from several legacy route sections.
-// Open the category that owns the current (section, view) destination.
+// Keep any nested tree rows expanded for the active destination if present.
 function activeBranchKeys(): string[] {
   const activeView = normalizeSettingsSidebarQuery(props.activeView || '')
   const category = props.tabs.find((tab) =>
@@ -103,11 +102,10 @@ function activateRow(row: SettingsSidebarTabRow) {
     return
   }
   if (!row.view) return
-  // A scope row carries its page plus the layer it opens.
-  emit(
-    'navigate',
-    row.scope ? { section: row.section, view: row.view, scope: row.scope } : { section: row.section, view: row.view },
-  )
+  const destination: SettingsSidebarDestination = { section: row.section, view: row.view }
+  if (row.scope) destination.scope = row.scope
+  if (row.hash) destination.hash = row.hash
+  emit('navigate', destination)
 }
 </script>
 
@@ -122,7 +120,7 @@ function activateRow(row: SettingsSidebarTabRow) {
       @refresh="emit('refresh')"
     />
 
-    <div class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto pb-2">
+    <div class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto pb-3">
       <div class="flex min-h-full flex-col">
         <SettingsSidebarNavList :groups="groups" @activate-row="activateRow" />
       </div>

@@ -97,7 +97,7 @@ function getRememberedSettingsRoute(): string {
   } catch {
     // ignore storage failures
   }
-  return '/settings/interface'
+  return '/settings/models-providers'
 }
 
 function routeForTab(tabId: MainTabId): string {

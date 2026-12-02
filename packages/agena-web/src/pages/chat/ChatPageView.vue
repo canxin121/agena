@@ -55,6 +55,7 @@ import type { ChatPageViewContext } from './chatPageViewContext'
 import { externalAgentSuggestionLabel } from './acpSessionControls'
 import type { OptionMenuItem } from '@/components/ui/optionMenu.types'
 import { resolveComposerToolbarLayout } from './composerToolbarLayout'
+import { DEFAULT_MOBILE_COMPOSER_HEIGHT, MIN_DESKTOP_COMPOSER_HEIGHT } from './useChatComposerLayout'
 import { useBtwStore } from '@/stores/btw'
 import { skillCatalogKey } from './skillReferences'
 import type { ComposerPickerKind } from './composerPickerTypes'
@@ -349,7 +350,9 @@ function handleAttachProjectFromPanel() {
   openProjectAttachDialog()
 }
 
-const splitMinHeight = computed(() => (ui.isCompactLayout ? 128 : 112))
+const splitMinHeight = computed(() =>
+  ui.isCompactLayout ? DEFAULT_MOBILE_COMPOSER_HEIGHT : MIN_DESKTOP_COMPOSER_HEIGHT,
+)
 const splitMaxHeight = computed(() => {
   if (unref(composerFullscreenActive)) return undefined
   const max = unref(composerMaxHeight)
@@ -851,7 +854,7 @@ const mobileHeaderSubtitle = computed(() => {
         >
           <div
             class="chat-column flex flex-1 flex-col min-h-0"
-            :class="ui.isCompactLayout ? 'pt-1 pb-4' : 'pt-1.5 pb-4'"
+            :class="ui.isCompactLayout ? 'pt-2 pb-4' : 'pt-2.5 pb-4'"
           >
             <div class="relative flex flex-1 flex-col min-h-0">
               <div v-if="failedAttachmentDraft" role="status" class="mb-2 rounded border border-border p-2 text-sm">

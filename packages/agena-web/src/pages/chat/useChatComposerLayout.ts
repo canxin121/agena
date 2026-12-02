@@ -5,6 +5,13 @@ import { useWorkspacePaneContext } from '@/app/workspace/workspacePaneContext'
 
 const fullscreenOwners = new Set<symbol>()
 
+// Includes top clearance for the split-pane resize handle plus the upper half
+// of Composer's border-straddling status chip row.
+export const DEFAULT_COMPOSER_HEIGHT = 148
+export const DEFAULT_MOBILE_COMPOSER_HEIGHT = 148
+export const MIN_DESKTOP_COMPOSER_HEIGHT = 140
+const MIN_DESKTOP_TRANSCRIPT_HEIGHT = 160
+
 type UiLike = { isCompactLayout: boolean; isCompactTouch: boolean; isTouchPointer: boolean }
 
 export function useChatComposerLayout(opts: {
@@ -59,10 +66,6 @@ export function useChatComposerLayout(opts: {
   }
 
   const STORAGE_COMPOSER_USER_HEIGHT = localStorageKeys.chat.composerUserHeight
-  const DEFAULT_COMPOSER_HEIGHT = 128
-  const DEFAULT_MOBILE_COMPOSER_HEIGHT = 128
-  const MIN_DESKTOP_COMPOSER_HEIGHT = 112
-  const MIN_DESKTOP_TRANSCRIPT_HEIGHT = 160
 
   // Height state
   const composerUserHeight = ref<number>(DEFAULT_COMPOSER_HEIGHT)

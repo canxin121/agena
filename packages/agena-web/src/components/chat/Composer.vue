@@ -46,8 +46,10 @@ const statusHeight = ref(28)
 const editorEl = ref<HTMLDivElement | null>(null)
 const attachmentPickerRef = ref<InstanceType<typeof AttachmentPicker> | null>(null)
 const { t } = useI18n()
-// The status row straddles the shell border. Reserve its lower half outside
-// the scrolling editor so it cannot paint over text, including after scroll.
+// The status row straddles the shell's top border (`-translate-y-1/2`).
+// Reserve its upper half outside the shell (so split-pane dividers/handles and
+// banners above never overlap it) and its lower half outside the scrolling
+// editor (so it cannot paint over text, including after scroll).
 useResizeObserver(statusEl, ([entry]) => {
   if (entry) statusHeight.value = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height
 })
@@ -554,7 +556,14 @@ defineExpose({
     ref="shellEl"
     class="composer-shell relative flex flex-col overflow-visible rounded-xl border border-input bg-background/85 shadow-sm"
     :class="fullscreen ? 'composer-fullscreen rounded-none' : ''"
-    :style="{ paddingTop: $slots.status || $slots.topRight ? `${Math.ceil(statusHeight / 2)}px` : undefined }"
+    :style="
+      $slots.status || $slots.topRight
+        ? {
+            marginTop: `${Math.ceil(statusHeight / 2)}px`,
+            paddingTop: `${Math.ceil(statusHeight / 2)}px`,
+          }
+        : undefined
+    "
     data-oc-keyboard-tap="keep"
     @dragover.prevent
     @drop.prevent="$emit('drop', $event)"
@@ -633,7 +642,6 @@ defineExpose({
 <style scoped>
 .composer-shell.composer-fullscreen {
   background-color: oklch(var(--background));
-  height: 100%;
   flex: 1;
   min-height: 0;
 }

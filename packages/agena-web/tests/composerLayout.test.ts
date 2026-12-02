@@ -2,7 +2,11 @@ import { describe, expect, it } from 'bun:test'
 import { effectScope, ref } from 'vue'
 
 import { localStorageKeys } from '../src/lib/persistence/storageKeys'
-import { useChatComposerLayout } from '../src/pages/chat/useChatComposerLayout'
+import {
+  DEFAULT_COMPOSER_HEIGHT,
+  MIN_DESKTOP_COMPOSER_HEIGHT,
+  useChatComposerLayout,
+} from '../src/pages/chat/useChatComposerLayout'
 
 function withMockBrowser<T>(fn: (storage: Map<string, string>) => T): T {
   const storage = new Map<string, string>()
@@ -91,7 +95,7 @@ describe('chat composer layout resize', () => {
           }),
         )!
 
-        expect(layout.composerTargetHeight.value).toBe(128)
+        expect(layout.composerTargetHeight.value).toBe(DEFAULT_COMPOSER_HEIGHT)
 
         layout.handleComposerResize(280)
         expect(layout.composerTargetHeight.value).toBe(280)
@@ -107,9 +111,41 @@ describe('chat composer layout resize', () => {
 
         // Clamps between minimum desktop height and pageHeight - transcript reserve.
         layout.handleComposerResize(40)
-        expect(layout.composerTargetHeight.value).toBe(112)
+        expect(layout.composerTargetHeight.value).toBe(MIN_DESKTOP_COMPOSER_HEIGHT)
         layout.handleComposerResize(2000)
         expect(layout.composerTargetHeight.value).toBe(740)
+      } finally {
+        scope.stop()
+      }
+    })
+  })
+
+  it('clamps legacy persisted heights smaller than the minimum desktop composer height', () => {
+    withMockBrowser((storage) => {
+      storage.set(localStorageKeys.chat.composerUserHeight, '112')
+      const scope = effectScope()
+      try {
+        const layout = scope.run(() =>
+          useChatComposerLayout({
+            ui: { isCompactLayout: false, isCompactTouch: false, isTouchPointer: false },
+            editorFullscreen: ref(false),
+            editorClosing: ref(false),
+            composerFullscreenActive: ref(false),
+            composerShellHeight: ref(0),
+            pageRef: ref({
+              getBoundingClientRect: () => ({ height: 900 }),
+            } as unknown as HTMLElement),
+            composerBarRef: ref(null),
+            scrollEl: ref(null),
+            composerRef: ref(null),
+            commandOpen: ref(false),
+            composerPickerOpen: ref(null),
+            modelPickerQuery: ref(''),
+            scrollToBottom: () => {},
+          }),
+        )!
+
+        expect(layout.composerTargetHeight.value).toBe(MIN_DESKTOP_COMPOSER_HEIGHT)
       } finally {
         scope.stop()
       }

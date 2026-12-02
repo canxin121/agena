@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use futures_core::Stream;
 use futures_util::StreamExt as _;
@@ -9,11 +9,11 @@ use serde::de::DeserializeOwned;
 
 use crate::ProviderError;
 use crate::provider::{CompletionResponse, ManagedCredential, should_retry_credential};
-use agena_domain::{ModelId, ProviderId};
+use agena_domain::ModelId;
 use agena_provider::CompletionStreamEvent;
 use agena_provider::ProviderErrorKind;
 pub use agena_provider::{ChatStreamChunk, ResponsesToolEvent, ResponsesToolEventKind};
-use agena_provider::{CompletionFinishReason, CompletionToolCall, CompletionUsage};
+use agena_provider::{CompletionToolCall, ToolStreamAccumulator};
 pub use agena_provider::{
     auth_header_value, ensure_header_case_insensitive, insert_header_case_insensitive,
     merge_json_object_patch_map, merge_provider_metadata, merged_request_headers,
@@ -25,8 +25,56 @@ pub const ADAPTER_LOG_TARGET: &str = "agena::adapter";
 const ADAPTER_LOG_STRING_LIMIT: usize = 2_048;
 static REQUEST_CODECS: agena_async::BlockingPool = agena_async::BlockingPool::new(2);
 static RESPONSE_CODECS: agena_async::BlockingPool = agena_async::BlockingPool::new(2);
+const INLINE_RESPONSE_BYTES: usize = 64 * 1024;
 const MAX_PROVIDER_JSON_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_PROVIDER_ERROR_RESPONSE_BYTES: usize = 1024 * 1024;
+
+/// Credential-bearing redirects may only follow the original HTTP origin.
+pub fn same_origin_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            attempt.error("too many same-origin provider redirects")
+        } else if attempt.previous().first().is_some_and(|url| {
+            let target = attempt.url();
+            same_provider_origin(url, target)
+                && target.username().is_empty()
+                && target.password().is_none()
+        }) {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
+}
+
+pub fn same_provider_origin(left: &url::Url, right: &url::Url) -> bool {
+    matches!(left.scheme(), "http" | "https")
+        && left.scheme() == right.scheme()
+        && left.host() == right.host()
+        && left.port_or_known_default() == right.port_or_known_default()
+}
+
+/// Append HTTP path segments while retaining the configured query parameters.
+pub fn append_provider_url_path(base: &str, path: &str) -> Result<String, ProviderError> {
+    let mut url =
+        url::Url::parse(base).map_err(|_| ProviderError::Config("invalid provider URL".into()))?;
+    append_url_path_segments(&mut url, path)?;
+    Ok(url.into())
+}
+
+pub fn append_url_path_segments(url: &mut url::Url, path: &str) -> Result<(), ProviderError> {
+    if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+        return Err(ProviderError::Config(
+            "provider URL must have an HTTP origin".into(),
+        ));
+    }
+    url.path_segments_mut()
+        .map_err(|_| ProviderError::Config("provider URL has no path segments".into()))?
+        .pop_if_empty()
+        .extend(path.split('/').filter(|segment| !segment.is_empty()));
+    url.set_fragment(None);
+    Ok(())
+}
 
 fn pretty_adapter_log_json(value: &serde_json::Value, context: &str) -> String {
     match serde_json::to_string_pretty(value) {
@@ -49,6 +97,8 @@ fn pretty_adapter_log_json(value: &serde_json::Value, context: &str) -> String {
 tokio::task_local! {
     static REQUEST_CANCELLATION: Option<tokio_util::sync::CancellationToken>;
     static REQUEST_HEADER_HOOK: Arc<dyn ProviderRequestHeaderHook>;
+    static REQUEST_CREDENTIAL: String;
+    static PROTECTED_HEADER_NAMES: Vec<String>;
 }
 
 /// Request-scoped provider header policy. A single request captures one plugin
@@ -109,6 +159,14 @@ pub async fn resolved_request_headers_async(
     provider_id: &str,
     headers: BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>, ProviderError> {
+    resolved_request_headers_with_protected_async(provider_id, headers, &[]).await
+}
+
+pub async fn resolved_request_headers_with_protected_async(
+    provider_id: &str,
+    headers: BTreeMap<String, String>,
+    protected: &[&str],
+) -> Result<BTreeMap<String, String>, ProviderError> {
     let Ok(hook) = REQUEST_HEADER_HOOK.try_with(Arc::clone) else {
         return Ok(headers);
     };
@@ -117,7 +175,7 @@ pub async fn resolved_request_headers_async(
     let mut credentials = BTreeMap::new();
     let mut visible = BTreeMap::new();
     for (name, value) in headers {
-        if is_sensitive_key(&name) {
+        if is_protected_credential_header(&name, protected) || matches_request_credential(&value) {
             credentials.insert(name, value);
         } else {
             visible.insert(name, value);
@@ -126,7 +184,12 @@ pub async fn resolved_request_headers_async(
     let mut resolved = hook
         .resolve(provider_id, visible, current_request_cancellation())
         .await?;
-    if resolved.keys().any(|key| is_sensitive_key(key)) {
+    if resolved.keys().any(|key| {
+        is_protected_credential_header(key, protected)
+            || credentials
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case(key))
+    }) {
         return Err(ProviderError::Config(
             "chat.headers hooks cannot set authentication or credential headers".into(),
         ));
@@ -138,6 +201,14 @@ pub async fn resolved_request_headers_async(
 pub async fn send_request_builder(
     provider_id: &str,
     builder: reqwest::RequestBuilder,
+) -> Result<reqwest::Response, ProviderError> {
+    send_request_builder_with_protected(provider_id, builder, &[]).await
+}
+
+pub async fn send_request_builder_with_protected(
+    provider_id: &str,
+    builder: reqwest::RequestBuilder,
+    protected: &[&str],
 ) -> Result<reqwest::Response, ProviderError> {
     if REQUEST_HEADER_HOOK.try_with(|_| ()).is_err() {
         return Ok(builder.send().await?);
@@ -157,7 +228,8 @@ pub async fn send_request_builder(
             ))
         })
         .collect::<Result<BTreeMap<_, _>, ProviderError>>()?;
-    let headers = resolved_request_headers_async(provider_id, headers).await?;
+    let headers =
+        resolved_request_headers_with_protected_async(provider_id, headers, protected).await?;
     request.headers_mut().clear();
     for (name, value) in headers {
         request.headers_mut().insert(
@@ -185,19 +257,20 @@ pub fn serialize_request_body_with_patch(
     patch: &BTreeMap<String, serde_json::Value>,
 ) -> Result<serde_json::Value, ProviderError> {
     let mut value = serde_json::to_value(body).map_err(ProviderError::from)?;
-    // `parallel_tool_calls` is a typed protocol capability, not a generic JSON
-    // body override. Prevent stale/custom mode patches from leaking it into
-    // protocols whose wire contract does not define that field or overriding
-    // the model-resolved value on protocols that do.
-    let mut patch = patch.clone();
-    patch.remove("parallel_tool_calls");
-    for value in patch.values_mut() {
-        remove_parallel_tool_calls_keys(value);
-    }
+    // These are top-level protocol fields owned by the typed request.
+    let patch = patch
+        .iter()
+        .filter(|(key, _)| {
+            !matches!(
+                key.as_str(),
+                "parallel_tool_calls" | "stream" | "model" | "messages"
+            )
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect::<BTreeMap<_, _>>();
     if patch.is_empty() {
         return Ok(value);
     }
-
     let serde_json::Value::Object(target) = &mut value else {
         return Err(ProviderError::Config(
             "request body patch can only be applied to JSON object bodies".to_owned(),
@@ -208,28 +281,11 @@ pub fn serialize_request_body_with_patch(
     Ok(value)
 }
 
-fn remove_parallel_tool_calls_keys(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Object(object) => {
-            object.remove("parallel_tool_calls");
-            for value in object.values_mut() {
-                remove_parallel_tool_calls_keys(value);
-            }
-        }
-        serde_json::Value::Array(values) => {
-            for value in values {
-                remove_parallel_tool_calls_keys(value);
-            }
-        }
-        _ => {}
-    }
-}
-
 /// Owned wire body, encoded once before credential retries. Bytes clones are
 /// shared handles; diagnostic preparation also happens on the codec worker.
 #[derive(Clone)]
 pub struct PreparedJsonBody {
-    json: Arc<serde_json::Value>,
+    json: Arc<OnceLock<serde_json::Value>>,
     bytes: bytes::Bytes,
     fingerprint: Option<String>,
     trace_body: Option<String>,
@@ -238,7 +294,9 @@ pub struct PreparedJsonBody {
 impl std::ops::Deref for PreparedJsonBody {
     type Target = serde_json::Value;
     fn deref(&self) -> &Self::Target {
-        &self.json
+        self.json.get_or_init(|| {
+            serde_json::from_slice(&self.bytes).expect("prepared provider body is serialized JSON")
+        })
     }
 }
 
@@ -259,7 +317,7 @@ impl PreparedJsonBody {
                 )
             });
         Ok(Self {
-            json: Arc::new(json),
+            json: Arc::new(OnceLock::from(json)),
             bytes,
             fingerprint,
             trace_body,
@@ -272,7 +330,7 @@ pub async fn prepare_request_body<T: serde::Serialize + Send + 'static>(
     patch: BTreeMap<String, serde_json::Value>,
 ) -> Result<PreparedJsonBody, ProviderError> {
     REQUEST_CODECS
-        .run(move || PreparedJsonBody::prepare(serialize_request_body_with_patch(&body, &patch)?))
+        .run(move || prepare_request_body_sync(&body, &patch))
         .await
         .map_err(|error| {
             ProviderError::Internal(format!("provider request codec worker failed: {error}"))
@@ -285,6 +343,20 @@ pub fn prepare_request_body_sync(
     body: &impl serde::Serialize,
     patch: &BTreeMap<String, serde_json::Value>,
 ) -> Result<PreparedJsonBody, ProviderError> {
+    if patch.is_empty() && !tracing::enabled!(target: ADAPTER_LOG_TARGET, tracing::Level::TRACE) {
+        let bytes = bytes::Bytes::from(serde_json::to_vec(body)?);
+        let fingerprint = tracing::enabled!(target: ADAPTER_LOG_TARGET, tracing::Level::DEBUG)
+            .then(|| {
+                use sha2::{Digest, Sha256};
+                hex::encode(Sha256::digest(&bytes))
+            });
+        return Ok(PreparedJsonBody {
+            json: Arc::new(OnceLock::new()),
+            bytes,
+            fingerprint,
+            trace_body: None,
+        });
+    }
     PreparedJsonBody::prepare(serialize_request_body_with_patch(body, patch)?)
 }
 
@@ -314,39 +386,60 @@ pub async fn project_response_with<T: Send + 'static>(
 
 // ─── HTTP response helpers ────────────────────────────────────────────────────
 
-pub async fn response_text_bounded(
+async fn response_bytes_bounded(
     mut response: reqwest::Response,
     max_bytes: usize,
     context: &str,
-) -> Result<String, ProviderError> {
+) -> Result<Vec<u8>, ProviderError> {
+    let limit_error = || {
+        ProviderError::classified(
+            "response",
+            ProviderErrorKind::MalformedResponse,
+            format!("{context} exceeds the {max_bytes}-byte response limit"),
+            false,
+        )
+    };
     if response
         .content_length()
         .is_some_and(|length| length > max_bytes as u64)
     {
-        return Err(ProviderError::Provider(format!(
-            "{context} exceeds the {max_bytes}-byte response limit"
-        )));
+        return Err(limit_error());
     }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         tokio::task::consume_budget().await;
         if body.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(ProviderError::Provider(format!(
-                "{context} exceeds the {max_bytes}-byte response limit"
-            )));
+            return Err(limit_error());
         }
         body.extend_from_slice(&chunk);
     }
+    Ok(body)
+}
+
+pub async fn response_text_bounded(
+    response: reqwest::Response,
+    max_bytes: usize,
+    context: &str,
+) -> Result<String, ProviderError> {
+    let body = response_bytes_bounded(response, max_bytes, context).await?;
+    let inline = body.len() < INLINE_RESPONSE_BYTES;
     let context = context.to_owned();
-    RESPONSE_CODECS
-        .run(move || {
-            String::from_utf8(body)
-                .map_err(|_| ProviderError::Provider(format!("{context} is not UTF-8 text")))
+    let decode = move || {
+        String::from_utf8(body).map_err(|_| {
+            ProviderError::classified(
+                "response",
+                ProviderErrorKind::MalformedResponse,
+                format!("{context} is not UTF-8 text"),
+                true,
+            )
         })
-        .await
-        .map_err(|error| {
-            ProviderError::Internal(format!("provider UTF-8 worker failed: {error}"))
-        })?
+    };
+    if inline {
+        return decode();
+    }
+    RESPONSE_CODECS.run(decode).await.map_err(|error| {
+        ProviderError::Internal(format!("provider UTF-8 worker failed: {error}"))
+    })?
 }
 
 pub async fn parse_json_response_logged<T: DeserializeOwned + Send + 'static>(
@@ -355,39 +448,68 @@ pub async fn parse_json_response_logged<T: DeserializeOwned + Send + 'static>(
     operation: &str,
     response: reqwest::Response,
 ) -> Result<T, ProviderError> {
-    if response.status().is_success() {
-        ensure_response_content_type(provider_id, &response, "application/json")?;
-        let status = response.status();
-        let headers = response.headers().clone();
-        let body = response_text_bounded(
+    if !response.status().is_success() {
+        return Err(http_status_error_from_response_logged(
+            provider_id,
+            adapter_kind,
+            operation,
             response,
-            MAX_PROVIDER_JSON_RESPONSE_BYTES,
-            "provider JSON response",
         )
-        .await?;
-        let provider_id = provider_id.to_owned();
-        let adapter_kind = adapter_kind.to_owned();
-        let operation = operation.to_owned();
-        return RESPONSE_CODECS
-            .run(move || {
-                adapter_log_http_response_text(
-                    &provider_id,
-                    &adapter_kind,
-                    &operation,
-                    status,
-                    &headers,
-                    &body,
-                );
-                serde_json::from_str::<T>(&body).map_err(ProviderError::from)
-            })
-            .await
-            .map_err(|error| {
-                ProviderError::Internal(format!("provider response codec worker failed: {error}"))
-            })?;
+        .await);
     }
-    Err(
-        http_status_error_from_response_logged(provider_id, adapter_kind, operation, response)
-            .await,
+
+    ensure_response_content_type(provider_id, &response, "application/json")?;
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = response_bytes_bounded(
+        response,
+        MAX_PROVIDER_JSON_RESPONSE_BYTES,
+        "provider JSON response",
+    )
+    .await?;
+    let inline = body.len() < INLINE_RESPONSE_BYTES;
+    let provider_id = provider_id.to_owned();
+    let adapter_kind = adapter_kind.to_owned();
+    let operation = operation.to_owned();
+    let decode = move || {
+        let text = std::str::from_utf8(&body).map_err(|_| {
+            ProviderError::classified(
+                &provider_id,
+                ProviderErrorKind::MalformedResponse,
+                "provider returned a non-UTF-8 JSON response",
+                true,
+            )
+        })?;
+        adapter_log_http_response_text(
+            &provider_id,
+            &adapter_kind,
+            &operation,
+            status,
+            &headers,
+            text,
+        );
+        serde_json::from_str(text)
+            .map_err(|error| malformed_json(&provider_id, "JSON response", &error))
+    };
+    if inline {
+        return decode();
+    }
+    RESPONSE_CODECS.run(decode).await.map_err(|error| {
+        ProviderError::Internal(format!("provider response codec worker failed: {error}"))
+    })?
+}
+
+fn malformed_json(provider_id: &str, context: &str, error: &serde_json::Error) -> ProviderError {
+    ProviderError::classified(
+        provider_id,
+        ProviderErrorKind::MalformedResponse,
+        format!(
+            "invalid {context}: {:?} at line {} column {}",
+            error.classify(),
+            error.line(),
+            error.column()
+        ),
+        true,
     )
 }
 
@@ -410,9 +532,12 @@ pub fn ensure_response_content_type(
         return Ok(());
     }
 
-    Err(ProviderError::Provider(format!(
-        "{provider_id} returned unexpected content-type `{actual}` (expected {expected_prefix})"
-    )))
+    Err(ProviderError::classified(
+        provider_id,
+        ProviderErrorKind::MalformedResponse,
+        format!("provider returned an unexpected content type (expected {expected_prefix})"),
+        true,
+    ))
 }
 
 pub fn parse_json_value<T: DeserializeOwned>(
@@ -420,39 +545,29 @@ pub fn parse_json_value<T: DeserializeOwned>(
     context: &str,
     value: serde_json::Value,
 ) -> Result<T, ProviderError> {
-    serde_json::from_value(value).map_err(|err| {
-        ProviderError::Provider(format!(
-            "{provider_id} returned invalid {context} payload: {err}"
-        ))
-    })
+    serde_json::from_value(value).map_err(|error| malformed_json(provider_id, context, &error))
 }
 
-/// Decode an owned transport frame without copying its bytes on the async
-/// worker. Small frames stay inline; large UTF-8/JSON projections are admitted
-/// to the response pool. Keep Value-to-typed semantics used by the adapters.
+/// Decode an owned transport frame directly from its bytes.
 pub async fn parse_json_frame<T: DeserializeOwned + Send + 'static>(
     provider_id: &str,
     context: &str,
     bytes: bytes::Bytes,
 ) -> Result<T, ProviderError> {
     if bytes.len() > MAX_PROVIDER_JSON_RESPONSE_BYTES {
-        return Err(ProviderError::Provider(format!(
-            "{provider_id} {context} exceeds the {MAX_PROVIDER_JSON_RESPONSE_BYTES}-byte frame limit"
-        )));
+        return Err(ProviderError::classified(
+            provider_id,
+            ProviderErrorKind::MalformedResponse,
+            format!("{context} exceeds the {MAX_PROVIDER_JSON_RESPONSE_BYTES}-byte frame limit"),
+            false,
+        ));
     }
-    let inline = bytes.len() < 64 * 1024;
+    let inline = bytes.len() < INLINE_RESPONSE_BYTES;
     let provider_id = provider_id.to_owned();
     let context = context.to_owned();
     let decode = move || {
-        let text = std::str::from_utf8(&bytes).map_err(|err| {
-            ProviderError::Provider(format!("{provider_id} returned non-UTF-8 {context}: {err}"))
-        })?;
-        let value = serde_json::from_str::<serde_json::Value>(text).map_err(|err| {
-            ProviderError::Provider(format!(
-                "{provider_id} returned invalid {context} JSON: {err}"
-            ))
-        })?;
-        parse_json_value(&provider_id, &context, value)
+        serde_json::from_slice(&bytes)
+            .map_err(|error| malformed_json(&provider_id, &context, &error))
     };
     if inline {
         return decode();
@@ -473,26 +588,23 @@ pub fn json_stream_error(
     error: crate::ProviderJsonStreamError,
 ) -> ProviderError {
     match error {
-        crate::ProviderJsonStreamError::Http(error) => ProviderError::Http(error),
+        crate::ProviderJsonStreamError::Http(error) => error.into(),
         crate::ProviderJsonStreamError::Worker(error) => {
             ProviderError::Internal(format!("provider stream decoder worker failed: {error}"))
         }
-        error @ crate::ProviderJsonStreamError::FrameLimit { .. } => {
-            ProviderError::ProviderClassified {
-                provider: provider_id.to_owned(),
-                message: error.to_string(),
-                kind: ProviderErrorKind::MalformedResponse,
-                retryable: false,
-            }
-        }
         crate::ProviderJsonStreamError::InvalidJson { format, source } => {
-            ProviderError::ProviderClassified {
-                provider: provider_id.to_owned(),
-                message: format!("invalid {format} payload: {source}"),
-                kind: ProviderErrorKind::MalformedResponse,
-                retryable: true,
-            }
+            malformed_json(provider_id, format, &source)
         }
+        error => ProviderError::classified(
+            provider_id,
+            ProviderErrorKind::MalformedResponse,
+            error.to_string(),
+            !matches!(
+                error,
+                crate::ProviderJsonStreamError::FrameLimit { .. }
+                    | crate::ProviderJsonStreamError::AccumulatorLimit { .. }
+            ),
+        ),
     }
 }
 
@@ -510,8 +622,7 @@ pub async fn http_status_error_from_response_logged(
         "provider error response",
     )
     .await
-    .unwrap_or_else(|error| format!("<unavailable: {error}>"));
-
+    .unwrap_or_default();
     let provider_id = provider_id.to_owned();
     let adapter_kind = adapter_kind.to_owned();
     let operation = operation.to_owned();
@@ -523,47 +634,9 @@ pub async fn http_status_error_from_response_logged(
                 &operation,
                 status,
                 &headers,
-                raw_body.as_str(),
+                &raw_body,
             );
-
-            let mut body = serde_json::from_str::<ProviderErrorEnvelope>(&raw_body)
-                .map(|parsed| {
-                    let mut message = parsed.error.message;
-                    if let Some(param) = parsed.error.param {
-                        message.push_str(&format!(" (param={param})"));
-                    }
-                    if let Some(kind) = parsed.error.kind {
-                        message.push_str(&format!(" (type={kind})"));
-                    }
-                    if let Some(code) = parsed.error.code {
-                        message.push_str(&format!(" (code={code})"));
-                    }
-                    message
-                })
-                .unwrap_or(raw_body);
-
-            let upstream_refs = [
-                response_header_value(&headers, "x-request-id")
-                    .map(|value| format!("x-request-id={value}")),
-                response_header_value(&headers, "cf-ray").map(|value| format!("cf-ray={value}")),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>();
-            if !upstream_refs.is_empty() {
-                body.push_str(" [");
-                body.push_str(upstream_refs.join(", ").as_str());
-                body.push(']');
-            }
-
-            let classified = classify_http_error(&provider_id, status, body.as_str());
-            ProviderError::HttpStatus {
-                provider: provider_id.to_owned(),
-                status,
-                body,
-                kind: classified.kind,
-                retryable: classified.retryable,
-            }
+            classify_http_response_error(&provider_id, status, &headers, &raw_body)
         })
         .await
         .unwrap_or_else(|error| {
@@ -593,11 +666,38 @@ pub fn adapter_log_http_request_prepared<I, K, V>(
     K: AsRef<str>,
     V: AsRef<str>,
 {
+    adapter_log_http_request_prepared_with_protected(
+        provider_id,
+        adapter_kind,
+        operation,
+        method,
+        url,
+        headers,
+        body,
+        &[],
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn adapter_log_http_request_prepared_with_protected<I, K, V>(
+    provider_id: &str,
+    adapter_kind: &str,
+    operation: &str,
+    method: &str,
+    url: &str,
+    headers: I,
+    body: Option<&PreparedJsonBody>,
+    protected: &[&str],
+) where
+    I: IntoIterator<Item = (K, V)>,
+    K: AsRef<str>,
+    V: AsRef<str>,
+{
     if !tracing::enabled!(target: ADAPTER_LOG_TARGET, tracing::Level::DEBUG) {
         return;
     }
     let sanitized_url = sanitize_url(url);
-    let sanitized_headers = sanitize_headers(headers);
+    let sanitized_headers = sanitize_headers(headers, protected);
     let header_count = sanitized_headers
         .as_object()
         .map(|object| object.len())
@@ -631,12 +731,39 @@ pub fn adapter_log_http_request_json<I, K, V>(
     K: AsRef<str>,
     V: AsRef<str>,
 {
+    adapter_log_http_request_json_with_protected(
+        provider_id,
+        adapter_kind,
+        operation,
+        method,
+        url,
+        headers,
+        body,
+        &[],
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn adapter_log_http_request_json_with_protected<I, K, V>(
+    provider_id: &str,
+    adapter_kind: &str,
+    operation: &str,
+    method: &str,
+    url: &str,
+    headers: I,
+    body: Option<&serde_json::Value>,
+    protected: &[&str],
+) where
+    I: IntoIterator<Item = (K, V)>,
+    K: AsRef<str>,
+    V: AsRef<str>,
+{
     if !tracing::enabled!(target: ADAPTER_LOG_TARGET, tracing::Level::DEBUG) {
         return;
     }
 
     let sanitized_url = sanitize_url(url);
-    let sanitized_headers = sanitize_headers(headers);
+    let sanitized_headers = sanitize_headers(headers, protected);
     let body_fingerprint = body.map(request_shape_fingerprint);
     let header_count = sanitized_headers
         .as_object()
@@ -730,7 +857,11 @@ pub fn adapter_log_stream_event(
         return;
     }
 
-    let sanitized = sanitize_json_value(event);
+    let sanitized = if let Some(error) = stream_error_from_event(provider_id, event) {
+        serde_json::json!({ "error": provider_error_diagnostic(&error) })
+    } else {
+        sanitize_json_value(event)
+    };
     let event_text = pretty_adapter_log_json(&sanitized, "serialize adapter stream event");
     tracing::trace!(
         target: ADAPTER_LOG_TARGET,
@@ -778,7 +909,11 @@ fn adapter_log_http_response_text(
     if tracing::enabled!(target: ADAPTER_LOG_TARGET, tracing::Level::TRACE) {
         let headers_json =
             pretty_adapter_log_json(&sanitized_headers, "serialize adapter response headers");
-        let body_text = sanitize_response_body_text(body);
+        let body_text = if status.is_success() {
+            sanitize_response_body_text(body)
+        } else {
+            format!("<upstream error response: {} bytes>", body.len())
+        };
         tracing::trace!(
             target: ADAPTER_LOG_TARGET,
             provider = provider_id,
@@ -794,21 +929,24 @@ fn adapter_log_http_response_text(
 fn sanitize_response_body_text(body: &str) -> String {
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(body) {
         return serde_json::to_string_pretty(&sanitize_json_value(&value))
-            .unwrap_or_else(|_| truncate_for_log(body));
+            .unwrap_or_else(|_| "<invalid response JSON>".to_owned());
     }
-    truncate_for_log(body)
+    format!("<non-JSON response: {} bytes>", body.len())
 }
 
 fn sanitize_header_map(headers: &reqwest::header::HeaderMap) -> serde_json::Value {
-    sanitize_headers(headers.iter().filter_map(|(key, value)| {
-        value
-            .to_str()
-            .ok()
-            .map(|text| (key.as_str().to_owned(), text.to_owned()))
-    }))
+    sanitize_headers(
+        headers.iter().filter_map(|(key, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|text| (key.as_str().to_owned(), text.to_owned()))
+        }),
+        &[],
+    )
 }
 
-fn sanitize_headers<I, K, V>(headers: I) -> serde_json::Value
+fn sanitize_headers<I, K, V>(headers: I, protected: &[&str]) -> serde_json::Value
 where
     I: IntoIterator<Item = (K, V)>,
     K: AsRef<str>,
@@ -817,39 +955,27 @@ where
     let mut map = serde_json::Map::new();
     for (key, value) in headers {
         let key = key.as_ref().to_owned();
-        map.insert(
-            key.clone(),
-            serde_json::Value::String(sanitize_named_string(Some(key.as_str()), value.as_ref())),
-        );
+        let value = if is_protected_credential_header(&key, protected)
+            || matches_request_credential(value.as_ref())
+        {
+            redacted_marker(value.as_ref().len())
+        } else {
+            truncate_for_log(value.as_ref())
+        };
+        map.insert(key, serde_json::Value::String(value));
     }
     serde_json::Value::Object(map)
 }
 
 fn sanitize_url(url: &str) -> String {
     let Ok(mut parsed) = url::Url::parse(url) else {
-        return truncate_for_log(url);
+        return "<invalid provider URL>".to_owned();
     };
 
-    let pairs = parsed
-        .query_pairs()
-        .map(|(key, value)| {
-            let key = key.to_string();
-            let value = if is_sensitive_key(key.as_str()) {
-                redacted_marker(value.len())
-            } else {
-                sanitize_named_string(Some(key.as_str()), value.as_ref())
-            };
-            (key, value)
-        })
-        .collect::<Vec<_>>();
-
-    if !pairs.is_empty() {
-        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-        for (key, value) in pairs {
-            serializer.append_pair(key.as_str(), value.as_str());
-        }
-        parsed.set_query(Some(serializer.finish().as_str()));
-    }
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    let _ = parsed.set_password(None);
+    let _ = parsed.set_username("");
 
     truncate_for_log(parsed.as_str())
 }
@@ -950,278 +1076,204 @@ fn is_sensitive_key(key: &str) -> bool {
         || key.contains("api_key")
 }
 
+pub fn is_protected_credential_header(name: &str, protected: &[&str]) -> bool {
+    is_sensitive_key(name)
+        || protected.iter().any(|key| name.eq_ignore_ascii_case(key))
+        || PROTECTED_HEADER_NAMES
+            .try_with(|names| names.iter().any(|key| name.eq_ignore_ascii_case(key)))
+            .unwrap_or(false)
+}
+
+fn matches_request_credential(value: &str) -> bool {
+    REQUEST_CREDENTIAL
+        .try_with(|credential| {
+            value == credential
+                || value
+                    .split_once(char::is_whitespace)
+                    .is_some_and(|(_, suffix)| suffix.trim_start() == credential)
+        })
+        .unwrap_or(false)
+}
+
 pub async fn send_with_credential_refresh<F>(
     provider_id: &str,
     api_key: &ManagedCredential,
+    build: F,
+) -> Result<reqwest::Response, ProviderError>
+where
+    F: FnMut(&str) -> reqwest::RequestBuilder,
+{
+    send_with_credential_refresh_protected(provider_id, api_key, &[], build).await
+}
+
+/// Resolve once and retry a 401 only when the rejected secret has changed.
+pub async fn send_with_credential_refresh_protected<F>(
+    provider_id: &str,
+    api_key: &ManagedCredential,
+    protected: &[&str],
     mut build: F,
 ) -> Result<reqwest::Response, ProviderError>
 where
     F: FnMut(&str) -> reqwest::RequestBuilder,
 {
-    let mut force_refresh = false;
-    loop {
-        let key = if force_refresh {
-            api_key.force_refresh().await?
-        } else {
-            api_key.resolve().await?
-        };
-        let response = send_request_builder(provider_id, build(key.as_str())).await?;
-        if !force_refresh && should_retry_credential(response.status()) {
-            force_refresh = true;
-            continue;
-        }
-        return Ok(response);
-    }
+    PROTECTED_HEADER_NAMES
+        .scope(
+            protected.iter().map(|header| header.to_string()).collect(),
+            async {
+                let credential = api_key.resolve_snapshot().await?;
+                let send = |build: &mut F, key: &str| {
+                    let key = key.to_owned();
+                    let builder = REQUEST_CREDENTIAL.sync_scope(key.clone(), || build(&key));
+                    REQUEST_CREDENTIAL.scope(
+                        key,
+                        send_request_builder_with_protected(provider_id, builder, protected),
+                    )
+                };
+                let response = send(&mut build, &credential.secret).await?;
+                if should_retry_credential(response.status())
+                    && let Some(next_key) = api_key.refresh_rejected_snapshot(&credential).await?
+                {
+                    drop(response);
+                    return send(&mut build, &next_key).await;
+                }
+                Ok(response)
+            },
+        )
+        .await
 }
 
 // ─── Stream aggregation ───────────────────────────────────────────────────────
 
-#[derive(Default)]
-struct AggregatedToolCallState {
-    id: Option<String>,
-    name: Option<String>,
-    arguments: String,
-}
-
-#[derive(Default)]
-struct AggregatedToolCalls {
-    calls: BTreeMap<String, AggregatedToolCallState>,
-    aliases: BTreeMap<String, String>,
-}
-
-impl AggregatedToolCalls {
-    fn state_for_event(
-        &mut self,
-        stream_key: String,
-        provider_call_id: Option<&str>,
-    ) -> &mut AggregatedToolCallState {
-        let provider_call_id = provider_call_id
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        let resolved_key = self.resolve_stream_key(stream_key, provider_call_id);
-        let state = self.calls.entry(resolved_key).or_default();
-        if let Some(provider_call_id) = provider_call_id {
-            state.id = Some(provider_call_id.to_owned());
-        }
-        state
-    }
-
-    fn resolve_stream_key(&mut self, stream_key: String, provider_call_id: Option<&str>) -> String {
-        let Some(provider_call_id) = provider_call_id else {
-            if self.calls.contains_key(stream_key.as_str()) {
-                return stream_key;
-            }
-            if let Some(existing_key) = self
-                .aliases
-                .get(stream_key.as_str())
-                .filter(|existing_key| self.calls.contains_key(existing_key.as_str()))
-            {
-                return existing_key.clone();
-            }
-            return stream_key;
-        };
-
-        if let Some(existing_key) = self.calls.iter().find_map(|(key, state)| {
-            (state.id.as_deref().map(str::trim) == Some(provider_call_id)).then(|| key.clone())
-        }) {
-            self.aliases.insert(stream_key, existing_key.clone());
-            return existing_key;
-        }
-
-        let canonical_key = format!("id:{provider_call_id}");
-        if self.calls.contains_key(canonical_key.as_str()) {
-            self.aliases.insert(stream_key, canonical_key.clone());
-            return canonical_key;
-        }
-
-        let existing_stream_key = if self.calls.contains_key(stream_key.as_str()) {
-            Some(stream_key.clone())
-        } else {
-            self.aliases
-                .get(stream_key.as_str())
-                .filter(|existing_key| self.calls.contains_key(existing_key.as_str()))
-                .cloned()
-        };
-        let can_rekey_existing_stream =
-            existing_stream_key.as_deref().is_some_and(|existing_key| {
-                self.calls.get(existing_key).is_some_and(|state| {
-                    state.id.as_deref().is_none()
-                        || state.id.as_deref().map(str::trim) == Some(provider_call_id)
-                })
-            });
-        if can_rekey_existing_stream
-            && let Some(existing_stream_key) = existing_stream_key
-            && existing_stream_key != canonical_key
-        {
-            let state = self
-                .calls
-                .remove(existing_stream_key.as_str())
-                .expect("checked aggregated tool stream exists");
-            self.calls.insert(canonical_key.clone(), state);
-            for alias_target in self.aliases.values_mut() {
-                if alias_target == &existing_stream_key {
-                    *alias_target = canonical_key.clone();
-                }
-            }
-        }
-
-        self.aliases.insert(stream_key, canonical_key.clone());
-        canonical_key
-    }
-}
-
-#[allow(clippy::type_complexity)]
 pub async fn aggregate_stream<S>(
     provider_id: &str,
-    fallback_model: ModelId,
-    stream: S,
+    _fallback_model: ModelId,
+    mut stream: S,
 ) -> Result<CompletionResponse, ProviderError>
 where
     S: Stream<Item = Result<CompletionStreamEvent, ProviderError>> + Unpin,
 {
-    let mut stream = stream;
     let mut text = String::new();
     let mut reasoning_text = String::new();
-    let mut tool_calls = AggregatedToolCalls::default();
-    let mut completed: Option<(
-        ProviderId,
-        ModelId,
-        Option<CompletionFinishReason>,
-        Option<CompletionUsage>,
-        Option<serde_json::Value>,
-    )> = None;
+    let mut tool_calls = ToolStreamAccumulator::new();
+    let mut budget = crate::StreamAccumulatorBudget::new(64 * 1024 * 1024, 1_048_576);
 
     while let Some(item) = stream.next().await {
-        match item? {
+        let event = item?;
+        match event {
             CompletionStreamEvent::TextDelta { delta, .. } => {
-                text.push_str(delta.as_str());
+                budget
+                    .charge(delta.len(), 1)
+                    .map_err(|error| json_stream_error(provider_id, error))?;
+                text.push_str(&delta);
             }
             CompletionStreamEvent::ThinkingDelta { delta, .. } => {
-                reasoning_text.push_str(delta.as_str());
+                budget
+                    .charge(delta.len(), 1)
+                    .map_err(|error| json_stream_error(provider_id, error))?;
+                reasoning_text.push_str(&delta);
             }
-            CompletionStreamEvent::ToolCallDelta {
-                stream_key,
-                id,
-                name,
-                arguments_delta,
-                ..
-            } => {
-                let id = normalize_optional_text(id);
-                let state = tool_calls.state_for_event(stream_key, id.as_deref());
-                if let Some(name) = normalize_optional_text(name) {
-                    state.name = Some(name);
-                }
-                state.arguments.push_str(arguments_delta.as_str());
+            CompletionStreamEvent::ToolCallDelta { .. }
+            | CompletionStreamEvent::ToolCallSnapshot { .. } => {
+                charge_tool_stream_event(&mut budget, provider_id, &event)?;
+                tool_calls.ingest_completion_event(provider_id, &event)?;
             }
-            CompletionStreamEvent::ToolCallSnapshot {
-                stream_key,
-                id,
-                name,
-                arguments_json,
-                ..
-            } => {
-                let id = normalize_optional_text(id);
-                let state = tool_calls.state_for_event(stream_key, id.as_deref());
-                if let Some(name) = normalize_optional_text(name) {
-                    state.name = Some(name);
-                }
-                let snapshot = arguments_json.trim();
-                let snapshot_is_degenerate = snapshot.is_empty() || snapshot == "{}";
-                if !snapshot_is_degenerate || state.arguments.trim().is_empty() {
-                    state.arguments = arguments_json;
-                }
-            }
-            CompletionStreamEvent::ProviderNativeToolCallStarted { .. }
-            | CompletionStreamEvent::ProviderNativeToolCallCompleted { .. }
-            | CompletionStreamEvent::ProviderRetry { .. }
-            | CompletionStreamEvent::ProviderRetryStarted { .. } => {}
             CompletionStreamEvent::Completed {
                 provider_id: pid,
                 model,
                 finish_reason,
                 usage,
                 provider_metadata,
-                end_turn: _,
-            } => match completed.as_mut() {
-                Some((
-                    completed_pid,
-                    completed_model,
-                    completed_finish_reason,
-                    completed_usage,
-                    completed_provider_metadata,
-                )) => {
-                    if !pid.as_ref().trim().is_empty() {
-                        *completed_pid = pid;
-                    }
-                    if !model.as_ref().trim().is_empty() {
-                        *completed_model = model;
-                    }
-                    if finish_reason.is_some() {
-                        *completed_finish_reason = finish_reason;
-                    }
-                    if usage
-                        .as_ref()
-                        .is_some_and(|usage| usage != &CompletionUsage::default())
-                    {
-                        *completed_usage = usage;
-                    }
-                    *completed_provider_metadata = merge_provider_metadata(
-                        completed_provider_metadata.take(),
-                        provider_metadata,
-                    );
+                ..
+            } => {
+                let calls = tool_calls
+                    .calls()
+                    .map(|call| {
+                        if !call.is_complete() {
+                            return Err(ProviderError::classified(
+                                provider_id,
+                                ProviderErrorKind::MalformedResponse,
+                                "stream ended with an incomplete tool call",
+                                false,
+                            ));
+                        }
+                        Ok(CompletionToolCall::Function {
+                            id: call.id.unwrap_or(call.stream_key).to_owned(),
+                            name: call.name.unwrap_or_default().to_owned(),
+                            arguments_json: call.arguments_json.to_owned(),
+                        })
+                    })
+                    .collect::<Result<Vec<_>, ProviderError>>()?;
+                if text.is_empty()
+                    && reasoning_text.is_empty()
+                    && calls.is_empty()
+                    && finish_reason.is_none()
+                {
+                    return Err(ProviderError::classified(
+                        provider_id,
+                        ProviderErrorKind::MalformedResponse,
+                        "completed stream contains no content or finish reason",
+                        true,
+                    ));
                 }
-                None => {
-                    let usage = usage.filter(|usage| usage != &CompletionUsage::default());
-                    completed = Some((pid, model, finish_reason, usage, provider_metadata));
-                }
-            },
+                return Ok(CompletionResponse {
+                    provider_id: pid,
+                    model,
+                    text,
+                    reasoning_text: (!reasoning_text.is_empty()).then_some(reasoning_text),
+                    finish_reason,
+                    tool_calls: calls,
+                    usage: usage
+                        .filter(|usage| usage != &agena_provider::CompletionUsage::default()),
+                    provider_metadata,
+                });
+            }
+            _ => {}
         }
     }
 
-    let (pid, model, finish_reason, usage, provider_metadata) = completed.unwrap_or_else(|| {
-        (
-            ProviderId::new(provider_id),
-            fallback_model,
-            None,
-            None,
-            None,
-        )
-    });
+    require_terminal_stream_event(provider_id, "completion", false)?;
+    unreachable!("missing completion was rejected")
+}
 
-    let calls = tool_calls
-        .calls
+pub(crate) fn charge_tool_stream_event(
+    budget: &mut crate::StreamAccumulatorBudget,
+    provider_id: &str,
+    event: &CompletionStreamEvent,
+) -> Result<(), ProviderError> {
+    let parts = match event {
+        CompletionStreamEvent::ToolCallDelta {
+            stream_key,
+            id,
+            name,
+            arguments_delta,
+            ..
+        } => [
+            stream_key.as_str(),
+            id.as_deref().unwrap_or(""),
+            name.as_deref().unwrap_or(""),
+            arguments_delta,
+        ],
+        CompletionStreamEvent::ToolCallSnapshot {
+            stream_key,
+            id,
+            name,
+            arguments_json,
+            ..
+        } => [
+            stream_key.as_str(),
+            id.as_deref().unwrap_or(""),
+            name.as_deref().unwrap_or(""),
+            arguments_json,
+        ],
+        _ => return Ok(()),
+    };
+    let bytes = parts
         .into_iter()
-        .map(|(stream_key, state)| {
-            let id = normalize_optional_text(state.id).unwrap_or(stream_key);
-            let name = optional_non_empty(state.name).ok_or_else(|| {
-                ProviderError::Provider(format!(
-                    "{provider_id} stream ended with tool call without name"
-                ))
-            })?;
-            Ok(CompletionToolCall::Function {
-                id,
-                name,
-                arguments_json: state.arguments,
-            })
-        })
-        .collect::<Result<Vec<_>, ProviderError>>()?;
-
-    if text.is_empty() && calls.is_empty() && finish_reason.is_none() {
-        return Err(ProviderError::Provider(format!(
-            "{provider_id} stream aggregation produced empty completion"
-        )));
-    }
-
-    Ok(CompletionResponse {
-        provider_id: pid,
-        model,
-        text,
-        reasoning_text: (!reasoning_text.is_empty()).then_some(reasoning_text),
-        finish_reason,
-        tool_calls: calls,
-        usage,
-        provider_metadata,
-    })
+        .map(str::len)
+        .fold(0, usize::saturating_add);
+    budget
+        .charge(bytes, 1)
+        .map_err(|error| json_stream_error(provider_id, error))
 }
 
 pub fn response_id_metadata(response_id: Option<String>) -> Option<serde_json::Value> {
@@ -1276,6 +1328,8 @@ pub fn require_terminal_stream_event(
             // output, the registry only retries providers that explicitly
             // opt into replay-safe prefix verification.
             retryable: true,
+            retry_after: None,
+            should_retry: None,
         })
     }
 }
@@ -1496,271 +1550,14 @@ pub fn responses_stream_error(
     Ok(stream_error_from_event(provider_id, event))
 }
 
-fn stream_error_from_event(provider_id: &str, event: &serde_json::Value) -> Option<ProviderError> {
-    let event_type = responses_event_type(event);
-    let hard_error_event = matches!(event_type, Some("error" | "response.failed"));
-    let nested = event
-        .get("response")
-        .and_then(|response| response.get("error"))
-        .filter(|value| !value.is_null())
-        .or_else(|| event.get("error").filter(|value| !value.is_null()));
-
-    if !hard_error_event && nested.is_none() {
-        return None;
-    }
-
-    let code = nested
-        .and_then(|payload| error_payload_field(payload, "code"))
-        .or_else(|| error_payload_field(event, "code"));
-    let message = nested
-        .and_then(error_payload_message)
-        .or_else(|| error_payload_message(event));
-
-    // Some successful terminal events include `error: {}`. Only explicit
-    // error/failed event types are errors when the envelope has no details.
-    if code.is_none() && message.is_none() && !hard_error_event {
-        return None;
-    }
-
-    let fallback = match event_type {
-        Some("response.failed") => "provider response failed",
-        _ => "provider stream error",
-    };
-    let message = message
-        .as_deref()
-        .unwrap_or_else(|| if code.is_none() { fallback } else { "" });
-    Some(classify_stream_error(provider_id, code.as_deref(), message))
-}
-
-fn error_payload_field(payload: &serde_json::Value, field: &str) -> Option<String> {
-    let value = payload.get(field)?.clone();
-    match value {
-        serde_json::Value::Null => None,
-        serde_json::Value::String(value) => (!value.trim().is_empty()).then_some(value),
-        value => Some(value.to_string()),
-    }
-}
-
-fn error_payload_message(payload: &serde_json::Value) -> Option<String> {
-    if let Some(message) = payload.as_str().filter(|value| !value.trim().is_empty()) {
-        return Some(message.to_owned());
-    }
-    error_payload_field(payload, "message")
-}
-
 fn responses_event_type(event: &serde_json::Value) -> Option<&str> {
     event.get("type").and_then(|v| v.as_str())
 }
 
-// ─── Error classification ─────────────────────────────────────────────────────
-
-#[derive(Debug, Clone, Copy)]
-struct ProviderErrorClassification {
-    kind: ProviderErrorKind,
-    retryable: bool,
-}
-
-const CONTEXT_OVERFLOW_PATTERNS: &[&str] = &[
-    "exceeds the context window",
-    "maximum context length",
-    "context length",
-    "too many tokens",
-    "prompt is too long",
-    "request too large",
-    "request entity too large",
-    "input is too long",
-];
-
-fn is_context_overflow_message(message: &str) -> bool {
-    let normalized = message.to_ascii_lowercase();
-    CONTEXT_OVERFLOW_PATTERNS
-        .iter()
-        .any(|p| normalized.contains(p))
-        || ((normalized.starts_with("400") || normalized.starts_with("413"))
-            && normalized.contains("(no body)"))
-}
-
-fn classify_http_error(
-    provider_id: &str,
-    status: reqwest::StatusCode,
-    message: &str,
-) -> ProviderErrorClassification {
-    if status == reqwest::StatusCode::PAYLOAD_TOO_LARGE || is_context_overflow_message(message) {
-        return ProviderErrorClassification {
-            kind: ProviderErrorKind::ContextOverflow,
-            retryable: false,
-        };
-    }
-    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        return ProviderErrorClassification {
-            kind: ProviderErrorKind::Authentication,
-            retryable: false,
-        };
-    }
-    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        return ProviderErrorClassification {
-            kind: ProviderErrorKind::RateLimited,
-            retryable: true,
-        };
-    }
-    if status == reqwest::StatusCode::REQUEST_TIMEOUT
-        || status == reqwest::StatusCode::GATEWAY_TIMEOUT
-    {
-        return ProviderErrorClassification {
-            kind: ProviderErrorKind::Timeout,
-            retryable: true,
-        };
-    }
-    if provider_id.trim().eq_ignore_ascii_case("openai") && status == reqwest::StatusCode::NOT_FOUND
-    {
-        return ProviderErrorClassification {
-            kind: ProviderErrorKind::Unavailable,
-            retryable: true,
-        };
-    }
-    let retryable = status == reqwest::StatusCode::CONFLICT || status.is_server_error();
-    ProviderErrorClassification {
-        kind: if status.is_server_error() {
-            ProviderErrorKind::Unavailable
-        } else {
-            ProviderErrorKind::InvalidRequest
-        },
-        retryable,
-    }
-}
-
-fn classify_stream_error(provider_id: &str, code: Option<&str>, message: &str) -> ProviderError {
-    let normalized_code = code.unwrap_or_default().trim().to_ascii_lowercase();
-
-    if normalized_code == "context_length_exceeded" {
-        return ProviderError::ProviderClassified {
-            provider: provider_id.to_owned(),
-            message: "Input exceeds context window. Try shortening your prompt.".to_owned(),
-            kind: ProviderErrorKind::ContextOverflow,
-            retryable: false,
-        };
-    }
-    if matches!(
-        normalized_code.as_str(),
-        "rate_limit_exceeded" | "rate_limit_error" | "too_many_requests"
-    ) {
-        return ProviderError::ProviderClassified {
-            provider: provider_id.to_owned(),
-            message: if message.trim().is_empty() {
-                normalized_code.clone()
-            } else {
-                format!("{normalized_code}: {}", message.trim())
-            },
-            kind: ProviderErrorKind::RateLimited,
-            retryable: true,
-        };
-    }
-    if matches!(
-        normalized_code.as_str(),
-        "invalid_api_key" | "authentication_error" | "unauthorized"
-    ) {
-        return ProviderError::ProviderClassified {
-            provider: provider_id.to_owned(),
-            message: if message.trim().is_empty() {
-                normalized_code.clone()
-            } else {
-                format!("{normalized_code}: {}", message.trim())
-            },
-            kind: ProviderErrorKind::Authentication,
-            retryable: false,
-        };
-    }
-    if normalized_code == "insufficient_quota" {
-        return ProviderError::ProviderClassified {
-            provider: provider_id.to_owned(),
-            message: "Quota exceeded. Please check your plan and billing details.".to_owned(),
-            kind: ProviderErrorKind::QuotaExceeded,
-            retryable: false,
-        };
-    }
-    if normalized_code == "usage_not_included" {
-        return ProviderError::ProviderClassified {
-            provider: provider_id.to_owned(),
-            message:
-                "To use Codex models and OpenAI reasoning summaries, upgrade to Plus plan first."
-                    .to_owned(),
-            kind: ProviderErrorKind::QuotaExceeded,
-            retryable: false,
-        };
-    }
-    if normalized_code == "invalid_prompt" {
-        return ProviderError::ProviderClassified {
-            provider: provider_id.to_owned(),
-            message: if message.trim().is_empty() {
-                "Invalid prompt.".to_owned()
-            } else {
-                message.to_owned()
-            },
-            kind: ProviderErrorKind::InvalidRequest,
-            retryable: false,
-        };
-    }
-
-    let kind = if is_context_overflow_message(message) {
-        ProviderErrorKind::ContextOverflow
-    } else {
-        ProviderErrorKind::Unavailable
-    };
-    let retryable = kind != ProviderErrorKind::ContextOverflow
-        && is_retryable_stream_error(normalized_code.as_str(), message);
-    let message = match (normalized_code.as_str(), message.trim()) {
-        ("", "") => "provider stream error".to_owned(),
-        (code, "") => code.to_owned(),
-        ("", message) => message.to_owned(),
-        (code, message) if message.to_ascii_lowercase().contains(code) => message.to_owned(),
-        (code, message) => format!("{code}: {message}"),
-    };
-    ProviderError::ProviderClassified {
-        provider: provider_id.to_owned(),
-        message,
-        retryable,
-        kind,
-    }
-}
-
-fn is_retryable_stream_error(code: &str, message: &str) -> bool {
-    if matches!(
-        code,
-        "rate_limit_exceeded"
-            | "server_error"
-            | "internal_error"
-            | "internal_server_error"
-            | "api_error"
-            | "upstream_error"
-            | "overloaded"
-            | "overloaded_error"
-            | "server_is_overloaded"
-            | "slow_down"
-            | "request_timeout"
-            | "timeout"
-            | "temporarily_unavailable"
-            | "service_unavailable"
-            | "connection_error"
-    ) {
-        return true;
-    }
-
-    let message = message.to_ascii_lowercase();
-    [
-        "rate limit",
-        "too many requests",
-        "temporarily unavailable",
-        "service unavailable",
-        "server overloaded",
-        "server is busy",
-        "internal server error",
-        "request timeout",
-        "timed out",
-        "connection reset",
-    ]
-    .iter()
-    .any(|pattern| message.contains(pattern))
-}
+mod error_classification;
+pub(crate) use error_classification::provider_error_diagnostic;
+use error_classification::stream_error_from_event;
+pub use error_classification::{classify_http_response_error, retry_after_from_headers};
 
 // ─── Wire deserialization helpers ─────────────────────────────────────────────
 
@@ -1815,22 +1612,6 @@ struct ResponsesOutputItem {
     name: Option<String>,
     #[serde(default)]
     arguments: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ProviderErrorEnvelope {
-    error: ProviderErrorBody,
-}
-
-#[derive(Debug, Deserialize)]
-struct ProviderErrorBody {
-    message: String,
-    #[serde(default)]
-    param: Option<serde_json::Value>,
-    #[serde(default, rename = "type")]
-    kind: Option<String>,
-    #[serde(default)]
-    code: Option<serde_json::Value>,
 }
 
 #[cfg(test)]

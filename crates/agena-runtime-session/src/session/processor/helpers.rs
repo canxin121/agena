@@ -7,9 +7,13 @@ pub(crate) fn map_finish_reason(reason: &CompletionFinishReason) -> FinishReason
     match reason {
         CompletionFinishReason::Stop => FinishReason::Stop,
         CompletionFinishReason::ToolCalls => FinishReason::ToolCalls,
-        CompletionFinishReason::Length => FinishReason::MaxTokens,
-        CompletionFinishReason::ContentFilter => FinishReason::ContentFilter,
-        CompletionFinishReason::Other(_) => FinishReason::Other,
+        CompletionFinishReason::Length | CompletionFinishReason::ContextWindowExceeded => {
+            FinishReason::MaxTokens
+        }
+        CompletionFinishReason::ContentFilter | CompletionFinishReason::Refusal => {
+            FinishReason::ContentFilter
+        }
+        CompletionFinishReason::PauseTurn | CompletionFinishReason::Other(_) => FinishReason::Other,
     }
 }
 

@@ -59,6 +59,15 @@ macro_rules! impl_model_runtime_target_defaults {
         fn stream_resume_policy(&self) -> StreamResumePolicy {
             self.target.stream_resume_policy()
         }
+
+        fn stream_resume_policy_for_adapter(
+            &self,
+            adapter_id: Option<&AdapterId>,
+            model: &ModelId,
+        ) -> StreamResumePolicy {
+            self.target
+                .stream_resume_policy_for_adapter(adapter_id, model)
+        }
     };
 }
 
@@ -290,6 +299,14 @@ pub trait ModelRuntime: Send + Sync {
         StreamResumePolicy::Disabled
     }
 
+    fn stream_resume_policy_for_adapter(
+        &self,
+        _adapter_id: Option<&AdapterId>,
+        _model: &ModelId,
+    ) -> StreamResumePolicy {
+        self.stream_resume_policy()
+    }
+
     fn supports_prompt_continuation(&self, model: &ModelId) -> bool {
         let _ = model;
         false
@@ -417,6 +434,14 @@ pub trait ModelRuntime: Send + Sync {
             .map(agena_provider::ProviderModelDiscovery::from_models)
     }
 
+    /// Listing with adapter outcomes for inventory updates. Catalog wrappers
+    /// can retain list-only projections alongside discovery status.
+    async fn list_models_with_discovery(
+        &self,
+    ) -> Result<agena_provider::ProviderModelDiscovery, ProviderError> {
+        self.discover_models().await
+    }
+
     async fn complete(
         &self,
         request: CompletionRequest,
@@ -486,13 +511,16 @@ pub trait ModelRuntime: Send + Sync {
                 id: (!id.is_empty()).then_some(id),
                 name: (!name.is_empty()).then_some(name),
                 arguments_json,
+                authoritative: true,
             }));
         }
-        events.push(Ok(CompletionStreamEvent::TextDelta {
-            provider_id: response.provider_id.clone(),
-            model: response.model.clone(),
-            delta: response.text,
-        }));
+        if !response.text.is_empty() {
+            events.push(Ok(CompletionStreamEvent::TextDelta {
+                provider_id: response.provider_id.clone(),
+                model: response.model.clone(),
+                delta: response.text,
+            }));
+        }
         events.push(Ok(CompletionStreamEvent::Completed {
             provider_id: response.provider_id,
             model: response.model,
@@ -621,6 +649,7 @@ pub fn remap_stream_event_provider_id(
             id,
             name,
             arguments_json,
+            authoritative,
             ..
         } => CompletionStreamEvent::ToolCallSnapshot {
             provider_id: provider_id.clone(),
@@ -629,6 +658,7 @@ pub fn remap_stream_event_provider_id(
             id,
             name,
             arguments_json,
+            authoritative,
         },
         CompletionStreamEvent::ProviderNativeToolCallStarted {
             model,
@@ -752,6 +782,7 @@ pub fn remap_stream_event_provider_and_model(
             id,
             name,
             arguments_json,
+            authoritative,
             ..
         } => CompletionStreamEvent::ToolCallSnapshot {
             provider_id: provider_id.clone(),
@@ -760,6 +791,7 @@ pub fn remap_stream_event_provider_and_model(
             id,
             name,
             arguments_json,
+            authoritative,
         },
         CompletionStreamEvent::ProviderNativeToolCallStarted {
             stream_key,

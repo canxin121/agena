@@ -58,6 +58,8 @@ pub struct AnthropicMessagesRequest {
     pub top_p: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub top_k: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_management: Option<Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -65,6 +67,8 @@ pub struct AnthropicMessagesRequest {
 pub struct AnthropicOutputConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<&'static str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<AnthropicOutputFormat>,
 }
 
 #[derive(Debug, Serialize)]
@@ -112,9 +116,11 @@ pub struct AnthropicMessagesResponse {
     pub content: Vec<AnthropicTextBlock>,
     #[serde(default)]
     pub usage: Option<AnthropicUsage>,
+    #[serde(default)]
+    pub context_management: Option<Value>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Default)]
 /// Wire shape of Anthropic usage counters.
 pub struct AnthropicUsage {
     #[serde(default)]
@@ -129,6 +135,10 @@ pub struct AnthropicUsage {
     pub cache_read_input_tokens: Option<u64>,
     #[serde(default)]
     pub cache_creation: Option<AnthropicCacheCreationUsage>,
+    #[serde(default)]
+    pub server_tool_use: Option<AnthropicServerToolUsage>,
+    #[serde(default)]
+    pub iterations: Option<Vec<AnthropicUsageIteration>>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -145,12 +155,23 @@ pub struct AnthropicCacheCreationUsage {
     pub ephemeral_1h_input_tokens: Option<u64>,
     #[serde(default)]
     pub ephemeral_5m_input_tokens: Option<u64>,
+    #[serde(default, alias = "ttl_30m_tokens")]
+    pub ephemeral_30m_input_tokens: Option<u64>,
+    #[serde(default, alias = "ttl_12h_tokens")]
+    pub ephemeral_12h_input_tokens: Option<u64>,
 }
 
 impl AnthropicCacheCreationUsage {
     pub fn total_input_tokens(&self) -> u64 {
-        self.ephemeral_1h_input_tokens.unwrap_or_default()
-            + self.ephemeral_5m_input_tokens.unwrap_or_default()
+        [
+            self.ephemeral_1h_input_tokens,
+            self.ephemeral_5m_input_tokens,
+            self.ephemeral_30m_input_tokens,
+            self.ephemeral_12h_input_tokens,
+        ]
+        .into_iter()
+        .flatten()
+        .fold(0, u64::saturating_add)
     }
 }
 
@@ -192,6 +213,10 @@ pub enum AnthropicSseEvent {
         #[serde(default)]
         message: Option<AnthropicSseMessage>,
     },
+    Error {
+        #[serde(default)]
+        error: Value,
+    },
     #[serde(other)]
     Other,
 }
@@ -209,6 +234,10 @@ pub struct AnthropicSseDelta {
     pub signature: Option<String>,
     #[serde(default)]
     pub partial_json: Option<String>,
+    #[serde(default)]
+    pub citation: Option<Value>,
+    #[serde(default)]
+    pub content: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -236,4 +265,58 @@ pub struct AnthropicToolCallState {
     /// requests surface this as the completion text, so it is tracked even
     /// though the stream only yields deltas.
     pub arguments: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AnthropicOutputFormat {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub schema: Value,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AnthropicServerToolUsage {
+    #[serde(default)]
+    pub web_search_requests: Option<u64>,
+    #[serde(default)]
+    pub web_fetch_requests: Option<u64>,
+    #[serde(default)]
+    pub code_execution_requests: Option<u64>,
+}
+
+impl AnthropicServerToolUsage {
+    pub fn total_requests(&self) -> u64 {
+        [
+            self.web_search_requests,
+            self.web_fetch_requests,
+            self.code_execution_requests,
+        ]
+        .into_iter()
+        .flatten()
+        .fold(0, u64::saturating_add)
+    }
+
+    pub(crate) fn merged_with(self, older: Self) -> Self {
+        Self {
+            web_search_requests: self.web_search_requests.or(older.web_search_requests),
+            web_fetch_requests: self.web_fetch_requests.or(older.web_fetch_requests),
+            code_execution_requests: self
+                .code_execution_requests
+                .or(older.code_execution_requests),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AnthropicUsageIteration {
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub input_tokens: Option<u64>,
+    #[serde(default)]
+    pub output_tokens: Option<u64>,
+    #[serde(default)]
+    pub cache_creation_input_tokens: Option<u64>,
+    #[serde(default)]
+    pub cache_read_input_tokens: Option<u64>,
 }

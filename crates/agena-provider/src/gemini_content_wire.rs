@@ -42,6 +42,20 @@ pub struct GeminiPart {
         skip_serializing_if = "Option::is_none"
     )]
     pub function_response: Option<GeminiFunctionResponse>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "fileData")]
+    pub file_data: Option<GeminiFileData>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "executableCode"
+    )]
+    pub executable_code: Option<GeminiExecutableCode>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "codeExecutionResult"
+    )]
+    pub code_execution_result: Option<GeminiCodeExecutionResult>,
 }
 
 impl GeminiPart {
@@ -126,4 +140,25 @@ pub struct GeminiInlineData {
     #[serde(rename = "mimeType")]
     pub mime_type: String,
     pub data: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeminiFileData {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    pub file_uri: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeminiExecutableCode {
+    pub language: String,
+    pub code: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeminiCodeExecutionResult {
+    pub outcome: String,
+    #[serde(default)]
+    pub output: String,
 }

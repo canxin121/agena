@@ -47,6 +47,8 @@ pub struct ChatInputTokensDetails {
     pub cache_write_tokens: Option<u64>,
     #[serde(default)]
     pub cache_creation_tokens: Option<u64>,
+    #[serde(default)]
+    pub cache_write_details: Option<crate::CacheWriteTokenDetails>,
 }
 
 pub fn chat_usage_to_completion(usage: ChatUsage) -> CompletionUsage {
@@ -65,16 +67,19 @@ pub fn chat_usage_to_completion(usage: ChatUsage) -> CompletionUsage {
                 .and_then(|details| details.cached_tokens)
         })
         .unwrap_or_default();
-    let cache_write_tokens = usage
-        .prompt_tokens_details
-        .as_ref()
-        .and_then(|details| details.cache_write_tokens.or(details.cache_creation_tokens))
-        .or_else(|| {
-            usage
-                .input_tokens_details
-                .as_ref()
-                .and_then(|details| details.cache_write_tokens.or(details.cache_creation_tokens))
-        })
+    let input_details = [
+        usage.prompt_tokens_details.as_ref(),
+        usage.input_tokens_details.as_ref(),
+    ];
+    let cache_write_details = input_details
+        .iter()
+        .flatten()
+        .find_map(|details| details.cache_write_details.as_ref());
+    let cache_write_tokens = input_details
+        .iter()
+        .flatten()
+        .find_map(|details| details.cache_write_tokens.or(details.cache_creation_tokens))
+        .or_else(|| cache_write_details.map(crate::CacheWriteTokenDetails::total))
         .unwrap_or_default();
     let input_tokens = prompt_tokens
         .saturating_sub(cache_read_tokens)
@@ -123,6 +128,18 @@ pub fn chat_usage_to_completion(usage: ChatUsage) -> CompletionUsage {
         output_tokens,
         reasoning_tokens,
         cache_write_tokens,
+        cache_write_5m_tokens: cache_write_details
+            .and_then(|details| details.ttl_5m_tokens)
+            .unwrap_or_default(),
+        cache_write_1h_tokens: cache_write_details
+            .and_then(|details| details.ttl_1h_tokens)
+            .unwrap_or_default(),
+        cache_write_30m_tokens: cache_write_details
+            .and_then(|details| details.ttl_30m_tokens)
+            .unwrap_or_default(),
+        cache_write_12h_tokens: cache_write_details
+            .and_then(|details| details.ttl_12h_tokens)
+            .unwrap_or_default(),
         cache_read_tokens,
         recorded_cost: recorded_cost.unwrap_or_default(),
         recorded_cost_available: recorded_cost.is_some(),

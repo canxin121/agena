@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use futures_core::Stream;
 use tracing::Instrument;
 
-use super::{CompletionResponse, ModelRuntime, wire_message};
+use super::{CompletionResponse, ModelRuntime, utils, wire_message};
 use crate::ProviderError;
 use agena_domain::{
     AdapterId, Model, ModelId, ModelRef, ModelSpeedMode, ModelThinkingMode, ProviderId,
@@ -33,6 +33,8 @@ use agena_provider::{CompletionInputAttachment, CompletionInputPart};
 const REQUEST_MAX_RETRIES: u32 = 10;
 const RETRY_BASE_DELAY_MS: u64 = 250;
 const RETRY_MAX_DELAY_MS: u64 = 2_000;
+const LOGICAL_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+type RequestDeadline = tokio::time::Instant;
 const STREAM_REPLAY_MAX_RETRIES_AFTER_OUTPUT: u32 = 5;
 const STREAM_REPLAY_MAX_TRACKED_EVENTS: usize = 2048;
 
@@ -63,13 +65,65 @@ impl Default for RequestRetryPolicy {
 
 impl RequestRetryPolicy {
     fn delay_for_retry(&self, retry_index: u32) -> Duration {
-        let capped_retry_index = retry_index.min(20);
-        let multiplier = 1_u128 << capped_retry_index;
-        let base_ms = self.base_delay.as_millis();
-        let max_ms = self.max_delay.as_millis();
-        let next_ms = base_ms.saturating_mul(multiplier).min(max_ms);
-        Duration::from_millis(next_ms as u64)
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static JITTER: AtomicU64 = AtomicU64::new(0);
+        let multiplier = 1_u32 << retry_index.min(20);
+        let ceiling = self
+            .base_delay
+            .saturating_mul(multiplier)
+            .min(self.max_delay);
+        let seed = JITTER.fetch_add(1, Ordering::Relaxed).wrapping_add(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |now| now.as_nanos() as u64),
+        );
+        let sample = seed.wrapping_mul(0x9e3779b97f4a7c15).rotate_left(17) % 1_000;
+        ceiling.mul_f64(0.5 + sample as f64 / 2_000.0)
     }
+
+    fn retry_delay(
+        &self,
+        retry_index: u32,
+        error: &ProviderError,
+        deadline: RequestDeadline,
+    ) -> Option<Duration> {
+        if retry_index >= self.max_retries || !error.retryable() {
+            return None;
+        }
+        let delay = self
+            .delay_for_retry(retry_index)
+            .max(error.retry_after().unwrap_or_default());
+        fits_deadline(delay, deadline).then_some(delay)
+    }
+}
+
+fn request_deadline() -> RequestDeadline {
+    RequestDeadline::now() + LOGICAL_REQUEST_TIMEOUT
+}
+
+fn fits_deadline(delay: Duration, deadline: RequestDeadline) -> bool {
+    delay < deadline.saturating_duration_since(RequestDeadline::now())
+}
+
+async fn within_request_deadline<T>(
+    provider_id: &str,
+    deadline: RequestDeadline,
+    operation: impl Future<Output = Result<T, ProviderError>>,
+) -> Result<T, ProviderError> {
+    let expired = || {
+        ProviderError::classified(
+            provider_id,
+            ProviderErrorKind::Timeout,
+            "provider request deadline exceeded",
+            true,
+        )
+    };
+    if deadline <= RequestDeadline::now() {
+        return Err(expired());
+    }
+    tokio::time::timeout_at(deadline, operation)
+        .await
+        .map_err(|_| expired())?
 }
 
 fn assign_catalog_model_id(model: &mut Model) {
@@ -186,7 +240,7 @@ fn parse_pricing_rate(value: Option<&str>) -> Option<f64> {
 fn estimate_total_cost_from_metadata(
     metadata: &ModelMetadata,
     usage: &CompletionUsage,
-) -> Option<f64> {
+) -> Option<(f64, bool)> {
     let pricing = metadata.pricing.as_ref()?;
     let context_tokens = usage
         .input_tokens
@@ -209,14 +263,29 @@ fn estimate_total_cost_from_metadata(
         return None;
     }
 
-    // CompletionUsage already stores visible output separately from reasoning.
-    let visible_output_tokens = usage.output_tokens;
-    let estimated = (usage.input_tokens as f64 * rates.input.unwrap_or(0.0) / 1_000_000.0)
-        + (visible_output_tokens as f64 * rates.output.unwrap_or(0.0) / 1_000_000.0)
-        + (usage.reasoning_tokens as f64 * rates.output.unwrap_or(0.0) / 1_000_000.0)
-        + (usage.cache_read_tokens as f64 * rates.cache_read.unwrap_or(0.0) / 1_000_000.0)
-        + (usage.cache_write_tokens as f64 * rates.cache_write.unwrap_or(0.0) / 1_000_000.0);
-    estimated.is_finite().then_some(estimated)
+    let dimensions = [
+        (usage.input_tokens, rates.input),
+        (
+            usage.output_tokens.saturating_add(usage.reasoning_tokens),
+            rates.output,
+        ),
+        (usage.cache_read_tokens, rates.cache_read),
+        (
+            usage
+                .cache_write_tokens
+                .saturating_sub(usage.cache_write_30m_tokens)
+                .saturating_sub(usage.cache_write_12h_tokens),
+            rates.cache_write,
+        ),
+    ];
+    let incomplete = dimensions
+        .iter()
+        .any(|(tokens, rate)| *tokens > 0 && rate.is_none());
+    let estimated = dimensions
+        .into_iter()
+        .filter_map(|(tokens, rate)| Some(tokens as f64 * rate? / 1_000_000.0))
+        .sum::<f64>();
+    estimated.is_finite().then_some((estimated, incomplete))
 }
 
 fn hydrate_usage_cost_from_provider_metadata(
@@ -228,32 +297,53 @@ fn hydrate_usage_cost_from_provider_metadata(
         return;
     };
     usage.requests = usage.requests.max(1);
-    if usage.recorded_cost_available || usage.estimated_cost > 0.0 {
+    if usage.recorded_cost_available || !usage.attempt_costs.is_empty() {
         return;
     }
+    let model_id = model.model_id.as_ref();
     let metadata = provider.model_metadata_for_adapter(model.adapter_id.as_ref(), &model.model_id);
-    let built_in = agena_provider::estimate_completion_usage_cost_usd(
-        provider.id(),
-        model.model_id.as_ref(),
-        usage,
-    );
-    // Model metadata remains authoritative for ordinary cache pricing, but its
-    // single cache-write rate cannot represent Anthropic's distinct 5m/1h
-    // write multipliers. Prefer the official built-in snapshot when 1h writes
-    // are present, then fall back to configured metadata.
+    let built_in =
+        agena_provider::estimate_completion_usage_cost_usd(provider.id(), model_id, usage)
+            .map(|cost| (cost, false));
     let metadata_estimate = estimate_total_cost_from_metadata(&metadata, usage);
-    let estimated = if usage.cache_write_1h_tokens > 0 {
+
+    // A generic cache-write price cannot encode Anthropic's TTL multipliers.
+    let ttl_needs_builtin = usage.cache_write_5m_tokens > 0 || usage.cache_write_1h_tokens > 0;
+    let estimated = if ttl_needs_builtin {
         built_in.or(metadata_estimate)
     } else {
         metadata_estimate.or(built_in)
     };
-    if let Some(estimated) = estimated {
-        usage.estimated_cost = estimated;
-        if usage.cache_write_1h_tokens > 0 && built_in.is_none() {
-            usage.cost_estimate_incomplete = true;
+    let unpriced_dimensions = agena_provider::unpriced_usage_dimensions(usage)
+        || usage
+            .billable_items
+            .iter()
+            .any(|item| item.quantity > 0.0 && item.cost_usd.is_none())
+        || (ttl_needs_builtin && built_in.is_none());
+    let priced_units = usage
+        .billable_items
+        .iter()
+        .filter_map(|item| item.cost_usd)
+        .filter(|cost| cost.is_finite() && *cost >= 0.0)
+        .sum::<f64>();
+    if usage.estimated_cost > 0.0 {
+        usage.cost_estimate_incomplete |= unpriced_dimensions;
+    } else if let Some((estimated, incomplete)) = estimated {
+        usage.estimated_cost = estimated + priced_units;
+        usage.cost_estimate_incomplete |= incomplete || unpriced_dimensions;
+        if usage.estimated_cost == 0.0 {
+            // Preserve a known zero, even when the model has no public rate.
+            usage
+                .attempt_costs
+                .push(agena_provider::CompletionAttemptCost {
+                    unpriced_requests: u64::from(usage.cost_estimate_incomplete),
+                    ..Default::default()
+                });
         }
     } else if usage.has_own_usage() {
-        usage.cost_estimate_incomplete = true;
+        usage.estimated_cost = priced_units;
+        usage.cost_estimate_incomplete |=
+            unpriced_dimensions || usage.own_total_tokens() > 0 || usage.billable_items.is_empty();
     }
 }
 
@@ -283,78 +373,176 @@ impl StreamReplayPolicy {
 /// Registry of model providers.
 pub struct ProviderRegistry {
     providers: HashMap<String, Arc<dyn ModelRuntime>>,
-    inventory: Arc<Mutex<HashMap<String, Vec<Model>>>>,
+    inventory: Mutex<HashMap<String, HashMap<Option<AdapterId>, Arc<[Model]>>>>,
     retry_policy: RequestRetryPolicy,
     stream_replay_policy: StreamReplayPolicy,
-    breaker: Arc<Mutex<HashMap<String, BreakerState>>>,
+    breaker: CircuitBreaker,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct BreakerState {
-    consecutive_failures: u32,
-    /// When the circuit is open (Some), requests fail fast until this instant.
-    open_until: Option<Instant>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Dependency {
+    Generation,
+    Images,
+    Discovery,
 }
 
-fn breaker_states<'a>(
-    breaker: &'a Arc<Mutex<HashMap<String, BreakerState>>>,
-    context: &str,
-) -> std::sync::MutexGuard<'a, HashMap<String, BreakerState>> {
-    match breaker.lock() {
-        Ok(states) => states,
-        Err(error) => {
-            tracing::error!(
-                operation = context,
-                error = %error,
-                "recovering poisoned provider circuit-breaker lock"
-            );
-            error.into_inner()
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct BreakerKey {
+    provider_id: String,
+    adapter_id: Option<AdapterId>,
+    dependency: Dependency,
+}
+
+impl BreakerKey {
+    fn new(
+        provider_id: impl Into<String>,
+        adapter_id: Option<AdapterId>,
+        dependency: Dependency,
+    ) -> Self {
+        Self {
+            provider_id: provider_id.into(),
+            adapter_id,
+            dependency,
         }
     }
 }
 
-/// Whether the circuit for this provider is currently open. Lock failure is
-/// treated as closed (fail-open is safer than suppressing traffic on a lock
-/// hiccup).
-fn breaker_open(breaker: &Arc<Mutex<HashMap<String, BreakerState>>>, provider_id: &str) -> bool {
-    let breaker = breaker_states(breaker, "read provider circuit-breaker state");
-    let Some(state) = breaker.get(provider_id) else {
-        return false;
+#[derive(Debug, Default)]
+struct BreakerState {
+    consecutive_failures: u32,
+    open_until: Option<RequestDeadline>,
+    probe_active: bool,
+    generation: u64,
+}
+
+type CircuitBreaker = Arc<Mutex<HashMap<BreakerKey, BreakerState>>>;
+
+struct BreakerPermit {
+    breaker: CircuitBreaker,
+    key: BreakerKey,
+    generation: u64,
+    half_open: bool,
+}
+
+impl BreakerPermit {
+    fn acquire(breaker: &CircuitBreaker, key: &BreakerKey) -> Result<Self, ProviderError> {
+        let mut states = breaker.lock().unwrap_or_else(|error| error.into_inner());
+        let state = states.entry(key.clone()).or_default();
+        let half_open = if let Some(open_until) = state.open_until {
+            if RequestDeadline::now() < open_until || state.probe_active {
+                return Err(ProviderError::classified(
+                    &key.provider_id,
+                    ProviderErrorKind::Unavailable,
+                    "provider request skipped because the route circuit breaker is open",
+                    false,
+                ));
+            }
+            state.probe_active = true;
+            true
+        } else {
+            false
+        };
+        Ok(Self {
+            breaker: breaker.clone(),
+            key: key.clone(),
+            generation: state.generation,
+            half_open,
+        })
+    }
+
+    fn allows_attempt(&self) -> bool {
+        self.breaker
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&self.key)
+            .is_some_and(|state| {
+                state.generation == self.generation
+                    && (state.open_until.is_none() || (self.half_open && state.probe_active))
+            })
+    }
+
+    fn allows_retry(&self) -> bool {
+        !self.half_open && self.allows_attempt()
+    }
+
+    fn finish(self, error: Option<&ProviderError>) {
+        let mut states = self
+            .breaker
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(state) = states
+            .get_mut(&self.key)
+            .filter(|state| state.generation == self.generation)
+        else {
+            return;
+        };
+        match error {
+            None => {
+                if self.half_open {
+                    state.generation = state.generation.wrapping_add(1);
+                }
+                state.open_until = None;
+                state.probe_active = false;
+                state.consecutive_failures = 0;
+            }
+            Some(error) if dependency_failure(error) => {
+                state.consecutive_failures = state.consecutive_failures.saturating_add(1);
+                if self.half_open || state.consecutive_failures >= BREAKER_TRIP_THRESHOLD {
+                    state.open_until = Some(RequestDeadline::now() + BREAKER_COOLDOWN);
+                    state.probe_active = false;
+                    state.generation = state.generation.wrapping_add(1);
+                    tracing::warn!(provider_id = %self.key.provider_id, adapter = ?self.key.adapter_id,
+                        dependency = ?self.key.dependency, "provider route circuit breaker opened");
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Drop for BreakerPermit {
+    fn drop(&mut self) {
+        if self.half_open {
+            let mut states = self
+                .breaker
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(state) = states
+                .get_mut(&self.key)
+                .filter(|state| state.generation == self.generation)
+            {
+                state.probe_active = false;
+            }
+        }
+    }
+}
+
+fn dependency_failure(error: &ProviderError) -> bool {
+    use ProviderErrorKind::{
+        Authentication, Connection, QuotaExceeded, RateLimited, Timeout, Unavailable,
     };
-    state
-        .open_until
-        .is_some_and(|open_until| Instant::now() < open_until)
-}
-
-/// Record a request-level failure for a provider. Trips the circuit once the
-/// consecutive-failure threshold is reached; a later success resets.
-fn breaker_record_failure(breaker: &Arc<Mutex<HashMap<String, BreakerState>>>, provider_id: &str) {
-    let mut breaker = breaker_states(breaker, "record provider circuit-breaker failure");
-    let state = breaker.entry(provider_id.to_owned()).or_default();
-    state.consecutive_failures = state.consecutive_failures.saturating_add(1);
-    if state.consecutive_failures >= BREAKER_TRIP_THRESHOLD {
-        state.open_until = Some(Instant::now() + BREAKER_COOLDOWN);
-        tracing::warn!(
-            provider_id,
-            consecutive_failures = state.consecutive_failures,
-            cooldown_secs = BREAKER_COOLDOWN.as_secs(),
-            "provider circuit breaker opened after consecutive request failures"
-        );
+    match error {
+        ProviderError::Http(error) => {
+            error.is_timeout()
+                || error.is_connect()
+                || error.is_body()
+                || error.is_request() && !error.is_builder() && !error.is_redirect()
+                || error
+                    .status()
+                    .is_some_and(|status| status.is_server_error() || status.as_u16() == 429)
+        }
+        ProviderError::HttpStatus { status, kind, .. } => {
+            !matches!(kind, Authentication | QuotaExceeded)
+                && (status.is_server_error()
+                    || matches!(status.as_u16(), 408 | 429)
+                    || (status.is_success()
+                        && matches!(kind, Connection | RateLimited | Timeout | Unavailable)))
+        }
+        ProviderError::ProviderClassified {
+            kind, retryable, ..
+        } => *retryable && matches!(kind, Connection | RateLimited | Timeout | Unavailable),
+        _ => false,
     }
-}
-
-/// Record a successful request for a provider; closes an open circuit and
-/// resets the consecutive-failure counter.
-fn breaker_record_success(breaker: &Arc<Mutex<HashMap<String, BreakerState>>>, provider_id: &str) {
-    let mut breaker = breaker_states(breaker, "record provider circuit-breaker success");
-    let state = breaker.entry(provider_id.to_owned()).or_default();
-    if state.open_until.is_some() {
-        tracing::info!(
-            provider_id,
-            "provider circuit breaker closed after a successful request"
-        );
-    }
-    *state = BreakerState::default();
 }
 
 struct PluginRegisteredProvider {
@@ -422,40 +610,11 @@ impl ProviderRegistry {
     pub fn new() -> Self {
         Self {
             providers: HashMap::new(),
-            inventory: Arc::new(Mutex::new(HashMap::new())),
+            inventory: Mutex::new(HashMap::new()),
             retry_policy: RequestRetryPolicy::default(),
             stream_replay_policy: StreamReplayPolicy::default(),
             breaker: Arc::new(Mutex::new(HashMap::new())),
         }
-    }
-
-    /// Whether the circuit for this provider is currently open: recent
-    /// consecutive request-level failures tripped it, so new requests should
-    /// fail fast instead of burning the full retry budget.
-    fn breaker_open(&self, provider_id: &str) -> bool {
-        breaker_open(&self.breaker, provider_id)
-    }
-
-    /// Record a request-level failure for a provider. Trips the circuit once
-    /// the consecutive-failure threshold is reached; a later success resets.
-    fn breaker_record_failure(&self, provider_id: &str) {
-        breaker_record_failure(&self.breaker, provider_id)
-    }
-
-    /// Record a successful request for a provider; closes an open circuit and
-    /// resets the consecutive-failure counter.
-    fn breaker_record_success(&self, provider_id: &str) {
-        breaker_record_success(&self.breaker, provider_id)
-    }
-
-    /// Circuit-aware retry decision: an open circuit suppresses retries so the
-    /// caller surfaces the underlying error promptly (and can fall back to an
-    /// alternate model) instead of hammering a provider that is down.
-    fn should_retry_error(&self, provider_id: &str, err: &ProviderError, retry_index: u32) -> bool {
-        if self.breaker_open(provider_id) {
-            return false;
-        }
-        err.retryable() && retry_index < self.retry_policy.max_retries
     }
 
     pub fn build_http_client(
@@ -473,6 +632,7 @@ impl ProviderRegistry {
         }
         reqwest::Client::builder()
             .user_agent(agena_domain::AGENA_USER_AGENT)
+            .redirect(utils::same_origin_redirect_policy())
             .timeout(config.timeout)
             .connect_timeout(config.connect_timeout)
             .build()
@@ -567,75 +727,71 @@ impl ProviderRegistry {
 
     async fn call_with_retry<T, F, Fut>(
         &self,
-        provider_id: &str,
+        key: &BreakerKey,
         operation: &str,
+        deadline: RequestDeadline,
         mut op: F,
     ) -> Result<T, ProviderError>
     where
         F: FnMut() -> Fut,
         Fut: Future<Output = Result<T, ProviderError>>,
     {
-        let request_span = tracing::info_span!("provider.request", provider_id, operation,);
+        let permit = BreakerPermit::acquire(&self.breaker, key)?;
+        let provider_id = key.provider_id.as_str();
+        let request_span = tracing::info_span!("provider.request", provider_id, operation);
         let mut retry_index = 0_u32;
         loop {
-            let attempt = retry_index + 1;
             let started_at = Instant::now();
-            tracing::debug!(
+            let outcome = within_request_deadline(
                 provider_id,
-                operation,
-                attempt,
-                status = "attempt_started",
-                "provider operation attempt started"
-            );
-
-            match op().instrument(request_span.clone()).await {
+                deadline,
+                op().instrument(request_span.clone()),
+            )
+            .await;
+            match outcome {
                 Ok(value) => {
-                    self.breaker_record_success(provider_id);
+                    permit.finish(None);
                     tracing::info!(
                         provider_id,
                         operation,
-                        attempt,
                         retries = retry_index,
                         latency_ms = elapsed_ms(started_at),
-                        status = "success",
-                        "provider operation attempt succeeded"
+                        "provider operation succeeded"
                     );
                     return Ok(value);
                 }
-                Err(err) => {
-                    let reason = retry_reason(&err);
-                    if !self.should_retry_error(provider_id, &err, retry_index) {
-                        self.breaker_record_failure(provider_id);
-                        tracing::error!(
+                Err(error) => {
+                    let diagnostic = utils::provider_error_diagnostic(&error);
+                    if permit.allows_retry()
+                        && let Some(delay) =
+                            self.retry_policy.retry_delay(retry_index, &error, deadline)
+                    {
+                        tracing::warn!(
                             provider_id,
                             operation,
-                            attempt,
                             retries = retry_index,
-                            latency_ms = elapsed_ms(started_at),
-                            status = "failed",
-                            retry_reason = reason,
-                            error = %err,
-                            "provider operation attempt failed"
+                            reason = retry_reason(&error),
+                            delay_ms = delay.as_millis() as u64,
+                            diagnostic,
+                            "provider operation retry scheduled"
                         );
-                        return Err(err);
+                        tokio::time::sleep(delay).await;
+                        if permit.allows_retry() && fits_deadline(Duration::ZERO, deadline) {
+                            retry_index += 1;
+                            continue;
+                        }
                     }
-
-                    let delay = self.retry_policy.delay_for_retry(retry_index);
-                    tracing::warn!(
+                    tracing::error!(
                         provider_id,
                         operation,
-                        attempt,
                         retries = retry_index,
-                        max_retries = self.retry_policy.max_retries,
+                        reason = retry_reason(&error),
                         latency_ms = elapsed_ms(started_at),
-                        status = "retry_scheduled",
-                        retry_reason = reason,
-                        delay_ms = delay.as_millis() as u64,
-                        error = %err,
-                        "provider operation attempt failed with retryable error; scheduling retry"
+                        diagnostic,
+                        "provider operation failed"
                     );
-                    tokio::time::sleep(delay).await;
-                    retry_index += 1;
+                    permit.finish(Some(&error));
+                    return Err(error);
                 }
             }
         }
@@ -821,84 +977,75 @@ fn sanitize_history_media(
     provider: &dyn ModelRuntime,
     request: &mut CompletionRequest,
 ) -> Result<(), ProviderError> {
-    // A local path is a reference, not media: the projection already delivers
-    // it as text, so the route's media rules do not apply to it.
-    let candidates = attachment_slots(request)
+    let slots = attachment_slots(request)
         .into_iter()
-        .filter_map(|slot| {
-            let item = wire_message::attachment_item_for_validation(attachment_at(request, &slot));
-            (!matches!(
-                item.source,
-                agena_domain::AttachmentSource::LocalPath { .. }
-            ))
-            .then_some((slot, item))
+        .filter(|slot| {
+            !matches!(
+                attachment_at(request, slot).source,
+                agena_provider::CompletionInputAttachmentSource::LocalPath { .. }
+            )
         })
         .collect::<Vec<_>>();
-    if candidates.is_empty() {
+    if slots.is_empty() {
         return Ok(());
     }
     let capabilities =
         provider.model_capabilities_for_adapter(model.adapter_id.as_ref(), &model.model_id);
-    // A route that cannot name a stable media destination is itself a reason to
-    // stop delivering media, not to reject the request.
     let route = media_route_fingerprint(model, provider).ok();
-    let mut items = candidates
+    let mut inline_total = 0usize;
+    let mut items = slots
         .iter()
-        .map(|(_, item)| item.clone())
+        .map(|slot| {
+            let mut item =
+                wire_message::take_attachment_for_validation(attachment_at_mut(request, slot));
+            if let Some(reason) =
+                undeliverable_reason(model, provider, &capabilities, route.as_deref(), &item)
+            {
+                item.degrade(reason);
+            }
+            inline_total = inline_total.saturating_add(super::media_input::inline_size(&item));
+            item
+        })
         .collect::<Vec<_>>();
-    let mut degraded = items
-        .iter()
-        .map(|item| item.source.is_unavailable())
-        .collect::<Vec<_>>();
-    for index in 0..items.len() {
-        if degraded[index] {
-            continue;
-        }
-        if let Some(reason) = undeliverable_reason(
-            model,
-            provider,
-            &capabilities,
-            route.as_deref(),
-            &items[index],
-        ) {
-            items[index].degrade(reason);
-            degraded[index] = true;
+
+    let mut aggregate_error = None;
+    if let Err(error) = provider.validate_media_inputs_for_adapter(
+        model.adapter_id.as_ref(),
+        &model.model_id,
+        &items,
+    ) {
+        if let ProviderError::MediaBudgetExceeded { limit, .. } = error {
+            // Keep the newest deliverable media. One pass suffices because the
+            // protocol has already validated each individual attachment.
+            for item in &mut items {
+                if inline_total <= limit {
+                    break;
+                }
+                let bytes = super::media_input::inline_size(item);
+                if bytes > 0 {
+                    inline_total = inline_total.saturating_sub(bytes);
+                    item.degrade("the selected model's inline media budget cannot carry it");
+                }
+            }
+        } else {
+            aggregate_error = Some(error);
         }
     }
-    // Protocol payload budgets are aggregate. History accumulates media over
-    // many turns, so a conversation can outgrow a smaller model's inline
-    // budget through no fault of its own; drop the oldest attachment rather
-    // than losing the conversation.
-    loop {
-        let Err(error) = provider.validate_media_inputs_for_adapter(
-            model.adapter_id.as_ref(),
-            &model.model_id,
-            &items,
-        ) else {
-            break;
-        };
-        let Some(index) = (0..items.len()).find(|index| !degraded[*index]) else {
-            // Nothing left to give up: the request itself is malformed.
-            return Err(error);
-        };
-        items[index].degrade("the selected model's inline media budget cannot carry it");
-        degraded[index] = true;
-    }
-    for (index, (slot, _)) in candidates.iter().enumerate() {
-        if !degraded[index] {
-            continue;
+    for (slot, item) in slots.iter().zip(items) {
+        let attachment = attachment_at_mut(request, slot);
+        if let agena_domain::AttachmentSource::Unavailable { reason } = &item.source {
+            tracing::warn!(
+                provider_id = model.provider_id.as_ref(),
+                model_id = model.model_id.as_ref(),
+                label = item.summary_label(),
+                reason,
+                "history attachment cannot be delivered by the selected route; degrading it to an explicit notice"
+            );
         }
-        let agena_domain::AttachmentSource::Unavailable { reason } = &items[index].source else {
-            continue;
-        };
-        tracing::warn!(
-            provider_id = model.provider_id.as_ref(),
-            model_id = model.model_id.as_ref(),
-            label = items[index].summary_label(),
-            reason,
-            "history attachment cannot be delivered by the selected route; degrading it to an explicit notice"
-        );
-        wire_message::degrade_completion_input_attachment(attachment_at_mut(request, slot), reason);
+        wire_message::restore_validated_attachment(attachment, item);
+    }
+    if let Some(error) = aggregate_error {
+        return Err(error);
     }
     Ok(())
 }
@@ -991,6 +1138,7 @@ fn retry_reason(err: &ProviderError) -> &'static str {
             kind, retryable, ..
         } if *retryable => provider_error_kind_label(*kind),
         ProviderError::Config(_) => "config_error",
+        ProviderError::MediaBudgetExceeded { .. } => "media_budget_exceeded",
         ProviderError::Provider(_) => "provider_error",
         ProviderError::Database(_) => "database_error",
         ProviderError::SerdeJson(_) => "serde_json_error",
@@ -1015,5 +1163,63 @@ fn provider_error_kind_label(kind: ProviderErrorKind) -> &'static str {
         ProviderErrorKind::ToolProtocolViolation => "tool_protocol_violation",
         ProviderErrorKind::Misconfiguration => "misconfiguration",
         ProviderErrorKind::Internal => "internal",
+    }
+}
+
+#[cfg(test)]
+mod circuit_breaker_tests {
+    use super::*;
+
+    #[test]
+    fn dependency_breaker_is_route_local_and_has_one_half_open_probe() {
+        let breaker = CircuitBreaker::default();
+        let first = BreakerKey::new(
+            "provider",
+            Some(AdapterId::new("route-a")),
+            Dependency::Generation,
+        );
+        let second = BreakerKey::new(
+            "provider",
+            Some(AdapterId::new("route-b")),
+            Dependency::Generation,
+        );
+        let unauthorized = ProviderError::classified(
+            "provider",
+            ProviderErrorKind::Authentication,
+            "rejected",
+            false,
+        );
+        for _ in 0..BREAKER_TRIP_THRESHOLD {
+            BreakerPermit::acquire(&breaker, &first)
+                .unwrap()
+                .finish(Some(&unauthorized));
+        }
+        assert!(BreakerPermit::acquire(&breaker, &first).is_ok());
+        let unavailable = ProviderError::classified(
+            "provider",
+            ProviderErrorKind::Unavailable,
+            "unavailable",
+            true,
+        );
+        for _ in 0..BREAKER_TRIP_THRESHOLD {
+            BreakerPermit::acquire(&breaker, &first)
+                .unwrap()
+                .finish(Some(&unavailable));
+        }
+        assert!(BreakerPermit::acquire(&breaker, &first).is_err());
+        assert!(BreakerPermit::acquire(&breaker, &second).is_ok());
+        breaker.lock().unwrap().get_mut(&first).unwrap().open_until = Some(RequestDeadline::now());
+        let probe = BreakerPermit::acquire(&breaker, &first).unwrap();
+        assert!(!probe.allows_retry());
+        assert!(BreakerPermit::acquire(&breaker, &first).is_err());
+        drop(probe);
+        BreakerPermit::acquire(&breaker, &first)
+            .unwrap()
+            .finish(None);
+        assert!(
+            BreakerPermit::acquire(&breaker, &first)
+                .unwrap()
+                .allows_retry()
+        );
     }
 }

@@ -12,6 +12,8 @@ pub struct GeminiGenerateResponse {
     pub candidates: Vec<GeminiCandidate>,
     #[serde(default, rename = "usageMetadata")]
     pub usage_metadata: Option<GeminiUsageMetadata>,
+    #[serde(default, rename = "promptFeedback")]
+    pub prompt_feedback: Option<GeminiPromptFeedback>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -25,4 +27,17 @@ pub struct GeminiCandidate {
     pub safety_ratings: Option<Value>,
     #[serde(default, rename = "groundingMetadata")]
     pub grounding_metadata: Option<Value>,
+    #[serde(default)]
+    pub index: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeminiPromptFeedback {
+    #[serde(default)]
+    pub block_reason: Option<String>,
+    #[serde(default)]
+    pub block_reason_message: Option<String>,
+    #[serde(default)]
+    pub safety_ratings: Option<Vec<serde_json::Value>>,
 }

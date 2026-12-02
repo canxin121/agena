@@ -127,6 +127,21 @@ pub fn map_anthropic_usage(u: AnthropicUsage) -> CompletionUsage {
         cache_write_tokens,
         cache_write_5m_tokens,
         cache_write_1h_tokens,
+        cache_write_30m_tokens: u
+            .cache_creation
+            .as_ref()
+            .and_then(|usage| usage.ephemeral_30m_input_tokens)
+            .unwrap_or_default(),
+        cache_write_12h_tokens: u
+            .cache_creation
+            .as_ref()
+            .and_then(|usage| usage.ephemeral_12h_input_tokens)
+            .unwrap_or_default(),
+        server_tool_use_requests: u
+            .server_tool_use
+            .as_ref()
+            .map(|usage| usage.total_requests())
+            .unwrap_or_default(),
         cache_read_tokens: u.cache_read_input_tokens.unwrap_or_default(),
         ..CompletionUsage::default()
     }
@@ -149,9 +164,20 @@ impl AnthropicThinkingParts {
     }
 }
 
+fn is_anthropic_55(model: &str, family: &str) -> bool {
+    let model = model.to_ascii_lowercase();
+    let prefix = format!("claude-{family}-5");
+    model
+        .split(['/', ':', '.'])
+        .any(|segment| segment.starts_with(&format!("{prefix}-5")))
+        || model.contains(&format!("{prefix}.5"))
+}
+
 pub fn anthropic_model_requires_adaptive_thinking(model: &str) -> bool {
     let normalized = model.to_ascii_lowercase();
-    normalized.contains("claude-opus-4-7")
+    is_anthropic_55(model, "opus")
+        || is_anthropic_55(model, "haiku")
+        || normalized.contains("claude-opus-4-7")
         || normalized.contains("claude-opus-4.7")
         || normalized.contains("claude-opus-4-8")
         || normalized.contains("claude-opus-4.8")
@@ -172,7 +198,8 @@ pub fn anthropic_model_supports_adaptive_thinking(model: &str) -> bool {
 
 pub fn anthropic_model_supports_xhigh_effort(model: &str) -> bool {
     let normalized = model.to_ascii_lowercase();
-    normalized.contains("claude-fable-5")
+    is_anthropic_55(model, "opus")
+        || normalized.contains("claude-fable-5")
         || normalized.contains("claude-mythos-5")
         || normalized.contains("claude-opus-4-8")
         || normalized.contains("claude-opus-4.8")
@@ -190,7 +217,8 @@ pub fn anthropic_model_supports_effort(model: &str) -> bool {
 
 pub fn anthropic_model_supports_max_effort(model: &str) -> bool {
     let normalized = model.to_ascii_lowercase();
-    normalized.contains("claude-fable-5")
+    is_anthropic_55(model, "opus")
+        || normalized.contains("claude-fable-5")
         || normalized.contains("claude-mythos-5")
         || normalized.contains("claude-mythos-preview")
         || normalized.contains("claude-opus-4-8")
@@ -218,7 +246,9 @@ pub fn anthropic_model_rejects_disabled_thinking(model: &str) -> bool {
 
 pub fn anthropic_model_rejects_sampling(model: &str) -> bool {
     let normalized = model.to_ascii_lowercase();
-    normalized.contains("claude-fable-5")
+    is_anthropic_55(model, "opus")
+        || is_anthropic_55(model, "haiku")
+        || normalized.contains("claude-fable-5")
         || normalized.contains("claude-mythos-5")
         || normalized.contains("claude-mythos-preview")
         || normalized.contains("claude-opus-4-8")
@@ -302,6 +332,7 @@ fn anthropic_output_config(
         .filter(|_| anthropic_model_supports_effort(model))
         .map(|effort| AnthropicOutputConfig {
             effort: Some(anthropic_wire_effort(model, effort)),
+            format: None,
         })
 }
 
@@ -422,6 +453,14 @@ pub fn merge_anthropic_usage(
             current.cache_creation,
             update.cache_creation,
         ),
+        server_tool_use: match (update.server_tool_use, current.server_tool_use) {
+            (Some(update), Some(current)) => Some(update.merged_with(current)),
+            (update, current) => update.or(current),
+        },
+        iterations: update
+            .iterations
+            .filter(|iterations| !iterations.is_empty())
+            .or(current.iterations),
     }
 }
 
@@ -437,6 +476,12 @@ pub fn merge_anthropic_cache_creation_usage(
             ephemeral_5m_input_tokens: update
                 .ephemeral_5m_input_tokens
                 .or(current.ephemeral_5m_input_tokens),
+            ephemeral_30m_input_tokens: update
+                .ephemeral_30m_input_tokens
+                .or(current.ephemeral_30m_input_tokens),
+            ephemeral_12h_input_tokens: update
+                .ephemeral_12h_input_tokens
+                .or(current.ephemeral_12h_input_tokens),
         }),
         (None, Some(update)) => Some(update),
         (Some(current), None) => Some(current),

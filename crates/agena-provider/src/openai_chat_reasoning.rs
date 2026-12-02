@@ -34,11 +34,12 @@ pub fn openai_chat_reasoning_effort(
 
 pub fn openai_chat_supports_reasoning_effort(model: &str) -> bool {
     let normalized = model.to_ascii_lowercase();
-    normalized.split('/').any(|segment| {
+    normalized.split(['/', ':']).any(|segment| {
         segment.starts_with("o1")
             || segment.starts_with("o3")
             || segment.starts_with("o4")
             || segment.starts_with("gpt-5")
+            || segment.starts_with("gpt-6")
     }) || normalized.contains("codex")
         || normalized.contains("deepseek-v4")
 }
@@ -50,12 +51,26 @@ fn openai_compatible_reasoning_effort(model: &str, effort: ReasoningEffort) -> &
         ReasoningEffort::Medium => "medium",
         ReasoningEffort::High => "high",
         ReasoningEffort::Xhigh => "xhigh",
-        ReasoningEffort::Max if model.to_ascii_lowercase().contains("deepseek-v4") => "max",
+        ReasoningEffort::Max
+            if is_gpt_6(model) || model.to_ascii_lowercase().contains("deepseek-v4") =>
+        {
+            "max"
+        }
         ReasoningEffort::Max => "xhigh",
     }
 }
 
+fn is_gpt_6(model: &str) -> bool {
+    model
+        .to_ascii_lowercase()
+        .split(['/', ':'])
+        .any(|segment| segment.starts_with("gpt-6"))
+}
+
 fn supports_none_reasoning_effort(model: &str) -> bool {
+    if is_gpt_6(model) {
+        return true;
+    }
     let normalized = model.to_ascii_lowercase();
     normalized
         .split(['/', ':'])

@@ -17,6 +17,12 @@ pub struct GeminiGenerateRequest {
     pub tools: Option<Vec<Value>>,
     #[serde(rename = "toolConfig", skip_serializing_if = "Option::is_none")]
     pub tool_config: Option<GeminiToolConfig>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        rename = "safetySettings"
+    )]
+    pub safety_settings: Vec<GeminiSafetySetting>,
 }
 
 #[derive(Debug, Serialize)]
@@ -95,6 +101,12 @@ pub struct GeminiLiveSetup {
     pub system_instruction: Option<GeminiInstruction>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<Value>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        rename = "safetySettings"
+    )]
+    pub safety_settings: Vec<GeminiSafetySetting>,
 }
 
 #[derive(Debug, Serialize)]
@@ -103,4 +115,12 @@ pub struct GeminiLiveClientContent {
     pub turns: Vec<GeminiContent>,
     #[serde(rename = "turnComplete", skip_serializing_if = "Option::is_none")]
     pub turn_complete: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GeminiSafetySetting {
+    pub category: String,
+    pub threshold: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
 }

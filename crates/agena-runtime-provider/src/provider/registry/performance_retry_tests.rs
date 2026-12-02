@@ -150,3 +150,38 @@ async fn performance_exhausted_empty_retry_keeps_usage_and_final_terminal_event(
     assert_eq!(usage.request_performance.unwrap().generated_tokens, Some(0));
     assert_eq!(usage.request_usage_snapshot().input_tokens, 11);
 }
+
+#[test]
+fn replay_holds_new_content_until_all_prefixes_match() {
+    let event = |delta: &str| CompletionStreamEvent::TextDelta {
+        provider_id: ProviderId::new("fixture"),
+        model: ModelId::new("fixture-model"),
+        delta: delta.to_owned(),
+    };
+    let reasoning = CompletionStreamEvent::ThinkingDelta {
+        provider_id: ProviderId::new("fixture"),
+        model: ModelId::new("fixture-model"),
+        delta: "reason".to_owned(),
+    };
+    let structural = CompletionStreamEvent::ToolCallDelta {
+        provider_id: ProviderId::new("fixture"),
+        model: ModelId::new("fixture-model"),
+        stream_key: "index:0".to_owned(),
+        id: Some("one".to_owned()),
+        name: Some("tools_call".to_owned()),
+        arguments_delta: "{".to_owned(),
+    };
+    let history = vec![event("same"), reasoning.clone(), structural.clone()];
+    let mut prefix = ReplayPrefix::new(&history);
+    let mut suffix = event("same and new");
+    assert!(prefix.consume(&mut suffix, &history).unwrap());
+    assert_eq!(suffix, event(" and new"));
+    assert!(!prefix.aligned());
+    let mut reasoning = reasoning;
+    assert!(!prefix.consume(&mut reasoning, &history).unwrap());
+    assert!(!prefix.aligned());
+    let mut structural = structural;
+    assert!(!prefix.consume(&mut structural, &history).unwrap());
+    assert!(prefix.aligned());
+    assert_eq!(prefix.matched_events, 3);
+}

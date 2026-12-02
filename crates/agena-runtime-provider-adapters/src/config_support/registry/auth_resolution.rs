@@ -16,36 +16,104 @@ use super::{
     parse_sap_ai_core_service_key,
 };
 
-fn managed_auth_data(provider_id: &str) -> Result<Option<AuthData>, ConfigError> {
-    agena_runtime_provider::config_support::managed_provider_auth_data(provider_id).map_err(
-        |error| ConfigError::InvalidProviderConfig {
-            provider_id: provider_id.to_owned(),
-            message: error.to_string(),
-        },
-    )
+use agena_runtime_provider::config_support::ProviderSecretCredentialStore;
+use agena_runtime_provider::provider::auth::AuthStore as _;
+
+#[derive(Clone, Copy)]
+pub(crate) struct CredentialLookup<'a> {
+    pub(crate) env: &'a dyn ConfigEnvironment,
+    pub(crate) managed: ManagedCredentialLookup<'a>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ManagedCredentialLookup<'a> {
+    Unresolved(&'a str),
+    Resolved(Option<&'a StoredManagedAuth>),
+}
+
+#[derive(Clone)]
+pub(crate) struct StoredManagedAuth {
+    provider_id: String,
+    pub(crate) auth: AuthData,
+    store: ProviderSecretCredentialStore,
+}
+
+fn credential_store_error(
+    provider_id: &str,
+    error: agena_runtime_provider::ProviderError,
+) -> ConfigError {
+    ConfigError::InvalidProviderConfig {
+        provider_id: provider_id.to_owned(),
+        message: error.to_string(),
+    }
+}
+
+pub(crate) async fn load_managed_auth(
+    provider_id: Option<&str>,
+    env: &dyn ConfigEnvironment,
+) -> Result<Option<StoredManagedAuth>, ConfigError> {
+    let Some(provider_id) = provider_id else {
+        return Ok(None);
+    };
+    let store = ProviderSecretCredentialStore::at(env.storage_layout().secrets_dir());
+    let result = store
+        .get_async(provider_id)
+        .await
+        .map_err(|error| credential_store_error(provider_id, error))?;
+    Ok(result.map(|auth| StoredManagedAuth {
+        provider_id: provider_id.to_owned(),
+        auth,
+        store,
+    }))
+}
+
+fn managed_auth_data(
+    lookup: CredentialLookup<'_>,
+) -> Result<Option<StoredManagedAuth>, ConfigError> {
+    match lookup.managed {
+        ManagedCredentialLookup::Unresolved(provider_id) => {
+            let store =
+                ProviderSecretCredentialStore::at(lookup.env.storage_layout().secrets_dir());
+            let result = store
+                .get(provider_id)
+                .map_err(|error| credential_store_error(provider_id, error))?;
+            Ok(result.map(|auth| StoredManagedAuth {
+                provider_id: provider_id.to_owned(),
+                auth,
+                store,
+            }))
+        }
+        ManagedCredentialLookup::Resolved(auth) => Ok(auth.cloned()),
+    }
 }
 
 fn stored_managed_credential(
     provider_id: &str,
     field: &'static str,
-    auth_data: AuthData,
+    stored: StoredManagedAuth,
     selector: AuthSecretSelector,
     refresh: AuthRefreshStrategy,
 ) -> Result<ResolvedManagedCredential, ConfigError> {
-    if !auth_supports_selector(&auth_data, selector) {
+    let StoredManagedAuth {
+        provider_id: store_key,
+        auth,
+        store,
+    } = stored;
+    if !auth_supports_selector(&auth, selector) {
         return Err(ConfigError::InvalidProviderConfig {
             provider_id: provider_id.to_owned(),
             message: format!("managed credential does not satisfy `{field}` requirements"),
         });
     }
-    let auth_data = Arc::new(Mutex::new(auth_data));
+    let auth_data = Arc::new(Mutex::new(auth));
     Ok(ResolvedManagedCredential {
-        credential: ManagedCredential::auth_data_shared_persistent(
+        credential: ManagedCredential::auth_data_shared_with_store(
             format!("{provider_id} {field}"),
-            provider_id.to_owned(),
+            store_key,
             auth_data.clone(),
             selector,
             refresh,
+            store,
         ),
         auth_data: Some(auth_data),
     })
@@ -77,25 +145,15 @@ pub(crate) fn resolve_http_adapter_base_url(
     adapter: HttpAdapterKind,
 ) -> Result<String, ConfigError> {
     let (base_url, protocol_paths) = provider_endpoint_root(auth, provider_id)?;
-    let normalized = normalize_base_url(base_url)?;
-    let protocol_path = http_adapter_protocol_path(protocol_paths, adapter).trim();
-    if protocol_path.is_empty() {
-        return Ok(normalized);
+    let mut url = parse_http_base_url(base_url)?;
+    let prefix = http_adapter_protocol_path(protocol_paths, adapter)
+        .trim()
+        .trim_matches('/');
+    if !prefix.is_empty() && !path_ends_with(&url, prefix) {
+        utils::append_url_path_segments(&mut url, prefix)
+            .map_err(|error| ConfigError::Validation(error.to_string()))?;
     }
-    let protocol_path = if protocol_path.starts_with('/') {
-        protocol_path.to_owned()
-    } else {
-        format!("/{protocol_path}")
-    };
-    // A custom base URL frequently already carries the protocol prefix (for
-    // example `https://api.example.com/v1` from OpenAI SDK conventions).
-    // Appending the prefix again would produce `https://api.example.com/v1/v1`
-    // and break every request, so only append when it is not already present.
-    if normalized.ends_with(protocol_path.as_str()) {
-        Ok(normalized)
-    } else {
-        Ok(format!("{normalized}{protocol_path}"))
-    }
+    Ok(render_base_url(url))
 }
 
 pub(crate) fn provider_endpoint_root<'a>(
@@ -133,15 +191,33 @@ pub(crate) fn provider_endpoint_root<'a>(
     }
 }
 
-pub(crate) fn normalize_base_url(value: &str) -> Result<String, ConfigError> {
-    let mut url = url::Url::parse(value).map_err(|err| {
-        ConfigError::Validation(format!(
-            "provider auth base_url `{value}` is invalid: {err}"
-        ))
-    })?;
+pub(crate) fn parse_http_base_url(value: &str) -> Result<url::Url, ConfigError> {
+    let mut url = url::Url::parse(value.trim())
+        .map_err(|error| ConfigError::Validation(format!("invalid provider base URL: {error}")))?;
+    if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+        return Err(ConfigError::Validation(
+            "provider base URL must have an HTTP origin".into(),
+        ));
+    }
     let path = url.path().trim_end_matches('/').to_owned();
-    url.set_path(if path.is_empty() { "/" } else { path.as_str() });
-    Ok(url.to_string().trim_end_matches('/').to_owned())
+    url.set_path(&path);
+    url.set_fragment(None);
+    Ok(url)
+}
+
+pub(crate) fn render_base_url(url: url::Url) -> String {
+    let mut rendered = url.to_string();
+    if url.query().is_none() && url.path() == "/" {
+        rendered.pop();
+    }
+    rendered
+}
+
+pub(crate) fn path_ends_with(url: &url::Url, prefix: &str) -> bool {
+    let path = url.path().trim_end_matches('/');
+    let prefix = prefix.trim_matches('/');
+    path.strip_suffix(prefix)
+        .is_some_and(|root| root.ends_with('/'))
 }
 
 pub(crate) fn http_adapter_protocol_path(
@@ -207,7 +283,7 @@ pub(crate) fn openai_adapter_api_credential(
     auth: &ProviderAuthConfig,
     client: reqwest::Client,
     capability_family: Option<ProviderCapabilityFamilyConfig>,
-    env: &dyn ConfigEnvironment,
+    lookup: CredentialLookup<'_>,
 ) -> Result<ResolvedManagedCredential, ConfigError> {
     match auth {
         ProviderAuthConfig::Api(_) => api_auth_managed_credential(
@@ -216,7 +292,7 @@ pub(crate) fn openai_adapter_api_credential(
             auth,
             AuthSecretSelector::AccessOrApiKey,
             AuthRefreshStrategy::ReloadFromStore,
-            env,
+            lookup,
             true,
         ),
         ProviderAuthConfig::Credential(config)
@@ -245,7 +321,12 @@ pub(crate) fn openai_adapter_api_credential(
             if config.issuer() == agena_provider::CredentialIssuer::SapAiCore =>
         {
             Ok(ResolvedManagedCredential {
-                credential: sap_ai_core_managed_credential(provider_id, client, config, env)?,
+                credential: sap_ai_core_managed_credential(
+                    provider_id,
+                    client,
+                    config,
+                    lookup.env,
+                )?,
                 auth_data: None,
             })
         }
@@ -260,6 +341,34 @@ pub(crate) fn openai_adapter_api_credential(
 pub(crate) struct ResolvedManagedCredential {
     pub(crate) credential: ManagedCredential,
     pub(crate) auth_data: Option<Arc<Mutex<AuthData>>>,
+}
+
+pub(crate) fn gitlab_direct_endpoints(
+    auth: &ProviderAuthConfig,
+    adapter: &agena_runtime_config::GitlabProviderOptions,
+) -> agena_runtime_provider::config_support::GitlabEndpoints {
+    use agena_runtime_provider::config_support::{
+        GITLAB_DEFAULT_GATEWAY, GITLAB_DEFAULT_INSTANCE, GitlabEndpoints,
+    };
+    let (instance, gateway) = match auth {
+        ProviderAuthConfig::Api(api) => api
+            .gitlab()
+            .map(|config| (config.instance_url, config.ai_gateway_url))
+            .unwrap_or_default(),
+        ProviderAuthConfig::Credential(config) => config
+            .gitlab()
+            .map(|config| (config.instance_url.clone(), config.ai_gateway_url.clone()))
+            .unwrap_or_default(),
+        ProviderAuthConfig::None => (None, None),
+    };
+    GitlabEndpoints {
+        instance_url: instance
+            .or_else(|| adapter.instance_url.clone())
+            .unwrap_or_else(|| GITLAB_DEFAULT_INSTANCE.to_owned()),
+        ai_gateway_url: gateway
+            .or_else(|| adapter.ai_gateway_url.clone())
+            .unwrap_or_else(|| GITLAB_DEFAULT_GATEWAY.to_owned()),
+    }
 }
 
 pub(crate) fn gitlab_instance_url(
@@ -283,14 +392,22 @@ pub(crate) fn gitlab_ai_gateway_url(
 pub(crate) fn gitlab_proxy_base_url(
     config: &agena_runtime_config::ProviderGitlabAuthConfig,
     backend: GitlabRoutedBackend,
-) -> String {
-    let gateway = gitlab_ai_gateway_url(config);
-    match backend {
+) -> Result<String, ConfigError> {
+    gitlab_proxy_endpoint(&gitlab_ai_gateway_url(config), backend)
+}
+
+fn gitlab_proxy_endpoint(
+    gateway: &str,
+    backend: GitlabRoutedBackend,
+) -> Result<String, ConfigError> {
+    let path = match backend {
         GitlabRoutedBackend::OpenAiResponses | GitlabRoutedBackend::OpenAiChatCompletions => {
-            format!("{gateway}/ai/v1/proxy/openai/v1")
+            "ai/v1/proxy/openai/v1"
         }
-        GitlabRoutedBackend::Anthropic => format!("{gateway}/ai/v1/proxy/anthropic/v1"),
-    }
+        GitlabRoutedBackend::Anthropic => "ai/v1/proxy/anthropic/v1",
+    };
+    utils::append_provider_url_path(gateway, path)
+        .map_err(|error| ConfigError::Validation(error.to_string()))
 }
 
 pub(crate) fn gitlab_runtime_config(
@@ -301,7 +418,7 @@ pub(crate) fn gitlab_runtime_config(
         instance_url: gitlab_instance_url(config),
         ai_gateway_url: gitlab_ai_gateway_url(config),
         default_model: default_model.to_owned(),
-        ai_gateway_headers: to_hash_map(&config.ai_gateway_headers),
+        ai_gateway_headers: normalized_http_headers(&config.ai_gateway_headers),
         feature_flags: if config.feature_flags.is_empty() {
             default_gitlab_feature_flags()
         } else {
@@ -313,7 +430,7 @@ pub(crate) fn gitlab_runtime_config(
 pub(crate) fn gitlab_auth_managed_credential(
     provider_id: &str,
     auth: &ProviderAuthConfig,
-    env: &dyn ConfigEnvironment,
+    lookup: CredentialLookup<'_>,
     _config_path: Option<&Path>,
 ) -> Result<ResolvedManagedCredential, ConfigError> {
     let config = match auth {
@@ -325,7 +442,14 @@ pub(crate) fn gitlab_auth_managed_credential(
         message: "adapter requires gitlab api auth".to_owned(),
     })?;
 
-    if let Some(auth_data) = managed_auth_data(provider_id)? {
+    if let Some(auth_data) = managed_auth_data(lookup)? {
+        if matches!(&auth_data.auth, AuthData::OAuth { issuer, .. } if *issuer != Some(agena_provider::CredentialIssuer::Gitlab))
+        {
+            return Err(ConfigError::InvalidProviderConfig {
+                provider_id: provider_id.to_owned(),
+                message: "managed credential was not issued by GitLab".to_owned(),
+            });
+        }
         return stored_managed_credential(
             provider_id,
             "api_key",
@@ -355,7 +479,8 @@ pub(crate) fn gitlab_auth_managed_credential(
         .and_then(|source| source.env())
         .and_then(normalize_text)
     {
-        if env
+        if lookup
+            .env
             .var(env_key.as_str())
             .and_then(|value| normalize_text(&value))
             .is_some()
@@ -422,14 +547,8 @@ pub(crate) fn gitlab_credential_ai_gateway_url(config: &ProviderCredentialAuthCo
 pub(crate) fn gitlab_credential_proxy_base_url(
     config: &ProviderCredentialAuthConfig,
     backend: GitlabRoutedBackend,
-) -> String {
-    let gateway = gitlab_credential_ai_gateway_url(config);
-    match backend {
-        GitlabRoutedBackend::OpenAiResponses | GitlabRoutedBackend::OpenAiChatCompletions => {
-            format!("{gateway}/ai/v1/proxy/openai/v1")
-        }
-        GitlabRoutedBackend::Anthropic => format!("{gateway}/ai/v1/proxy/anthropic/v1"),
-    }
+) -> Result<String, ConfigError> {
+    gitlab_proxy_endpoint(&gitlab_credential_ai_gateway_url(config), backend)
 }
 
 pub(crate) fn gitlab_credential_runtime_config(
@@ -443,7 +562,7 @@ pub(crate) fn gitlab_credential_runtime_config(
         instance_url: gitlab_credential_instance_url(config),
         ai_gateway_url: gitlab_credential_ai_gateway_url(config),
         default_model: default_model.to_owned(),
-        ai_gateway_headers: to_hash_map(&gitlab.ai_gateway_headers),
+        ai_gateway_headers: normalized_http_headers(&gitlab.ai_gateway_headers),
         feature_flags: if gitlab.feature_flags.is_empty() {
             default_gitlab_feature_flags()
         } else {
@@ -456,9 +575,18 @@ pub(crate) fn required_api_auth_credential(
     provider_id: &str,
     field: &'static str,
     api: &ProviderApiAuthConfig,
-    env: &dyn ConfigEnvironment,
+    lookup: CredentialLookup<'_>,
 ) -> Result<ManagedCredential, ConfigError> {
-    if let Some(auth_data) = managed_auth_data(provider_id)? {
+    if let Some(auth_data) = managed_auth_data(lookup)? {
+        if !matches!(
+            auth_data.auth,
+            AuthData::Api { .. } | AuthData::WellKnown { .. }
+        ) {
+            return Err(ConfigError::InvalidProviderConfig {
+                provider_id: provider_id.to_owned(),
+                message: "managed credential is not an API key".to_owned(),
+            });
+        }
         return stored_managed_credential(
             provider_id,
             field,
@@ -483,7 +611,8 @@ pub(crate) fn required_api_auth_credential(
         });
     };
 
-    if env
+    if lookup
+        .env
         .var(env_key.as_str())
         .and_then(|value| normalize_text(&value))
         .is_none()
@@ -509,11 +638,20 @@ pub(crate) fn api_auth_managed_credential(
     auth: &ProviderAuthConfig,
     selector: AuthSecretSelector,
     refresh: AuthRefreshStrategy,
-    env: &dyn ConfigEnvironment,
+    lookup: CredentialLookup<'_>,
     allow_deferred_env: bool,
 ) -> Result<ResolvedManagedCredential, ConfigError> {
     let api = api_auth(auth, provider_id)?;
-    if let Some(auth_data) = managed_auth_data(provider_id)? {
+    if let Some(auth_data) = managed_auth_data(lookup)? {
+        if !matches!(
+            auth_data.auth,
+            AuthData::Api { .. } | AuthData::WellKnown { .. }
+        ) {
+            return Err(ConfigError::InvalidProviderConfig {
+                provider_id: provider_id.to_owned(),
+                message: "managed credential is not an API key".to_owned(),
+            });
+        }
         return stored_managed_credential(provider_id, field, auth_data, selector, refresh);
     }
 
@@ -527,7 +665,8 @@ pub(crate) fn api_auth_managed_credential(
     let env_key = api.api_key_env().and_then(normalize_text);
 
     if let Some(env_key) = env_key.as_ref()
-        && env
+        && lookup
+            .env
             .var(env_key.as_str())
             .and_then(|value| normalize_text(&value))
             .is_some()
@@ -567,7 +706,7 @@ pub(crate) fn require_provider_auth_credential(
     auth: &ProviderAuthConfig,
     selector: AuthSecretSelector,
     refresh: AuthRefreshStrategy,
-    _env: &dyn ConfigEnvironment,
+    lookup: CredentialLookup<'_>,
     _config_path: Option<&Path>,
 ) -> Result<ResolvedManagedCredential, ConfigError> {
     let ProviderAuthConfig::Credential(config) = auth else {
@@ -576,23 +715,20 @@ pub(crate) fn require_provider_auth_credential(
             message: format!("{field} must come from provider credential auth"),
         });
     };
-    if let Some(auth_data) = managed_auth_data(provider_id)? {
-        if let AuthData::OAuth {
-            issuer: Some(issuer),
-            ..
-        } = &auth_data
-            && *issuer != config.issuer()
-        {
+    if let Some(auth_data) = managed_auth_data(lookup)? {
+        if auth_data.auth.issuer() != Some(config.issuer()) {
             return Err(ConfigError::InvalidProviderConfig {
                 provider_id: provider_id.to_owned(),
-                message: "managed credential issuer does not match provider configuration"
+                message: "managed credential kind or issuer does not match provider configuration"
                     .to_owned(),
             });
         }
         return stored_managed_credential(provider_id, field, auth_data, selector, refresh);
     }
     if let Some(auth_data) = config.credential().cloned() {
-        if !auth_supports_selector(&auth_data, selector) {
+        if auth_data.issuer() != Some(config.issuer())
+            || !auth_supports_selector(&auth_data, selector)
+        {
             return Err(ConfigError::InvalidProviderConfig {
                 provider_id: provider_id.to_owned(),
                 message: format!(
@@ -732,7 +868,7 @@ pub(crate) fn auth_supports_selector(auth: &AuthData, selector: AuthSecretSelect
 pub(crate) fn configured_http_adapter_headers<T>(
     adapter: &HttpProviderAdapterConfig<T>,
 ) -> HashMap<String, String> {
-    let mut headers = to_hash_map(&adapter.extra_headers);
+    let mut headers = normalized_http_headers(&adapter.extra_headers);
     if let Some(user_agent) = adapter.user_agent.as_deref().and_then(normalize_text) {
         utils::insert_header_case_insensitive(
             &mut headers,
@@ -752,6 +888,25 @@ pub(crate) fn http_adapter_extra_headers<T>(
         reqwest::header::USER_AGENT.as_str(),
         || AGENA_USER_AGENT.to_owned(),
     );
+    headers
+}
+
+pub(crate) fn normalized_http_headers(
+    headers: &std::collections::BTreeMap<String, String>,
+) -> HashMap<String, String> {
+    let mut result = HashMap::with_capacity(headers.len());
+    for (name, value) in headers {
+        result.insert(name.to_ascii_lowercase(), value.clone());
+    }
+    result
+}
+
+pub(crate) fn http_adapter_headers_without_auth<T>(
+    adapter: &HttpProviderAdapterConfig<T>,
+    auth_header: &str,
+) -> HashMap<String, String> {
+    let mut headers = http_adapter_extra_headers(adapter);
+    headers.retain(|name, _| !name.eq_ignore_ascii_case(auth_header));
     headers
 }
 

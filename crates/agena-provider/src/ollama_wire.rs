@@ -36,9 +36,13 @@ pub struct OllamaChatRequest {
     pub stream: bool,
     #[serde(skip_serializing_if = "OllamaOptions::is_empty")]
     pub options: OllamaOptions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub think: Option<OllamaThinking>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<Value>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 /// Wire shape of an Ollama chat message.
 pub struct OllamaChatMessage {
     pub role: String,
@@ -47,6 +51,14 @@ pub struct OllamaChatMessage {
     /// function-call records. A text marker alone is not a valid tool history.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<OllamaRequestToolCall>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -113,6 +125,14 @@ pub struct OllamaChatMessageResponse {
     pub content: Option<String>,
     #[serde(default)]
     pub tool_calls: Vec<OllamaToolCall>,
+    #[serde(default)]
+    pub thinking: Option<String>,
+    #[serde(default)]
+    pub images: Option<Vec<String>>,
+    #[serde(default)]
+    pub tool_name: Option<String>,
+    #[serde(default)]
+    pub tool_call_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -145,4 +165,15 @@ pub struct OllamaChatResponse {
     pub prompt_eval_count: Option<u64>,
     #[serde(default)]
     pub eval_count: Option<u64>,
+    #[serde(default)]
+    pub prompt_eval_cached_count: Option<u64>,
+    #[serde(default)]
+    pub error: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum OllamaThinking {
+    Enabled(bool),
+    Level(String),
 }

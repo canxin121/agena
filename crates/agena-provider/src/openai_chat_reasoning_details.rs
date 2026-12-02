@@ -33,10 +33,10 @@ pub fn merge_openai_chat_reasoning_details(target: &mut Option<Value>, incoming:
     }
 }
 
-fn reasoning_detail_key(value: &Value) -> Option<(String, u64)> {
+fn reasoning_detail_key(value: &Value) -> Option<(&str, u64)> {
     let object = value.as_object()?;
     Some((
-        object.get("type")?.as_str()?.to_owned(),
+        object.get("type")?.as_str()?,
         object
             .get("index")
             .and_then(Value::as_u64)
@@ -57,16 +57,13 @@ fn merge_reasoning_detail(current: &mut Value, incoming: &Value) {
         }
         if key == "text"
             && let Some(next_text) = value.as_str()
-            && let Some(existing_text) = current.get(key).and_then(Value::as_str)
+            && let Some(Value::String(existing_text)) = current.get_mut(key)
         {
-            let merged = if next_text == existing_text || existing_text.ends_with(next_text) {
-                existing_text.to_owned()
-            } else if next_text.starts_with(existing_text) {
-                next_text.to_owned()
-            } else {
-                format!("{existing_text}{next_text}")
-            };
-            current.insert(key.clone(), Value::String(merged));
+            if next_text.starts_with(existing_text.as_str()) {
+                existing_text.push_str(&next_text[existing_text.len()..]);
+            } else if !existing_text.ends_with(next_text) {
+                existing_text.push_str(next_text);
+            }
         } else {
             current.insert(key.clone(), value.clone());
         }

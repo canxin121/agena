@@ -92,7 +92,7 @@ impl OpenAiResponsesTextFormat {
         match format? {
             ResponseFormat::Text => None,
             ResponseFormat::JsonObject => Some(Self::JsonObject),
-            ResponseFormat::JsonSchema { name, schema } => Some(Self::JsonSchema {
+            ResponseFormat::JsonSchema { name, schema, .. } => Some(Self::JsonSchema {
                 name: name.clone(),
                 schema: schema.clone(),
             }),
@@ -451,6 +451,7 @@ pub(crate) fn completion_event_from_tool_stream_update(
             id,
             name,
             arguments_json,
+            authoritative,
         } => CompletionStreamEvent::ToolCallSnapshot {
             provider_id: provider_id.clone(),
             model: model.clone(),
@@ -458,6 +459,7 @@ pub(crate) fn completion_event_from_tool_stream_update(
             id,
             name,
             arguments_json,
+            authoritative,
         },
     }
 }

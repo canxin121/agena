@@ -77,6 +77,7 @@ mod usage_cost;
 pub use usage_cost::{
     CompletionUsageCostContribution, completion_usage_cost_contribution,
     completion_usage_own_cost_contribution, estimate_completion_usage_cost_usd,
+    unpriced_usage_dimensions,
 };
 mod anthropic_wire_text;
 pub use anthropic_wire_text::{AnthropicBinarySource, AnthropicTextBlock};
@@ -84,8 +85,9 @@ mod anthropic_wire;
 pub use anthropic_wire::{
     AnthropicCacheCreationUsage, AnthropicMessage, AnthropicMessagesRequest,
     AnthropicMessagesResponse, AnthropicModel, AnthropicModelListResponse, AnthropicOutputConfig,
-    AnthropicOutputTokensDetails, AnthropicSseDelta, AnthropicSseEvent, AnthropicSseMessage,
-    AnthropicSseMessageDelta, AnthropicToolCallState, AnthropicUsage, normalize_anthropic_model_id,
+    AnthropicOutputFormat, AnthropicOutputTokensDetails, AnthropicServerToolUsage,
+    AnthropicSseDelta, AnthropicSseEvent, AnthropicSseMessage, AnthropicSseMessageDelta,
+    AnthropicToolCallState, AnthropicUsage, AnthropicUsageIteration, normalize_anthropic_model_id,
 };
 mod anthropic_thinking;
 pub use anthropic_thinking::{
@@ -119,17 +121,18 @@ mod gemini_models;
 pub use gemini_models::{GeminiModel, GeminiModelListResponse};
 mod gemini_content_wire;
 pub use gemini_content_wire::{
-    GeminiContent, GeminiFunctionCall, GeminiFunctionResponse, GeminiFunctionResponsePart,
-    GeminiInlineData, GeminiPart,
+    GeminiCodeExecutionResult, GeminiContent, GeminiExecutableCode, GeminiFileData,
+    GeminiFunctionCall, GeminiFunctionResponse, GeminiFunctionResponsePart, GeminiInlineData,
+    GeminiPart,
 };
 mod gemini_request_wire;
 pub use gemini_request_wire::{
     GeminiFunctionCallingConfig, GeminiFunctionDeclaration, GeminiGenerateRequest,
     GeminiGenerationConfig, GeminiInstruction, GeminiLiveClientContent,
-    GeminiLiveConversationRequest, GeminiLiveSetup, GeminiToolConfig,
+    GeminiLiveConversationRequest, GeminiLiveSetup, GeminiSafetySetting, GeminiToolConfig,
 };
 mod gemini_response_wire;
-pub use gemini_response_wire::{GeminiCandidate, GeminiGenerateResponse};
+pub use gemini_response_wire::{GeminiCandidate, GeminiGenerateResponse, GeminiPromptFeedback};
 mod gemini_live_response_wire;
 pub use gemini_live_response_wire::{
     GeminiLiveServerContent, GeminiLiveServerMessage, GeminiLiveToolCall,
@@ -139,7 +142,7 @@ pub use ollama_wire::{
     OllamaChatMessage, OllamaChatMessageResponse, OllamaChatRequest, OllamaChatResponse,
     OllamaFunctionCall, OllamaFunctionDefinition, OllamaModelDetails, OllamaOptions,
     OllamaRequestFunctionCall, OllamaRequestToolCall, OllamaTagModel, OllamaTagsResponse,
-    OllamaToolCall, OllamaToolDefinition,
+    OllamaThinking, OllamaToolCall, OllamaToolDefinition,
 };
 mod ollama_usage;
 pub use ollama_usage::ollama_usage_to_completion;
@@ -155,7 +158,8 @@ pub use protocol_ids::{
 };
 mod tool_stream;
 pub use tool_stream::{
-    ToolStreamAccumulator, ToolStreamError, ToolStreamInput, ToolStreamInputKind, ToolStreamUpdate,
+    ToolStreamAccumulator, ToolStreamCall, ToolStreamError, ToolStreamInput, ToolStreamInputKind,
+    ToolStreamUpdate,
 };
 mod tool_mode_policy;
 pub use tool_mode_policy::{
@@ -173,7 +177,8 @@ pub use prompt_tool_decoder::{
 };
 mod wire_values;
 pub use wire_values::{
-    ChatStreamChoice, ChatStreamChunk, ChatStreamDelta, ResponsesToolEvent, ResponsesToolEventKind,
+    CacheWriteTokenDetails, ChatStreamChoice, ChatStreamChunk, ChatStreamDelta, ResponsesToolEvent,
+    ResponsesToolEventKind,
 };
 mod model_metadata;
 pub use model_metadata::{ModelMetadataRegistry, default_model_metadata_registry};

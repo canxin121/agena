@@ -24,6 +24,7 @@ pub use provider_priorities::*;
 pub use provider_sse::*;
 
 use agena_provider::ProviderErrorKind;
+use std::time::Duration;
 
 #[derive(Debug, thiserror::Error)]
 /// Error from the provider runtime.
@@ -37,7 +38,7 @@ pub enum ProviderError {
     #[error("serde json error: {0}")]
     SerdeJson(#[from] serde_json::Error),
     #[error("http client error: {0}")]
-    Http(#[from] reqwest::Error),
+    Http(#[source] reqwest::Error),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     #[error(
@@ -49,6 +50,8 @@ pub enum ProviderError {
         body: String,
         kind: ProviderErrorKind,
         retryable: bool,
+        retry_after: Option<Duration>,
+        should_retry: Option<bool>,
     },
     #[error("{provider} provider error: {message} (kind={kind:?}, retryable={retryable})")]
     ProviderClassified {
@@ -56,13 +59,66 @@ pub enum ProviderError {
         message: String,
         kind: ProviderErrorKind,
         retryable: bool,
+        retry_after: Option<Duration>,
+        should_retry: Option<bool>,
+    },
+    #[error("{protocol} inline media exceeds the {limit}-byte encoded payload budget")]
+    MediaBudgetExceeded {
+        protocol: &'static str,
+        limit: usize,
     },
     #[error("internal error: {0}")]
     Internal(String),
 }
 
 impl ProviderError {
+    pub fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::HttpStatus { retry_after, .. } | Self::ProviderClassified { retry_after, .. } => {
+                *retry_after
+            }
+            _ => None,
+        }
+    }
+
+    pub fn should_retry(&self) -> Option<bool> {
+        match self {
+            Self::HttpStatus { should_retry, .. }
+            | Self::ProviderClassified { should_retry, .. } => *should_retry,
+            _ => None,
+        }
+    }
+
+    pub fn classified(
+        provider: impl Into<String>,
+        kind: ProviderErrorKind,
+        message: impl Into<String>,
+        retryable: bool,
+    ) -> Self {
+        Self::ProviderClassified {
+            provider: provider.into(),
+            message: message.into(),
+            kind,
+            retryable,
+            retry_after: None,
+            should_retry: None,
+        }
+    }
+
     pub fn retryable(&self) -> bool {
+        if let Some(should_retry) = self.should_retry() {
+            return should_retry
+                && !matches!(
+                    self.provider_error_kind(),
+                    Some(
+                        ProviderErrorKind::Authentication
+                            | ProviderErrorKind::QuotaExceeded
+                            | ProviderErrorKind::ContextOverflow
+                            | ProviderErrorKind::Misconfiguration
+                            | ProviderErrorKind::ToolProtocolViolation
+                    ),
+                );
+        }
         match self {
             Self::HttpStatus { retryable, .. } | Self::ProviderClassified { retryable, .. } => {
                 *retryable
@@ -72,7 +128,11 @@ impl ProviderError {
                 // chunk encoding) are transient transport conditions exactly like
                 // timeouts and connect failures: they must enter the retry loop
                 // instead of failing the run immediately.
-                error.is_timeout() || error.is_connect() || error.is_body() || error.is_decode()
+                error.is_timeout()
+                    || error.is_connect()
+                    || error.is_body()
+                    || error.is_decode()
+                    || (error.is_request() && !error.is_builder() && !error.is_redirect())
             }
             _ => false,
         }
@@ -81,9 +141,32 @@ impl ProviderError {
     pub fn provider_error_kind(&self) -> Option<ProviderErrorKind> {
         match self {
             Self::HttpStatus { kind, .. } | Self::ProviderClassified { kind, .. } => Some(*kind),
+            Self::Http(error) if error.is_timeout() => Some(ProviderErrorKind::Timeout),
+            Self::Http(error) if error.is_decode() && !error.is_body() => {
+                Some(ProviderErrorKind::MalformedResponse)
+            }
+            Self::Http(_) => Some(ProviderErrorKind::Unavailable),
+            Self::SerdeJson(_) => Some(ProviderErrorKind::MalformedResponse),
+            Self::MediaBudgetExceeded { .. } => Some(ProviderErrorKind::InvalidRequest),
             _ => None,
         }
     }
+}
+
+impl From<reqwest::Error> for ProviderError {
+    fn from(error: reqwest::Error) -> Self {
+        Self::Http(sanitize_reqwest_error(error))
+    }
+}
+
+pub(crate) fn sanitize_reqwest_error(mut error: reqwest::Error) -> reqwest::Error {
+    if let Some(url) = error.url_mut() {
+        url.set_query(None);
+        url.set_fragment(None);
+        let _ = url.set_password(None);
+        let _ = url.set_username("");
+    }
+    error
 }
 
 impl From<agena_provider::ToolStreamError> for ProviderError {
@@ -100,30 +183,7 @@ impl From<agena_provider::ProviderToolModeViolation> for ProviderError {
 
 impl From<ProviderJsonStreamError> for ProviderError {
     fn from(error: ProviderJsonStreamError) -> Self {
-        match error {
-            ProviderJsonStreamError::Http(error) => Self::Http(error),
-            ProviderJsonStreamError::Worker(error) => {
-                Self::Internal(format!("provider stream decoder worker failed: {error}"))
-            }
-            error @ ProviderJsonStreamError::FrameLimit { .. } => Self::ProviderClassified {
-                provider: "stream".to_owned(),
-                message: error.to_string(),
-                kind: ProviderErrorKind::MalformedResponse,
-                retryable: false,
-            },
-            // A malformed SSE/JSON-lines payload is normally a transient stream
-            // corruption (truncated chunk, proxy mangling) worth resampling,
-            // not a permanent rejection of the request. Adapters additionally
-            // classify through `utils::json_stream_error` with the real
-            // provider id; this fallback keeps the conversion retryable for
-            // any remaining `?` call sites.
-            ProviderJsonStreamError::InvalidJson { format, source } => Self::ProviderClassified {
-                provider: "stream".to_owned(),
-                message: format!("invalid {format} payload: {source}"),
-                kind: ProviderErrorKind::MalformedResponse,
-                retryable: true,
-            },
-        }
+        provider::utils::json_stream_error("stream", error)
     }
 }
 

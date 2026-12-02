@@ -5,7 +5,6 @@ use agena_provider::{
 };
 use agena_runtime_config::{
     AnthropicProviderOptions, GeminiProviderOptions, OpenAiResponsesProviderOptions,
-    ProcessEnvironment,
 };
 use serde_json::json;
 use std::sync::Mutex;
@@ -184,7 +183,7 @@ async fn discovery_follows_vendor_pages_and_preserves_all_routes_and_failures() 
     let mut registry = build_provider_registry_from_configs(
         &BTreeMap::from([("gateway".into(), config)]),
         None,
-        &ProcessEnvironment,
+        &IsolatedConfigEnvironment::new(),
         None,
     )
     .unwrap();

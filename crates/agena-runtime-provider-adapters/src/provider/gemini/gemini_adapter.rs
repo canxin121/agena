@@ -270,6 +270,7 @@ impl GeminiAdapter {
             generation_config: Self::generation_config(request.model.as_ref(), request, None),
             tools: build_gemini_tools(request)?,
             tool_config: None,
+            safety_settings: Vec::new(),
         })
     }
 
@@ -645,6 +646,7 @@ impl GeminiAdapter {
                         parts: vec![GeminiPart::text(system_chunks.join("\n\n"))],
                     }),
                     tools: build_gemini_tools(&request)?,
+                    safety_settings: Vec::new(),
                 },
                 client_content: GeminiLiveClientContent {
                     turns: contents,

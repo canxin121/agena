@@ -150,9 +150,12 @@ fn parse_completion_response_with_tool_parser(
         && tool_calls.is_empty()
         && finish_reason.is_none()
     {
-        return Err(ProviderError::Provider(format!(
-            "{provider_id} returned empty completion payload without finish reason"
-        )));
+        return Err(ProviderError::classified(
+            provider_id,
+            agena_provider::ProviderErrorKind::MalformedResponse,
+            "provider returned an empty completion payload without a finish reason",
+            true,
+        ));
     }
 
     let usage = payload.usage.map(chat_usage_to_completion);
@@ -166,7 +169,19 @@ fn parse_completion_response_with_tool_parser(
 
     Ok(CompletionResponse {
         provider_id: ProviderId::new(provider_id),
-        model: ModelId::new(payload.model.unwrap_or_else(|| default_model.to_owned())),
+        model: payload
+            .model
+            .as_deref()
+            .and_then(|model| ModelId::try_new(model.trim()).ok())
+            .or_else(|| ModelId::try_new(default_model.trim()).ok())
+            .ok_or_else(|| {
+                ProviderError::classified(
+                    provider_id,
+                    agena_provider::ProviderErrorKind::MalformedResponse,
+                    "provider returned no usable model identifier",
+                    false,
+                )
+            })?,
         text,
         reasoning_text,
         finish_reason,
@@ -351,25 +366,41 @@ fn assistant_messages_from_parts(
 ) -> Vec<ChatMessage> {
     let assistant_reasoning_field =
         assistant_reasoning_field_from_message_metadata(run).or(assistant_reasoning_field);
-    let assistant_reasoning_text = assistant_reasoning_text(run);
+    let has_reasoning_parts = parts.iter().any(|part| matches!(part, wire_message::WirePart::Reasoning { text } if !text.trim().is_empty()));
+    let mut raw_reasoning_attached = false;
 
     // Accumulated assistant content, flushed as an assistant ChatMessage each
     // time the stream is interrupted by a tool result or a system notice.
     let mut messages = Vec::new();
     let mut buffered = Vec::new();
-    let flush = |messages: &mut Vec<ChatMessage>, buffered: &mut Vec<wire_message::WirePart>| {
+    let mut flush = |messages: &mut Vec<ChatMessage>,
+                     buffered: &mut Vec<wire_message::WirePart>| {
         if buffered.is_empty() {
             return;
         }
         let (content, tool_calls) = assistant_content_and_tool_calls(run, buffered);
         let mut chat_message =
             ChatMessage::assistant(content, (!tool_calls.is_empty()).then_some(tool_calls));
-        apply_assistant_reasoning_field(
-            &mut chat_message,
-            assistant_reasoning_field,
-            assistant_reasoning_text.as_str(),
-        );
-        apply_raw_assistant_reasoning_state(run, &mut chat_message, &assistant_reasoning_text);
+        let reasoning: String = buffered
+            .iter()
+            .filter_map(|part| match part {
+                wire_message::WirePart::Reasoning { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let attach_raw =
+            !raw_reasoning_attached && (!has_reasoning_parts || !reasoning.trim().is_empty());
+        if !reasoning.trim().is_empty() || attach_raw {
+            apply_assistant_reasoning_field(
+                &mut chat_message,
+                assistant_reasoning_field,
+                &reasoning,
+            );
+        }
+        if attach_raw {
+            apply_raw_assistant_reasoning_state(run, &mut chat_message, &reasoning);
+            raw_reasoning_attached = true;
+        }
         messages.push(chat_message);
         buffered.clear();
     };

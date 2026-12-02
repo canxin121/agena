@@ -1,6 +1,7 @@
 use std::{
+    collections::HashMap,
     fmt,
-    sync::{Arc, atomic::Ordering},
+    sync::{Arc, LazyLock, Weak, atomic::Ordering},
 };
 
 use portable_atomic::AtomicU64;
@@ -12,13 +13,14 @@ use crate::{
     ProviderError,
     config_support::ProviderSecretCredentialStore,
     provider::{
-        auth::{AuthStore, refresh_gitlab_token},
+        auth::{
+            AuthStore, refresh_oauth_credential, run_auth_store_operation,
+            validate_oauth_refresh_target,
+        },
         utils,
     },
 };
-use agena_provider::{
-    AuthData, AuthRefreshStrategy, AuthSecretSelector, CredentialIssuer, SapAiCoreServiceKey,
-};
+use agena_provider::{AuthData, AuthRefreshStrategy, AuthSecretSelector, SapAiCoreServiceKey};
 use agena_provider_google_auth::{GoogleAdcError, access_token as google_adc_access_token};
 
 const EAGER_REFRESH_BUFFER_MS: i64 = 5 * 60 * 1_000;
@@ -36,10 +38,12 @@ struct ManagedCredentialInner {
     cached: Mutex<Option<CachedCredential>>,
 }
 
-#[derive(Debug, Clone)]
-struct CachedCredential {
-    secret: String,
+#[derive(Clone)]
+pub(crate) struct CachedCredential {
+    pub(crate) secret: String,
     expires_at_ms: Option<i64>,
+    refresh_at_ms: Option<i64>,
+    generation: Option<[u8; 32]>,
 }
 
 enum CredentialSource {
@@ -52,9 +56,10 @@ enum CredentialSource {
     AuthData {
         provider_id: String,
         auth: Arc<Mutex<AuthData>>,
+        observer: Option<Arc<Mutex<AuthData>>>,
         selector: AuthSecretSelector,
         refresh: AuthRefreshStrategy,
-        persist: bool,
+        store: Option<Arc<dyn AuthStore>>,
     },
     GoogleAdc {
         provider_id: String,
@@ -101,14 +106,18 @@ impl ManagedCredential {
         selector: AuthSecretSelector,
         refresh: AuthRefreshStrategy,
     ) -> Self {
+        let provider_id = provider_id.into();
+        let shared = shared_inline_oauth(&provider_id, &auth, &refresh);
+        let observer = (!Arc::ptr_eq(&shared, &auth)).then_some(auth);
         Self::new(
             label.into(),
             CredentialSource::AuthData {
-                provider_id: provider_id.into(),
-                auth,
+                provider_id,
+                auth: shared,
+                observer,
                 selector,
                 refresh,
-                persist: false,
+                store: None,
             },
         )
     }
@@ -120,14 +129,33 @@ impl ManagedCredential {
         selector: AuthSecretSelector,
         refresh: AuthRefreshStrategy,
     ) -> Self {
+        Self::auth_data_shared_with_store(
+            label,
+            provider_id,
+            auth,
+            selector,
+            refresh,
+            ProviderSecretCredentialStore::new(),
+        )
+    }
+
+    pub fn auth_data_shared_with_store(
+        label: impl Into<String>,
+        provider_id: impl Into<String>,
+        auth: Arc<Mutex<AuthData>>,
+        selector: AuthSecretSelector,
+        refresh: AuthRefreshStrategy,
+        store: impl AuthStore + 'static,
+    ) -> Self {
         Self::new(
             label.into(),
             CredentialSource::AuthData {
                 provider_id: provider_id.into(),
                 auth,
+                observer: None,
                 selector,
                 refresh,
-                persist: true,
+                store: Some(Arc::new(store)),
             },
         )
     }
@@ -158,11 +186,34 @@ impl ManagedCredential {
     }
 
     pub async fn resolve(&self) -> Result<String, ProviderError> {
-        Ok(self.resolve_cached(false).await?.secret)
+        Ok(self.resolve_snapshot().await?.secret)
+    }
+
+    pub(crate) async fn resolve_snapshot(&self) -> Result<CachedCredential, ProviderError> {
+        self.resolve_cached(false, None).await
     }
 
     pub async fn force_refresh(&self) -> Result<String, ProviderError> {
-        Ok(self.resolve_cached(true).await?.secret)
+        let previous = self.inner.cached.lock().await.clone();
+        Ok(self.resolve_cached(true, previous.as_ref()).await?.secret)
+    }
+
+    /// Reload or refresh after a rejected token, and return a replacement
+    /// only when it changes what will be sent to the provider.
+    pub async fn refresh_rejected(&self, rejected: &str) -> Result<Option<String>, ProviderError> {
+        let rejected = CachedCredential::new(rejected.to_owned(), None);
+        self.refresh_rejected_snapshot(&rejected).await
+    }
+
+    pub(crate) async fn refresh_rejected_snapshot(
+        &self,
+        rejected: &CachedCredential,
+    ) -> Result<Option<String>, ProviderError> {
+        if matches!(self.inner.source, CredentialSource::Static(_)) {
+            return Ok(None);
+        }
+        let current = self.resolve_cached(true, Some(rejected)).await?;
+        Ok((current.secret != rejected.secret).then_some(current.secret))
     }
 
     pub fn prompt_cache_scope(&self) -> String {
@@ -183,26 +234,27 @@ impl ManagedCredential {
         }
     }
 
-    async fn resolve_cached(&self, force_refresh: bool) -> Result<CachedCredential, ProviderError> {
-        let now_ms = chrono::Utc::now().timestamp_millis();
-
-        {
-            let cached = self.inner.cached.lock().await;
-            if !force_refresh
-                && let Some(entry) = cached.as_ref().filter(|entry| entry.is_fresh(now_ms))
-            {
-                return Ok(entry.clone());
-            }
-        }
-
+    async fn resolve_cached(
+        &self,
+        force_refresh: bool,
+        rejected: Option<&CachedCredential>,
+    ) -> Result<CachedCredential, ProviderError> {
+        let now = chrono::Utc::now().timestamp_millis();
         let mut cached = self.inner.cached.lock().await;
-        if !force_refresh
-            && let Some(entry) = cached.as_ref().filter(|entry| entry.is_fresh(now_ms))
+        // Store-backed credentials check their version on every resolve.
+        if !matches!(self.inner.source, CredentialSource::AuthData { .. })
+            && let Some(entry) = cached.as_ref()
+            && ((!force_refresh && entry.is_fresh(now))
+                || rejected.is_some_and(|rejected| !entry.matches_rejection(rejected)))
         {
             return Ok(entry.clone());
         }
 
-        let resolved = self.inner.source.resolve(force_refresh).await?;
+        let resolved = self
+            .inner
+            .source
+            .resolve(force_refresh, rejected, cached.as_ref())
+            .await?;
         if resolved.secret.trim().is_empty() {
             return Err(ProviderError::Config(format!(
                 "{} resolved to an empty credential",
@@ -210,12 +262,11 @@ impl ManagedCredential {
             )));
         }
 
-        if self.inner.source.should_cache(&resolved) {
-            *cached = Some(resolved.clone());
-        } else {
-            *cached = None;
-        }
-
+        *cached = self
+            .inner
+            .source
+            .should_cache(&resolved)
+            .then(|| resolved.clone());
         Ok(resolved)
     }
 }
@@ -229,14 +280,38 @@ impl fmt::Debug for ManagedCredential {
 }
 
 impl CachedCredential {
-    fn is_fresh(&self, now_ms: i64) -> bool {
-        if self.secret.trim().is_empty() {
-            return false;
+    fn new(secret: String, expires_at_ms: Option<i64>) -> Self {
+        let now = chrono::Utc::now().timestamp_millis();
+        Self {
+            secret,
+            expires_at_ms,
+            refresh_at_ms: expires_at_ms.map(|expiry| {
+                let remaining = expiry.saturating_sub(now).max(0);
+                expiry.saturating_sub((remaining / 10).min(EAGER_REFRESH_BUFFER_MS))
+            }),
+            generation: None,
         }
+    }
 
-        match self.expires_at_ms {
-            Some(expires_at_ms) => expires_at_ms > now_ms + EAGER_REFRESH_BUFFER_MS,
-            None => true,
+    fn is_fresh(&self, now_ms: i64) -> bool {
+        !self.secret.trim().is_empty()
+            && self
+                .refresh_at_ms
+                .is_none_or(|refresh_at| refresh_at > now_ms)
+    }
+
+    fn matches_rejection(&self, rejected: &Self) -> bool {
+        self.secret == rejected.secret
+            && rejected
+                .generation
+                .is_none_or(|generation| self.generation == Some(generation))
+    }
+
+    fn reuse_freshness(&mut self, previous: Option<&Self>) {
+        if let Some(previous) = previous.filter(|previous| {
+            self.matches_rejection(previous) && self.expires_at_ms == previous.expires_at_ms
+        }) {
+            self.refresh_at_ms = previous.refresh_at_ms;
         }
     }
 }
@@ -268,7 +343,7 @@ impl CredentialSource {
                 auth,
                 selector,
                 refresh,
-                persist: _,
+                ..
             } => {
                 let mut scope = format!(
                     "auth_data:{provider_id}:{}:{}",
@@ -299,12 +374,14 @@ impl CredentialSource {
         }
     }
 
-    async fn resolve(&self, force_refresh: bool) -> Result<CachedCredential, ProviderError> {
+    async fn resolve(
+        &self,
+        force_refresh: bool,
+        rejected: Option<&CachedCredential>,
+        cached: Option<&CachedCredential>,
+    ) -> Result<CachedCredential, ProviderError> {
         match self {
-            Self::Static(secret) => Ok(CachedCredential {
-                secret: secret.clone(),
-                expires_at_ms: None,
-            }),
+            Self::Static(secret) => Ok(CachedCredential::new(secret.clone(), None)),
             Self::Env {
                 provider_id,
                 field,
@@ -318,27 +395,32 @@ impl CredentialSource {
                             "{provider_id} is missing required environment variable `{env_key}` for `{field}`"
                         ))
                     })?;
-                Ok(CachedCredential {
-                    secret: value,
-                    expires_at_ms: None,
-                })
+                Ok(CachedCredential::new(value, None))
             }
             Self::AuthData {
                 provider_id,
                 auth,
+                observer,
                 selector,
                 refresh,
-                persist,
+                store,
             } => {
-                resolve_inline_auth_credential(
-                    auth.as_ref(),
-                    provider_id.as_str(),
+                let resolved = resolve_auth_credential(
+                    auth,
+                    provider_id,
                     *selector,
                     refresh,
-                    *persist,
+                    store.as_ref(),
                     force_refresh,
+                    rejected,
+                    cached,
                 )
-                .await
+                .await?;
+                if let Some(observer) = observer {
+                    let current = auth.lock().await.clone();
+                    *observer.lock().await = current;
+                }
+                Ok(resolved)
             }
             Self::GoogleAdc { provider_id } => {
                 let secret = google_adc_access_token()
@@ -351,10 +433,7 @@ impl CredentialSource {
                             "{provider_id} failed to obtain Google ADC access token: {error}"
                         )),
                     })?;
-                Ok(CachedCredential {
-                    secret,
-                    expires_at_ms: None,
-                })
+                Ok(CachedCredential::new(secret, None))
             }
             Self::SapAiCore {
                 client,
@@ -623,153 +702,183 @@ fn auth_data_prompt_cache_identity(auth: &AuthData) -> Option<String> {
     }
 }
 
-async fn resolve_inline_auth_credential(
-    auth: &Mutex<AuthData>,
+type InlineOAuthKey = (String, String, [u8; 32]);
+type InlineOAuthStates = HashMap<InlineOAuthKey, Weak<Mutex<AuthData>>>;
+static INLINE_OAUTH_STATES: LazyLock<std::sync::Mutex<InlineOAuthStates>> =
+    LazyLock::new(std::sync::Mutex::default);
+
+fn shared_inline_oauth(
+    provider_id: &str,
+    auth: &Arc<Mutex<AuthData>>,
+    strategy: &AuthRefreshStrategy,
+) -> Arc<Mutex<AuthData>> {
+    if !matches!(
+        strategy,
+        AuthRefreshStrategy::OpenAiOAuth | AuthRefreshStrategy::GitlabOAuth { .. }
+    ) {
+        return auth.clone();
+    }
+    let Ok(current) = auth.try_lock() else {
+        return auth.clone();
+    };
+    let AuthData::OAuth { refresh, .. } = &*current else {
+        return auth.clone();
+    };
+    if refresh.trim().is_empty() {
+        return auth.clone();
+    }
+    let key = (
+        provider_id.to_owned(),
+        auth_refresh_strategy_key(strategy),
+        Sha256::digest(refresh.as_bytes()).into(),
+    );
+    let mut states = INLINE_OAUTH_STATES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    states.retain(|_, state| state.strong_count() != 0);
+    if let Some(shared) = states.get(&key).and_then(Weak::upgrade) {
+        return shared;
+    }
+    states.insert(key, Arc::downgrade(auth));
+    auth.clone()
+}
+
+struct InlineAuthStore(Arc<Mutex<AuthData>>);
+
+impl AuthStore for InlineAuthStore {
+    fn get(&self, _: &str) -> Result<Option<AuthData>, ProviderError> {
+        Ok(Some(self.0.blocking_lock().clone()))
+    }
+
+    fn set(&self, _: &str, auth: AuthData) -> Result<(), ProviderError> {
+        *self.0.blocking_lock() = auth;
+        Ok(())
+    }
+
+    fn remove(&self, _: &str) -> Result<(), ProviderError> {
+        Err(ProviderError::Internal(
+            "cannot remove inline credentials".into(),
+        ))
+    }
+
+    fn refresh_scope(&self) -> Option<String> {
+        Some(format!("inline-auth:{:p}", Arc::as_ptr(&self.0)))
+    }
+
+    fn replace_if_current(
+        &self,
+        _: &str,
+        expected: &AuthData,
+        updated: AuthData,
+    ) -> Result<Option<AuthData>, ProviderError> {
+        let mut current = self.0.blocking_lock();
+        if &*current == expected {
+            *current = updated;
+        }
+        Ok(Some(current.clone()))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_auth_credential(
+    auth: &Arc<Mutex<AuthData>>,
     provider_id: &str,
     selector: AuthSecretSelector,
     refresh: &AuthRefreshStrategy,
-    persist: bool,
+    store: Option<&Arc<dyn AuthStore>>,
     force_refresh: bool,
+    rejected: Option<&CachedCredential>,
+    cached: Option<&CachedCredential>,
 ) -> Result<CachedCredential, ProviderError> {
-    let mut current = auth.lock().await.clone();
-    if persist {
-        let stored = load_auth_data_from_store(provider_id)
+    let initial = auth.lock().await.clone();
+    let mut current = initial.clone();
+    if let Some(store) = store {
+        let store = Arc::clone(store);
+        let id = provider_id.to_owned();
+        current = run_auth_store_operation(move || store.get(&id))
             .await?
             .ok_or_else(|| {
                 ProviderError::Config(format!(
                     "managed credential is missing for provider {provider_id}"
                 ))
             })?;
-        if stored != current {
-            *auth.lock().await = stored.clone();
+        validate_loaded_auth(provider_id, &initial, &current)?;
+        if current != initial {
+            *auth.lock().await = current.clone();
         }
-        current = stored;
     }
-    let selected = select_auth_secret(&current, selector, provider_id);
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    let should_refresh = match refresh {
-        AuthRefreshStrategy::GitlabOAuth { .. } | AuthRefreshStrategy::OpenAiOAuth => {
-            oauth_refresh_token(&current).is_some()
-                && match selected.as_ref() {
-                    Ok(selected) => force_refresh || !selected.is_fresh(now_ms),
-                    Err(..) => true,
+
+    if matches!(current, AuthData::OAuth { .. }) {
+        validate_oauth_refresh_target(provider_id, &current, refresh)?;
+    }
+    let mut selected = select_auth_secret(&current, selector, provider_id)?;
+    selected.reuse_freshness(cached);
+    let now = chrono::Utc::now().timestamp_millis();
+    let rejected_current = force_refresh
+        && rejected.map_or(current == initial, |entry| {
+            selected.matches_rejection(entry)
+        });
+    if matches!(
+        refresh,
+        AuthRefreshStrategy::GitlabOAuth { .. } | AuthRefreshStrategy::OpenAiOAuth
+    ) && matches!(&current, AuthData::OAuth { refresh, .. } if !refresh.trim().is_empty())
+        && (rejected_current || (!force_refresh && !selected.is_fresh(now)))
+    {
+        let persistent = store.is_some();
+        let store = store
+            .cloned()
+            .unwrap_or_else(|| Arc::new(InlineAuthStore(auth.clone())));
+        let updated =
+            refresh_oauth_credential(store, provider_id.to_owned(), current, refresh.clone())
+                .await?;
+        validate_loaded_auth(provider_id, &initial, &updated)?;
+        if persistent {
+            *auth.lock().await = updated.clone();
+        }
+        return select_auth_secret(&updated, selector, provider_id);
+    }
+    Ok(selected)
+}
+
+fn validate_loaded_auth(
+    provider_id: &str,
+    expected: &AuthData,
+    current: &AuthData,
+) -> Result<(), ProviderError> {
+    let compatible = match (expected, current) {
+        (AuthData::Api { .. }, AuthData::Api { .. })
+        | (AuthData::WellKnown { .. }, AuthData::WellKnown { .. }) => true,
+        (
+            AuthData::OAuth {
+                issuer: left,
+                enterprise_url: initial,
+                ..
+            },
+            AuthData::OAuth {
+                issuer: right,
+                enterprise_url: updated,
+                ..
+            },
+        ) => {
+            left == right
+                && match (initial, updated) {
+                    (None, _) => true,
+                    (Some(left), Some(right)) if left == right => true,
+                    (Some(left), Some(right)) => url::Url::parse(left)
+                        .ok()
+                        .zip(url::Url::parse(right).ok())
+                        .is_some_and(|(left, right)| utils::same_provider_origin(&left, &right)),
+                    _ => false,
                 }
         }
-        AuthRefreshStrategy::None | AuthRefreshStrategy::ReloadFromStore => false,
+        _ => false,
     };
-
-    if !should_refresh {
-        return selected;
+    if !compatible {
+        return Err(ProviderError::Config(format!(
+            "managed credential type or issuer changed for provider {provider_id}"
+        )));
     }
-
-    match refresh {
-        AuthRefreshStrategy::OpenAiOAuth => {
-            let AuthData::OAuth {
-                issuer,
-                refresh: refresh_token,
-                id_token,
-                account_id,
-                chatgpt_account_is_fedramp,
-                enterprise_url,
-                user,
-                ..
-            } = current
-            else {
-                return selected;
-            };
-
-            if issuer.is_some_and(|issuer| issuer != CredentialIssuer::OpenaiChatgpt) {
-                return Err(ProviderError::Config(format!(
-                    "OAuth refresh for {provider_id} requires an openai_chatgpt credential"
-                )));
-            }
-            let refreshed =
-                crate::provider::auth::refresh_openai_token(refresh_token.as_str()).await?;
-            let updated = AuthData::OAuth {
-                issuer,
-                refresh: refreshed.refresh,
-                access: refreshed.access,
-                id_token: refreshed.id_token.or(id_token),
-                expires_at_ms: refreshed.expires_at_ms,
-                account_id: refreshed.account_id.or(account_id),
-                chatgpt_account_is_fedramp: refreshed.chatgpt_account_is_fedramp
-                    || chatgpt_account_is_fedramp,
-                enterprise_url,
-                user,
-            };
-            write_auth_data(auth, provider_id, persist, updated.clone()).await?;
-            select_auth_secret(&updated, selector, provider_id)
-        }
-        AuthRefreshStrategy::GitlabOAuth { instance_url } => {
-            let AuthData::OAuth {
-                issuer,
-                refresh: refresh_token,
-                account_id,
-                enterprise_url,
-                user,
-                ..
-            } = current
-            else {
-                return selected;
-            };
-
-            let refreshed =
-                refresh_gitlab_token(instance_url.as_str(), refresh_token.as_str()).await?;
-            let updated = AuthData::OAuth {
-                issuer,
-                refresh: refreshed.refresh,
-                access: refreshed.access,
-                id_token: refreshed.id_token,
-                expires_at_ms: refreshed.expires_at_ms,
-                account_id,
-                chatgpt_account_is_fedramp: refreshed.chatgpt_account_is_fedramp,
-                enterprise_url,
-                user,
-            };
-            write_auth_data(auth, provider_id, persist, updated.clone()).await?;
-            select_auth_secret(&updated, selector, provider_id)
-        }
-        AuthRefreshStrategy::None | AuthRefreshStrategy::ReloadFromStore => selected,
-    }
-}
-
-async fn load_auth_data_from_store(provider_id: &str) -> Result<Option<AuthData>, ProviderError> {
-    let store = ProviderSecretCredentialStore::new();
-    let provider_id = provider_id.to_owned();
-    crate::provider::auth::run_auth_store_operation(move || store.get(&provider_id)).await
-}
-
-async fn persist_auth_data_to_store(
-    provider_id: &str,
-    auth: &AuthData,
-) -> Result<(), ProviderError> {
-    let store = ProviderSecretCredentialStore::new();
-    let provider_id = provider_id.to_owned();
-    let auth = auth.clone();
-    crate::provider::auth::run_auth_store_operation(move || store.set(&provider_id, auth)).await
-}
-
-async fn write_auth_data(
-    auth: &Mutex<AuthData>,
-    provider_id: &str,
-    persist: bool,
-    updated: AuthData,
-) -> Result<(), ProviderError> {
-    if persist {
-        persist_auth_data_to_store(provider_id, &updated).await?;
-    }
-    *auth.lock().await = updated;
     Ok(())
-}
-
-fn oauth_refresh_token(auth: &AuthData) -> Option<&str> {
-    match auth {
-        AuthData::OAuth { refresh, .. } => {
-            let refresh = refresh.trim();
-            (!refresh.is_empty()).then_some(refresh)
-        }
-        AuthData::Api { .. } | AuthData::WellKnown { .. } => None,
-    }
 }
 
 fn select_auth_secret(
@@ -777,51 +886,40 @@ fn select_auth_secret(
     selector: AuthSecretSelector,
     provider_id: &str,
 ) -> Result<CachedCredential, ProviderError> {
-    match selector {
-        AuthSecretSelector::AccessOrApiKey => match auth {
-            AuthData::Api { key } | AuthData::WellKnown { key, .. } => Ok(CachedCredential {
-                secret: key.clone(),
-                expires_at_ms: None,
-            }),
-            AuthData::OAuth {
-                access,
-                expires_at_ms,
-                ..
-            } => Ok(CachedCredential {
-                secret: access.clone(),
-                expires_at_ms: normalize_expires_at_ms(*expires_at_ms),
-            }),
-        },
-        AuthSecretSelector::RefreshOrAccess => match auth {
-            AuthData::Api { key } | AuthData::WellKnown { key, .. } => Ok(CachedCredential {
-                secret: key.clone(),
-                expires_at_ms: None,
-            }),
-            AuthData::OAuth {
-                refresh,
-                access,
-                expires_at_ms,
-                ..
-            } => {
-                if let Some(refresh) = normalize_optional_text(refresh.clone()) {
-                    return Ok(CachedCredential {
-                        secret: refresh,
-                        expires_at_ms: None,
-                    });
+    match auth {
+        AuthData::Api { key } | AuthData::WellKnown { key, .. } => {
+            Ok(CachedCredential::new(key.clone(), None))
+        }
+        AuthData::OAuth {
+            refresh,
+            access,
+            expires_at_ms,
+            ..
+        } => {
+            let mut credential = match selector {
+                AuthSecretSelector::AccessOrApiKey => {
+                    CachedCredential::new(access.clone(), normalize_expires_at_ms(*expires_at_ms))
                 }
-
-                if let Some(access) = normalize_optional_text(access.clone()) {
-                    return Ok(CachedCredential {
-                        secret: access,
-                        expires_at_ms: normalize_expires_at_ms(*expires_at_ms),
-                    });
+                AuthSecretSelector::RefreshOrAccess => {
+                    if let Some(refresh) = normalize_optional_text(refresh.clone()) {
+                        CachedCredential::new(refresh, None)
+                    } else if let Some(access) = normalize_optional_text(access.clone()) {
+                        CachedCredential::new(access, normalize_expires_at_ms(*expires_at_ms))
+                    } else {
+                        return Err(ProviderError::Config(format!(
+                            "{provider_id} oauth credential does not contain a usable refresh/access token"
+                        )));
+                    }
                 }
-
-                Err(ProviderError::Config(format!(
-                    "{provider_id} oauth credential does not contain a usable refresh/access token"
-                )))
-            }
-        },
+            };
+            let mut hash = Sha256::new();
+            hash.update(expires_at_ms.to_le_bytes());
+            hash.update(refresh.len().to_le_bytes());
+            hash.update(refresh.as_bytes());
+            hash.update(access.as_bytes());
+            credential.generation = Some(hash.finalize().into());
+            Ok(credential)
+        }
     }
 }
 
@@ -848,26 +946,41 @@ async fn resolve_sap_ai_core_credential(
         .await
         .map_err(ProviderError::from)?;
 
-    let status = response.status();
+    if !response.status().is_success() {
+        return Err(utils::http_status_error_from_response_logged(
+            provider_id,
+            "sap_ai_core",
+            "OAuth token exchange",
+            response,
+        )
+        .await);
+    }
+
     let body = utils::response_text_bounded(
         response,
         utils::MAX_PROVIDER_ERROR_RESPONSE_BYTES,
         "SAP AI Core token response",
     )
     .await?;
-    if !status.is_success() {
-        return Err(ProviderError::Config(format!(
-            "{provider_id} SAP AI Core token exchange failed with status {status}: {body}"
-        )));
-    }
-
-    let token = serde_json::from_str::<SapAiCoreTokenResponse>(&body)?;
-    Ok(CachedCredential {
-        secret: token.access_token,
-        expires_at_ms: token
+    let token = serde_json::from_str::<SapAiCoreTokenResponse>(&body).map_err(|_| {
+        ProviderError::classified(
+            provider_id,
+            agena_provider::ProviderErrorKind::MalformedResponse,
+            "invalid SAP AI Core token response",
+            false,
+        )
+    })?;
+    Ok(CachedCredential::new(
+        token.access_token,
+        token
             .expires_in
-            .map(|seconds| chrono::Utc::now().timestamp_millis() + seconds as i64 * 1_000),
-    })
+            .and_then(|seconds| i64::try_from(seconds).ok())
+            .map(|seconds| {
+                chrono::Utc::now()
+                    .timestamp_millis()
+                    .saturating_add(seconds.saturating_mul(1_000))
+            }),
+    ))
 }
 
 pub fn parse_sap_ai_core_service_key(raw: &str) -> Result<SapAiCoreServiceKey, serde_json::Error> {

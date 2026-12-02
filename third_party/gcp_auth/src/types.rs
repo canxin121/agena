@@ -8,11 +8,10 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bytes::Buf;
 use chrono::{DateTime, Utc};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
-use hyper::Request;
+use hyper::{Request, StatusCode};
 use hyper_rustls::HttpsConnectorBuilder;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
@@ -91,21 +90,38 @@ impl HttpClient {
             .map_err(|err| Error::Other("HTTP request failed", Box::new(err)))?
             .into_parts();
 
-        let mut body = body
-            .collect()
-            .await
-            .map_err(|err| Error::Http("failed to read HTTP response body", err))?
-            .aggregate();
-
-        let body = body.copy_to_bytes(body.remaining());
-        if !parts.status.is_success() {
-            let body = String::from_utf8_lossy(body.as_ref());
-            warn!(%body, status = ?parts.status, "token request failed");
-            return Err(Error::Str("token request failed"));
+        let status = parts.status;
+        if !status.is_success() {
+            let credentials_rejected = status == StatusCode::BAD_REQUEST
+                && body.collect().await.is_ok_and(|body| {
+                    serde_json::from_slice::<OAuthError>(&body.to_bytes()).is_ok_and(|error| {
+                        matches!(
+                            error.error.as_str(),
+                            "invalid_grant"
+                                | "invalid_client"
+                                | "unauthorized_client"
+                                | "access_denied"
+                        )
+                    })
+                });
+            warn!(?status, "token request failed");
+            return Err(Error::TokenHttpStatus {
+                status: status.as_u16(),
+                credentials_rejected,
+            });
         }
 
-        Ok(body)
+        let body = body
+            .collect()
+            .await
+            .map_err(|err| Error::Http("failed to read HTTP response body", err))?;
+        Ok(body.to_bytes())
     }
+}
+
+#[derive(Deserialize)]
+struct OAuthError {
+    error: String,
 }
 
 /// Returns the bundled `ring` [`CryptoProvider`] backing the TLS configuration.
@@ -304,9 +320,25 @@ impl ServiceAccountKey {
     }
 
     pub(crate) fn from_file(path: impl AsRef<Path>) -> Result<Self, Error> {
-        let file = File::open(path.as_ref())
-            .map_err(|err| Error::Io("failed to open application credentials file", err))?;
-        serde_json::from_reader(file)
+        let contents = std::fs::read(path)
+            .map_err(|err| Error::Io("failed to read application credentials file", err))?;
+        Self::from_slice(&contents)
+    }
+
+    fn from_slice(contents: &[u8]) -> Result<Self, Error> {
+        #[derive(Deserialize)]
+        struct CredentialType {
+            #[serde(rename = "type")]
+            kind: Option<String>,
+        }
+
+        if serde_json::from_slice::<CredentialType>(contents)
+            .is_ok_and(|value| value.kind.as_deref() == Some("external_account"))
+        {
+            return Err(Error::UnsupportedExternalAccount);
+        }
+
+        serde_json::from_slice(contents)
             .map_err(|err| Error::Json("failed to deserialize ApplicationCredentials", err))
     }
 }
@@ -316,8 +348,7 @@ impl FromStr for ServiceAccountKey {
     type Err = Error;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        serde_json::from_str(s)
-            .map_err(|err| Error::Json("failed to deserialize ApplicationCredentials", err))
+        Self::from_slice(s.as_bytes())
     }
 }
 
@@ -367,6 +398,59 @@ const RETRY_COUNT: u8 = 5;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn failed_http_requests_preserve_status_without_exposing_the_body() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::{Ipv4Addr, TcpListener};
+
+        let client = HttpClient::new().unwrap();
+        for (status, reason, credentials_rejected) in [
+            (400, "Bad Request", true),
+            (401, "Unauthorized", false),
+            (503, "Service Unavailable", false),
+        ] {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let address = listener.local_addr().unwrap();
+            let peer = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut header = String::new();
+                loop {
+                    assert_ne!(reader.read_line(&mut header).unwrap(), 0);
+                    if header == "\r\n" {
+                        break;
+                    }
+                    header.clear();
+                }
+                let body = r#"{"error":"invalid_grant","error_description":"synthetic secret"}"#;
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            });
+            let request = Request::get(format!("http://{address}/token"))
+                .body(Full::default())
+                .unwrap();
+            let error =
+                tokio::time::timeout(Duration::from_secs(5), client.request(request, "test"))
+                    .await
+                    .unwrap()
+                    .unwrap_err();
+            peer.join().unwrap();
+
+            assert!(
+                matches!(error, Error::TokenHttpStatus { status: actual, credentials_rejected: rejected }
+                if actual == status && rejected == credentials_rejected)
+            );
+            assert!(!format!("{error:?} {error}").contains("synthetic secret"));
+        }
+    }
 
     #[test]
     fn test_deserialize_with_time() {

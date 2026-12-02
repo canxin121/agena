@@ -1,5 +1,6 @@
 mod manager;
 mod oauth;
+mod refresh;
 mod store;
 
 pub use manager::AuthManager;
@@ -9,5 +10,6 @@ pub use oauth::{
     refresh_openai_token, start_copilot_device_code, start_gitlab_oauth,
     start_openai_browser_oauth, start_openai_headless_device_code,
 };
+pub(crate) use refresh::{refresh_oauth_credential, validate_oauth_refresh_target};
 pub use store::AuthStore;
-pub(crate) use store::run_auth_store_operation;
+pub(crate) use store::{run_auth_store_operation, with_auth_store_write};

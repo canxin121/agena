@@ -144,6 +144,21 @@ fn gemini_25_thinking_budget(model: &str, effort: ReasoningEffort) -> i32 {
 }
 
 fn gemini_3_thinking_level(model: &str, effort: ReasoningEffort) -> &'static str {
+    let version_38 = model.contains("gemini-3.8") || model.contains("gemini-3-8");
+    if version_38 && model.contains("live") {
+        return match effort {
+            ReasoningEffort::Minimal | ReasoningEffort::Low => "MINIMAL",
+            _ => "HIGH",
+        };
+    }
+    if version_38 && model.contains("flash") {
+        return match effort {
+            ReasoningEffort::Minimal => "MINIMAL",
+            ReasoningEffort::Low => "LOW",
+            ReasoningEffort::Medium => "MEDIUM",
+            _ => "HIGH",
+        };
+    }
     let flash_image = model.contains("flash-lite-image") || model.contains("flash-image");
     if model.contains("pro-image") {
         return "HIGH";

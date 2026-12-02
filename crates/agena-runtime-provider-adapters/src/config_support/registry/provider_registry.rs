@@ -6,24 +6,43 @@ use agena_provider::{
     GitlabProviderConfig, OpenAiProfile, ProviderCapabilityFamilyConfig,
     ProviderCredentialAuthConfig, ProviderModelDiscoveryConfig,
 };
+use agena_runtime_provider::config_support::{
+    COPILOT_PUBLIC_BASE_URL, OPENAI_CODEX_BASE_URL, resolved_gitlab_auth,
+};
 
 use super::{
     AdapterBuildContext, AmazonBedrockAdapter, AnthropicAdapter, AnthropicAdapterOptions, Arc,
-    AuthData, CatalogedModelsProvider, ConfigEnvironment, ConfigError, GeminiAdapter,
-    GeminiAdapterOptions, GeminiInteractionsAdapter, GeminiInteractionsAdapterOptions,
-    GitlabProvider, GitlabRoutedAdapter, GitlabRoutedBackend, HttpAdapterKind, ManagedCredential,
-    ModelCatalogSnapshot, ModelId, ModelRuntime, MultiAdapterProvider, OllamaAdapter,
-    OpenAiChatCompletionsAdapter, OpenAiChatCompletionsAdapterOptions, OpenAiResponsesAdapter,
-    OpenAiResponsesAdapterOptions, Path, ProviderAdapterDefinition, ProviderApiAuthConfig,
-    ProviderAuthConfig, ProviderModelRoute, ProviderRegistry, ResolvedProviderAdapterConfig,
-    ResolvedProviderConfig, api_auth_managed_credential, configured_http_adapter_headers,
-    copilot_base_url, gitlab_auth_managed_credential, gitlab_credential_instance_url,
-    gitlab_credential_runtime_config, gitlab_runtime_config, http_adapter_extra_headers,
-    openai_adapter_api_credential, openai_adapter_capability_family, parse_adapter_model_ref,
-    require_provider_auth_credential, required_api_auth_credential, resolve_adapter_default_models,
-    resolve_http_adapter_base_url, runtime_adapter_provider_id, static_bedrock_credentials,
-    to_hash_map,
+    AuthData, CatalogedModelsProvider, ConfigEnvironment, ConfigError, CredentialLookup,
+    GeminiAdapter, GeminiAdapterOptions, GeminiInteractionsAdapter,
+    GeminiInteractionsAdapterOptions, GitlabProvider, GitlabRoutedAdapter, GitlabRoutedBackend,
+    HttpAdapterKind, ManagedCredential, ManagedCredentialLookup, ModelCatalogSnapshot, ModelId,
+    ModelRuntime, MultiAdapterProvider, OllamaAdapter, OpenAiChatCompletionsAdapter,
+    OpenAiChatCompletionsAdapterOptions, OpenAiResponsesAdapter, OpenAiResponsesAdapterOptions,
+    Path, ProviderAdapterDefinition, ProviderApiAuthConfig, ProviderAuthConfig, ProviderModelRoute,
+    ProviderRegistry, ResolvedProviderAdapterConfig, ResolvedProviderConfig,
+    api_auth_managed_credential, configured_http_adapter_headers, copilot_base_url,
+    gitlab_auth_managed_credential, gitlab_credential_instance_url,
+    gitlab_credential_runtime_config, gitlab_direct_endpoints, gitlab_runtime_config,
+    http_adapter_headers_without_auth, normalized_http_headers, openai_adapter_api_credential,
+    openai_adapter_capability_family, parse_adapter_model_ref, require_provider_auth_credential,
+    required_api_auth_credential, resolve_adapter_default_models, resolve_http_adapter_base_url,
+    runtime_adapter_provider_id, static_bedrock_credentials, to_hash_map,
 };
+
+fn configured_models_url(
+    base: &str,
+    configured: Option<&str>,
+) -> Result<Option<String>, ConfigError> {
+    if let Some(configured) = configured {
+        return Ok(Some(configured.to_owned()));
+    }
+    if url::Url::parse(base).is_ok_and(|url| url.query().is_some()) {
+        return utils::append_provider_url_path(base, "models")
+            .map(Some)
+            .map_err(config_adapter_error);
+    }
+    Ok(None)
+}
 
 fn config_adapter_error(error: crate::ProviderError) -> ConfigError {
     ConfigError::Validation(error.to_string())
@@ -72,6 +91,7 @@ pub(crate) fn build_provider(
     catalog: Option<&ModelCatalogSnapshot>,
     config_path: Option<&Path>,
 ) -> Result<Arc<dyn ModelRuntime>, ConfigError> {
+    let auth = resolved_gitlab_auth(resolved)?;
     let adapter_defaults = resolve_adapter_default_models(provider_id, resolved)?;
     let adapters = resolved
         .adapters
@@ -88,10 +108,13 @@ pub(crate) fn build_provider(
                         .get(adapter_id.as_str())
                         .expect("adapter default should exist")
                         .as_ref(),
-                    &resolved.auth,
+                    &auth,
                     AdapterBuildContext {
                         client: client.clone(),
-                        env,
+                        credentials: CredentialLookup {
+                            env,
+                            managed: ManagedCredentialLookup::Unresolved(provider_id),
+                        },
                         config_path,
                     },
                 )?,
@@ -177,15 +200,20 @@ fn resolve_openai_connection(
     provider_id: &str,
     auth: &ProviderAuthConfig,
     client: reqwest::Client,
-    env: &dyn ConfigEnvironment,
+    credentials: CredentialLookup<'_>,
     config_path: Option<&Path>,
     capability_family: Option<ProviderCapabilityFamilyConfig>,
     models_url: Option<&str>,
 ) -> Result<OpenAiConnection, ConfigError> {
     match auth {
         ProviderAuthConfig::Api(_) => {
-            let credential =
-                openai_adapter_api_credential(provider_id, auth, client, capability_family, env)?;
+            let credential = openai_adapter_api_credential(
+                provider_id,
+                auth,
+                client,
+                capability_family,
+                credentials,
+            )?;
             Ok(OpenAiConnection {
                 credential: credential.credential,
                 auth_data: credential.auth_data,
@@ -212,13 +240,13 @@ fn resolve_openai_connection(
                     auth,
                     AuthSecretSelector::AccessOrApiKey,
                     AuthRefreshStrategy::OpenAiOAuth,
-                    env,
+                    credentials,
                     config_path,
                 )?;
                 Ok(OpenAiConnection {
                     credential: credential.credential,
                     auth_data: credential.auth_data,
-                    base_url: "https://chatgpt.com/backend-api/codex".to_owned(),
+                    base_url: OPENAI_CODEX_BASE_URL.to_owned(),
                     profile: OpenAiProfile::Standard,
                     capability_family: CapabilityFamily::OpenAi,
                 })
@@ -230,13 +258,13 @@ fn resolve_openai_connection(
                     auth,
                     AuthSecretSelector::RefreshOrAccess,
                     AuthRefreshStrategy::ReloadFromStore,
-                    env,
+                    credentials,
                     config_path,
                 )?;
                 Ok(OpenAiConnection {
                     credential: credential.credential,
                     auth_data: credential.auth_data,
-                    base_url: "https://api.githubcopilot.com".to_owned(),
+                    base_url: COPILOT_PUBLIC_BASE_URL.to_owned(),
                     profile: OpenAiProfile::GithubCopilot,
                     capability_family: CapabilityFamily::OpenAi,
                 })
@@ -248,7 +276,7 @@ fn resolve_openai_connection(
                     auth,
                     client,
                     capability_family,
-                    env,
+                    credentials,
                 )?;
                 Ok(OpenAiConnection {
                     credential: credential.credential,
@@ -299,7 +327,7 @@ fn build_gitlab_routed_adapter(
                 AuthRefreshStrategy::GitlabOAuth {
                     instance_url: gitlab_credential_instance_url(credential_auth),
                 },
-                context.env,
+                context.credentials,
                 context.config_path,
             )?
             .credential,
@@ -311,7 +339,7 @@ fn build_gitlab_routed_adapter(
                 gitlab_auth_managed_credential(
                     provider_id,
                     auth,
-                    context.env,
+                    context.credentials,
                     context.config_path,
                 )?
                 .credential,
@@ -385,7 +413,7 @@ pub(crate) fn build_adapter_provider(
     }
     let AdapterBuildContext {
         client,
-        env,
+        credentials,
         config_path,
     } = context;
     let runtime_provider_id = runtime_adapter_provider_id(provider_id, adapter_id);
@@ -405,11 +433,13 @@ pub(crate) fn build_adapter_provider(
                 provider_id,
                 auth,
                 client.clone(),
-                env,
+                credentials,
                 config_path,
                 adapter.options.capability_family,
                 adapter.options.models_url.as_deref(),
             )?;
+            let models_url =
+                configured_models_url(&connection.base_url, adapter.options.models_url.as_deref())?;
             Arc::new(OpenAiResponsesAdapter::new_managed_with_options(
                 runtime_provider_id.as_str(),
                 client,
@@ -420,11 +450,14 @@ pub(crate) fn build_adapter_provider(
                     backend,
                     auth_data: connection.auth_data,
                     profile: connection.profile,
-                    models_url: adapter.options.models_url.clone(),
-                    auth_header: adapter.options.auth_header.clone(),
+                    models_url,
+                    auth_header: adapter.options.auth_header.to_ascii_lowercase(),
                     auth_scheme: adapter.options.auth_scheme.clone(),
                     capability_family: connection.capability_family,
-                    extra_headers: http_adapter_extra_headers(adapter),
+                    extra_headers: http_adapter_headers_without_auth(
+                        adapter,
+                        &adapter.options.auth_header,
+                    ),
                     top_level_prompt_cache_override: None,
                 },
             ))
@@ -434,11 +467,13 @@ pub(crate) fn build_adapter_provider(
                 provider_id,
                 auth,
                 client.clone(),
-                env,
+                credentials,
                 config_path,
                 adapter.options.capability_family,
                 adapter.options.models_url.as_deref(),
             )?;
+            let models_url =
+                configured_models_url(&connection.base_url, adapter.options.models_url.as_deref())?;
             Arc::new(OpenAiChatCompletionsAdapter::new_managed_with_options(
                 runtime_provider_id.as_str(),
                 client,
@@ -448,11 +483,14 @@ pub(crate) fn build_adapter_provider(
                 OpenAiChatCompletionsAdapterOptions {
                     auth_data: connection.auth_data,
                     profile: connection.profile,
-                    models_url: adapter.options.models_url.clone(),
-                    auth_header: adapter.options.auth_header.clone(),
+                    models_url,
+                    auth_header: adapter.options.auth_header.to_ascii_lowercase(),
                     auth_scheme: adapter.options.auth_scheme.clone(),
                     capability_family: connection.capability_family,
-                    extra_headers: http_adapter_extra_headers(adapter),
+                    extra_headers: http_adapter_headers_without_auth(
+                        adapter,
+                        &adapter.options.auth_header,
+                    ),
                     top_level_prompt_cache_override: None,
                 },
             ))
@@ -469,7 +507,7 @@ pub(crate) fn build_adapter_provider(
                     auth,
                     AuthSecretSelector::RefreshOrAccess,
                     AuthRefreshStrategy::ReloadFromStore,
-                    env,
+                    credentials,
                     config_path,
                 )?;
                 let base_url = copilot_base_url(credential.auth_data.as_ref(), None)
@@ -487,7 +525,7 @@ pub(crate) fn build_adapter_provider(
                     auth,
                     AuthSecretSelector::AccessOrApiKey,
                     AuthRefreshStrategy::ReloadFromStore,
-                    env,
+                    credentials,
                     true,
                 )?;
                 let base_url =
@@ -499,6 +537,8 @@ pub(crate) fn build_adapter_provider(
                     AnthropicProfile::Standard,
                 )
             };
+            let models_url =
+                configured_models_url(&base_url, adapter.options.models_url.as_deref())?;
             Arc::new(AnthropicAdapter::new_managed_with_options(
                 runtime_provider_id.as_str(),
                 client,
@@ -507,14 +547,17 @@ pub(crate) fn build_adapter_provider(
                 adapter_default_model.to_owned(),
                 AnthropicAdapterOptions {
                     auth_data,
-                    auth_header: adapter.options.auth_header.clone(),
+                    auth_header: adapter.options.auth_header.to_ascii_lowercase(),
                     auth_scheme: adapter.options.auth_scheme.clone(),
-                    models_url: adapter.options.models_url.clone(),
+                    models_url,
                     messages_url: adapter.options.messages_url.clone(),
                     profile,
                     extra_beta_header: adapter.options.extra_beta_header.clone(),
                     override_beta_header: adapter.options.extra_beta_header.is_some(),
-                    extra_headers: http_adapter_extra_headers(adapter),
+                    extra_headers: http_adapter_headers_without_auth(
+                        adapter,
+                        &adapter.options.auth_header,
+                    ),
                     eager_input_streaming_override: adapter.options.eager_input_streaming,
                 },
             ))
@@ -528,20 +571,29 @@ pub(crate) fn build_adapter_provider(
                     auth,
                     AuthSecretSelector::AccessOrApiKey,
                     AuthRefreshStrategy::ReloadFromStore,
-                    env,
+                    credentials,
                     true,
                 )?
                 .credential,
                 resolve_http_adapter_base_url(provider_id, auth, HttpAdapterKind::Gemini)?,
                 adapter_default_model.to_owned(),
                 GeminiAdapterOptions {
-                    auth_header: adapter
-                        .options
-                        .auth_header
-                        .clone()
-                        .map(|header| (header, adapter.options.auth_scheme.clone())),
+                    auth_header: adapter.options.auth_header.clone().map(|header| {
+                        (
+                            header.to_ascii_lowercase(),
+                            adapter.options.auth_scheme.clone(),
+                        )
+                    }),
                     auth_query_parameter: None,
-                    extra_headers: http_adapter_extra_headers(adapter),
+                    extra_headers: http_adapter_headers_without_auth(
+                        adapter,
+                        adapter
+                            .options
+                            .auth_header
+                            .as_deref()
+                            .unwrap_or("x-goog-api-key"),
+                    ),
+
                     stream_mode: adapter.options.stream_mode.into(),
                     realtime_ws_url: adapter.options.realtime_ws_url.clone(),
                 },
@@ -554,7 +606,7 @@ pub(crate) fn build_adapter_provider(
                 auth,
                 AuthSecretSelector::AccessOrApiKey,
                 AuthRefreshStrategy::ReloadFromStore,
-                env,
+                credentials,
                 true,
             )?
             .credential;
@@ -565,12 +617,20 @@ pub(crate) fn build_adapter_provider(
                 resolve_http_adapter_base_url(provider_id, auth, HttpAdapterKind::Gemini)?,
                 adapter_default_model.to_owned(),
                 GeminiInteractionsAdapterOptions {
-                    auth_header: adapter
-                        .options
-                        .auth_header
-                        .clone()
-                        .map(|header| (header, adapter.options.auth_scheme.clone())),
-                    extra_headers: http_adapter_extra_headers(adapter),
+                    auth_header: adapter.options.auth_header.clone().map(|header| {
+                        (
+                            header.to_ascii_lowercase(),
+                            adapter.options.auth_scheme.clone(),
+                        )
+                    }),
+                    extra_headers: http_adapter_headers_without_auth(
+                        adapter,
+                        adapter
+                            .options
+                            .auth_header
+                            .as_deref()
+                            .unwrap_or("x-goog-api-key"),
+                    ),
                 },
             ))
         }
@@ -579,21 +639,16 @@ pub(crate) fn build_adapter_provider(
                 ProviderAuthConfig::Api(ProviderApiAuthConfig::Gitlab {
                     ai_gateway_headers,
                     ..
-                }) => to_hash_map(ai_gateway_headers),
+                }) => normalized_http_headers(ai_gateway_headers),
                 ProviderAuthConfig::Credential(ProviderCredentialAuthConfig::Gitlab { config }) => {
-                    to_hash_map(&config.ai_gateway_headers)
+                    normalized_http_headers(&config.ai_gateway_headers)
                 }
                 _ => HashMap::new(),
             };
+            let endpoints = gitlab_direct_endpoints(auth, adapter);
             let runtime_config = GitlabProviderConfig {
-                instance_url: adapter
-                    .instance_url
-                    .clone()
-                    .unwrap_or_else(|| "https://gitlab.com".to_owned()),
-                ai_gateway_url: adapter
-                    .ai_gateway_url
-                    .clone()
-                    .unwrap_or_else(|| "https://cloud.gitlab.com".to_owned()),
+                instance_url: endpoints.instance_url.clone(),
+                ai_gateway_url: endpoints.ai_gateway_url,
                 default_model: adapter_default_model.to_owned(),
                 ai_gateway_headers: utils::merged_request_headers(
                     &auth_headers,
@@ -604,10 +659,10 @@ pub(crate) fn build_adapter_provider(
             let credential = match auth {
                 ProviderAuthConfig::Api(api) => {
                     if api.gitlab().is_some() {
-                        gitlab_auth_managed_credential(provider_id, auth, env, config_path)?
+                        gitlab_auth_managed_credential(provider_id, auth, credentials, config_path)?
                             .credential
                     } else {
-                        required_api_auth_credential(provider_id, "api_key", api, env)?
+                        required_api_auth_credential(provider_id, "api_key", api, credentials)?
                     }
                 }
                 ProviderAuthConfig::Credential(_) => {
@@ -617,12 +672,9 @@ pub(crate) fn build_adapter_provider(
                         auth,
                         AuthSecretSelector::AccessOrApiKey,
                         AuthRefreshStrategy::GitlabOAuth {
-                            instance_url: adapter
-                                .instance_url
-                                .clone()
-                                .unwrap_or_else(|| "https://gitlab.com".to_owned()),
+                            instance_url: endpoints.instance_url,
                         },
-                        env,
+                        credentials,
                         config_path,
                     )?
                     .credential

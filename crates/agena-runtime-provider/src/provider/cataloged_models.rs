@@ -330,10 +330,35 @@ impl ModelRuntime for CatalogedModelsProvider {
     }
 
     async fn list_models(&self) -> Result<Vec<Model>, ProviderError> {
-        let mut models = self.target.list_models().await?;
+        let discovery = self.list_models_with_discovery().await?;
+        if discovery.models.is_empty() && !discovery.complete {
+            return Err(ProviderError::Provider(
+                "adapter model discovery failed".into(),
+            ));
+        }
+        Ok(discovery
+            .models
+            .into_iter()
+            .map(|entry| entry.model)
+            .collect())
+    }
+
+    async fn list_models_with_discovery(
+        &self,
+    ) -> Result<agena_provider::ProviderModelDiscovery, ProviderError> {
+        use agena_provider::{DiscoveredProviderModel, ModelDiscoverySource};
+
+        let mut discovery = self.target.list_models_with_discovery().await?;
+        // Preserve the existing error when discovery returned no models
+        // from any adapter. Public catalog entries do not prove discovery.
+        if discovery.models.is_empty() && !discovery.complete {
+            return Ok(discovery);
+        }
+        let models = &mut discovery.models;
         let mut listed = std::collections::BTreeSet::new();
         let mut listed_catalog_ids = std::collections::BTreeSet::new();
-        for model in &mut models {
+        for entry in models.iter_mut() {
+            let model = &mut entry.model;
             listed.insert(model.id.to_string());
             if let Some(catalog_model_id) = self.apply_catalog_model_id(&model.id.clone(), model) {
                 listed_catalog_ids.insert(catalog_model_id);
@@ -344,7 +369,8 @@ impl ModelRuntime for CatalogedModelsProvider {
         for model_id in &self.provider.appendable_model_ids {
             if listed.contains(model_id.as_str())
                 || listed_catalog_ids.contains(model_id.as_str())
-                || models.iter().any(|model| {
+                || models.iter().any(|entry| {
+                    let model = &entry.model;
                     model.id.as_ref() == AsRef::<str>::as_ref(model_id)
                         || model.catalog_model_id.as_ref().map(AsRef::<str>::as_ref)
                             == Some(AsRef::<str>::as_ref(model_id))
@@ -365,9 +391,12 @@ impl ModelRuntime for CatalogedModelsProvider {
                 thinking_modes: self.model_thinking_modes(&model_id),
                 speed_modes: self.model_speed_modes(&model_id),
             };
-            models.push(self.apply_to_model(&model_id, base));
+            models.push(DiscoveredProviderModel {
+                model: self.apply_to_model(&model_id, base),
+                source: ModelDiscoverySource::Configured,
+            });
         }
-        Ok(models)
+        Ok(discovery)
     }
 
     async fn complete(

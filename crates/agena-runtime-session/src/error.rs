@@ -871,6 +871,7 @@ impl From<agena_runtime_provider::ProviderError> for AppError {
                 body,
                 kind,
                 retryable,
+                ..
             } => Self::HttpStatus {
                 provider,
                 status,
@@ -883,12 +884,16 @@ impl From<agena_runtime_provider::ProviderError> for AppError {
                 message,
                 kind,
                 retryable,
+                ..
             } => Self::ProviderClassified {
                 provider,
                 message,
                 kind,
                 retryable,
             },
+            error @ agena_runtime_provider::ProviderError::MediaBudgetExceeded { .. } => {
+                Self::Config(error.to_string())
+            }
             agena_runtime_provider::ProviderError::Internal(message) => Self::Internal(message),
         }
     }

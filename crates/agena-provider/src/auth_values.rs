@@ -1,13 +1,11 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-const OAUTH_EXPIRY_BUFFER_MS: i64 = 5 * 60 * 1_000;
-
 fn is_false(value: &bool) -> bool {
     !*value
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 /// Kind of credential issuer / login flow for a provider.
 pub enum CredentialIssuer {
@@ -171,8 +169,7 @@ impl AuthData {
     pub fn is_oauth_expired(&self, now: DateTime<Utc>) -> bool {
         match self {
             Self::OAuth { expires_at_ms, .. } => {
-                *expires_at_ms > 0
-                    && *expires_at_ms <= now.timestamp_millis() + OAUTH_EXPIRY_BUFFER_MS
+                *expires_at_ms > 0 && *expires_at_ms <= now.timestamp_millis()
             }
             _ => false,
         }

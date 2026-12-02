@@ -1,70 +1,39 @@
-//! Concrete AWS Smithy event-stream decoding for Amazon Bedrock Anthropic.
-//!
-//! This leaf converts a successful Bedrock HTTP response into decoded JSON
-//! events. Product-specific Anthropic event projection, request construction,
-//! logging, and error presentation remain with the Runtime provider adapter.
+//! AWS Smithy event-stream decoding for Bedrock Invoke and ConverseStream.
 
-use std::{error::Error as StdError, fmt, pin::Pin};
+use std::{pin::Pin, pin::pin};
 
-use async_stream::stream;
-use aws_smithy_eventstream::{
-    error::Error as EventStreamError,
-    frame::{UnmarshallMessage, UnmarshalledMessage, read_message_from},
-};
+use async_stream::try_stream;
+use aws_smithy_eventstream::frame::read_message_from;
 use aws_smithy_types::event_stream::{HeaderValue, Message as EventStreamMessage};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
-use bytes::{Bytes, BytesMut};
+use bytes::{Buf, Bytes, BytesMut};
 use futures_core::Stream;
 use futures_util::StreamExt;
 use serde_json::Value;
 
+mod converse;
+pub use converse::{
+    BedrockConverseContentBlockDelta, BedrockConverseContentBlockStart,
+    BedrockConverseReasoningDelta, BedrockConverseStreamEvent, BedrockConverseStreamMetadata,
+    BedrockConverseTokenUsage,
+};
+
 static FRAME_DECODERS: agena_async::BlockingPool = agena_async::BlockingPool::new(2);
 const INLINE_BYTES: usize = 64 * 1024;
 const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
-const MAX_BATCH_EVENTS: usize = 64;
+const PRELUDE_BYTES: usize = 12;
+const FRAME_OVERHEAD: usize = PRELUDE_BYTES + 4;
 
-/// Bedrock service failure carried by an AWS event-stream frame.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Bedrock service failure carried by a legacy Invoke stream.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{event_type}: {message}")]
 pub struct BedrockAnthropicStreamServiceError {
     pub event_type: String,
     pub message: String,
     pub retryable: bool,
 }
 
-impl BedrockAnthropicStreamServiceError {
-    fn from_payload(event_type: &str, payload: Value) -> Self {
-        let message = payload
-            .get("message")
-            .and_then(Value::as_str)
-            .or_else(|| payload.get("originalMessage").and_then(Value::as_str))
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or(event_type)
-            .to_owned();
-
-        Self {
-            event_type: event_type.to_owned(),
-            message,
-            retryable: matches!(
-                event_type,
-                "internalServerException"
-                    | "modelStreamErrorException"
-                    | "throttlingException"
-                    | "modelTimeoutException"
-                    | "serviceUnavailableException"
-            ),
-        }
-    }
-}
-
-impl fmt::Display for BedrockAnthropicStreamServiceError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}: {}", self.event_type, self.message)
-    }
-}
-
-impl StdError for BedrockAnthropicStreamServiceError {}
-
-/// Failure decoding Bedrock's Smithy event stream.
+/// Error returned by [`decode_response`].
 #[derive(Debug, thiserror::Error)]
 pub enum BedrockAnthropicStreamDecodeError {
     #[error("Bedrock service stream error: {0}")]
@@ -73,334 +42,415 @@ pub enum BedrockAnthropicStreamDecodeError {
     Decode(String),
 }
 
-#[derive(Debug)]
-struct BedrockAnthropicStreamUnmarshaller;
+/// Classification shared by modeled exceptions and unmodeled AWS error codes.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum BedrockStreamServiceErrorKind {
+    Throttling,
+    Validation,
+    ModelTimeout,
+    ServiceUnavailable,
+    InternalServer,
+    ModelStream,
+    Unknown,
+}
 
-impl UnmarshallMessage for BedrockAnthropicStreamUnmarshaller {
-    type Output = Value;
-    type Error = BedrockAnthropicStreamServiceError;
+impl BedrockStreamServiceErrorKind {
+    fn from_code(code: &str) -> Self {
+        const CODES: &[(&str, BedrockStreamServiceErrorKind)] = &[
+            (
+                "throttlingException",
+                BedrockStreamServiceErrorKind::Throttling,
+            ),
+            ("throttling", BedrockStreamServiceErrorKind::Throttling),
+            (
+                "tooManyRequestsException",
+                BedrockStreamServiceErrorKind::Throttling,
+            ),
+            (
+                "validationException",
+                BedrockStreamServiceErrorKind::Validation,
+            ),
+            (
+                "modelTimeoutException",
+                BedrockStreamServiceErrorKind::ModelTimeout,
+            ),
+            (
+                "serviceUnavailableException",
+                BedrockStreamServiceErrorKind::ServiceUnavailable,
+            ),
+            (
+                "serviceUnavailable",
+                BedrockStreamServiceErrorKind::ServiceUnavailable,
+            ),
+            (
+                "internalServerException",
+                BedrockStreamServiceErrorKind::InternalServer,
+            ),
+            (
+                "internalError",
+                BedrockStreamServiceErrorKind::InternalServer,
+            ),
+            (
+                "internalFailure",
+                BedrockStreamServiceErrorKind::InternalServer,
+            ),
+            (
+                "modelStreamErrorException",
+                BedrockStreamServiceErrorKind::ModelStream,
+            ),
+        ];
+        CODES
+            .iter()
+            .find_map(|(name, kind)| code.eq_ignore_ascii_case(name).then_some(*kind))
+            .unwrap_or(Self::Unknown)
+    }
 
-    fn unmarshall(
-        &self,
-        message: &EventStreamMessage,
-    ) -> Result<UnmarshalledMessage<Self::Output, Self::Error>, EventStreamError> {
-        let header = |name: &str| {
-            message
-                .headers()
-                .iter()
-                .find(|header| header.name().as_str() == name)
-                .and_then(|header| match header.value() {
-                    HeaderValue::String(value) => Some(value.as_str()),
-                    _ => None,
-                })
-        };
-        let message_type = header(":message-type").unwrap_or("event");
-        if message_type == "error" {
-            let code = header(":error-code").unwrap_or("unknown");
-            let text = header(":error-message").unwrap_or(code);
-            let mut error = BedrockAnthropicStreamServiceError::from_payload(
-                code,
-                serde_json::json!({"message": text}),
-            );
-            // An explicit header value is authoritative, including the empty
-            // string; modeled JSON payload fallback must not rewrite it.
-            error.message = text.to_owned();
-            return Ok(UnmarshalledMessage::Error(error));
-        }
-        let type_header = match message_type {
-            "event" => ":event-type",
-            "exception" => ":exception-type",
-            other => {
-                return Err(EventStreamError::unmarshalling(format!(
-                    "amazon-bedrock stream returned unknown :message-type {other:?}"
-                )));
-            }
-        };
-        let event_type = header(type_header).ok_or_else(|| {
-            EventStreamError::unmarshalling(format!(
-                "amazon-bedrock stream frame missing {type_header} header"
-            ))
-        })?;
-
-        let payload = if message.payload().is_empty() {
-            Value::Object(serde_json::Map::new())
-        } else {
-            serde_json::from_slice::<Value>(message.payload()).map_err(|error| {
-                EventStreamError::unmarshalling(format!(
-                    "amazon-bedrock stream frame payload was not valid JSON: {error}"
-                ))
-            })?
-        };
-
-        // Smithy modeled errors use :exception-type, not :event-type.
-        // Preserve unknown service errors as errors instead of trying to
-        // decode them as an Anthropic base64 chunk.
-        if message_type == "exception" {
-            return Ok(UnmarshalledMessage::Error(
-                BedrockAnthropicStreamServiceError::from_payload(event_type, payload),
-            ));
-        }
-
-        match event_type {
-            "chunk" => {
-                let encoded = payload
-                    .get("bytes")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| {
-                        EventStreamError::unmarshalling(
-                            "amazon-bedrock chunk event missing base64 `bytes` field",
-                        )
-                    })?;
-                let decoded = BASE64_STANDARD.decode(encoded).map_err(|error| {
-                    EventStreamError::unmarshalling(format!(
-                        "amazon-bedrock chunk event contained invalid base64 payload: {error}"
-                    ))
-                })?;
-                let event = serde_json::from_slice::<Value>(&decoded).map_err(|error| {
-                    EventStreamError::unmarshalling(format!(
-                        "amazon-bedrock chunk event contained invalid Anthropic JSON: {error}"
-                    ))
-                })?;
-                Ok(UnmarshalledMessage::Event(event))
-            }
-            "internalServerException"
-            | "modelStreamErrorException"
-            | "validationException"
-            | "throttlingException"
-            | "modelTimeoutException"
-            | "serviceUnavailableException" => Ok(UnmarshalledMessage::Error(
-                BedrockAnthropicStreamServiceError::from_payload(event_type, payload),
-            )),
-            other => Err(EventStreamError::unmarshalling(format!(
-                "amazon-bedrock stream returned unknown event type `{other}`"
-            ))),
+    fn retryable(self, original_status: Option<u16>) -> bool {
+        match self {
+            Self::Throttling
+            | Self::ModelTimeout
+            | Self::ServiceUnavailable
+            | Self::InternalServer => true,
+            Self::Validation => false,
+            Self::ModelStream | Self::Unknown => match original_status {
+                Some(408 | 429 | 500..=599) => true,
+                Some(400..=499) => false,
+                _ => self == Self::ModelStream,
+            },
         }
     }
+}
+
+/// An AWS service error and any details from the upstream model response.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{event_type}: {message}")]
+pub struct BedrockStreamServiceError {
+    /// Original wire name from `:exception-type`, `:error-code` or `:event-type`.
+    pub event_type: String,
+    pub kind: BedrockStreamServiceErrorKind,
+    pub message: String,
+    pub original_status_code: Option<u16>,
+    pub original_message: Option<String>,
+    pub retryable: bool,
+}
+
+/// Failure reading or decoding an AWS event stream.
+#[derive(Debug, thiserror::Error)]
+pub enum BedrockStreamDecodeError {
+    #[error("Bedrock service stream error: {0}")]
+    Service(#[from] BedrockStreamServiceError),
+    #[error("Bedrock event-stream transport: {0}")]
+    Transport(#[from] reqwest::Error),
+    #[error("Bedrock event-stream decoding: {0}")]
+    Decode(String),
+}
+
+impl BedrockStreamDecodeError {
+    /// Whether the failure itself is retryable. The caller owns retry policy.
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            Self::Service(error) => error.retryable,
+            Self::Transport(_) => true,
+            Self::Decode(_) => false,
+        }
+    }
+}
+
+fn string_header<'a>(message: &'a EventStreamMessage, name: &str) -> Option<&'a str> {
+    message
+        .headers()
+        .iter()
+        .find(|header| header.name().as_str().eq_ignore_ascii_case(name))
+        .and_then(|header| match header.value() {
+            HeaderValue::String(value) => Some(value.as_str()),
+            _ => None,
+        })
+}
+
+fn required_header<'a>(
+    message: &'a EventStreamMessage,
+    name: &str,
+) -> Result<&'a str, BedrockStreamDecodeError> {
+    string_header(message, name).ok_or_else(|| {
+        BedrockStreamDecodeError::Decode(format!(
+            "Bedrock stream frame is missing string {name} header"
+        ))
+    })
+}
+
+fn service_error(
+    code: &str,
+    kind: BedrockStreamServiceErrorKind,
+    header_message: Option<&str>,
+    payload: &Value,
+) -> BedrockStreamServiceError {
+    let field = |name: &str| {
+        let fields = payload.as_object()?;
+        fields.get(name).or_else(|| {
+            fields
+                .iter()
+                .find_map(|(key, value)| key.eq_ignore_ascii_case(name).then_some(value))
+        })
+    };
+    let original_status_code = field("originalStatusCode").and_then(|value| {
+        value
+            .as_u64()
+            .and_then(|code| u16::try_from(code).ok())
+            .or_else(|| value.as_str()?.parse().ok())
+    });
+    let original_message = field("originalMessage").and_then(Value::as_str);
+    let message = header_message
+        .or_else(|| {
+            field("message")
+                .and_then(Value::as_str)
+                .filter(|message| !message.trim().is_empty())
+        })
+        .or_else(|| original_message.filter(|message| !message.trim().is_empty()))
+        .unwrap_or(code);
+    BedrockStreamServiceError {
+        event_type: code.to_owned(),
+        kind,
+        message: message.to_owned(),
+        original_status_code,
+        original_message: original_message.map(str::to_owned),
+        retryable: kind.retryable(original_status_code),
+    }
+}
+
+type EventDecoder<T> = fn(&str, &[u8]) -> Result<T, BedrockStreamDecodeError>;
+
+fn decode_message<T>(
+    message: &EventStreamMessage,
+    decode_event: EventDecoder<T>,
+) -> Result<T, BedrockStreamDecodeError> {
+    let message_type = required_header(message, ":message-type")?;
+    let payload = message.payload();
+    if message_type.eq_ignore_ascii_case("error") {
+        let code = string_header(message, ":error-code").unwrap_or("unknown");
+        let header_message = string_header(message, ":error-message");
+        // Unmodeled errors use headers. Some endpoints also provide JSON details.
+        let details = serde_json::from_slice(payload).unwrap_or(Value::Null);
+        return Err(service_error(
+            code,
+            BedrockStreamServiceErrorKind::from_code(code),
+            header_message,
+            &details,
+        )
+        .into());
+    }
+    let is_exception = message_type.eq_ignore_ascii_case("exception");
+    let event_type = if is_exception {
+        required_header(message, ":exception-type")?
+    } else if message_type.eq_ignore_ascii_case("event") {
+        required_header(message, ":event-type")?
+    } else {
+        return Err(BedrockStreamDecodeError::Decode(format!(
+            "Bedrock stream returned unknown :message-type {message_type:?}"
+        )));
+    };
+    let kind = BedrockStreamServiceErrorKind::from_code(event_type);
+    if is_exception || kind != BedrockStreamServiceErrorKind::Unknown {
+        let details = if payload.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(payload).map_err(invalid_json)?
+        };
+        return Err(service_error(event_type, kind, None, &details).into());
+    }
+    decode_event(event_type, payload)
+}
+
+fn invalid_json(error: serde_json::Error) -> BedrockStreamDecodeError {
+    BedrockStreamDecodeError::Decode(format!(
+        "Bedrock stream payload was not valid JSON: {error}"
+    ))
+}
+
+fn decode_anthropic_event(
+    event_type: &str,
+    payload: &[u8],
+) -> Result<Value, BedrockStreamDecodeError> {
+    if event_type != "chunk" {
+        return Err(BedrockStreamDecodeError::Decode(format!(
+            "Bedrock Invoke stream returned unknown event type {event_type:?}"
+        )));
+    }
+    let payload: Value = if payload.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(payload).map_err(invalid_json)?
+    };
+    let encoded = payload
+        .get("bytes")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            BedrockStreamDecodeError::Decode(
+                "Bedrock chunk event is missing base64 `bytes` field".to_owned(),
+            )
+        })?;
+    let decoded = BASE64_STANDARD.decode(encoded).map_err(|error| {
+        BedrockStreamDecodeError::Decode(format!(
+            "Bedrock chunk event contained invalid base64: {error}"
+        ))
+    })?;
+    serde_json::from_slice(&decoded).map_err(|error| {
+        BedrockStreamDecodeError::Decode(format!(
+            "Bedrock chunk contained invalid Anthropic JSON: {error}"
+        ))
+    })
 }
 
 #[derive(Default)]
 struct FrameBuffer {
     pending: BytesMut,
-    ended: bool,
+    frame_len: Option<usize>,
 }
 
 impl FrameBuffer {
-    /// Pure framing/CRC/JSON/base64 work. Limit each batch, retain fragmented
-    /// frames, and let the async owner fetch network chunks between batches.
-    fn feed(
-        &mut self,
-        chunk: Option<Bytes>,
-    ) -> Vec<Result<Value, BedrockAnthropicStreamDecodeError>> {
-        let mut events = Vec::new();
-        if let Some(chunk) = chunk {
-            if chunk.len() > MAX_FRAME_BYTES
-                || self.pending.len().saturating_add(chunk.len()) > 2 * MAX_FRAME_BYTES
-            {
-                self.ended = true;
-                events.push(Err(BedrockAnthropicStreamDecodeError::Decode(
-                    "Bedrock event-stream buffer exceeds its size limit".to_owned(),
-                )));
-                return events;
-            }
-            self.pending.extend_from_slice(&chunk);
+    fn push(&mut self, chunk: Bytes) -> Result<(), BedrockStreamDecodeError> {
+        if chunk.len() > MAX_FRAME_BYTES
+            || self.pending.len().saturating_add(chunk.len()) > 2 * MAX_FRAME_BYTES
+        {
+            return Err(BedrockStreamDecodeError::Decode(
+                "Bedrock event-stream buffer exceeds its size limit".to_owned(),
+            ));
         }
-        while events.len() < MAX_BATCH_EVENTS && self.pending.len() >= 12 {
-            let frame_len =
-                u32::from_be_bytes(self.pending[..4].try_into().expect("four bytes")) as usize;
-            let headers_len =
-                u32::from_be_bytes(self.pending[4..8].try_into().expect("four bytes")) as usize;
-            if !(16..=MAX_FRAME_BYTES).contains(&frame_len) || headers_len > frame_len - 16 {
-                self.ended = true;
-                events.push(Err(BedrockAnthropicStreamDecodeError::Decode(
-                    "Bedrock event-stream frame has an invalid or oversized length".to_owned(),
-                )));
-                break;
-            }
-            if self.pending.len() < frame_len {
-                break;
-            }
-            let frame = self.pending.split_to(frame_len).freeze();
-            // Smithy still validates the prelude and message checksums and
-            // header layout; only its synchronous execution boundary changes.
-            let event = read_message_from(frame)
-                .and_then(|message| BedrockAnthropicStreamUnmarshaller.unmarshall(&message));
-            let event = match event {
-                Ok(UnmarshalledMessage::Event(event)) => Ok(event),
-                Ok(UnmarshalledMessage::Error(service)) => {
-                    Err(BedrockAnthropicStreamDecodeError::Service(service))
+        self.pending.extend_from_slice(&chunk);
+        Ok(())
+    }
+
+    fn take_frame(&mut self) -> Result<Option<Bytes>, BedrockStreamDecodeError> {
+        let frame_len = match self.frame_len {
+            Some(frame_len) => frame_len,
+            None if self.pending.len() < PRELUDE_BYTES => return Ok(None),
+            None => {
+                let mut prelude = &self.pending[..PRELUDE_BYTES];
+                let frame_len = prelude.get_u32() as usize;
+                let headers_len = prelude.get_u32() as usize;
+                let expected_crc = prelude.get_u32();
+                if prelude_crc32(&self.pending[..8]) != expected_crc {
+                    return Err(BedrockStreamDecodeError::Decode(
+                        "Bedrock event-stream prelude CRC32 mismatch".to_owned(),
+                    ));
                 }
-                Err(error) => Err(BedrockAnthropicStreamDecodeError::Decode(error.to_string())),
-            };
-            self.ended = event.is_err();
-            events.push(event);
-            if self.ended {
-                break;
+                if !(FRAME_OVERHEAD..=MAX_FRAME_BYTES).contains(&frame_len)
+                    || headers_len == 1
+                    || headers_len > frame_len - FRAME_OVERHEAD
+                {
+                    return Err(BedrockStreamDecodeError::Decode(
+                        "Bedrock event-stream frame has an invalid or oversized length".to_owned(),
+                    ));
+                }
+                self.frame_len = Some(frame_len);
+                frame_len
             }
+        };
+        if self.pending.len() < frame_len {
+            return Ok(None);
         }
-        events
+        self.frame_len = None;
+        Ok(Some(self.pending.split_to(frame_len).freeze()))
     }
 }
 
-/// Decode a successful Bedrock response. Network I/O stays async; large frame
-/// accumulation, CRC validation and payload decoding use bounded workers.
-pub fn decode_response(
-    response: reqwest::Response,
-) -> Pin<Box<dyn Stream<Item = Result<Value, BedrockAnthropicStreamDecodeError>> + Send>> {
-    Box::pin(stream! {
-        let mut chunks = response.bytes_stream();
-        let mut state = FrameBuffer::default();
+// Reflected IEEE CRC32 over the eight length bytes. Smithy checks the full
+// message, but its prelude check requires the entire advertised frame first.
+fn prelude_crc32(bytes: &[u8]) -> u32 {
+    let mut crc = !0_u32;
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb8_8320 & 0_u32.wrapping_sub(crc & 1));
+        }
+    }
+    !crc
+}
+
+fn decode_chunks<T: Send + 'static>(
+    chunks: impl Stream<Item = Result<Bytes, reqwest::Error>> + Send,
+    decode_event: EventDecoder<T>,
+) -> impl Stream<Item = Result<T, BedrockStreamDecodeError>> + Send {
+    try_stream! {
+        let mut chunks = pin!(chunks);
+        let mut buffer = FrameBuffer::default();
         while let Some(chunk) = chunks.next().await {
-            let chunk = match chunk {
-                Ok(chunk) => chunk,
-                Err(error) => {
-                    yield Err(BedrockAnthropicStreamDecodeError::Decode(error.to_string()));
-                    return;
-                }
-            };
-            let mut input = Some(chunk);
-            loop {
+            buffer.push(chunk?)?;
+            while let Some(frame) = buffer.take_frame()? {
                 tokio::task::consume_budget().await;
-                let offload = state.pending.len().saturating_add(input.as_ref().map_or(0, Bytes::len)) >= INLINE_BYTES;
+                let offload = frame.len() >= INLINE_BYTES;
                 let decode = move || {
-                    let events = state.feed(input);
-                    (state, events)
+                    let message = read_message_from(frame)
+                        .map_err(|error| BedrockStreamDecodeError::Decode(error.to_string()))?;
+                    decode_message(&message, decode_event)
                 };
-                let (next, events) = if offload {
-                    match FRAME_DECODERS.run(decode).await {
-                        Ok(result) => result,
-                        Err(error) => {
-                            yield Err(BedrockAnthropicStreamDecodeError::Decode(format!("Bedrock frame worker failed: {error}")));
-                            return;
-                        }
-                    }
+                let event = if offload {
+                    FRAME_DECODERS.run(decode).await.map_err(|error| {
+                        BedrockStreamDecodeError::Decode(format!("Bedrock frame worker failed: {error}"))
+                    })?
                 } else {
                     decode()
                 };
-                state = next;
-                let full_batch = events.len() == MAX_BATCH_EVENTS;
-                for event in events { yield event; }
-                if state.ended { return; }
-                if full_batch {
-                    input = None;
-                } else {
-                    break;
-                }
+                yield event?;
             }
         }
-        if !state.pending.is_empty() {
-            yield Err(BedrockAnthropicStreamDecodeError::Decode("unexpected end of Bedrock event stream".to_owned()));
+        if !buffer.pending.is_empty() {
+            Err(BedrockStreamDecodeError::Decode("unexpected end of Bedrock event stream".to_owned()))?;
         }
-    })
+    }
+}
+
+/// Decode an Invoke response with structured service and transport errors.
+pub fn decode_bedrock_anthropic_event_stream(
+    response: reqwest::Response,
+) -> Pin<Box<dyn Stream<Item = Result<Value, BedrockStreamDecodeError>> + Send>> {
+    Box::pin(decode_chunks(
+        response.bytes_stream(),
+        decode_anthropic_event,
+    ))
+}
+
+/// Decode an Invoke response using the legacy error shape. See
+/// [`decode_bedrock_anthropic_event_stream`] for structured error details.
+pub fn decode_response(
+    response: reqwest::Response,
+) -> Pin<Box<dyn Stream<Item = Result<Value, BedrockAnthropicStreamDecodeError>> + Send>> {
+    Box::pin(
+        decode_bedrock_anthropic_event_stream(response).map(|event| {
+            event.map_err(|error| match error {
+                BedrockStreamDecodeError::Service(error) => {
+                    BedrockAnthropicStreamDecodeError::Service(BedrockAnthropicStreamServiceError {
+                        event_type: error.event_type,
+                        message: error.message,
+                        retryable: error.retryable,
+                    })
+                }
+                BedrockStreamDecodeError::Decode(error) => {
+                    BedrockAnthropicStreamDecodeError::Decode(error)
+                }
+                BedrockStreamDecodeError::Transport(error) => {
+                    BedrockAnthropicStreamDecodeError::Decode(error.to_string())
+                }
+            })
+        }),
+    )
+}
+
+/// Decode a ConverseStream response. A service failure is the final
+/// [`BedrockConverseStreamEvent::ServiceError`] item. Transport and framing
+/// failures are returned as errors.
+pub fn decode_bedrock_converse_event_stream(
+    response: reqwest::Response,
+) -> Pin<Box<dyn Stream<Item = Result<BedrockConverseStreamEvent, BedrockStreamDecodeError>> + Send>>
+{
+    Box::pin(
+        decode_chunks(response.bytes_stream(), converse::decode_event).map(|event| match event {
+            Err(BedrockStreamDecodeError::Service(error)) => {
+                Ok(BedrockConverseStreamEvent::ServiceError(error))
+            }
+            event => event,
+        }),
+    )
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use aws_smithy_eventstream::frame::write_message_to;
-    use aws_smithy_types::event_stream::Header;
-    use serde_json::json;
-
-    fn frame(message_type: &str, type_header: &str, name: &str, payload: Value) -> Bytes {
-        let message = EventStreamMessage::new(serde_json::to_vec(&payload).unwrap())
-            .add_header(Header::new(
-                ":message-type",
-                HeaderValue::String(message_type.to_owned().into()),
-            ))
-            .add_header(Header::new(
-                type_header.to_owned(),
-                HeaderValue::String(name.to_owned().into()),
-            ));
-        let mut bytes = Vec::new();
-        write_message_to(&message, &mut bytes).unwrap();
-        Bytes::from(bytes)
-    }
-
-    #[test]
-    fn smithy_exception_type_headers_preserve_service_errors_and_retryability() {
-        for (kind, retryable) in [
-            ("throttlingException", true),
-            ("modelStreamErrorException", true),
-            ("modelTimeoutException", true),
-            ("validationException", false),
-            ("futureServiceException", false),
-        ] {
-            let bytes = frame(
-                "exception",
-                ":exception-type",
-                kind,
-                json!({"message":"specific provider failure"}),
-            );
-            let mut state = FrameBuffer::default();
-            let mut results = state.feed(Some(bytes));
-            assert_eq!(results.len(), 1);
-            let Err(BedrockAnthropicStreamDecodeError::Service(error)) = results.remove(0) else {
-                panic!("exception must retain service failure rather than become a decode error");
-            };
-            assert_eq!(error.event_type, kind);
-            assert_eq!(error.message, "specific provider failure");
-            assert_eq!(error.retryable, retryable);
-            assert!(state.ended);
-        }
-    }
-
-    #[test]
-    fn smithy_frames_decode_across_every_byte_and_reject_corrupt_crcs() {
-        let event = json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"中文"}});
-        let bytes = frame(
-            "event",
-            ":event-type",
-            "chunk",
-            json!({"bytes":BASE64_STANDARD.encode(serde_json::to_vec(&event).unwrap())}),
-        );
-        let mut state = FrameBuffer::default();
-        let mut results = Vec::new();
-        for byte in bytes.iter() {
-            results.extend(state.feed(Some(Bytes::from(vec![*byte]))));
-        }
-        assert_eq!(results.len(), 1);
-        assert_eq!(results.remove(0).unwrap(), event);
-        assert!(state.pending.is_empty());
-        let mut corrupt = bytes.to_vec();
-        let last = corrupt.len() - 1;
-        corrupt[last] ^= 1;
-        assert!(matches!(
-            FrameBuffer::default().feed(Some(corrupt.into())).remove(0),
-            Err(BedrockAnthropicStreamDecodeError::Decode(_))
-        ));
-    }
-
-    #[test]
-    fn malformed_exception_headers_are_not_treated_as_successful_chunks() {
-        let bytes = frame("exception", ":event-type", "chunk", json!({"bytes":"e30="}));
-        let error = FrameBuffer::default()
-            .feed(Some(bytes))
-            .remove(0)
-            .unwrap_err();
-        assert!(error.to_string().contains(":exception-type"));
-    }
-
-    #[test]
-    fn unmodeled_errors_read_their_header_message() {
-        let message = EventStreamMessage::new(Bytes::new())
-            .add_header(Header::new(
-                ":message-type",
-                HeaderValue::String("error".into()),
-            ))
-            .add_header(Header::new(
-                ":error-code",
-                HeaderValue::String("UnmodeledError".into()),
-            ))
-            .add_header(Header::new(
-                ":error-message",
-                HeaderValue::String("service unavailable".into()),
-            ));
-        let UnmarshalledMessage::Error(error) = BedrockAnthropicStreamUnmarshaller
-            .unmarshall(&message)
-            .unwrap()
-        else {
-            panic!("expected unmodeled service error");
-        };
-        assert_eq!(error.message, "service unavailable");
-        assert_eq!(error.event_type, "UnmodeledError");
-    }
-}
+mod tests;

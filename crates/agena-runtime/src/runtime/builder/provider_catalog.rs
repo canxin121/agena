@@ -421,10 +421,12 @@ impl agena_provider::ProviderCatalog for AgenaRuntime {
         }
         .map_err(|error| agena_provider::ProviderCatalogError::invalid_request_error(&error))?;
         let snapshot = self.current_snapshot();
-        let saved = request
-            .source_provider_id
-            .as_deref()
-            .and_then(|id| snapshot.global_provider_configs().get(id));
+        let saved = request.source_provider_id.as_deref().and_then(|id| {
+            snapshot
+                .global_provider_configs()
+                .get(id)
+                .map(|config| (id, config))
+        });
         target.apply_draft_adapter_user_agents(saved, &request.adapter_user_agents);
         self.list_adapter_models_target(target, snapshot).await
     }

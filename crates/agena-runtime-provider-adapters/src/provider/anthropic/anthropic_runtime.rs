@@ -277,6 +277,7 @@ impl ModelRuntime for AnthropicAdapter {
                 stop_sequences: request.stop_sequences.clone(),
                 top_p: (!omit_sampling).then_some(request.top_p).flatten(),
                 top_k: (!omit_sampling).then_some(request.top_k).flatten(),
+                context_management: None,
             };
             let body_json =
                 utils::prepare_request_body_sync(&body, &request.request_override.body_patch)?;
@@ -481,6 +482,7 @@ impl ModelRuntime for AnthropicAdapter {
                     stop_sequences: request.stop_sequences.clone(),
                     top_p: (!omit_sampling).then_some(request.top_p).flatten(),
                     top_k: (!omit_sampling).then_some(request.top_k).flatten(),
+                    context_management: None,
                 };
                 let body_json =
                     utils::prepare_request_body_sync(&body, &request.request_override.body_patch)?;
@@ -779,7 +781,7 @@ impl ModelRuntime for AnthropicAdapter {
                         saw_message_stop = true;
                         break;
                     }
-                    AnthropicSseEvent::Other => {}
+                    AnthropicSseEvent::Error { .. } | AnthropicSseEvent::Other => {}
                 }
             }
 

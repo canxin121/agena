@@ -337,6 +337,7 @@ fn merge_bedrock_anthropic_usage(
             current.cache_creation,
             update.cache_creation,
         ),
+        ..AnthropicUsage::default()
     }
 }
 

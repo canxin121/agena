@@ -612,6 +612,8 @@ impl ModelRuntime for OpenAiResponsesAdapter {
                         .to_owned(),
                 kind: agena_provider::ProviderErrorKind::MalformedResponse,
                 retryable: false,
+                retry_after: None,
+                should_retry: None,
             });
         }
         Ok(Some(output))

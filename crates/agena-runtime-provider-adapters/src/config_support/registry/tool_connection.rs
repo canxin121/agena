@@ -36,27 +36,30 @@ pub(super) fn tool_base_url(
     kind: HttpAdapterKind,
 ) -> Result<String, ConfigError> {
     let (base, paths) = provider_endpoint_root(auth, provider_id)?;
-    let base = normalize_base_url(base)?;
-    let path = http_adapter_protocol_path(paths, kind).trim();
-    if path.is_empty() {
-        return Ok(base);
+    let mut url = parse_http_base_url(base)?;
+    let path = http_adapter_protocol_path(paths, kind)
+        .trim()
+        .trim_matches('/');
+    if path.is_empty() || path_ends_with(&url, path) {
+        return Ok(render_base_url(url));
     }
-    let path = format!("/{}", path.trim_matches('/'));
-    if base.ends_with(&path) {
-        return Ok(base);
-    }
-    // SDK-style provider URLs often already contain another protocol prefix,
-    // e.g. a gateway configured as /v1 while this tool needs /v1beta.
-    // Only replace a suffix explicitly known to this provider's protocol paths.
-    let prefix = [&paths.openai, &paths.anthropic, &paths.gemini]
+    // SDK-style gateways may already include a configured protocol prefix.
+    if let Some(prefix) = [&paths.openai, &paths.anthropic, &paths.gemini]
         .into_iter()
-        .map(|value| format!("/{}", value.trim().trim_matches('/')))
-        .filter(|value| value != "/" && base.ends_with(value))
-        .max_by_key(String::len);
-    let root = prefix
-        .as_ref()
-        .map_or(base.as_str(), |prefix| &base[..base.len() - prefix.len()]);
-    Ok(format!("{root}{path}"))
+        .map(|value| value.trim().trim_matches('/'))
+        .filter(|prefix| !prefix.is_empty() && path_ends_with(&url, prefix))
+        .max_by_key(|prefix| prefix.len())
+    {
+        let mut segments = url.path_segments_mut().map_err(|_| {
+            ConfigError::Validation("provider base URL has no path segments".to_owned())
+        })?;
+        for _ in prefix.split('/') {
+            segments.pop();
+        }
+    }
+    crate::provider::utils::append_url_path_segments(&mut url, path)
+        .map_err(|error| ConfigError::Validation(error.to_string()))?;
+    Ok(render_base_url(url))
 }
 
 /// Reuses provider endpoint normalization, managed credential precedence and
@@ -88,13 +91,17 @@ pub async fn resolve_provider_tool_connection(
     // Dedicated OAuth backends (Codex, Copilot, GitLab, etc.) are not generic
     // vendor APIs. Never forward their credentials to an invented endpoint.
     let base_url = tool_base_url(provider_id, &resolved.auth, kind)?;
+    let stored_auth = load_managed_auth(Some(provider_id), env).await?;
     let credential = api_auth_managed_credential(
         provider_id,
         "api_key",
         &resolved.auth,
         AuthSecretSelector::AccessOrApiKey,
         AuthRefreshStrategy::ReloadFromStore,
-        env,
+        CredentialLookup {
+            env,
+            managed: ManagedCredentialLookup::Resolved(stored_auth.as_ref()),
+        },
         true,
     )?;
     let key = credential
@@ -103,7 +110,24 @@ pub async fn resolve_provider_tool_connection(
         .await
         .map_err(|error| ConfigError::Validation(error.to_string()))?;
 
-    let selected = selected_adapter
+    let routed_adapter = selected_adapter.map(ToOwned::to_owned).or_else(|| {
+        resolved
+            .models
+            .iter()
+            .filter(|(_, route)| route.enabled)
+            .filter_map(|(route, _)| parse_adapter_model_ref(provider_id, route).ok())
+            .filter(|(id, model)| {
+                model == selected_model
+                    && resolved
+                        .adapters
+                        .get(id)
+                        .is_some_and(|adapter| adapter.enabled)
+            })
+            .map(|(id, _)| id)
+            .min()
+    });
+    let selected = routed_adapter
+        .as_deref()
         .and_then(|id| resolved.adapters.get_key_value(id))
         .filter(|(_, adapter)| adapter.enabled && compatible(&adapter.definition, protocol));
     let adapter = selected.or_else(|| {
@@ -172,12 +196,10 @@ pub async fn resolve_provider_tool_connection(
     } else {
         headers.insert("user-agent".into(), AGENA_USER_AGENT.to_owned());
     }
-    headers
-        .entry(auth_header.to_ascii_lowercase())
-        .or_insert_with(|| match auth_scheme {
-            Some(scheme) if !scheme.trim().is_empty() => format!("{scheme} {key}"),
-            _ => key.clone(),
-        });
+    headers.insert(
+        auth_header.to_ascii_lowercase(),
+        crate::provider::utils::auth_header_value(auth_scheme.as_deref(), &key),
+    );
     for (name, value) in &headers {
         if reqwest::header::HeaderName::from_bytes(name.as_bytes()).is_err()
             || reqwest::header::HeaderValue::from_str(value).is_err()

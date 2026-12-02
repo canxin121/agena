@@ -35,6 +35,10 @@ pub struct ChatCompletionChoice {
 /// Wire shape of a chat message or delta.
 pub struct ChatDeltaOrMessage {
     #[serde(default)]
+    pub refusal: Option<String>,
+    #[serde(default)]
+    pub annotations: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
     pub content: Option<Value>,
     #[serde(default)]
     pub reasoning_content: Option<Value>,

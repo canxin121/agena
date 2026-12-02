@@ -10,6 +10,8 @@ pub struct OpenAiResponsesResponse {
     #[serde(default)]
     pub output_text: Option<String>,
     #[serde(default)]
+    pub refusal: Option<String>,
+    #[serde(default)]
     pub output: Option<Vec<OpenAiOutputItem>>,
     #[serde(default)]
     pub stop_reason: Option<String>,
@@ -45,6 +47,25 @@ impl OpenAiResponsesResponse {
                 self.incomplete_details
                     .as_ref()
                     .and_then(|details| details.reason.as_deref())
+            })
+            .or_else(|| {
+                let refused = self
+                    .refusal
+                    .as_deref()
+                    .is_some_and(|text| !text.trim().is_empty())
+                    || self
+                        .output
+                        .iter()
+                        .flatten()
+                        .flat_map(|item| item.content.iter().flatten())
+                        .any(|content| {
+                            content.kind.as_deref() == Some("refusal")
+                                || content
+                                    .refusal
+                                    .as_deref()
+                                    .is_some_and(|text| !text.trim().is_empty())
+                        });
+                refused.then_some("refusal")
             })
             .or_else(|| {
                 self.status
@@ -98,6 +119,10 @@ pub struct OpenAiOutputItem {
 #[derive(Debug, Deserialize)]
 /// Wire shape of OpenAI output content.
 pub struct OpenAiOutputContent {
+    #[serde(default)]
+    pub refusal: Option<String>,
+    #[serde(default)]
+    pub annotations: Option<Vec<serde_json::Value>>,
     #[serde(default, rename = "type")]
     pub kind: Option<String>,
     #[serde(default)]

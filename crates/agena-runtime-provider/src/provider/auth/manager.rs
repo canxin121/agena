@@ -1,25 +1,15 @@
 use crate::ProviderError;
 use agena_provider::{
-    AuthData, CopilotDeployment, CredentialIssuer, OAuthTokenResponse, OAuthUserInfo,
+    AuthData, AuthRefreshStrategy, CopilotDeployment, CredentialIssuer, OAuthTokenResponse,
+    OAuthUserInfo,
 };
 use agena_provider::{DeviceCodeStart, OAuthAuthorizeStart};
 
 use super::{
     AuthStore, exchange_gitlab_oauth_code, exchange_openai_oauth_code, poll_copilot_device_code,
-    poll_openai_headless_device_code, refresh_gitlab_token, refresh_openai_token,
-    start_copilot_device_code, start_gitlab_oauth, start_openai_browser_oauth,
-    start_openai_headless_device_code,
+    poll_openai_headless_device_code, refresh_oauth_credential, start_copilot_device_code,
+    start_gitlab_oauth, start_openai_browser_oauth, start_openai_headless_device_code,
 };
-
-struct StoredOAuthCredential {
-    issuer: Option<CredentialIssuer>,
-    refresh: String,
-    id_token: Option<String>,
-    account_id: Option<String>,
-    chatgpt_account_is_fedramp: bool,
-    enterprise_url: Option<String>,
-    user: Option<OAuthUserInfo>,
-}
 
 /// Manages provider authentication state.
 pub struct AuthManager<S: AuthStore> {
@@ -34,7 +24,7 @@ impl<S: AuthStore + 'static> AuthManager<S> {
     }
 
     pub fn remove(&self, provider_id: &str) -> Result<(), ProviderError> {
-        self.store.remove(provider_id)
+        self.store.forget_login(provider_id)
     }
 
     pub fn set_api_key(
@@ -50,7 +40,7 @@ impl<S: AuthStore + 'static> AuthManager<S> {
             )));
         }
 
-        self.store.set(
+        self.store.commit_login(
             provider_id,
             AuthData::Api {
                 key: key.to_owned(),
@@ -129,29 +119,8 @@ impl<S: AuthStore + 'static> AuthManager<S> {
     }
 
     pub async fn refresh_openai_login(&self, provider_id: &str) -> Result<AuthData, ProviderError> {
-        let stored = self.stored_oauth_credential(provider_id).await?;
-        if stored
-            .issuer
-            .is_some_and(|issuer| issuer != CredentialIssuer::OpenaiChatgpt)
-        {
-            return Err(ProviderError::Config(format!(
-                "OAuth refresh for {provider_id} requires an openai_chatgpt credential"
-            )));
-        }
-        let token = refresh_openai_token(stored.refresh.as_str()).await?;
-        let auth = oauth_auth_data_with_user(
-            provider_id,
-            CredentialIssuer::OpenaiChatgpt,
-            token.refresh,
-            token.access,
-            token.id_token.or(stored.id_token),
-            token.expires_at_ms,
-            token.account_id,
-            token.chatgpt_account_is_fedramp || stored.chatgpt_account_is_fedramp,
-            stored.enterprise_url,
-            stored.user,
-        )?;
-        self.persist_auth(provider_id, auth).await
+        self.refresh_login(provider_id, AuthRefreshStrategy::OpenAiOAuth)
+            .await
     }
 
     pub async fn start_copilot_login(
@@ -236,7 +205,7 @@ impl<S: AuthStore + 'static> AuthManager<S> {
             token.expires_at_ms,
             None,
             token.chatgpt_account_is_fedramp,
-            None,
+            Some(instance),
         )?;
         self.persist_auth(provider_id, auth).await
     }
@@ -246,22 +215,32 @@ impl<S: AuthStore + 'static> AuthManager<S> {
         provider_id: &str,
         instance_url: impl Into<String>,
     ) -> Result<AuthData, ProviderError> {
-        let stored = self.stored_oauth_credential(provider_id).await?;
-        let instance_url = instance_url.into();
-        let token = refresh_gitlab_token(instance_url.as_str(), stored.refresh.as_str()).await?;
-        let auth = oauth_auth_data_with_user(
+        self.refresh_login(
             provider_id,
-            CredentialIssuer::Gitlab,
-            token.refresh,
-            token.access,
-            token.id_token.or(stored.id_token),
-            token.expires_at_ms,
-            stored.account_id,
-            token.chatgpt_account_is_fedramp || stored.chatgpt_account_is_fedramp,
-            None,
-            stored.user,
-        )?;
-        self.persist_auth(provider_id, auth).await
+            AuthRefreshStrategy::GitlabOAuth {
+                instance_url: instance_url.into(),
+            },
+        )
+        .await
+    }
+
+    async fn refresh_login(
+        &self,
+        provider_id: &str,
+        strategy: AuthRefreshStrategy,
+    ) -> Result<AuthData, ProviderError> {
+        let store = self.store.clone();
+        let id = provider_id.to_owned();
+        let expected = super::run_auth_store_operation(move || store.get(&id))
+            .await?
+            .ok_or_else(|| missing_oauth_credential_error(provider_id))?;
+        refresh_oauth_credential(
+            self.store.clone(),
+            provider_id.to_owned(),
+            expected,
+            strategy,
+        )
+        .await
     }
 
     async fn persist_auth(
@@ -272,41 +251,8 @@ impl<S: AuthStore + 'static> AuthManager<S> {
         let store = std::sync::Arc::clone(&self.store);
         let provider_id = provider_id.to_owned();
         let stored = auth.clone();
-        super::run_auth_store_operation(move || store.set(&provider_id, stored)).await?;
+        super::run_auth_store_operation(move || store.commit_login(&provider_id, stored)).await?;
         Ok(auth)
-    }
-
-    async fn stored_oauth_credential(
-        &self,
-        provider_id: &str,
-    ) -> Result<StoredOAuthCredential, ProviderError> {
-        let store = std::sync::Arc::clone(&self.store);
-        let stored_provider_id = provider_id.to_owned();
-        let stored =
-            super::run_auth_store_operation(move || store.get(&stored_provider_id)).await?;
-        let Some(AuthData::OAuth {
-            issuer,
-            refresh,
-            id_token,
-            account_id,
-            chatgpt_account_is_fedramp,
-            enterprise_url,
-            user,
-            ..
-        }) = stored
-        else {
-            return Err(missing_oauth_credential_error(provider_id));
-        };
-
-        Ok(StoredOAuthCredential {
-            issuer,
-            refresh,
-            id_token,
-            account_id,
-            chatgpt_account_is_fedramp,
-            enterprise_url,
-            user,
-        })
     }
 }
 

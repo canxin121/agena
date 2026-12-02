@@ -20,6 +20,8 @@ pub struct GeminiModel {
     pub input_token_limit: Option<u64>,
     #[serde(default, rename = "outputTokenLimit")]
     pub output_token_limit: Option<u64>,
+    #[serde(default, rename = "supportedGenerationMethods")]
+    pub supported_generation_methods: Option<Vec<String>>,
 }
 
 impl GeminiModel {

@@ -22,6 +22,10 @@ pub struct ChatStreamChoice {
 /// A delta inside a chat stream choice.
 pub struct ChatStreamDelta {
     #[serde(default)]
+    pub refusal: Option<String>,
+    #[serde(default)]
+    pub annotations: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
     pub content: Option<serde_json::Value>,
     #[serde(default)]
     pub reasoning_content: Option<serde_json::Value>,
@@ -68,5 +72,32 @@ impl ResponsesToolEvent {
             return Err("returned tool event without item_id/output_index/call_id".into());
         }
         Ok(keys)
+    }
+}
+
+/// Optional breakdown of the total cache-write token count by retention time.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CacheWriteTokenDetails {
+    #[serde(default, alias = "ephemeral_5m_input_tokens")]
+    pub ttl_5m_tokens: Option<u64>,
+    #[serde(default, alias = "ephemeral_1h_input_tokens")]
+    pub ttl_1h_tokens: Option<u64>,
+    #[serde(default, alias = "ephemeral_30m_input_tokens")]
+    pub ttl_30m_tokens: Option<u64>,
+    #[serde(default, alias = "ephemeral_12h_input_tokens")]
+    pub ttl_12h_tokens: Option<u64>,
+}
+
+impl CacheWriteTokenDetails {
+    pub fn total(&self) -> u64 {
+        [
+            self.ttl_5m_tokens,
+            self.ttl_1h_tokens,
+            self.ttl_30m_tokens,
+            self.ttl_12h_tokens,
+        ]
+        .into_iter()
+        .flatten()
+        .fold(0, u64::saturating_add)
     }
 }

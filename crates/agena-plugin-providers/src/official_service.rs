@@ -1312,6 +1312,7 @@ fn parse_openai_usage(tool: &str, response: &serde_json::Value) -> CompletionUsa
             cached_tokens: json_u64(value, &["cached_tokens"]),
             cache_write_tokens: json_u64(value, &["cache_write_tokens"]),
             cache_creation_tokens: json_u64(value, &["cache_creation_tokens"]),
+            cache_write_details: None,
         }),
         output_tokens_details: output_details.map(|value| {
             agena_provider::ChatOutputTokensDetails {

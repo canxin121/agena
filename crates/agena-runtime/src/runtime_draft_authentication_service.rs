@@ -222,6 +222,8 @@ mod tests {
                     .into(),
                 kind: agena_provider::ProviderErrorKind::InvalidRequest,
                 retryable: false,
+                retry_after: None,
+                should_retry: None,
             },
         );
         assert_eq!(error.kind, crate::RuntimeAuthenticationErrorKind::Internal);

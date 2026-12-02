@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::{ModelToolCallId, ProviderItemId, ProviderStreamKey};
+use crate::{CompletionStreamEvent, ModelToolCallId, ProviderItemId, ProviderStreamKey};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Kind of a tool stream input event.
@@ -8,6 +8,7 @@ pub enum ToolStreamInputKind {
     Start,
     Delta,
     Finish,
+    AuthoritativeSnapshot,
 }
 
 #[derive(Debug, Clone)]
@@ -40,6 +41,7 @@ pub enum ToolStreamUpdate {
         id: Option<String>,
         name: Option<String>,
         arguments_json: String,
+        authoritative: bool,
     },
 }
 
@@ -48,6 +50,7 @@ pub enum ToolStreamUpdate {
 pub struct ToolStreamAccumulator {
     aliases: BTreeMap<String, ProviderStreamKey>,
     pending: BTreeMap<ProviderStreamKey, ToolStreamState>,
+    order: Vec<ProviderStreamKey>,
 }
 
 #[derive(Debug, Default)]
@@ -64,6 +67,8 @@ struct ToolStreamState {
 pub enum ToolStreamError {
     #[error("{provider_id} returned tool event without stream key candidates")]
     MissingStreamKey { provider_id: String },
+    #[error("{provider_id} changed the function name for a tool call")]
+    ChangedFunction { provider_id: String },
 }
 
 impl ToolStreamAccumulator {
@@ -71,6 +76,7 @@ impl ToolStreamAccumulator {
         Self {
             aliases: BTreeMap::new(),
             pending: BTreeMap::new(),
+            order: Vec::new(),
         }
     }
 
@@ -81,6 +87,9 @@ impl ToolStreamAccumulator {
     ) -> Result<Vec<ToolStreamUpdate>, ToolStreamError> {
         let stream_key = self.resolve_stream_key(provider_id, &input)?;
         let was_new = !self.pending.contains_key(&stream_key);
+        if was_new {
+            self.order.push(stream_key.clone());
+        }
         let state = self.pending.entry(stream_key.clone()).or_default();
 
         let previous_model_call_id = state.model_call_id.clone();
@@ -98,7 +107,9 @@ impl ToolStreamAccumulator {
         let mut updates = Vec::new();
         if matches!(
             input.kind,
-            ToolStreamInputKind::Start | ToolStreamInputKind::Finish
+            ToolStreamInputKind::Start
+                | ToolStreamInputKind::Finish
+                | ToolStreamInputKind::AuthoritativeSnapshot
         ) && (was_new || !state.registered)
         {
             state.registered = true;
@@ -116,20 +127,38 @@ impl ToolStreamAccumulator {
                         .push(state.arguments_delta_update(stream_key.as_ref(), arguments_delta));
                 }
             }
+            ToolStreamInputKind::AuthoritativeSnapshot => {
+                if let Some(arguments) = input.arguments.filter(|value| !value.trim().is_empty()) {
+                    state.arguments.clone_from(&arguments);
+                    updates.push(state.arguments_snapshot_update(
+                        stream_key.as_ref(),
+                        arguments,
+                        true,
+                    ));
+                }
+            }
+            ToolStreamInputKind::Finish
+                if state.arguments.trim().is_empty()
+                    && input
+                        .arguments
+                        .as_deref()
+                        .is_some_and(|arguments| arguments.trim() == "{}") =>
+            {
+                let arguments = "{}".to_owned();
+                state.arguments.clone_from(&arguments);
+                updates.push(state.arguments_snapshot_update(stream_key.as_ref(), arguments, true));
+            }
             ToolStreamInputKind::Start | ToolStreamInputKind::Finish => {
-                if let Some(arguments_snapshot) = input.arguments.filter(|value| !value.is_empty())
-                    && let Some(arguments_delta) =
-                        snapshot_delta(&mut state.arguments, arguments_snapshot.as_str())
+                if let Some(arguments) =
+                    input.arguments.filter(|value| !placeholder_snapshot(value))
+                    && let Some(effect) = snapshot_delta(&mut state.arguments, &arguments)
                 {
-                    if !state.registered {
-                        state.registered = true;
-                    }
-                    updates.push(match arguments_delta {
+                    updates.push(match effect {
                         SnapshotEffect::Append(delta) => {
                             state.arguments_delta_update(stream_key.as_ref(), delta)
                         }
                         SnapshotEffect::Replace(snapshot) => {
-                            state.arguments_snapshot_update(stream_key.as_ref(), snapshot)
+                            state.arguments_snapshot_update(stream_key.as_ref(), snapshot, false)
                         }
                     });
                 }
@@ -143,6 +172,112 @@ impl ToolStreamAccumulator {
         }
 
         Ok(updates)
+    }
+
+    /// Accumulate normalized tool events using the same call identity and
+    /// placeholder rules as the vendor event adapters.
+    pub fn ingest_completion_event(
+        &mut self,
+        provider_id: &str,
+        event: &CompletionStreamEvent,
+    ) -> Result<(), ToolStreamError> {
+        let (stream_key, id, name, arguments, kind) = match event {
+            CompletionStreamEvent::ToolCallDelta {
+                stream_key,
+                id,
+                name,
+                arguments_delta,
+                ..
+            } => (
+                stream_key,
+                id,
+                name,
+                arguments_delta,
+                ToolStreamInputKind::Delta,
+            ),
+            CompletionStreamEvent::ToolCallSnapshot {
+                stream_key,
+                id,
+                name,
+                arguments_json,
+                authoritative,
+                ..
+            } => (
+                stream_key,
+                id,
+                name,
+                arguments_json,
+                if *authoritative {
+                    ToolStreamInputKind::AuthoritativeSnapshot
+                } else {
+                    ToolStreamInputKind::Finish
+                },
+            ),
+            _ => return Ok(()),
+        };
+        let model_call_id = id.as_deref().and_then(|id| id.trim().parse().ok());
+        let mut candidates = Vec::with_capacity(2);
+        if let Some(id) = &model_call_id
+            && let Ok(key) = format!("id:{id}").parse()
+        {
+            candidates.push(key);
+        }
+        if let Ok(key) = stream_key.trim().parse() {
+            candidates.push(key);
+        }
+        let input = ToolStreamInput {
+            kind,
+            stream_key_candidates: candidates,
+            provider_item_id: None,
+            model_call_id,
+            name: None,
+            arguments: None,
+        };
+        let key = self.resolve_stream_key(provider_id, &input)?;
+        let state = self.pending.entry(key.clone()).or_insert_with(|| {
+            self.order.push(key);
+            ToolStreamState::default()
+        });
+        if let Some(id) = input.model_call_id {
+            state.model_call_id = Some(id);
+        }
+        if let Some(name) = name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            if state.name.as_deref().is_some_and(|prior| prior != name) {
+                return Err(ToolStreamError::ChangedFunction {
+                    provider_id: provider_id.to_owned(),
+                });
+            }
+            if state.name.is_none() {
+                state.name = Some(name.to_owned());
+            }
+        }
+        match kind {
+            ToolStreamInputKind::Delta => state.arguments.push_str(arguments),
+            ToolStreamInputKind::AuthoritativeSnapshot if !arguments.trim().is_empty() => {
+                state.arguments.clone_from(arguments);
+            }
+            ToolStreamInputKind::Finish if !placeholder_snapshot(arguments) => {
+                state.arguments.clone_from(arguments);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub fn calls(&self) -> impl Iterator<Item = ToolStreamCall<'_>> {
+        self.order.iter().map(|key| {
+            let state = &self.pending[key];
+            ToolStreamCall {
+                stream_key: key.as_ref(),
+                id: state.model_call_id.as_ref().map(AsRef::as_ref),
+                name: state.name.as_deref(),
+                arguments_json: &state.arguments,
+            }
+        })
     }
 
     fn resolve_stream_key(
@@ -184,14 +319,24 @@ impl ToolStreamAccumulator {
                     .then(|| candidate.clone())
             })
         };
+        let matches_call = |key: &ProviderStreamKey| {
+            self.pending.get(key).is_none_or(|state| {
+                input.model_call_id.as_ref().is_none_or(|id| {
+                    state
+                        .model_call_id
+                        .as_ref()
+                        .is_none_or(|existing| existing == id)
+                })
+            })
+        };
         let key = authoritative
-            .and_then(&resolve_existing)
+            .and_then(&resolve_existing).filter(&matches_call)
             // A delta can arrive before output_item.added and therefore before
             // call_id is known. When the final item supplies call_id, promote
             // the state already keyed by the same provider item rather than
             // creating a second call. Positional indices are intentionally not
             // used for this promotion because providers may reuse them.
-            .or_else(|| provider_item.and_then(resolve_existing))
+            .or_else(|| provider_item.and_then(resolve_existing).filter(&matches_call))
             .or_else(|| {
                 // A `call_id`-only Finish/Start event (no item id) must not
                 // open a second accumulator key when the same logical call
@@ -278,12 +423,14 @@ impl ToolStreamState {
         &self,
         stream_key: &str,
         arguments_json: String,
+        authoritative: bool,
     ) -> ToolStreamUpdate {
         ToolStreamUpdate::ArgumentsSnapshot {
             stream_key: stream_key.to_owned(),
             id: self.model_call_id.as_ref().map(|id| id.as_ref().to_owned()),
             name: self.name.clone(),
             arguments_json,
+            authoritative,
         }
     }
 }
@@ -295,10 +442,6 @@ enum SnapshotEffect {
 }
 
 fn snapshot_delta(current: &mut String, snapshot: &str) -> Option<SnapshotEffect> {
-    let snapshot_trimmed = snapshot.trim();
-    if !current.trim().is_empty() && (snapshot_trimmed.is_empty() || snapshot_trimmed == "{}") {
-        return None;
-    }
     if snapshot.starts_with(current.as_str()) {
         let delta = snapshot[current.len()..].to_owned();
         if delta.is_empty() {
@@ -311,4 +454,27 @@ fn snapshot_delta(current: &mut String, snapshot: &str) -> Option<SnapshotEffect
     current.clear();
     current.push_str(snapshot);
     Some(SnapshotEffect::Replace(snapshot.to_owned()))
+}
+
+fn placeholder_snapshot(value: &str) -> bool {
+    matches!(value.trim(), "" | "{}")
+}
+
+/// One call in the order it first appeared in the provider stream.
+#[derive(Clone, Copy, Debug)]
+pub struct ToolStreamCall<'a> {
+    pub stream_key: &'a str,
+    pub id: Option<&'a str>,
+    pub name: Option<&'a str>,
+    pub arguments_json: &'a str,
+}
+
+impl ToolStreamCall<'_> {
+    pub fn is_complete(&self) -> bool {
+        self.name.is_some()
+            && serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(
+                self.arguments_json,
+            )
+            .is_ok()
+    }
 }

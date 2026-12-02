@@ -127,6 +127,8 @@ pub struct GeminiInteractionsUsage {
     pub total_thought_tokens: Option<u64>,
     #[serde(default)]
     pub total_tokens: Option<u64>,
+    #[serde(default)]
+    pub total_tool_use_tokens: Option<u64>,
 }
 
 /// Normalize Interactions API usage into Agena's provider-wide token accounting.
@@ -144,6 +146,7 @@ pub fn gemini_interactions_usage_to_completion(usage: GeminiInteractionsUsage) -
         output_tokens,
         reasoning_tokens,
         cache_read_tokens,
+        tool_use_tokens: usage.total_tool_use_tokens.unwrap_or_default(),
         other_tokens: usage.total_tokens.unwrap_or_default().saturating_sub(known),
         ..CompletionUsage::default()
     }
@@ -556,6 +559,7 @@ mod tests {
             total_output_tokens: Some(26),
             total_thought_tokens: Some(44),
             total_tokens: Some(184),
+            total_tool_use_tokens: None,
         });
         assert_eq!(usage.input_tokens, 104);
         assert_eq!(usage.cache_read_tokens, 10);

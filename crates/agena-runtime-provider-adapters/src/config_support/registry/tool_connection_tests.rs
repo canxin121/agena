@@ -1,6 +1,6 @@
 use super::*;
 use agena_provider::{ProviderModelDiscoveryConfig, ProviderSecretSourceConfig};
-use agena_runtime_config::{OpenAiResponsesProviderOptions, ProcessEnvironment};
+use agena_runtime_config::OpenAiResponsesProviderOptions;
 
 fn gateway() -> ResolvedProviderConfig {
     ResolvedProviderConfig {
@@ -46,7 +46,7 @@ async fn tool_protocol_uses_current_provider_paths_and_key_without_a_chat_adapte
             protocol,
             None,
             "chat-model",
-            &ProcessEnvironment,
+            &IsolatedConfigEnvironment::new(),
         )
         .await
         .unwrap();
@@ -93,7 +93,7 @@ async fn selected_provider_adapter_controls_auth_headers_and_default_model() {
         "chatgpt",
         Some("responses"),
         "team/model-alias",
-        &ProcessEnvironment,
+        &IsolatedConfigEnvironment::new(),
     )
     .await
     .unwrap();
@@ -138,7 +138,7 @@ async fn selected_provider_adapter_controls_auth_headers_and_default_model() {
             protocol,
             Some("another-session-adapter"),
             "current-session-model",
-            &ProcessEnvironment,
+            &IsolatedConfigEnvironment::new(),
         )
         .await
         .unwrap();
@@ -157,7 +157,7 @@ async fn missing_provider_endpoint_never_falls_back_to_a_vendor() {
         "chatgpt",
         None,
         "model",
-        &ProcessEnvironment,
+        &IsolatedConfigEnvironment::new(),
     )
     .await;
     assert!(result.is_err());
@@ -227,4 +227,71 @@ fn model_discovery_permission_targets_include_custom_models_urls_and_skip_config
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn protocol_prefixes_preserve_gateway_query_parameters() {
+    let auth = ProviderAuthConfig::Api(ProviderApiAuthConfig::custom(
+        Some("https://gateway.example/custom/v1/?tenant=relay%2Ftest".to_owned()),
+        Default::default(),
+        None,
+    ));
+    let openai = resolve_http_adapter_base_url("gateway", &auth, HttpAdapterKind::OpenAi).unwrap();
+    let gemini = tool_connection::tool_base_url("gateway", &auth, HttpAdapterKind::Gemini).unwrap();
+    assert_eq!(
+        openai,
+        "https://gateway.example/custom/v1?tenant=relay%2Ftest"
+    );
+    assert_eq!(
+        gemini,
+        "https://gateway.example/custom/v1beta?tenant=relay%2Ftest"
+    );
+}
+
+#[tokio::test]
+async fn saved_configured_only_probe_returns_local_models_without_resolving_a_key() {
+    use agena_runtime_provider::config_support::saved_provider_adapter_models_target;
+    let mut provider = gateway();
+    provider.auth = ProviderAuthConfig::Api(ProviderApiAuthConfig::custom(
+        Some("https://unused.example".into()),
+        Default::default(),
+        None,
+    ));
+    provider.adapters.insert(
+        "openai_responses".into(),
+        ResolvedProviderAdapterConfig {
+            enabled: true,
+            model_discovery: ProviderModelDiscoveryConfig::ConfiguredOnly,
+            definition: ProviderAdapterDefinition::OpenAiResponses(HttpProviderAdapterConfig {
+                user_agent: None,
+                extra_headers: BTreeMap::new(),
+                options: OpenAiResponsesProviderOptions {
+                    backend: Default::default(),
+                    models_url: None,
+                    auth_header: "authorization".to_owned(),
+                    auth_scheme: Some("Bearer".to_owned()),
+                    capability_family: None,
+                },
+            }),
+        },
+    );
+    provider.models.insert(
+        "openai_responses/configured-model".into(),
+        serde_json::from_value(serde_json::json!({})).unwrap(),
+    );
+    let target =
+        saved_provider_adapter_models_target("gateway", &provider, &["openai_responses".into()])
+            .unwrap();
+    let probes = list_provider_adapter_models(
+        &target.provider_id,
+        &target.auth,
+        &target.adapters,
+        None,
+        reqwest::Client::builder().no_proxy().build().unwrap(),
+        &IsolatedConfigEnvironment::new(),
+    )
+    .await;
+    assert!(probes[0].failure.is_none());
+    assert_eq!(probes[0].models.len(), 1);
+    assert_eq!(probes[0].models[0].id.as_ref(), "configured-model");
 }

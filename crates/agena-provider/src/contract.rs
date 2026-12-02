@@ -402,6 +402,9 @@ pub enum CompletionFinishReason {
     Length,
     ToolCalls,
     ContentFilter,
+    Refusal,
+    PauseTurn,
+    ContextWindowExceeded,
     Other(String),
 }
 
@@ -1223,7 +1226,12 @@ impl CompletionFinishReason {
             "stop" | "end_turn" | "message_stop" | "completed" => Self::Stop,
             "length" | "max_tokens" | "max_output_tokens" => Self::Length,
             "tool_calls" | "tool_use" | "function_call" => Self::ToolCalls,
-            "content_filter" => Self::ContentFilter,
+            "content_filter" | "safety" | "blocked" => Self::ContentFilter,
+            "refusal" | "refused" => Self::Refusal,
+            "pause_turn" => Self::PauseTurn,
+            "model_context_window_exceeded"
+            | "context_window_exceeded"
+            | "context_length_exceeded" => Self::ContextWindowExceeded,
             _ => Self::Other(raw.to_owned()),
         })
     }
@@ -1331,6 +1339,12 @@ pub struct CompletionUsage {
     pub cache_read_tokens: u64,
     pub tool_use_tokens: u64,
     pub other_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_write_30m_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_write_12h_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub server_tool_use_requests: u64,
 
     /// Tokens from the final physical request, before billing usage from
     /// internal protocol-repair attempts is added. Context occupancy must use
@@ -1356,10 +1370,26 @@ pub struct CompletionUsage {
     /// At least one token/model/tool price dimension could not be resolved.
     pub cost_estimate_incomplete: bool,
 
+    /// Cost provenance after multiple physical attempts are billed together.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attempt_costs: Vec<CompletionAttemptCost>,
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub billable_items: Vec<BillableUsageItem>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attributed_usage: Vec<AttributedCompletionUsage>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct CompletionAttemptCost {
+    pub recorded_cost_usd: f64,
+    pub estimated_cost_usd: f64,
+    pub unpriced_requests: u64,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 impl CompletionUsage {
@@ -1409,6 +1439,9 @@ impl CompletionUsage {
     pub fn has_own_usage(&self) -> bool {
         self.requests > 0
             || self.own_total_tokens() > 0
+            || self.tool_use_tokens > 0
+            || self.server_tool_use_requests > 0
+            || !self.attempt_costs.is_empty()
             || self.recorded_cost_available
             || self.estimated_cost > 0.0
             || !self.billable_items.is_empty()
@@ -1418,7 +1451,12 @@ impl CompletionUsage {
     /// Best available cost for this request. Provider-recorded cost wins over
     /// the local estimate.
     pub fn own_effective_cost_usd(&self) -> f64 {
-        if self.recorded_cost_available {
+        if !self.attempt_costs.is_empty() {
+            self.attempt_costs
+                .iter()
+                .map(|attempt| attempt.recorded_cost_usd + attempt.estimated_cost_usd)
+                .sum()
+        } else if self.recorded_cost_available {
             self.recorded_cost.max(0.0)
         } else if self.estimated_cost.is_finite() {
             self.estimated_cost.max(0.0)
@@ -1438,6 +1476,16 @@ impl CompletionUsage {
     }
 
     fn add_own_assign(&mut self, additional: &Self) {
+        if !self.attempt_costs.is_empty() || !additional.attempt_costs.is_empty() {
+            self.capture_attempt_cost();
+            if additional.attempt_costs.is_empty() && additional.has_own_usage() {
+                self.attempt_costs
+                    .push(additional.unattributed_attempt_cost());
+            } else {
+                self.attempt_costs
+                    .extend_from_slice(&additional.attempt_costs);
+            }
+        }
         self.requests = self.requests.saturating_add(additional.requests);
         self.input_tokens = self.input_tokens.saturating_add(additional.input_tokens);
         self.output_tokens = self.output_tokens.saturating_add(additional.output_tokens);
@@ -1460,6 +1508,15 @@ impl CompletionUsage {
             .tool_use_tokens
             .saturating_add(additional.tool_use_tokens);
         self.other_tokens = self.other_tokens.saturating_add(additional.other_tokens);
+        self.cache_write_30m_tokens = self
+            .cache_write_30m_tokens
+            .saturating_add(additional.cache_write_30m_tokens);
+        self.cache_write_12h_tokens = self
+            .cache_write_12h_tokens
+            .saturating_add(additional.cache_write_12h_tokens);
+        self.server_tool_use_requests = self
+            .server_tool_use_requests
+            .saturating_add(additional.server_tool_use_requests);
         self.recorded_cost += additional.recorded_cost;
         self.recorded_cost_available |= additional.recorded_cost_available;
         self.estimated_cost += additional.estimated_cost;
@@ -1468,6 +1525,27 @@ impl CompletionUsage {
             .extend(additional.billable_items.iter().cloned());
         self.performance.extend_from_slice(&additional.performance);
         self.request_performance = self.request_performance.or(additional.request_performance);
+    }
+
+    pub fn capture_attempt_cost(&mut self) {
+        if self.attempt_costs.is_empty() && self.has_own_usage() {
+            self.attempt_costs.push(self.unattributed_attempt_cost());
+        }
+    }
+
+    fn unattributed_attempt_cost(&self) -> CompletionAttemptCost {
+        let mut attempt = CompletionAttemptCost::default();
+        if self.recorded_cost_available {
+            attempt.recorded_cost_usd = self.recorded_cost.max(0.0);
+        } else {
+            attempt.estimated_cost_usd = self.estimated_cost.max(0.0);
+        }
+        if self.cost_estimate_incomplete
+            || (!self.recorded_cost_available && !(self.estimated_cost > 0.0))
+        {
+            attempt.unpriced_requests = self.requests.max(1);
+        }
+        attempt
     }
 
     pub fn add_assign(&mut self, additional: &Self) {
@@ -1552,6 +1630,20 @@ impl CompletionUsage {
                 .saturating_sub(earlier.cache_read_tokens),
             tool_use_tokens: self.tool_use_tokens.saturating_sub(earlier.tool_use_tokens),
             other_tokens: self.other_tokens.saturating_sub(earlier.other_tokens),
+            cache_write_30m_tokens: self
+                .cache_write_30m_tokens
+                .saturating_sub(earlier.cache_write_30m_tokens),
+            cache_write_12h_tokens: self
+                .cache_write_12h_tokens
+                .saturating_sub(earlier.cache_write_12h_tokens),
+            server_tool_use_requests: self
+                .server_tool_use_requests
+                .saturating_sub(earlier.server_tool_use_requests),
+            attempt_costs: if self.attempt_costs.starts_with(&earlier.attempt_costs) {
+                self.attempt_costs[earlier.attempt_costs.len()..].to_vec()
+            } else {
+                self.attempt_costs.clone()
+            },
             recorded_cost: (self.recorded_cost - earlier.recorded_cost).max(0.0),
             recorded_cost_available: self.recorded_cost_available,
             estimated_cost: (self.estimated_cost - earlier.estimated_cost).max(0.0),
@@ -1745,6 +1837,9 @@ pub enum CompletionStreamEvent {
         name: Option<String>,
         #[serde(default)]
         arguments_json: String,
+        /// The supplied arguments are final, including an intentional empty object.
+        #[serde(default, skip_serializing_if = "is_false")]
+        authoritative: bool,
     },
     ProviderNativeToolCallStarted {
         provider_id: ProviderId,
@@ -2188,6 +2283,8 @@ pub enum ResponseFormat {
     JsonSchema {
         name: String,
         schema: serde_json::Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strict: Option<bool>,
     },
 }
 
@@ -2547,4 +2644,8 @@ mod model_function_boundary_tests {
             );
         }
     }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }

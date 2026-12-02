@@ -1,4 +1,7 @@
-use super::{AdapterId, ModelId, ModelRef, ProviderError, ProviderId, ProviderRegistry};
+use super::{
+    AdapterId, BreakerKey, Dependency, ModelId, ModelRef, ModelRuntime, ProviderError, ProviderId,
+    ProviderRegistry,
+};
 
 static PROMPT_IDENTITY_WORKERS: agena_async::BlockingPool = agena_async::BlockingPool::new(4);
 
@@ -14,6 +17,18 @@ impl ProviderRegistry {
         self.use_model_ref_provider(&model, |provider, adapter_id, model_id| {
             provider.resolved_execution_adapter(adapter_id, model_id)
         })?
+    }
+
+    pub(super) fn route_breaker_key(
+        model: &ModelRef,
+        provider: &dyn ModelRuntime,
+        dependency: Dependency,
+    ) -> Result<BreakerKey, ProviderError> {
+        Ok(BreakerKey::new(
+            model.provider_id.to_string(),
+            provider.resolved_execution_adapter(model.adapter_id.as_ref(), &model.model_id)?,
+            dependency,
+        ))
     }
 
     pub fn resolve_default_model_selection(

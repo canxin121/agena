@@ -194,6 +194,22 @@ pub enum Error {
     #[error("no available authentication method found")]
     NoAuthMethod(Box<Error>, Box<Error>, Box<Error>),
 
+    /// An HTTP error response from the token or metadata endpoint.
+    #[error("token request failed (HTTP {status})")]
+    TokenHttpStatus {
+        status: u16,
+        /// Whether an HTTP 400 response carried a known OAuth credential rejection.
+        credentials_rejected: bool,
+    },
+
+    /// Workload Identity Federation credential files are unsupported.
+    #[error(
+        "`external_account` credentials (Workload Identity Federation) are unsupported. Set \
+         GOOGLE_APPLICATION_CREDENTIALS to a service-account JSON file or unset it to use \
+         another Google ADC source"
+    )]
+    UnsupportedExternalAccount,
+
     /// Could not connect to  server
     #[error("{0}")]
     Http(&'static str, #[source] hyper::Error),

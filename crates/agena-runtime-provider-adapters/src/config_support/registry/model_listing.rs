@@ -1,12 +1,17 @@
 use agena_domain::{AdapterId, ProviderId};
+use agena_runtime_provider::config_support::{
+    OPENAI_CODEX_BASE_URL, ProviderAdapterModelProbes, copilot_connection_base,
+    managed_provider_auth_data, provider_gitlab_endpoints, resolved_gitlab_auth,
+};
 
 use super::{
-    AdapterBuildContext, BTreeMap, CatalogedModelsProvider, ConfigEnvironment, ConfigError,
-    GitlabRoutedBackend, HttpAdapterKind, LIST_MODELS_DEFAULT_MODEL_ID, ModelCatalogSnapshot,
-    ProviderAdapterDefinition, ProviderAdapterModelsResult, ProviderAuthConfig,
-    ResolvedProviderAdapterConfig, ResolvedProviderConfig, build_adapter_provider,
-    gitlab_credential_proxy_base_url, gitlab_proxy_base_url, parse_adapter_model_ref,
-    provider_endpoint_root, resolve_http_adapter_base_url,
+    AdapterBuildContext, CatalogedModelsProvider, ConfigEnvironment, ConfigError, CredentialLookup,
+    GitlabRoutedBackend, HttpAdapterKind, LIST_MODELS_DEFAULT_MODEL_ID, ManagedCredentialLookup,
+    ModelCatalogSnapshot, ProviderAdapterDefinition, ProviderAdapterModelsResult,
+    ProviderAuthConfig, ResolvedProviderConfig, build_adapter_provider,
+    gitlab_credential_proxy_base_url, gitlab_direct_endpoints, gitlab_proxy_base_url,
+    load_managed_auth, parse_adapter_model_ref, provider_endpoint_root,
+    resolve_http_adapter_base_url,
 };
 
 /// Origins that model discovery may contact, for tool permission checks before
@@ -15,7 +20,11 @@ pub fn provider_model_discovery_targets(
     provider_id: &str,
     config: &ResolvedProviderConfig,
 ) -> Result<Vec<String>, ConfigError> {
+    let auth = resolved_gitlab_auth(config)?;
+    let gitlab = provider_gitlab_endpoints(config)
+        .map_err(|error| ConfigError::Validation(error.to_string()))?;
     let mut targets = std::collections::BTreeSet::new();
+    let mut stored_copilot = None;
     for adapter in config.adapters.values().filter(|a| {
         a.enabled
             && !matches!(
@@ -32,10 +41,33 @@ pub fn provider_model_discovery_targets(
         if let Some(url) = custom_models_url {
             targets.insert(url.clone());
         }
-        if let Some(base) =
-            resolved_adapter_models_base_url(provider_id, &config.auth, &adapter.definition)?
+        if let ProviderAuthConfig::Credential(credential) = &auth
+            && credential.issuer() == agena_provider::CredentialIssuer::GithubCopilot
+            && stored_copilot.is_none()
         {
+            let record = managed_provider_auth_data(provider_id)
+                .map_err(|error| ConfigError::Validation(error.to_string()))?;
+            stored_copilot = Some(record);
+        }
+        if let Some(base) = resolved_adapter_models_base_url(
+            provider_id,
+            &auth,
+            &adapter.definition,
+            stored_copilot.as_ref().and_then(Option::as_ref),
+        )? {
             targets.insert(base);
+        }
+        if let Some(gitlab) = &gitlab
+            && (matches!(adapter.definition, ProviderAdapterDefinition::Gitlab(_))
+                || matches!(&auth, ProviderAuthConfig::Api(api) if api.gitlab().is_some())
+                || matches!(&auth, ProviderAuthConfig::Credential(credential) if credential.gitlab().is_some()))
+        {
+            targets.insert(gitlab.instance_url.clone());
+        }
+        if matches!(&auth, ProviderAuthConfig::Credential(credential)
+            if credential.issuer() == agena_provider::CredentialIssuer::OpenaiChatgpt)
+        {
+            targets.insert("https://auth.openai.com".to_owned());
         }
     }
     Ok(targets.into_iter().collect())
@@ -44,15 +76,17 @@ pub fn provider_model_discovery_targets(
 pub async fn list_provider_adapter_models(
     provider_id: &str,
     auth: &ProviderAuthConfig,
-    adapters: &BTreeMap<String, ResolvedProviderAdapterConfig>,
+    adapters: &ProviderAdapterModelProbes,
     catalog: Option<&ModelCatalogSnapshot>,
     client: reqwest::Client,
     env: &dyn ConfigEnvironment,
 ) -> Vec<ProviderAdapterModelsResult> {
     let mut results = Vec::new();
-    for (adapter_id, adapter) in adapters {
+    for (adapter_id, adapter) in adapters.iter() {
+        let saved = adapters.saved_credentials(adapter_id);
+        let auth = saved.map_or(auth, |(_, auth)| auth);
         let resolved_base_url =
-            resolved_adapter_models_base_url(provider_id, auth, &adapter.definition)
+            resolved_adapter_models_base_url(provider_id, auth, &adapter.definition, None)
                 .ok()
                 .flatten();
         if !adapter.enabled {
@@ -66,6 +100,45 @@ pub async fn list_provider_adapter_models(
             continue;
         }
 
+        if matches!(
+            adapter.model_discovery,
+            agena_provider::ProviderModelDiscoveryConfig::ConfiguredOnly
+        ) {
+            results.push(ProviderAdapterModelsResult {
+                adapter_id: adapter_id.clone(),
+                enabled: true,
+                resolved_base_url,
+                models: adapters.configured_models(adapter_id).to_vec(),
+                failure: None,
+            });
+            continue;
+        }
+
+        let stored = match load_managed_auth(saved.map(|(id, _)| id), env).await {
+            Ok(stored) => stored,
+            Err(error) => {
+                results.push(ProviderAdapterModelsResult {
+                    adapter_id: adapter_id.clone(),
+                    enabled: true,
+                    resolved_base_url,
+                    models: Vec::new(),
+                    failure: Some(adapter_models_config_failure(
+                        provider_id,
+                        adapter_id,
+                        &error,
+                    )),
+                });
+                continue;
+            }
+        };
+        let resolved_base_url = resolved_adapter_models_base_url(
+            provider_id,
+            auth,
+            &adapter.definition,
+            stored.as_ref().map(|record| &record.auth),
+        )
+        .ok()
+        .flatten();
         let provider = match build_adapter_provider(
             provider_id,
             adapter_id.as_ref(),
@@ -74,7 +147,10 @@ pub async fn list_provider_adapter_models(
             auth,
             AdapterBuildContext {
                 client: client.clone(),
-                env,
+                credentials: CredentialLookup {
+                    env,
+                    managed: ManagedCredentialLookup::Resolved(stored.as_ref()),
+                },
                 config_path: None,
             },
         ) {
@@ -102,6 +178,8 @@ pub async fn list_provider_adapter_models(
 
         match provider.list_models().await {
             Ok(mut models) => {
+                let mut seen = std::collections::BTreeSet::new();
+                models.retain(|model| seen.insert(model.id.clone()));
                 for model in &mut models {
                     model.provider_id = ProviderId::new(provider_id.to_owned());
                     model.adapter_id = Some(AdapterId::new(adapter_id.clone()));
@@ -259,7 +337,7 @@ fn adapter_models_failure(
         failure_id = %failure.id,
         provider = %provider_id,
         adapter = %adapter_id,
-        diagnostic = %error,
+        kind = ?kind,
         "provider model listing failed"
     );
     failure
@@ -301,17 +379,41 @@ pub(crate) fn resolved_adapter_models_base_url(
     provider_id: &str,
     auth: &ProviderAuthConfig,
     definition: &ProviderAdapterDefinition,
+    stored: Option<&agena_provider::AuthData>,
 ) -> Result<Option<String>, ConfigError> {
+    if let ProviderAuthConfig::Credential(config) = auth {
+        use agena_provider::CredentialIssuer::{GithubCopilot, OpenaiChatgpt};
+        match config.issuer() {
+            OpenaiChatgpt
+                if matches!(definition, ProviderAdapterDefinition::OpenAiResponses(_)) =>
+            {
+                return Ok(Some(OPENAI_CODEX_BASE_URL.to_owned()));
+            }
+            GithubCopilot
+                if matches!(
+                    definition,
+                    ProviderAdapterDefinition::OpenAiResponses(_)
+                        | ProviderAdapterDefinition::OpenAiChatCompletions(_)
+                        | ProviderAdapterDefinition::Anthropic(_)
+                ) =>
+            {
+                return Ok(Some(copilot_connection_base(
+                    stored.or_else(|| config.credential()),
+                )));
+            }
+            _ => {}
+        }
+    }
     match definition {
         ProviderAdapterDefinition::OpenAiResponses(_) => match auth {
             ProviderAuthConfig::Api(api) if api.gitlab().is_some() => {
                 Ok(Some(gitlab_proxy_base_url(
                     &api.gitlab().expect("guard ensures gitlab api auth"),
                     GitlabRoutedBackend::OpenAiResponses,
-                )))
+                )?))
             }
             ProviderAuthConfig::Credential(config) if config.gitlab().is_some() => Ok(Some(
-                gitlab_credential_proxy_base_url(config, GitlabRoutedBackend::OpenAiResponses),
+                gitlab_credential_proxy_base_url(config, GitlabRoutedBackend::OpenAiResponses)?,
             )),
             _ => Ok(Some(resolve_http_adapter_base_url(
                 provider_id,
@@ -324,13 +426,13 @@ pub(crate) fn resolved_adapter_models_base_url(
                 Ok(Some(gitlab_proxy_base_url(
                     &api.gitlab().expect("guard ensures gitlab api auth"),
                     GitlabRoutedBackend::OpenAiChatCompletions,
-                )))
+                )?))
             }
             ProviderAuthConfig::Credential(config) if config.gitlab().is_some() => {
                 Ok(Some(gitlab_credential_proxy_base_url(
                     config,
                     GitlabRoutedBackend::OpenAiChatCompletions,
-                )))
+                )?))
             }
             _ => Ok(Some(resolve_http_adapter_base_url(
                 provider_id,
@@ -343,10 +445,10 @@ pub(crate) fn resolved_adapter_models_base_url(
                 Ok(Some(gitlab_proxy_base_url(
                     &api.gitlab().expect("guard ensures gitlab api auth"),
                     GitlabRoutedBackend::Anthropic,
-                )))
+                )?))
             }
             ProviderAuthConfig::Credential(config) if config.gitlab().is_some() => Ok(Some(
-                gitlab_credential_proxy_base_url(config, GitlabRoutedBackend::Anthropic),
+                gitlab_credential_proxy_base_url(config, GitlabRoutedBackend::Anthropic)?,
             )),
             _ => Ok(Some(resolve_http_adapter_base_url(
                 provider_id,
@@ -367,12 +469,9 @@ pub(crate) fn resolved_adapter_models_base_url(
                 .clone()
                 .unwrap_or_else(|| "http://localhost:11434".to_owned()),
         )),
-        ProviderAdapterDefinition::Gitlab(adapter) => Ok(Some(
-            adapter
-                .ai_gateway_url
-                .clone()
-                .unwrap_or_else(|| "https://cloud.gitlab.com".to_owned()),
-        )),
+        ProviderAdapterDefinition::Gitlab(adapter) => {
+            Ok(Some(gitlab_direct_endpoints(auth, adapter).ai_gateway_url))
+        }
         ProviderAdapterDefinition::AmazonBedrock(_) => match auth {
             ProviderAuthConfig::Api(api) if api.bedrock_sigv4().is_some() => Ok(Some(
                 api.bedrock_sigv4()
@@ -397,6 +496,8 @@ mod tests {
             message: "unauthorized".to_owned(),
             kind: agena_provider::ProviderErrorKind::Authentication,
             retryable: false,
+            retry_after: None,
+            should_retry: None,
         };
 
         let failure = adapter_models_failure("local", "openai_responses", &error);

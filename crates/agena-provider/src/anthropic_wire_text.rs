@@ -36,6 +36,12 @@ pub struct AnthropicTextBlock {
     pub content: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_control: Option<PromptCacheControl>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_error: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub citations: Option<Vec<Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<Value>,
 }
 
 impl AnthropicTextBlock {
@@ -43,50 +49,23 @@ impl AnthropicTextBlock {
         Self {
             kind: "text".to_owned(),
             text: Some(text.into()),
-            thinking: None,
-            signature: None,
-            data: None,
-            source: None,
-            id: None,
-            name: None,
-            input: None,
-            tool_use_id: None,
-            content: None,
-            cache_control: None,
+            ..Self::default()
         }
     }
 
     pub fn image(source: AnthropicBinarySource) -> Self {
         Self {
             kind: "image".to_owned(),
-            text: None,
-            thinking: None,
-            signature: None,
-            data: None,
             source: Some(source),
-            id: None,
-            name: None,
-            input: None,
-            tool_use_id: None,
-            content: None,
-            cache_control: None,
+            ..Self::default()
         }
     }
 
     pub fn document(source: AnthropicBinarySource) -> Self {
         Self {
             kind: "document".to_owned(),
-            text: None,
-            thinking: None,
-            signature: None,
-            data: None,
             source: Some(source),
-            id: None,
-            name: None,
-            input: None,
-            tool_use_id: None,
-            content: None,
-            cache_control: None,
+            ..Self::default()
         }
     }
 
@@ -95,39 +74,48 @@ impl AnthropicTextBlock {
         name: impl Into<String>,
         input_json: impl Into<String>,
     ) -> Self {
-        let input = json_object_or_empty(input_json.into());
         Self {
             kind: "tool_use".to_owned(),
-            text: None,
-            thinking: None,
-            signature: None,
-            data: None,
-            source: None,
             id: Some(id.into()),
             name: Some(name.into()),
-            input: Some(input),
-            tool_use_id: None,
-            content: None,
-            cache_control: None,
+            input: Some(json_object_or_empty(input_json.into())),
+            ..Self::default()
         }
     }
 
     pub fn tool_result(tool_use_id: impl Into<String>, content: impl Into<String>) -> Self {
         Self {
             kind: "tool_result".to_owned(),
-            text: None,
-            thinking: None,
-            signature: None,
-            data: None,
-            source: None,
-            id: None,
-            name: None,
-            input: None,
             tool_use_id: Some(tool_use_id.into()),
-            // Anthropic accepts either a string or an array of content blocks
-            // here. A parsed JSON object is not a valid tool_result payload.
             content: Some(Value::String(content.into())),
-            cache_control: None,
+            ..Self::default()
+        }
+    }
+
+    pub fn server_tool_use(id: impl Into<String>, name: impl Into<String>, input: Value) -> Self {
+        Self {
+            kind: "server_tool_use".to_owned(),
+            id: Some(id.into()),
+            name: Some(name.into()),
+            input: Some(input),
+            ..Self::default()
+        }
+    }
+
+    pub fn web_search_tool_result(tool_use_id: impl Into<String>, content: Value) -> Self {
+        Self {
+            kind: "web_search_tool_result".to_owned(),
+            tool_use_id: Some(tool_use_id.into()),
+            content: Some(content),
+            ..Self::default()
+        }
+    }
+
+    pub fn compaction(content: Option<String>) -> Self {
+        Self {
+            kind: "compaction".to_owned(),
+            content: content.map(Value::String),
+            ..Self::default()
         }
     }
 }

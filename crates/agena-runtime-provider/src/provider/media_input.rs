@@ -12,12 +12,12 @@ pub enum MediaProtocol {
     Gemini,
 }
 
-fn inline_size(item: &AttachmentItem) -> usize {
+pub(super) fn inline_size(item: &AttachmentItem) -> usize {
     match &item.source {
         AttachmentSource::Base64 { data } | AttachmentSource::ProviderData { data, .. } => {
-            data.len()
+            data.trim().len()
         }
-        AttachmentSource::DataUrl { url } => url.len(),
+        AttachmentSource::DataUrl { url } => url.trim().len(),
         _ => 0,
     }
 }
@@ -36,7 +36,7 @@ pub fn validate(protocol: MediaProtocol, items: &[AttachmentItem]) -> Result<(),
         ) {
             continue;
         }
-        let mime = item.mime.trim().to_ascii_lowercase();
+        let mime = super::wire_message::normalized_mime(&item.mime);
         let encoded_size = inline_size(item);
         inline_total = inline_total.saturating_add(encoded_size);
         let unsupported = |reason: &str| {
@@ -46,7 +46,7 @@ pub fn validate(protocol: MediaProtocol, items: &[AttachmentItem]) -> Result<(),
             ))
         };
         let image_mime = matches!(
-            mime.as_str(),
+            mime.as_ref(),
             "image/png" | "image/jpeg" | "image/webp" | "image/gif"
         );
         if item.kind == AttachmentKind::Pdf && mime != "application/pdf" {
@@ -58,18 +58,12 @@ pub fn validate(protocol: MediaProtocol, items: &[AttachmentItem]) -> Result<(),
             {
                 return Err(unsupported("inline media bytes are empty"));
             }
-            AttachmentSource::DataUrl { url } => {
-                if !url
-                    .trim()
-                    .split_once(',')
-                    .is_some_and(|(header, _)| header.ends_with(";base64"))
-                {
-                    return Err(unsupported("media data URL requires base64 encoding"));
-                }
-                let Some((embedded_mime, _)) = super::wire_message::base64_with_mime(item) else {
+            AttachmentSource::DataUrl { .. } => {
+                let Some((embedded_mime, _)) = super::wire_message::base64_with_mime_ref(item)
+                else {
                     return Err(unsupported("invalid or empty base64 data URL"));
                 };
-                if !embedded_mime.eq_ignore_ascii_case(&mime) {
+                if embedded_mime != mime {
                     return Err(unsupported(
                         "data URL MIME disagrees with the attachment MIME",
                     ));
@@ -102,7 +96,7 @@ pub fn validate(protocol: MediaProtocol, items: &[AttachmentItem]) -> Result<(),
                 }
                 AttachmentKind::Audio => {
                     if !matches!(
-                        mime.as_str(),
+                        mime.as_ref(),
                         "audio/wav" | "audio/x-wav" | "audio/mpeg" | "audio/mp3"
                     ) {
                         return Err(unsupported("input_audio accepts WAV or MP3 only"));
@@ -124,7 +118,7 @@ pub fn validate(protocol: MediaProtocol, items: &[AttachmentItem]) -> Result<(),
                 AttachmentKind::File
                     if !mime.starts_with("text/")
                         && !matches!(
-                            mime.as_str(),
+                            mime.as_ref(),
                             "application/json"
                                 | "application/xml"
                                 | "application/yaml"
@@ -170,7 +164,7 @@ pub fn validate(protocol: MediaProtocol, items: &[AttachmentItem]) -> Result<(),
                     AttachmentKind::File
                         if !mime.starts_with("text/")
                             && !matches!(
-                                mime.as_str(),
+                                mime.as_ref(),
                                 "application/json" | "application/xml" | "application/yaml"
                             ) =>
                     {
@@ -186,12 +180,12 @@ pub fn validate(protocol: MediaProtocol, items: &[AttachmentItem]) -> Result<(),
                     AttachmentKind::File => {
                         mime.starts_with("text/")
                             || matches!(
-                                mime.as_str(),
+                                mime.as_ref(),
                                 "application/json" | "application/xml" | "application/yaml"
                             )
                     }
                     AttachmentKind::Audio => matches!(
-                        mime.as_str(),
+                        mime.as_ref(),
                         "audio/wav"
                             | "audio/x-wav"
                             | "audio/mpeg"
@@ -206,7 +200,7 @@ pub fn validate(protocol: MediaProtocol, items: &[AttachmentItem]) -> Result<(),
                             | "audio/webm"
                     ),
                     AttachmentKind::Video => matches!(
-                        mime.as_str(),
+                        mime.as_ref(),
                         "video/mp4"
                             | "video/webm"
                             | "video/mpeg"
@@ -242,9 +236,16 @@ pub fn validate(protocol: MediaProtocol, items: &[AttachmentItem]) -> Result<(),
         MediaProtocol::OpenAiResponses | MediaProtocol::OpenAiChat => 49_000_000,
     };
     if inline_total > budget {
-        return Err(ProviderError::Config(format!(
-            "{protocol:?} inline media exceeds the {budget}-byte encoded payload budget; select smaller files or convert/clip the media before reading"
-        )));
+        let protocol = match protocol {
+            MediaProtocol::OpenAiResponses => "OpenAI Responses",
+            MediaProtocol::OpenAiChat => "OpenAI Chat",
+            MediaProtocol::Anthropic => "Anthropic",
+            MediaProtocol::Gemini => "Gemini",
+        };
+        return Err(ProviderError::MediaBudgetExceeded {
+            protocol,
+            limit: budget,
+        });
     }
     Ok(())
 }

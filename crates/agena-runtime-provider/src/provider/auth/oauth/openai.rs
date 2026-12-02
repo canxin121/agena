@@ -6,9 +6,8 @@ use agena_provider::{DeviceCodeStart, OAuthAuthorizeStart, ProviderErrorKind};
 
 use super::shared::{
     OPENAI_CLIENT_ID, OPENAI_ISSUER, ensure_http_success, expires_at_ms_from_seconds,
-    oauth_authorize_start, oauth_client, oauth_error_code, oauth_error_summary,
-    openai_account_identity, parse_device_auth_interval, provider_http_client,
-    response_body_bounded, response_json_bounded,
+    oauth_authorize_start, oauth_client, oauth_error_code, openai_account_identity,
+    parse_device_auth_interval, provider_http_client, response_body_bounded, response_json_bounded,
 };
 use agena_provider::OAuthTokenResponse;
 
@@ -280,36 +279,31 @@ async fn openai_oauth_token_error(
     refresh_flow: bool,
 ) -> ProviderError {
     let status = response.status();
-    let body = response_body_bounded(response)
-        .await
-        .map(|body| String::from_utf8_lossy(&body).into_owned())
-        .unwrap_or_default();
-    let detail = oauth_error_summary(body.as_str());
-
-    if refresh_flow
-        && status == reqwest::StatusCode::UNAUTHORIZED
-        && let Some(message) = openai_refresh_failure_message(body.as_str())
+    let headers = response.headers().clone();
+    let raw = match response_body_bounded(response).await {
+        Ok(body) => body,
+        Err(error @ ProviderError::Http(_)) => return error,
+        Err(_) => Vec::new(),
+    };
+    let raw = std::str::from_utf8(&raw).unwrap_or_default();
+    let mut error =
+        crate::provider::utils::classify_http_response_error("openai", status, &headers, raw);
+    if let ProviderError::HttpStatus {
+        body,
+        kind,
+        retryable,
+        ..
+    } = &mut error
     {
-        return ProviderError::Provider(message);
-    }
-
-    ProviderError::HttpStatus {
-        provider: "openai".to_owned(),
-        status,
-        body: format!("{error_context}: {detail}"),
-        kind: if status == reqwest::StatusCode::UNAUTHORIZED
-            || status == reqwest::StatusCode::FORBIDDEN
-        {
-            ProviderErrorKind::Authentication
-        } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            ProviderErrorKind::RateLimited
-        } else if status.is_server_error() {
-            ProviderErrorKind::Unavailable
+        if refresh_flow && let Some(message) = openai_refresh_failure_message(raw) {
+            *body = message;
+            *kind = ProviderErrorKind::Authentication;
+            *retryable = false;
         } else {
-            ProviderErrorKind::InvalidRequest
-        },
-        retryable: status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error(),
+            *body = format!("{error_context}: {body}");
+        }
     }
+    error
 }
 
 fn openai_refresh_failure_message(body: &str) -> Option<String> {
@@ -321,7 +315,7 @@ fn openai_refresh_failure_message(body: &str) -> Option<String> {
         "refresh_token_reused" => {
             "Your access token could not be refreshed because your refresh token was already used. Please sign in again."
         }
-        "refresh_token_invalidated" => {
+        "refresh_token_invalidated" | "refresh_token_revoked" => {
             "Your access token could not be refreshed because your refresh token was revoked. Please sign in again."
         }
         _ => return None,

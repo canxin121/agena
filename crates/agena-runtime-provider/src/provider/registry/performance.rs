@@ -48,6 +48,7 @@ impl RequestPerformanceTracker {
                 stream_key,
                 name,
                 arguments_json,
+                authoritative,
                 ..
             } => {
                 let state = self.tool_calls.entry(stream_key.clone()).or_default();
@@ -58,11 +59,10 @@ impl RequestPerformanceTracker {
                 }
                 // A repeated final snapshot is bookkeeping, not another
                 // generated token. Do not extend the interval into its tail.
-                let snapshot_is_degenerate =
-                    arguments_json.trim().is_empty() || arguments_json.trim() == "{}";
+                let snapshot_is_degenerate = !authoritative && arguments_json.trim() == "{}";
                 let changed_arguments = !arguments_json.is_empty()
                     && state.1 != *arguments_json
-                    && (!snapshot_is_degenerate || state.1.trim().is_empty());
+                    && !snapshot_is_degenerate;
                 if changed_arguments {
                     state.1.clone_from(arguments_json);
                 }
@@ -137,6 +137,7 @@ mod tests {
                 id: Some("call".into()),
                 name: Some("search".into()),
                 arguments_json: arguments.into(),
+                authoritative: false,
             }
         } else {
             CompletionStreamEvent::ToolCallDelta {

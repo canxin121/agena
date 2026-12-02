@@ -26,6 +26,23 @@ pub fn completion_usage_own_cost_contribution(
     model_id: &str,
     usage: &crate::CompletionUsage,
 ) -> CompletionUsageCostContribution {
+    if !usage.attempt_costs.is_empty() {
+        let mut cost = CompletionUsageCostContribution {
+            total_cost_usd: 0.0,
+            recorded_cost_usd: 0.0,
+            estimated_cost_usd: 0.0,
+            unpriced_requests: 0,
+        };
+        for attempt in &usage.attempt_costs {
+            cost.add_assign(CompletionUsageCostContribution {
+                total_cost_usd: attempt.recorded_cost_usd + attempt.estimated_cost_usd,
+                recorded_cost_usd: attempt.recorded_cost_usd,
+                estimated_cost_usd: attempt.estimated_cost_usd,
+                unpriced_requests: attempt.unpriced_requests,
+            });
+        }
+        return cost;
+    }
     let recorded = usage
         .recorded_cost_available
         .then_some(usage.recorded_cost.max(0.0));
@@ -53,7 +70,7 @@ pub fn completion_usage_own_cost_contribution(
             .or_else(|| (priced_units > 0.0).then_some(priced_units))
     };
     let incomplete = usage.cost_estimate_incomplete
-        || usage.other_tokens > 0
+        || unpriced_usage_dimensions(usage)
         || usage
             .billable_items
             .iter()
@@ -65,6 +82,15 @@ pub fn completion_usage_own_cost_contribution(
         estimated_cost_usd: estimated.unwrap_or_default(),
         unpriced_requests: u64::from(incomplete),
     }
+}
+
+/// Dimensions that cannot be priced from the standard token rate table.
+pub fn unpriced_usage_dimensions(usage: &crate::CompletionUsage) -> bool {
+    usage.other_tokens > 0
+        || usage.tool_use_tokens > 0
+        || usage.cache_write_30m_tokens > 0
+        || usage.cache_write_12h_tokens > 0
+        || (usage.server_tool_use_requests > 0 && usage.billable_items.is_empty())
 }
 
 /// Price an outer completion and every attributed nested provider-tool request.
@@ -111,7 +137,11 @@ pub fn estimate_completion_usage_cost_usd(
     let ttl_writes = usage
         .cache_write_5m_tokens
         .saturating_add(usage.cache_write_1h_tokens);
-    let generic_writes = usage.cache_write_tokens.saturating_sub(ttl_writes);
+    let generic_writes = usage
+        .cache_write_tokens
+        .saturating_sub(ttl_writes)
+        .saturating_sub(usage.cache_write_30m_tokens)
+        .saturating_sub(usage.cache_write_12h_tokens);
     let provider = provider_id.trim().to_ascii_lowercase();
     let anthropic = provider.contains("anthropic") || provider.contains("claude");
     let write_5m_rate = if anthropic {
@@ -435,4 +465,39 @@ fn looks_like_local_model(model: &str) -> bool {
         || model.contains("-q6")
         || model.contains("-q8")
         || model.contains("llama")
+}
+
+#[cfg(test)]
+mod attempt_cost_tests {
+    use super::*;
+
+    #[test]
+    fn recorded_estimated_and_unpriced_attempts_are_accounted_for_together() {
+        let mut usage = crate::CompletionUsage {
+            requests: 1,
+            recorded_cost: 0.25,
+            recorded_cost_available: true,
+            ..Default::default()
+        };
+        let mut estimate = crate::CompletionUsage {
+            requests: 1,
+            estimated_cost: 0.5,
+            ..Default::default()
+        };
+        estimate.capture_attempt_cost();
+        usage.add_assign(&estimate);
+        usage.add_assign(&crate::CompletionUsage {
+            requests: 1,
+            input_tokens: 5,
+            cost_estimate_incomplete: true,
+            ..Default::default()
+        });
+        let cost = completion_usage_own_cost_contribution("example", "example", &usage);
+        assert_eq!(usage.own_effective_cost_usd(), 0.75);
+        assert_eq!(cost.total_cost_usd, 0.75);
+        assert_eq!(cost.recorded_cost_usd, 0.25);
+        assert_eq!(cost.estimated_cost_usd, 0.5);
+        assert_eq!(cost.unpriced_requests, 1);
+        assert_eq!(usage.attempt_costs.len(), 3);
+    }
 }

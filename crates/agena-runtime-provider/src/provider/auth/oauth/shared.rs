@@ -8,7 +8,7 @@ use oauth2::{
 };
 use serde_json::Value;
 
-use crate::ProviderError;
+use crate::{ProviderError, provider::utils};
 use agena_provider::ProviderErrorKind;
 
 use agena_provider::OAuthAuthorizeStart;
@@ -45,6 +45,7 @@ pub(super) fn provider_http_client() -> Result<&'static reqwest::Client, Provide
     CLIENT
         .get_or_init(|| {
             reqwest::Client::builder()
+                .redirect(utils::same_origin_redirect_policy())
                 .timeout(OAUTH_HTTP_TIMEOUT)
                 .user_agent(agena_domain::AGENA_USER_AGENT)
                 .build()
@@ -61,20 +62,24 @@ pub(super) fn provider_http_client() -> Result<&'static reqwest::Client, Provide
 pub(super) async fn response_body_bounded(
     mut response: reqwest::Response,
 ) -> Result<Vec<u8>, ProviderError> {
+    let limit_error = || {
+        ProviderError::classified(
+            "oauth",
+            ProviderErrorKind::MalformedResponse,
+            "OAuth response exceeds the 1 MiB limit",
+            false,
+        )
+    };
     if response
         .content_length()
         .is_some_and(|length| length > MAX_OAUTH_RESPONSE_BYTES as u64)
     {
-        return Err(ProviderError::Provider(
-            "OAuth response exceeds the 1 MiB limit".to_owned(),
-        ));
+        return Err(limit_error());
     }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         if body.len().saturating_add(chunk.len()) > MAX_OAUTH_RESPONSE_BYTES {
-            return Err(ProviderError::Provider(
-                "OAuth response exceeds the 1 MiB limit".to_owned(),
-            ));
+            return Err(limit_error());
         }
         body.extend_from_slice(&chunk);
     }
@@ -84,9 +89,66 @@ pub(super) async fn response_body_bounded(
 pub(super) async fn response_json_bounded<T: serde::de::DeserializeOwned>(
     response: reqwest::Response,
 ) -> Result<T, ProviderError> {
-    Ok(serde_json::from_slice(
-        &response_body_bounded(response).await?,
-    )?)
+    serde_json::from_slice(&response_body_bounded(response).await?)
+        .map_err(|_| malformed_oauth_response("oauth", "OAuth token endpoint"))
+}
+
+fn malformed_oauth_response(provider: &str, context: &str) -> ProviderError {
+    ProviderError::classified(
+        provider,
+        ProviderErrorKind::MalformedResponse,
+        format!("{context}: invalid OAuth token response"),
+        false,
+    )
+}
+
+struct BoundedOAuthClient<'a> {
+    http_client: &'a reqwest::Client,
+    context: &'a str,
+}
+
+impl<'a> oauth2::AsyncHttpClient<'a> for BoundedOAuthClient<'_> {
+    type Error = ProviderError;
+    type Future = std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<oauth2::HttpResponse, ProviderError>>
+                + Send
+                + 'a,
+        >,
+    >;
+
+    fn call(&'a self, request: oauth2::HttpRequest) -> Self::Future {
+        Box::pin(exchange_bounded(self.http_client, request, self.context))
+    }
+}
+
+async fn exchange_bounded(
+    http_client: &reqwest::Client,
+    request: oauth2::HttpRequest,
+    context: &str,
+) -> Result<oauth2::HttpResponse, ProviderError> {
+    let request = reqwest::Request::try_from(request)?;
+    let response = http_client.execute(request).await?;
+    let response = ensure_http_success("gitlab", Some(context), response).await?;
+    let mut builder = oauth2::http::Response::builder().status(response.status());
+    if let Some(headers) = builder.headers_mut() {
+        *headers = response.headers().clone();
+    }
+    builder
+        .body(response_body_bounded(response).await?)
+        .map_err(|_| malformed_oauth_response("gitlab", context))
+}
+
+fn oauth_exchange_error(
+    context: &str,
+    error: oauth2::RequestTokenError<ProviderError, oauth2::basic::BasicErrorResponse>,
+) -> ProviderError {
+    match error {
+        oauth2::RequestTokenError::Request(error) => error,
+        // HTTP rejections were classified by the bounded client. These are
+        // unexpected success envelopes or OAuth decoding errors.
+        _ => malformed_oauth_response("gitlab", context),
+    }
 }
 
 pub(super) fn oauth_client(
@@ -150,16 +212,19 @@ pub(super) async fn exchange_oauth_code(
     client: OAuthClient,
     code: &str,
     pkce_verifier: &str,
-    http_client: &oauth2::reqwest::Client,
+    http_client: &reqwest::Client,
     error_context: &str,
     account_id_from_access: impl FnOnce(&str) -> Option<String>,
 ) -> Result<OAuthTokenResponse, ProviderError> {
     let token = client
         .exchange_code(AuthorizationCode::new(code.to_owned()))
         .set_pkce_verifier(PkceCodeVerifier::new(pkce_verifier.to_owned()))
-        .request_async(http_client)
+        .request_async(&BoundedOAuthClient {
+            http_client,
+            context: error_context,
+        })
         .await
-        .map_err(|error| ProviderError::Provider(format!("{error_context}: {error}")))?;
+        .map_err(|error| oauth_exchange_error(error_context, error))?;
 
     Ok(oauth_token_response(token, None, account_id_from_access))
 }
@@ -167,15 +232,18 @@ pub(super) async fn exchange_oauth_code(
 pub(super) async fn refresh_oauth_token(
     client: OAuthClient,
     refresh_token: &str,
-    http_client: &oauth2::reqwest::Client,
+    http_client: &reqwest::Client,
     error_context: &str,
     account_id_from_access: impl FnOnce(&str) -> Option<String>,
 ) -> Result<OAuthTokenResponse, ProviderError> {
     let token = client
         .exchange_refresh_token(&oauth2::RefreshToken::new(refresh_token.to_owned()))
-        .request_async(http_client)
+        .request_async(&BoundedOAuthClient {
+            http_client,
+            context: error_context,
+        })
         .await
-        .map_err(|error| ProviderError::Provider(format!("{error_context}: {error}")))?;
+        .map_err(|error| oauth_exchange_error(error_context, error))?;
 
     Ok(oauth_token_response(
         token,
@@ -228,61 +296,6 @@ where
                 .saturating_add(seconds.saturating_mul(1_000))
         })
         .unwrap_or(0)
-}
-
-pub(super) fn oauth_error_message(body: &str) -> Option<String> {
-    let body = body.trim();
-    if body.is_empty() {
-        return None;
-    }
-
-    let json = match serde_json::from_str::<Value>(body) {
-        Ok(json) => Some(json),
-        Err(error) => {
-            tracing::debug!(
-                diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
-                    "decode an OAuth error response as JSON",
-                    &error,
-                ),
-                "OAuth error response is plain text"
-            );
-            None
-        }
-    };
-    if let Some(json) = json.as_ref() {
-        if let Some(error) = json.get("error") {
-            match error {
-                Value::Object(obj) => {
-                    for key in ["message", "error_description", "description", "detail"] {
-                        if let Some(message) = obj.get(key).and_then(Value::as_str) {
-                            let message = message.trim();
-                            if !message.is_empty() {
-                                return Some(message.to_owned());
-                            }
-                        }
-                    }
-                }
-                Value::String(message) => {
-                    let message = message.trim();
-                    if !message.is_empty() {
-                        return Some(message.to_owned());
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        for key in ["error_description", "message", "detail"] {
-            if let Some(message) = json.get(key).and_then(Value::as_str) {
-                let message = message.trim();
-                if !message.is_empty() {
-                    return Some(message.to_owned());
-                }
-            }
-        }
-    }
-
-    Some(body.to_owned())
 }
 
 pub(super) fn oauth_error_code(body: &str) -> Option<String> {
@@ -339,10 +352,6 @@ pub(super) fn oauth_error_code(body: &str) -> Option<String> {
         })
 }
 
-pub(super) fn oauth_error_summary(body: &str) -> String {
-    oauth_error_message(body).unwrap_or_else(|| "Unknown error".to_owned())
-}
-
 pub(super) async fn ensure_http_success(
     provider: &str,
     context: Option<&str>,
@@ -353,41 +362,30 @@ pub(super) async fn ensure_http_success(
     }
 
     let status = response.status();
-    let body = response_body_bounded(response)
-        .await
-        .map(|body| String::from_utf8_lossy(&body).into_owned())
-        .unwrap_or_else(|_| "<empty or oversized>".to_owned());
-    let body = oauth_error_summary(body.as_str());
-    let body = match context {
-        Some(context) => format!("{context}: {body}"),
-        None => body,
+    let headers = response.headers().clone();
+    let raw = match response_body_bounded(response).await {
+        Ok(body) => body,
+        Err(error @ ProviderError::Http(_)) => return Err(error),
+        Err(_) => Vec::new(),
     };
-
-    Err(ProviderError::HttpStatus {
-        provider: provider.to_owned(),
+    let mut error = utils::classify_http_response_error(
+        provider,
         status,
-        body,
-        kind: if status == reqwest::StatusCode::UNAUTHORIZED
-            || status == reqwest::StatusCode::FORBIDDEN
-        {
-            ProviderErrorKind::Authentication
-        } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            ProviderErrorKind::RateLimited
-        } else if status.is_server_error() {
-            ProviderErrorKind::Unavailable
-        } else {
-            ProviderErrorKind::InvalidRequest
-        },
-        retryable: status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error(),
-    })
+        &headers,
+        std::str::from_utf8(&raw).unwrap_or_default(),
+    );
+    if let (Some(context), ProviderError::HttpStatus { body, .. }) = (context, &mut error) {
+        *body = format!("{context}: {body}");
+    }
+    Err(error)
 }
 
-pub(super) fn oauth_http_client() -> Result<&'static oauth2::reqwest::Client, ProviderError> {
-    static CLIENT: OnceLock<Result<oauth2::reqwest::Client, String>> = OnceLock::new();
+pub(super) fn oauth_http_client() -> Result<&'static reqwest::Client, ProviderError> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            oauth2::reqwest::ClientBuilder::new()
-                .redirect(oauth2::reqwest::redirect::Policy::none())
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(OAUTH_HTTP_TIMEOUT)
                 .user_agent(agena_domain::AGENA_USER_AGENT)
                 .build()

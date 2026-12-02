@@ -1090,6 +1090,8 @@ impl AmazonBedrockAdapter {
                             message: service.to_string(),
                             kind: agena_provider::ProviderErrorKind::Unavailable,
                             retryable: service.retryable,
+                            retry_after: None,
+                            should_retry: None,
                         })?;
                         unreachable!("stream error branch always returns via `?`");
                     }

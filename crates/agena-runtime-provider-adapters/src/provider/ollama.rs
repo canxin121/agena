@@ -70,6 +70,8 @@ impl OllamaAdapter {
                 top_k: request.top_k,
                 seed: request.seed,
             },
+            think: None,
+            format: None,
         })
     }
 
@@ -409,6 +411,7 @@ fn to_ollama_messages(
             role: "system".to_owned(),
             content: system.clone(),
             tool_calls: Vec::new(),
+            ..OllamaChatMessage::default()
         });
     }
     for run in &request.turns {
@@ -430,6 +433,7 @@ fn to_ollama_messages(
                             role: role.to_owned(),
                             content: std::mem::take(&mut plain),
                             tool_calls: Vec::new(),
+                            ..OllamaChatMessage::default()
                         });
                     }
                     let arguments = serde_json::from_str(&arguments_json).map_err(|error| {
@@ -446,6 +450,7 @@ fn to_ollama_messages(
                                 arguments,
                             },
                         }],
+                        ..OllamaChatMessage::default()
                     });
                 }
                 wire_message::WirePart::ToolResult {
@@ -458,12 +463,14 @@ fn to_ollama_messages(
                             role: role.to_owned(),
                             content: std::mem::take(&mut plain),
                             tool_calls: Vec::new(),
+                            ..OllamaChatMessage::default()
                         });
                     }
                     messages.push(OllamaChatMessage {
                         role: "tool".to_owned(),
                         content: format!("tool_call_id={tool_call_id}\n{output_json}"),
                         tool_calls: Vec::new(),
+                        ..OllamaChatMessage::default()
                     });
                 }
                 other => plain.push_str(&other.as_text_lossy()),
@@ -474,6 +481,7 @@ fn to_ollama_messages(
                 role: role.to_owned(),
                 content: plain,
                 tool_calls: Vec::new(),
+                ..OllamaChatMessage::default()
             });
         }
     }

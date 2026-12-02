@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
-use crate::ProviderError;
+use crate::provider::utils::{is_protected_credential_header, same_provider_origin};
 use agena_provider::draft::ProviderDraftUserAgentEdit;
 use agena_provider::{
-    AuthData, CredentialIssuer, OpenAiResponsesBackendConfig, ProviderCapabilityFamilyConfig,
-    ProviderCredentialAuthConfig, ProviderGitlabApiAccessConfig,
+    AuthData, CLINE_API_BASE_URL, CredentialIssuer, OpenAiResponsesBackendConfig,
+    ProviderCapabilityFamilyConfig, ProviderCredentialAuthConfig, ProviderGitlabApiAccessConfig,
     ProviderGitlabCredentialAuthConfig, ProviderHttpCredentialAuthConfig,
     ProviderInlineCredentialAuthConfig, ProviderProtocolPathsConfig,
     ProviderSapAiCoreCredentialAuthConfig, ProviderSecretSourceConfig, StreamTransportMode,
@@ -21,7 +21,7 @@ pub struct ProviderAdapterModelsResult {
 }
 
 use super::{
-    AmazonBedrockProviderOptions, AnthropicProviderOptions, ConfigEnvironment, ConfigError,
+    AmazonBedrockProviderOptions, AnthropicProviderOptions, ConfigError,
     GeminiInteractionsProviderOptions, GeminiProviderOptions, HttpProviderAdapterConfig,
     OllamaProviderOptions, OpenAiChatCompletionsProviderOptions, OpenAiResponsesProviderOptions,
     ProviderAdapterDefinition, ProviderApiAuthConfig, ProviderAuthConfig,
@@ -35,41 +35,446 @@ const DEFAULT_BEDROCK_REGION: &str = "us-east-1";
 pub struct ProviderAdapterModelsTarget {
     pub provider_id: String,
     pub auth: ProviderAuthConfig,
-    pub adapters: BTreeMap<String, ResolvedProviderAdapterConfig>,
+    pub adapters: ProviderAdapterModelProbes,
+}
+
+/// The probe plan carries the identity used to access managed credentials,
+/// separately from the user-editable provider label.
+#[derive(Debug, Clone)]
+pub struct ProviderAdapterModelProbes {
+    adapters: BTreeMap<String, ResolvedProviderAdapterConfig>,
+    saved_credentials: BTreeMap<String, (String, ProviderAuthConfig)>,
+    configured_models: BTreeMap<String, Vec<agena_domain::Model>>,
+}
+
+impl ProviderAdapterModelProbes {
+    fn draft(adapters: BTreeMap<String, ResolvedProviderAdapterConfig>) -> Self {
+        Self {
+            adapters,
+            saved_credentials: BTreeMap::new(),
+            configured_models: BTreeMap::new(),
+        }
+    }
+
+    pub fn saved_credentials(&self, adapter_id: &str) -> Option<(&str, &ProviderAuthConfig)> {
+        self.saved_credentials
+            .get(adapter_id)
+            .map(|(id, auth)| (id.as_str(), auth))
+    }
+
+    pub fn configured_models(&self, adapter_id: &str) -> &[agena_domain::Model] {
+        self.configured_models
+            .get(adapter_id)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+}
+
+impl std::ops::Deref for ProviderAdapterModelProbes {
+    type Target = BTreeMap<String, ResolvedProviderAdapterConfig>;
+    fn deref(&self) -> &Self::Target {
+        &self.adapters
+    }
+}
+
+impl std::ops::DerefMut for ProviderAdapterModelProbes {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.adapters
+    }
 }
 
 impl ProviderAdapterModelsTarget {
     pub fn apply_draft_adapter_user_agents(
         &mut self,
-        saved: Option<&ResolvedProviderConfig>,
+        saved: Option<(&str, &ResolvedProviderConfig)>,
         edits: &BTreeMap<String, ProviderDraftUserAgentEdit>,
     ) {
-        for (adapter_id, adapter) in &mut self.adapters {
-            let saved = saved
-                .and_then(|provider| provider.adapters.get(adapter_id))
-                .and_then(|adapter| HttpAdapterHeaders::from_definition(&adapter.definition));
+        let saved = saved.and_then(|(id, provider)| {
+            let auth = resolved_gitlab_auth(provider).ok()?;
+            Some((id, provider, auth))
+        });
+        self.adapters.saved_credentials.clear();
+        if let Some((_, _, saved_auth)) = &saved {
+            inherit_gitlab_endpoints(&mut self.auth, saved_auth);
+        }
+        let explicit_credentials = has_explicit_credentials(&self.auth);
+        for (adapter_id, adapter) in &mut self.adapters.adapters {
+            let matched = saved.as_ref().and_then(|(id, provider, saved_auth)| {
+                let saved_definition = &provider.adapters.get(adapter_id)?.definition;
+                compatible_probe_origins(
+                    &self.auth,
+                    &adapter.definition,
+                    saved_auth,
+                    saved_definition,
+                )
+                .then_some((*id, saved_auth, saved_definition))
+            });
+            if let Some((id, saved_auth, _)) = matched
+                && !explicit_credentials
+            {
+                let mut auth = self.auth.clone();
+                inherit_saved_credential(&mut auth, saved_auth);
+                self.adapters
+                    .saved_credentials
+                    .insert(adapter_id.clone(), (id.to_owned(), auth));
+            }
+            let saved_definition = matched.map(|(_, _, definition)| definition);
+            let protected_header = saved_definition.and_then(adapter_auth_header);
+            if let Some(saved_definition) = saved_definition {
+                inherit_saved_adapter_auth(&mut adapter.definition, saved_definition);
+            }
+            let saved = saved_definition.and_then(HttpAdapterHeaders::from_definition);
             let edit = edits.get(adapter_id);
             match &mut adapter.definition {
-                ProviderAdapterDefinition::OpenAiResponses(config) => {
-                    apply_http_adapter_headers(config, saved, edit)
-                }
+                ProviderAdapterDefinition::OpenAiResponses(config) => apply_http_adapter_headers(
+                    config,
+                    saved,
+                    edit,
+                    explicit_credentials,
+                    protected_header,
+                ),
                 ProviderAdapterDefinition::OpenAiChatCompletions(config) => {
-                    apply_http_adapter_headers(config, saved, edit)
+                    apply_http_adapter_headers(
+                        config,
+                        saved,
+                        edit,
+                        explicit_credentials,
+                        protected_header,
+                    )
                 }
-                ProviderAdapterDefinition::Anthropic(config) => {
-                    apply_http_adapter_headers(config, saved, edit)
-                }
-                ProviderAdapterDefinition::Gemini(config) => {
-                    apply_http_adapter_headers(config, saved, edit)
-                }
+                ProviderAdapterDefinition::Anthropic(config) => apply_http_adapter_headers(
+                    config,
+                    saved,
+                    edit,
+                    explicit_credentials,
+                    protected_header,
+                ),
+                ProviderAdapterDefinition::Gemini(config) => apply_http_adapter_headers(
+                    config,
+                    saved,
+                    edit,
+                    explicit_credentials,
+                    protected_header,
+                ),
                 ProviderAdapterDefinition::GeminiInteractions(config) => {
-                    apply_http_adapter_headers(config, saved, edit)
+                    apply_http_adapter_headers(
+                        config,
+                        saved,
+                        edit,
+                        explicit_credentials,
+                        protected_header,
+                    )
                 }
                 ProviderAdapterDefinition::Ollama(_)
                 | ProviderAdapterDefinition::Gitlab(_)
                 | ProviderAdapterDefinition::AmazonBedrock(_) => {}
             }
         }
+    }
+}
+
+fn has_explicit_credentials(auth: &ProviderAuthConfig) -> bool {
+    match auth {
+        ProviderAuthConfig::Api(api) => {
+            api.api_key_source().is_some()
+                || api
+                    .gitlab()
+                    .is_some_and(|config| config.access.credential().is_some())
+        }
+        ProviderAuthConfig::Credential(config) => config.credential().is_some(),
+        ProviderAuthConfig::None => false,
+    }
+}
+
+pub fn resolved_gitlab_auth(
+    provider: &ResolvedProviderConfig,
+) -> Result<ProviderAuthConfig, ConfigError> {
+    let mut auth = provider.auth.clone();
+    if let Some(endpoints) = super::provider_gitlab_endpoints(provider)
+        .map_err(|error| ConfigError::Validation(error.to_string()))?
+    {
+        match &mut auth {
+            ProviderAuthConfig::Api(ProviderApiAuthConfig::Gitlab {
+                instance_url,
+                ai_gateway_url,
+                ..
+            }) => {
+                *instance_url = Some(endpoints.instance_url);
+                *ai_gateway_url = Some(endpoints.ai_gateway_url);
+            }
+            ProviderAuthConfig::Credential(ProviderCredentialAuthConfig::Gitlab { config }) => {
+                config.instance_url = Some(endpoints.instance_url);
+                config.ai_gateway_url = Some(endpoints.ai_gateway_url);
+            }
+            _ => {}
+        }
+    }
+    Ok(auth)
+}
+
+fn inherit_gitlab_endpoints(draft: &mut ProviderAuthConfig, saved: &ProviderAuthConfig) {
+    match (draft, saved) {
+        (
+            ProviderAuthConfig::Api(ProviderApiAuthConfig::Gitlab {
+                instance_url,
+                ai_gateway_url,
+                ..
+            }),
+            ProviderAuthConfig::Api(ProviderApiAuthConfig::Gitlab {
+                instance_url: saved_instance,
+                ai_gateway_url: saved_gateway,
+                ..
+            }),
+        ) => {
+            if instance_url.is_none() {
+                instance_url.clone_from(saved_instance);
+            }
+            if ai_gateway_url.is_none() {
+                ai_gateway_url.clone_from(saved_gateway);
+            }
+        }
+        (
+            ProviderAuthConfig::Credential(ProviderCredentialAuthConfig::Gitlab { config }),
+            ProviderAuthConfig::Credential(ProviderCredentialAuthConfig::Gitlab { config: saved }),
+        ) => {
+            if config.instance_url.is_none() {
+                config.instance_url.clone_from(&saved.instance_url);
+            }
+            if config.ai_gateway_url.is_none()
+                && same_url_origin(
+                    config
+                        .instance_url
+                        .as_deref()
+                        .unwrap_or(super::GITLAB_DEFAULT_INSTANCE),
+                    saved
+                        .instance_url
+                        .as_deref()
+                        .unwrap_or(super::GITLAB_DEFAULT_INSTANCE),
+                )
+            {
+                config.ai_gateway_url.clone_from(&saved.ai_gateway_url);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn inherit_saved_credential(draft: &mut ProviderAuthConfig, saved: &ProviderAuthConfig) {
+    match (draft, saved) {
+        (
+            ProviderAuthConfig::Api(
+                ProviderApiAuthConfig::Custom { api_key, .. }
+                | ProviderApiAuthConfig::ClineApi { api_key },
+            ),
+            ProviderAuthConfig::Api(saved),
+        ) => *api_key = saved.api_key_source().cloned(),
+        (
+            ProviderAuthConfig::Api(ProviderApiAuthConfig::Gitlab {
+                access,
+                ai_gateway_headers,
+                feature_flags,
+                ..
+            }),
+            ProviderAuthConfig::Api(ProviderApiAuthConfig::Gitlab {
+                access: saved_access,
+                ai_gateway_headers: saved_headers,
+                feature_flags: saved_flags,
+                ..
+            }),
+        ) => {
+            access.clone_from(saved_access);
+            ai_gateway_headers.clone_from(saved_headers);
+            feature_flags.clone_from(saved_flags);
+        }
+        (
+            ProviderAuthConfig::Credential(ProviderCredentialAuthConfig::Gitlab { config }),
+            ProviderAuthConfig::Credential(ProviderCredentialAuthConfig::Gitlab { config: saved }),
+        ) => {
+            config.credential.clone_from(&saved.credential);
+            config
+                .ai_gateway_headers
+                .clone_from(&saved.ai_gateway_headers);
+            config.feature_flags.clone_from(&saved.feature_flags);
+        }
+        (
+            ProviderAuthConfig::Credential(
+                ProviderCredentialAuthConfig::OpenaiChatgpt { config }
+                | ProviderCredentialAuthConfig::GithubCopilot { config },
+            ),
+            ProviderAuthConfig::Credential(saved),
+        ) => config.credential = saved.credential().cloned(),
+        _ => {}
+    }
+}
+
+fn same_url_origin(left: &str, right: &str) -> bool {
+    url::Url::parse(left)
+        .ok()
+        .zip(url::Url::parse(right).ok())
+        .is_some_and(|(left, right)| same_provider_origin(&left, &right))
+}
+
+/// Connection identity is checked per adapter because an explicit models URL
+/// can point at a different origin from the provider's completion endpoint.
+fn compatible_probe_origins(
+    draft: &ProviderAuthConfig,
+    draft_adapter: &ProviderAdapterDefinition,
+    saved: &ProviderAuthConfig,
+    saved_adapter: &ProviderAdapterDefinition,
+) -> bool {
+    let same_auth = match (draft, saved) {
+        (ProviderAuthConfig::Api(draft), ProviderAuthConfig::Api(saved)) => {
+            std::mem::discriminant(draft) == std::mem::discriminant(saved)
+        }
+        (ProviderAuthConfig::Credential(draft), ProviderAuthConfig::Credential(saved)) => {
+            draft.issuer() == saved.issuer()
+        }
+        (ProviderAuthConfig::None, ProviderAuthConfig::None) => true,
+        _ => false,
+    };
+    if !same_auth || std::mem::discriminant(draft_adapter) != std::mem::discriminant(saved_adapter)
+    {
+        return false;
+    }
+    let mut draft_urls = probe_origins(draft, draft_adapter);
+    if draft_urls.is_empty() {
+        return false;
+    }
+    let mut saved_urls = probe_origins(saved, saved_adapter);
+    // A Copilot draft without a credential has no deployment override.
+    if matches!(draft, ProviderAuthConfig::Credential(config)
+        if config.issuer() == CredentialIssuer::GithubCopilot && config.credential().is_none())
+        && let Some(saved_base) = saved_urls.first()
+    {
+        draft_urls[0].clone_from(saved_base);
+    }
+    saved_urls.retain(|url| !url.is_empty());
+    draft_urls
+        .iter()
+        .all(|url| saved_urls.iter().any(|saved| same_url_origin(url, saved)))
+}
+
+fn probe_origins(auth: &ProviderAuthConfig, adapter: &ProviderAdapterDefinition) -> Vec<String> {
+    use super::{
+        COPILOT_PUBLIC_BASE_URL, GITLAB_DEFAULT_GATEWAY, GITLAB_DEFAULT_INSTANCE,
+        OPENAI_CODEX_BASE_URL,
+    };
+    let mut urls = match auth {
+        ProviderAuthConfig::Api(api) if let Some(gitlab) = api.gitlab() => vec![
+            gitlab
+                .instance_url
+                .unwrap_or_else(|| GITLAB_DEFAULT_INSTANCE.to_owned()),
+            gitlab
+                .ai_gateway_url
+                .unwrap_or_else(|| GITLAB_DEFAULT_GATEWAY.to_owned()),
+        ],
+        ProviderAuthConfig::Api(api) if api.is_cline_api() => vec![CLINE_API_BASE_URL.to_owned()],
+        ProviderAuthConfig::Api(api) => api
+            .custom_base_url()
+            .map(ToOwned::to_owned)
+            .or_else(|| api.bedrock_sigv4().map(|config| config.base_url))
+            .into_iter()
+            .collect(),
+        ProviderAuthConfig::Credential(config) => match config.issuer() {
+            CredentialIssuer::OpenaiChatgpt => vec![OPENAI_CODEX_BASE_URL.to_owned()],
+            CredentialIssuer::GithubCopilot => vec![
+                config
+                    .credential()
+                    .map(|auth| super::copilot_connection_base(Some(auth)))
+                    .unwrap_or_else(|| COPILOT_PUBLIC_BASE_URL.to_owned()),
+            ],
+            CredentialIssuer::Gitlab => config
+                .gitlab()
+                .map(|gitlab| {
+                    vec![
+                        gitlab
+                            .instance_url
+                            .clone()
+                            .unwrap_or_else(|| GITLAB_DEFAULT_INSTANCE.to_owned()),
+                        gitlab
+                            .ai_gateway_url
+                            .clone()
+                            .unwrap_or_else(|| GITLAB_DEFAULT_GATEWAY.to_owned()),
+                    ]
+                })
+                .unwrap_or_default(),
+            _ => config
+                .base_url()
+                .map(ToOwned::to_owned)
+                .into_iter()
+                .collect(),
+        },
+        ProviderAuthConfig::None => match adapter {
+            ProviderAdapterDefinition::Ollama(config) => vec![
+                config
+                    .base_url
+                    .clone()
+                    .unwrap_or_else(|| "http://localhost:11434".to_owned()),
+            ],
+            _ => Vec::new(),
+        },
+    };
+    let models_url = match adapter {
+        ProviderAdapterDefinition::OpenAiResponses(config) => config.options.models_url.as_ref(),
+        ProviderAdapterDefinition::OpenAiChatCompletions(config) => {
+            config.options.models_url.as_ref()
+        }
+        ProviderAdapterDefinition::Anthropic(config) => config.options.models_url.as_ref(),
+        _ => None,
+    };
+    urls.extend(models_url.cloned());
+    urls
+}
+
+fn adapter_auth_header(definition: &ProviderAdapterDefinition) -> Option<&str> {
+    match definition {
+        ProviderAdapterDefinition::OpenAiResponses(adapter) => Some(&adapter.options.auth_header),
+        ProviderAdapterDefinition::OpenAiChatCompletions(adapter) => {
+            Some(&adapter.options.auth_header)
+        }
+        ProviderAdapterDefinition::Anthropic(adapter) => Some(&adapter.options.auth_header),
+        ProviderAdapterDefinition::Gemini(adapter) => adapter.options.auth_header.as_deref(),
+        ProviderAdapterDefinition::GeminiInteractions(adapter) => {
+            adapter.options.auth_header.as_deref()
+        }
+        _ => None,
+    }
+}
+
+fn inherit_saved_adapter_auth(
+    target: &mut ProviderAdapterDefinition,
+    saved: &ProviderAdapterDefinition,
+) {
+    macro_rules! copy_auth {
+        ($target:expr, $saved:expr) => {
+            $target
+                .options
+                .auth_header
+                .clone_from(&$saved.options.auth_header);
+            $target
+                .options
+                .auth_scheme
+                .clone_from(&$saved.options.auth_scheme);
+        };
+    }
+    use ProviderAdapterDefinition::*;
+    match (target, saved) {
+        (OpenAiResponses(target), OpenAiResponses(saved)) => {
+            copy_auth!(target, saved);
+        }
+        (OpenAiChatCompletions(target), OpenAiChatCompletions(saved)) => {
+            copy_auth!(target, saved);
+        }
+        (Anthropic(target), Anthropic(saved)) => {
+            copy_auth!(target, saved);
+        }
+        (Gemini(target), Gemini(saved)) => {
+            copy_auth!(target, saved);
+        }
+        (GeminiInteractions(target), GeminiInteractions(saved)) => {
+            copy_auth!(target, saved);
+        }
+        _ => {}
     }
 }
 
@@ -103,10 +508,18 @@ fn apply_http_adapter_headers<T>(
     config: &mut HttpProviderAdapterConfig<T>,
     saved: Option<HttpAdapterHeaders<'_>>,
     edit: Option<&ProviderDraftUserAgentEdit>,
+    explicit_credentials: bool,
+    protected_header: Option<&str>,
 ) {
     if let Some(saved) = saved {
         config.user_agent = saved.user_agent.map(ToOwned::to_owned);
         config.extra_headers.clone_from(saved.extra_headers);
+        if explicit_credentials {
+            let protected = protected_header.as_slice();
+            config
+                .extra_headers
+                .retain(|name, _| !is_protected_credential_header(name, protected));
+        }
     }
     if let Some(edit) = edit {
         config.user_agent = edit.user_agent().map(ToOwned::to_owned);
@@ -140,7 +553,9 @@ pub fn draft_provider_adapter_models_target(
             protocol_paths,
             draft_secret_source(api_key, api_key_env),
         )),
-        adapters: default_http_adapter_model_list_adapters(adapter_ids.as_slice())?,
+        adapters: ProviderAdapterModelProbes::draft(default_http_adapter_model_list_adapters(
+            adapter_ids.as_slice(),
+        )?),
     })
 }
 
@@ -169,7 +584,7 @@ pub fn draft_gitlab_provider_adapter_models_target(
             ai_gateway_headers: BTreeMap::new(),
             feature_flags: BTreeMap::new(),
         }),
-        adapters: default_http_adapter_model_list_adapters(adapter_ids.as_slice())?,
+        adapters: ProviderAdapterModelProbes::draft(default_http_adapter_model_list_adapters(adapter_ids.as_slice())?),
     })
 }
 
@@ -188,7 +603,9 @@ pub fn draft_cline_api_provider_adapter_models_target(
         auth: ProviderAuthConfig::Api(ProviderApiAuthConfig::ClineApi {
             api_key: draft_secret_source(api_key, api_key_env),
         }),
-        adapters: default_http_adapter_model_list_adapters(adapter_ids.as_slice())?,
+        adapters: ProviderAdapterModelProbes::draft(default_http_adapter_model_list_adapters(
+            adapter_ids.as_slice(),
+        )?),
     })
 }
 
@@ -203,10 +620,10 @@ pub fn draft_none_provider_adapter_models_target(
     Ok(ProviderAdapterModelsTarget {
         provider_id: optional_trimmed(provider_id).unwrap_or("draft").to_owned(),
         auth: ProviderAuthConfig::None,
-        adapters: default_adapter_model_list_adapters(
+        adapters: ProviderAdapterModelProbes::draft(default_adapter_model_list_adapters(
             adapter_ids.as_slice(),
             AdapterModelListDefaults::None,
-        )?,
+        )?),
     })
 }
 
@@ -269,10 +686,10 @@ pub fn draft_credential_provider_adapter_models_target(
                 },
             },
         }),
-        adapters: default_adapter_model_list_adapters(
+        adapters: ProviderAdapterModelProbes::draft(default_adapter_model_list_adapters(
             adapter_ids.as_slice(),
             AdapterModelListDefaults::Credential(issuer),
-        )?,
+        )?),
     })
 }
 
@@ -305,10 +722,10 @@ pub fn draft_bedrock_sigv4_provider_adapter_models_target(
             secret_access_key: optional_trimmed(secret_access_key).map(ToOwned::to_owned),
             session_token: optional_trimmed(session_token).map(ToOwned::to_owned),
         }),
-        adapters: default_adapter_model_list_adapters(
+        adapters: ProviderAdapterModelProbes::draft(default_adapter_model_list_adapters(
             adapter_ids.as_slice(),
             AdapterModelListDefaults::BedrockSigv4,
-        )?,
+        )?),
     })
 }
 
@@ -347,32 +764,48 @@ pub fn saved_provider_adapter_models_target(
         adapters.insert(adapter_id, adapter);
     }
 
+    let auth = resolved_gitlab_auth(resolved)?;
+    let mut adapters = ProviderAdapterModelProbes::draft(adapters);
+    for id in adapters.adapters.keys() {
+        adapters
+            .saved_credentials
+            .insert(id.clone(), (provider_id.to_owned(), auth.clone()));
+    }
+    for (route, config) in &resolved.models {
+        if !config.enabled {
+            continue;
+        }
+        let (adapter, model) =
+            agena_runtime_config::config::raw::parse_adapter_model_ref(provider_id, route)?;
+        if !adapters.adapters.contains_key(&adapter) {
+            continue;
+        }
+        let model = agena_domain::ModelId::new(model);
+        let catalog_id = agena_provider::normalized_catalog_model_id(model.as_ref());
+        let item = agena_domain::Model {
+            provider_id: agena_domain::ProviderId::new(provider_id),
+            adapter_id: Some(agena_domain::AdapterId::new(adapter.clone())),
+            id: model,
+            catalog_model_id: (!catalog_id.is_empty())
+                .then(|| agena_domain::ModelId::new(catalog_id)),
+            display_name: None,
+            native_compaction: config.native_compaction,
+            capabilities: Default::default(),
+            metadata: Default::default(),
+            thinking_modes: Vec::new(),
+            speed_modes: BTreeMap::new(),
+        };
+        adapters.configured_models.entry(adapter).or_default().push(
+            config
+                .definition
+                .apply_to_model(item, &Default::default(), &Default::default()),
+        );
+    }
     Ok(ProviderAdapterModelsTarget {
         provider_id: provider_id.to_owned(),
-        auth: resolved.auth.clone(),
+        auth,
         adapters,
     })
-}
-
-pub async fn list_provider_adapter_models_with_providers(
-    providers: &BTreeMap<String, ResolvedProviderConfig>,
-    target: &ProviderAdapterModelsTarget,
-    env: &dyn ConfigEnvironment,
-) -> Result<ProviderAdapterModelsListing, ProviderError> {
-    let network = providers
-        .get(target.provider_id.as_str())
-        .map(|provider| provider.network)
-        .unwrap_or_default();
-    let client = crate::provider::ProviderRegistry::build_http_client(
-        agena_provider::ProviderHttpClientConfig {
-            timeout: std::time::Duration::from_secs(network.request_timeout_secs),
-            connect_timeout: std::time::Duration::from_secs(network.connect_timeout_secs),
-        },
-    )?;
-    let _ = (client, env);
-    Err(ProviderError::Internal(
-        "adapter model listing is owned by the runtime adapter composition".to_owned(),
-    ))
 }
 
 fn default_http_adapter_model_list_adapters(
@@ -590,4 +1023,80 @@ fn draft_secret_source(
 
 fn required_trimmed<'a>(value: &'a str, message: &str) -> Result<&'a str, ConfigError> {
     optional_trimmed(Some(value)).ok_or_else(|| ConfigError::Validation(message.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn draft_reuses_saved_connection_only_at_the_verified_origin() {
+        let ids = ["openai_responses".to_owned()];
+        let make = |uri, key| {
+            draft_provider_adapter_models_target(
+                Some("editable-label"),
+                uri,
+                ProviderProtocolPathsConfig::default(),
+                key,
+                None,
+                &ids,
+            )
+            .unwrap()
+        };
+        let mut original = make("https://saved.example/router", Some("original-key"));
+        let ProviderAdapterDefinition::OpenAiResponses(adapter) =
+            &mut original.adapters.get_mut(&ids[0]).unwrap().definition
+        else {
+            unreachable!()
+        };
+        adapter.options.auth_header = "X-Vendor-Proof".to_owned();
+        adapter
+            .extra_headers
+            .insert("X-VENDOR-PROOF".to_owned(), "saved-proof".to_owned());
+        adapter
+            .extra_headers
+            .insert("X-Client".to_owned(), "saved-client".to_owned());
+        let saved = ResolvedProviderConfig {
+            enabled: true,
+            auth: original.auth,
+            network: Default::default(),
+            adapters: original.adapters.adapters,
+            models: BTreeMap::new(),
+        };
+
+        let mut matching = make("https://saved.example:443/other", None);
+        matching.apply_draft_adapter_user_agents(Some(("saved-id", &saved)), &BTreeMap::new());
+        assert_eq!(
+            matching.adapters.saved_credentials(&ids[0]).unwrap().0,
+            "saved-id"
+        );
+
+        let mut explicit = make("https://saved.example/router", Some("new-key"));
+        explicit.apply_draft_adapter_user_agents(Some(("saved-id", &saved)), &BTreeMap::new());
+        assert!(explicit.adapters.saved_credentials(&ids[0]).is_none());
+        let ProviderAdapterDefinition::OpenAiResponses(adapter) =
+            &explicit.adapters[&ids[0]].definition
+        else {
+            unreachable!()
+        };
+        assert_eq!(adapter.options.auth_header, "X-Vendor-Proof");
+        assert_eq!(adapter.extra_headers["X-Client"], "saved-client");
+        assert!(!adapter.extra_headers.contains_key("X-VENDOR-PROOF"));
+
+        for origin in [
+            "http://saved.example/router",
+            "https://saved.example:9443/",
+            "https://other.example/",
+        ] {
+            let mut changed = make(origin, None);
+            changed.apply_draft_adapter_user_agents(Some(("saved-id", &saved)), &BTreeMap::new());
+            assert!(changed.adapters.saved_credentials(&ids[0]).is_none());
+            let ProviderAdapterDefinition::OpenAiResponses(adapter) =
+                &changed.adapters[&ids[0]].definition
+            else {
+                unreachable!()
+            };
+            assert!(adapter.extra_headers.is_empty());
+        }
+    }
 }

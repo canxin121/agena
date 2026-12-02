@@ -1,260 +1,294 @@
-//! SSE parsing helpers for streaming provider responses.
+//! SSE and NDJSON framing for provider responses.
+
+use std::{pin::Pin, sync::Arc, time::Duration};
 
 use async_stream::try_stream;
 use futures_core::Stream;
 use futures_util::StreamExt;
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::Value;
 
 #[derive(Debug, thiserror::Error)]
 /// Error reading a provider JSON stream.
 pub enum ProviderJsonStreamError {
     #[error("HTTP stream error: {0}")]
-    Http(#[from] reqwest::Error),
-    #[error("invalid {format} payload: {source}")]
+    Http(#[source] reqwest::Error),
+    #[error("invalid {format} payload")]
     InvalidJson {
         format: &'static str,
         #[source]
         source: serde_json::Error,
     },
+    #[error("invalid UTF-8 in {format} payload")]
+    InvalidUtf8 { format: &'static str },
     #[error("provider stream frame exceeds the {limit}-byte limit")]
     FrameLimit { limit: usize },
+    #[error("provider stream accumulator exceeds its {max_bytes}-byte or {max_items}-item limit")]
+    AccumulatorLimit { max_bytes: usize, max_items: usize },
     #[error("provider stream decoder worker failed: {0}")]
     Worker(#[from] tokio::task::JoinError),
 }
 
-/// Decode the longest UTF-8 prefix of `bytes` and return the leftover
-/// trailing bytes (which may form a valid character once more bytes
-/// arrive). Naive `String::from_utf8_lossy` per chunk would replace any
-/// multi-byte character split across a chunk boundary with U+FFFD.
-fn decode_utf8_prefix(bytes: &[u8]) -> (String, Vec<u8>) {
-    let mut text = String::with_capacity(bytes.len());
-    let mut consumed = 0;
-    while consumed < bytes.len() {
-        let remaining = &bytes[consumed..];
-        match std::str::from_utf8(remaining) {
-            Ok(valid) => {
-                text.push_str(valid);
-                break;
-            }
-            Err(error) => {
-                let valid = error.valid_up_to();
-                // SAFETY: the decoder identified this entire prefix as UTF-8.
-                text.push_str(unsafe { std::str::from_utf8_unchecked(&remaining[..valid]) });
-                consumed += valid;
-                match error.error_len() {
-                    Some(length) => {
-                        text.push('\u{FFFD}');
-                        consumed += length;
-                    }
-                    None => return (text, bytes[consumed..].to_vec()),
-                }
-            }
+impl From<reqwest::Error> for ProviderJsonStreamError {
+    fn from(error: reqwest::Error) -> Self {
+        Self::Http(crate::sanitize_reqwest_error(error))
+    }
+}
+
+/// Cumulative limits for data retained by a stream decoder or accumulator.
+#[derive(Debug)]
+pub struct StreamAccumulatorBudget {
+    bytes: usize,
+    items: usize,
+    max_bytes: usize,
+    max_items: usize,
+}
+
+impl StreamAccumulatorBudget {
+    pub const fn new(max_bytes: usize, max_items: usize) -> Self {
+        Self {
+            bytes: 0,
+            items: 0,
+            max_bytes,
+            max_items,
         }
     }
-    (text, Vec::new())
+
+    pub fn charge(&mut self, bytes: usize, items: usize) -> Result<(), ProviderJsonStreamError> {
+        let next_bytes = self
+            .bytes
+            .checked_add(bytes)
+            .filter(|total| *total <= self.max_bytes);
+        let next_items = self
+            .items
+            .checked_add(items)
+            .filter(|total| *total <= self.max_items);
+        match (next_bytes, next_items) {
+            (Some(bytes), Some(items)) => {
+                self.bytes = bytes;
+                self.items = items;
+                Ok(())
+            }
+            _ => Err(ProviderJsonStreamError::AccumulatorLimit {
+                max_bytes: self.max_bytes,
+                max_items: self.max_items,
+            }),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
-/// Payload of a provider JSON event.
-pub enum JsonEventPayload {
-    Event(Value),
+pub enum JsonEventPayload<T = Value> {
+    Event(T),
     Done,
 }
 
-fn parse_json_event_payload(payload: &str) -> Result<JsonEventPayload, ProviderJsonStreamError> {
-    let payload = payload.trim();
-    if payload == "[DONE]" {
-        return Ok(JsonEventPayload::Done);
-    }
-
-    let value = serde_json::from_str::<Value>(payload).map_err(|source| {
-        ProviderJsonStreamError::InvalidJson {
-            format: "SSE JSON",
-            source,
-        }
-    })?;
-    Ok(JsonEventPayload::Event(value))
+/// A framed SSE message. Data lines are joined with newlines, and connection
+/// control fields on the message are preserved through typed decoding.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SseEnvelope<T> {
+    pub event: Option<String>,
+    pub id: Option<String>,
+    pub retry: Option<Duration>,
+    pub data: T,
 }
 
-fn flush_json_event_data_lines(
-    data_lines: &mut Vec<String>,
-) -> Result<Option<JsonEventPayload>, ProviderJsonStreamError> {
-    if data_lines.is_empty() {
-        return Ok(None);
-    }
-
-    let payload = data_lines.join("\n");
-    data_lines.clear();
-    parse_json_event_payload(payload.as_str()).map(Some)
-}
-
-fn starts_new_json_event(data: &str) -> bool {
-    let data = data.trim_start();
-    data == "[DONE]" || data.starts_with('{') || data.starts_with('[')
-}
-
-fn consume_json_event_line(
-    line: &str,
-    data_lines: &mut Vec<String>,
-) -> Result<Option<JsonEventPayload>, ProviderJsonStreamError> {
-    if line.is_empty() {
-        return flush_json_event_data_lines(data_lines);
-    }
-
-    if let Some(data) = line.strip_prefix("data:") {
-        let data = data.trim_start();
-        // Only probe completion when another frame begins, and reuse the
-        // parsed value instead of decoding the same complete JSON twice.
-        let flushed = if !data_lines.is_empty() && starts_new_json_event(data) {
-            match parse_json_event_payload(&data_lines.join("\n")) {
-                Ok(payload) => {
-                    data_lines.clear();
-                    Some(payload)
-                }
-                Err(_) => None,
-            }
-        } else {
-            None
-        };
-
-        data_lines.push(data.to_owned());
-        return Ok(flushed);
-    }
-
-    Ok(None)
-}
+type RawFrame = SseEnvelope<Vec<u8>>;
+type ProviderStream<T> = Pin<Box<dyn Stream<Item = Result<T, ProviderJsonStreamError>> + Send>>;
 
 const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 const INLINE_DECODE_BYTES: usize = 64 * 1024;
 static STREAM_DECODERS: agena_async::BlockingPool = agena_async::BlockingPool::new(2);
 
-type FrameResult = Result<JsonEventPayload, ProviderJsonStreamError>;
+#[derive(Clone, Copy)]
+enum Framing {
+    Sse { implicit_boundaries: bool },
+    Ndjson,
+}
 
 struct FrameDecoder {
-    buffer: String,
-    byte_carry: Vec<u8>,
-    data_lines: Vec<String>,
-    data_bytes: usize,
-    sse: bool,
+    buffer: Vec<u8>,
+    scan_offset: usize,
+    skip_lf: bool,
+    first_line: bool,
+    data: Vec<u8>,
+    data_lines: usize,
+    event: Option<String>,
+    id: Option<String>,
+    retry: Option<Duration>,
+    framing: Framing,
     done: bool,
 }
 
 impl FrameDecoder {
-    fn new(sse: bool) -> Self {
+    fn new(framing: Framing) -> Self {
         Self {
-            buffer: String::new(),
-            byte_carry: Vec::new(),
-            data_lines: Vec::new(),
-            data_bytes: 0,
-            sse,
+            buffer: Vec::new(),
+            scan_offset: 0,
+            skip_lf: false,
+            first_line: true,
+            data: Vec::new(),
+            data_lines: 0,
+            event: None,
+            id: None,
+            retry: None,
+            framing,
             done: false,
         }
     }
 
-    fn line(&mut self, line: &str) -> Result<Option<JsonEventPayload>, ProviderJsonStreamError> {
+    fn flush(&mut self) -> Option<RawFrame> {
+        let event = self.event.take();
+        let id = self.id.take();
+        let retry = self.retry.take();
+        if self.data_lines == 0 && event.is_none() && id.is_none() && retry.is_none() {
+            return None;
+        }
+        self.data_lines = 0;
+        let data = std::mem::take(&mut self.data);
+        self.done = data.trim_ascii() == b"[DONE]";
+        Some(SseEnvelope {
+            event,
+            id,
+            retry,
+            data,
+        })
+    }
+
+    fn line(&mut self, mut line: &[u8]) -> Result<Option<RawFrame>, ProviderJsonStreamError> {
         if line.len() > MAX_FRAME_BYTES {
             return Err(ProviderJsonStreamError::FrameLimit {
                 limit: MAX_FRAME_BYTES,
             });
         }
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        if !self.sse {
-            let line = line.trim();
-            if line.is_empty() {
-                return Ok(None);
-            }
-            return serde_json::from_str(line)
-                .map(JsonEventPayload::Event)
-                .map(Some)
-                .map_err(|source| ProviderJsonStreamError::InvalidJson {
-                    format: "JSON line",
-                    source,
-                });
+        if std::mem::take(&mut self.first_line) {
+            line = line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(line);
         }
-        let payload = consume_json_event_line(line, &mut self.data_lines)?;
-        if self.data_lines.is_empty() {
-            self.data_bytes = 0;
-        } else if let Some(data) = line.strip_prefix("data:") {
-            let length = data.trim_start().len();
-            self.data_bytes = if payload.is_some() {
-                length
-            } else {
-                self.data_bytes.saturating_add(length).saturating_add(1)
-            };
+        let Framing::Sse {
+            implicit_boundaries,
+        } = self.framing
+        else {
+            let line = line.trim_ascii();
+            return Ok((!line.is_empty()).then(|| SseEnvelope {
+                event: None,
+                id: None,
+                retry: None,
+                data: line.to_vec(),
+            }));
+        };
+        if line.is_empty() {
+            return Ok(self.flush());
         }
-        if self.data_bytes > MAX_FRAME_BYTES {
-            return Err(ProviderJsonStreamError::FrameLimit {
-                limit: MAX_FRAME_BYTES,
-            });
-        }
-        Ok(payload)
-    }
-
-    fn push_payload(&mut self, output: &mut Vec<FrameResult>, payload: Option<JsonEventPayload>) {
-        if let Some(payload) = payload {
-            self.done = matches!(payload, JsonEventPayload::Done);
-            output.push(Ok(payload));
-        }
-    }
-
-    fn feed(&mut self, chunk: &[u8], eof: bool) -> Vec<FrameResult> {
-        let mut output = Vec::new();
-        if self.done {
-            return output;
-        }
-        let result = (|| -> Result<(), ProviderJsonStreamError> {
-            if chunk.len() > MAX_FRAME_BYTES {
-                return Err(ProviderJsonStreamError::FrameLimit {
-                    limit: MAX_FRAME_BYTES,
-                });
-            }
-            let (text, leftover) = if self.byte_carry.is_empty() {
-                decode_utf8_prefix(chunk)
-            } else {
-                let mut combined = std::mem::take(&mut self.byte_carry);
-                combined.extend_from_slice(chunk);
-                decode_utf8_prefix(&combined)
-            };
-            self.byte_carry = leftover;
-            let mut buffer = std::mem::take(&mut self.buffer);
-            buffer.push_str(&text);
-            let mut consumed = 0;
-            while let Some(offset) = buffer[consumed..].find('\n') {
-                let end = consumed + offset;
-                let payload = self.line(&buffer[consumed..end])?;
-                self.push_payload(&mut output, payload);
-                consumed = end + 1;
+        let (field, value) = line
+            .iter()
+            .position(|byte| *byte == b':')
+            .map(|at| (&line[..at], &line[at + 1..]))
+            .unwrap_or((line, b""));
+        let value = value.strip_prefix(b" ").unwrap_or(value);
+        match field {
+            b"data" => {
+                // Some compatible endpoints omit blank delimiters between
+                // complete JSON messages. Preserve that behavior on the
+                // legacy readers, while typed/raw readers use SSE boundaries.
+                let flushed = (implicit_boundaries
+                    && self.data_lines == 1
+                    && matches!(value.trim_ascii_start().first(), Some(b'{' | b'['))
+                    && (self.data.trim_ascii() == b"[DONE]"
+                        || serde_json::from_slice::<IgnoredAny>(&self.data).is_ok()))
+                .then(|| self.flush())
+                .flatten();
                 if self.done {
-                    break;
+                    return Ok(flushed);
                 }
-            }
-            if !self.done {
-                // Shift the unfinished tail once per network chunk, not once
-                // per line. A chunk of many tiny frames stays linear to scan.
-                buffer.drain(..consumed);
-                if buffer.len() > MAX_FRAME_BYTES {
+                let separator = usize::from(self.data_lines > 0);
+                if self
+                    .data
+                    .len()
+                    .saturating_add(separator)
+                    .saturating_add(value.len())
+                    > MAX_FRAME_BYTES
+                {
                     return Err(ProviderJsonStreamError::FrameLimit {
                         limit: MAX_FRAME_BYTES,
                     });
                 }
-                self.buffer = buffer;
-                if eof {
-                    if !self.byte_carry.is_empty() {
-                        self.buffer
-                            .push_str(&String::from_utf8_lossy(&self.byte_carry));
-                        self.byte_carry.clear();
-                    }
-                    let tail = std::mem::take(&mut self.buffer);
-                    if !tail.is_empty() {
-                        let payload = self.line(&tail)?;
-                        self.push_payload(&mut output, payload);
-                    }
-                    if self.sse && !self.done {
-                        let payload = flush_json_event_data_lines(&mut self.data_lines)?;
-                        self.push_payload(&mut output, payload);
-                    }
-                    self.done = true;
+                if separator != 0 {
+                    self.data.push(b'\n');
                 }
+                self.data.extend_from_slice(value);
+                self.data_lines += 1;
+                return Ok(flushed);
+            }
+            b"event" => self.event = Some(String::from_utf8_lossy(value).into_owned()),
+            b"id" if !value.contains(&0) => {
+                self.id = Some(String::from_utf8_lossy(value).into_owned())
+            }
+            b"retry" if !value.is_empty() && value.iter().all(u8::is_ascii_digit) => {
+                if let Some(delay) = std::str::from_utf8(value)
+                    .ok()
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .map(Duration::from_millis)
+                {
+                    self.retry = Some(delay);
+                }
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+
+    fn feed<T>(
+        &mut self,
+        chunk: &[u8],
+        eof: bool,
+        decode: impl Fn(RawFrame) -> Result<Option<T>, ProviderJsonStreamError>,
+    ) -> Vec<Result<T, ProviderJsonStreamError>> {
+        let mut output = Vec::new();
+        let mut emit = |frame| -> Result<(), ProviderJsonStreamError> {
+            if let Some(frame) = frame
+                && let Some(value) = decode(frame)?
+            {
+                output.push(Ok(value));
+            }
+            Ok(())
+        };
+        let result = (|| {
+            let mut buffer = std::mem::take(&mut self.buffer);
+            buffer.extend_from_slice(chunk);
+            let mut consumed = 0;
+            for (at, &byte) in buffer.iter().enumerate().skip(self.scan_offset) {
+                if std::mem::take(&mut self.skip_lf) && byte == b'\n' {
+                    consumed = at + 1;
+                    continue;
+                }
+                if !matches!(byte, b'\r' | b'\n') {
+                    continue;
+                }
+                self.skip_lf = byte == b'\r';
+                emit(self.line(&buffer[consumed..at])?)?;
+                consumed = at + 1;
+                if self.done {
+                    return Ok(());
+                }
+            }
+            let tail = &buffer[consumed..];
+            if tail.len() > MAX_FRAME_BYTES {
+                return Err(ProviderJsonStreamError::FrameLimit {
+                    limit: MAX_FRAME_BYTES,
+                });
+            }
+            if eof {
+                if !tail.is_empty() {
+                    emit(self.line(tail)?)?;
+                }
+                if !self.done && matches!(self.framing, Framing::Sse { .. }) {
+                    emit(self.flush())?;
+                }
+                self.done = true;
+            } else {
+                self.scan_offset = tail.len();
+                buffer.drain(..consumed);
+                self.buffer = buffer;
             }
             Ok(())
         })();
@@ -266,66 +300,156 @@ impl FrameDecoder {
     }
 }
 
-async fn decode_chunk(
-    mut decoder: FrameDecoder,
-    chunk: bytes::Bytes,
-    eof: bool,
-) -> Result<(FrameDecoder, Vec<FrameResult>), ProviderJsonStreamError> {
-    if chunk
-        .len()
-        .saturating_add(decoder.buffer.len())
-        .saturating_add(decoder.data_bytes)
-        < INLINE_DECODE_BYTES
-    {
-        let output = decoder.feed(&chunk, eof);
-        return Ok((decoder, output));
-    }
-    Ok(STREAM_DECODERS
-        .run(move || {
-            let output = decoder.feed(&chunk, eof);
-            (decoder, output)
-        })
-        .await?)
-}
-
-fn framed_json(
+fn framed_stream<T: Send + 'static>(
     response: reqwest::Response,
-    sse: bool,
-) -> std::pin::Pin<Box<dyn Stream<Item = FrameResult> + Send>> {
+    framing: Framing,
+    decode: impl Fn(RawFrame) -> Result<Option<T>, ProviderJsonStreamError> + Send + Sync + 'static,
+) -> ProviderStream<T> {
+    let decode = Arc::new(decode);
     Box::pin(try_stream! {
-        let mut decoder = FrameDecoder::new(sse);
+        let mut decoder = FrameDecoder::new(framing);
         let mut stream = response.bytes_stream();
-        while let Some(chunk) = stream.next().await {
+        loop {
+            let (chunk, eof) = match stream.next().await {
+                Some(chunk) => (chunk.map_err(ProviderJsonStreamError::from)?, false),
+                None => (bytes::Bytes::new(), true),
+            };
             tokio::task::consume_budget().await;
-            let (next, events) = decode_chunk(decoder, chunk?, false).await?;
-            decoder = next;
+            // Charge only bytes being processed this time. Previously
+            // scanned fragments remain in the decoder without another scan.
+            let events = if chunk.len().saturating_add(decoder.data.len())
+                .saturating_add(decoder.buffer.len()) < INLINE_DECODE_BYTES
+            {
+                decoder.feed(&chunk, eof, &*decode)
+            } else {
+                let decode = decode.clone();
+                let (next, events) = STREAM_DECODERS.run(move || {
+                    let events = decoder.feed(&chunk, eof, &*decode);
+                    (decoder, events)
+                }).await?;
+                decoder = next;
+                events
+            };
             for event in events {
                 tokio::task::consume_budget().await;
                 yield event?;
             }
-            if decoder.done { return; }
-        }
-        let (_, events) = decode_chunk(decoder, bytes::Bytes::new(), true).await?;
-        for event in events {
-            tokio::task::consume_budget().await;
-            yield event?;
+            if decoder.done {
+                break;
+            }
         }
     })
 }
 
-pub fn json_events_with_done(
-    response: reqwest::Response,
-) -> std::pin::Pin<Box<dyn Stream<Item = FrameResult> + Send>> {
-    framed_json(response, true)
+/// Read SSE fields and joined data verbatim, including empty data fields.
+pub fn sse_frames(response: reqwest::Response) -> ProviderStream<SseEnvelope<Vec<u8>>> {
+    framed_stream(
+        response,
+        Framing::Sse {
+            implicit_boundaries: false,
+        },
+        |frame| Ok(Some(frame)),
+    )
 }
 
-pub fn json_events(
+/// Optional context for TRACE logs produced by typed stream decoders.
+#[derive(Clone, Debug)]
+pub struct StreamTrace {
+    pub provider_id: String,
+    pub adapter_kind: String,
+    pub operation: String,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub enum NdjsonUtf8 {
+    #[default]
+    Lossy,
+    Strict,
+}
+
+fn typed_json<T: DeserializeOwned>(
+    data: &[u8],
+    format: &'static str,
+    utf8: Option<NdjsonUtf8>,
+    trace: Option<&StreamTrace>,
+) -> Result<T, ProviderJsonStreamError> {
+    let data = match utf8 {
+        Some(NdjsonUtf8::Strict) => {
+            std::str::from_utf8(data)
+                .map_err(|_| ProviderJsonStreamError::InvalidUtf8 { format })?;
+            std::borrow::Cow::Borrowed(data)
+        }
+        Some(NdjsonUtf8::Lossy) => match String::from_utf8_lossy(data) {
+            std::borrow::Cow::Borrowed(text) => std::borrow::Cow::Borrowed(text.as_bytes()),
+            std::borrow::Cow::Owned(text) => std::borrow::Cow::Owned(text.into_bytes()),
+        },
+        None => std::borrow::Cow::Borrowed(data),
+    };
+    if let Some(trace) = trace
+        && tracing::enabled!(target: crate::provider::utils::ADAPTER_LOG_TARGET, tracing::Level::TRACE)
+        && let Ok(value) = serde_json::from_slice::<Value>(&data)
+    {
+        crate::provider::utils::adapter_log_stream_event(
+            &trace.provider_id,
+            &trace.adapter_kind,
+            &trace.operation,
+            &value,
+        );
+    }
+    serde_json::from_slice::<T>(&data)
+        .map_err(|source| ProviderJsonStreamError::InvalidJson { format, source })
+}
+
+fn decode_sse<T: DeserializeOwned>(
+    frame: RawFrame,
+    utf8: Option<NdjsonUtf8>,
+    trace: Option<&StreamTrace>,
+) -> Result<Option<SseEnvelope<JsonEventPayload<T>>>, ProviderJsonStreamError> {
+    let data = frame.data.trim_ascii();
+    let data = if data == b"[DONE]" {
+        JsonEventPayload::Done
+    } else if data.is_empty() {
+        return Ok(None);
+    } else {
+        JsonEventPayload::Event(typed_json(data, "SSE JSON", utf8, trace)?)
+    };
+    Ok(Some(SseEnvelope {
+        event: frame.event,
+        id: frame.id,
+        retry: frame.retry,
+        data,
+    }))
+}
+
+/// Decode SSE JSON without an intermediate Value, while retaining the event
+/// envelope. Use `sse_frames` for non-JSON SSE or control-only frames.
+pub fn typed_json_events<T: DeserializeOwned + Send + 'static>(
     response: reqwest::Response,
-) -> std::pin::Pin<Box<dyn Stream<Item = Result<Value, ProviderJsonStreamError>> + Send>> {
+    trace: Option<StreamTrace>,
+) -> ProviderStream<SseEnvelope<JsonEventPayload<T>>> {
+    framed_stream(
+        response,
+        Framing::Sse {
+            implicit_boundaries: false,
+        },
+        move |frame| decode_sse(frame, None, trace.as_ref()),
+    )
+}
+
+pub fn json_events_with_done(response: reqwest::Response) -> ProviderStream<JsonEventPayload> {
+    framed_stream(
+        response,
+        Framing::Sse {
+            implicit_boundaries: true,
+        },
+        |frame| Ok(decode_sse(frame, Some(NdjsonUtf8::Lossy), None)?.map(|frame| frame.data)),
+    )
+}
+
+pub fn json_events(response: reqwest::Response) -> ProviderStream<Value> {
     let mut events = json_events_with_done(response);
     Box::pin(try_stream! {
         while let Some(event) = events.next().await {
-            tokio::task::consume_budget().await;
             match event? {
                 JsonEventPayload::Event(value) => yield value,
                 JsonEventPayload::Done => break,
@@ -334,14 +458,54 @@ pub fn json_events(
     })
 }
 
-pub fn json_lines(
+pub fn typed_json_lines<T: DeserializeOwned + Send + 'static>(
     response: reqwest::Response,
-) -> std::pin::Pin<Box<dyn Stream<Item = Result<Value, ProviderJsonStreamError>> + Send>> {
-    let mut frames = framed_json(response, false);
-    Box::pin(try_stream! {
-        while let Some(frame) = frames.next().await {
-            tokio::task::consume_budget().await;
-            if let JsonEventPayload::Event(value) = frame? { yield value; }
-        }
+    utf8: NdjsonUtf8,
+    trace: Option<StreamTrace>,
+) -> ProviderStream<T> {
+    framed_stream(response, Framing::Ndjson, move |frame| {
+        typed_json(&frame.data, "JSON line", Some(utf8), trace.as_ref()).map(Some)
     })
+}
+
+pub fn json_lines(response: reqwest::Response) -> ProviderStream<Value> {
+    typed_json_lines(response, NdjsonUtf8::Lossy, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fragmented_sse_frames_preserve_fields_and_flush_at_eof() {
+        let mut decoder = FrameDecoder::new(Framing::Sse {
+            implicit_boundaries: false,
+        });
+        let mut frames = Vec::new();
+        for byte in
+            b"\xEF\xBB\xBFid: one\r\nevent: update\rretry: 20\rdata: first\r\ndata\n\n\ndata: last"
+        {
+            frames.extend(decoder.feed(&[*byte], false, |frame| Ok(Some(frame))));
+        }
+        frames.extend(decoder.feed(b"", true, |frame| Ok(Some(frame))));
+        let frames = frames.into_iter().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].id.as_deref(), Some("one"));
+        assert_eq!(frames[0].event.as_deref(), Some("update"));
+        assert_eq!(frames[0].retry, Some(Duration::from_millis(20)));
+        assert_eq!(frames[0].data, b"first\n");
+        assert_eq!(frames[1].data, b"last");
+    }
+
+    #[test]
+    fn strict_ndjson_rejects_invalid_utf8_even_in_unused_fields() {
+        let bytes = b"{\"unused\":\"\xFF\"}";
+        assert!(matches!(
+            typed_json::<IgnoredAny>(bytes, "JSON line", Some(NdjsonUtf8::Strict), None),
+            Err(ProviderJsonStreamError::InvalidUtf8 { .. })
+        ));
+        assert!(
+            typed_json::<IgnoredAny>(bytes, "JSON line", Some(NdjsonUtf8::Lossy), None).is_ok()
+        );
+    }
 }

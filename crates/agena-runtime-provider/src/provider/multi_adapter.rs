@@ -46,6 +46,7 @@ pub struct MultiAdapterProvider {
     default_model: ModelId,
     adapters: BTreeMap<String, Arc<dyn ModelRuntime>>,
     routes: BTreeMap<ProviderModelRouteKey, ProviderModelRoute>,
+    implicit_adapters: BTreeMap<String, AdapterId>,
     configured_only_adapters: BTreeSet<String>,
 }
 
@@ -58,12 +59,21 @@ impl MultiAdapterProvider {
         routes: BTreeMap<ProviderModelRouteKey, ProviderModelRoute>,
         configured_only_adapters: BTreeSet<String>,
     ) -> Self {
+        let mut implicit_adapters = BTreeMap::new();
+        for ((adapter, model), route) in &routes {
+            if route.enabled {
+                implicit_adapters
+                    .entry(model.clone())
+                    .or_insert_with(|| AdapterId::new(adapter.clone()));
+            }
+        }
         Self {
             id: id.into(),
             default_adapter: AdapterId::new(default_adapter),
             default_model: ModelId::new(default_model),
             adapters,
             routes,
+            implicit_adapters,
             configured_only_adapters,
         }
     }
@@ -80,14 +90,7 @@ impl MultiAdapterProvider {
     fn selected_adapter(&self, adapter_id: Option<&AdapterId>, model: &ModelId) -> AdapterId {
         adapter_id
             .cloned()
-            .or_else(|| {
-                self.routes
-                    .iter()
-                    .find(|((_, route_model), route)| {
-                        route.enabled && route_model.as_str() == model.as_ref()
-                    })
-                    .map(|((adapter_id, _), _)| AdapterId::new(adapter_id.clone()))
-            })
+            .or_else(|| self.implicit_adapters.get(model.as_ref()).cloned())
             .unwrap_or_else(|| self.default_adapter.clone())
     }
 
@@ -458,10 +461,18 @@ impl ModelRuntime for MultiAdapterProvider {
     }
 
     fn stream_resume_policy(&self) -> StreamResumePolicy {
-        (self.adapters.len() == 1)
-            .then(|| self.adapters.values().next().cloned())
-            .flatten()
-            .map(|adapter| adapter.stream_resume_policy())
+        self.stream_resume_policy_for_adapter(None, &self.default_model)
+    }
+
+    fn stream_resume_policy_for_adapter(
+        &self,
+        adapter_id: Option<&AdapterId>,
+        model: &ModelId,
+    ) -> StreamResumePolicy {
+        self.resolve_route_and_adapter(adapter_id, model)
+            .map(|(_, model, _, _, _, adapter)| {
+                adapter.stream_resume_policy_for_adapter(None, &model)
+            })
             .unwrap_or(StreamResumePolicy::Disabled)
     }
 
@@ -564,9 +575,8 @@ impl ModelRuntime for MultiAdapterProvider {
                 agena_tool_mode.as_str(),
             )));
         }
-        let mut delegated = request.clone();
-        delegated.model = target_model;
-        adapter.validate_provider_native_tools_request(None, &delegated)
+        debug_assert_eq!(target_model, request.model);
+        adapter.validate_provider_native_tools_request(None, request)
     }
 
     fn image_capabilities_for_adapter(
@@ -850,7 +860,7 @@ impl ModelRuntime for MultiAdapterProvider {
         ) = self.resolve_route_and_adapter(adapter_id, &visible_model)?;
         request.model = target_model;
         let provider_id = self.id.clone();
-        let stream = adapter.complete_stream(request.clone()).await?;
+        let stream = adapter.complete_stream(request).await?;
         let stream = if agena_tool_mode.is_disabled() {
             tool_mode::guard_disabled_stream(stream, provider_id.clone(), visible_model.clone())
         } else {

@@ -1,17 +1,20 @@
 use futures_util::StreamExt;
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::collections::{BTreeSet, VecDeque};
+use std::time::Duration;
 
-use agena_provider::{CompletionToolCall, CompletionUsage, ProviderCompactionOutput};
+use agena_provider::{
+    CompletionFinishReason, CompletionToolCall, CompletionUsage, ProviderCompactionOutput,
+    ProviderErrorKind, ToolStreamAccumulator,
+};
 use agena_tool_api::normalize_tool_call_input;
 
 use super::performance::{RequestPerformanceTracker, record_non_streaming_performance};
 
 use super::{
-    CompletionRequest, CompletionResponse, CompletionStreamEvent, Instant, ModelRef, ModelRuntime,
-    ProviderError, ProviderRegistry, Stream, breaker_open, breaker_record_failure,
-    breaker_record_success, elapsed_ms, hydrate_usage_cost_from_provider_metadata, retry_reason,
-    stream_resume_policy_label, validate_request_capabilities,
+    BreakerPermit, CompletionRequest, CompletionResponse, CompletionStreamEvent, Dependency,
+    Instant, ModelRef, ModelRuntime, ProviderError, ProviderRegistry, Stream, elapsed_ms,
+    fits_deadline, hydrate_usage_cost_from_provider_metadata, request_deadline, retry_reason,
+    stream_resume_policy_label, utils, validate_request_capabilities, within_request_deadline,
 };
 
 /// Safety ceiling for protocol repair turns. This is deliberately large and is
@@ -23,66 +26,151 @@ const MAX_TOOL_API_REPAIRS: usize = 64;
 const MAX_REJECTED_ARGUMENT_BYTES: usize = 16 * 1024;
 const MAX_REJECTED_CALLS_IN_REPAIR: usize = 16;
 
-/// Outcome of aligning one text-like delta against the already-emitted
-/// prefix during a replay-safe stream restart.
-enum ReplayTextAlignment {
-    /// The delta is entirely inside the already-emitted prefix; drop it.
-    Consumed,
-    /// The delta exactly completes the already-emitted prefix; drop it and
-    /// mark this content stream as live.
-    Aligned,
-    /// The delta extends past the already-emitted prefix; emit only `excess`
-    /// and mark this content stream as live.
-    Live { excess: String },
-    /// The concatenated text differs from the already-emitted prefix; the
-    /// retried stream cannot be spliced into already-emitted output.
-    Diverged { replayed_chars: usize },
+const MAX_BUFFERED_TURN_BYTES: usize = 64 * 1024 * 1024;
+const MAX_BUFFERED_TURN_EVENTS: usize = 1_048_576;
+const MAX_REPLAY_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Default)]
+struct TextPrefix {
+    expected: String,
+    cursor: usize,
 }
 
-/// Align one text or reasoning delta against the concatenated emitted prefix.
-///
-/// Providers (including "deterministic" official endpoints) may re-chunk text
-/// deltas across independent retry requests, so event-by-event `PartialEq`
-/// comparison is too strict and produced spurious "replay prefix diverged"
-/// aborts at chunk boundaries. Comparing the concatenated text keeps the
-/// replay safe (no duplicate output) while tolerating different chunk
-/// boundaries.
-fn align_replay_text(
-    accumulator: &mut String,
-    expected: &str,
-    live: &mut bool,
-    delta: &str,
-) -> ReplayTextAlignment {
-    if *live {
-        return ReplayTextAlignment::Live {
-            excess: delta.to_owned(),
+impl TextPrefix {
+    fn consume(&mut self, delta: &mut String) -> Result<bool, ()> {
+        let remaining = &self.expected.as_bytes()[self.cursor..];
+        let matched = remaining.len().min(delta.len());
+        if remaining[..matched] != delta.as_bytes()[..matched] {
+            return Err(());
+        }
+        // The matched bytes end at a character boundary in the shorter of
+        // the two prefixes. Identical UTF-8 makes it a boundary in both.
+        self.cursor += matched;
+        if matched != 0 {
+            delta.drain(..matched);
+        }
+        Ok(matched != 0)
+    }
+
+    fn aligned(&self) -> bool {
+        self.cursor == self.expected.len()
+    }
+}
+
+#[derive(Default)]
+struct ReplayPrefix {
+    text: TextPrefix,
+    reasoning: TextPrefix,
+    structural_indices: Vec<usize>,
+    cursor: usize,
+    matched_events: u64,
+}
+
+impl ReplayPrefix {
+    fn new(history: &[CompletionStreamEvent]) -> Self {
+        let mut prefix = Self::default();
+        for (index, event) in history.iter().enumerate() {
+            match event {
+                CompletionStreamEvent::TextDelta { delta, .. } => {
+                    prefix.text.expected.push_str(delta)
+                }
+                CompletionStreamEvent::ThinkingDelta { delta, .. } => {
+                    prefix.reasoning.expected.push_str(delta)
+                }
+                _ => prefix.structural_indices.push(index),
+            }
+        }
+        prefix
+    }
+
+    fn aligned(&self) -> bool {
+        self.text.aligned()
+            && self.reasoning.aligned()
+            && self.cursor == self.structural_indices.len()
+    }
+
+    fn consume(
+        &mut self,
+        event: &mut CompletionStreamEvent,
+        history: &[CompletionStreamEvent],
+    ) -> Result<bool, ProviderError> {
+        let replayed_text = |kind: &str, prefix: &mut TextPrefix, delta: &mut String| {
+            prefix.consume(delta).map_err(|_| {
+                ProviderError::Provider(format!(
+                    "provider stream replay {kind} diverged after {} matching bytes",
+                    prefix.cursor
+                ))
+            })
         };
+        let (matched, keep) = match event {
+            CompletionStreamEvent::TextDelta { delta, .. } => {
+                let matched = replayed_text("text", &mut self.text, delta)?;
+                (matched, !delta.is_empty())
+            }
+            CompletionStreamEvent::ThinkingDelta { delta, .. } => {
+                let matched = replayed_text("reasoning", &mut self.reasoning, delta)?;
+                (matched, !delta.is_empty())
+            }
+            CompletionStreamEvent::Completed { .. } => return Err(incomplete_prefix()),
+            event if !completion_stream_event_is_content(event) => (false, true),
+            event if let Some(&index) = self.structural_indices.get(self.cursor) => {
+                if event != &history[index] {
+                    return Err(ProviderError::Provider(format!(
+                        "provider stream replay diverged at structural event {}",
+                        self.cursor
+                    )));
+                }
+                self.cursor += 1;
+                (true, false)
+            }
+            _ => (false, true),
+        };
+        self.matched_events += u64::from(matched);
+        Ok(keep)
     }
-    accumulator.push_str(delta);
-    if accumulator.len() > expected.len() {
-        if !accumulator.starts_with(expected) {
-            return ReplayTextAlignment::Diverged {
-                replayed_chars: expected.len(),
-            };
+}
+
+fn incomplete_prefix() -> ProviderError {
+    ProviderError::Provider(
+        "provider stream ended before matching the previously emitted replay prefix".into(),
+    )
+}
+
+fn stream_event_bytes(event: &CompletionStreamEvent) -> usize {
+    if let CompletionStreamEvent::TextDelta { delta, .. }
+    | CompletionStreamEvent::ThinkingDelta { delta, .. } = event
+    {
+        return delta.len();
+    }
+    // Count a structural event's encoded size without retaining a second copy.
+    #[derive(Default)]
+    struct CountBytes(usize);
+    impl std::io::Write for CountBytes {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(bytes.len());
+            Ok(bytes.len())
         }
-        let excess = accumulator[expected.len()..].to_owned();
-        accumulator.clear();
-        *live = true;
-        if excess.is_empty() {
-            return ReplayTextAlignment::Aligned;
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
         }
-        return ReplayTextAlignment::Live { excess };
     }
-    if expected.starts_with(accumulator.as_str()) {
-        if accumulator.len() == expected.len() {
-            *live = true;
-            return ReplayTextAlignment::Aligned;
-        }
-        return ReplayTextAlignment::Consumed;
-    }
-    ReplayTextAlignment::Diverged {
-        replayed_chars: accumulator.len(),
-    }
+    let mut count = CountBytes::default();
+    serde_json::to_writer(&mut count, event).map_or(usize::MAX, |()| count.0)
+}
+
+fn is_empty_delta(event: &CompletionStreamEvent) -> bool {
+    matches!(event,
+        CompletionStreamEvent::TextDelta { delta, .. }
+        | CompletionStreamEvent::ThinkingDelta { delta, .. } if delta.is_empty()
+    )
+}
+
+fn is_tool_event(event: &CompletionStreamEvent) -> bool {
+    matches!(
+        event,
+        CompletionStreamEvent::ToolCallDelta { .. }
+            | CompletionStreamEvent::ToolCallSnapshot { .. }
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,21 +201,21 @@ fn completion_tool_api_calls(response: &CompletionResponse) -> Vec<RejectedToolA
 /// content (text, reasoning, or tool calls). An attempt whose only yielded
 /// events are bookkeeping is an empty response.
 fn completion_stream_event_is_content(event: &CompletionStreamEvent) -> bool {
-    !matches!(
-        event,
-        CompletionStreamEvent::Completed { .. }
-            | CompletionStreamEvent::ProviderRetry { .. }
-            | CompletionStreamEvent::ProviderRetryStarted { .. }
-    )
+    !is_empty_delta(event)
+        && !matches!(
+            event,
+            CompletionStreamEvent::Completed { .. }
+                | CompletionStreamEvent::ProviderRetry { .. }
+                | CompletionStreamEvent::ProviderRetryStarted { .. }
+        )
 }
 
 fn stream_tool_api_calls(calls: &StreamToolApiCalls) -> Vec<RejectedToolApiCall> {
     calls
-        .calls
-        .values()
+        .calls()
         .map(|call| RejectedToolApiCall {
-            name: call.name.clone().unwrap_or_else(|| "<missing>".to_owned()),
-            arguments_json: call.arguments_json.clone(),
+            name: call.name.unwrap_or("<missing>").to_owned(),
+            arguments_json: call.arguments_json.to_owned(),
         })
         .collect()
 }
@@ -313,6 +401,7 @@ fn merge_completion_usage(
     let Some(mut additional) = additional else {
         return;
     };
+    additional.capture_attempt_cost();
     let Some(target) = target.as_mut() else {
         // No usage was reported for the final attempt. Retain the billable
         // discarded attempts, but do not invent a prompt measurement for it.
@@ -700,102 +789,7 @@ fn retain_valid_completion_tool_calls(
     });
 }
 
-#[derive(Default)]
-struct StreamToolApiCallState {
-    id: Option<String>,
-    name: Option<String>,
-    arguments_json: String,
-}
-
-#[derive(Default)]
-struct StreamToolApiCalls {
-    calls: BTreeMap<String, StreamToolApiCallState>,
-    aliases: BTreeMap<String, String>,
-}
-
-impl StreamToolApiCalls {
-    fn state_for_event(
-        &mut self,
-        stream_key: &str,
-        provider_call_id: Option<&str>,
-    ) -> (String, &mut StreamToolApiCallState) {
-        let provider_call_id = provider_call_id
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        let resolved_key = self.resolve_stream_key(stream_key, provider_call_id);
-        let state = self.calls.entry(resolved_key.clone()).or_default();
-        if let Some(provider_call_id) = provider_call_id {
-            state.id = Some(provider_call_id.to_owned());
-        }
-        (resolved_key, state)
-    }
-
-    fn resolve_stream_key(&mut self, stream_key: &str, provider_call_id: Option<&str>) -> String {
-        let Some(provider_call_id) = provider_call_id else {
-            if self.calls.contains_key(stream_key) {
-                return stream_key.to_owned();
-            }
-            if let Some(existing_key) = self
-                .aliases
-                .get(stream_key)
-                .filter(|existing_key| self.calls.contains_key(existing_key.as_str()))
-            {
-                return existing_key.clone();
-            }
-            return stream_key.to_owned();
-        };
-
-        if let Some(existing_key) = self.calls.iter().find_map(|(key, state)| {
-            (state.id.as_deref().map(str::trim) == Some(provider_call_id)).then(|| key.clone())
-        }) {
-            self.aliases
-                .insert(stream_key.to_owned(), existing_key.clone());
-            return existing_key;
-        }
-
-        let canonical_key = format!("id:{provider_call_id}");
-        if self.calls.contains_key(canonical_key.as_str()) {
-            self.aliases
-                .insert(stream_key.to_owned(), canonical_key.clone());
-            return canonical_key;
-        }
-
-        let existing_stream_key = if self.calls.contains_key(stream_key) {
-            Some(stream_key.to_owned())
-        } else {
-            self.aliases
-                .get(stream_key)
-                .filter(|existing_key| self.calls.contains_key(existing_key.as_str()))
-                .cloned()
-        };
-        let can_rekey_existing_stream =
-            existing_stream_key.as_deref().is_some_and(|existing_key| {
-                self.calls.get(existing_key).is_some_and(|state| {
-                    state.id.as_deref().is_none()
-                        || state.id.as_deref().map(str::trim) == Some(provider_call_id)
-                })
-            });
-        if can_rekey_existing_stream
-            && let Some(existing_stream_key) = existing_stream_key
-            && existing_stream_key != canonical_key
-        {
-            let state = self
-                .calls
-                .remove(existing_stream_key.as_str())
-                .expect("checked tool validation stream exists");
-            self.calls.insert(canonical_key.clone(), state);
-            for alias_target in self.aliases.values_mut() {
-                if alias_target == &existing_stream_key {
-                    *alias_target = canonical_key.clone();
-                }
-            }
-        }
-
-        self.aliases
-            .insert(stream_key.to_owned(), canonical_key.clone());
-        canonical_key
-    }
-}
+type StreamToolApiCalls = ToolStreamAccumulator;
 
 fn validate_stream_tool_api_event(
     provider_id: &str,
@@ -803,79 +797,19 @@ fn validate_stream_tool_api_event(
     declared: &BTreeSet<String>,
     calls: &mut StreamToolApiCalls,
 ) -> Result<(), ProviderError> {
-    match event {
-        CompletionStreamEvent::ToolCallDelta {
-            stream_key,
-            id,
-            name,
-            arguments_delta,
-            ..
-        } => {
-            let (resolved_key, state) = calls.state_for_event(stream_key, id.as_deref());
-            if let Some(name) = name
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            {
-                if state
-                    .name
-                    .as_deref()
-                    .is_some_and(|existing| existing != name)
-                {
-                    return Err(ProviderError::Provider(format!(
-                        "provider `{provider_id}` changed Tool API function name for stream `{resolved_key}`"
-                    )));
-                }
-                state.name = Some(name.to_owned());
-            }
-            state.arguments_json.push_str(arguments_delta);
-            Ok(())
+    calls.ingest_completion_event(provider_id, event)?;
+    if matches!(event, CompletionStreamEvent::Completed { .. }) {
+        for call in calls.calls() {
+            let name = call.name.ok_or_else(|| {
+                ProviderError::Provider(format!(
+                    "provider `{provider_id}` completed a Tool API call without a function name"
+                ))
+            })?;
+            validate_returned_tool_api_function(provider_id, name, declared)?;
+            validate_tool_api_arguments(provider_id, name, call.arguments_json)?;
         }
-        CompletionStreamEvent::ToolCallSnapshot {
-            stream_key,
-            id,
-            name,
-            arguments_json,
-            ..
-        } => {
-            let (resolved_key, state) = calls.state_for_event(stream_key, id.as_deref());
-            if let Some(name) = name
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            {
-                if state
-                    .name
-                    .as_deref()
-                    .is_some_and(|existing| existing != name)
-                {
-                    return Err(ProviderError::Provider(format!(
-                        "provider `{provider_id}` changed Tool API function name for stream `{resolved_key}`"
-                    )));
-                }
-                state.name = Some(name.to_owned());
-            }
-            let snapshot = arguments_json.trim();
-            let snapshot_is_degenerate = snapshot.is_empty() || snapshot == "{}";
-            if !snapshot_is_degenerate || state.arguments_json.trim().is_empty() {
-                state.arguments_json.clone_from(arguments_json);
-            }
-            Ok(())
-        }
-        CompletionStreamEvent::Completed { .. } => {
-            for (stream_key, state) in &calls.calls {
-                let name = state.name.as_deref().ok_or_else(|| {
-                    ProviderError::Provider(format!(
-                        "provider `{provider_id}` completed Tool API call `{stream_key}` without a function name"
-                    ))
-                })?;
-                validate_returned_tool_api_function(provider_id, name, declared)?;
-                validate_tool_api_arguments(provider_id, name, state.arguments_json.as_str())?;
-            }
-            Ok(())
-        }
-        _ => Ok(()),
     }
+    Ok(())
 }
 
 impl ProviderRegistry {
@@ -909,9 +843,10 @@ impl ProviderRegistry {
                 model.provider_id, model.model_id
             )));
         }
-        self.call_with_retry(model.provider_id.as_ref(), "execute_image", {
+        let key = Self::route_breaker_key(model, provider.as_ref(), Dependency::Images)?;
+        self.call_with_retry(&key, "execute_image", request_deadline(), {
             let provider = provider.clone();
-            let adapter_id = model.adapter_id.clone();
+            let adapter_id = key.adapter_id.clone();
             let model_id = model.model_id.clone();
             move || {
                 let provider = provider.clone();
@@ -944,26 +879,22 @@ impl ProviderRegistry {
         validate_request_capabilities(model, provider.as_ref(), &mut request)?;
         request.model = model.model_id.clone();
         apply_request_backfill(model, provider.as_ref(), &mut request);
+        let key = Self::route_breaker_key(model, provider.as_ref(), Dependency::Generation)?;
+        let deadline = request_deadline();
         let mut repair_count = 0_usize;
         let mut discarded_usage = None;
         loop {
             let response = self
-                .call_with_retry(model.provider_id.as_ref(), "complete", {
-                    let provider = provider.clone();
+                .call_with_retry(&key, "complete", deadline, || {
                     let request = request.clone();
-                    let adapter_id = model.adapter_id.clone();
-                    move || {
-                        let provider = provider.clone();
-                        let request = request.clone();
-                        let adapter_id = adapter_id.clone();
-                        async move {
-                            let started_at = Instant::now();
-                            let mut response = provider
-                                .complete_for_adapter(adapter_id.as_ref(), request)
-                                .await?;
-                            record_non_streaming_performance(&mut response.usage, started_at);
-                            Ok(response)
-                        }
+                    let provider = &provider;
+                    let adapter_id = key.adapter_id.as_ref();
+                    async move {
+                        let started_at = Instant::now();
+                        let mut response =
+                            provider.complete_for_adapter(adapter_id, request).await?;
+                        record_non_streaming_performance(&mut response.usage, started_at);
+                        Ok(response)
                     }
                 })
                 .await?;
@@ -996,7 +927,7 @@ impl ProviderRegistry {
                         provider_id = model.provider_id.as_ref(),
                         model_id = model.model_id.as_ref(),
                         repair_count,
-                        error = %error,
+                        diagnostic = %utils::provider_error_diagnostic(&error),
                         "returning rejected Tool API call to the model for protocol repair"
                     );
                 }
@@ -1005,7 +936,7 @@ impl ProviderRegistry {
                         provider_id = model.provider_id.as_ref(),
                         model_id = model.model_id.as_ref(),
                         repair_count,
-                        error = %error,
+                        diagnostic = %utils::provider_error_diagnostic(&error),
                         "provider exhausted internal Tool API repairs; dropping the rejected tool calls and finishing the response without them"
                     );
                     retain_valid_completion_tool_calls(
@@ -1032,20 +963,9 @@ impl ProviderRegistry {
         validate_request_capabilities(model, provider.as_ref(), &mut request)?;
         request.model = model.model_id.clone();
         apply_request_backfill(model, provider.as_ref(), &mut request);
-        self.call_with_retry(model.provider_id.as_ref(), "compact_conversation", {
-            let provider = provider.clone();
-            let request = request.clone();
-            let adapter_id = model.adapter_id.clone();
-            move || {
-                let provider = provider.clone();
-                let request = request.clone();
-                let adapter_id = adapter_id.clone();
-                async move {
-                    provider
-                        .compact_conversation_for_adapter(adapter_id.as_ref(), request)
-                        .await
-                }
-            }
+        let key = Self::route_breaker_key(model, provider.as_ref(), Dependency::Generation)?;
+        self.call_with_retry(&key, "compact_conversation", request_deadline(), || {
+            provider.compact_conversation_for_adapter(key.adapter_id.as_ref(), request.clone())
         })
         .await
     }
@@ -1088,746 +1008,243 @@ impl ProviderRegistry {
         validate_request_capabilities(model, provider.as_ref(), &mut request)?;
         request.model = model.model_id.clone();
         apply_request_backfill(model, provider.as_ref(), &mut request);
-        let provider_id = model.provider_id.to_string();
-        let model_id = model.model_id.to_string();
-        let adapter_id = model.adapter_id.clone();
-        let model_ref = model.clone();
-        let provider_for_usage = provider.clone();
+        let model = model.clone();
+        let key = Self::route_breaker_key(&model, provider.as_ref(), Dependency::Generation)?;
+        let permit = BreakerPermit::acquire(&self.breaker, &key)?;
+        let deadline = request_deadline();
         let retry_policy = self.retry_policy;
         let replay_policy = self.stream_replay_policy;
-        let provider_resume_policy = provider.stream_resume_policy();
-        let replay_safe_enabled = replay_policy.enabled(provider_resume_policy);
-        let breaker = Arc::clone(&self.breaker);
+        let provider_resume_policy =
+            provider.stream_resume_policy_for_adapter(key.adapter_id.as_ref(), &model.model_id);
+        let replay_safe = replay_policy.enabled(provider_resume_policy);
 
         let stream = async_stream::try_stream! {
-            let request_span = tracing::info_span!(
-                "provider.request",
-                provider_id = provider_id.as_str(),
-                model_id = model_id.as_str(),
-                operation = "complete_stream",
-            );
-            request_span.in_scope(|| tracing::debug!("provider stream request started"));
+            let provider_id = model.provider_id.as_ref();
             let mut retry_index = 0_u32;
-            let mut replay_retry_index = 0_u32;
-            let mut emitted_history: Vec<CompletionStreamEvent> = Vec::new();
-            let mut replay_buffer_exhausted = false;
-            let mut protocol_repair_count = 0_usize;
+            let mut replay_retries = 0_u32;
+            let mut repair_count = 0_usize;
             let mut discarded_usage = None;
             let mut has_nudged_empty_response = false;
-            let mut retry_pending = false;
+            let mut had_visible_output = false;
+            let mut history = Vec::new();
+            let mut can_record_replay = replay_safe;
+            let mut history_budget = crate::StreamAccumulatorBudget::new(MAX_REPLAY_BYTES, replay_policy.max_tracked_events);
 
-            loop {
+            'attempt: loop {
                 let attempt = retry_index + 1;
-                let attempt_started_at = Instant::now();
-                let replay_mode_enabled = replay_safe_enabled && !emitted_history.is_empty();
-                tracing::info!(
-                    provider_id = provider_id.as_str(),
-                    operation = "complete_stream",
-                    attempt,
-                    retries = retry_index,
-                    status = "attempt_started",
-                    resume_policy = stream_resume_policy_label(provider_resume_policy),
-                    replay_mode = replay_mode_enabled,
-                    tracked_events = emitted_history.len() as u64,
-                    "provider stream attempt started"
-                );
-
-                if breaker_open(&breaker, &provider_id) {
-                    let err = ProviderError::Provider(format!(
-                        "provider `{provider_id}` request skipped: circuit breaker is open after consecutive request failures"
-                    ));
-                    tracing::warn!(
-                        provider_id = provider_id.as_str(),
-                        operation = "complete_stream",
-                        attempt,
-                        retries = retry_index,
-                        stage = "circuit_open",
-                        "provider circuit breaker is open; skipping request to fail fast"
-                    );
-                    Err(err)?;
-                    continue;
-                }
-
-                if std::mem::take(&mut retry_pending) {
+                if retry_index > 0 {
                     yield CompletionStreamEvent::ProviderRetryStarted {
-                        provider_id: model_ref.provider_id.clone(),
-                        model: model_ref.model_id.clone(),
+                        provider_id: model.provider_id.clone(),
+                        model: model.model_id.clone(),
                     };
                 }
+                if !permit.allows_attempt() {
+                    Err(ProviderError::classified(provider_id, ProviderErrorKind::Unavailable,
+                        "provider request stopped because the route circuit breaker opened", false))?;
+                }
+                let started = Instant::now();
+                tracing::debug!(provider_id, model_id = %model.model_id, attempt,
+                    resume_policy = stream_resume_policy_label(provider_resume_policy),
+                    "provider stream attempt started");
+                let mut performance = RequestPerformanceTracker::new(started);
+                let mut tool_calls = StreamToolApiCalls::default();
+                let mut tool_error = None;
+                let mut buffering_tools = false;
+                let mut tool_buffer = Vec::new();
+                let mut tool_budget = crate::StreamAccumulatorBudget::new(MAX_BUFFERED_TURN_BYTES, MAX_BUFFERED_TURN_EVENTS);
+                let mut turn_budget = crate::StreamAccumulatorBudget::new(MAX_BUFFERED_TURN_BYTES, MAX_BUFFERED_TURN_EVENTS);
+                let mut prefix = ReplayPrefix::new(&history);
+                let mut pending_suffix = VecDeque::new();
+                let mut suffix_budget = crate::StreamAccumulatorBudget::new(MAX_REPLAY_BYTES, replay_policy.max_tracked_events);
+                let mut content_this_attempt = false;
 
-                // Start after retry notifications have been delivered; consumer
-                // processing/backoff is not part of this physical request.
-                let mut performance = Some(RequestPerformanceTracker::new(Instant::now()));
-                let mut inner_stream = match provider
-                    .complete_stream_for_adapter(adapter_id.as_ref(), request.clone())
-                    .await
-                {
-                    Ok(stream) => {
-                        tracing::debug!(
-                            provider_id = provider_id.as_str(),
-                            operation = "complete_stream",
-                            attempt,
-                            retries = retry_index,
-                            latency_ms = elapsed_ms(attempt_started_at),
-                            status = "startup_ok",
-                            resume_policy = stream_resume_policy_label(provider_resume_policy),
-                            "provider stream startup succeeded"
-                        );
-                        stream
-                    }
-                    Err(err) => {
-                        let can_retry = err.retryable()
-                            && retry_index < retry_policy.max_retries
-                            && !breaker_open(&breaker, &provider_id);
-                        let reason = retry_reason(&err);
-                        if can_retry {
-                            let delay = retry_policy.delay_for_retry(retry_index);
-                            tracing::warn!(
-                                provider_id = provider_id.as_str(),
-                                operation = "complete_stream",
-                                attempt,
-                                retries = retry_index,
-                                stage = "startup",
-                                max_retries = retry_policy.max_retries,
-                                latency_ms = elapsed_ms(attempt_started_at),
-                                status = "retry_scheduled",
-                                retry_reason = reason,
-                                delay_ms = delay.as_millis() as u64,
-                                error = %err,
-                                "provider stream startup failed with retryable error; scheduling retry"
-                            );
-                            yield CompletionStreamEvent::ProviderRetry {
-                                provider_id: model_ref.provider_id.clone(),
-                                model: model_ref.model_id.clone(),
-                                message: agena_failure::diagnostic::format_error_chain(&err),
-                                retry_index,
-                                attempt,
-                                max_retries: retry_policy.max_retries,
-                                delay_ms: delay.as_millis() as u64,
-                            };
-                            tokio::time::sleep(delay).await;
-                            retry_pending = true;
-                            retry_index += 1;
-                            continue;
-                        }
-
-                        tracing::error!(
-                            provider_id = provider_id.as_str(),
-                            operation = "complete_stream",
-                            attempt,
-                            retries = retry_index,
-                            stage = "startup",
-                            latency_ms = elapsed_ms(attempt_started_at),
-                            status = "failed",
-                            retry_reason = reason,
-                            error = %err,
-                            "provider stream startup failed"
-                        );
-
-                        breaker_record_failure(&breaker, &provider_id);
-                        Err(err)?;
-                        continue;
-                    }
-                };
-
-                let mut emitted_event_in_attempt = false;
-                let mut should_restart_stream = false;
-                let mut replay_mode = replay_mode_enabled;
-                // Replay-safe restart alignment. Even "deterministic"
-                // endpoints (e.g. the official OpenAI Responses API) may
-                // re-chunk text deltas across independent requests, so strict
-                // per-event equality is too brittle: compare the concatenated
-                // text/reasoning prefix and reserve exact equality for
-                // structural events (tool calls, Completed).
-                let replay_expected_text = emitted_history
-                    .iter()
-                    .filter_map(|event| match event {
-                        CompletionStreamEvent::TextDelta { delta, .. } => Some(delta.as_str()),
-                        _ => None,
-                    })
-                    .collect::<String>();
-                let replay_expected_reasoning = emitted_history
-                    .iter()
-                    .filter_map(|event| match event {
-                        CompletionStreamEvent::ThinkingDelta { delta, .. } => Some(delta.as_str()),
-                        _ => None,
-                    })
-                    .collect::<String>();
-                let replay_structural_indices = emitted_history
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, event)| {
-                        if matches!(
-                            event,
-                            CompletionStreamEvent::TextDelta { .. }
-                                | CompletionStreamEvent::ThinkingDelta { .. }
-                        ) {
-                            None
+                let startup = within_request_deadline(provider_id, deadline,
+                    provider.complete_stream_for_adapter(key.adapter_id.as_ref(), request.clone())
+                ).await;
+                let error = match startup {
+                    Err(error) => error,
+                    Ok(mut upstream) => loop {
+                        let mut event = if prefix.aligned() && let Some(event) = pending_suffix.pop_front() {
+                            event
                         } else {
-                            Some(index)
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                let mut replay_text = String::new();
-                let mut replay_reasoning = String::new();
-                let mut text_replay_live = replay_expected_text.is_empty();
-                let mut reasoning_replay_live = replay_expected_reasoning.is_empty();
-                let mut replay_structural_cursor = 0_usize;
-                let mut emitted_events_in_attempt = 0_u64;
-                let mut replayed_events_in_attempt = 0_u64;
-                let mut emitted_content_in_attempt = false;
-                let mut terminal_event_in_attempt = false;
-                let mut should_restart_for_protocol_repair = false;
-                let mut tool_api_calls = StreamToolApiCalls::default();
-                // Once a Tool API call begins, retain the rest of that provider
-                // turn until Completed validates the whole batch. This both
-                // prevents invalid calls from reaching session state and
-                // preserves the provider's original event ordering.
-                let mut buffered_tool_api_turn = Vec::<CompletionStreamEvent>::new();
-                let mut tool_api_error: Option<ProviderError> = None;
-
-                while let Some(item) = inner_stream.next().await {
-                    match item {
-                        Ok(mut event) => {
-                            let observed_at = Instant::now();
-                            if let Some(tracker) = performance.as_mut() {
-                                tracker.observe(&event, observed_at);
-                            }
-                            if let CompletionStreamEvent::Completed { usage, .. } = &mut event {
-                                if let Some(tracker) = performance.take() {
-                                    tracker.finish(usage, observed_at);
-                                }
-                                hydrate_usage_cost_from_provider_metadata(
-                                    provider_for_usage.as_ref(),
-                                    &model_ref,
-                                    usage,
-                                );
-                            }
-                            if replay_mode {
-                                // Recompute after the previous event may have
-                                // completed alignment (its `continue` skipped
-                                // the recompute below).
-                                replay_mode = !text_replay_live
-                                    || !reasoning_replay_live
-                                    || replay_structural_cursor
-                                        < replay_structural_indices.len();
-                            }
-                            if replay_mode {
-                                let mut replay_replacement: Option<CompletionStreamEvent> = None;
-                                match &event {
-                                    CompletionStreamEvent::TextDelta { delta, .. } => {
-                                        match align_replay_text(
-                                            &mut replay_text,
-                                            &replay_expected_text,
-                                            &mut text_replay_live,
-                                            delta.as_str(),
-                                        ) {
-                                            ReplayTextAlignment::Consumed
-                                            | ReplayTextAlignment::Aligned => {
-                                                replayed_events_in_attempt += 1;
-                                                continue;
-                                            }
-                                            ReplayTextAlignment::Live { excess } => {
-                                                if let CompletionStreamEvent::TextDelta {
-                                                    provider_id,
-                                                    model,
-                                                    ..
-                                                } = &event
-                                                {
-                                                    replay_replacement =
-                                                        Some(CompletionStreamEvent::TextDelta {
-                                                            provider_id: provider_id.clone(),
-                                                            model: model.clone(),
-                                                            delta: excess,
-                                                        });
-                                                }
-                                            }
-                                            ReplayTextAlignment::Diverged { replayed_chars } => {
-                                                let err = ProviderError::Provider(format!(
-                                                    "provider stream replay text diverged after {replayed_chars} replayed character(s)"
-                                                ));
-                                                tracing::error!(
-                                                    provider_id = provider_id.as_str(),
-                                                    operation = "complete_stream",
-                                                    attempt,
-                                                    retries = retry_index,
-                                                    stage = "replay_prefix",
-                                                    latency_ms = elapsed_ms(attempt_started_at),
-                                                    status = "failed",
-                                                    retry_reason = "replay_prefix_diverged",
-                                                    replayed_events = replayed_events_in_attempt,
-                                                    "provider stream replay text diverged; aborting to avoid duplicate output"
-                                                );
-                                                Err(err)?;
-                                            }
-                                        }
-                                    }
-                                    CompletionStreamEvent::ThinkingDelta { delta, .. } => {
-                                        match align_replay_text(
-                                            &mut replay_reasoning,
-                                            &replay_expected_reasoning,
-                                            &mut reasoning_replay_live,
-                                            delta.as_str(),
-                                        ) {
-                                            ReplayTextAlignment::Consumed
-                                            | ReplayTextAlignment::Aligned => {
-                                                replayed_events_in_attempt += 1;
-                                                continue;
-                                            }
-                                            ReplayTextAlignment::Live { excess } => {
-                                                if let CompletionStreamEvent::ThinkingDelta {
-                                                    provider_id,
-                                                    model,
-                                                    ..
-                                                } = &event
-                                                {
-                                                    replay_replacement =
-                                                        Some(CompletionStreamEvent::ThinkingDelta {
-                                                            provider_id: provider_id.clone(),
-                                                            model: model.clone(),
-                                                            delta: excess,
-                                                        });
-                                                }
-                                            }
-                                            ReplayTextAlignment::Diverged { replayed_chars } => {
-                                                let err = ProviderError::Provider(format!(
-                                                    "provider stream replay reasoning diverged after {replayed_chars} replayed character(s)"
-                                                ));
-                                                tracing::error!(
-                                                    provider_id = provider_id.as_str(),
-                                                    operation = "complete_stream",
-                                                    attempt,
-                                                    retries = retry_index,
-                                                    stage = "replay_prefix",
-                                                    latency_ms = elapsed_ms(attempt_started_at),
-                                                    status = "failed",
-                                                    retry_reason = "replay_prefix_diverged",
-                                                    replayed_events = replayed_events_in_attempt,
-                                                    "provider stream replay reasoning diverged; aborting to avoid duplicate output"
-                                                );
-                                                Err(err)?;
-                                            }
-                                        }
-                                    }
-                                    _ => {
-                                        if replay_structural_cursor
-                                            < replay_structural_indices.len()
-                                            && event
-                                                == emitted_history[replay_structural_indices
-                                                    [replay_structural_cursor]]
-                                        {
-                                            replay_structural_cursor += 1;
-                                            replayed_events_in_attempt += 1;
-                                            continue;
-                                        }
-                                        // A structural event that is not the next
-                                        // expected one, or one that arrives after
-                                        // the tracked prefix, cannot be spliced
-                                        // into already-emitted output.
-                                        let err = ProviderError::Provider(format!(
-                                            "provider stream replay prefix diverged at structural event index {replay_structural_cursor}"
-                                        ));
-                                        tracing::error!(
-                                            provider_id = provider_id.as_str(),
-                                            operation = "complete_stream",
-                                            attempt,
-                                            retries = retry_index,
-                                            stage = "replay_prefix",
-                                            latency_ms = elapsed_ms(attempt_started_at),
-                                            status = "failed",
-                                            retry_reason = "replay_prefix_diverged",
-                                            replayed_events = replayed_events_in_attempt,
-                                            "provider stream replay prefix diverged; aborting to avoid duplicate output"
-                                        );
-                                        Err(err)?;
-                                    }
-                                }
-
-                                if let Some(replacement) = replay_replacement {
-                                    event = replacement;
-                                }
-                                replay_mode = !text_replay_live
-                                    || !reasoning_replay_live
-                                    || replay_structural_cursor
-                                        < replay_structural_indices.len();
-                                if !replay_mode {
-                                    tracing::debug!(
-                                        provider_id = provider_id.as_str(),
-                                        operation = "complete_stream",
-                                        attempt,
-                                        status = "replay_prefix_aligned",
-                                        replayed_events = replayed_events_in_attempt,
-                                        "provider stream replay prefix aligned"
-                                    );
-                                }
-                            }
-                            if terminal_event_in_attempt && !matches!(event, CompletionStreamEvent::Completed { .. }) {
-                                Err(ProviderError::Provider(format!(
-                                    "provider `{provider_id}` emitted a stream event after Completed"
-                                )))?;
-                            }
-                            if matches!(event, CompletionStreamEvent::Completed { .. }) {
-                                terminal_event_in_attempt = true;
-                            }
-
-                            let tool_api_event = matches!(
-                                event,
-                                CompletionStreamEvent::ToolCallDelta { .. }
-                                    | CompletionStreamEvent::ToolCallSnapshot { .. }
-                            );
-                            if tool_api_event {
+                            let item = within_request_deadline(provider_id, deadline, async { Ok(upstream.next().await) }).await;
+                            let mut event = match item {
+                                Ok(Some(Ok(event))) => event,
+                                Ok(Some(Err(error))) | Err(error) => break error,
+                                Ok(None) if !prefix.aligned() => break incomplete_prefix(),
+                                Ok(None) => break ProviderError::classified(
+                                    provider_id, ProviderErrorKind::MalformedResponse,
+                                    "provider stream closed without a Completed event", true,
+                                ),
+                            };
+                            performance.observe(&event, Instant::now());
+                            if is_tool_event(&event) {
+                                utils::charge_tool_stream_event(&mut tool_budget, provider_id, &event)?;
                                 if let Err(error) = validate_stream_tool_api_event(
-                                    provider_id.as_str(),
-                                    &event,
-                                    &declared_tool_api_functions,
-                                    &mut tool_api_calls,
+                                    provider_id, &event, &declared_tool_api_functions, &mut tool_calls,
                                 ) {
-                                    if tool_drafts {
-                                        tracing::warn!(
-                                            provider_id = provider_id.as_str(),
-                                            model_id = model_id.as_str(),
-                                            error = %error,
-                                            "emitting rejected Tool API stream call with retained drafts"
-                                        );
-                                    } else {
-                                        tool_api_error.get_or_insert(error);
-                                    }
-                                }
-                                if !tool_drafts {
-                                    buffered_tool_api_turn.push(event);
-                                    continue;
+                                    tool_error.get_or_insert(error);
                                 }
                             }
-
-                            if !buffered_tool_api_turn.is_empty()
-                                && !matches!(event, CompletionStreamEvent::Completed { .. })
-                            {
-                                buffered_tool_api_turn.push(event);
+                            if !prefix.aligned() {
+                                let keep = match prefix.consume(&mut event, &history) {
+                                    Ok(keep) => keep,
+                                    Err(error) => break error,
+                                };
+                                if keep {
+                                    suffix_budget.charge(stream_event_bytes(&event), 1)
+                                        .map_err(|error| utils::json_stream_error(provider_id, error))?;
+                                    pending_suffix.push_back(event);
+                                }
+                                // Old chunks are suppressed. Deliver any new
+                                // content only after every prefix is verified.
                                 continue;
                             }
+                            event
+                        };
 
-                            if matches!(event, CompletionStreamEvent::Completed { .. }) {
-                                if let Err(error) = validate_stream_tool_api_event(
-                                    provider_id.as_str(),
-                                    &event,
-                                    &declared_tool_api_functions,
-                                    &mut tool_api_calls,
-                                ) {
-                                    tool_api_error.get_or_insert(error);
-                                }
-                                match tool_api_error.take() {
-                                    Some(error) if tool_drafts => {
-                                        tracing::warn!(
-                                            provider_id = provider_id.as_str(),
-                                            model_id = model_id.as_str(),
-                                            error = %error,
-                                            "finishing Tool API stream with a rejected draft call"
-                                        );
-                                    }
-                                    Some(error) => {
-                                    if protocol_repair_count < MAX_TOOL_API_REPAIRS {
-                                        if let CompletionStreamEvent::Completed { usage, .. } = &mut event {
-                                            merge_completion_usage(&mut discarded_usage, usage.take());
-                                        }
-                                        let calls = stream_tool_api_calls(&tool_api_calls);
-                                        append_tool_api_repair_turn(
-                                            &mut request,
-                                            &error,
-                                            calls.as_slice(),
-                                            &declared_tool_api_functions,
-                                        );
-                                        protocol_repair_count += 1;
-                                        tracing::warn!(
-                                            provider_id = provider_id.as_str(),
-                                            model_id = model_id.as_str(),
-                                            protocol_repair_count,
-                                            error = %error,
-                                            "returning rejected Tool API stream call to the model for protocol repair"
-                                        );
-                                        retry_index = 0;
-                                        replay_retry_index = 0;
-                                        emitted_history.clear();
-                                        replay_buffer_exhausted = false;
-                                        should_restart_for_protocol_repair = true;
-                                        break;
-                                    }
-                                    tracing::warn!(
-                                        provider_id = provider_id.as_str(),
-                                        model_id = model_id.as_str(),
-                                        protocol_repair_count,
-                                        error = %error,
-                                        "provider exhausted internal Tool API stream repairs; dropping the rejected tool calls and finishing the stream without them"
+                        if matches!(event, CompletionStreamEvent::Completed { .. })
+                            && let Err(error) = validate_stream_tool_api_event(
+                                provider_id, &event, &declared_tool_api_functions, &mut tool_calls,
+                            )
+                        {
+                            tool_error.get_or_insert(error);
+                        }
+                        if let CompletionStreamEvent::Completed { finish_reason, usage, .. } = &mut event {
+                            performance.finish(usage, Instant::now());
+                            hydrate_usage_cost_from_provider_metadata(provider.as_ref(), &model, usage);
+
+                            if let Some(error) = tool_error.take() {
+                                if tool_drafts {
+                                    tracing::warn!(provider_id, model_id = %model.model_id,
+                                        "provider completed a stream with a rejected tool draft");
+                                } else if had_visible_output {
+                                    break ProviderError::classified(
+                                        provider_id, ProviderErrorKind::ToolProtocolViolation,
+                                        "provider returned invalid tool calls after emitting completion output", false,
                                     );
-                                    buffered_tool_api_turn.retain(|buffered| {
-                                        !matches!(
-                                            buffered,
-                                            CompletionStreamEvent::ToolCallDelta { .. }
-                                                | CompletionStreamEvent::ToolCallSnapshot { .. }
-                                        )
-                                    });
-                                    }
-                                    None => {}
-                                }
-                                if !emitted_content_in_attempt
-                                    && buffered_tool_api_turn.is_empty()
-                                    && retry_index < retry_policy.max_retries
+                                } else if repair_count < MAX_TOOL_API_REPAIRS && permit.allows_retry()
+                                    && fits_deadline(Duration::ZERO, deadline)
                                 {
-                                    // This successful but empty physical request
-                                    // will be resampled below. Its usage must
-                                    // survive without emitting an intermediate
-                                    // terminal event that consumers overwrite.
-                                    if let CompletionStreamEvent::Completed { usage, .. } = &mut event {
-                                        merge_completion_usage(&mut discarded_usage, usage.take());
-                                    }
-                                    continue;
-                                }
-                                if let CompletionStreamEvent::Completed { usage, .. } = &mut event {
-                                    merge_completion_usage(usage, discarded_usage.take());
-                                }
-
-                                for buffered_event in buffered_tool_api_turn.drain(..) {
-                                    emitted_events_in_attempt += 1;
-                                    emitted_content_in_attempt = true;
-                                    if replay_safe_enabled && !replay_buffer_exhausted {
-                                        if emitted_history.len() < replay_policy.max_tracked_events {
-                                            emitted_history.push(buffered_event.clone());
-                                        } else {
-                                            replay_buffer_exhausted = true;
-                                        }
-                                    }
-                                    yield buffered_event;
-                                }
-                            }
-
-                            emitted_event_in_attempt = true;
-                            emitted_events_in_attempt += 1;
-                            emitted_content_in_attempt |=
-                                completion_stream_event_is_content(&event);
-
-                            if replay_safe_enabled && !replay_buffer_exhausted {
-                                if emitted_history.len() < replay_policy.max_tracked_events {
-                                    emitted_history.push(event.clone());
+                                    merge_completion_usage(&mut discarded_usage, usage.take());
+                                    let calls = stream_tool_api_calls(&tool_calls);
+                                    append_tool_api_repair_turn(&mut request, &error, &calls, &declared_tool_api_functions);
+                                    repair_count += 1;
+                                    retry_index = 0;
+                                    tracing::warn!(provider_id, model_id = %model.model_id, repair_count,
+                                        "returning rejected Tool API calls for repair");
+                                    continue 'attempt;
                                 } else {
-                                    replay_buffer_exhausted = true;
-                                    tracing::warn!(
-                                        provider_id = provider_id.as_str(),
-                                        operation = "complete_stream",
-                                        attempt,
-                                        status = "replay_buffer_exhausted",
-                                        tracked_events = emitted_history.len() as u64,
-                                        max_tracked_events = replay_policy.max_tracked_events as u64,
-                                        "provider stream replay buffer exhausted; disabling post-output replay-safe restart"
-                                    );
+                                    tracing::warn!(provider_id, model_id = %model.model_id, repair_count,
+                                        "discarding rejected Tool API calls after the repair budget");
+                                    tool_buffer.retain(|event| !is_tool_event(event));
                                 }
                             }
 
+                            let empty = !content_this_attempt && prefix.matched_events == 0
+                                && !tool_buffer.iter().any(completion_stream_event_is_content);
+                            let resample = empty && matches!(finish_reason, None | Some(CompletionFinishReason::Stop))
+                                && !had_visible_output && permit.allows_retry() && retry_index < retry_policy.max_retries;
+                            if resample {
+                                let delay = retry_policy.delay_for_retry(retry_index);
+                                if fits_deadline(delay, deadline) {
+                                    merge_completion_usage(&mut discarded_usage, usage.take());
+                                    if !has_nudged_empty_response {
+                                        append_empty_response_nudge(&mut request);
+                                        has_nudged_empty_response = true;
+                                    }
+                                    drop(upstream);
+                                    yield CompletionStreamEvent::ProviderRetry {
+                                        provider_id: model.provider_id.clone(),
+                                        model: model.model_id.clone(),
+                                        message: "provider stream returned an empty response; retrying".into(),
+                                        retry_index, attempt, max_retries: retry_policy.max_retries,
+                                        delay_ms: delay.as_millis() as u64,
+                                    };
+                                    tokio::time::sleep(delay).await;
+                                    if !permit.allows_retry() || !fits_deadline(Duration::ZERO, deadline) {
+                                        break ProviderError::classified(provider_id, ProviderErrorKind::Unavailable,
+                                            "provider empty response retry could not proceed", false);
+                                    }
+                                    retry_index += 1;
+                                    continue 'attempt;
+                                }
+                            }
+
+                            merge_completion_usage(usage, discarded_usage.take());
+                            drop(upstream);
+                            permit.finish(None);
+                            tracing::info!(provider_id, model_id = %model.model_id, attempt, retries = retry_index,
+                                replay_restarts = replay_retries, replayed_events = prefix.matched_events,
+                                latency_ms = elapsed_ms(started), "provider stream completed");
+                            for buffered in tool_buffer {
+                                yield buffered;
+                            }
                             yield event;
+                            return;
                         }
-                        Err(err) => {
-                            let can_retry_now = err.retryable()
-                                && retry_index < retry_policy.max_retries
-                                && !breaker_open(&breaker, &provider_id);
-                            let can_retry_early_stream_error = !emitted_event_in_attempt
-                                && can_retry_now;
 
-                            let can_retry_after_output = emitted_event_in_attempt
-                                && can_retry_now
-                                && replay_safe_enabled
-                                && !replay_buffer_exhausted
-                                && replay_retry_index < replay_policy.max_retries_after_output;
-
-                            let reason = retry_reason(&err);
-
-                            if can_retry_early_stream_error {
-                                let delay = retry_policy.delay_for_retry(retry_index);
-                                tracing::warn!(
-                                    provider_id = provider_id.as_str(),
-                                    operation = "complete_stream",
-                                    attempt,
-                                    retries = retry_index,
-                                    stage = "before_first_event",
-                                    max_retries = retry_policy.max_retries,
-                                    latency_ms = elapsed_ms(attempt_started_at),
-                                    status = "retry_scheduled",
-                                    retry_reason = reason,
-                                    delay_ms = delay.as_millis() as u64,
-                                    error = %err,
-                                    "provider stream failed before first event with retryable error; restarting stream"
-                                );
-                                yield CompletionStreamEvent::ProviderRetry {
-                                    provider_id: model_ref.provider_id.clone(),
-                                    model: model_ref.model_id.clone(),
-                                    message: agena_failure::diagnostic::format_error_chain(&err),
-                                    retry_index,
-                                    attempt,
-                                    max_retries: retry_policy.max_retries,
-                                    delay_ms: delay.as_millis() as u64,
-                                };
-                                tokio::time::sleep(delay).await;
-                                retry_pending = true;
-                                retry_index += 1;
-                                should_restart_stream = true;
-                                break;
-                            }
-
-                            if can_retry_after_output {
-                                let delay = retry_policy.delay_for_retry(retry_index);
-                                tracing::warn!(
-                                    provider_id = provider_id.as_str(),
-                                    operation = "complete_stream",
-                                    attempt,
-                                    retries = retry_index,
-                                    stage = "after_output",
-                                    max_retries = retry_policy.max_retries,
-                                    replay_restarts = replay_retry_index,
-                                    max_replay_restarts = replay_policy.max_retries_after_output,
-                                    latency_ms = elapsed_ms(attempt_started_at),
-                                    status = "replay_restart_scheduled",
-                                    retry_reason = reason,
-                                    delay_ms = delay.as_millis() as u64,
-                                    error = %err,
-                                    "provider stream failed after output with replay-safe provider; scheduling replay-aware restart"
-                                );
-                                yield CompletionStreamEvent::ProviderRetry {
-                                    provider_id: model_ref.provider_id.clone(),
-                                    model: model_ref.model_id.clone(),
-                                    message: agena_failure::diagnostic::format_error_chain(&err),
-                                    retry_index,
-                                    attempt: replay_retry_index + 1,
-                                    max_retries: replay_policy.max_retries_after_output,
-                                    delay_ms: delay.as_millis() as u64,
-                                };
-                                tokio::time::sleep(delay).await;
-                                retry_pending = true;
-                                retry_index += 1;
-                                replay_retry_index += 1;
-                                should_restart_stream = true;
-                                break;
-                            }
-
-                            tracing::error!(
-                                provider_id = provider_id.as_str(),
-                                operation = "complete_stream",
-                                attempt,
-                                retries = retry_index,
-                                stage = if emitted_event_in_attempt { "after_output" } else { "before_first_event" },
-                                latency_ms = elapsed_ms(attempt_started_at),
-                                status = "failed",
-                                retry_reason = reason,
-                                replay_restarts = replay_retry_index,
-                                error = %err,
-                                "provider stream failed"
-                            );
-
-                            breaker_record_failure(&breaker, &provider_id);
-                            Err(err)?;
+                        if is_empty_delta(&event) {
+                            continue;
                         }
-                    }
-                }
+                        buffering_tools |= !tool_drafts && is_tool_event(&event);
+                        if buffering_tools {
+                            turn_budget.charge(stream_event_bytes(&event), 1)
+                                .map_err(|error| utils::json_stream_error(provider_id, error))?;
+                            tool_buffer.push(event);
+                            continue;
+                        }
+                        if completion_stream_event_is_content(&event) {
+                            content_this_attempt = true;
+                            had_visible_output = true;
+                            if can_record_replay {
+                                if history_budget.charge(stream_event_bytes(&event), 1).is_ok() {
+                                    history.push(event.clone());
+                                } else {
+                                    can_record_replay = false;
+                                    history.clear();
+                                }
+                            }
+                        }
+                        yield event;
+                    },
+                };
 
-                if should_restart_for_protocol_repair {
-                    continue;
-                }
-
-                if replay_mode {
-                    let err = ProviderError::Provider(
-                        "provider stream replay ended before replay prefix alignment completed"
-                            .to_owned(),
-                    );
-                    tracing::error!(
-                        provider_id = provider_id.as_str(),
-                        operation = "complete_stream",
-                        attempt,
-                        retries = retry_index,
-                        stage = "replay_prefix",
-                        latency_ms = elapsed_ms(attempt_started_at),
-                        status = "failed",
-                        retry_reason = "replay_prefix_incomplete",
-                        replayed_events = replayed_events_in_attempt,
-                        expected_events = emitted_history.len() as u64,
-                        "provider stream replay ended before matching emitted prefix"
-                    );
-                    Err(err)?;
-                }
-
-                if should_restart_stream {
-                    continue;
-                }
-
-                if !terminal_event_in_attempt {
-                    Err(ProviderError::Provider(format!(
-                        "provider `{provider_id}` stream ended without a Completed event"
-                    )))?;
-                }
-
-                // A completed attempt that produced no content at all (no
-                // text, no reasoning, no tool call) is an empty response.
-                // Providers (including official endpoints) transiently
-                // return empty completions; resample within the request
-                // retry budget before surfacing the empty result (mirrors
-                // grok's retryable EmptyResponse classification). Nothing
-                // was emitted, so the restart is safe for every provider
-                // and the replay history is reset to avoid treating the
-                // previous attempt's Completed event as a replay prefix.
-                if !emitted_content_in_attempt && retry_index < retry_policy.max_retries {
-                    let delay = retry_policy.delay_for_retry(retry_index);
-                    tracing::warn!(
-                        provider_id = provider_id.as_str(),
-                        operation = "complete_stream",
-                        attempt,
-                        retries = retry_index,
-                        stage = "empty_response",
-                        max_retries = retry_policy.max_retries,
-                        latency_ms = elapsed_ms(attempt_started_at),
-                        status = "retry_scheduled",
-                        retry_reason = "empty_response",
-                        delay_ms = delay.as_millis() as u64,
-                        "provider stream completed with no content; retrying empty response"
-                    );
+                let can_replay = had_visible_output && can_record_replay
+                    && replay_retries < replay_policy.max_retries_after_output;
+                if (!had_visible_output || can_replay) && permit.allows_retry()
+                    && let Some(delay) = retry_policy.retry_delay(retry_index, &error, deadline)
+                {
+                    let diagnostic = utils::provider_error_diagnostic(&error);
+                    let (event_attempt, max_retries) = if can_replay {
+                        replay_retries += 1;
+                        (replay_retries, replay_policy.max_retries_after_output)
+                    } else {
+                        (attempt, retry_policy.max_retries)
+                    };
+                    tracing::warn!(provider_id, model_id = %model.model_id, attempt, retry_index, can_replay,
+                        reason = retry_reason(&error), delay_ms = delay.as_millis() as u64, diagnostic,
+                        "provider stream retry scheduled");
                     yield CompletionStreamEvent::ProviderRetry {
-                        provider_id: model_ref.provider_id.clone(),
-                        model: model_ref.model_id.clone(),
-                        message: "provider stream returned an empty response; retrying".to_owned(),
-                        retry_index,
-                        attempt,
-                        max_retries: retry_policy.max_retries,
+                        provider_id: model.provider_id.clone(),
+                        model: model.model_id.clone(),
+                        message: diagnostic,
+                        retry_index, attempt: event_attempt, max_retries,
                         delay_ms: delay.as_millis() as u64,
                     };
                     tokio::time::sleep(delay).await;
-                    retry_pending = true;
-                    retry_index += 1;
-                    emitted_history.clear();
-                    replay_buffer_exhausted = false;
-                    if !has_nudged_empty_response {
-                        append_empty_response_nudge(&mut request);
-                        has_nudged_empty_response = true;
+                    if permit.allows_retry() && fits_deadline(Duration::ZERO, deadline) {
+                        retry_index += 1;
+                        continue;
                     }
-                    continue;
                 }
 
-                if !emitted_content_in_attempt {
-                    // The full empty-response budget was consumed: the request
-                    // completed but produced nothing usable, so record it as a
-                    // request failure for the circuit breaker too.
-                    breaker_record_failure(&breaker, &provider_id);
-                } else {
-                    breaker_record_success(&breaker, &provider_id);
-                }
-
-                tracing::info!(
-                    provider_id = provider_id.as_str(),
-                    operation = "complete_stream",
-                    attempt,
-                    retries = retry_index,
-                    replay_restarts = replay_retry_index,
-                    latency_ms = elapsed_ms(attempt_started_at),
-                    status = "completed",
-                    emitted_events = emitted_events_in_attempt,
-                    replayed_events = replayed_events_in_attempt,
-                    "provider stream attempt completed"
-                );
-
-                break;
+                tracing::warn!(provider_id, model_id = %model.model_id, attempt, retry_index,
+                    reason = retry_reason(&error), diagnostic = %utils::provider_error_diagnostic(&error),
+                    "provider stream failed");
+                permit.finish(Some(&error));
+                Err(error)?;
+                return;
             }
         };
 
@@ -2005,6 +1422,7 @@ mod tool_input_boundary_tests {
                 id: Some("call-1".to_owned()),
                 name: Some("tools_call".to_owned()),
                 arguments_json: snapshot.to_owned(),
+                authoritative: false,
             };
             validate_stream_tool_api_event("test", &event, &declared, &mut calls).unwrap();
         }

@@ -190,11 +190,10 @@ impl GeminiInteractionsAdapter {
         model_id: &str,
     ) -> ProviderError {
         let status = response.status();
-        let retry_after = response
-            .headers()
+        let headers = response.headers().clone();
+        let retry_after = headers
             .get(reqwest::header::RETRY_AFTER)
-            .and_then(|value| value.to_str().ok())
-            .map(ToOwned::to_owned);
+            .and_then(|value| value.to_str().ok());
         let body = utils::response_text_bounded(
             response,
             utils::MAX_PROVIDER_ERROR_RESPONSE_BYTES,
@@ -204,16 +203,20 @@ impl GeminiInteractionsAdapter {
         .unwrap_or_default();
         let classified = classify_google_interactions_error(
             status.as_u16(),
-            retry_after.as_deref(),
+            retry_after,
             body.as_str(),
             model_id,
         );
+        let retry_hints =
+            utils::classify_http_response_error(&self.provider_id, status, &headers, &body);
         ProviderError::HttpStatus {
             provider: self.provider_id.clone(),
             status,
             body: classified.message,
             kind: classified.kind,
             retryable: classified.retryable,
+            retry_after: retry_hints.retry_after(),
+            should_retry: retry_hints.should_retry(),
         }
     }
 }

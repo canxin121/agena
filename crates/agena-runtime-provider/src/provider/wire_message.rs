@@ -7,6 +7,7 @@
 //! references while adapters encode deliverable media for their protocols.
 
 use base64::Engine as _;
+use std::borrow::Cow;
 
 use crate::ProviderError;
 use agena_domain::{AttachmentItem, AttachmentKind, AttachmentSource, Role};
@@ -110,15 +111,15 @@ fn wire_part_from_completion_input(part: CompletionInputPart) -> WirePart {
             function,
             arguments_json,
             status,
-            mut output_json,
+            output_json,
             attachments,
         } => {
             let mut media = Vec::new();
+            let mut notices = Vec::new();
             for attachment in attachments {
                 let item = attachment_item_from_completion_input(attachment);
                 if let Some(reference) = local_resource_reference_text(&item) {
-                    output_json.push('\n');
-                    output_json.push_str(&reference);
+                    notices.push(reference);
                 } else if !matches!(item.source, AttachmentSource::LocalPath { .. }) {
                     media.push(item);
                 }
@@ -128,28 +129,79 @@ fn wire_part_from_completion_input(part: CompletionInputPart) -> WirePart {
                 function,
                 arguments_json,
                 status,
-                output_json,
+                output_json: tool_output_with_attachment_notices(output_json, notices),
                 attachments: media,
             }
         }
     }
 }
 
-/// The domain view of a projected attachment, for callers that must judge a
-/// history attachment against the selected route's rules.
-pub(super) fn attachment_item_for_validation(
-    attachment: &CompletionInputAttachment,
-) -> AttachmentItem {
-    attachment_item_from_completion_input(attachment.clone())
+fn tool_output_with_attachment_notices(output: String, notices: Vec<String>) -> String {
+    if notices.is_empty() {
+        return output;
+    }
+    use serde_json::Value;
+    let mut value = serde_json::from_str(&output).unwrap_or(Value::String(output));
+    if let Value::Object(fields) = &mut value
+        && !fields.contains_key("attachment_notices")
+    {
+        fields.insert("attachment_notices".to_owned(), serde_json::json!(notices));
+    } else {
+        value = serde_json::json!({ "output": value, "attachment_notices": notices });
+    }
+    value.to_string()
 }
 
-/// Rewrite one history attachment whose bytes this route cannot deliver into an
-/// explicit unavailable notice. The attachment keeps its kind, MIME and display
-/// metadata; the projection turns it into text instead of media.
-pub(super) fn degrade_completion_input_attachment(
+/// Temporarily move the owned media bytes into the existing validation port.
+pub(super) fn take_attachment_for_validation(
     attachment: &mut CompletionInputAttachment,
-    reason: &str,
+) -> AttachmentItem {
+    let source = std::mem::replace(
+        &mut attachment.source,
+        CompletionInputAttachmentSource::Unavailable {
+            reason: String::new(),
+        },
+    );
+    attachment_item_from_completion_input(CompletionInputAttachment {
+        source,
+        kind: attachment.kind,
+        mime: attachment.mime.clone(),
+        filename: attachment.filename.clone(),
+        title: attachment.title.clone(),
+        size_bytes: attachment.size_bytes,
+        sha256: attachment.sha256.clone(),
+        width: attachment.width,
+        height: attachment.height,
+        duration_ms: attachment.duration_ms,
+        page_count: attachment.page_count,
+    })
+}
+
+pub(super) fn restore_validated_attachment(
+    attachment: &mut CompletionInputAttachment,
+    item: AttachmentItem,
 ) {
+    attachment.source = match item.source {
+        AttachmentSource::Url { url } => CompletionInputAttachmentSource::Url { url },
+        AttachmentSource::DataUrl { url } => CompletionInputAttachmentSource::DataUrl { url },
+        AttachmentSource::Base64 { data } => CompletionInputAttachmentSource::Base64 { data },
+        AttachmentSource::ProviderData { route, data } => {
+            CompletionInputAttachmentSource::ProviderData { route, data }
+        }
+        AttachmentSource::FileId { file_id } => {
+            CompletionInputAttachmentSource::FileId { id: file_id }
+        }
+        AttachmentSource::LocalPath { path } => CompletionInputAttachmentSource::LocalPath { path },
+        AttachmentSource::Unavailable { reason } => {
+            CompletionInputAttachmentSource::Unavailable { reason }
+        }
+    };
+    attachment.size_bytes = item.size_bytes;
+    attachment.sha256 = item.sha256;
+}
+
+#[cfg(test)]
+fn degrade_completion_input_attachment(attachment: &mut CompletionInputAttachment, reason: &str) {
     if matches!(
         attachment.source,
         CompletionInputAttachmentSource::Unavailable { .. }
@@ -172,7 +224,7 @@ fn attachment_item_from_completion_input(attachment: CompletionInputAttachment) 
             CompletionInputAttachmentKind::Pdf => AttachmentKind::Pdf,
             CompletionInputAttachmentKind::File => AttachmentKind::File,
         },
-        mime: attachment.mime,
+        mime: normalized_mime(&attachment.mime).into_owned(),
         source: match attachment.source {
             CompletionInputAttachmentSource::Url { url } => AttachmentSource::Url { url },
             CompletionInputAttachmentSource::DataUrl { url } => AttachmentSource::DataUrl { url },
@@ -450,75 +502,51 @@ pub fn filename(item: &AttachmentItem) -> Option<&str> {
         .filter(|value| !value.is_empty())
 }
 
-pub fn data_url(item: &AttachmentItem) -> Option<String> {
-    match &item.source {
-        AttachmentSource::DataUrl { url } => {
-            let trimmed = url.trim();
-            (!trimmed.is_empty()).then_some(trimmed.to_owned())
-        }
-        AttachmentSource::Base64 { data } | AttachmentSource::ProviderData { data, .. } => {
-            let mime = item.mime.trim();
-            let data = data.trim();
-            if mime.is_empty() || data.is_empty() {
-                None
-            } else {
-                Some(format!("data:{mime};base64,{data}"))
-            }
-        }
-        AttachmentSource::Url { .. }
-        | AttachmentSource::FileId { .. }
-        | AttachmentSource::LocalPath { .. }
-        | AttachmentSource::Unavailable { .. } => None,
+pub fn normalized_mime(mime: &str) -> Cow<'_, str> {
+    let mime = mime.trim();
+    if mime.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        Cow::Owned(mime.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(mime)
     }
+}
+
+pub fn data_url(item: &AttachmentItem) -> Option<String> {
+    let (mime, data) = base64_with_mime_ref(item)?;
+    Some(format!("data:{mime};base64,{data}"))
 }
 
 pub fn media_url(item: &AttachmentItem) -> Option<String> {
     match &item.source {
-        AttachmentSource::Url { url } | AttachmentSource::DataUrl { url } => {
-            Some(url.trim().to_owned())
-        }
-        AttachmentSource::Base64 { data } | AttachmentSource::ProviderData { data, .. } => {
-            if item.mime.trim().is_empty() || data.trim().is_empty() {
-                None
-            } else {
-                Some(format!("data:{};base64,{}", item.mime.trim(), data.trim()))
-            }
-        }
-        AttachmentSource::FileId { .. }
-        | AttachmentSource::LocalPath { .. }
-        | AttachmentSource::Unavailable { .. } => None,
+        AttachmentSource::Url { url } => Some(url.trim().to_owned()),
+        _ => data_url(item),
     }
 }
 
 pub fn base64_with_mime(item: &AttachmentItem) -> Option<(String, String)> {
-    match &item.source {
+    base64_with_mime_ref(item).map(|(mime, data)| (mime.into_owned(), data.to_owned()))
+}
+
+pub fn base64_with_mime_ref(item: &AttachmentItem) -> Option<(Cow<'_, str>, &str)> {
+    let (mime, data) = match &item.source {
         AttachmentSource::Base64 { data } | AttachmentSource::ProviderData { data, .. } => {
-            let mime = item.mime.trim();
-            let data = data.trim();
-            if mime.is_empty() || data.is_empty() {
-                None
-            } else {
-                Some((mime.to_owned(), data.to_owned()))
-            }
+            (item.mime.as_str(), data.trim())
         }
         AttachmentSource::DataUrl { url } => {
-            let (detected_mime, data) = parse_data_url(url)?;
-            let mime = if detected_mime.trim().is_empty() {
-                item.mime.trim()
-            } else {
-                detected_mime.trim()
-            };
-            if mime.is_empty() || data.is_empty() {
-                None
-            } else {
-                Some((mime.to_owned(), data))
-            }
+            let (embedded, data) = parse_data_url(url)?;
+            (
+                if embedded.is_empty() {
+                    &item.mime
+                } else {
+                    embedded
+                },
+                data,
+            )
         }
-        AttachmentSource::Url { .. }
-        | AttachmentSource::FileId { .. }
-        | AttachmentSource::LocalPath { .. }
-        | AttachmentSource::Unavailable { .. } => None,
-    }
+        _ => return None,
+    };
+    let mime = normalized_mime(mime);
+    (!mime.is_empty() && !data.is_empty()).then_some((mime, data))
 }
 
 /// Whether this attachment's bytes are text that every protocol can carry as
@@ -700,21 +728,17 @@ fn attachment_file_content_value(item: &AttachmentItem) -> Option<serde_json::Va
     }
 }
 
-fn parse_data_url(url: &str) -> Option<(String, String)> {
-    let trimmed = url.trim();
-    let payload = trimmed.strip_prefix("data:")?;
-    let (metadata, encoded) = payload.split_once(',')?;
-    let metadata = metadata.trim();
-    let encoded = encoded.trim();
-    if encoded.is_empty() {
+fn parse_data_url(url: &str) -> Option<(&str, &str)> {
+    let (header, data) = url.trim().split_once(',')?;
+    let (scheme, metadata) = header.split_once(':')?;
+    if !scheme.eq_ignore_ascii_case("data") {
         return None;
     }
-    let mime = metadata
-        .strip_suffix(";base64")
-        .unwrap_or(metadata)
-        .trim()
-        .to_owned();
-    Some((mime, encoded.to_owned()))
+    let (mime, encoding) = metadata.trim().rsplit_once(';')?;
+    if !encoding.eq_ignore_ascii_case("base64") {
+        return None;
+    }
+    Some((mime.trim(), data.trim()))
 }
 
 #[cfg(test)]
@@ -812,7 +836,9 @@ mod protocol_history_tests {
             *status,
             agena_provider::CompletionInputToolResultStatus::Failed
         );
-        assert!(output_json.starts_with(r#"{"error":"failed"}"#));
+        let output: serde_json::Value = serde_json::from_str(output_json).unwrap();
+        assert_eq!(output["error"], "failed");
+        assert_eq!(output["attachment_notices"].as_array().unwrap().len(), 2);
         assert!(output_json.contains("workspace.png"));
         assert!(output_json.contains("its provider route changed"));
         assert!(!output_json.contains("aGk="));

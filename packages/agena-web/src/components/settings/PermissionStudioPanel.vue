@@ -12,6 +12,7 @@ import {
   RiGlobalLine,
   RiListSettingsLine,
   RiLockLine,
+  RiPlugLine,
   RiRefreshLine,
   RiResetLeftLine,
   RiSave3Line,
@@ -146,11 +147,17 @@ const sections = computed(() => [
       st('All terminal tools use the same command rules. If several patterns match, the last one wins.'),
     ].join(' '),
   },
+  {
+    id: 'plugins' as const,
+    label: st('Enabled plugins'),
+    icon: RiPlugLine,
+    help: st('Switch an entire plugin’s tools on or off for this permission configuration.'),
+  },
 ])
 const chat = useChatStoreUnscoped()
 const toasts = useToastsStore()
 
-type PermissionDomainFilter = 'all' | 'filesystem' | 'network' | 'tools' | 'safeguards'
+type PermissionDomainFilter = 'all' | 'filesystem' | 'network' | 'tools' | 'plugins' | 'safeguards'
 const activeDomain = ref<PermissionDomainFilter>('all')
 const approvalModelDestination = computed(() => approvalModelSettingsDestination(selectedSource.value, route.query))
 const rulesPanel = ref<{ refresh: () => Promise<void>; busy?: boolean } | null>(null)
@@ -756,6 +763,27 @@ const ruleGroups = computed(() =>
     selectedKeys: selectedRuleKeysByKind.value[group.kind],
   })),
 )
+const inheritedPluginPermissions = computed(
+  () => cleanResolvedPermission.value?.plugins ?? inheritedPermission.value?.plugins,
+)
+const pluginPermissionSummary = computed(() => {
+  const inherited = inheritedPluginPermissions.value ?? {}
+  const local = config.value.plugins ?? {}
+  const ids = new Set([
+    ...installedPlugins.value.map((plugin) => plugin.plugin_id),
+    ...Object.keys(inherited),
+    ...Object.keys(local),
+  ])
+  let disabled = 0
+  let configured = 0
+  for (const id of ids) {
+    const overridden = Object.hasOwn(local, id)
+    const enabled = overridden ? local[id] : (inherited[id] ?? true)
+    if (!enabled) disabled += 1
+    if (!enabled || overridden) configured += 1
+  }
+  return { total: ids.size, disabled, configured }
+})
 const domainColumns = computed(() => {
   const domains = sections.value.map((section) => ({
     ...section,
@@ -765,18 +793,25 @@ const domainColumns = computed(() => {
     return [{ id: activeDomain.value, domains: domains.filter((domain) => domain.id === activeDomain.value) }]
   }
   return [
-    { id: 'resources', domains: domains.filter((domain) => domain.id !== 'tools') },
-    { id: 'tools', domains: domains.filter((domain) => domain.id === 'tools') },
+    { id: 'resources', domains: domains.filter((domain) => domain.id === 'filesystem' || domain.id === 'network') },
+    { id: 'tools', domains: domains.filter((domain) => domain.id === 'tools' || domain.id === 'plugins') },
   ]
 })
 const domainFilterOptions = computed<Array<{ id: PermissionDomainFilter; label: string; count?: number }>>(() => [
-  { id: 'all', label: st('All domains'), count: ruleGroups.value.reduce((sum, g) => sum + g.rows.length, 0) },
+  {
+    id: 'all',
+    label: st('All domains'),
+    count: ruleGroups.value.reduce((sum, group) => sum + group.rows.length, pluginPermissionSummary.value.configured),
+  },
   ...sections.value.map((section) => ({
     id: section.id,
     label: section.label,
-    count: ruleGroups.value
-      .filter((group) => group.section === section.id)
-      .reduce((sum, group) => sum + group.rows.length, 0),
+    count:
+      section.id === 'plugins'
+        ? pluginPermissionSummary.value.configured
+        : ruleGroups.value
+            .filter((group) => group.section === section.id)
+            .reduce((sum, group) => sum + group.rows.length, 0),
   })),
   ...(!profileEditor.value ? [{ id: 'safeguards' as const, label: st('Sandbox & saved approvals') }] : []),
 ])
@@ -2338,7 +2373,7 @@ onBeforeUnmount(() => {
                   {{ domain.label }}
                 </a>
               </h2>
-              <nav class="permission-rule-navigation" :aria-label="$st('Access rules')">
+              <nav v-if="domain.groups.length" class="permission-rule-navigation" :aria-label="$st('Access rules')">
                 <a
                   v-for="group in domain.groups"
                   :key="group.kind"
@@ -2349,9 +2384,17 @@ onBeforeUnmount(() => {
                   {{ group.label }}<span class="tabular-nums">{{ group.rows.length }}</span>
                 </a>
               </nav>
+              <div v-else-if="domain.id === 'plugins'" class="permission-rule-navigation">
+                <span class="permission-plugin-stat">
+                  {{ $st('Plugins') }}<span class="tabular-nums">{{ pluginPermissionSummary.total }}</span>
+                </span>
+                <span v-if="pluginPermissionSummary.disabled" class="permission-plugin-stat is-disabled">
+                  {{ $st('Disabled') }}<span class="tabular-nums">{{ pluginPermissionSummary.disabled }}</span>
+                </span>
+              </div>
               <PermissionHelp class="permission-domain-help" :text="domain.help" />
             </header>
-            <div class="permission-domain-defaults">
+            <div v-if="domain.id !== 'plugins'" class="permission-domain-defaults">
               <template v-if="domain.id === 'filesystem'">
                 <PermissionPolicyRow
                   :scope="selectedSource"
@@ -2436,16 +2479,6 @@ onBeforeUnmount(() => {
                 </p>
               </template>
               <template v-else-if="domain.id === 'tools'">
-                <PluginPermissionEditor
-                  :plugins="installedPlugins"
-                  :local="config.plugins"
-                  :inherited="cleanResolvedPermission?.plugins ?? inheritedPermission?.plugins"
-                  :editable="canEdit"
-                  :disabled="formDisabled"
-                  :load-failed="pluginCatalogUnavailable"
-                  @change="setPluginPermission"
-                  @retry="load"
-                />
                 <PermissionPolicyRow
                   :scope="selectedSource"
                   :label="$st('Default tool mode')"
@@ -2508,7 +2541,7 @@ onBeforeUnmount(() => {
                 </div>
               </template>
             </div>
-            <div class="permission-domain-rules">
+            <div v-if="domain.groups.length" class="permission-domain-rules">
               <PermissionRuleTable
                 v-for="group in domain.groups"
                 :id="ruleGroupHash(group.kind).slice(1)"
@@ -2842,6 +2875,20 @@ onBeforeUnmount(() => {
                 </template>
               </PermissionRuleTable>
             </div>
+            <PluginPermissionEditor
+              v-else-if="domain.id === 'plugins'"
+              :plugins="installedPlugins"
+              :local="config.plugins"
+              :inherited="inheritedPluginPermissions"
+              :scope="selectedSource"
+              :inherited-source="inheritedSourceLabel"
+              :expanded="activeDomain === 'plugins'"
+              :editable="canEdit"
+              :disabled="formDisabled"
+              :load-failed="pluginCatalogUnavailable"
+              @change="setPluginPermission"
+              @retry="load"
+            />
             <div v-if="domain.id === 'network' && !profileEditor" class="permission-domain-extras">
               <details class="permission-details">
                 <summary class="permission-summary">
@@ -3046,9 +3093,8 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   gap: 0.125rem;
 }
-.permission-rule-navigation a {
-  @apply rounded-md px-1.5 text-muted-foreground hover:bg-muted/55 hover:text-foreground
-    focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring;
+.permission-rule-navigation :is(a, .permission-plugin-stat) {
+  @apply rounded-md px-1.5 text-muted-foreground;
   display: inline-flex;
   align-items: center;
   gap: 0.3125rem;
@@ -3056,8 +3102,14 @@ onBeforeUnmount(() => {
   font-size: 0.75rem;
   line-height: 1.25;
 }
-.permission-rule-navigation span {
+.permission-rule-navigation a {
+  @apply hover:bg-muted/55 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring;
+}
+.permission-rule-navigation :is(a, .permission-plugin-stat) > span {
   @apply font-medium text-foreground;
+}
+.permission-rule-navigation .permission-plugin-stat.is-disabled > span {
+  @apply text-destructive;
 }
 .permission-domain-defaults {
   padding: 0.1875rem 0.75rem;

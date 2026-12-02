@@ -59,10 +59,89 @@ function nodes(root: any, expandSlots = true): any[] {
   ]
 }
 function renderPanel(editor: Awaited<ReturnType<typeof createPermissionEditor>>) {
-  const setup = { ...vue.proxyRefs(editor.panel) } as Record<string, any>
+  const setup = { ...editor.panel } as Record<string, any>
   for (const key of Object.keys(setup)) if (key.startsWith('Ri') && setup[key] === undefined) setup[key] = { name: key }
-  return panelTemplate({ $st: (key: string) => key }, [], editor.props, setup, {}, {})
+  return panelTemplate({ $st: (key: string) => key }, [], editor.props, vue.proxyRefs(setup), {}, {})
 }
+
+test.each(['workspace', 'profile'] as const)(
+  '%s renders and filters a standalone Enabled plugins domain',
+  async (scope) => {
+    const profileDraft = scope === 'profile'
+    const editor = await createPermissionEditor(
+      { tools: { names: { 'agena.fs.read': 'allow' } }, plugins: { 'shared.override': true, 'local.disabled': false } },
+      {
+        network: { version: 2, default: 'allow' },
+        plugins: { 'shared.override': false, 'inherited.disabled': false, 'inherited.enabled': true },
+      },
+      {
+        scope: 'workspace',
+        profileDraft,
+        plugins: [
+          { plugin_id: 'installed.default', kind: 'static', state: 'running' },
+          { plugin_id: 'shared.override', kind: 'static', state: 'running' },
+        ],
+      },
+    )
+    const pluginEditor = editor.panel.PluginPermissionEditor
+    const render = () => nodes(renderPanel(editor), false)
+    const tree = render()
+    const sections = tree.filter((node) => node.props?.['data-permission-section'])
+    expect(sections.map((node) => node.props['data-permission-section'])).toEqual([
+      'filesystem',
+      'network',
+      'tools',
+      'plugins',
+    ])
+    const tools = nodes(sections[2], false)
+    const plugins = nodes(sections[3], false)
+    expect(tools.some((node) => node.type === pluginEditor)).toBe(false)
+    expect(plugins.some((node) => node.type === 'nav' || node.type === editor.panel.PermissionPolicyRow)).toBe(false)
+    const heading = plugins.find((node) => node.type === 'header')
+    expect(nodes(heading, false).find((node) => node.type === 'a').props.href).toBe(
+      profileDraft ? '#permission-studio-test-plugins' : '#permission-plugins',
+    )
+    expect(
+      nodes(heading, false)
+        .filter((node) => node.props?.class === 'tabular-nums')
+        .map((node) => node.children),
+    ).toEqual(['5', '2'])
+    expect(plugins.find((node) => node.type === pluginEditor).props).toMatchObject({
+      scope,
+      'inherited-source': profileDraft ? 'Parent configuration' : 'Global layer',
+      expanded: false,
+      editable: true,
+    })
+    const tabs = tree.filter((node) => node.props?.role === 'tab')
+    expect(
+      tabs.map((tab) =>
+        nodes(tab, false)
+          .filter((node) => node.type === 'span')
+          .map((node) => node.children),
+      ),
+    ).toEqual([
+      ['All domains', '4'],
+      ['File access'],
+      ['Network access'],
+      ['Tool execution & approvals', '1'],
+      ['Enabled plugins', '3'],
+      ...(profileDraft ? [] : [['Sandbox & saved approvals']]),
+    ])
+
+    tabs[4].props.onClick()
+    const selected = render()
+    expect(
+      selected
+        .filter((node) => node.props?.['data-permission-section'])
+        .map((node) => node.props['data-permission-section']),
+    ).toEqual(['plugins'])
+    expect(selected.filter((node) => node.props?.role === 'tab' && node.props['aria-selected'])).toHaveLength(1)
+    const expandedEditor = selected.find((node) => node.type === pluginEditor)
+    expect(expandedEditor.props.expanded).toBe(true)
+    expandedEditor.props.onChange('installed.default', false)
+    expect(editor.panel.pluginPermissionSummary.value).toEqual({ total: 5, disabled: 3, configured: 4 })
+  },
+)
 
 describe('inherited permissions are visible and read-only', () => {
   for (const scope of ['workspace', 'session'] as const) {

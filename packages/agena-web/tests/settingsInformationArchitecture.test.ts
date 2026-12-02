@@ -154,6 +154,20 @@ describe('task-based settings navigation', () => {
     }
   })
 
+  test.each(['enabled plugins', 'plugin access', 'plugins', '插件启用', '插件访问', '插件权限'])(
+    'searching for %s opens Enabled plugins',
+    (query) => {
+      const groups = buildSettingsSidebarGroups({
+        query,
+        tabs: categories,
+        activeTab: 'interface',
+        activeView: 'web-appearance',
+      })
+      const row = groups.flatMap((group) => group.items).find((item) => item.key === 'security/access')
+      expect(row).toMatchObject({ section: 'permissions', view: 'access', hash: '#permission-plugins' })
+    },
+  )
+
   test('default profile searches lead to Agent profiles', () => {
     for (const query of ['default profile', 'default_subagent_profile', '默认Profile', '默认档案', '子 Agent']) {
       const rows = buildSettingsSidebarGroups({

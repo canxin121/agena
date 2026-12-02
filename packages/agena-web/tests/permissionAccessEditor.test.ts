@@ -96,7 +96,7 @@ describe('unified access permission editor', () => {
   })
 
   test.each(['global', 'workspace', 'session'] as const)(
-    'saves all three domains in one %s mutation',
+    'saves all four permission domains together in one %s mutation',
     async (scope) => {
       const { panel, writes } = await createPermissionEditor(
         { tools: { names: { 'agena.fs.read': 'allow' } } },
@@ -209,10 +209,14 @@ describe('unified access permission editor', () => {
     editor.panel.setPathSource('external', 'local')
     editor.panel.setPathDefault('external', 'deny')
     editor.setConfirmation(false)
-    for (const view of ['access', 'filesystem', 'network', 'tools', 'sandbox', 'safeguards', 'saved-rules'])
+    for (const view of ['access', 'filesystem', 'network', 'tools', 'plugins', 'sandbox', 'safeguards', 'saved-rules'])
       expect(await editor.navigate(view)).toBe(true)
     editor.panel.selectSection('network')
     expect(editor.route.hash).toBe('#permission-network')
+    editor.panel.activeDomain.value = 'tools'
+    editor.panel.selectSection('plugins')
+    expect(editor.route.hash).toBe('#permission-plugins')
+    expect(editor.panel.activeDomain.value).toBe('plugins')
     expect(editor.route.query.scope).toBe('global')
     expect(editor.panel.config.value.path?.external).toBe('deny')
     expect(editor.confirmations).toHaveLength(0)

@@ -1,5 +1,12 @@
 export const PERMISSION_ACCESS_VIEW = 'access'
-export const PERMISSION_ACCESS_SECTIONS = ['filesystem', 'network', 'tools', 'sandbox', 'saved-rules'] as const
+export const PERMISSION_ACCESS_SECTIONS = [
+  'filesystem',
+  'network',
+  'tools',
+  'plugins',
+  'sandbox',
+  'saved-rules',
+] as const
 export type PermissionAccessSection = (typeof PERMISSION_ACCESS_SECTIONS)[number]
 
 export function permissionWorkspaceTarget(value: unknown): string {

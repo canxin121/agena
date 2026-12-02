@@ -52,22 +52,24 @@ test('sandbox and saved approval links resolve inside unified access with editab
   ).toEqual({ view: 'access', scope: 'workspace' })
 })
 
-test('access is the default editor and old permission pages resolve with editable scopes first', () => {
+test('access is the default editor and permission sections resolve with editable scopes first', () => {
   const pages = buildSettingsSubpages('permissions')
   const ids = pages.map((page) => page.id)
   expect(ids).toEqual(['access', 'profiles', 'assignments'])
   expect(SETTINGS_DEFAULT_SUBPAGE.permissions).toBe('access')
-  for (const oldView of ['filesystem', 'network', 'tools', 'sandbox', 'saved-rules', 'overview']) {
-    expect(resolveSettingsSubpage(oldView, '', pages, 'access')).toBe('access')
-    expect(resolveSettingsSubpage('', oldView, pages, 'access')).toBe('access')
-    expect(buildSettingsScopes('permissions', oldView).map((scope) => scope.id)).toEqual([
+  for (const view of ['filesystem', 'network', 'tools', 'plugins', 'sandbox', 'saved-rules', 'overview']) {
+    expect(resolveSettingsSubpage(view, '', pages, 'access')).toBe('access')
+    expect(resolveSettingsSubpage('', view, pages, 'access')).toBe('access')
+    expect(buildSettingsScopes('permissions', view).map((scope) => scope.id)).toEqual([
       'global',
       'workspace',
       'session',
       'effective',
     ])
-    expect(permissionSectionFromHash(permissionAccessHash(oldView))).toBe(oldView === 'overview' ? undefined : oldView)
+    expect(permissionSectionFromHash(permissionAccessHash(view))).toBe(view === 'overview' ? undefined : view)
   }
+  expect(permissionAccessHash('plugins')).toBe('#permission-plugins')
+  expect(permissionSectionFromHash('#permission-plugins')).toBe('plugins')
   expect(
     settingsQueryForDestination({ section: 'permissions', view: 'access', scope: 'session' }, 'permissions', {
       sessionId: '999',

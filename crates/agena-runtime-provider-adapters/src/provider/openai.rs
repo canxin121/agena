@@ -47,6 +47,7 @@ use self::openai_models::*;
 use self::openai_provider_native_tools::*;
 use self::openai_response_types::*;
 use self::openai_wire::*;
+use agena_provider::ProviderClientIdentityProfile;
 
 // Re-export the tool-stream helpers so sibling adapters (e.g. amazon-bedrock's
 // chat-compat path) can route tool deltas through the shared accumulator.
@@ -64,6 +65,7 @@ const CHAT_COMPLETIONS_ADAPTER_KIND: &str = "openai_chat_completions";
 /// Transport for OpenAI-compatible providers.
 pub struct OpenAiTransport {
     client_identity: crate::ProviderClientIdentity,
+    client_identity_profile: ProviderClientIdentityProfile,
     id: String,
     client: reqwest::Client,
     api_key: ManagedCredential,
@@ -95,6 +97,7 @@ pub struct OpenAiChatCompletionsAdapter {
 #[derive(Clone)]
 struct OpenAiTransportOptions {
     client_identity: crate::ProviderClientIdentity,
+    client_identity_profile: ProviderClientIdentityProfile,
     backend: OpenAiResponsesBackend,
     auth_data: Option<Arc<Mutex<AuthData>>>,
     profile: OpenAiProfile,
@@ -110,6 +113,7 @@ struct OpenAiTransportOptions {
 /// Options of the OpenAI Responses adapter.
 pub struct OpenAiResponsesAdapterOptions {
     pub client_identity: crate::ProviderClientIdentity,
+    pub client_identity_profile: ProviderClientIdentityProfile,
     pub backend: OpenAiResponsesBackend,
     pub auth_data: Option<Arc<Mutex<AuthData>>>,
     pub profile: OpenAiProfile,
@@ -125,6 +129,7 @@ impl Default for OpenAiResponsesAdapterOptions {
     fn default() -> Self {
         Self {
             client_identity: Default::default(),
+            client_identity_profile: ProviderClientIdentityProfile::Agena,
             backend: OpenAiResponsesBackend::Api,
             auth_data: None,
             profile: OpenAiProfile::Standard,
@@ -142,6 +147,7 @@ impl Default for OpenAiResponsesAdapterOptions {
 /// Options of the OpenAI Chat Completions adapter.
 pub struct OpenAiChatCompletionsAdapterOptions {
     pub client_identity: crate::ProviderClientIdentity,
+    pub client_identity_profile: ProviderClientIdentityProfile,
     pub auth_data: Option<Arc<Mutex<AuthData>>>,
     pub profile: OpenAiProfile,
     pub models_url: Option<String>,
@@ -156,6 +162,7 @@ impl Default for OpenAiChatCompletionsAdapterOptions {
     fn default() -> Self {
         Self {
             client_identity: Default::default(),
+            client_identity_profile: ProviderClientIdentityProfile::Agena,
             auth_data: None,
             profile: OpenAiProfile::Standard,
             models_url: None,
@@ -560,6 +567,153 @@ impl<'a> RequestHeaderContext<'a> {
 
     fn initiator_header(&self) -> &str {
         self.initiator.unwrap_or("agent")
+    }
+}
+
+#[cfg(test)]
+mod client_identity_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn encrypted_reasoning_and_codex_identity_are_independent() {
+        let metadata = serde_json::from_value(json!({
+            "installation_id": "installation",
+            "session_id": "session",
+            "thread_id": "thread",
+            "turn_id": "turn",
+            "window_id": "window",
+            "parent_thread_id": "parent"
+        }))
+        .unwrap();
+        let context = RequestHeaderContext {
+            responses_api_metadata: Some(&metadata),
+            ..Default::default()
+        };
+        let fallback_context = RequestHeaderContext {
+            prompt_cache_key: Some("cache"),
+            prompt_window_generation: Some(2),
+            ..Default::default()
+        };
+        let auth_data = Arc::new(Mutex::new(
+            serde_json::from_value(json!({
+                "type": "oauth",
+                "refresh": "fixture-refresh",
+                "access": "fixture-access",
+                "expires_at_ms": 0,
+                "account_id": "test-account",
+                "chatgpt_account_is_fedramp": true
+            }))
+            .unwrap(),
+        ));
+
+        for (base, backend, profile, identity, supports_encrypted, uses_codex) in [
+            (
+                "https://api.openai.com/v1",
+                OpenAiResponsesBackend::Api,
+                OpenAiProfile::Standard,
+                ProviderClientIdentityProfile::Agena,
+                true,
+                false,
+            ),
+            (
+                "https://compatible.example.test/v1",
+                OpenAiResponsesBackend::Api,
+                OpenAiProfile::Standard,
+                ProviderClientIdentityProfile::Codex,
+                false,
+                true,
+            ),
+            (
+                "https://chatgpt.com/backend-api/codex",
+                OpenAiResponsesBackend::ChatgptCodex,
+                OpenAiProfile::Standard,
+                ProviderClientIdentityProfile::Agena,
+                true,
+                true,
+            ),
+            (
+                "https://api.githubcopilot.com",
+                OpenAiResponsesBackend::Api,
+                OpenAiProfile::GithubCopilot,
+                ProviderClientIdentityProfile::Agena,
+                false,
+                false,
+            ),
+        ] {
+            let adapter = OpenAiResponsesAdapter::new_managed_with_options(
+                "openai",
+                reqwest::Client::new(),
+                ManagedCredential::static_value("test key", "key"),
+                base,
+                "gpt-5",
+                OpenAiResponsesAdapterOptions {
+                    backend,
+                    profile,
+                    auth_data: Some(auth_data.clone()),
+                    capability_family: CapabilityFamily::OpenAiCompatible,
+                    client_identity_profile: identity,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                OpenAiTransport::responses_include(
+                    vec![],
+                    None,
+                    adapter.supports_encrypted_reasoning_include()
+                ),
+                supports_encrypted.then(|| vec!["reasoning.encrypted_content".to_owned()]),
+                "{base}",
+            );
+            let headers = adapter.resolved_headers(context);
+            let fallback_headers = adapter.resolved_headers(fallback_context);
+            if uses_codex {
+                assert_eq!(
+                    headers["user-agent"],
+                    adapter.client_identity.codex_user_agent()
+                );
+                assert_eq!(headers["originator"], CHATGPT_CODEX_ORIGINATOR);
+                assert_eq!(headers["session-id"], "session");
+                assert_eq!(headers["x-codex-window-id"], "window");
+                assert_eq!(headers["x-codex-parent-thread-id"], "parent");
+                assert_eq!(fallback_headers["x-codex-window-id"], "cache:2");
+                assert_eq!(
+                    adapter.responses_client_metadata(context),
+                    Some(metadata.client_metadata())
+                );
+            } else {
+                assert_eq!(headers["user-agent"], agena_domain::AGENA_USER_AGENT);
+                for name in [
+                    "originator",
+                    "session-id",
+                    "x-codex-window-id",
+                    "x-codex-turn-metadata",
+                ] {
+                    assert!(!headers.contains_key(name), "{base} sent {name}");
+                }
+                assert!(!fallback_headers.contains_key("x-codex-window-id"));
+                assert_eq!(adapter.responses_client_metadata(context), None);
+            }
+            let models_url = adapter.list_models_endpoint().unwrap();
+            if backend == OpenAiResponsesBackend::ChatgptCodex {
+                assert_eq!(headers["ChatGPT-Account-ID"], "test-account");
+                assert_eq!(headers["X-OpenAI-Fedramp"], "true");
+                assert_eq!(
+                    models_url,
+                    format!(
+                        "{base}/models?client_version={}",
+                        adapter.client_identity.codex_package_version()
+                    )
+                );
+            } else {
+                assert!(!headers.contains_key("ChatGPT-Account-ID"));
+                assert!(!headers.contains_key("X-OpenAI-Fedramp"));
+                assert_eq!(models_url, format!("{base}/models"));
+            }
+            if profile == OpenAiProfile::GithubCopilot {
+                assert_eq!(headers["Openai-Intent"], "conversation-edits");
+            }
+        }
     }
 }
 

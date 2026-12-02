@@ -259,15 +259,31 @@ pub struct ProviderConfiguredRouting {
 /// Complete, presentation-neutral editable configuration for one saved
 /// provider. The value intentionally contains stable auth/credential data
 /// rather than exposing Core's resolved configuration schema to an editor.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderConfiguredEditor {
     pub provider_id: String,
     pub auth: ProviderConfiguredEditorAuth,
     pub request_timeout_secs: u64,
     pub connect_timeout_secs: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub adapter_identities: BTreeMap<String, ProviderConfiguredAdapterIdentity>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Saved client identity settings and the profile resolved for one HTTP route.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderConfiguredAdapterIdentity {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_identity: Option<ProviderClientIdentityProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+    pub effective_client_identity: ProviderClientIdentityProfile,
+    #[serde(default)]
+    pub supported_client_identities: Vec<ProviderClientIdentityProfile>,
+    #[serde(default)]
+    pub has_extra_user_agent_header: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 /// Auth configuration for an editor provider.
 pub enum ProviderConfiguredEditorAuth {
     None,
@@ -324,7 +340,7 @@ impl Default for ProviderProtocolPaths {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 /// Where an API key comes from (inline or environment).
 pub enum ProviderApiKeySource {
     Inline(String),
@@ -384,6 +400,14 @@ pub struct DraftHttpProviderAdapterModelsRequest {
     pub protocol_paths: ProviderProtocolPaths,
     pub api_key: Option<ProviderApiKeySource>,
     pub adapter_ids: Vec<String>,
+}
+
+/// Studio discovery carries the original global provider and staged route edits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderDraftModelListingRequest {
+    pub listing: DraftProviderAdapterModelsRequest,
+    pub source_provider_id: Option<String>,
+    pub adapter_identities: BTreeMap<String, crate::draft::ProviderDraftAdapterIdentityEdit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -475,6 +499,18 @@ pub trait ProviderCatalog: Send + Sync {
     async fn list_draft_adapter_models(
         &self,
         request: DraftProviderAdapterModelsRequest,
+    ) -> Result<ProviderAdapterModelsListing, ProviderCatalogError> {
+        self.list_provider_draft_models(ProviderDraftModelListingRequest {
+            listing: request,
+            source_provider_id: None,
+            adapter_identities: BTreeMap::new(),
+        })
+        .await
+    }
+
+    async fn list_provider_draft_models(
+        &self,
+        request: ProviderDraftModelListingRequest,
     ) -> Result<ProviderAdapterModelsListing, ProviderCatalogError>;
 
     async fn list_saved_adapter_models(

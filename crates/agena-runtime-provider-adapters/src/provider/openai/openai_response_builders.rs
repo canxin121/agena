@@ -162,8 +162,12 @@ impl OpenAiTransport {
     }
 
     pub(super) fn responses_client_metadata(
+        &self,
         context: RequestHeaderContext<'_>,
     ) -> Option<HashMap<String, String>> {
+        if !self.uses_codex_identity() {
+            return None;
+        }
         context
             .responses_api_metadata
             .map(ResponsesApiRequestMetadata::client_metadata)
@@ -787,16 +791,18 @@ impl OpenAiTransport {
         context: RequestHeaderContext<'_>,
     ) -> BTreeMap<String, String> {
         let mut headers = self.extra_headers.clone();
-        utils::ensure_header_case_insensitive(&mut headers, "originator", || {
-            CHATGPT_CODEX_ORIGINATOR.to_owned()
-        });
+        if self.uses_codex_identity() {
+            utils::ensure_header_case_insensitive(&mut headers, "originator", || {
+                CHATGPT_CODEX_ORIGINATOR.to_owned()
+            });
+        }
         utils::ensure_header_case_insensitive(
             &mut headers,
             reqwest::header::USER_AGENT.as_str(),
-            || self.client_identity.codex_user_agent(),
+            || self.default_user_agent(),
         );
 
-        if self.supports_codex_compat_headers()
+        if self.uses_codex_identity()
             && let Some(metadata) = context.responses_api_metadata
         {
             for (key, value) in metadata.session_headers() {
@@ -817,7 +823,7 @@ impl OpenAiTransport {
             }
         }
 
-        if self.supports_codex_compat_headers() {
+        if self.uses_codex_identity() {
             if let Some(metadata) = context.responses_api_metadata {
                 for (key, value) in metadata.compatibility_headers() {
                     utils::insert_header_case_insensitive(&mut headers, key, value);
@@ -828,11 +834,6 @@ impl OpenAiTransport {
         }
 
         if matches!(self.profile, OpenAiProfile::GithubCopilot) {
-            utils::ensure_header_case_insensitive(
-                &mut headers,
-                reqwest::header::USER_AGENT.as_str(),
-                || self.client_identity.codex_user_agent(),
-            );
             utils::ensure_header_case_insensitive(&mut headers, "Openai-Intent", || {
                 "conversation-edits".to_owned()
             });

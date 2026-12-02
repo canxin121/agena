@@ -203,108 +203,83 @@ pub(crate) fn provider_studio_save_result_message(
 
 pub(crate) fn provider_studio_save_error_message(
     i18n: &I18n,
-    error: &agena_provider::draft::ProviderStudioSaveError,
+    error: &ProviderStudioSaveFailure,
 ) -> String {
     match error {
-        agena_provider::draft::ProviderStudioSaveError::Validation(error) => {
-            provider_studio_save_validation_error_message(i18n, error)
+        ProviderStudioSaveFailure::Validation(problem) => {
+            provider_studio_save_validation_message(i18n, problem)
         }
-        agena_provider::draft::ProviderStudioSaveError::ExistingProviderSettingsMustBeObject => {
-            ui_text::t(i18n, "flash-provider-save-error-settings-object")
-        }
-        agena_provider::draft::ProviderStudioSaveError::ProviderAdapterMustBeObject { adapter_id } => i18n
-            .text_args(
-                "flash-provider-save-error-adapter-object",
-                &agena_tui::fl_args!("adapter" => adapter_id.clone()),
-            ),
-        agena_provider::draft::ProviderStudioSaveError::ProviderModelConfigMustBeObject => {
-            ui_text::t(i18n, "flash-provider-save-error-model-object")
-        }
-        agena_provider::draft::ProviderStudioSaveError::ConfiguredProviderAdapterSettingsMustBeObject => {
-            ui_text::t(i18n, "flash-provider-save-error-configured-adapter-object")
-        }
-        agena_provider::draft::ProviderStudioSaveError::ConfiguredProviderAdapterModelsMustBeObject => {
-            ui_text::t(i18n, "flash-provider-save-error-configured-models-object")
-        }
-        agena_provider::draft::ProviderStudioSaveError::Other(problem) => {
-            problem.user.fallback.clone()
-        }
+        ProviderStudioSaveFailure::Other(problem) => problem.user.fallback.clone(),
     }
 }
 
-pub(crate) fn provider_studio_save_validation_error_message(
+pub(crate) fn provider_studio_save_validation_message(
     i18n: &I18n,
-    error: &agena_provider::draft::ProviderStudioSaveValidationError,
+    problem: &ProviderStudioValidationProblem,
 ) -> String {
-    match error {
-        agena_provider::draft::ProviderStudioSaveValidationError::FieldRequired(field) => i18n
-            .text_args(
+    let field = problem.field.as_str();
+    let adapter_id = problem.adapter_id.as_deref();
+    let key = match (problem.code.as_str(), field) {
+        ("field_required", _) => {
+            let field_key = match field {
+                "provider_id" => Some("provider-field-provider-id"),
+                "adapter_id" => Some("provider-field-adapter-id"),
+                "model_id" => Some("provider-field-model-id"),
+                "auth_mode" => Some("provider-field-auth-mode"),
+                "auth_subtype" | "credential_issuer" => Some("provider-field-auth-subtype"),
+                "client_identity" => Some("provider-field-client-identity"),
+                "user_agent" => Some("provider-field-user-agent"),
+                _ => None,
+            };
+            return i18n.text_args(
                 "flash-provider-save-error-required-field",
-                &agena_tui::fl_args!("field" => provider_studio_save_field_label(i18n, field)),
-            ),
-        agena_provider::draft::ProviderStudioSaveValidationError::UnsupportedAdapters {
-            auth_kind,
-            adapters,
-            supported,
-        } => i18n.text_args(
-            "flash-provider-save-error-unsupported-adapters",
-            &agena_tui::fl_args!(
-                "auth" => provider_draft_auth_kind_label(i18n, auth_kind),
-                "adapters" => adapters.join(", "),
-                "supported" => supported.clone(),
-            ),
-        ),
-        agena_provider::draft::ProviderStudioSaveValidationError::ApiBaseUrlRequired => {
-            ui_text::t(i18n, "flash-provider-save-error-api-base-url")
+                &agena_tui::fl_args!("field" => field_key.map_or_else(|| field.to_owned(), |key| i18n.text(key))),
+            );
         }
-        agena_provider::draft::ProviderStudioSaveValidationError::GitlabApiKeyOrEnvRequired => {
-            ui_text::t(i18n, "flash-provider-save-error-gitlab-token")
+        ("unsupported_adapters", "adapter_id") => "flash-provider-save-error-auth-adapters",
+        ("api_base_url_required", "base_url") => "flash-provider-save-error-api-base-url",
+        ("gitlab_api_key_or_env_required", "api_key") => "flash-provider-save-error-gitlab-token",
+        ("credential_base_url_required", "base_url") => "flash-provider-save-error-auth-base-url",
+        ("credential_service_key_env_required", "service_key_env") => {
+            "flash-provider-save-error-auth-service-key-env"
         }
-        agena_provider::draft::ProviderStudioSaveValidationError::CredentialBaseUrlRequired {
-            issuer,
-        } => i18n.text_args(
-            "flash-provider-save-error-credential-base-url",
-            &agena_tui::fl_args!(
-                "issuer" => provider_credential_issuer_label_localized(i18n, *issuer),
-            ),
-        ),
-        agena_provider::draft::ProviderStudioSaveValidationError::CredentialServiceKeyEnvRequired {
-            issuer,
-        } => i18n.text_args(
-            "flash-provider-save-error-credential-service-key-env",
-            &agena_tui::fl_args!(
-                "issuer" => provider_credential_issuer_label_localized(i18n, *issuer),
-            ),
-        ),
-        agena_provider::draft::ProviderStudioSaveValidationError::BedrockKeyPairRequired => {
-            ui_text::t(i18n, "flash-provider-save-error-bedrock-key-pair")
+        ("bedrock_key_pair_required", "access_key_id") => {
+            "flash-provider-save-error-bedrock-key-pair"
         }
+        ("unsupported_adapter_identity", "adapter_id") if adapter_id.is_some() => {
+            "flash-provider-save-error-unsupported-adapter-identity"
+        }
+        ("unsupported_client_identity", "client_identity") if adapter_id.is_some() => {
+            "flash-provider-save-error-unsupported-client-identity"
+        }
+        ("invalid_user_agent", "user_agent") if adapter_id.is_some() => {
+            "flash-provider-save-error-invalid-user-agent"
+        }
+        _ => {
+            return agena_failure::UserPresentation::validated(
+                "tui.provider_studio_validation",
+                &problem.message,
+            )
+            .fallback;
+        }
+    };
+    if let Some(adapter_id) = adapter_id {
+        i18n.text_args(key, &agena_tui::fl_args!("adapter" => adapter_id))
+    } else {
+        i18n.text(key)
     }
 }
 
-pub(crate) fn provider_studio_save_field_label(
+pub(crate) fn provider_client_identity_profile_label(
     i18n: &I18n,
-    field: &agena_provider::draft::ProviderStudioSaveField,
+    profile: ProviderClientIdentityProfile,
 ) -> String {
-    ui_text::t(
-        i18n,
-        match field {
-            agena_provider::draft::ProviderStudioSaveField::ProviderId => {
-                "provider-field-provider-id"
-            }
-            agena_provider::draft::ProviderStudioSaveField::AdapterId => {
-                "provider-field-adapter-id"
-            }
-            agena_provider::draft::ProviderStudioSaveField::ModelId => "provider-field-model-id",
-            agena_provider::draft::ProviderStudioSaveField::AuthMode => "provider-field-auth-mode",
-            agena_provider::draft::ProviderStudioSaveField::AuthSubtype => {
-                "provider-field-auth-subtype"
-            }
-            agena_provider::draft::ProviderStudioSaveField::CredentialIssuer => {
-                "provider-field-auth-subtype"
-            }
-        },
-    )
+    i18n.text(match profile {
+        ProviderClientIdentityProfile::Agena => "provider-client-identity-agena",
+        ProviderClientIdentityProfile::Codex => "provider-client-identity-codex",
+        ProviderClientIdentityProfile::ClaudeCode => "provider-client-identity-claude-code",
+        ProviderClientIdentityProfile::GeminiCli => "provider-client-identity-gemini-cli",
+    })
 }
 
 pub(crate) fn provider_credential_issuer_label_localized(
@@ -535,6 +510,38 @@ pub(crate) fn provider_studio_adapter_list_detail(
     }
 }
 
+pub(crate) fn provider_studio_adapter_identity_display(
+    i18n: &I18n,
+    dialog: &ProviderStudioOverlay,
+    adapter_id: &str,
+) -> Option<String> {
+    let draft = &dialog.draft;
+    let default = provider_studio_adapter_identity_profiles(draft, adapter_id).first()?;
+    let configured = draft.configured_adapter_identities.get(adapter_id);
+    let has_extra_header = configured.is_some_and(|identity| identity.has_extra_user_agent_header);
+    let edit = draft.adapter_identities.get(adapter_id);
+    let custom = has_extra_header
+        || match edit {
+            Some(edit) => matches!(edit, ProviderDraftAdapterIdentityEdit::Custom { .. }),
+            None => configured.is_some_and(|identity| identity.user_agent.is_some()),
+        };
+    let identity = if custom {
+        i18n.text("provider-client-identity-custom-value")
+    } else {
+        match edit {
+            Some(ProviderDraftAdapterIdentityEdit::Preset { profile }) => *profile,
+            None => configured.map_or(*default, |identity| identity.effective_client_identity),
+            _ => *default,
+        }
+        .as_str()
+        .to_owned()
+    };
+    Some(i18n.text_args(
+        "provider-client-identity-row",
+        &agena_tui::fl_args!("identity" => identity),
+    ))
+}
+
 pub(crate) fn provider_studio_live_listing_unavailable_message(
     i18n: &I18n,
     auth_kind: &ProviderDraftAuthKind,
@@ -564,7 +571,82 @@ pub(crate) fn provider_studio_listing_auth_required_message(
         &agena_tui::fl_args!("auth" => provider_draft_auth_kind_label(i18n, auth_kind)),
     )
 }
+use crate::app_backend::ProviderStudioSaveFailure;
+use crate::provider_studio::provider_selection::provider_studio_adapter_identity_profiles;
 use crate::{
     CredentialIssuer, I18n, ProviderDraftAdapterRule, ProviderDraftAuthKind, ProviderModelResource,
     ProviderStudioOverlay, join_inline_segments, provider_studio_adapter_rule, ui_text,
 };
+use agena_provider::ProviderClientIdentityProfile;
+use agena_provider::draft::{ProviderDraftAdapterIdentityEdit, ProviderStudioValidationProblem};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_identity_and_compatibility_messages_resolve_in_every_locale() {
+        let keys = [
+            "settings-client-versions-entry-label",
+            "settings-client-versions-entry-value",
+            "settings-client-versions-entry-detail",
+            "overlay-client-versions-title",
+            "settings-client-versions-section-label",
+            "settings-client-versions-section-summary",
+            "settings-client-versions-section-description",
+            "flash-provider-client-versions-refreshed",
+            "provider-field-client-identity",
+            "provider-field-user-agent",
+            "provider-client-identity-row",
+            "provider-client-identity-default",
+            "provider-client-identity-agena",
+            "provider-client-identity-codex",
+            "provider-client-identity-claude-code",
+            "provider-client-identity-gemini-cli",
+            "provider-client-identity-custom",
+            "provider-client-identity-custom-value",
+            "provider-client-identity-prompt",
+            "provider-client-identity-user-agent-prompt",
+            "provider-client-identity-extra-header",
+            "context-help-tip-provider-client-identity",
+            "overlay-provider-studio-footer",
+            "flash-provider-save-error-unsupported-adapter-identity",
+            "flash-provider-save-error-unsupported-client-identity",
+            "flash-provider-save-error-invalid-user-agent",
+            "flash-provider-save-error-auth-adapters",
+            "flash-provider-save-error-auth-base-url",
+            "flash-provider-save-error-auth-service-key-env",
+        ];
+        let fields = crate::settings_fields()
+            .into_iter()
+            .filter(|field| field.section == crate::SettingsStudioSectionId::ProviderClientVersions)
+            .collect::<Vec<_>>();
+        let args = agena_tui::fl_args!(
+            "adapter" => "openai_responses",
+            "identity" => "agena",
+            "profile" => "Agena",
+            "user_agent" => agena_domain::AGENA_USER_AGENT,
+            "codex" => "1.2.3",
+            "claude" => "4.5.6",
+            "gemini" => "7.8.9",
+        );
+        for &(locale, _) in agena_tui::i18n::SUPPORTED_LOCALES {
+            let i18n = I18n::resolve(Some(locale), None);
+            assert_eq!(i18n.locale_tag(), locale);
+            for key in keys.into_iter().chain(
+                fields
+                    .iter()
+                    .flat_map(|field| [field.label_key, field.description_key]),
+            ) {
+                let text = i18n
+                    .try_text_args_in_locale(key, &args)
+                    .unwrap_or_else(|| panic!("{locale} could not resolve {key}"));
+                assert!(!text.is_empty(), "{locale} has an empty {key}");
+            }
+            let refresh = i18n.text_args("flash-provider-client-versions-refreshed", &args);
+            for version in ["1.2.3", "4.5.6", "7.8.9"] {
+                assert!(refresh.contains(version), "{locale} omits {version}");
+            }
+        }
+    }
+}

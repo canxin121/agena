@@ -629,7 +629,9 @@ impl App {
         dialog.pending_auth_key = None;
         match result {
             Ok(action) => {
-                dialog.draft = action.draft;
+                let mut draft = action.draft;
+                draft.adapter_identities = std::mem::take(&mut dialog.draft.adapter_identities);
+                dialog.draft = draft;
                 self.sync_provider_studio_shape(&mut dialog);
                 self.sync_provider_studio_auth_poll_deadline(&mut dialog, Instant::now(), true);
                 let preferred_detail_field = provider_studio_preferred_detail_field_index(&dialog);
@@ -659,98 +661,126 @@ impl App {
 
     pub(crate) fn handle_provider_studio_saved(
         &mut self,
+        request_id: uuid::Uuid,
         provider_id: String,
         result: std::result::Result<
             agena_provider::draft::ProviderStudioSaveResult,
-            agena_provider::draft::ProviderStudioSaveError,
+            crate::app_backend::ProviderStudioSaveFailure,
         >,
     ) {
-        let Some((host, mut dialog)) = self.take_provider_studio_dialog() else {
-            match result {
-                Ok(message) => {
-                    self.flash_success(provider_studio_save_result_message(&self.i18n, &message))
-                }
-                Err(error) => {
-                    self.flash_error(provider_studio_save_error_message(&self.i18n, &error))
-                }
+        match &result {
+            Ok(message) => {
+                self.flash_success(provider_studio_save_result_message(&self.i18n, message))
             }
+            Err(error) => self.flash_error(provider_studio_save_error_message(&self.i18n, error)),
+        }
+        let suspended_index = self.route_stack.iter().rposition(|route| {
+            matches!(route, Route::ProviderStudio(dialog) if dialog.save_request == Some(request_id))
+        });
+        let pending_dialog = if let Some(index) = suspended_index {
+            let Route::ProviderStudio(dialog) =
+                std::mem::replace(&mut self.route_stack[index], Route::Main)
+            else {
+                unreachable!("the suspended route was a Provider Studio dialog");
+            };
+            Some((DialogHost::Route, *dialog))
+        } else {
+            self.take_provider_studio_dialog()
+                .and_then(|(host, dialog)| {
+                    if dialog.save_request == Some(request_id) {
+                        Some((host, dialog))
+                    } else {
+                        self.restore_provider_studio_dialog(host, dialog);
+                        None
+                    }
+                })
+        };
+        let Some((host, mut dialog)) = pending_dialog else {
             return;
         };
-        dialog.saving = false;
-        match result {
-            Ok(message) => {
-                let preserved_selected_adapter_ids = dialog.selected_adapter_ids.clone();
-                let preserved_selected_adapter_id = provider_studio_selected_adapter_id(&dialog);
-                let mut preserved_selected_model_keys = dialog.selected_model_keys.clone();
-                let mut preserved_selected_adapter_ids = preserved_selected_adapter_ids;
-                let mut preserved_selected_adapter_id = preserved_selected_adapter_id;
-                match &message {
-                    agena_provider::draft::ProviderStudioSaveResult::ModelDeleted {
-                        adapter_id,
-                        model_id,
-                        ..
-                    } => {
-                        preserved_selected_model_keys
-                            .remove(provider_studio_model_key(adapter_id, model_id).as_str());
-                    }
-                    agena_provider::draft::ProviderStudioSaveResult::AdapterDeleted {
-                        adapter_id,
-                        ..
-                    } => {
-                        preserved_selected_adapter_ids.remove(adapter_id.as_str());
-                        if preserved_selected_adapter_id.as_deref() == Some(adapter_id.as_str()) {
-                            preserved_selected_adapter_id = None;
-                        }
-                        let prefix = format!("{adapter_id}\u{1f}");
-                        preserved_selected_model_keys
-                            .retain(|key| !key.starts_with(prefix.as_str()));
-                    }
-                    agena_provider::draft::ProviderStudioSaveResult::ProviderDeleted { .. } => {}
-                    agena_provider::draft::ProviderStudioSaveResult::ProviderDraftSaved {
-                        ..
-                    }
-                    | agena_provider::draft::ProviderStudioSaveResult::AdapterMatchesSaved {
-                        ..
-                    }
-                    | agena_provider::draft::ProviderStudioSaveResult::ConfiguredModelSaved {
-                        ..
-                    } => {}
+        dialog.save_request = None;
+        if let Ok(message) = result {
+            let mut preserved_selected_adapter_ids = dialog.selected_adapter_ids.clone();
+            let mut preserved_selected_adapter_id = provider_studio_selected_adapter_id(&dialog);
+            let mut preserved_selected_model_keys = dialog.selected_model_keys.clone();
+            let mut preserved_identity_edits = std::mem::take(&mut dialog.draft.adapter_identities);
+            match &message {
+                agena_provider::draft::ProviderStudioSaveResult::ModelDeleted {
+                    adapter_id,
+                    model_id,
+                    ..
+                } => {
+                    preserved_selected_model_keys
+                        .remove(provider_studio_model_key(adapter_id, model_id).as_str());
                 }
-                self.flash_success(provider_studio_save_result_message(&self.i18n, &message));
-                if matches!(
-                    &message,
-                    agena_provider::draft::ProviderStudioSaveResult::ProviderDeleted { .. }
-                ) {
-                    self.restore_provider_list_after_provider_delete();
-                    return;
-                }
-                let providers = self.application.provider_summaries();
-                let provider_rows = provider_studio_provider_rows(&self.i18n, providers.as_slice());
-                let selected_provider = provider_rows
-                    .iter()
-                    .position(|row| row.provider_id.as_deref() == Some(provider_id.as_str()))
-                    .unwrap_or(0);
-                dialog.providers = SelectableListState::new(provider_rows, selected_provider);
-                self.load_provider_studio_draft(&mut dialog, Some(provider_id.as_str()), None);
-                restore_provider_studio_adapter_selection(
-                    &mut dialog,
-                    &preserved_selected_adapter_ids,
-                    preserved_selected_adapter_id.as_deref(),
-                );
-                dialog.selected_model_keys = preserved_selected_model_keys;
-                match &message {
-                    agena_provider::draft::ProviderStudioSaveResult::AdapterDeleted { .. } => {
-                        dialog.selection.set_focus(ProviderStudioFocus::Adapters);
+                agena_provider::draft::ProviderStudioSaveResult::AdapterDeleted {
+                    adapter_id,
+                    ..
+                } => {
+                    preserved_identity_edits.remove(adapter_id);
+                    preserved_selected_adapter_ids.remove(adapter_id.as_str());
+                    if preserved_selected_adapter_id.as_deref() == Some(adapter_id.as_str()) {
+                        preserved_selected_adapter_id = None;
                     }
-                    agena_provider::draft::ProviderStudioSaveResult::ModelDeleted { .. } => {
-                        dialog.selection.set_focus(ProviderStudioFocus::Models);
-                    }
-                    _ => {}
+                    let prefix = format!("{adapter_id}\u{1f}");
+                    preserved_selected_model_keys.retain(|key| !key.starts_with(prefix.as_str()));
                 }
+                agena_provider::draft::ProviderStudioSaveResult::ProviderDraftSaved { .. } => {
+                    preserved_identity_edits.clear();
+                }
+                agena_provider::draft::ProviderStudioSaveResult::AdapterMatchesSaved {
+                    adapter_id,
+                    ..
+                } => {
+                    preserved_identity_edits.remove(adapter_id);
+                    preserved_selected_adapter_ids.insert(adapter_id.clone());
+                }
+                agena_provider::draft::ProviderStudioSaveResult::ProviderDeleted { .. }
+                | agena_provider::draft::ProviderStudioSaveResult::ConfiguredModelSaved {
+                    ..
+                } => {}
             }
-            Err(error) => self.flash_error(provider_studio_save_error_message(&self.i18n, &error)),
+            if matches!(
+                &message,
+                agena_provider::draft::ProviderStudioSaveResult::ProviderDeleted { .. }
+            ) {
+                if let Some(index) = suspended_index {
+                    self.route_stack.remove(index);
+                } else {
+                    self.restore_provider_list_after_provider_delete();
+                }
+                return;
+            }
+            let providers = self.application.provider_summaries();
+            let provider_rows = provider_studio_provider_rows(&self.i18n, providers.as_slice());
+            let selected_provider = provider_rows
+                .iter()
+                .position(|row| row.provider_id.as_deref() == Some(provider_id.as_str()))
+                .unwrap_or(0);
+            dialog.providers = SelectableListState::new(provider_rows, selected_provider);
+            self.load_provider_studio_draft(&mut dialog, Some(provider_id.as_str()), None);
+            dialog.draft.adapter_identities = preserved_identity_edits;
+            restore_provider_studio_adapter_selection(
+                &mut dialog,
+                &preserved_selected_adapter_ids,
+                preserved_selected_adapter_id.as_deref(),
+            );
+            dialog.selected_model_keys = preserved_selected_model_keys;
+            match &message {
+                agena_provider::draft::ProviderStudioSaveResult::AdapterDeleted { .. } => {
+                    dialog.selection.set_focus(ProviderStudioFocus::Adapters);
+                }
+                agena_provider::draft::ProviderStudioSaveResult::ModelDeleted { .. } => {
+                    dialog.selection.set_focus(ProviderStudioFocus::Models);
+                }
+                _ => {}
+            }
         }
-        self.restore_provider_studio_dialog(host, dialog);
+        if let Some(index) = suspended_index {
+            self.route_stack[index] = Route::ProviderStudio(Box::new(dialog));
+        } else {
+            self.restore_provider_studio_dialog(host, dialog);
+        }
     }
 
     pub(crate) fn restore_provider_list_after_provider_delete(&mut self) {
@@ -992,7 +1022,7 @@ fn session_state_priority(state: &agena_api::resource::SessionState) -> u8 {
 }
 use crate::view::model_catalog_presentation_item;
 use crate::{
-    App, BTreeMap, ComposerDraft, CurrentLineageState, DraftSlot, Instant,
+    App, BTreeMap, ComposerDraft, CurrentLineageState, DialogHost, DraftSlot, Instant,
     ModelCatalogListResponse, Overlay, PaginatedResponse, PermissionReplyKind,
     ProviderAdapterModelsResponse, ProviderPickerPurpose, ProviderStudioFocus,
     ProviderSummaryResource, Route, RunActivityTarget, RunOperation, SelectableListState,

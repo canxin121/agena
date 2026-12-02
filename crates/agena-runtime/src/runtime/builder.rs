@@ -3,6 +3,15 @@
 use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 
 use agena_plugin_sdk::CommandTarget;
+use agena_provider::{
+    CredentialIssuer, OpenAiResponsesBackendConfig, ProviderClientIdentityProfile,
+    ProviderClientVersions,
+};
+use agena_runtime_config::ConfigEnvironment;
+use agena_runtime_provider::{
+    ProviderClientVersionFamilies, ProviderClientVersionUpdates,
+    fetch_latest_provider_client_versions_for,
+};
 use agena_storage::MemoryStore;
 use tokio_util::sync::CancellationToken;
 
@@ -16,11 +25,11 @@ use crate::{
 };
 
 use agena_runtime::{
-    ProviderAdapterDefinition, ProviderApiAuthConfig, ProviderAuthConfig, RuntimeBackgroundTask,
-    RuntimeBackgroundTaskControlError, RuntimeBackgroundTaskKind, RuntimeBackgroundTaskOrigin,
-    RuntimeBackgroundTaskOutcome, RuntimeBackgroundTaskSpec, RuntimeBackgroundTaskStart,
-    RuntimeCompositionConfig, RuntimeControlState, RuntimeReloadCause, RuntimeReloadReport,
-    TaskControl,
+    ProviderAdapterDefinition, ProviderApiAuthConfig, ProviderAuthConfig, ResolvedProviderConfig,
+    RuntimeBackgroundTask, RuntimeBackgroundTaskControlError, RuntimeBackgroundTaskKind,
+    RuntimeBackgroundTaskOrigin, RuntimeBackgroundTaskOutcome, RuntimeBackgroundTaskSpec,
+    RuntimeBackgroundTaskStart, RuntimeCompositionConfig, RuntimeControlState, RuntimeReloadCause,
+    RuntimeReloadReport, TaskControl,
 };
 
 use super::{RuntimeSnapshot, reload};
@@ -53,6 +62,371 @@ fn provider_client_version_wait_duration(enabled: bool, until_refresh: Duration)
         until_refresh.min(PROVIDER_CLIENT_VERSION_SETTINGS_POLL_INTERVAL)
     } else {
         PROVIDER_CLIENT_VERSION_SETTINGS_POLL_INTERVAL
+    }
+}
+
+fn provider_client_versions_file_opted_in(settings: &serde_json::Value) -> bool {
+    settings
+        .get("auto_update")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+}
+
+pub(super) fn active_provider_client_version_families<'a>(
+    providers: impl IntoIterator<Item = &'a ResolvedProviderConfig>,
+) -> ProviderClientVersionFamilies {
+    use ProviderClientIdentityProfile::{ClaudeCode, Codex, GeminiCli};
+
+    let mut families = ProviderClientVersionFamilies::default();
+    for provider in providers.into_iter().filter(|provider| provider.enabled) {
+        families.codex |= matches!(
+            &provider.auth,
+            ProviderAuthConfig::Credential(config) if config.issuer() == CredentialIssuer::OpenaiChatgpt
+        );
+        for adapter in provider.adapters.values().filter(|adapter| adapter.enabled) {
+            match &adapter.definition {
+                ProviderAdapterDefinition::OpenAiResponses(config) => {
+                    families.codex |= config.options.backend
+                        == OpenAiResponsesBackendConfig::ChatgptCodex
+                        || config.client_identity == Some(Codex);
+                }
+                ProviderAdapterDefinition::OpenAiChatCompletions(config) => {
+                    families.codex |= config.client_identity == Some(Codex);
+                    families.gemini |= config.client_identity == Some(GeminiCli);
+                }
+                ProviderAdapterDefinition::Anthropic(config) => {
+                    families.claude |= config.client_identity == Some(ClaudeCode);
+                }
+                ProviderAdapterDefinition::Gemini(config) => {
+                    families.gemini |= config.client_identity == Some(GeminiCli);
+                }
+                _ => {}
+            }
+        }
+    }
+    families
+}
+
+fn unpinned_provider_client_version_families(
+    active: ProviderClientVersionFamilies,
+    env: &dyn ConfigEnvironment,
+) -> ProviderClientVersionFamilies {
+    let pinned = |key| env.var(key).is_some_and(|value| !value.trim().is_empty());
+    ProviderClientVersionFamilies {
+        codex: active.codex && !pinned("AGENA_CODEX_CLIENT_VERSION"),
+        claude: active.claude && !pinned("AGENA_CLAUDE_CLIENT_VERSION"),
+        gemini: active.gemini && !pinned("AGENA_GEMINI_CLIENT_VERSION"),
+    }
+}
+
+fn changed_provider_client_versions(
+    current: &ProviderClientVersions,
+    latest: ProviderClientVersionUpdates,
+) -> serde_json::Map<String, serde_json::Value> {
+    [
+        ("codex", &current.codex, latest.codex),
+        ("claude", &current.claude, latest.claude),
+        ("gemini", &current.gemini, latest.gemini),
+    ]
+    .into_iter()
+    .filter_map(|(key, current, latest)| {
+        latest
+            .filter(|version| version != current)
+            .map(|version| (key.to_owned(), serde_json::Value::String(version)))
+    })
+    .collect()
+}
+
+#[cfg(test)]
+mod provider_client_version_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn background_refresh_requires_an_explicit_opt_in_in_the_current_global_file() {
+        assert!(provider_client_versions_file_opted_in(
+            &json!({"auto_update": true})
+        ));
+        for settings in [
+            serde_json::Value::Null,
+            json!({"codex": "1.0.0"}),
+            json!({"auto_update": false}),
+            json!({"auto_update": "true"}),
+        ] {
+            assert!(!provider_client_versions_file_opted_in(&settings));
+        }
+    }
+
+    #[tokio::test]
+    async fn global_provider_settings_drive_refresh_and_studio_discovery() {
+        use agena_provider::ProviderCatalog;
+        use agena_provider::draft::{ProviderConfigDraft, ProviderDraftAdapterIdentityEdit};
+
+        const CASE_DIR: &str = "AGENA_GLOBAL_PROVIDER_SETTINGS_TEST_DIR";
+        // Snapshot composition uses process-wide storage. Run against a private instance and loopback peer.
+        let Some(directory) = std::env::var_os(CASE_DIR).map(std::path::PathBuf::from) else {
+            let directory = std::env::temp_dir()
+                .join(format!("agena-provider-settings-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&directory).unwrap();
+            let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    concat!(
+                        module_path!(),
+                        "::global_provider_settings_drive_refresh_and_studio_discovery"
+                    )
+                    .trim_start_matches("agena_runtime::"),
+                    "--nocapture",
+                ])
+                .env(CASE_DIR, &directory)
+                .env("AGENA_DATA_DIR", directory.join("data"))
+                .env("NO_PROXY", "127.0.0.1")
+                .env("no_proxy", "127.0.0.1")
+                .current_dir(&directory)
+                .kill_on_drop(true)
+                .output();
+            let output = tokio::time::timeout(Duration::from_secs(60), output).await;
+            std::fs::remove_dir_all(directory).unwrap();
+            let output = output
+                .expect("isolated provider settings test timed out")
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, mut requests) = tokio::sync::mpsc::channel(1);
+        let router = axum::Router::new().route(
+            "/v1/models",
+            axum::routing::get(move |headers: http::HeaderMap| async move {
+                tx.send(headers).await.unwrap();
+                axum::Json(json!({"data": [{"id": "peer-model"}]}))
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        let workspace = directory.join("workspace");
+        std::fs::create_dir_all(workspace.join(".agena")).unwrap();
+        let config_path = directory.join("agena.json");
+        let workspace_config_path = workspace.join(".agena/agena.json");
+        let mut global = json!({
+            "runtime": {"providers": {"client_versions": {"auto_update": true}}},
+            "plugins": {"list": {}},
+            "providers": {"relay": {
+                "auth": {
+                    "mode": "api", "subtype": "custom", "base_url": base_url,
+                    "api_key": {"kind": "inline", "value": "loopback-only-key"},
+                },
+                "adapters": {"openai_responses": {
+                    "enabled": true, "client_identity": "codex", "user_agent": "global-agent/1",
+                    "extra_headers": {"X-Listing-Route": "global"},
+                }},
+            }},
+        });
+        for id in agena_bundled_plugins::plugins::sources::bundled_plugin_entries().into_keys() {
+            global["plugins"]["list"][id] =
+                json!({"enabled": false, "package": {"kind": "static"}});
+        }
+        let mut project = json!({
+            "runtime": {"providers": {"client_versions": {"auto_update": false}}},
+            "providers": {"relay": {"adapters": {"openai_responses": {
+                "client_identity": "agena", "user_agent": "workspace-agent/1",
+                "extra_headers": {"X-Listing-Route": "workspace"},
+            }}}},
+        });
+        std::fs::write(&config_path, global.to_string()).unwrap();
+        std::fs::write(&workspace_config_path, project.to_string()).unwrap();
+        let runtime = AgenaRuntime::new_with_maintenance(
+            RuntimeCompositionConfig {
+                load_request: LoadConfigRequest {
+                    config_path: Some(config_path.clone()),
+                    ..Default::default()
+                },
+                workspace_root: Some(workspace),
+                bootstrap_preflight: None,
+                database_url: None,
+                database_path: None,
+                tracing_reload_handle: None,
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        let snapshot = runtime.current_snapshot();
+        assert!(snapshot.provider_client_versions_auto_update());
+        let ProviderAdapterDefinition::OpenAiResponses(workspace_adapter) =
+            &snapshot.provider_configs()["relay"].adapters["openai_responses"].definition
+        else {
+            panic!("expected the workspace Responses adapter")
+        };
+        assert_eq!(
+            workspace_adapter.client_identity,
+            Some(ProviderClientIdentityProfile::Agena)
+        );
+
+        let editor = runtime
+            .configured_editor(&agena_domain::ProviderId::new("relay"))
+            .unwrap();
+        let identity = &editor.adapter_identities["openai_responses"];
+        assert_eq!(
+            identity.client_identity,
+            Some(ProviderClientIdentityProfile::Codex)
+        );
+        assert_eq!(identity.user_agent.as_deref(), Some("global-agent/1"));
+        let mut draft = ProviderConfigDraft::from_configured_editor(editor);
+        draft.provider_id = "renamed-relay".to_owned();
+        let adapter_ids = ["openai_responses".to_owned()];
+        for (edit, expected_user_agent) in [
+            (None, "global-agent/1".to_owned()),
+            (
+                Some(ProviderDraftAdapterIdentityEdit::Custom {
+                    user_agent: "  staged-agent/2 ".to_owned(),
+                }),
+                "staged-agent/2".to_owned(),
+            ),
+            (
+                Some(ProviderDraftAdapterIdentityEdit::Preset {
+                    profile: ProviderClientIdentityProfile::Codex,
+                }),
+                snapshot.client_identity().codex_user_agent(),
+            ),
+            (
+                Some(ProviderDraftAdapterIdentityEdit::Default),
+                snapshot.client_identity().agena_user_agent(),
+            ),
+        ] {
+            draft.adapter_identities = edit
+                .map(|edit| (adapter_ids[0].clone(), edit))
+                .into_iter()
+                .collect();
+            let request = draft.build_listing_request(&adapter_ids).unwrap();
+            let listed = runtime.list_provider_draft_models(request).await.unwrap();
+            let adapter = &listed.adapters[0];
+            assert!(adapter.failure.is_none(), "{:?}", adapter.failure);
+            assert_eq!(adapter.models[0].id.as_ref(), "peer-model");
+            let headers = requests.try_recv().unwrap();
+            assert_eq!(headers["user-agent"], expected_user_agent);
+            assert_eq!(headers["x-listing-route"], "global");
+        }
+
+        global["runtime"]["providers"]["client_versions"]
+            .as_object_mut()
+            .unwrap()
+            .remove("auto_update");
+        project["runtime"]["providers"]["client_versions"]["auto_update"] = json!(true);
+        std::fs::write(config_path, global.to_string()).unwrap();
+        std::fs::write(workspace_config_path, project.to_string()).unwrap();
+        runtime.reload().await.unwrap();
+        assert!(
+            !runtime
+                .current_snapshot()
+                .provider_client_versions_auto_update()
+        );
+        runtime.shutdown_and_wait().await.unwrap();
+        server.abort();
+    }
+
+    struct PinnedEnvironment;
+
+    impl ConfigEnvironment for PinnedEnvironment {
+        fn var(&self, key: &str) -> Option<String> {
+            match key {
+                "AGENA_CODEX_CLIENT_VERSION" => Some("1.2.3".into()),
+                "AGENA_CLAUDE_CLIENT_VERSION" => Some(" ".into()),
+                _ => None,
+            }
+        }
+
+        fn vars(&self) -> Vec<(String, String)> {
+            vec![
+                ("AGENA_CODEX_CLIENT_VERSION".into(), "1.2.3".into()),
+                ("AGENA_CLAUDE_CLIENT_VERSION".into(), " ".into()),
+            ]
+        }
+    }
+
+    #[test]
+    fn background_refresh_selects_active_unpinned_families_from_both_configs() {
+        let resolve = |providers| {
+            serde_json::from_value::<agena_runtime_config::RawConfig>(
+                json!({"providers": providers}),
+            )
+            .unwrap()
+            .resolve()
+            .unwrap()
+            .providers
+        };
+        let mut workspace = resolve(json!({
+            "claude": {
+                "enabled": false,
+                "auth": {"mode": "api", "subtype": "custom", "base_url": "https://anthropic.example.test"},
+                "adapters": {"anthropic": {"enabled": true, "client_identity": "claude_code"}}
+            },
+            "google": {
+                "auth": {"mode": "api", "subtype": "custom", "base_url": "https://google.example.test"},
+                "adapters": {
+                    "gemini": {"enabled": true},
+                    "openai_chat_completions": {"enabled": false, "capability_family": "gemini", "client_identity": "gemini_cli"}
+                }
+            }
+        }));
+        let global = resolve(json!({
+            "chatgpt": {
+                "auth": {"mode": "credential", "issuer": "openai_chatgpt"},
+                "adapters": {"openai_responses": {"enabled": true, "backend": "chatgpt_codex"}}
+            }
+        }));
+        assert_eq!(
+            active_provider_client_version_families(workspace.values().chain(global.values())),
+            ProviderClientVersionFamilies {
+                codex: true,
+                ..Default::default()
+            },
+        );
+
+        workspace.get_mut("claude").unwrap().enabled = true;
+        workspace
+            .get_mut("google")
+            .unwrap()
+            .adapters
+            .get_mut("openai_chat_completions")
+            .unwrap()
+            .enabled = true;
+        let families =
+            active_provider_client_version_families(workspace.values().chain(global.values()));
+        assert_eq!(
+            unpinned_provider_client_version_families(families, &PinnedEnvironment),
+            ProviderClientVersionFamilies {
+                codex: false,
+                claude: true,
+                gemini: true
+            },
+        );
+    }
+
+    #[test]
+    fn background_refresh_patches_only_changed_fetched_versions() {
+        let current = ProviderClientVersions {
+            codex: "1.0.0".into(),
+            claude: "2.0.0".into(),
+            gemini: "3.0.0".into(),
+        };
+        let latest = ProviderClientVersionUpdates {
+            codex: None,
+            claude: Some(current.claude.clone()),
+            gemini: Some("3.1.0".into()),
+        };
+        let changes = changed_provider_client_versions(&current, latest);
+        assert_eq!(
+            serde_json::Value::Object(changes),
+            json!({"gemini": "3.1.0"})
+        );
     }
 }
 
@@ -2858,6 +3232,13 @@ impl AgenaRuntime {
         if !snapshot.provider_client_versions_auto_update() {
             return Ok(false);
         }
+        let families = unpinned_provider_client_version_families(
+            snapshot.provider_client_version_families(),
+            &ProcessEnvironment,
+        );
+        if families.is_empty() {
+            return Ok(true);
+        }
         let file_settings =
             <Self as agena_runtime::RuntimeConfigSettingsService>::read_file_settings(
                 self,
@@ -2869,16 +3250,11 @@ impl AgenaRuntime {
                 },
             )
             .map_err(|error| AppError::Internal(error.to_string()))?;
-        let client_versions_settings = file_settings.value.as_object();
-        if client_versions_settings
-            .and_then(|settings| settings.get("auto_update"))
-            .and_then(serde_json::Value::as_bool)
-            == Some(false)
-        {
+        if !provider_client_versions_file_opted_in(&file_settings.value) {
             return Ok(false);
         }
         let expected_revision = file_settings.revision;
-        let latest = agena_runtime::fetch_latest_provider_client_versions()
+        let latest = fetch_latest_provider_client_versions_for(families)
             .await
             .map_err(|error| AppError::Internal(error.to_string()))?;
         let current = self.current_snapshot();
@@ -2887,7 +3263,9 @@ impl AgenaRuntime {
         {
             return Ok(false);
         }
-        if current.client_identity().versions() == latest {
+        let changes =
+            changed_provider_client_versions(&current.client_identity().versions(), latest);
+        if changes.is_empty() {
             return Ok(true);
         }
 
@@ -2897,12 +3275,7 @@ impl AgenaRuntime {
                 target: agena_runtime::ConfigSettingsPathInput {
                     path: Some("runtime.providers.client_versions".to_owned()),
                 },
-                changes: serde_json::json!({
-                    "codex": latest.codex,
-                    "claude": latest.claude,
-                    "gemini": latest.gemini,
-                    "auto_update": true,
-                }),
+                changes: serde_json::Value::Object(changes),
                 options: agena_runtime::ConfigSettingsEditOptions {
                     expected_revision,
                     dry_run: false,

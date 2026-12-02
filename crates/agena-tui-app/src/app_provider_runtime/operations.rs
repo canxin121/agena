@@ -31,38 +31,36 @@ impl App {
         Ok(items)
     }
 
-    pub(crate) fn request_provider_studio_save_draft(&mut self, dialog: ProviderStudioOverlay) {
+    pub(crate) fn request_provider_studio_save_draft(
+        &mut self,
+        dialog: &mut ProviderStudioOverlay,
+    ) {
         // Convert at the adapter boundary; the feature crate never sees the
         // concrete backend draft or authentication types.
-        let _protocol_draft = provider_studio_snapshot(&dialog);
+        let _protocol_draft = provider_studio_snapshot(dialog);
         let application = self.application.clone();
-        let tx = self.tx.clone();
-        let adapter_ids = provider_studio_request_adapter_ids(&dialog);
-        let model_config_values = std::collections::BTreeMap::new();
-        tokio::spawn(async move {
-            let result = application
+        let adapter_ids = provider_studio_request_adapter_ids(dialog);
+        let draft = dialog.draft.clone();
+        let adapter_models = dialog.adapter_models.clone();
+        let selected_model_keys = dialog.selected_model_keys.clone();
+        self.spawn_provider_studio_save(dialog, draft.provider_id.clone(), async move {
+            application
                 .save_provider_draft(
-                    dialog.draft.clone(),
-                    dialog.adapter_models.as_slice(),
+                    draft,
+                    &adapter_models,
                     &adapter_ids,
-                    &dialog.selected_model_keys,
-                    &model_config_values,
+                    &selected_model_keys,
+                    &Default::default(),
                 )
-                .await;
-            let _ = tx
-                .send(AppMessage::ProviderStudioSaved {
-                    provider_id: dialog.draft.provider_id.clone(),
-                    result,
-                })
-                .await;
+                .await
         });
     }
 
     pub(crate) fn request_provider_studio_save_selected_adapter(
         &mut self,
-        dialog: ProviderStudioOverlay,
+        dialog: &mut ProviderStudioOverlay,
     ) {
-        let Some(adapter_models) = provider_studio_selected_adapter_models_for_save(&dialog) else {
+        let Some(adapter_models) = provider_studio_selected_adapter_models_for_save(dialog) else {
             self.flash_warning(ui_text::t(
                 &self.i18n,
                 "flash-provider-studio-adapter-required",
@@ -70,96 +68,89 @@ impl App {
             return;
         };
         let application = self.application.clone();
-        let tx = self.tx.clone();
-        tokio::spawn(async move {
-            let result = application
-                .save_provider_adapter_matches(dialog.draft.clone(), adapter_models)
-                .await;
-            let _ = tx
-                .send(AppMessage::ProviderStudioSaved {
-                    provider_id: dialog.draft.provider_id.clone(),
-                    result,
-                })
-                .await;
+        let draft = dialog.draft.clone();
+        self.spawn_provider_studio_save(dialog, draft.provider_id.clone(), async move {
+            application
+                .save_provider_adapter_matches(draft, adapter_models)
+                .await
         });
     }
 
     pub(crate) fn request_provider_studio_save_model_value(
         &mut self,
-        draft: ProviderConfigDraft,
+        dialog: &mut ProviderStudioOverlay,
         adapter_id: String,
         model_id: String,
         model_value: JsonValue,
     ) {
         let application = self.application.clone();
-        let tx = self.tx.clone();
-        tokio::spawn(async move {
-            let result = application
-                .save_provider_model_value(
-                    draft.clone(),
-                    adapter_id.as_str(),
-                    model_id.as_str(),
-                    model_value,
-                )
-                .await;
-            let _ = tx
-                .send(AppMessage::ProviderStudioSaved {
-                    provider_id: draft.provider_id.clone(),
-                    result,
-                })
-                .await;
+        let draft = dialog.draft.clone();
+        self.spawn_provider_studio_save(dialog, draft.provider_id.clone(), async move {
+            application
+                .save_provider_model_value(draft, &adapter_id, &model_id, model_value)
+                .await
         });
     }
 
     pub(crate) fn request_provider_studio_delete_model(
         &mut self,
-        draft: ProviderConfigDraft,
+        dialog: &mut ProviderStudioOverlay,
         adapter_id: String,
         model_id: String,
     ) {
         let application = self.application.clone();
-        let tx = self.tx.clone();
-        tokio::spawn(async move {
-            let result = application
-                .delete_provider_model(draft.clone(), adapter_id.as_str(), model_id.as_str())
-                .await;
-            let _ = tx
-                .send(AppMessage::ProviderStudioSaved {
-                    provider_id: draft.provider_id.clone(),
-                    result,
-                })
-                .await;
+        let draft = dialog.draft.clone();
+        self.spawn_provider_studio_save(dialog, draft.provider_id.clone(), async move {
+            application
+                .delete_provider_model(draft, &adapter_id, &model_id)
+                .await
         });
     }
 
-    pub(crate) fn request_provider_studio_delete_provider(&mut self, provider_id: String) {
+    pub(crate) fn request_provider_studio_delete_provider(
+        &mut self,
+        dialog: &mut ProviderStudioOverlay,
+        provider_id: String,
+    ) {
         let application = self.application.clone();
-        let tx = self.tx.clone();
-        tokio::spawn(async move {
-            let result = application.delete_provider(provider_id.as_str()).await;
-            let _ = tx
-                .send(AppMessage::ProviderStudioSaved {
-                    provider_id,
-                    result,
-                })
-                .await;
+        self.spawn_provider_studio_save(dialog, provider_id.clone(), async move {
+            application.delete_provider(&provider_id).await
         });
     }
 
     pub(crate) fn request_provider_studio_delete_adapter(
         &mut self,
-        draft: ProviderConfigDraft,
+        dialog: &mut ProviderStudioOverlay,
         adapter_id: String,
     ) {
         let application = self.application.clone();
+        let draft = dialog.draft.clone();
+        self.spawn_provider_studio_save(dialog, draft.provider_id.clone(), async move {
+            application
+                .delete_provider_adapter(draft, &adapter_id)
+                .await
+        });
+    }
+
+    fn spawn_provider_studio_save(
+        &self,
+        dialog: &mut ProviderStudioOverlay,
+        provider_id: String,
+        operation: impl Future<Output = Result<ProviderStudioSaveResult, ProviderStudioSaveFailure>>
+        + Send
+        + 'static,
+    ) {
+        if dialog.save_request.is_some() {
+            return;
+        }
+        let request_id = dialog.begin_save();
         let tx = self.tx.clone();
         tokio::spawn(async move {
-            let result = application
-                .delete_provider_adapter(draft.clone(), adapter_id.as_str())
-                .await;
+            let result = operation.await;
             let _ = tx
                 .send(AppMessage::ProviderStudioSaved {
-                    provider_id: draft.provider_id.clone(),
+                    request_id,
+                    provider_id,
                     result,
                 })
                 .await;
@@ -546,16 +537,21 @@ impl App {
         self.open_provider_studio_delete_model_confirm(dialog, adapter_id, model_id);
     }
 }
+use std::future::Future;
+
+use agena_provider::draft::ProviderStudioSaveResult;
+
+use crate::app_backend::ProviderStudioSaveFailure;
 use crate::provider_studio::provider_studio_snapshot;
 use crate::{
     App, AppMessage, ChoiceOverlayAction, ConfirmAction, Editor, JsonValue, KeyEvent, Overlay,
-    ProviderConfigDraft, ProviderStudioDetailPage, ProviderStudioEditor,
-    ProviderStudioEditorAction, ProviderStudioField, ProviderStudioFocus, ProviderStudioModelPage,
-    ProviderStudioOverlay, SelectionCursor, SessionModelChoiceItem, UiResult,
-    apply_provider_model_config_supported_modes, provider_model_config_draft_from_value,
-    provider_studio_adapter_selectable, provider_studio_detail_field_index,
-    provider_studio_detail_fields, provider_studio_field_allows_clear,
-    provider_studio_field_editable, provider_studio_field_prompt, provider_studio_field_value,
+    ProviderStudioDetailPage, ProviderStudioEditor, ProviderStudioEditorAction,
+    ProviderStudioField, ProviderStudioFocus, ProviderStudioModelPage, ProviderStudioOverlay,
+    SelectionCursor, SessionModelChoiceItem, UiResult, apply_provider_model_config_supported_modes,
+    provider_model_config_draft_from_value, provider_studio_adapter_selectable,
+    provider_studio_detail_field_index, provider_studio_detail_fields,
+    provider_studio_field_allows_clear, provider_studio_field_editable,
+    provider_studio_field_prompt, provider_studio_field_value,
     provider_studio_missing_continue_auth_field, provider_studio_missing_start_auth_field,
     provider_studio_model_key, provider_studio_no_auth_details_message,
     provider_studio_preferred_detail_field_index, provider_studio_request_adapter_ids,

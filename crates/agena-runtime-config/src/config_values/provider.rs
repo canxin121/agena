@@ -3,8 +3,9 @@ use std::fmt;
 use super::{BTreeMap, Serialize};
 use agena_provider::{
     BedrockSigv4AuthConfig, OpenAiResponsesBackendConfig, ProviderCapabilityFamilyConfig,
-    ProviderCredentialAuthConfig, ProviderGitlabApiAccessConfig, ProviderModelDiscoveryConfig,
-    ProviderProtocolPathsConfig, ProviderSecretSourceConfig, StreamTransportMode,
+    ProviderClientIdentityProfile, ProviderCredentialAuthConfig, ProviderGitlabApiAccessConfig,
+    ProviderModelDiscoveryConfig, ProviderProtocolPathsConfig, ProviderSecretSourceConfig,
+    StreamTransportMode,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -272,6 +273,8 @@ pub struct OllamaProviderOptions {
 pub struct HttpProviderAdapterConfig<T> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_identity: Option<ProviderClientIdentityProfile>,
     pub extra_headers: BTreeMap<String, String>,
     pub options: T,
 }
@@ -280,6 +283,7 @@ impl<T: fmt::Debug> fmt::Debug for HttpProviderAdapterConfig<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HttpProviderAdapterConfig")
             .field("user_agent", &self.user_agent)
+            .field("client_identity", &self.client_identity)
             .field("extra_headers", &self.extra_headers)
             .field("options", &self.options)
             .finish()

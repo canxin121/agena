@@ -2,7 +2,7 @@ use serde::Deserialize;
 
 use super::{
     ADAPTER_KIND, ANTHROPIC_VERSION, AnthropicAdapter, AnthropicProfile, BTreeMap,
-    CompletionRequest, HashMap, ProviderError, utils,
+    CompletionRequest, HashMap, ProviderClientIdentityProfile, ProviderError, utils,
 };
 
 impl AnthropicAdapter {
@@ -57,7 +57,13 @@ impl AnthropicAdapter {
             utils::ensure_header_case_insensitive(
                 &mut headers,
                 reqwest::header::USER_AGENT.as_str(),
-                || self.client_identity.claude_code_api_user_agent(),
+                || {
+                    if self.client_identity_profile == ProviderClientIdentityProfile::ClaudeCode {
+                        self.client_identity.claude_code_api_user_agent()
+                    } else {
+                        self.client_identity.agena_user_agent()
+                    }
+                },
             );
             utils::ensure_header_case_insensitive(&mut headers, "openai-intent", || {
                 "conversation-edits".to_owned()
@@ -77,7 +83,7 @@ impl AnthropicAdapter {
                 }
             }
         }
-        if matches!(self.profile, AnthropicProfile::Standard)
+        if self.client_identity_profile == ProviderClientIdentityProfile::ClaudeCode
             && Self::is_bundled_base_url(self.base_url.as_str())
             && let Some(session_id) = request
                 .and_then(|request| request.responses_api_metadata.as_ref())

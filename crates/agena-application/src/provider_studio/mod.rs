@@ -15,13 +15,14 @@
 pub(crate) mod catalog;
 pub(crate) mod save;
 
-pub use agena_provider::draft::ProviderConfigDraft;
+pub use agena_provider::ProviderConfiguredAdapterIdentity;
 pub use agena_provider::draft::{
     GithubCopilotCredentialDraft, GitlabCredentialDraft, OpenAiChatgptCredentialDraft,
-    ProviderBrowserAuthSessionDraft, ProviderCredentialDraftBundle, ProviderDeviceAuthSessionDraft,
-    ProviderDraftAdapterRule, ProviderDraftAuthActionResult, ProviderDraftAuthDetails,
-    ProviderDraftAuthError, ProviderDraftAuthField, ProviderDraftAuthKind,
-    ProviderDraftAuthMessage, ProviderDraftInteractiveLoginKind, ProviderDraftSecretSourceKind,
-    ProviderOAuthTokensDraft, ProviderStudioSaveError, ProviderStudioSaveField,
-    ProviderStudioSaveResult, ProviderStudioSaveValidationError,
+    ProviderBrowserAuthSessionDraft, ProviderConfigDraft, ProviderCredentialDraftBundle,
+    ProviderDeviceAuthSessionDraft, ProviderDraftAdapterIdentityEdit, ProviderDraftAdapterRule,
+    ProviderDraftAuthActionResult, ProviderDraftAuthDetails, ProviderDraftAuthError,
+    ProviderDraftAuthField, ProviderDraftAuthKind, ProviderDraftAuthMessage,
+    ProviderDraftInteractiveLoginKind, ProviderDraftSecretSourceKind, ProviderOAuthTokensDraft,
+    ProviderStudioSaveError, ProviderStudioSaveField, ProviderStudioSaveResult,
+    ProviderStudioSaveValidationError, ProviderStudioValidationProblem,
 };

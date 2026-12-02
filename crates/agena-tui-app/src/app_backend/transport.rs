@@ -23,7 +23,8 @@ use agena_api::{
         SessionOverviewResource, SessionResource, UserInputReply,
     },
 };
-use agena_client::{AgenaClient, SubscriptionEvent};
+use agena_client::{AgenaClient, ClientError, SubscriptionEvent};
+use agena_provider::draft::{ProviderStudioSaveResult, ProviderStudioValidationProblem};
 use anyhow::{Context, Result, bail};
 use base64::Engine as _;
 use tokio::sync::mpsc;
@@ -1760,17 +1761,14 @@ impl TuiBackend {
         })
     }
 
-    pub async fn save_provider_draft(
+    pub(crate) async fn save_provider_draft(
         &self,
         draft: agena_provider::draft::ProviderConfigDraft,
         adapter_model_lists: &[agena_api::resource::ProviderAdapterModelsResource],
         selected_adapter_ids: &[String],
         selected_model_keys: &std::collections::BTreeSet<String>,
         model_config_values: &std::collections::BTreeMap<String, serde_json::Value>,
-    ) -> std::result::Result<
-        agena_provider::draft::ProviderStudioSaveResult,
-        agena_provider::draft::ProviderStudioSaveError,
-    > {
+    ) -> std::result::Result<ProviderStudioSaveResult, ProviderStudioSaveFailure> {
         self.provider_studio_save_operation(
             "save",
             serde_json::json!({
@@ -1784,14 +1782,11 @@ impl TuiBackend {
         .await
     }
 
-    pub async fn save_provider_adapter_matches(
+    pub(crate) async fn save_provider_adapter_matches(
         &self,
         draft: agena_provider::draft::ProviderConfigDraft,
         adapter_models: agena_api::resource::ProviderAdapterModelsResource,
-    ) -> std::result::Result<
-        agena_provider::draft::ProviderStudioSaveResult,
-        agena_provider::draft::ProviderStudioSaveError,
-    > {
+    ) -> std::result::Result<ProviderStudioSaveResult, ProviderStudioSaveFailure> {
         self.provider_studio_save_operation(
             "save-adapter",
             serde_json::json!({
@@ -1802,16 +1797,13 @@ impl TuiBackend {
         .await
     }
 
-    pub async fn save_provider_model_value(
+    pub(crate) async fn save_provider_model_value(
         &self,
         draft: agena_provider::draft::ProviderConfigDraft,
         adapter_id: &str,
         model_id: &str,
         model_value: serde_json::Value,
-    ) -> std::result::Result<
-        agena_provider::draft::ProviderStudioSaveResult,
-        agena_provider::draft::ProviderStudioSaveError,
-    > {
+    ) -> std::result::Result<ProviderStudioSaveResult, ProviderStudioSaveFailure> {
         self.provider_studio_save_operation(
             "save-model",
             serde_json::json!({
@@ -1824,15 +1816,12 @@ impl TuiBackend {
         .await
     }
 
-    pub async fn delete_provider_model(
+    pub(crate) async fn delete_provider_model(
         &self,
         draft: agena_provider::draft::ProviderConfigDraft,
         adapter_id: &str,
         model_id: &str,
-    ) -> std::result::Result<
-        agena_provider::draft::ProviderStudioSaveResult,
-        agena_provider::draft::ProviderStudioSaveError,
-    > {
+    ) -> std::result::Result<ProviderStudioSaveResult, ProviderStudioSaveFailure> {
         self.provider_studio_save_operation(
             "delete-model",
             serde_json::json!({
@@ -1844,13 +1833,10 @@ impl TuiBackend {
         .await
     }
 
-    pub async fn delete_provider(
+    pub(crate) async fn delete_provider(
         &self,
         provider_id: &str,
-    ) -> std::result::Result<
-        agena_provider::draft::ProviderStudioSaveResult,
-        agena_provider::draft::ProviderStudioSaveError,
-    > {
+    ) -> std::result::Result<ProviderStudioSaveResult, ProviderStudioSaveFailure> {
         self.provider_studio_save_operation(
             "delete-provider",
             serde_json::json!({ "provider_id": provider_id }),
@@ -1858,14 +1844,11 @@ impl TuiBackend {
         .await
     }
 
-    pub async fn delete_provider_adapter(
+    pub(crate) async fn delete_provider_adapter(
         &self,
         draft: agena_provider::draft::ProviderConfigDraft,
         adapter_id: &str,
-    ) -> std::result::Result<
-        agena_provider::draft::ProviderStudioSaveResult,
-        agena_provider::draft::ProviderStudioSaveError,
-    > {
+    ) -> std::result::Result<ProviderStudioSaveResult, ProviderStudioSaveFailure> {
         self.provider_studio_save_operation(
             "delete-adapter",
             serde_json::json!({
@@ -1880,22 +1863,18 @@ impl TuiBackend {
         &self,
         operation: &str,
         body: serde_json::Value,
-    ) -> std::result::Result<
-        agena_provider::draft::ProviderStudioSaveResult,
-        agena_provider::draft::ProviderStudioSaveError,
-    > {
+    ) -> std::result::Result<ProviderStudioSaveResult, ProviderStudioSaveFailure> {
         let value = self
             .client()
             .provider_studio_operation(operation, body)
             .await
-            .map_err(provider_studio_transport_error)?;
-        let result: agena_provider::draft::ProviderStudioSaveResult = serde_json::from_value(value)
-            .map_err(|error| {
-                provider_studio_transport_error(format_args!(
-                    "failed to decode Provider Studio save response: {}",
-                    agena_failure::diagnostic::format_error_chain(&error),
-                ))
-            })?;
+            .map_err(provider_studio_client_error)?;
+        let result: ProviderStudioSaveResult = serde_json::from_value(value).map_err(|error| {
+            provider_studio_transport_error(format_args!(
+                "failed to decode Provider Studio save response: {}",
+                agena_failure::diagnostic::format_error_chain(&error),
+            ))
+        })?;
         self.refresh_config_sources()
             .await
             .map_err(provider_studio_transport_error)?;
@@ -3373,9 +3352,20 @@ fn config_and_layers_from_resolved_response(
     Ok((effective, applied_layers))
 }
 
-fn provider_studio_transport_error(
-    error: impl std::fmt::Display,
-) -> agena_provider::draft::ProviderStudioSaveError {
+pub(crate) enum ProviderStudioSaveFailure {
+    Validation(ProviderStudioValidationProblem),
+    Other(agena_failure::UserProblem),
+}
+
+fn provider_studio_client_error(error: ClientError) -> ProviderStudioSaveFailure {
+    if let Some(validation) = error.provider_studio_validation() {
+        ProviderStudioSaveFailure::Validation(validation.clone())
+    } else {
+        provider_studio_transport_error(error)
+    }
+}
+
+fn provider_studio_transport_error(error: impl std::fmt::Display) -> ProviderStudioSaveFailure {
     let diagnostic = error.to_string();
     tracing::error!(diagnostic = %diagnostic, "Provider Studio transport failed");
     let mut presentation = agena_failure::UserPresentation::validated_with_context(
@@ -3397,7 +3387,316 @@ fn provider_studio_transport_error(
         agena_failure::FailureImpact::RequestRejected,
         presentation,
     );
-    agena_provider::draft::ProviderStudioSaveError::Other(failure.into())
+    ProviderStudioSaveFailure::Other(failure.into())
+}
+
+#[cfg(test)]
+mod provider_studio_tests {
+    use super::*;
+    use agena_provider::CredentialIssuer;
+    use agena_provider::ProviderClientIdentityProfile::{Agena, ClaudeCode, Codex};
+    use agena_provider::ProviderConfiguredAdapterIdentity;
+    use agena_provider::draft::{
+        ProviderConfigDraft, ProviderDraftAdapterIdentityEdit, ProviderDraftAuthKind,
+        ProviderStudioSaveValidationError,
+    };
+    use agena_tui::i18n::I18n;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    #[test]
+    fn provider_studio_keeps_identity_edits_until_the_auth_subtype_is_selected() {
+        use crate::ProviderStudioField::{AuthMode, AuthSubtype};
+
+        let temp = tempfile::tempdir().unwrap();
+        let backend = TuiBackend::isolated_test_backend(temp.path().to_path_buf());
+        let mut app =
+            crate::App::new_with_backend(backend, crate::LaunchOptions::default(), I18n::english());
+        app.open_provider_studio(None);
+        let (_, mut dialog) = app.take_provider_studio_dialog().unwrap();
+        for (initial, mode, pending, subtype, compatible) in [
+            (
+                ProviderDraftAuthKind::Api,
+                "credential",
+                ProviderDraftAuthKind::Credential(None),
+                "openai_chatgpt",
+                "openai_responses",
+            ),
+            (
+                ProviderDraftAuthKind::Credential(Some(CredentialIssuer::GithubCopilot)),
+                "api",
+                ProviderDraftAuthKind::ApiPending,
+                "cline_api",
+                "openai_chat_completions",
+            ),
+        ] {
+            dialog.draft.auth_kind = initial;
+            let edits = [
+                (
+                    compatible.to_owned(),
+                    ProviderDraftAdapterIdentityEdit::Preset { profile: Codex },
+                ),
+                (
+                    "anthropic".to_owned(),
+                    ProviderDraftAdapterIdentityEdit::Preset {
+                        profile: ClaudeCode,
+                    },
+                ),
+            ]
+            .into();
+            dialog.draft.adapter_identities = edits;
+            let original = dialog.draft.adapter_identities.clone();
+            app.commit_provider_studio_field(&mut dialog, AuthMode, mode.to_owned())
+                .unwrap();
+            assert_eq!(dialog.draft.auth_kind, pending);
+            assert_eq!(dialog.draft.adapter_identities, original);
+
+            app.commit_provider_studio_field(&mut dialog, AuthSubtype, subtype.to_owned())
+                .unwrap();
+            assert_eq!(
+                dialog.draft.adapter_identities,
+                [(compatible.to_owned(), original[compatible].clone())].into()
+            );
+        }
+    }
+
+    #[test]
+    fn provider_studio_enter_on_a_prefilled_user_agent_keeps_its_saved_preset() {
+        let temp = tempfile::tempdir().unwrap();
+        let backend = TuiBackend::isolated_test_backend(temp.path().to_path_buf());
+        let adapter_id = "openai_responses";
+        let mut app =
+            crate::App::new_with_backend(backend, crate::LaunchOptions::default(), I18n::english());
+        app.open_provider_studio(None);
+        let (host, mut dialog) = app.take_provider_studio_dialog().unwrap();
+        dialog.draft.auth_kind = ProviderDraftAuthKind::Api;
+        dialog.draft.configured_adapter_identities.insert(
+            adapter_id.to_owned(),
+            ProviderConfiguredAdapterIdentity {
+                client_identity: Some(Codex),
+                user_agent: Some("saved-agent/1.0".to_owned()),
+                effective_client_identity: Codex,
+                supported_client_identities: vec![Agena, Codex],
+                has_extra_user_agent_header: false,
+            },
+        );
+        app.sync_provider_studio_shape(&mut dialog);
+        let draft = dialog.draft.clone();
+        app.restore_provider_studio_dialog(host, dialog);
+        app.open_provider_studio_adapter_identity_choice(&draft, adapter_id.to_owned());
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        app.handle_key_event(enter);
+        let crate::Route::ProviderStudio(dialog) = &mut app.current_route else {
+            panic!("expected Provider Studio");
+        };
+        let editor = dialog
+            .editor
+            .as_mut()
+            .expect("expected a custom User-Agent editor");
+        assert_eq!(editor.input.text(), "saved-agent/1.0");
+        editor.input.set_text("  saved-agent/1.0 ".to_owned());
+        app.handle_key_event(enter);
+        let crate::Route::ProviderStudio(dialog) = &app.current_route else {
+            panic!("expected Provider Studio");
+        };
+        assert!(dialog.editor.is_none());
+        assert!(dialog.draft.adapter_identities.is_empty());
+        assert_eq!(
+            dialog.draft.configured_adapter_identities[adapter_id].client_identity,
+            Some(Codex)
+        );
+    }
+
+    #[test]
+    fn provider_studio_preserves_sibling_identity_edits_after_an_adapter_save() {
+        let temp = tempfile::tempdir().unwrap();
+        let backend = TuiBackend::isolated_test_backend(temp.path().to_path_buf());
+        let provider_id = "gateway";
+        let mut draft = ProviderConfigDraft::new_empty();
+        draft.provider_id = provider_id.to_owned();
+        draft.source_provider_id = Some(provider_id.to_owned());
+        draft.auth_kind = ProviderDraftAuthKind::Api;
+        draft.configured_adapter_identities.insert(
+            "anthropic".to_owned(),
+            ProviderConfiguredAdapterIdentity {
+                client_identity: None,
+                user_agent: Some("saved-agent/1.0".to_owned()),
+                effective_client_identity: Agena,
+                supported_client_identities: vec![Agena, ClaudeCode],
+                has_extra_user_agent_header: false,
+            },
+        );
+        backend
+            .inner
+            .providers
+            .try_write()
+            .unwrap()
+            .push(ProviderSummaryResource {
+                provider_id: provider_id.to_owned(),
+                adapters: Vec::new(),
+            });
+        backend
+            .inner
+            .provider_drafts
+            .try_write()
+            .unwrap()
+            .insert(provider_id.to_owned(), draft.clone());
+        let mut app = crate::App::new_with_backend(
+            backend.clone(),
+            crate::LaunchOptions::default(),
+            I18n::english(),
+        );
+        app.open_provider_studio(Some(provider_id));
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let focus_adapter = |app: &mut crate::App, adapter| {
+            let crate::Route::ProviderStudio(dialog) = &mut app.current_route else {
+                panic!("expected Provider Studio");
+            };
+            dialog
+                .selection
+                .set_focus(crate::ProviderStudioFocus::Adapters);
+            dialog.selection.set_left_selected(
+                dialog
+                    .adapter_candidate_ids
+                    .iter()
+                    .position(|id| id == adapter)
+                    .unwrap(),
+            );
+        };
+
+        focus_adapter(&mut app, "anthropic");
+        app.handle_key_event(key(KeyCode::Enter));
+        let Some(crate::Overlay::Choice(picker)) = &app.overlay else {
+            panic!("expected an adapter identity picker");
+        };
+        assert_eq!(
+            picker
+                .presentation
+                .items
+                .iter()
+                .map(|item| item.value.as_str())
+                .collect::<Vec<_>>(),
+            ["default", "agena", "claude_code", "custom"],
+        );
+        app.handle_key_event(key(KeyCode::Enter));
+        let crate::Route::ProviderStudio(dialog) = &mut app.current_route else {
+            panic!("expected Provider Studio");
+        };
+        let editor = dialog
+            .editor
+            .as_mut()
+            .expect("expected a custom User-Agent editor");
+        assert_eq!(editor.input.text(), "saved-agent/1.0");
+        editor.input.set_text("edited-agent/2.0".to_owned());
+        app.handle_key_event(key(KeyCode::Enter));
+
+        focus_adapter(&mut app, "openai_responses");
+        for code in [KeyCode::Enter, KeyCode::Down, KeyCode::Down, KeyCode::Enter] {
+            app.handle_key_event(key(code));
+        }
+        let crate::Route::ProviderStudio(dialog) = &mut app.current_route else {
+            panic!("expected Provider Studio");
+        };
+        assert_eq!(
+            dialog.draft.adapter_identities["openai_responses"],
+            ProviderDraftAdapterIdentityEdit::Preset { profile: Codex },
+        );
+        let custom = ProviderDraftAdapterIdentityEdit::Custom {
+            user_agent: "edited-agent/2.0".to_owned(),
+        };
+        assert_eq!(dialog.draft.adapter_identities["anthropic"], custom);
+        let request_id = dialog.begin_save();
+
+        draft.configured_adapter_identities.insert(
+            "openai_responses".to_owned(),
+            ProviderConfiguredAdapterIdentity {
+                client_identity: Some(Codex),
+                user_agent: None,
+                effective_client_identity: Codex,
+                supported_client_identities: vec![Agena, Codex],
+                has_extra_user_agent_header: false,
+            },
+        );
+        backend
+            .inner
+            .provider_drafts
+            .try_write()
+            .unwrap()
+            .insert(provider_id.to_owned(), draft);
+        let studio = std::mem::replace(&mut app.current_route, crate::Route::Main);
+        app.route_stack.push(studio);
+        app.handle_provider_studio_saved(
+            request_id,
+            provider_id.to_owned(),
+            Ok(ProviderStudioSaveResult::AdapterMatchesSaved {
+                provider_id: provider_id.to_owned(),
+                adapter_id: "openai_responses".to_owned(),
+                listed_model_count: 0,
+                matched_model_count: 0,
+            }),
+        );
+        let Some(crate::Route::ProviderStudio(dialog)) = app.route_stack.pop() else {
+            panic!("expected the suspended Provider Studio");
+        };
+        assert!(dialog.save_request.is_none());
+        assert_eq!(
+            dialog.draft.configured_adapter_identities["openai_responses"]
+                .effective_client_identity,
+            Codex
+        );
+        assert_eq!(
+            dialog.draft.adapter_identities,
+            [("anthropic".to_owned(), custom)].into()
+        );
+    }
+
+    #[test]
+    fn provider_studio_transport_preserves_validation_details_for_localized_feedback() {
+        let adapter_id = "openai_responses".to_owned();
+        let i18n = I18n::resolve(Some("zh-CN"), None);
+        for (validation, key) in [
+            (
+                ProviderStudioSaveValidationError::UnsupportedAdapterIdentity {
+                    adapter_id: adapter_id.clone(),
+                },
+                "flash-provider-save-error-unsupported-adapter-identity",
+            ),
+            (
+                ProviderStudioSaveValidationError::UnsupportedClientIdentity {
+                    adapter_id: adapter_id.clone(),
+                    profile: ClaudeCode,
+                },
+                "flash-provider-save-error-unsupported-client-identity",
+            ),
+            (
+                ProviderStudioSaveValidationError::InvalidUserAgent {
+                    adapter_id: adapter_id.clone(),
+                },
+                "flash-provider-save-error-invalid-user-agent",
+            ),
+        ] {
+            let validation = validation.problem();
+            let error = ClientError::ProviderStudioValidation(Box::new(
+                agena_api::management::provider::ProviderStudioSaveValidationResponse {
+                    problem: crate::UiFailure::message(&validation.message)
+                        .failure
+                        .as_ref()
+                        .into(),
+                    validation: validation.clone(),
+                },
+            ));
+            let error = provider_studio_client_error(error);
+            assert!(
+                matches!(&error, ProviderStudioSaveFailure::Validation(problem) if problem == &validation)
+            );
+            let feedback =
+                crate::app_provider_text::provider_studio_save_error_message(&i18n, &error);
+            assert_eq!(
+                feedback,
+                i18n.text_args(key, &agena_tui::fl_args!("adapter" => adapter_id))
+            );
+            assert_ne!(feedback, validation.message);
+        }
+    }
 }
 
 #[cfg(test)]

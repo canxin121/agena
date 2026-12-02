@@ -164,13 +164,12 @@ pub(crate) use agena_runtime_plugins::plugin_shutdown::PluginShutdownCoordinator
 pub(crate) use agena_runtime_plugins::plugin_slot::{
     current_plugin_host, install_global_plugin_host, install_plugin_host,
 };
+pub(crate) use agena_runtime_provider::ProviderClientIdentity;
 pub(crate) use agena_runtime_provider::fetch_latest_provider_client_versions;
 pub(crate) use agena_runtime_provider::provider_model_catalog_priorities;
 pub(crate) use agena_runtime_provider::{
     JsonEventPayload, ProviderJsonStreamError, json_events, json_events_with_done, json_lines,
 };
-pub(crate) use agena_runtime_provider::{ProviderClientIdentity, RUNTIME_CODEX_MCP_CLIENT_NAME};
-pub(crate) use agena_runtime_provider::{RUNTIME_CODEX_ORIGINATOR, runtime_codex_user_agent};
 pub(crate) use agena_runtime_provider::{configured_enabled_adapter_ids, configured_local_models};
 pub(crate) use agena_runtime_session::ContextGovernor;
 pub use agena_runtime_session::RuntimeMetricsSnapshot;

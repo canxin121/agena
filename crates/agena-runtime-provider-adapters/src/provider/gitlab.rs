@@ -20,6 +20,7 @@ use crate::{
 };
 use agena_provider::{
     CapabilityFamily, CompletionRequest, CompletionStreamEvent, GitlabProviderConfig,
+    ProviderClientIdentityProfile,
 };
 
 const PROVIDER_ID: &str = "gitlab";
@@ -29,16 +30,10 @@ const DIRECT_ACCESS_CACHE_TTL: Duration = Duration::from_secs(25 * 60);
 pub fn default_ai_gateway_headers(
     client_identity: &crate::ProviderClientIdentity,
 ) -> HashMap<String, String> {
-    HashMap::from([
-        (
-            "User-Agent".to_owned(),
-            client_identity.claude_code_api_user_agent(),
-        ),
-        (
-            "anthropic-beta".to_owned(),
-            "context-1m-2025-08-07".to_owned(),
-        ),
-    ])
+    HashMap::from([(
+        reqwest::header::USER_AGENT.as_str().to_owned(),
+        client_identity.agena_user_agent(),
+    )])
 }
 
 pub fn default_feature_flags() -> HashMap<String, bool> {
@@ -51,6 +46,7 @@ pub fn default_feature_flags() -> HashMap<String, bool> {
 /// Provider for GitLab.
 pub struct GitlabProvider {
     client_identity: crate::ProviderClientIdentity,
+    client_identity_profile: ProviderClientIdentityProfile,
     client: reqwest::Client,
     api_key: ManagedCredential,
     instance_url: String,
@@ -71,6 +67,7 @@ impl GitlabProvider {
         let token = token.with_client_identity(client_identity.clone());
         Ok(Self {
             client_identity,
+            client_identity_profile: ProviderClientIdentityProfile::Agena,
             client,
             api_key: token,
             instance_url: normalize_url(config.instance_url),
@@ -80,6 +77,14 @@ impl GitlabProvider {
             feature_flags: config.feature_flags,
             direct_access_cache: Mutex::new(None),
         })
+    }
+
+    pub(crate) fn with_client_identity_profile(
+        mut self,
+        profile: ProviderClientIdentityProfile,
+    ) -> Self {
+        self.client_identity_profile = profile;
+        self
     }
 
     fn direct_access_endpoint(&self) -> String {
@@ -155,19 +160,23 @@ impl GitlabProvider {
         models.entry(model_id.to_string()).or_insert(model);
     }
 
-    fn apply_direct_access_headers(
-        &self,
-        request: reqwest::RequestBuilder,
-        token: &DirectAccessToken,
-    ) -> reqwest::RequestBuilder {
-        let mut request = request.header(
-            reqwest::header::AUTHORIZATION,
-            format!("Bearer {}", token.token),
+    fn proxy_model_headers(
+        token: &str,
+        mut headers: HashMap<String, String>,
+    ) -> BTreeMap<String, String> {
+        utils::ensure_header_case_insensitive(
+            &mut headers,
+            reqwest::header::AUTHORIZATION.as_str(),
+            || format!("Bearer {token}"),
         );
-        for (key, value) in &token.headers {
-            request = request.header(key.as_str(), value.as_str());
-        }
-        request
+        utils::configured_request_headers(&headers)
+    }
+
+    fn anthropic_proxy_headers(mut headers: HashMap<String, String>) -> HashMap<String, String> {
+        utils::ensure_header_case_insensitive(&mut headers, "anthropic-beta", || {
+            "context-1m-2025-08-07".to_owned()
+        });
+        headers
     }
 
     async fn fetch_openai_proxy_models(
@@ -175,11 +184,7 @@ impl GitlabProvider {
         token: &DirectAccessToken,
     ) -> Result<Vec<Model>, ProviderError> {
         let endpoint = format!("{}/models", self.openai_proxy_base_url());
-        let mut headers = BTreeMap::from([(
-            reqwest::header::AUTHORIZATION.as_str().to_owned(),
-            format!("Bearer {}", token.token),
-        )]);
-        headers.extend(token.headers.clone());
+        let headers = Self::proxy_model_headers(&token.token, token.headers.clone());
         utils::adapter_log_http_request_json(
             PROVIDER_ID,
             ADAPTER_KIND,
@@ -189,10 +194,10 @@ impl GitlabProvider {
             headers.iter().map(|(k, v)| (k.as_str(), v.as_str())),
             None,
         );
-        let response = self
-            .apply_direct_access_headers(self.client.get(endpoint.as_str()), token)
-            .send()
-            .await?;
+        let response =
+            utils::apply_resolved_request_headers(self.client.get(endpoint.as_str()), &headers)
+                .send()
+                .await?;
         let payload: OpenAiModelListResponse = utils::parse_json_response_logged(
             PROVIDER_ID,
             ADAPTER_KIND,
@@ -212,11 +217,10 @@ impl GitlabProvider {
         token: &DirectAccessToken,
     ) -> Result<Vec<Model>, ProviderError> {
         let endpoint = format!("{}/models", self.anthropic_proxy_base_url());
-        let mut headers = BTreeMap::from([(
-            reqwest::header::AUTHORIZATION.as_str().to_owned(),
-            format!("Bearer {}", token.token),
-        )]);
-        headers.extend(token.headers.clone());
+        let headers = Self::proxy_model_headers(
+            &token.token,
+            Self::anthropic_proxy_headers(token.headers.clone()),
+        );
         utils::adapter_log_http_request_json(
             PROVIDER_ID,
             ADAPTER_KIND,
@@ -226,10 +230,10 @@ impl GitlabProvider {
             headers.iter().map(|(k, v)| (k.as_str(), v.as_str())),
             None,
         );
-        let response = self
-            .apply_direct_access_headers(self.client.get(endpoint.as_str()), token)
-            .send()
-            .await?;
+        let response =
+            utils::apply_resolved_request_headers(self.client.get(endpoint.as_str()), &headers)
+                .send()
+                .await?;
         let payload: AnthropicModelListResponse = utils::parse_json_response_logged(
             PROVIDER_ID,
             ADAPTER_KIND,
@@ -282,6 +286,18 @@ impl GitlabProvider {
         Ok(models.into_values().collect())
     }
 
+    pub(crate) async fn list_models_on_proxy(
+        &self,
+        anthropic: bool,
+    ) -> Result<Vec<Model>, ProviderError> {
+        let token = self.get_direct_access_token(false).await?;
+        if anthropic {
+            self.fetch_anthropic_proxy_models(&token).await
+        } else {
+            self.fetch_openai_proxy_models(&token).await
+        }
+    }
+
     async fn get_direct_access_token(
         &self,
         force_refresh: bool,
@@ -325,6 +341,10 @@ impl GitlabProvider {
                     reqwest::header::CONTENT_TYPE.as_str(),
                     "application/json".to_owned(),
                 ),
+                (
+                    reqwest::header::USER_AGENT.as_str(),
+                    self.client_identity.agena_user_agent(),
+                ),
             ];
             utils::adapter_log_http_request_json(
                 PROVIDER_ID,
@@ -335,14 +355,11 @@ impl GitlabProvider {
                 headers.iter().map(|(k, v)| (*k, v.as_str())),
                 Some(&body),
             );
-            let response = self
-                .client
-                .post(endpoint)
-                .header(reqwest::header::AUTHORIZATION, format!("Bearer {api_key}"))
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .json(&body)
-                .send()
-                .await?;
+            let mut request = self.client.post(endpoint);
+            for (name, value) in headers {
+                request = request.header(name, value);
+            }
+            let response = request.json(&body).send().await?;
 
             if !force_credential_refresh && should_retry_credential(response.status()) {
                 force_credential_refresh = true;
@@ -352,24 +369,19 @@ impl GitlabProvider {
             break response;
         };
 
-        let mut parsed: DirectAccessResponse = utils::parse_json_response_logged(
+        let parsed: DirectAccessResponse = utils::parse_json_response_logged(
             PROVIDER_ID,
             ADAPTER_KIND,
             "direct_access.token",
             response,
         )
         .await?;
-        parsed
-            .headers
-            .retain(|key, _| !key.eq_ignore_ascii_case("x-api-key"));
-        parsed.headers.extend(self.ai_gateway_headers.clone());
-
         let expires_at_ms = direct_access_expires_at_ms(&parsed)
             .unwrap_or_else(|| now_ms() + DIRECT_ACCESS_CACHE_TTL.as_millis() as i64);
 
         let cached = DirectAccessToken {
             token: parsed.token,
-            headers: parsed.headers,
+            headers: self.proxy_headers(parsed.headers),
             expires_at_ms,
         };
 
@@ -378,6 +390,30 @@ impl GitlabProvider {
         })? = Some(cached.clone());
 
         Ok(cached)
+    }
+
+    fn proxy_headers(&self, gateway_headers: HashMap<String, String>) -> HashMap<String, String> {
+        let mut headers = default_ai_gateway_headers(&self.client_identity);
+        if self.client_identity_profile != ProviderClientIdentityProfile::Agena {
+            utils::insert_header_case_insensitive(
+                &mut headers,
+                reqwest::header::USER_AGENT.as_str(),
+                self.client_identity
+                    .user_agent_for(self.client_identity_profile, self.default_model.as_ref()),
+            );
+        }
+        for (name, value) in gateway_headers {
+            if !["x-api-key", "user-agent", "originator"]
+                .iter()
+                .any(|protected| name.eq_ignore_ascii_case(protected))
+            {
+                utils::insert_header_case_insensitive(&mut headers, name, value);
+            }
+        }
+        for (name, value) in &self.ai_gateway_headers {
+            utils::insert_header_case_insensitive(&mut headers, name.clone(), value.clone());
+        }
+        headers
     }
 
     async fn complete_via_backend(
@@ -412,6 +448,7 @@ impl GitlabProvider {
                     model,
                     OpenAiResponsesAdapterOptions {
                         client_identity: self.client_identity.clone(),
+                        client_identity_profile: self.client_identity_profile,
                         extra_headers: token.headers,
                         ..OpenAiResponsesAdapterOptions::default()
                     },
@@ -429,6 +466,7 @@ impl GitlabProvider {
                 model,
                 OpenAiChatCompletionsAdapterOptions {
                     client_identity: self.client_identity.clone(),
+                    client_identity_profile: self.client_identity_profile,
                     capability_family: CapabilityFamily::OpenAiCompatible,
                     auth_header: "authorization".to_owned(),
                     auth_scheme: Some("Bearer".to_owned()),
@@ -447,9 +485,10 @@ impl GitlabProvider {
             model,
             AnthropicAdapterOptions {
                 client_identity: self.client_identity.clone(),
+                client_identity_profile: self.client_identity_profile,
                 auth_header: "authorization".to_owned(),
                 auth_scheme: Some("Bearer".to_owned()),
-                extra_headers: token.headers,
+                extra_headers: Self::anthropic_proxy_headers(token.headers),
                 ..AnthropicAdapterOptions::default()
             },
         );
@@ -500,6 +539,7 @@ impl GitlabProvider {
                     model,
                     OpenAiResponsesAdapterOptions {
                         client_identity: self.client_identity.clone(),
+                        client_identity_profile: self.client_identity_profile,
                         extra_headers: token.headers,
                         ..OpenAiResponsesAdapterOptions::default()
                     },
@@ -521,6 +561,7 @@ impl GitlabProvider {
                 model,
                 OpenAiChatCompletionsAdapterOptions {
                     client_identity: self.client_identity.clone(),
+                    client_identity_profile: self.client_identity_profile,
                     capability_family: CapabilityFamily::OpenAiCompatible,
                     auth_header: "authorization".to_owned(),
                     auth_scheme: Some("Bearer".to_owned()),
@@ -539,9 +580,10 @@ impl GitlabProvider {
             model,
             AnthropicAdapterOptions {
                 client_identity: self.client_identity.clone(),
+                client_identity_profile: self.client_identity_profile,
                 auth_header: "authorization".to_owned(),
                 auth_scheme: Some("Bearer".to_owned()),
-                extra_headers: token.headers,
+                extra_headers: Self::anthropic_proxy_headers(token.headers),
                 ..AnthropicAdapterOptions::default()
             },
         );
@@ -827,4 +869,109 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_else(|_| Duration::from_secs(0))
         .as_millis() as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gitlab_direct_access_cannot_override_the_client_identity() {
+        let provider = |profile, ai_gateway_headers| {
+            GitlabProvider::from_managed_token_with_config(
+                crate::ProviderClientIdentity::default(),
+                reqwest::Client::new(),
+                ManagedCredential::static_value("test key", "key"),
+                GitlabProviderConfig {
+                    instance_url: "https://gitlab.example.test".into(),
+                    ai_gateway_url: "https://gateway.example.test".into(),
+                    default_model: "test-model".into(),
+                    ai_gateway_headers,
+                    feature_flags: HashMap::new(),
+                },
+            )
+            .unwrap()
+            .with_client_identity_profile(profile)
+        };
+        let negotiated = HashMap::from([
+            ("User-AGENT".into(), "gateway-agent/1".into()),
+            ("ORIGINATOR".into(), "gateway-origin".into()),
+            ("X-API-Key".into(), "gateway-key".into()),
+            ("X-Route".into(), "gateway-route".into()),
+        ]);
+        for profile in [
+            ProviderClientIdentityProfile::Agena,
+            ProviderClientIdentityProfile::Codex,
+        ] {
+            let provider = provider(profile, HashMap::new());
+            let headers = provider.proxy_headers(negotiated.clone());
+            assert_eq!(
+                headers,
+                HashMap::from([
+                    (
+                        "user-agent".into(),
+                        provider
+                            .client_identity
+                            .user_agent_for(profile, "test-model")
+                    ),
+                    ("X-Route".into(), "gateway-route".into()),
+                ])
+            );
+        }
+        let configured = HashMap::from([
+            ("User-Agent".into(), "configured-agent/2".into()),
+            ("Originator".into(), "configured-origin".into()),
+        ]);
+        let provider = provider(ProviderClientIdentityProfile::Codex, configured.clone());
+        let headers = provider.proxy_headers(negotiated);
+        assert_eq!(
+            headers,
+            configured
+                .into_iter()
+                .chain([("X-Route".into(), "gateway-route".into())])
+                .collect()
+        );
+    }
+
+    #[test]
+    fn gitlab_headers_merge_case_insensitively_and_default_beta_only_for_anthropic() {
+        let provider = GitlabProvider::from_managed_token_with_config(
+            crate::ProviderClientIdentity::default(),
+            reqwest::Client::new(),
+            ManagedCredential::static_value("test key", "key"),
+            GitlabProviderConfig {
+                instance_url: "https://gitlab.example.test".into(),
+                ai_gateway_url: "https://gateway.example.test".into(),
+                default_model: "test-model".into(),
+                ai_gateway_headers: HashMap::from([(
+                    "X-Gateway-Route".into(),
+                    "configured".into(),
+                )]),
+                feature_flags: HashMap::new(),
+            },
+        )
+        .unwrap();
+        let openai = provider.proxy_headers(HashMap::from([
+            ("x-gateway-route".into(), "negotiated".into()),
+            ("X-API-Key".into(), "unused".into()),
+        ]));
+        assert_eq!(
+            openai,
+            HashMap::from([
+                ("user-agent".into(), AGENA_USER_AGENT.into()),
+                ("X-Gateway-Route".into(), "configured".into()),
+            ])
+        );
+        let anthropic = GitlabProvider::anthropic_proxy_headers(openai);
+        assert_eq!(anthropic["anthropic-beta"], "context-1m-2025-08-07");
+
+        let negotiated = provider.proxy_headers(HashMap::from([(
+            "Anthropic-Beta".into(),
+            "gateway-beta".into(),
+        )]));
+        assert_eq!(
+            GitlabProvider::anthropic_proxy_headers(negotiated.clone()),
+            negotiated
+        );
+    }
 }

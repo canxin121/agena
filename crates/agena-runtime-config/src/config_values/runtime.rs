@@ -46,7 +46,7 @@ impl Default for ProviderClientVersionSettings {
             codex: defaults.codex,
             claude: defaults.claude,
             gemini: defaults.gemini,
-            auto_update: true,
+            auto_update: false,
         }
     }
 }

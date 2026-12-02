@@ -46,6 +46,27 @@ impl From<ProviderCapabilityFamilyConfig> for CapabilityFamily {
     }
 }
 
+/// Client identity preset for an HTTP provider adapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderClientIdentityProfile {
+    Agena,
+    Codex,
+    ClaudeCode,
+    GeminiCli,
+}
+
+impl ProviderClientIdentityProfile {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Agena => "agena",
+            Self::Codex => "codex",
+            Self::ClaudeCode => "claude_code",
+            Self::GeminiCli => "gemini_cli",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 /// Transport mode for streaming responses.
@@ -233,6 +254,9 @@ pub struct ProviderAdapterOverlay {
     pub auth_scheme: Option<String>,
     #[merge(strategy = option_override)]
     pub user_agent: Option<String>,
+    #[merge(strategy = option_override)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_identity: Option<ProviderClientIdentityProfile>,
     #[merge(strategy = option_override)]
     pub extra_beta_header: Option<String>,
     #[merge(strategy = option_override)]

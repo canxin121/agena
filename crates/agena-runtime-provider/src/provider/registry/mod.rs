@@ -472,6 +472,7 @@ impl ProviderRegistry {
             ));
         }
         reqwest::Client::builder()
+            .user_agent(agena_domain::AGENA_USER_AGENT)
             .timeout(config.timeout)
             .connect_timeout(config.connect_timeout)
             .build()

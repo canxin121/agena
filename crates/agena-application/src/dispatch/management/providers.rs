@@ -251,7 +251,7 @@ fn provider_studio_save_error(
             ApplicationError::from_failure(problem.into())
         }
         crate::provider_studio::ProviderStudioSaveError::Validation(validation) => {
-            ApplicationError::bad_request(provider_studio_validation_message(&validation))
+            ApplicationError::bad_request(validation.message())
         }
         crate::provider_studio::ProviderStudioSaveError::ExistingProviderSettingsMustBeObject => {
             ApplicationError::bad_request("The existing provider settings must be a JSON object.")
@@ -267,41 +267,6 @@ fn provider_studio_save_error(
         }
         crate::provider_studio::ProviderStudioSaveError::ConfiguredProviderAdapterModelsMustBeObject => {
             ApplicationError::bad_request("The configured provider models must be a JSON object.")
-        }
-    }
-}
-
-fn provider_studio_validation_message(
-    error: &crate::provider_studio::ProviderStudioSaveValidationError,
-) -> &'static str {
-    use crate::provider_studio::{ProviderStudioSaveField, ProviderStudioSaveValidationError};
-
-    match error {
-        ProviderStudioSaveValidationError::FieldRequired(field) => match field {
-            ProviderStudioSaveField::ProviderId => "Provider ID is required.",
-            ProviderStudioSaveField::AdapterId => "Adapter ID is required.",
-            ProviderStudioSaveField::ModelId => "Model ID is required.",
-            ProviderStudioSaveField::AuthMode => "Choose an authentication mode.",
-            ProviderStudioSaveField::AuthSubtype => "Choose an authentication subtype.",
-            ProviderStudioSaveField::CredentialIssuer => "Choose a credential issuer.",
-        },
-        ProviderStudioSaveValidationError::UnsupportedAdapters { .. } => {
-            "One or more selected adapters are not supported by this authentication mode."
-        }
-        ProviderStudioSaveValidationError::ApiBaseUrlRequired => {
-            "A provider base URL is required for this API adapter."
-        }
-        ProviderStudioSaveValidationError::GitlabApiKeyOrEnvRequired => {
-            "A GitLab API key or API-key environment variable is required."
-        }
-        ProviderStudioSaveValidationError::CredentialBaseUrlRequired { .. } => {
-            "A provider base URL is required for this credential issuer."
-        }
-        ProviderStudioSaveValidationError::CredentialServiceKeyEnvRequired { .. } => {
-            "A service-key environment variable is required for this credential issuer."
-        }
-        ProviderStudioSaveValidationError::BedrockKeyPairRequired => {
-            "An AWS profile or both Bedrock access-key fields are required."
         }
     }
 }

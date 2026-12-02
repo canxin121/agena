@@ -218,7 +218,7 @@ impl App {
             selected_adapter_ids: BTreeSet::new(),
             selected_model_keys: BTreeSet::new(),
             listing_adapter_models: false,
-            saving: false,
+            save_request: None,
             pending_adapter_models_key: None,
             pending_auth_key: None,
             next_auth_poll_at: None,

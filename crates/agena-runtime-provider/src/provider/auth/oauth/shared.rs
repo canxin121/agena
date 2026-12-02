@@ -46,6 +46,7 @@ pub(super) fn provider_http_client() -> Result<&'static reqwest::Client, Provide
         .get_or_init(|| {
             reqwest::Client::builder()
                 .timeout(OAUTH_HTTP_TIMEOUT)
+                .user_agent(agena_domain::AGENA_USER_AGENT)
                 .build()
                 .map_err(|error| agena_failure::diagnostic::format_error_chain(&error))
         })
@@ -388,6 +389,7 @@ pub(super) fn oauth_http_client() -> Result<&'static oauth2::reqwest::Client, Pr
             oauth2::reqwest::ClientBuilder::new()
                 .redirect(oauth2::reqwest::redirect::Policy::none())
                 .timeout(OAUTH_HTTP_TIMEOUT)
+                .user_agent(agena_domain::AGENA_USER_AGENT)
                 .build()
                 .map_err(|error| agena_failure::diagnostic::format_error_chain(&error))
         })

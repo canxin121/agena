@@ -557,6 +557,39 @@ impl App {
                         dialog.editor = None;
                         return false;
                     }
+                    ProviderStudioEditorAction::AdapterUserAgent { adapter_id } => {
+                        let user_agent = input.trim();
+                        if !agena_provider::is_valid_user_agent(user_agent) {
+                            let error =
+                                ProviderStudioSaveValidationError::InvalidUserAgent { adapter_id };
+                            self.flash_error(provider_studio_save_validation_message(
+                                &self.i18n,
+                                &error.problem(),
+                            ));
+                            return false;
+                        }
+                        let unchanged = match dialog.draft.adapter_identities.get(&adapter_id) {
+                            None => {
+                                dialog
+                                    .draft
+                                    .configured_adapter_identities
+                                    .get(&adapter_id)
+                                    .and_then(|configured| configured.user_agent.as_deref())
+                                    == Some(user_agent)
+                            }
+                            Some(edit) => edit.settings().1 == Some(user_agent),
+                        };
+                        if !unchanged {
+                            dialog.draft.adapter_identities.insert(
+                                adapter_id,
+                                ProviderDraftAdapterIdentityEdit::Custom {
+                                    user_agent: user_agent.to_owned(),
+                                },
+                            );
+                        }
+                        dialog.editor = None;
+                        return false;
+                    }
                     ProviderStudioEditorAction::NewModel { adapter_id } => {
                         let value = input.trim().to_string();
                         match self.add_provider_studio_manual_model(dialog, adapter_id, value) {
@@ -616,7 +649,7 @@ impl App {
                 self.move_provider_studio_selection(dialog, 1);
                 false
             }
-            Some(KeyAction::Delete) => {
+            Some(KeyAction::Delete) if dialog.save_request.is_none() => {
                 self.open_provider_studio_delete_selected_confirm(dialog);
                 false
             }
@@ -624,28 +657,19 @@ impl App {
                 self.request_provider_studio_adapter_models(dialog);
                 false
             }
-            Some(KeyAction::ProviderAddModel) => {
+            Some(KeyAction::ProviderAddModel) if dialog.save_request.is_none() => {
                 self.open_provider_studio_new_model_editor(dialog);
                 false
             }
-            Some(KeyAction::ProviderSaveAdapter) => {
-                if provider_studio_selected_adapter_models(dialog).is_none() {
-                    self.flash_warning(ui_text::t(
-                        &self.i18n,
-                        "flash-provider-studio-adapter-required",
-                    ));
-                    return false;
-                }
-                dialog.saving = true;
-                self.request_provider_studio_save_selected_adapter(dialog.clone());
+            Some(KeyAction::ProviderSaveAdapter) if dialog.save_request.is_none() => {
+                self.request_provider_studio_save_selected_adapter(dialog);
                 false
             }
-            Some(KeyAction::ProviderSave) => {
-                dialog.saving = true;
-                self.request_provider_studio_save_draft(dialog.clone());
+            Some(KeyAction::ProviderSave) if dialog.save_request.is_none() => {
+                self.request_provider_studio_save_draft(dialog);
                 false
             }
-            Some(KeyAction::Activate) => {
+            Some(KeyAction::Activate) if dialog.save_request.is_none() => {
                 self.activate_provider_studio_focus(dialog);
                 false
             }
@@ -742,6 +766,7 @@ impl App {
     }
 }
 
+use crate::app_provider_text::provider_studio_save_validation_message;
 use crate::{
     App, ChoiceOverlay, CommandPaletteCommand, CommandPaletteOverlay, EditorDialogKeyResult,
     InputDialogKeyResult, KeyEvent, ModelCatalogStudioOverlay, ModelRef,
@@ -750,8 +775,9 @@ use crate::{
     SessionModelChooserOverlay, SessionModelChooserPurpose, SessionModelModeStep,
     SessionNavigationCommand, SessionNavigationOverlay, SessionSearchOverlay, TimelineOverlay,
     drive_editor_dialog_key, drive_input_dialog_key, plugin_command_accepts_empty_arguments,
-    plugin_command_slash_name, provider_studio_selected_adapter_models, ui_text,
+    plugin_command_slash_name, ui_text,
 };
+use agena_provider::draft::{ProviderDraftAdapterIdentityEdit, ProviderStudioSaveValidationError};
 use agena_tui::keymap::{KeyAction, KeyContext, resolve as resolve_tui_key};
 use agena_tui::main_focus::Focus;
 use agena_tui::model_chooser::SessionModelIdentity;

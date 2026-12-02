@@ -2,6 +2,7 @@
 
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use super::draft_auth_data::{
     DEFAULT_GITLAB_INSTANCE_URL, ProviderCredentialDraftBundle, ProviderDraftAuthDetails,
@@ -12,9 +13,34 @@ use super::draft_auth_data::{
 use super::{credential_issuer_label, optional_non_empty, parse_oauth_expires_at_ms};
 use super::{parse_credential_issuer, trimmed_owned};
 use crate::{
-    AuthData, ProviderAdapterOverlay, ProviderApiSubtype, ProviderAuthMode, ProviderAuthOverlay,
+    AuthData, CredentialIssuer, ProviderAdapterOverlay, ProviderApiSubtype, ProviderAuthMode,
+    ProviderAuthOverlay, ProviderClientIdentityProfile, ProviderConfiguredAdapterIdentity,
     ProviderOverlay, ProviderSecretSourceOverlay,
 };
+
+/// An explicit edit to a route's stored client identity settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum ProviderDraftAdapterIdentityEdit {
+    /// Clear the stored preset and custom User-Agent.
+    Default,
+    /// Use a preset and clear any stored custom User-Agent.
+    Preset {
+        profile: ProviderClientIdentityProfile,
+    },
+    /// Use a literal User-Agent and clear any stored preset.
+    Custom { user_agent: String },
+}
+
+impl ProviderDraftAdapterIdentityEdit {
+    pub fn settings(&self) -> (Option<ProviderClientIdentityProfile>, Option<&str>) {
+        match self {
+            Self::Default => (None, None),
+            Self::Preset { profile } => (Some(*profile), None),
+            Self::Custom { user_agent } => (None, Some(user_agent.trim())),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /// Draft provider configuration edited in the studio.
@@ -26,6 +52,12 @@ pub struct ProviderConfigDraft {
     pub credential_drafts: ProviderCredentialDraftBundle,
     pub request_timeout_secs: u64,
     pub connect_timeout_secs: u64,
+    /// Absent entries leave the corresponding route settings untouched.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub adapter_identities: BTreeMap<String, ProviderDraftAdapterIdentityEdit>,
+    /// Editor projection of the configured routes. Saves only use the edits above.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub configured_adapter_identities: BTreeMap<String, ProviderConfiguredAdapterIdentity>,
 }
 
 impl ProviderConfigDraft {
@@ -38,6 +70,8 @@ impl ProviderConfigDraft {
             credential_drafts: ProviderCredentialDraftBundle::default(),
             request_timeout_secs: crate::ProviderNetworkConfig::default().request_timeout_secs,
             connect_timeout_secs: crate::ProviderNetworkConfig::default().connect_timeout_secs,
+            adapter_identities: BTreeMap::new(),
+            configured_adapter_identities: BTreeMap::new(),
         }
     }
 
@@ -332,6 +366,8 @@ impl ProviderConfigDraft {
             credential_drafts,
             request_timeout_secs: provider.request_timeout_secs,
             connect_timeout_secs: provider.connect_timeout_secs,
+            adapter_identities: BTreeMap::new(),
+            configured_adapter_identities: provider.adapter_identities,
         }
     }
 
@@ -761,4 +797,52 @@ impl ProviderConfigDraft {
     }
 }
 
-use crate::CredentialIssuer;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn adapter_identity_maps_are_optional_and_survive_auth_normalization() {
+        let legacy = serde_json::to_value(ProviderConfigDraft::new_empty()).unwrap();
+        assert!(legacy.get("adapter_identities").is_none());
+        assert!(legacy.get("configured_adapter_identities").is_none());
+        let mut draft: ProviderConfigDraft = serde_json::from_value(legacy).unwrap();
+        assert!(draft.adapter_identities.is_empty());
+        assert!(draft.configured_adapter_identities.is_empty());
+
+        let adapter_id = "openai_responses";
+        let edit = ProviderDraftAdapterIdentityEdit::Preset {
+            profile: ProviderClientIdentityProfile::Codex,
+        };
+        draft.adapter_identities.insert(adapter_id.to_owned(), edit);
+        let configured = ProviderConfiguredAdapterIdentity {
+            client_identity: None,
+            user_agent: Some("existing/1".to_owned()),
+            effective_client_identity: ProviderClientIdentityProfile::Agena,
+            supported_client_identities: vec![
+                ProviderClientIdentityProfile::Agena,
+                ProviderClientIdentityProfile::Codex,
+            ],
+            has_extra_user_agent_header: true,
+        };
+        draft
+            .configured_adapter_identities
+            .insert(adapter_id.to_owned(), configured);
+        draft.normalize_shape();
+        let draft = serde_json::to_value(draft).unwrap();
+        assert_eq!(
+            draft["adapter_identities"][adapter_id],
+            json!({"mode": "preset", "profile": "codex"})
+        );
+        assert_eq!(
+            draft["configured_adapter_identities"][adapter_id],
+            json!({
+                "user_agent": "existing/1",
+                "effective_client_identity": "agena",
+                "supported_client_identities": ["agena", "codex"],
+                "has_extra_user_agent_header": true,
+            })
+        );
+    }
+}

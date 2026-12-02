@@ -98,10 +98,9 @@ impl ModelCatalogService {
                 "runtime database connection missing".to_owned(),
             )
         })?;
-        let public_source = crate::build_default_public_model_catalog_source(
-            crate::runtime_codex_user_agent(env!("CARGO_PKG_VERSION")),
-        )
-        .map_err(|error| ModelCatalogServiceError::initialization_error(&error))?;
+        let public_source =
+            crate::build_default_public_model_catalog_source(agena_domain::AGENA_USER_AGENT)
+                .map_err(|error| ModelCatalogServiceError::initialization_error(&error))?;
         Ok(Arc::new(
             Self::new(
                 store,

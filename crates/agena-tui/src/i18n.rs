@@ -60,6 +60,13 @@ impl I18n {
         LOCALES.lookup_with_args(&self.locale, key, args)
     }
 
+    /// Resolve and format a message in the selected locale without fallback.
+    pub fn try_text_args_in_locale(&self, key: &str, args: &FluentArgs) -> Option<String> {
+        LOCALES
+            .lookup_single_language(&self.locale, key, Some(args))
+            .ok()
+    }
+
     pub fn locale_tag(&self) -> String {
         self.locale.to_string()
     }

@@ -1004,18 +1004,19 @@ where
         }
         // Every redirect gets a new client bound to that hop's approved IPs.
         // Proxies can resolve the hostname independently and defeat this pin.
+        let user_agent = concat!("agena/", env!("CARGO_PKG_VERSION"));
         let client = reqwest::Client::builder()
             .no_proxy()
             .resolve_to_addrs(host, &permitted)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(120))
             .connect_timeout(Duration::from_secs(20))
-            .user_agent("Agena-Skills/0.1")
+            .user_agent(user_agent)
             .build()
             .map_err(|error| map_error(SkillError::new(SkillErrorKind::Io, error.to_string())))?;
         let request = client
             .get(url.clone())
-            .header(reqwest::header::USER_AGENT, "Agena-Skills/0.1")
+            .header(reqwest::header::USER_AGENT, user_agent)
             .build()
             .map_err(|error| {
                 map_error(SkillError::new(

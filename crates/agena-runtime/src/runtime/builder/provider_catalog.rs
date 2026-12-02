@@ -1,4 +1,47 @@
 use super::*;
+use agena_provider::{ProviderConfiguredAdapterIdentity, supported_client_identities_for_adapter};
+use agena_runtime::HttpProviderAdapterConfig;
+
+fn configured_adapter_identity(
+    adapter_id: &str,
+    issuer: Option<CredentialIssuer>,
+    definition: &ProviderAdapterDefinition,
+) -> Option<ProviderConfiguredAdapterIdentity> {
+    fn project<T>(
+        config: &HttpProviderAdapterConfig<T>,
+        supported: &[ProviderClientIdentityProfile],
+    ) -> Option<ProviderConfiguredAdapterIdentity> {
+        let default = *supported.first()?;
+        Some(ProviderConfiguredAdapterIdentity {
+            client_identity: config.client_identity,
+            user_agent: config.user_agent.clone(),
+            effective_client_identity: config.client_identity.unwrap_or(default),
+            supported_client_identities: supported.to_vec(),
+            has_extra_user_agent_header: config
+                .extra_headers
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case("user-agent")),
+        })
+    }
+
+    let supported = |backend, capability_family| {
+        supported_client_identities_for_adapter(adapter_id, issuer, backend, capability_family)
+    };
+    match definition {
+        ProviderAdapterDefinition::OpenAiResponses(config) => {
+            project(config, supported(Some(config.options.backend), None))
+        }
+        ProviderAdapterDefinition::OpenAiChatCompletions(config) => {
+            project(config, supported(None, config.options.capability_family))
+        }
+        ProviderAdapterDefinition::Anthropic(config) => project(config, supported(None, None)),
+        ProviderAdapterDefinition::Gemini(config) => project(config, supported(None, None)),
+        ProviderAdapterDefinition::GeminiInteractions(config) => {
+            project(config, supported(None, None))
+        }
+        _ => None,
+    }
+}
 
 #[async_trait::async_trait]
 impl agena_provider::ProviderCatalog for AgenaRuntime {
@@ -124,7 +167,10 @@ impl agena_provider::ProviderCatalog for AgenaRuntime {
 
         let provider_key: &str = provider_id.as_ref();
         let snapshot = self.current_snapshot();
-        let provider = snapshot.provider_configs().get(provider_key)?;
+        // Provider Studio writes the global file. A workspace-only provider can
+        // still supply draft defaults for creating a global entry.
+        let global_provider = snapshot.global_provider_configs().get(provider_key);
+        let provider = global_provider.or_else(|| snapshot.provider_configs().get(provider_key))?;
         let auth = match &provider.auth {
             ProviderAuthConfig::None => agena_provider::ProviderConfiguredEditorAuth::None,
             ProviderAuthConfig::Api(api) => match api {
@@ -175,11 +221,24 @@ impl agena_provider::ProviderCatalog for AgenaRuntime {
                 }
             }
         };
+        let issuer = match &provider.auth {
+            ProviderAuthConfig::Credential(config) => Some(config.issuer()),
+            _ => None,
+        };
+        let adapter_identities = global_provider
+            .into_iter()
+            .flat_map(|provider| &provider.adapters)
+            .filter_map(|(adapter_id, adapter)| {
+                configured_adapter_identity(adapter_id, issuer, &adapter.definition)
+                    .map(|identity| (adapter_id.clone(), identity))
+            })
+            .collect();
         Some(agena_provider::ProviderConfiguredEditor {
             provider_id: provider_key.to_owned(),
             auth,
             request_timeout_secs: provider.network.request_timeout_secs,
             connect_timeout_secs: provider.network.connect_timeout_secs,
+            adapter_identities,
         })
     }
 
@@ -260,9 +319,9 @@ impl agena_provider::ProviderCatalog for AgenaRuntime {
             .map_err(|error| agena_provider::ProviderCatalogError::operation_error(&error))
     }
 
-    async fn list_draft_adapter_models(
+    async fn list_provider_draft_models(
         &self,
-        request: agena_provider::DraftProviderAdapterModelsRequest,
+        request: agena_provider::ProviderDraftModelListingRequest,
     ) -> Result<agena_provider::ProviderAdapterModelsListing, agena_provider::ProviderCatalogError>
     {
         fn api_key_parts(
@@ -285,7 +344,7 @@ impl agena_provider::ProviderCatalog for AgenaRuntime {
                 gemini: paths.gemini,
             }
         };
-        let target = match request {
+        let mut target = match request.listing {
             agena_provider::DraftProviderAdapterModelsRequest::Http(request) => {
                 let (api_key, api_key_env) = api_key_parts(&request.api_key);
                 crate::config::draft_provider_adapter_models_target(
@@ -381,8 +440,13 @@ impl agena_provider::ProviderCatalog for AgenaRuntime {
             ),
         }
         .map_err(|error| agena_provider::ProviderCatalogError::invalid_request_error(&error))?;
-        self.list_adapter_models_target(target, self.current_snapshot())
-            .await
+        let snapshot = self.current_snapshot();
+        let saved = request
+            .source_provider_id
+            .as_deref()
+            .and_then(|id| snapshot.global_provider_configs().get(id));
+        target.apply_draft_adapter_identities(saved, &request.adapter_identities);
+        self.list_adapter_models_target(target, snapshot).await
     }
 
     async fn list_saved_adapter_models(

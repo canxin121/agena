@@ -664,6 +664,14 @@ impl AgenaClient {
         // Value stays inside this boundary; callers receive T directly.
         let value = response_json(&bytes, status, "server API")?;
         if !status.is_success() {
+            if status == reqwest::StatusCode::BAD_REQUEST
+                && value.get("validation").is_some()
+                && let Ok(error) = serde_json::from_value::<
+                    agena_api::management::provider::ProviderStudioSaveValidationResponse,
+                >(value.clone())
+            {
+                return Err(ClientError::ProviderStudioValidation(Box::new(error)));
+            }
             if let Ok(api) = serde_json::from_value::<agena_api::error::ApiError>(value.clone()) {
                 return Err(ClientError::Api(api));
             }
@@ -1247,8 +1255,9 @@ impl AgenaClient {
         .await
     }
 
-    /// Fetch, persist, and activate the server's current provider client
-    /// versions.
+    /// Fetch and persist the server's Codex CLI, Claude Code, and Gemini CLI
+    /// compatibility versions from npm via `POST /api/v1/providers/client-versions/refresh`.
+    /// This manual refresh works with the default `auto_update: false` setting.
     pub async fn refresh_provider_client_versions(&self) -> Result<serde_json::Value, ClientError> {
         self.post_json(
             "/api/v1/providers/client-versions/refresh",
@@ -1417,6 +1426,8 @@ impl AgenaClient {
         Ok((filename, bytes))
     }
 
+    /// Load a Provider Studio draft and its `configured_adapter_identities`
+    /// projection of saved identity settings keyed by adapter ID.
     pub async fn provider_studio_draft(
         &self,
         provider_id: Option<&str>,
@@ -1432,6 +1443,11 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
+    /// Call a Provider Studio operation. Save requests carry explicit edits in
+    /// `draft.adapter_identities` keyed by adapter ID. Supported edit modes are
+    /// `default`, `preset` with a `profile`, and `custom` with a `user_agent`.
+    /// An omitted entry preserves the stored identity. `save-adapter` applies
+    /// only the target adapter's edit.
     pub async fn provider_studio_operation(
         &self,
         operation: &str,

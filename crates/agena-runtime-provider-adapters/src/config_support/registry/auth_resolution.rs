@@ -3,12 +3,11 @@ use std::{collections::HashMap, path::Path, sync::Arc};
 use agena_provider_bedrock_auth::{AwsCredentials as Credentials, static_credentials};
 use tokio::sync::Mutex;
 
-use crate::provider::{
-    ManagedCredential, default_gitlab_ai_gateway_headers, default_gitlab_feature_flags,
-};
+use crate::provider::{ManagedCredential, default_gitlab_feature_flags};
 use agena_provider::{
-    AuthRefreshStrategy, AuthSecretSelector, CLINE_API_BASE_URL, GitlabProviderConfig,
-    ProviderCapabilityFamilyConfig, ProviderCredentialAuthConfig, ProviderProtocolPathsConfig,
+    AuthRefreshStrategy, AuthSecretSelector, CLINE_API_BASE_URL, CredentialIssuer,
+    GitlabProviderConfig, OpenAiResponsesBackend, ProviderCapabilityFamilyConfig,
+    ProviderClientIdentityProfile, ProviderCredentialAuthConfig, ProviderProtocolPathsConfig,
 };
 
 use super::{
@@ -72,34 +71,17 @@ pub(crate) enum HttpAdapterKind {
     Gemini,
 }
 
-pub(crate) fn http_adapter_default_user_agent(
-    client_identity: &crate::ProviderClientIdentity,
+pub(crate) fn resolve_effective_client_identity(
     auth: &ProviderAuthConfig,
-    adapter: HttpAdapterKind,
-    default_model: &str,
-) -> String {
-    credential_user_agent(client_identity, auth, default_model).unwrap_or_else(|| match adapter {
-        HttpAdapterKind::OpenAi => client_identity.codex_user_agent(),
-        HttpAdapterKind::Anthropic => client_identity.claude_code_api_user_agent(),
-        HttpAdapterKind::Gemini => client_identity.gemini_cli_user_agent(default_model),
-    })
-}
-
-pub(crate) fn credential_user_agent(
-    client_identity: &crate::ProviderClientIdentity,
-    auth: &ProviderAuthConfig,
-    default_model: &str,
-) -> Option<String> {
-    let ProviderAuthConfig::Credential(config) = auth else {
-        return None;
-    };
-
-    match config.issuer() {
-        agena_provider::CredentialIssuer::OpenaiChatgpt => Some(client_identity.codex_user_agent()),
-        agena_provider::CredentialIssuer::GoogleAdc => {
-            Some(client_identity.gemini_cli_user_agent(default_model))
-        }
-        _ => None,
+    backend: Option<OpenAiResponsesBackend>,
+    configured: Option<ProviderClientIdentityProfile>,
+) -> ProviderClientIdentityProfile {
+    if backend == Some(OpenAiResponsesBackend::ChatgptCodex)
+        || matches!(auth, ProviderAuthConfig::Credential(config) if config.issuer() == CredentialIssuer::OpenaiChatgpt)
+    {
+        ProviderClientIdentityProfile::Codex
+    } else {
+        configured.unwrap_or(ProviderClientIdentityProfile::Agena)
     }
 }
 
@@ -247,7 +229,7 @@ pub(crate) fn openai_adapter_api_credential(
             "api_key",
             auth,
             AuthSecretSelector::AccessOrApiKey,
-            AuthRefreshStrategy::OpenAiOAuth,
+            AuthRefreshStrategy::ReloadFromStore,
             env,
             true,
         ),
@@ -328,17 +310,12 @@ pub(crate) fn gitlab_proxy_base_url(
 pub(crate) fn gitlab_runtime_config(
     config: &agena_runtime_config::ProviderGitlabAuthConfig,
     default_model: &str,
-    client_identity: &crate::ProviderClientIdentity,
 ) -> GitlabProviderConfig {
     GitlabProviderConfig {
         instance_url: gitlab_instance_url(config),
         ai_gateway_url: gitlab_ai_gateway_url(config),
         default_model: default_model.to_owned(),
-        ai_gateway_headers: if config.ai_gateway_headers.is_empty() {
-            default_gitlab_ai_gateway_headers(client_identity)
-        } else {
-            to_hash_map(&config.ai_gateway_headers)
-        },
+        ai_gateway_headers: to_hash_map(&config.ai_gateway_headers),
         feature_flags: if config.feature_flags.is_empty() {
             default_gitlab_feature_flags()
         } else {
@@ -472,7 +449,6 @@ pub(crate) fn gitlab_credential_proxy_base_url(
 pub(crate) fn gitlab_credential_runtime_config(
     config: &ProviderCredentialAuthConfig,
     default_model: &str,
-    client_identity: &crate::ProviderClientIdentity,
 ) -> GitlabProviderConfig {
     let gitlab = config
         .gitlab()
@@ -481,11 +457,7 @@ pub(crate) fn gitlab_credential_runtime_config(
         instance_url: gitlab_credential_instance_url(config),
         ai_gateway_url: gitlab_credential_ai_gateway_url(config),
         default_model: default_model.to_owned(),
-        ai_gateway_headers: if gitlab.ai_gateway_headers.is_empty() {
-            default_gitlab_ai_gateway_headers(client_identity)
-        } else {
-            to_hash_map(&gitlab.ai_gateway_headers)
-        },
+        ai_gateway_headers: to_hash_map(&gitlab.ai_gateway_headers),
         feature_flags: if gitlab.feature_flags.is_empty() {
             default_gitlab_feature_flags()
         } else {
@@ -793,14 +765,9 @@ pub(crate) fn has_user_agent_header(headers: &HashMap<String, String>) -> bool {
 }
 
 pub(crate) fn set_user_agent_header(headers: &mut HashMap<String, String>, user_agent: String) {
-    if let Some(existing) = headers
-        .keys()
-        .find(|key| key.eq_ignore_ascii_case(reqwest::header::USER_AGENT.as_str()))
-        .cloned()
-    {
-        headers.remove(&existing);
-    }
-    headers.insert(reqwest::header::USER_AGENT.as_str().to_owned(), user_agent);
+    let name = reqwest::header::USER_AGENT.as_str();
+    headers.retain(|key, _| !key.eq_ignore_ascii_case(name));
+    headers.insert(name.to_owned(), user_agent);
 }
 
 pub(crate) fn to_hash_map<K, V>(map: &std::collections::BTreeMap<K, V>) -> HashMap<K, V>

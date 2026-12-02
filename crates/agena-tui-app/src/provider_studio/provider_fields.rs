@@ -252,6 +252,7 @@ pub(crate) fn remove_provider_studio_adapter_from_dialog(
         .retain(|adapter_models| adapter_models.adapter_id != adapter_id);
     dialog.configured_adapter_ids.remove(adapter_id);
     dialog.selected_adapter_ids.remove(adapter_id);
+    dialog.draft.adapter_identities.remove(adapter_id);
     let prefix = format!("{adapter_id}\u{1f}");
     dialog
         .selected_model_keys

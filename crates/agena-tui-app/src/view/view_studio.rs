@@ -55,11 +55,14 @@ impl App {
                 } else {
                     "[ ]"
                 };
-                let detail = truncate_display_text(
-                    provider_studio_adapter_list_detail(&self.i18n, dialog, adapter_id.as_str())
-                        .as_str(),
-                    48,
-                );
+                let detail = provider_studio_adapter_list_detail(&self.i18n, dialog, adapter_id);
+                let detail = match provider_studio_adapter_identity_display(
+                    &self.i18n, dialog, adapter_id,
+                ) {
+                    Some(identity) => format!("{identity} · {detail}"),
+                    None => detail,
+                };
+                let detail = truncate_display_text(&detail, 48);
                 let detail_style = match adapter_models {
                     Some(adapter) if adapter.failure.is_none() => {
                         Style::default().fg(agena_tui_components::theme::muted_color())
@@ -534,4 +537,5 @@ use super::{
     render_list_workbench_dialog, sanitize_display_text, selection_highlight_style,
     truncate_display_text,
 };
+use crate::app_provider_text::provider_studio_adapter_identity_display;
 use crate::ui_text;

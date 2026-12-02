@@ -343,6 +343,9 @@ pub(crate) enum ChoiceOverlayAction {
         verbosity: Option<String>,
     },
     ProviderStudioField(ProviderStudioField),
+    ProviderStudioAdapterIdentity {
+        adapter_id: String,
+    },
     ProviderStudioModelField(ProviderModelConfigField),
     PermissionRuleStudio(PermissionRuleStudioChoiceField),
     RememberedPermissionRules {
@@ -670,13 +673,21 @@ pub(crate) struct ProviderStudioOverlay {
     pub(crate) selected_adapter_ids: BTreeSet<String>,
     pub(crate) selected_model_keys: BTreeSet<String>,
     pub(crate) listing_adapter_models: bool,
-    pub(crate) saving: bool,
+    pub(crate) save_request: Option<uuid::Uuid>,
     pub(crate) pending_adapter_models_key: Option<String>,
     pub(crate) pending_auth_key: Option<String>,
     pub(crate) next_auth_poll_at: Option<Instant>,
     pub(crate) detail_page: Option<ProviderStudioDetailPage>,
     pub(crate) model_page: Option<ProviderStudioModelPage>,
     pub(crate) editor: Option<ProviderStudioEditor>,
+}
+
+impl ProviderStudioOverlay {
+    pub(crate) fn begin_save(&mut self) -> uuid::Uuid {
+        let request_id = uuid::Uuid::new_v4();
+        self.save_request = Some(request_id);
+        request_id
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -774,6 +785,7 @@ pub(crate) type ProviderStudioEditor = EditorDialogState<ProviderStudioEditorAct
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProviderStudioEditorAction {
     Field(ProviderStudioField),
+    AdapterUserAgent { adapter_id: String },
     NewModel { adapter_id: String },
     ModelField(ProviderModelConfigField),
 }

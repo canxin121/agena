@@ -689,8 +689,7 @@ impl App {
                     self.flash_error(ui_text::t(&self.i18n, "flash-provider-studio-context-lost"));
                     return;
                 };
-                dialog.saving = true;
-                self.request_provider_studio_delete_provider(provider_id);
+                self.request_provider_studio_delete_provider(&mut dialog, provider_id);
                 self.restore_provider_studio_dialog(host, dialog);
             }
             ConfirmAction::ProviderStudioDeleteAdapter { adapter_id } => {

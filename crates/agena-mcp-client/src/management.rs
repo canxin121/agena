@@ -264,12 +264,15 @@ async fn test_connection_with_authority(
             ),
         };
     }
-    let mut probe = McpConnectionManager::new("agena-connection-test", env!("CARGO_PKG_VERSION"))
-        .with_roots([workspace])
-        .with_timeouts(
-            Duration::from_millis(connect_ms),
-            Duration::from_millis(request_ms),
-        );
+    let mut probe = McpConnectionManager::new(
+        agena_domain::AGENA_CLIENT_NAME,
+        agena_domain::AGENA_CLIENT_VERSION,
+    )
+    .with_roots([workspace])
+    .with_timeouts(
+        Duration::from_millis(connect_ms),
+        Duration::from_millis(request_ms),
+    );
     if token_store_enabled {
         probe.set_token_store(Arc::new(FileTokenStore::new()));
     }

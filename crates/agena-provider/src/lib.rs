@@ -46,13 +46,16 @@ pub use auth_values::{
     AuthData, CopilotDeployment, CredentialIssuer, OAuthTokenResponse, OAuthUserInfo,
 };
 pub use contract::*;
+mod client_identity;
 mod config_patch_values;
+pub use client_identity::{is_valid_user_agent, supported_client_identities_for_adapter};
 pub use config_patch_values::{
     HostedCodeExecutionContainerOverlay, OpenAiResponsesBackendConfig, ProviderAdapterOverlay,
     ProviderApiSubtype, ProviderAuthMode, ProviderAuthOverlay, ProviderCapabilityFamilyConfig,
-    ProviderGitlabApiAccessOverlay, ProviderHostedCodeExecutionOverlay,
-    ProviderHostedFileSearchOverlay, ProviderHostedImageGenerationOverlay,
-    ProviderHostedToolsOverlay, ProviderHostedUrlContextOverlay, ProviderHostedWebSearchOverlay,
+    ProviderClientIdentityProfile, ProviderGitlabApiAccessOverlay,
+    ProviderHostedCodeExecutionOverlay, ProviderHostedFileSearchOverlay,
+    ProviderHostedImageGenerationOverlay, ProviderHostedToolsOverlay,
+    ProviderHostedUrlContextOverlay, ProviderHostedWebSearchOverlay,
     ProviderNativeToolConnectorOverlay, ProviderNativeToolHarnessBindingsOverlay,
     ProviderNativeToolHarnessRefOverlay, ProviderNativeToolRoutesOverlay,
     ProviderNativeToolUserLocationOverlay, ProviderNativeToolsOverlay, ProviderNetworkOverlay,

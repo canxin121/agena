@@ -290,7 +290,10 @@ impl AmazonBedrockAdapter {
         for (name, value) in signing_headers.iter() {
             request = request.header(name, value);
         }
-        let plugin_headers: HashMap<String, String> = Default::default();
+        let plugin_headers = HashMap::from([(
+            reqwest::header::USER_AGENT.as_str().to_owned(),
+            agena_domain::AGENA_USER_AGENT.to_owned(),
+        )]);
         let plugin_headers = utils::resolved_request_headers_async(
             PROVIDER_ID,
             utils::configured_request_headers(&plugin_headers),

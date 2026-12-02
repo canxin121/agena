@@ -78,6 +78,12 @@ stdio、HTTP callback 和 cdylib 的驱动已经传输完整请求枚举。新�
 
 Provider/model 的一般发现使用顶层 Query；Provider Studio 和配置管理使用 Management。MCP connection 管理与下节的 MCP server listener 控制分别有独立契约。
 
+`GET /api/v1/provider-studio/draft` 的 `configured_adapter_identities` 按适配器 ID 提供当前配置与解析结果，包括可选的 `client_identity`、`user_agent`、`effective_client_identity`、`supported_client_identities` 和 `has_extra_user_agent_header`。保存请求通过 `draft.adapter_identities` 提交显式修改。每项为 `{"mode":"default"}`、`{"mode":"preset","profile":"codex"}` 或 `{"mode":"custom","user_agent":"example-app/1.0"}`。省略某个适配器的修改会保留其保存值。`POST /api/v1/provider-studio/save` 应用整份草稿的修改，`POST /api/v1/provider-studio/save-adapter` 应用目标适配器的修改。
+
+保存时的结构化验证错误提供 `validation.code`、`validation.field`、可选的 `validation.adapter_id` 和 `validation.message`。客户端身份相关的代码和字段分别为 `unsupported_adapter_identity`／`adapter_id`、`unsupported_client_identity`／`client_identity`、`invalid_user_agent`／`user_agent`。
+
+`POST /api/v1/providers/client-versions/refresh` 从 npm 获取兼容版本，将 `codex`、`claude`、`gemini` 保存到全局 `runtime.providers.client_versions`，重载运行时并返回三个版本。手动刷新可在 `auto_update: false` 的默认设置下使用。
+
 `RuntimeMetrics` 共用运行时业务计数；HTTP 请求、延迟及 Prometheus 服务器观测仍由 HTTP 层提供。
 
 ### 2.4 ExtendedSession：完整会话操作、流与文件

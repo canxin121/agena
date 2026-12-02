@@ -16,7 +16,9 @@ use crate::{
         utils,
     },
 };
-use agena_provider::{AuthData, AuthRefreshStrategy, AuthSecretSelector, SapAiCoreServiceKey};
+use agena_provider::{
+    AuthData, AuthRefreshStrategy, AuthSecretSelector, CredentialIssuer, SapAiCoreServiceKey,
+};
 use agena_provider_google_auth::{GoogleAdcError, access_token as google_adc_access_token};
 
 const EAGER_REFRESH_BUFFER_MS: i64 = 5 * 60 * 1_000;
@@ -694,6 +696,11 @@ async fn resolve_inline_auth_credential(
                 return selected;
             };
 
+            if issuer.is_some_and(|issuer| issuer != CredentialIssuer::OpenaiChatgpt) {
+                return Err(ProviderError::Config(format!(
+                    "OAuth refresh for {provider_id} requires an openai_chatgpt credential"
+                )));
+            }
             let refreshed = crate::provider::auth::refresh_openai_token(
                 &identity.codex_user_agent(),
                 refresh_token.as_str(),

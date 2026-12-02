@@ -12,6 +12,7 @@ use super::{
 };
 
 struct StoredOAuthCredential {
+    issuer: Option<CredentialIssuer>,
     refresh: String,
     id_token: Option<String>,
     account_id: Option<String>,
@@ -141,6 +142,14 @@ impl<S: AuthStore + 'static> AuthManager<S> {
 
     pub async fn refresh_openai_login(&self, provider_id: &str) -> Result<AuthData, ProviderError> {
         let stored = self.stored_oauth_credential(provider_id).await?;
+        if stored
+            .issuer
+            .is_some_and(|issuer| issuer != CredentialIssuer::OpenaiChatgpt)
+        {
+            return Err(ProviderError::Config(format!(
+                "OAuth refresh for {provider_id} requires an openai_chatgpt credential"
+            )));
+        }
         let token = refresh_openai_token(
             &self.client_identity.codex_user_agent(),
             stored.refresh.as_str(),
@@ -292,6 +301,7 @@ impl<S: AuthStore + 'static> AuthManager<S> {
         let stored =
             super::run_auth_store_operation(move || store.get(&stored_provider_id)).await?;
         let Some(AuthData::OAuth {
+            issuer,
             refresh,
             id_token,
             account_id,
@@ -305,6 +315,7 @@ impl<S: AuthStore + 'static> AuthManager<S> {
         };
 
         Ok(StoredOAuthCredential {
+            issuer,
             refresh,
             id_token,
             account_id,

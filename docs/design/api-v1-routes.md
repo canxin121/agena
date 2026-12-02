@@ -230,6 +230,8 @@ git 属于目录，不属于会话，也不要求目录已被登记。
 | POST | `/api/v1/providers/{id}/draft/models/preview` | `draft/model` |
 | POST | `/api/v1/providers/{id}/draft/models/template` | `draft/model/catalog-template` |
 
+当前 `GET /api/v1/provider-studio/draft` 返回 `configured_adapter_identities`，按适配器 ID 投影已配置的客户端身份、有效预设、可选预设和自定义 User-Agent。保存请求在 `draft.adapter_identities` 中按适配器 ID 携带显式修改，模式为 `default`、`preset`（带 `profile`）或 `custom`（带 `user_agent`）。全量保存应用所有显式修改，单适配器保存应用目标项。草稿中的配置投影供编辑器读取。
+
 **认证**
 
 | 方法 | 路径 | 原 |
@@ -256,7 +258,9 @@ git 属于目录，不属于会话，也不要求目录已被登记。
 | POST | `/api/v1/providers/catalog/refreshes` | `model-catalog/refresh` |
 | POST | `/api/v1/providers/models/resolutions` | `providers/models` |
 | GET | `/api/v1/providers/aws-profiles` | 不变 |
-| POST | `/api/v1/providers/client-versions/refreshes` | 不变 |
+| POST | `/api/v1/providers/client-versions/refresh` | 不变 |
+
+`client-versions/refresh` 手动从 npm 获取并保存第三方 CLI 兼容版本。全局 `runtime.providers.client_versions.auto_update` 默认为 `false`。
 
 ---
 

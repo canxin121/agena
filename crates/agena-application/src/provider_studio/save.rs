@@ -7,16 +7,16 @@ use anyhow::{Context, anyhow};
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
 
 use super::catalog::{
-    apply_provider_auth_required_adapter_defaults_to_json_adapters,
-    apply_provider_auth_required_adapter_defaults_to_json_value,
-    build_provider_auth_patch_value_for_save, build_provider_patch_value_for_save,
+    build_provider_auth_patch_value_for_save, build_provider_auth_value_for_save,
+    build_provider_model_adapter_patch_for_save, build_provider_patch_value_for_save,
     canonical_provider_model_id, catalog_lookup_candidates,
-    catalog_model_to_provider_model_overlay, merge_provider_model_adapter_patch_for_save,
-    preferred_catalog_model_for_lookup_ids, preferred_catalog_model_for_provider_model,
-    provider_adapter_settings_path, provider_model_catalog_lookup_candidates,
+    catalog_model_to_provider_model_overlay, preferred_catalog_model_for_lookup_ids,
+    preferred_catalog_model_for_provider_model, provider_adapter_identity_patch_fields,
+    provider_auth_required_adapter_settings, provider_model_catalog_lookup_candidates,
     provider_model_json_for_model_id, provider_model_overlay_to_json,
     provider_model_selection_contains, provider_model_settings_path, provider_settings_path,
     quoted_settings_segment, required_provider_save_field, required_trimmed,
+    validate_provider_adapter_identity_edit,
 };
 use crate::Application;
 use crate::provider_queries::provider_adapter_models_response;
@@ -24,6 +24,7 @@ use agena_domain::ProviderId;
 use agena_provider::draft::ProviderConfigDraft;
 use agena_provider::draft::{
     ProviderStudioSaveError, ProviderStudioSaveField, ProviderStudioSaveResult,
+    ProviderStudioSaveValidationError,
 };
 
 // ---------------------------------------------------------------------------
@@ -206,7 +207,7 @@ pub(crate) async fn list_draft_provider_adapter_models(
         .map_err(crate::ApplicationError::internal)?;
     let adapter_models = app
         .provider_catalog()
-        .list_draft_adapter_models(request)
+        .list_provider_draft_models(request)
         .await
         .map_err(|error| crate::ApplicationError::internal_error(&error))?;
     Ok(provider_adapter_models_response(app, adapter_models))
@@ -242,25 +243,31 @@ pub(crate) async fn save_provider_draft(
         ProviderStudioSaveField::ProviderId,
     )
     .map_err(ProviderStudioSaveError::Validation)?;
-    if let Some(source_provider_id) = draft.source_provider_id.as_deref()
-        && source_provider_id != provider_id
-        && read_file_provider_settings_async(app, provider_id)
-            .await
-            .map_err(ProviderStudioSaveError::other)?
-            .is_some()
+    let settings = read_file_provider_settings(app, "providers".to_owned()).await?;
+    let mut providers = match settings.value {
+        JsonValue::Object(providers) => providers,
+        JsonValue::Null => JsonMap::new(),
+        _ => return Err(ProviderStudioSaveError::ExistingProviderSettingsMustBeObject),
+    };
+    let existing_base_id = draft.source_provider_id.as_deref().unwrap_or(provider_id);
+    let renaming = existing_base_id != provider_id;
+    if renaming
+        && providers
+            .get(provider_id)
+            .is_some_and(|value| !value.is_null())
     {
         return Err(ProviderStudioSaveError::other(anyhow!(
             "provider `{provider_id}` already exists; rename it to a different id"
         )));
     }
-    let effective_adapter_ids = selected_adapter_ids
+    let selected = selected_adapter_ids
         .iter()
         .map(|value| value.trim())
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)
         .collect::<std::collections::BTreeSet<_>>();
     draft
-        .validate_for_adapters_for_save(&effective_adapter_ids)
+        .validate_for_adapters_for_save(&selected)
         .map_err(ProviderStudioSaveError::Validation)?;
 
     let catalog_entries = app.lookup_model_catalog_models(
@@ -274,34 +281,76 @@ pub(crate) async fn save_provider_draft(
             })
             .collect::<Vec<_>>(),
     );
-    let selected = selected_adapter_ids
-        .iter()
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-        .collect::<std::collections::BTreeSet<_>>();
-
-    // Editing an existing provider under a new id is a rename: start from
-    // the source provider's full file value so fields the draft does not
-    // manage (such as `network`) are carried to the new key instead of
-    // being dropped. For a plain save the source id equals the target id
-    // and this reads the provider being edited.
-    let existing_base_id = draft.source_provider_id.as_deref().unwrap_or(provider_id);
-    let mut provider_value = read_file_provider_settings_async(app, existing_base_id)
-        .await
-        .map_err(ProviderStudioSaveError::other)?
+    // Start with the saved provider so every field outside the draft survives a rename.
+    let mut provider_value = providers
+        .remove(existing_base_id)
+        .filter(|value| !value.is_null())
         .unwrap_or_else(|| JsonValue::Object(JsonMap::new()));
     let provider_object = provider_value
         .as_object_mut()
         .ok_or(ProviderStudioSaveError::ExistingProviderSettingsMustBeObject)?;
+    let existing_auth = provider_object.remove("auth");
+    let auth = build_provider_auth_value_for_save(&draft, existing_auth.as_ref())?;
     provider_object.remove("defaults");
-    let mut adapters = provider_object
-        .remove("adapters")
-        .and_then(|value| value.as_object().cloned())
-        .unwrap_or_default();
-    let mut known_adapter_ids =
+    let mut adapters = match provider_object.remove("adapters") {
+        Some(JsonValue::Object(adapters)) => adapters,
+        Some(JsonValue::Null) | None => JsonMap::new(),
+        Some(_) => {
+            return Err(ProviderStudioSaveError::ConfiguredProviderAdapterSettingsMustBeObject);
+        }
+    };
+    let known_adapter_ids =
         configured_provider_adapter_ids(app, draft.source_provider_id.as_deref());
-    known_adapter_ids.extend(effective_adapter_ids.iter().cloned());
-    apply_provider_adapter_selection(&mut adapters, &known_adapter_ids, &selected)?;
+    for adapter_id in known_adapter_ids
+        .into_iter()
+        .chain(selected.iter().cloned())
+        .chain(draft.adapter_identities.keys().cloned())
+    {
+        adapters.entry(adapter_id).or_insert_with(|| json!({}));
+    }
+
+    let project_adapters = if draft.adapter_identities.is_empty() {
+        JsonValue::Null
+    } else {
+        read_project_provider_adapters(app, provider_id).await?
+    };
+    for (adapter_id, value) in &mut adapters {
+        let edit = draft.adapter_identities.get(adapter_id);
+        if let Some(edit) = edit {
+            validate_provider_adapter_identity_edit(
+                &draft,
+                adapter_id,
+                edit,
+                Some(value),
+                project_adapters.get(adapter_id),
+            )?;
+        }
+        let adapter = value.as_object_mut().ok_or_else(|| {
+            ProviderStudioSaveError::ProviderAdapterMustBeObject {
+                adapter_id: adapter_id.clone(),
+            }
+        })?;
+        adapter.insert(
+            "enabled".to_owned(),
+            JsonValue::Bool(selected.contains(adapter_id)),
+        );
+        let defaults = provider_auth_required_adapter_settings(
+            &draft,
+            adapter_id,
+            existing_auth.as_ref(),
+            Some(adapter),
+        );
+        adapter.extend(defaults);
+        if let Some(edit) = edit {
+            for (field, value) in provider_adapter_identity_patch_fields(edit) {
+                if value.is_null() {
+                    adapter.remove(field);
+                } else {
+                    adapter.insert(field.to_owned(), value);
+                }
+            }
+        }
+    }
 
     for adapter_models in adapter_model_lists {
         let adapter_id = adapter_models.adapter_id.as_str();
@@ -309,19 +358,13 @@ pub(crate) async fn save_provider_draft(
             continue;
         }
 
-        let mut adapter_value = adapters
-            .remove(adapter_id)
-            .unwrap_or_else(|| JsonValue::Object(JsonMap::new()));
-        let adapter_object = adapter_value.as_object_mut().ok_or_else(|| {
-            ProviderStudioSaveError::ProviderAdapterMustBeObject {
+        let adapter = adapters
+            .get_mut(adapter_id)
+            .and_then(JsonValue::as_object_mut)
+            .ok_or_else(|| ProviderStudioSaveError::ProviderAdapterMustBeObject {
                 adapter_id: adapter_id.to_owned(),
-            }
-        })?;
-        let existing_models = adapter_object
-            .get("models")
-            .and_then(JsonValue::as_object)
-            .cloned()
-            .unwrap_or_default();
+            })?;
+        let existing_models = adapter.get("models").and_then(JsonValue::as_object);
         let configured_models = adapter_models
             .models
             .iter()
@@ -356,39 +399,49 @@ pub(crate) async fn save_provider_draft(
                     } else {
                         preserve_existing_model_config(
                             configured,
-                            existing_models.get(model.id.as_str()),
+                            existing_models.and_then(|models| models.get(model.id.as_str())),
                         )
                     },
                 ))
             })
             .collect::<Result<JsonMap<_, _>, _>>()?;
-        adapter_object.insert("enabled".to_owned(), JsonValue::Bool(true));
-        adapter_object.insert("models".to_owned(), JsonValue::Object(configured_models));
-        adapters.insert(adapter_id.to_owned(), adapter_value);
+        adapter.insert("models".to_owned(), JsonValue::Object(configured_models));
     }
-
-    apply_provider_auth_required_adapter_defaults_to_json_adapters(&draft, &mut adapters)?;
 
     provider_object.insert("enabled".to_owned(), JsonValue::Bool(true));
-    provider_object.insert(
-        "auth".to_owned(),
-        JsonValue::Object(build_provider_auth_patch_value_for_save(&draft)?),
-    );
+    provider_object.insert("auth".to_owned(), auth);
     provider_object.insert("adapters".to_owned(), JsonValue::Object(adapters));
-    set_provider_settings(app, provider_id, provider_value).await?;
-    if let Some(source_provider_id) = draft.source_provider_id.as_deref()
-        && source_provider_id != provider_id
-    {
-        // The provider was renamed; drop the previous key after writing the new
-        // provider value. Provider-level model routing is not maintained
-        // globally.
-        let mut changes = JsonMap::new();
-        changes.insert(source_provider_id.to_owned(), JsonValue::Null);
-        patch_provider_settings_root(app, JsonValue::Object(changes)).await?;
-    }
+    let (path, value) = if renaming {
+        // Move the provider in a single validated settings write and reload.
+        providers.insert(provider_id.to_owned(), provider_value);
+        ("providers".to_owned(), JsonValue::Object(providers))
+    } else {
+        (provider_settings_path(provider_id), provider_value)
+    };
+    set_provider_settings(app, path, value, settings.revision).await?;
     Ok(ProviderStudioSaveResult::ProviderDraftSaved {
         provider_id: provider_id.to_owned(),
     })
+}
+
+fn provider_id_for_adapter_save(
+    draft: &ProviderConfigDraft,
+) -> std::result::Result<&str, ProviderStudioSaveError> {
+    let provider_id = required_provider_save_field(
+        draft.provider_id.as_str(),
+        ProviderStudioSaveField::ProviderId,
+    )
+    .map_err(ProviderStudioSaveError::Validation)?;
+    if draft
+        .source_provider_id
+        .as_deref()
+        .is_some_and(|source| source.trim() != provider_id)
+    {
+        return Err(ProviderStudioSaveError::Validation(
+            ProviderStudioSaveValidationError::RenameRequiresProviderSave,
+        ));
+    }
+    Ok(provider_id)
 }
 
 pub(crate) async fn save_provider_adapter_matches(
@@ -398,11 +451,7 @@ pub(crate) async fn save_provider_adapter_matches(
 ) -> std::result::Result<ProviderStudioSaveResult, ProviderStudioSaveError> {
     let mut draft = draft;
     draft.normalize_shape();
-    let provider_id = required_provider_save_field(
-        draft.provider_id.as_str(),
-        ProviderStudioSaveField::ProviderId,
-    )
-    .map_err(ProviderStudioSaveError::Validation)?;
+    let provider_id = provider_id_for_adapter_save(&draft)?;
     let adapter_id = required_provider_save_field(
         adapter_models.adapter_id.as_str(),
         ProviderStudioSaveField::AdapterId,
@@ -413,6 +462,21 @@ pub(crate) async fn save_provider_adapter_matches(
     draft
         .validate_for_adapters_for_save(&effective_adapter_ids)
         .map_err(ProviderStudioSaveError::Validation)?;
+    let settings = read_file_provider_settings(app, provider_settings_path(provider_id)).await?;
+    let existing_adapter = settings
+        .value
+        .get("adapters")
+        .and_then(|adapters| adapters.get(adapter_id));
+    if let Some(edit) = draft.adapter_identities.get(adapter_id) {
+        let project_adapters = read_project_provider_adapters(app, provider_id).await?;
+        validate_provider_adapter_identity_edit(
+            &draft,
+            adapter_id,
+            edit,
+            existing_adapter,
+            project_adapters.get(adapter_id),
+        )?;
+    }
     let catalog_entries = app.lookup_model_catalog_models(
         &adapter_models
             .models
@@ -420,19 +484,7 @@ pub(crate) async fn save_provider_adapter_matches(
             .flat_map(provider_model_catalog_lookup_candidates)
             .collect::<Vec<_>>(),
     );
-    let existing_models = read_file_provider_settings_async(app, provider_id)
-        .await
-        .map_err(ProviderStudioSaveError::other)?
-        .as_ref()
-        .and_then(JsonValue::as_object)
-        .and_then(|provider| provider.get("adapters"))
-        .and_then(JsonValue::as_object)
-        .and_then(|adapters| adapters.get(adapter_id))
-        .and_then(JsonValue::as_object)
-        .and_then(|adapter| adapter.get("models"))
-        .and_then(JsonValue::as_object)
-        .cloned()
-        .unwrap_or_default();
+    let existing_models = existing_adapter.and_then(|adapter| adapter.get("models"));
     let configured_models = adapter_models
         .models
         .iter()
@@ -450,7 +502,10 @@ pub(crate) async fn save_provider_adapter_matches(
                     })?;
             Ok((
                 model_id.clone(),
-                preserve_existing_model_config(generated, existing_models.get(model_id.as_str())),
+                preserve_existing_model_config(
+                    generated,
+                    existing_models.and_then(|models| models.get(model_id.as_str())),
+                ),
             ))
         })
         .collect::<Result<JsonMap<_, _>, _>>()?;
@@ -461,9 +516,19 @@ pub(crate) async fn save_provider_adapter_matches(
             preferred_catalog_model_for_provider_model(&catalog_entries, model).is_some()
         })
         .count();
-    let provider_patch =
-        build_provider_adapter_matches_patch(&draft, adapter_id, configured_models)?;
-    patch_provider_settings(app, provider_id, provider_patch).await?;
+    let provider_patch = build_provider_adapter_matches_patch(
+        &draft,
+        adapter_id,
+        configured_models,
+        settings.value.get("auth"),
+        existing_adapter,
+    )?;
+    patch_provider_settings_root(
+        app,
+        json!({ provider_id: provider_patch }),
+        settings.revision,
+    )
+    .await?;
     Ok(ProviderStudioSaveResult::AdapterMatchesSaved {
         provider_id: provider_id.to_owned(),
         adapter_id: adapter_id.to_owned(),
@@ -663,30 +728,6 @@ pub(crate) fn provider_model_draft_value(
     )
 }
 
-fn apply_provider_adapter_selection(
-    adapters: &mut JsonMap<String, JsonValue>,
-    known_adapter_ids: &std::collections::BTreeSet<String>,
-    selected_adapter_ids: &std::collections::BTreeSet<&str>,
-) -> std::result::Result<(), ProviderStudioSaveError> {
-    for adapter_id in known_adapter_ids {
-        adapters
-            .entry(adapter_id.clone())
-            .or_insert_with(|| json!({}));
-    }
-    for (adapter_id, adapter_value) in adapters {
-        let adapter_object = adapter_value.as_object_mut().ok_or_else(|| {
-            ProviderStudioSaveError::ProviderAdapterMustBeObject {
-                adapter_id: adapter_id.clone(),
-            }
-        })?;
-        adapter_object.insert(
-            "enabled".to_owned(),
-            JsonValue::Bool(selected_adapter_ids.contains(adapter_id.as_str())),
-        );
-    }
-    Ok(())
-}
-
 /// Persist only the route for a catalog-backed model. Its metadata is resolved
 /// from the refreshed catalog at runtime; copying catalog fields into config
 /// would pin their current values and prevent future automatic updates.
@@ -743,54 +784,64 @@ fn build_provider_adapter_matches_patch(
     draft: &ProviderConfigDraft,
     adapter_id: &str,
     configured_models: JsonMap<String, JsonValue>,
+    existing_auth: Option<&JsonValue>,
+    existing_adapter: Option<&JsonValue>,
 ) -> std::result::Result<JsonValue, ProviderStudioSaveError> {
-    build_provider_patch_value_for_save(
+    let mut adapter_patch = provider_auth_required_adapter_settings(
         draft,
-        json!({
-            adapter_id: {
-                "enabled": true,
-                "models": configured_models,
-            }
-        }),
-    )
+        adapter_id,
+        existing_auth,
+        existing_adapter.and_then(JsonValue::as_object),
+    );
+    adapter_patch.insert("enabled".to_owned(), JsonValue::Bool(true));
+    adapter_patch.insert("models".to_owned(), JsonValue::Object(configured_models));
+    if let Some(edit) = draft.adapter_identities.get(adapter_id) {
+        adapter_patch.extend(
+            provider_adapter_identity_patch_fields(edit)
+                .map(|(field, value)| (field.to_owned(), value)),
+        );
+    }
+    build_provider_patch_value_for_save(draft, existing_auth, json!({ adapter_id: adapter_patch }))
 }
 
 // ---------------------------------------------------------------------------
 // settings.rs operations
 // ---------------------------------------------------------------------------
 
-pub(crate) fn read_file_provider_settings(
+async fn read_file_provider_settings(
     app: &Application,
-    provider_id: &str,
-) -> anyhow::Result<Option<JsonValue>> {
-    let configured = app
-        .runtime_config_settings()
-        .read_file_settings(agena_runtime::ConfigSettingsGetInput {
-            target: agena_runtime::ConfigSettingsPathInput {
-                path: Some(provider_settings_path(provider_id)),
-            },
-            source: agena_runtime::ConfigSettingsSource::File,
-        })
-        // RuntimeConfigSettingsError intentionally displays only its safe
-        // presentation. This is an internal diagnostic boundary, so retain
-        // the operator diagnostic before attaching our operation context.
-        .map_err(|error| anyhow!(error.diagnostic().to_owned()))
-        .context("failed to read configured provider")?
-        .value;
-    if configured.is_null() {
-        Ok(None)
-    } else {
-        Ok(Some(configured))
-    }
+    path: String,
+) -> std::result::Result<agena_runtime::ConfigSettingsReadResponse, ProviderStudioSaveError> {
+    app.run_blocking(move |app| {
+        app.runtime_config_settings()
+            .read_file_settings(agena_runtime::ConfigSettingsGetInput {
+                target: agena_runtime::ConfigSettingsPathInput { path: Some(path) },
+                source: agena_runtime::ConfigSettingsSource::File,
+            })
+    })
+    .await
+    .map_err(ProviderStudioSaveError::other)?
+    .map_err(provider_studio_save_error_from_settings)
 }
 
-async fn read_file_provider_settings_async(
+async fn read_project_provider_adapters(
     app: &Application,
     provider_id: &str,
-) -> anyhow::Result<Option<JsonValue>> {
-    let provider_id = provider_id.to_owned();
-    app.run_blocking(move |app| read_file_provider_settings(app, &provider_id))
-        .await?
+) -> std::result::Result<JsonValue, ProviderStudioSaveError> {
+    let path = format!("{}.adapters", provider_settings_path(provider_id));
+    app.run_blocking(move |app| {
+        app.runtime_config_settings().read_project_file_settings(
+            agena_runtime::ConfigSettingsGetInput {
+                target: agena_runtime::ConfigSettingsPathInput { path: Some(path) },
+                source: agena_runtime::ConfigSettingsSource::File,
+            },
+            None,
+        )
+    })
+    .await
+    .map_err(ProviderStudioSaveError::other)?
+    .map(|response| response.value)
+    .map_err(provider_studio_save_error_from_settings)
 }
 
 pub(crate) async fn save_provider_model_value(
@@ -820,23 +871,9 @@ pub(crate) async fn save_provider_model_value(
     draft
         .validate_for_adapters_for_save(&effective_adapter_ids)
         .map_err(ProviderStudioSaveError::Validation)?;
-    let path = provider_adapter_settings_path(
-        draft.source_provider_id.as_deref().unwrap_or(provider_id),
-        adapter_id,
-    );
-    let existing_adapter = Some(
-        app.run_blocking(move |app| {
-            app.runtime_config_settings()
-                .read_file_settings(agena_runtime::ConfigSettingsGetInput {
-                    target: agena_runtime::ConfigSettingsPathInput { path: Some(path) },
-                    source: agena_runtime::ConfigSettingsSource::File,
-                })
-                .map(|response| response.value)
-        })
-        .await
-        .map_err(ProviderStudioSaveError::other)?
-        .map_err(ProviderStudioSaveError::other)?,
-    );
+    let settings = read_file_provider_settings(app, provider_settings_path(provider_id)).await?;
+    let existing_auth = settings.value.get("auth");
+    let existing_adapter = &settings.value["adapters"][adapter_id];
     let model_overlay =
         serde_json::from_value::<agena_provider::ResolvedProviderModelConfig>(model_value)
             .map_err(ProviderStudioSaveError::other)?;
@@ -875,30 +912,26 @@ pub(crate) async fn save_provider_model_value(
             model.entry((*field).to_owned()).or_insert(JsonValue::Null);
         }
     }
-    let mut adapter_patch = merge_provider_model_adapter_patch_for_save(
+    let adapter_patch = build_provider_model_adapter_patch_for_save(
+        &draft,
+        existing_auth,
         existing_adapter,
         adapter_id,
         model_id.as_str(),
         model_patch,
     )?;
-    apply_provider_auth_required_adapter_defaults_to_json_value(
-        &draft,
-        adapter_id,
-        &mut adapter_patch,
-    )?;
-    let mut provider_patch = JsonMap::new();
-    provider_patch.insert("enabled".to_owned(), JsonValue::Bool(true));
-    provider_patch.insert(
-        "auth".to_owned(),
-        JsonValue::Object(build_provider_auth_patch_value_for_save(&draft)?),
-    );
-    provider_patch.insert(
-        "adapters".to_owned(),
+    patch_provider_settings_root(
+        app,
         json!({
-            adapter_id: adapter_patch,
+            provider_id: {
+                "enabled": true,
+                "auth": build_provider_auth_patch_value_for_save(&draft, existing_auth)?,
+                "adapters": { adapter_id: adapter_patch },
+            }
         }),
-    );
-    patch_provider_settings(app, provider_id, JsonValue::Object(provider_patch)).await?;
+        settings.revision,
+    )
+    .await?;
     Ok(ProviderStudioSaveResult::ConfiguredModelSaved {
         provider_id: provider_id.to_owned(),
         adapter_id: adapter_id.to_owned(),
@@ -926,10 +959,9 @@ pub(crate) async fn delete_provider_model(
     let model_id = canonical_provider_model_id(adapter_id, model_id);
     let _ = draft;
 
-    let mut provider_value = read_file_provider_settings_async(app, provider_id)
-        .await
-        .map_err(ProviderStudioSaveError::other)?
-        .ok_or(ProviderStudioSaveError::ExistingProviderSettingsMustBeObject)?;
+    let path = provider_settings_path(provider_id);
+    let settings = read_file_provider_settings(app, path.clone()).await?;
+    let mut provider_value = settings.value;
     let provider_object = provider_value
         .as_object_mut()
         .ok_or(ProviderStudioSaveError::ExistingProviderSettingsMustBeObject)?;
@@ -949,7 +981,7 @@ pub(crate) async fn delete_provider_model(
         .ok_or(ProviderStudioSaveError::ConfiguredProviderAdapterModelsMustBeObject)?;
     models.remove(model_id.as_str());
 
-    set_provider_settings(app, provider_id, provider_value).await?;
+    set_provider_settings(app, path, provider_value, settings.revision).await?;
     Ok(ProviderStudioSaveResult::ModelDeleted {
         provider_id: provider_id.to_owned(),
         adapter_id: adapter_id.to_owned(),
@@ -964,17 +996,14 @@ pub(crate) async fn delete_provider(
     let provider_id =
         required_provider_save_field(provider_id, ProviderStudioSaveField::ProviderId)
             .map_err(ProviderStudioSaveError::Validation)?;
-    let provider_value = read_file_provider_settings_async(app, provider_id)
-        .await
-        .map_err(ProviderStudioSaveError::other)?
-        .ok_or(ProviderStudioSaveError::ExistingProviderSettingsMustBeObject)?;
-    if !provider_value.is_object() {
+    let settings = read_file_provider_settings(app, provider_settings_path(provider_id)).await?;
+    if !settings.value.is_object() {
         return Err(ProviderStudioSaveError::ExistingProviderSettingsMustBeObject);
     }
 
     let mut changes = JsonMap::new();
     changes.insert(provider_id.to_owned(), JsonValue::Null);
-    patch_provider_settings_root(app, JsonValue::Object(changes)).await?;
+    patch_provider_settings_root(app, JsonValue::Object(changes), settings.revision).await?;
     Ok(ProviderStudioSaveResult::ProviderDeleted {
         provider_id: provider_id.to_owned(),
     })
@@ -995,10 +1024,9 @@ pub(crate) async fn delete_provider_adapter(
     let adapter_id = required_provider_save_field(adapter_id, ProviderStudioSaveField::AdapterId)
         .map_err(ProviderStudioSaveError::Validation)?;
 
-    let mut provider_value = read_file_provider_settings_async(app, provider_id)
-        .await
-        .map_err(ProviderStudioSaveError::other)?
-        .ok_or(ProviderStudioSaveError::ExistingProviderSettingsMustBeObject)?;
+    let path = provider_settings_path(provider_id);
+    let settings = read_file_provider_settings(app, path.clone()).await?;
+    let mut provider_value = settings.value;
     let provider_object = provider_value
         .as_object_mut()
         .ok_or(ProviderStudioSaveError::ExistingProviderSettingsMustBeObject)?;
@@ -1027,10 +1055,13 @@ pub(crate) async fn delete_provider_adapter(
         (removed_model_count, adapters.is_empty())
     };
     if delete_provider_after {
-        return delete_provider(app, provider_id).await;
+        patch_provider_settings_root(app, json!({ provider_id: null }), settings.revision).await?;
+        return Ok(ProviderStudioSaveResult::ProviderDeleted {
+            provider_id: provider_id.to_owned(),
+        });
     }
 
-    set_provider_settings(app, provider_id, provider_value).await?;
+    set_provider_settings(app, path, provider_value, settings.revision).await?;
     Ok(ProviderStudioSaveResult::AdapterDeleted {
         provider_id: provider_id.to_owned(),
         adapter_id: adapter_id.to_owned(),
@@ -1038,50 +1069,12 @@ pub(crate) async fn delete_provider_adapter(
     })
 }
 
-pub(crate) async fn patch_provider_settings(
-    app: &Application,
-    provider_id: &str,
-    provider_patch: JsonValue,
-) -> std::result::Result<agena_runtime::ConfigSettingsEditResponse, ProviderStudioSaveError> {
-    let provider_id = provider_id.to_owned();
-    let response = app
-        .run_blocking(move |app| {
-            app.runtime_config_settings().patch_file_settings(
-                agena_runtime::ConfigSettingsPatchInput {
-                    target: agena_runtime::ConfigSettingsPathInput {
-                        path: Some("providers".to_owned()),
-                    },
-                    changes: json!({
-                        provider_id: provider_patch,
-                    }),
-                    options: agena_runtime::ConfigSettingsEditOptions {
-                        expected_revision: None,
-                        dry_run: false,
-                        validate: true,
-                        reload: true,
-                    },
-                },
-            )
-        })
-        .await
-        .map_err(ProviderStudioSaveError::other)?
-        .map_err(provider_studio_save_error_from_settings)?;
-
-    if response.reload_required {
-        app.runtime_control()
-            .reload()
-            .await
-            .context("failed to reload runtime after provider settings change")
-            .map_err(provider_studio_save_error_from_anyhow)?;
-    }
-    Ok(response)
-}
-
 /// Patch the `providers` root map atomically. Null values delete provider keys
 /// before the resulting document is validated.
-pub(crate) async fn patch_provider_settings_root(
+async fn patch_provider_settings_root(
     app: &Application,
     changes: JsonValue,
+    expected_revision: Option<String>,
 ) -> std::result::Result<agena_runtime::ConfigSettingsEditResponse, ProviderStudioSaveError> {
     let response = app
         .run_blocking(move |app| {
@@ -1092,7 +1085,7 @@ pub(crate) async fn patch_provider_settings_root(
                     },
                     changes,
                     options: agena_runtime::ConfigSettingsEditOptions {
-                        expected_revision: None,
+                        expected_revision,
                         dry_run: false,
                         validate: true,
                         reload: true,
@@ -1114,20 +1107,20 @@ pub(crate) async fn patch_provider_settings_root(
     Ok(response)
 }
 
-pub(crate) async fn set_provider_settings(
+async fn set_provider_settings(
     app: &Application,
-    provider_id: &str,
+    path: String,
     provider_value: JsonValue,
+    expected_revision: Option<String>,
 ) -> std::result::Result<agena_runtime::ConfigSettingsEditResponse, ProviderStudioSaveError> {
-    let provider_id = provider_id.to_owned();
     let response = app
         .run_blocking(move |app| {
             app.runtime_config_settings()
                 .set_file_setting(agena_runtime::ConfigSettingsSetInput {
-                    path: format!("providers.{}", quoted_settings_segment(&provider_id)),
+                    path,
                     value: provider_value,
                     options: agena_runtime::ConfigSettingsEditOptions {
-                        expected_revision: None,
+                        expected_revision,
                         dry_run: false,
                         validate: true,
                         reload: true,
@@ -1205,4 +1198,234 @@ fn provider_studio_save_error_from_settings(
         "Provider Studio settings update failed"
     );
     ProviderStudioSaveError::Other(error.failure().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agena_provider::draft::{
+        CLINE_API_MODELS_URL, ProviderDraftAdapterIdentityEdit, ProviderDraftAuthKind,
+    };
+    use agena_provider::{CredentialIssuer, ProviderClientIdentityProfile};
+
+    #[test]
+    fn adapter_save_rejects_pending_provider_renames() {
+        let mut draft = ProviderConfigDraft::new_empty();
+        draft.provider_id = " renamed ".to_owned();
+        assert_eq!(provider_id_for_adapter_save(&draft).unwrap(), "renamed");
+        draft.source_provider_id = Some(" renamed ".to_owned());
+        assert_eq!(provider_id_for_adapter_save(&draft).unwrap(), "renamed");
+        draft.source_provider_id = Some(" original ".to_owned());
+        let Err(ProviderStudioSaveError::Validation(error)) = provider_id_for_adapter_save(&draft)
+        else {
+            panic!("expected a provider rename validation error");
+        };
+        let problem = error.problem();
+        assert_eq!(problem.code, "rename_requires_provider_save");
+        assert_eq!(problem.field, ProviderStudioSaveField::ProviderId.as_str());
+        assert!(problem.message.contains("Save provider (Ctrl+S)"));
+    }
+
+    #[test]
+    fn responses_identity_is_validated_against_the_backend_being_saved() {
+        let mut draft = ProviderConfigDraft::new_empty();
+        draft.auth_kind = ProviderDraftAuthKind::Api;
+        let adapter_id = "openai_responses";
+        let adapter = json!({"backend": "chatgpt_codex"});
+        let agena = ProviderDraftAdapterIdentityEdit::Preset {
+            profile: ProviderClientIdentityProfile::Agena,
+        };
+        validate_provider_adapter_identity_edit(&draft, adapter_id, &agena, Some(&adapter), None)
+            .unwrap();
+        let settings =
+            provider_auth_required_adapter_settings(&draft, adapter_id, None, adapter.as_object());
+        assert_eq!(settings.get("backend"), Some(&JsonValue::Null));
+
+        draft.auth_kind = ProviderDraftAuthKind::Credential(Some(CredentialIssuer::OpenaiChatgpt));
+        let api = json!({"backend": "api"});
+        let error =
+            validate_provider_adapter_identity_edit(&draft, adapter_id, &agena, Some(&api), None)
+                .unwrap_err();
+        assert!(matches!(error, ProviderStudioSaveError::Validation(
+            ProviderStudioSaveValidationError::UnsupportedClientIdentity {
+                adapter_id: id, profile: ProviderClientIdentityProfile::Agena,
+            }
+        ) if id == adapter_id));
+        let settings =
+            provider_auth_required_adapter_settings(&draft, adapter_id, None, api.as_object());
+        assert_eq!(settings.get("backend"), Some(&json!("chatgpt_codex")));
+    }
+
+    #[test]
+    fn auth_save_preserves_unexposed_fields_only_for_the_saved_auth_kind() {
+        let mut draft = ProviderConfigDraft::new_empty();
+        draft.auth_kind = ProviderDraftAuthKind::Api;
+        draft.auth.base_url = "https://new.example.test".to_owned();
+        let api = json!({
+            "subtype": "custom",
+            "base_url": "https://old.example.test",
+            "api_key": {"kind": "env", "value": "OLD_API_KEY"},
+            "protocol_paths": {"openai": "/custom/v1"},
+        });
+        let patch = build_provider_auth_patch_value_for_save(&draft, Some(&api)).unwrap();
+        assert_eq!(patch["protocol_paths"], api["protocol_paths"]);
+        assert_eq!(patch["base_url"], json!(draft.auth.base_url));
+        assert_eq!(patch["api_key"], JsonValue::Null);
+        let full_save = build_provider_auth_value_for_save(&draft, Some(&api)).unwrap();
+        let saved: agena_provider::ProviderAuthOverlay = serde_json::from_value(full_save).unwrap();
+        assert_eq!(
+            saved.protocol_paths.unwrap().openai.as_deref(),
+            Some("/custom/v1")
+        );
+
+        let gitlab = json!({
+            "mode": "api",
+            "subtype": "gitlab_api",
+            "ai_gateway_url": "https://gateway.example.test",
+            "ai_gateway_headers": {"X-Route": "private"},
+            "feature_flags": {"duo_agent_platform": false},
+        });
+        draft.auth_kind = ProviderDraftAuthKind::Gitlab;
+        let patch = build_provider_auth_patch_value_for_save(&draft, Some(&gitlab)).unwrap();
+        for field in ["ai_gateway_url", "ai_gateway_headers", "feature_flags"] {
+            assert_eq!(patch[field], gitlab[field]);
+        }
+
+        draft.auth_kind = ProviderDraftAuthKind::ClineApi;
+        for (auth, unexposed_keys) in [
+            (&api, &["protocol_paths"][..]),
+            (
+                &gitlab,
+                &["ai_gateway_url", "ai_gateway_headers", "feature_flags"][..],
+            ),
+        ] {
+            let patch = build_provider_auth_patch_value_for_save(&draft, Some(auth)).unwrap();
+            for key in unexposed_keys {
+                assert_eq!(patch[*key], JsonValue::Null);
+            }
+            let full_save = build_provider_auth_value_for_save(&draft, Some(auth)).unwrap();
+            assert_eq!(full_save, json!({"mode": "api", "subtype": "cline_api"}));
+            let saved: agena_provider::ProviderAuthOverlay =
+                serde_json::from_value(full_save).unwrap();
+            assert_eq!(
+                saved.subtype,
+                Some(agena_provider::ProviderApiSubtype::ClineApi)
+            );
+        }
+    }
+
+    #[test]
+    fn adapter_preset_must_be_valid_in_both_configuration_scopes() {
+        let mut draft = ProviderConfigDraft::new_empty();
+        draft.auth_kind = ProviderDraftAuthKind::Api;
+        let adapter_id = "openai_chat_completions";
+        let edit = ProviderDraftAdapterIdentityEdit::Preset {
+            profile: ProviderClientIdentityProfile::GeminiCli,
+        };
+        let gemini = json!({"capability_family": "gemini"});
+        let openai = json!({"capability_family": "openai"});
+        assert!(
+            validate_provider_adapter_identity_edit(&draft, adapter_id, &edit, Some(&gemini), None)
+                .is_ok()
+        );
+        for (global, project) in [(&openai, &gemini), (&gemini, &openai)] {
+            let error = validate_provider_adapter_identity_edit(
+                &draft,
+                adapter_id,
+                &edit,
+                Some(global),
+                Some(project),
+            )
+            .unwrap_err();
+            assert!(matches!(
+                error,
+                ProviderStudioSaveError::Validation(
+                    agena_provider::draft::ProviderStudioSaveValidationError::UnsupportedClientIdentity {
+                        adapter_id: id,
+                        profile: ProviderClientIdentityProfile::GeminiCli,
+                    }
+                ) if id == adapter_id
+            ));
+        }
+    }
+
+    #[test]
+    fn adapter_save_patch_only_contains_intended_adapter_fields() {
+        let adapter_id = "openai_chat_completions";
+        let mut draft = ProviderConfigDraft::new_empty();
+        draft.auth_kind = ProviderDraftAuthKind::ClineApi;
+        let existing = json!({
+            "models_url": "http://127.0.0.1/models",
+            "user_agent": "existing-agent/1",
+            "client_identity": "codex",
+            "extra_headers": { "x-private": "existing" },
+        });
+        let cline_auth = json!({"mode": "api", "subtype": "cline_api"});
+        let custom_auth = json!({"mode": "api", "subtype": "custom"});
+        let adapter_patch = |draft: &ProviderConfigDraft, auth, existing| {
+            let patch = build_provider_adapter_matches_patch(
+                draft,
+                adapter_id,
+                JsonMap::new(),
+                auth,
+                existing,
+            )
+            .expect("valid adapter save patch");
+            patch["adapters"].clone()
+        };
+        assert_eq!(
+            adapter_patch(&draft, None, None),
+            json!({ adapter_id: {"enabled": true, "models": {}, "models_url": CLINE_API_MODELS_URL} })
+        );
+        assert_eq!(
+            adapter_patch(&draft, Some(&custom_auth), Some(&existing)),
+            json!({ adapter_id: {"enabled": true, "models": {}, "models_url": CLINE_API_MODELS_URL} })
+        );
+        assert_eq!(
+            adapter_patch(&draft, Some(&cline_auth), Some(&existing)),
+            json!({ adapter_id: {"enabled": true, "models": {}} })
+        );
+
+        for (edit, profile, user_agent) in [
+            (
+                ProviderDraftAdapterIdentityEdit::Default,
+                JsonValue::Null,
+                JsonValue::Null,
+            ),
+            (
+                ProviderDraftAdapterIdentityEdit::Preset {
+                    profile: ProviderClientIdentityProfile::Codex,
+                },
+                json!("codex"),
+                JsonValue::Null,
+            ),
+            (
+                ProviderDraftAdapterIdentityEdit::Custom {
+                    user_agent: "  editor-agent/2  ".to_owned(),
+                },
+                JsonValue::Null,
+                json!("editor-agent/2"),
+            ),
+        ] {
+            draft.adapter_identities.insert(adapter_id.to_owned(), edit);
+            assert_eq!(
+                adapter_patch(&draft, Some(&cline_auth), Some(&existing)),
+                json!({ adapter_id: {
+                    "enabled": true, "models": {}, "client_identity": profile, "user_agent": user_agent,
+                } })
+            );
+        }
+        assert_eq!(
+            build_provider_model_adapter_patch_for_save(
+                &draft,
+                Some(&cline_auth),
+                &existing,
+                adapter_id,
+                "model",
+                json!({})
+            )
+            .unwrap(),
+            json!({ "enabled": true, "models": {"model": {}} })
+        );
+    }
 }

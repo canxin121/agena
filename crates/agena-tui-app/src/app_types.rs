@@ -205,6 +205,17 @@ pub(super) fn settings_fields() -> Vec<SettingsFieldSpec> {
             explicit_local: false,
             workspace: false,
             section: SettingsStudioSectionId::ProviderClientVersions,
+            path: "runtime.providers.client_versions.auto_update".to_string(),
+            label_key: "settings-field-runtime-client-versions-auto-update-label",
+            description_key: "settings-field-runtime-client-versions-auto-update-description",
+            kind: SettingsFieldKind::Bool,
+            label_override: None,
+            description_override: None,
+        },
+        SettingsFieldSpec {
+            explicit_local: false,
+            workspace: false,
+            section: SettingsStudioSectionId::ProviderClientVersions,
             path: "runtime.providers.client_versions.codex".to_string(),
             label_key: "settings-field-runtime-codex-version-label",
             description_key: "settings-field-runtime-codex-version-description",
@@ -854,10 +865,11 @@ pub(super) enum AppMessage {
         >,
     },
     ProviderStudioSaved {
+        request_id: uuid::Uuid,
         provider_id: String,
         result: std::result::Result<
             agena_provider::draft::ProviderStudioSaveResult,
-            agena_provider::draft::ProviderStudioSaveError,
+            crate::app_backend::ProviderStudioSaveFailure,
         >,
     },
     ModelCatalogRefreshed {

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::credential_issuer_label;
 use super::draft_config::ProviderConfigDraft;
 use super::parse_credential_issuer;
-use crate::CredentialIssuer;
+use crate::{CredentialIssuer, ProviderClientIdentityProfile};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 /// Kind of a draft provider authentication flow.
@@ -698,12 +698,30 @@ pub enum ProviderStudioSaveField {
     AuthMode,
     AuthSubtype,
     CredentialIssuer,
+    ClientIdentity,
+    UserAgent,
+}
+
+impl ProviderStudioSaveField {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::ProviderId => "provider_id",
+            Self::AdapterId => "adapter_id",
+            Self::ModelId => "model_id",
+            Self::AuthMode => "auth_mode",
+            Self::AuthSubtype => "auth_subtype",
+            Self::CredentialIssuer => "credential_issuer",
+            Self::ClientIdentity => "client_identity",
+            Self::UserAgent => "user_agent",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /// Validation error when saving a provider studio draft.
 pub enum ProviderStudioSaveValidationError {
     FieldRequired(ProviderStudioSaveField),
+    RenameRequiresProviderSave,
     UnsupportedAdapters {
         auth_kind: ProviderDraftAuthKind,
         adapters: Vec<String>,
@@ -718,6 +736,127 @@ pub enum ProviderStudioSaveValidationError {
         issuer: CredentialIssuer,
     },
     BedrockKeyPairRequired,
+    UnsupportedAdapterIdentity {
+        adapter_id: String,
+    },
+    UnsupportedClientIdentity {
+        adapter_id: String,
+        profile: ProviderClientIdentityProfile,
+    },
+    InvalidUserAgent {
+        adapter_id: String,
+    },
+}
+
+/// User-facing validation detail shared by Provider Studio transports.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderStudioValidationProblem {
+    pub code: String,
+    pub field: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter_id: Option<String>,
+    pub message: String,
+}
+
+impl ProviderStudioSaveValidationError {
+    pub fn problem(&self) -> ProviderStudioValidationProblem {
+        let (code, field, adapter_id, message) = self.details();
+        ProviderStudioValidationProblem {
+            code: code.to_owned(),
+            field: field.to_owned(),
+            adapter_id: adapter_id.map(ToOwned::to_owned),
+            message: message.to_owned(),
+        }
+    }
+
+    pub fn message(&self) -> &'static str {
+        self.details().3
+    }
+
+    fn details(&self) -> (&'static str, &'static str, Option<&str>, &'static str) {
+        use ProviderStudioSaveField as Field;
+
+        match self {
+            Self::FieldRequired(field) => (
+                "field_required",
+                field.as_str(),
+                None,
+                match field {
+                    Field::ProviderId => "Provider ID is required.",
+                    Field::AdapterId => "Adapter ID is required.",
+                    Field::ModelId => "Model ID is required.",
+                    Field::AuthMode => "Choose an authentication mode.",
+                    Field::AuthSubtype => "Choose an authentication subtype.",
+                    Field::CredentialIssuer => "Choose a credential issuer.",
+                    Field::ClientIdentity => "Choose a client identity preset.",
+                    Field::UserAgent => "A custom User-Agent is required.",
+                },
+            ),
+            Self::RenameRequiresProviderSave => (
+                "rename_requires_provider_save",
+                Field::ProviderId.as_str(),
+                None,
+                "Renaming a provider requires Save provider (Ctrl+S).",
+            ),
+            Self::UnsupportedAdapters { adapters, .. } => (
+                "unsupported_adapters",
+                Field::AdapterId.as_str(),
+                match adapters.as_slice() {
+                    [adapter_id] => Some(adapter_id),
+                    _ => None,
+                },
+                "One or more selected adapters are not supported by this authentication mode.",
+            ),
+            Self::ApiBaseUrlRequired => (
+                "api_base_url_required",
+                "base_url",
+                None,
+                "A provider base URL is required for this API adapter.",
+            ),
+            Self::GitlabApiKeyOrEnvRequired => (
+                "gitlab_api_key_or_env_required",
+                "api_key",
+                None,
+                "A GitLab API key or API-key environment variable is required.",
+            ),
+            Self::CredentialBaseUrlRequired { .. } => (
+                "credential_base_url_required",
+                "base_url",
+                None,
+                "A provider base URL is required for this credential issuer.",
+            ),
+            Self::CredentialServiceKeyEnvRequired { .. } => (
+                "credential_service_key_env_required",
+                "service_key_env",
+                None,
+                "A service-key environment variable is required for this credential issuer.",
+            ),
+            Self::BedrockKeyPairRequired => (
+                "bedrock_key_pair_required",
+                "access_key_id",
+                None,
+                "An AWS profile or both Bedrock access-key fields are required.",
+            ),
+            Self::UnsupportedAdapterIdentity { adapter_id } => (
+                "unsupported_adapter_identity",
+                Field::AdapterId.as_str(),
+                Some(adapter_id),
+                "This adapter does not support client identity settings with this authentication mode.",
+            ),
+            Self::UnsupportedClientIdentity { adapter_id, .. } => (
+                "unsupported_client_identity",
+                Field::ClientIdentity.as_str(),
+                Some(adapter_id),
+                "This client identity preset is unavailable with the adapter's saved authentication, backend, or capability family.",
+            ),
+            Self::InvalidUserAgent { adapter_id } => (
+                "invalid_user_agent",
+                Field::UserAgent.as_str(),
+                Some(adapter_id),
+                "Enter a nonempty User-Agent containing only printable ASCII characters, spaces, or tabs.",
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

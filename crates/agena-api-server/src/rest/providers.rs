@@ -263,7 +263,7 @@ pub async fn apply_provider_studio_catalog_template(
 pub async fn save_provider_studio_draft(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioSaveDraftRequest>,
-) -> Result<impl IntoResponse, ServerError> {
+) -> Result<impl IntoResponse, ProviderStudioSaveRejection> {
     let result = state
         .application()
         .save_provider_draft(
@@ -274,26 +274,26 @@ pub async fn save_provider_studio_draft(
             &request.model_config_values,
         )
         .await
-        .map_err(provider_studio_save_error)?;
+        .map_err(ProviderStudioSaveRejection)?;
     Ok(Json(result))
 }
 
 pub async fn save_provider_studio_adapter(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioSaveAdapterRequest>,
-) -> Result<impl IntoResponse, ServerError> {
+) -> Result<impl IntoResponse, ProviderStudioSaveRejection> {
     let result = state
         .application()
         .save_provider_adapter_matches(request.draft, request.adapter_models)
         .await
-        .map_err(provider_studio_save_error)?;
+        .map_err(ProviderStudioSaveRejection)?;
     Ok(Json(result))
 }
 
 pub async fn save_provider_studio_model(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioSaveModelRequest>,
-) -> Result<impl IntoResponse, ServerError> {
+) -> Result<impl IntoResponse, ProviderStudioSaveRejection> {
     let result = state
         .application()
         .save_provider_model_value(
@@ -303,38 +303,38 @@ pub async fn save_provider_studio_model(
             request.model_value,
         )
         .await
-        .map_err(provider_studio_save_error)?;
+        .map_err(ProviderStudioSaveRejection)?;
     Ok(Json(result))
 }
 
 pub async fn delete_provider_studio_provider(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioDeleteProviderRequest>,
-) -> Result<impl IntoResponse, ServerError> {
+) -> Result<impl IntoResponse, ProviderStudioSaveRejection> {
     let result = state
         .application()
         .delete_provider(request.provider_id.as_str())
         .await
-        .map_err(provider_studio_save_error)?;
+        .map_err(ProviderStudioSaveRejection)?;
     Ok(Json(result))
 }
 
 pub async fn delete_provider_studio_adapter(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioDeleteAdapterRequest>,
-) -> Result<impl IntoResponse, ServerError> {
+) -> Result<impl IntoResponse, ProviderStudioSaveRejection> {
     let result = state
         .application()
         .delete_provider_adapter(request.draft, request.adapter_id.as_str())
         .await
-        .map_err(provider_studio_save_error)?;
+        .map_err(ProviderStudioSaveRejection)?;
     Ok(Json(result))
 }
 
 pub async fn delete_provider_studio_model(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioDeleteModelRequest>,
-) -> Result<impl IntoResponse, ServerError> {
+) -> Result<impl IntoResponse, ProviderStudioSaveRejection> {
     let result = state
         .application()
         .delete_provider_model(
@@ -343,7 +343,7 @@ pub async fn delete_provider_studio_model(
             request.model_id.as_str(),
         )
         .await
-        .map_err(provider_studio_save_error)?;
+        .map_err(ProviderStudioSaveRejection)?;
     Ok(Json(result))
 }
 
@@ -371,10 +371,33 @@ pub async fn continue_provider_studio_auth(
     Ok(Json(result))
 }
 
-fn provider_studio_save_error(
-    error: agena_application::provider_studio::ProviderStudioSaveError,
-) -> ServerError {
-    agena_application::ApplicationError::from(error).into()
+pub struct ProviderStudioSaveRejection(agena_application::provider_studio::ProviderStudioSaveError);
+
+impl IntoResponse for ProviderStudioSaveRejection {
+    fn into_response(self) -> axum::response::Response {
+        use agena_api::management::provider::ProviderStudioSaveValidationResponse;
+        use agena_application::provider_studio::ProviderStudioSaveError;
+
+        let validation = match &self.0 {
+            ProviderStudioSaveError::Validation(error) => Some(error.problem()),
+            _ => None,
+        };
+        let error = server_error_from_application(self.0.into());
+        if let Some(validation) = validation {
+            let status = error.status();
+            let problem = error.into_api().problem;
+            (
+                status,
+                Json(ProviderStudioSaveValidationResponse {
+                    problem,
+                    validation,
+                }),
+            )
+                .into_response()
+        } else {
+            error.into_response()
+        }
+    }
 }
 
 fn provider_studio_auth_error(

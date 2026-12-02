@@ -1,16 +1,18 @@
 use super::{
     AuthData, CHATGPT_CODEX_ORIGINATOR, CapabilityFamily, DEFAULT_COPILOT_BASE_URL,
-    DashscopeReasoningProfile, HashMap, ManagedCredential, ModelId, OpenAiChatCompletionResponse,
+    DashscopeReasoningProfile, ManagedCredential, ModelId, OpenAiChatCompletionResponse,
     OpenAiChatCompletionsAdapter, OpenAiChatCompletionsAdapterOptions, OpenAiProfile,
     OpenAiResponsesAdapter, OpenAiResponsesAdapterOptions, OpenAiResponsesBackend, OpenAiTransport,
     OpenAiTransportOptions, ProviderError, append_query_param, normalize_domain, utils,
 };
 use crate::provider::chat_wire::ChatCompletionResponse;
+use agena_provider::ProviderClientIdentityProfile;
 
 impl From<OpenAiResponsesAdapterOptions> for OpenAiTransportOptions {
     fn from(options: OpenAiResponsesAdapterOptions) -> Self {
         Self {
-            client_identity: options.client_identity.clone(),
+            client_identity: options.client_identity,
+            client_identity_profile: options.client_identity_profile,
             backend: options.backend,
             auth_data: options.auth_data,
             profile: options.profile,
@@ -27,7 +29,8 @@ impl From<OpenAiResponsesAdapterOptions> for OpenAiTransportOptions {
 impl From<OpenAiChatCompletionsAdapterOptions> for OpenAiTransportOptions {
     fn from(options: OpenAiChatCompletionsAdapterOptions) -> Self {
         Self {
-            client_identity: options.client_identity.clone(),
+            client_identity: options.client_identity,
+            client_identity_profile: options.client_identity_profile,
             backend: OpenAiResponsesBackend::Api,
             auth_data: options.auth_data,
             profile: options.profile,
@@ -95,34 +98,12 @@ impl OpenAiTransport {
         options: OpenAiTransportOptions,
     ) -> Self {
         let id = id.into();
-        let mut extra_headers = HashMap::from([
-            (
-                reqwest::header::USER_AGENT.as_str().to_owned(),
-                options.client_identity.codex_user_agent(),
-            ),
-            ("originator".to_owned(), CHATGPT_CODEX_ORIGINATOR.to_owned()),
-        ]);
-        if options
-            .extra_headers
-            .keys()
-            .any(|key| key.eq_ignore_ascii_case(reqwest::header::USER_AGENT.as_str()))
-        {
-            extra_headers
-                .retain(|key, _| !key.eq_ignore_ascii_case(reqwest::header::USER_AGENT.as_str()));
-        }
-        if options
-            .extra_headers
-            .keys()
-            .any(|key| key.eq_ignore_ascii_case("originator"))
-        {
-            extra_headers.retain(|key, _| !key.eq_ignore_ascii_case("originator"));
-        }
-        extra_headers.extend(options.extra_headers);
-        Self {
+        let mut transport = Self {
             id,
             client,
             api_key: api_key.with_client_identity(options.client_identity.clone()),
             client_identity: options.client_identity,
+            client_identity_profile: options.client_identity_profile,
             base_url: utils::normalize_base_url(base_url.into().as_str()),
             default_model: ModelId::new(default_model),
             backend: options.backend,
@@ -134,9 +115,23 @@ impl OpenAiTransport {
             auth_header: options.auth_header,
             auth_scheme: options.auth_scheme,
             capability_family: options.capability_family,
-            extra_headers,
+            extra_headers: options.extra_headers,
             top_level_prompt_cache_override: options.top_level_prompt_cache_override,
+        };
+        let user_agent = transport.default_user_agent();
+        utils::ensure_header_case_insensitive(
+            &mut transport.extra_headers,
+            reqwest::header::USER_AGENT.as_str(),
+            || user_agent,
+        );
+        if transport.uses_codex_identity() {
+            utils::ensure_header_case_insensitive(
+                &mut transport.extra_headers,
+                "originator",
+                || CHATGPT_CODEX_ORIGINATOR.to_owned(),
+            );
         }
+        transport
     }
 
     pub(super) fn configured_public_copilot_base_url(&self) -> bool {
@@ -445,10 +440,25 @@ impl OpenAiTransport {
             .is_some_and(AuthData::chatgpt_account_is_fedramp)
     }
 
-    pub(super) fn supports_codex_compat_headers(&self) -> bool {
+    pub(super) fn supports_encrypted_reasoning_include(&self) -> bool {
         matches!(self.backend, OpenAiResponsesBackend::ChatgptCodex)
             || (matches!(self.profile, OpenAiProfile::Standard)
                 && !self.is_openai_compatible_family())
+            || self.is_official_openai_endpoint()
+    }
+
+    pub(super) fn uses_codex_identity(&self) -> bool {
+        matches!(self.backend, OpenAiResponsesBackend::ChatgptCodex)
+            || self.client_identity_profile == ProviderClientIdentityProfile::Codex
+    }
+
+    pub(super) fn default_user_agent(&self) -> String {
+        if self.uses_codex_identity() {
+            self.client_identity.codex_user_agent()
+        } else {
+            self.client_identity
+                .user_agent_for(self.client_identity_profile, self.default_model.as_ref())
+        }
     }
 
     pub(super) fn should_require_sse_content_type(&self) -> bool {

@@ -147,6 +147,7 @@ context-help-key-save = 編集した値全体を保存します。
 context-help-key-refresh = 現在のデータを更新します。
 context-help-key-provider-add-model = 選択したプロバイダーアダプターにモデルを追加します。
 context-help-key-provider-save-adapter = 選択したプロバイダーアダプターを保存します。
+context-help-tip-provider-client-identity = HTTP アダプターの行で Enter を押すと、クライアント ID を編集できます。
 context-help-key-usage-period = 集計期間を切り替えます。
 context-help-key-usage-view = ダッシュボード表示を切り替えます。
 context-help-key-usage-provider = プロバイダーフィルターを切り替えます。
@@ -761,27 +762,25 @@ settings-mcp-oauth-issuer-derived = MCP リソースの起源から得られる
 
 
 
-settings-field-runtime-codex-version-label = Codex クライアントバージョン
+settings-field-runtime-client-versions-auto-update-label = 互換バージョンを自動更新
+settings-field-runtime-client-versions-auto-update-description = 使用中の CLI 互換プリセットの新しいバージョンを npm で定期的に確認します。既定ではオフです。
+settings-field-runtime-codex-version-label = Codex CLI のバージョン
 
-settings-field-runtime-claude-version-label = クロード コード バージョン
+settings-field-runtime-claude-version-label = Claude Code のバージョン
 
-settings-field-runtime-gemini-version-label = Gemini CLI バージョン
+settings-field-runtime-gemini-version-label = Gemini CLI のバージョン
 
 settings-field-session-compaction-auto-label = 自動圧縮
 
 settings-field-session-compaction-reserved-tokens-label = 圧縮予約トークン
 
-settings-client-versions-refresh-label = クライアントバージョンをリフレッシュ
+settings-client-versions-entry-label = サードパーティー CLI 互換性
 
-settings-client-versions-refresh-value = fetch 最新の
+settings-client-versions-entry-value = codex · claude · gemini
 
-settings-client-versions-entry-label = プロバイダー クライアント バージョン
+settings-client-versions-section-label = 既定の ID：{ $user_agent }
 
-settings-client-versions-entry-value = コーデックス・クラウド・ジェミニ
-
-settings-client-versions-section-label = クライアントバージョン
-
-settings-client-versions-section-summary = Runtime ID バージョン
+settings-client-versions-section-summary = 既定のクライアント ID：Agena（{ $user_agent }）
 
 settings-provider-workbench-label = プロバイダーリスト
 
@@ -977,7 +976,7 @@ overlay-provider-studio-title = プロバイダー Config
 
 overlay-provider-studio-header = プロバイダー Config
 
-overlay-provider-studio-footer = タブ/シフト+タブパネル・矢印選択・スペーストグル・入力編集・Ctrl+D削除選択・Ctrl+Rリフレッシュ・Ctrl+Nモデル追加・Ctrl+N 保存アダプタ・Ctrl+S保存プロバイダ・Escクローズ
+overlay-provider-studio-footer = Tab パネル切替 · ↑/↓ 選択 · Space 切替 · Enter 項目・ID・モデルを編集 · Ctrl+D 削除 · Ctrl+R 更新 · Ctrl+N モデル追加 · Ctrl+A アダプター保存 · Ctrl+S プロバイダー保存 · Esc 閉じる
 
 overlay-provider-studio-providers = プロバイダー
 
@@ -1394,14 +1393,13 @@ settings-mcp-anonymous-access-read-only-detail = 高リスクのオプトイン:
 settings-mcp-anonymous-access-inactive-detail = このポリシーは混合認証モードにのみ適用されます。認証を混合に切り替えて使用します。
 settings-mcp-public-url-detail = Agena にアクセスするアドレスを入力すると、MCP と OAuth のアドレスが自動設定されます。空欄ではローカルの待受アドレスを使用します。リモート接続には HTTPS が必要です。ループバックアドレスは HTTP も使用できます。
 settings-mcp-oauth-issuer-detail = パブリックのブラウザ向け認可サーバー発行者を設定します。 Agena 管理の OAuth には、パスのないオリジン (https://auth.example.com など) が必要です。 OAuth と MCP が同じドメインを使用する場合は、空のままにしてください。
-settings-field-runtime-codex-version-description = プロバイダー要求 ID ヘッダーで使用される正確な @openai/codex 互換バージョン。
-settings-field-runtime-claude-version-description = プロバイダー要求 ID ヘッダーで使用される正確な @anthropic-ai/claude-code 互換バージョン。
-settings-field-runtime-gemini-version-description = プロバイダー リクエスト ID ヘッダーで使用される正確な @google/gemini-cli 互換バージョン。
+settings-field-runtime-codex-version-description = Codex CLI 互換プリセットで使う @openai/codex の正確なバージョン。
+settings-field-runtime-claude-version-description = Claude Code 互換プリセットで使う @anthropic-ai/claude-code の正確なバージョン。
+settings-field-runtime-gemini-version-description = Gemini CLI 互換プリセットで使う @google/gemini-cli の正確なバージョン。
 settings-field-session-compaction-auto-description = コンテキスト ウィンドウの制限に近づくとセッションを自動的に圧縮します。
 settings-field-session-compaction-reserved-tokens-description = いつ圧縮するかを決定するときにコンテキスト ウィンドウから予約されるトークン。計算されたデフォルトを使用する場合はクリアします。
-settings-client-versions-refresh-description = npm から互換性のある最新のパッケージ バージョンをフェッチし、3 つの正確な値をすべて保持して、ランタイムをリロードします。
-settings-client-versions-entry-detail = プロバイダー要求 ID ヘッダーで使用されている正確な互換性バージョンを開きます。
-settings-client-versions-section-description = プロバイダー要求 ID ヘッダーで使用される正確な互換性バージョン。各値を編集するか、Ctrl+R を押して npm から更新します。
+settings-client-versions-entry-detail = 既定のクライアント ID は Agena（{ $user_agent }）です。サードパーティー CLI のプリセットで使う npm のバージョンを管理します。
+settings-client-versions-section-description = サードパーティー CLI のプリセットで使う npm のバージョンです。個別に編集するか、Ctrl+R で 3 件とも npm から更新できます。
 settings-provider-workbench-detail = 認証、アダプター、モデルルーティング、または新しいプロバイダーを構成する前に、検索可能なプロバイダーのリストを開きます。
 settings-provider-new-detail = 新しいプロバイダーを作成し、ライブアダプターモデルをリストし、プロバイダーアダプター構成を編集します。モデルは別途選択してください。
 settings-model-catalog-open-detail = 解決されたモデル メタデータを検査し、ローカル モデル カタログ キャッシュを更新します。
@@ -1474,6 +1472,19 @@ provider-field-service-key-env = サービスキー環境
 provider-field-request-timeout = リクエストのタイムアウト (秒)
 provider-field-connect-timeout = 接続タイムアウト (秒)
 provider-field-adapter-id = アダプターID
+provider-field-client-identity = クライアント ID
+provider-field-user-agent = User-Agent
+provider-client-identity-row = ID：{ $identity }
+provider-client-identity-default = 既定（{ $profile }）
+provider-client-identity-custom = カスタム User-Agent
+provider-client-identity-custom-value = カスタム
+provider-client-identity-prompt = { $adapter } のクライアント ID を選択します。
+provider-client-identity-user-agent-prompt = { $adapter } のカスタム User-Agent を入力します。
+provider-client-identity-extra-header = extra_headers の User-Agent がプリセットより優先されます。
+provider-client-identity-agena = Agena
+provider-client-identity-codex = Codex CLI
+provider-client-identity-claude-code = Claude Code
+provider-client-identity-gemini-cli = Gemini CLI
 provider-field-model-id = モデルID
 provider-model-field-model-id = モデルID
 provider-model-field-enabled = 有効
@@ -1652,6 +1663,12 @@ flash-provider-delete-adapter = 構成済みアダプター { $provider }/{ $ada
 flash-provider-delete-model = 構成済みモデル { $provider }/{ $adapter }/{ $model } を削除しました。
 flash-provider-studio-adapter-delete-empty = 削除するアダプター設定が選択されていません。
 flash-provider-save-error-required-field = { $field } は必須です
+flash-provider-save-error-unsupported-adapter-identity = この認証方式では { $adapter } のクライアント ID を編集できません。
+flash-provider-save-error-unsupported-client-identity = { $adapter } で使えるクライアント ID プリセットを選択してください。
+flash-provider-save-error-invalid-user-agent = { $adapter } の User-Agent を空欄にせず、印字可能な ASCII 文字、スペース、タブで入力してください。
+flash-provider-save-error-auth-adapters = 現在の認証方式に対応するアダプターを選択してください。
+flash-provider-save-error-auth-base-url = 選択した認証情報の発行元のベース URL を入力してください。
+flash-provider-save-error-auth-service-key-env = 選択した認証情報の発行元のサービスキー用環境変数を入力してください。
 flash-provider-save-error-unsupported-adapters = 認証 { $auth } はアダプターをサポートしていません: { $adapters }; { $supported } のいずれかが予想されます
 flash-provider-save-error-api-base-url = OpenAI プロトコル、Anthropic、または Gemini アダプターを使用する場合、API 認証にはbase_url が必要です
 flash-provider-save-error-gitlab-token = gitlab_api 認証には API キー ソースが必要です
@@ -1663,7 +1680,7 @@ flash-provider-save-error-adapter-object = プロバイダー アダプター `{
 flash-provider-save-error-model-object = プロバイダー モデルの構成は JSON オブジェクトである必要があります
 flash-provider-save-error-configured-adapter-object = 構成されたプロバイダーアダプター設定は JSON オブジェクトである必要があります
 flash-provider-save-error-configured-models-object = 構成されたプロバイダー アダプター モデルは JSON オブジェクトである必要があります
-flash-provider-client-versions-refreshed = 更新されたクライアント バージョン: Codex { $codex }、Claude { $claude }、Gemini { $gemini }
+flash-provider-client-versions-refreshed = CLI 互換バージョンを更新しました：Codex { $codex }、Claude { $claude }、Gemini { $gemini }
 terminal-diagnostics-title = 端末診断
 terminal-diagnostics-eyebrow = 互換性とプロトコルの証拠
 terminal-diagnostics-footer = ↑/↓ スクロール · c/y レポートのコピー · Esc 閉じる
@@ -2273,7 +2290,7 @@ overlay-choice-clear-permission-access-kind = パスアクセス種別の上書�
 overlay-choice-clear-permission-scope = ルールの範囲をワークスペースに戻します。
 overlay-choice-clear-permission-mode = ルールのモードを ask に戻します。
 overlay-choice-clear-permission-override-detail = {$field} の上書きを解除します。
-overlay-client-versions-title = プロバイダークライアントのバージョン
+overlay-client-versions-title = サードパーティー CLI 互換性
 overlay-insert-content-title = コンテンツを挿入
 overlay-insert-content-prompt = 入力カーソル位置に挿入するコンテンツを選択
 overlay-resume-title = セッションを再開

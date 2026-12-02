@@ -191,7 +191,12 @@ impl ModelRuntime for OllamaAdapter {
             std::iter::empty::<(&str, &str)>(),
             None,
         );
-        let response = self.client.get(endpoint.as_str()).send().await?;
+        let response = self
+            .client
+            .get(endpoint.as_str())
+            .header(reqwest::header::USER_AGENT, agena_domain::AGENA_USER_AGENT)
+            .send()
+            .await?;
         let payload: OllamaTagsResponse = utils::parse_json_response_logged(
             self.id.as_str(),
             ADAPTER_KIND,
@@ -228,6 +233,7 @@ impl ModelRuntime for OllamaAdapter {
             self.id.as_str(),
             self.client
                 .post(endpoint.as_str())
+                .header(reqwest::header::USER_AGENT, agena_domain::AGENA_USER_AGENT)
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(body_json.bytes()),
         )
@@ -270,6 +276,7 @@ impl ModelRuntime for OllamaAdapter {
             self.id.as_str(),
             self.client
                 .post(endpoint.as_str())
+                .header(reqwest::header::USER_AGENT, agena_domain::AGENA_USER_AGENT)
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(body_json.bytes()),
         )

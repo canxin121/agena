@@ -25,6 +25,7 @@ use agena_provider::{ModelCatalogResponse, decorate_provider_models};
 use agena_runtime::{
     ConfigResolutionMeta, ModelCatalogService, ResolvedConfig, ResolvedProviderConfig,
 };
+use agena_runtime_provider::ProviderClientVersionFamilies;
 
 pub(super) type RuntimeServices = agena_runtime::RuntimeServiceBundle<
     Arc<ProviderRegistry>,
@@ -135,6 +136,9 @@ pub(crate) struct SnapshotDatabases {
 
 pub(crate) struct RuntimeSnapshot {
     client_identity: crate::ProviderClientIdentity,
+    provider_client_version_families: ProviderClientVersionFamilies,
+    global_provider_client_versions_auto_update: bool,
+    global_provider_configs: std::collections::BTreeMap<String, ResolvedProviderConfig>,
     plugin_shutdown: agena_runtime::PluginShutdownCoordinator,
     global_plugins: Arc<PluginHost>,
     global_plugin_config: agena_plugin_host::PluginsConfig,
@@ -155,6 +159,9 @@ const _: fn(&RuntimeSnapshot) = |snapshot| {
     fn assert_send_sync<T: Send + Sync>(_: &T) {}
     let RuntimeSnapshot {
         client_identity,
+        provider_client_version_families,
+        global_provider_client_versions_auto_update,
+        global_provider_configs,
         plugin_shutdown,
         global_plugins,
         global_plugin_config,
@@ -171,6 +178,9 @@ const _: fn(&RuntimeSnapshot) = |snapshot| {
         pending_session_reconfiguration,
     } = snapshot;
     assert_send_sync(client_identity);
+    assert_send_sync(provider_client_version_families);
+    assert_send_sync(global_provider_client_versions_auto_update);
+    assert_send_sync(global_provider_configs);
     assert_send_sync(plugin_shutdown);
     assert_send_sync(global_plugins);
     assert_send_sync(global_plugin_config);
@@ -348,8 +358,8 @@ impl RuntimeSnapshot {
             .map(|kernel| kernel.instance_state.clone());
         let mcp_manager = agena_runtime::build_configured_mcp_manager_with_state(
             &resolution.config.plugins,
-            agena_runtime::RUNTIME_CODEX_MCP_CLIENT_NAME,
-            client_identity.codex_package_version(),
+            agena_domain::AGENA_CLIENT_NAME,
+            agena_domain::AGENA_CLIENT_VERSION,
             workspace_root,
             mcp_state.clone(),
         )
@@ -357,8 +367,8 @@ impl RuntimeSnapshot {
         .map_err(AppError::Config)?;
         let global_mcp_manager = agena_runtime::build_configured_mcp_manager_with_state(
             &global_resolution.config.plugins,
-            agena_runtime::RUNTIME_CODEX_MCP_CLIENT_NAME,
-            client_identity.codex_package_version(),
+            agena_domain::AGENA_CLIENT_NAME,
+            agena_domain::AGENA_CLIENT_VERSION,
             &global_internal_root,
             mcp_state,
         )
@@ -511,15 +521,15 @@ impl RuntimeSnapshot {
         let (global_lsp_registry, global_lsp_maintenance) = agena_runtime::compose_lsp_services(
             &global_resolution.config.plugins,
             &global_internal_root,
-            agena_runtime::RUNTIME_CODEX_ORIGINATOR,
-            client_identity.codex_package_version(),
+            agena_domain::AGENA_CLIENT_NAME,
+            agena_domain::AGENA_CLIENT_VERSION,
         )
         .map_err(AppError::Config)?;
         let (lsp_registry, lsp_maintenance) = agena_runtime::compose_lsp_services(
             &resolution.config.plugins,
             workspace_root,
-            agena_runtime::RUNTIME_CODEX_ORIGINATOR,
-            client_identity.codex_package_version(),
+            agena_domain::AGENA_CLIENT_NAME,
+            agena_domain::AGENA_CLIENT_VERSION,
         )
         .map_err(AppError::Config)?;
         let session_build_config =
@@ -571,6 +581,14 @@ impl RuntimeSnapshot {
             &resolution.config.plugins,
         ));
 
+        let provider_client_version_families =
+            super::builder::active_provider_client_version_families(
+                resolution
+                    .config
+                    .providers
+                    .values()
+                    .chain(global_resolution.config.providers.values()),
+            );
         let config = resolution.config;
         let meta = resolution.meta;
         Ok(Self {
@@ -592,6 +610,14 @@ impl RuntimeSnapshot {
             ),
             resolution_meta: meta,
             client_identity,
+            provider_client_version_families,
+            global_provider_client_versions_auto_update: global_resolution
+                .config
+                .runtime
+                .providers
+                .client_versions
+                .auto_update,
+            global_provider_configs: global_resolution.config.providers,
             host_client,
             global_host_client,
             callback_server,
@@ -619,13 +645,12 @@ impl RuntimeSnapshot {
         &self.client_identity
     }
 
+    pub(super) fn provider_client_version_families(&self) -> ProviderClientVersionFamilies {
+        self.provider_client_version_families
+    }
+
     pub(crate) fn provider_client_versions_auto_update(&self) -> bool {
-        self.state
-            .resolution()
-            .runtime
-            .providers
-            .client_versions
-            .auto_update
+        self.global_provider_client_versions_auto_update
     }
 
     pub(crate) fn generation(&self) -> u64 {
@@ -640,6 +665,12 @@ impl RuntimeSnapshot {
         &self,
     ) -> &std::collections::BTreeMap<String, ResolvedProviderConfig> {
         &self.state.resolution().providers
+    }
+
+    pub(super) fn global_provider_configs(
+        &self,
+    ) -> &std::collections::BTreeMap<String, ResolvedProviderConfig> {
+        &self.global_provider_configs
     }
 
     pub(crate) fn plugin_storage(&self) -> Arc<dyn crate::plugins::storage::PluginStorage> {

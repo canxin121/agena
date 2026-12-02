@@ -22,6 +22,10 @@
 //! Domain types are plain data: they serialize with `serde` and carry no
 //! behavior beyond validation helpers.
 
+pub const AGENA_CLIENT_NAME: &str = "agena";
+pub const AGENA_CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const AGENA_USER_AGENT: &str = concat!("agena/", env!("CARGO_PKG_VERSION"));
+
 mod access;
 mod access_control;
 mod activity;

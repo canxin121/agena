@@ -638,9 +638,10 @@ impl RawConfig {
             ..Default::default()
         });
 
-        let codex = env.var("AGENA_CODEX_CLIENT_VERSION");
-        let claude = env.var("AGENA_CLAUDE_CLIENT_VERSION");
-        let gemini = env.var("AGENA_GEMINI_CLIENT_VERSION");
+        let client_version = |key| env.var(key).filter(|value| !value.trim().is_empty());
+        let codex = client_version("AGENA_CODEX_CLIENT_VERSION");
+        let claude = client_version("AGENA_CLAUDE_CLIENT_VERSION");
+        let gemini = client_version("AGENA_GEMINI_CLIENT_VERSION");
         let client_versions = (codex.is_some() || claude.is_some() || gemini.is_some()).then_some(
             RawProviderClientVersionSettings {
                 codex,
@@ -1184,7 +1185,7 @@ impl RuntimeConfig {
                         client_versions.gemini,
                         defaults.gemini.as_str(),
                     )?,
-                    auto_update: client_versions.auto_update.unwrap_or(true),
+                    auto_update: client_versions.auto_update.unwrap_or(false),
                 },
             },
         })

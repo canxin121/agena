@@ -7,8 +7,8 @@ use super::{
     GeminiContent, GeminiGenerateRequest, GeminiGenerationConfig, GeminiInstruction,
     GeminiLiveClientContent, GeminiLiveConversationRequest, GeminiLiveServerMessage,
     GeminiLiveSetup, GeminiPart, GeminiStreamMode, HashMap, ManagedCredential, ModelId,
-    ModelRuntime, PROVIDER_ID, ProviderError, ProviderId, ResponseFormat, Role, Stream,
-    build_gemini_tools, gemini_live_server_content_provider_metadata,
+    ModelRuntime, PROVIDER_ID, ProviderClientIdentityProfile, ProviderError, ProviderId,
+    ResponseFormat, Role, Stream, build_gemini_tools, gemini_live_server_content_provider_metadata,
     gemini_reasoning_text_from_content, gemini_text_from_content, gemini_thinking_config,
     gemini_tool_call_arguments_json, gemini_tool_response_name, gemini_usage_to_completion,
     gemini_wire_tool_name, merge_gemini_provider_metadata, parse_json_or_object,
@@ -24,20 +24,22 @@ impl GeminiAdapter {
         options: GeminiAdapterOptions,
     ) -> Self {
         let default_model = ModelId::new(default_model);
-        let user_agent = options
-            .client_identity
-            .gemini_cli_user_agent(default_model.as_ref());
-        let mut extra_headers =
-            HashMap::from([(reqwest::header::USER_AGENT.as_str().to_owned(), user_agent)]);
-        if options
-            .extra_headers
-            .keys()
-            .any(|key| key.eq_ignore_ascii_case(reqwest::header::USER_AGENT.as_str()))
-        {
-            extra_headers
-                .retain(|key, _| !key.eq_ignore_ascii_case(reqwest::header::USER_AGENT.as_str()));
-        }
-        extra_headers.extend(options.extra_headers);
+        let user_agent = reqwest::header::USER_AGENT.as_str();
+        let mut extra_headers = options.extra_headers;
+        let uses_generated_gemini_cli_ua = options.client_identity_profile
+            == ProviderClientIdentityProfile::GeminiCli
+            && !extra_headers
+                .keys()
+                .any(|key| key.eq_ignore_ascii_case(user_agent));
+        utils::ensure_header_case_insensitive(&mut extra_headers, user_agent, || {
+            if uses_generated_gemini_cli_ua {
+                options
+                    .client_identity
+                    .gemini_cli_user_agent(default_model.as_ref())
+            } else {
+                options.client_identity.agena_user_agent()
+            }
+        });
         let auth_mode = if let Some(name) = options.auth_query_parameter {
             GeminiAuthMode::QueryParameter { name }
         } else if let Some((name, scheme)) = options.auth_header {
@@ -52,6 +54,7 @@ impl GeminiAdapter {
             client,
             api_key: api_key.with_client_identity(options.client_identity.clone()),
             client_identity: options.client_identity,
+            uses_generated_gemini_cli_ua,
             base_url: utils::normalize_base_url(base_url.into().as_str()),
             default_model,
             auth_mode,
@@ -138,17 +141,16 @@ impl GeminiAdapter {
     ) -> HashMap<String, String> {
         let mut headers =
             utils::merged_request_headers(&self.extra_headers, &request.request_override.headers);
-        let default_user_agent = self
-            .client_identity
-            .gemini_cli_user_agent(self.default_model.as_ref());
-        let generated_user_agent = headers.iter().find_map(|(key, value)| {
-            (key.eq_ignore_ascii_case(reqwest::header::USER_AGENT.as_str())
-                && value == &default_user_agent)
-                .then(|| key.clone())
-        });
-        if let Some(key) = generated_user_agent {
+        let user_agent = reqwest::header::USER_AGENT.as_str();
+        if self.uses_generated_gemini_cli_ua
+            && !request
+                .request_override
+                .headers
+                .keys()
+                .any(|key| key.eq_ignore_ascii_case(user_agent))
+        {
             headers.insert(
-                key,
+                user_agent.to_owned(),
                 self.client_identity
                     .gemini_cli_user_agent(request.model.as_ref()),
             );

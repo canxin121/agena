@@ -251,7 +251,10 @@ impl App {
         if let Some(page) = dialog.detail_page.as_ref() {
             return self.help_for(HelpPreset::BasicList, page.title.clone());
         }
-        self.help_for(HelpPreset::Provider, dialog.title.clone())
+        let mut help = self.help_for(HelpPreset::Provider, dialog.title.clone());
+        help.tips
+            .push(self.i18n.text("context-help-tip-provider-client-identity"));
+        help
     }
 
     fn help_for_model_catalog(&self, dialog: &ModelCatalogStudioOverlay) -> HelpOverlay {

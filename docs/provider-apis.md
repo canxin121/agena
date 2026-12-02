@@ -13,6 +13,23 @@ These plugins currently expose 71 tools: 27 OpenAI, 15 Claude, and 29 Gemini. Th
 
 No request silently falls back to an official endpoint or to local execution. The selected gateway and account must implement and authorize the actual vendor API.
 
+## Client identity and CLI compatibility
+
+Agena identifies itself as `agena/<version>` on provider HTTP requests by default. The ChatGPT Codex Responses route uses the Codex profile because that backend requires it.
+
+If a gateway or coding plan expects a particular CLI, set `providers.<provider_id>.adapters.<adapter_id>.client_identity` to a compatible preset. In TUI Provider Studio, press `Enter` on the adapter row to see the available presets and the route default.
+
+| Preset | Supported routes |
+| --- | --- |
+| `agena` | OpenAI Responses and Chat Completions, Anthropic, Gemini, and Gemini Interactions. The ChatGPT Codex route requires `codex`. |
+| `codex` | OpenAI Responses and Chat Completions, including the ChatGPT Codex route. |
+| `claude_code` | Anthropic. |
+| `gemini_cli` | Gemini and OpenAI Chat Completions with Gemini capabilities or Google ADC authentication. |
+
+Set `user_agent` on the adapter to supply a literal HTTP User-Agent such as `example-app/1.0`. It must be nonempty after trimming and contain only printable ASCII characters, spaces, or tabs. For the HTTP header, `user_agent` takes priority over a case-insensitive `User-Agent` entry in `extra_headers`, which takes priority over the preset's generated User-Agent. In Provider Studio, choosing **Custom User-Agent** clears the saved preset, choosing a preset clears the saved `user_agent`, and choosing **Default** clears both. To clear a User-Agent defined in `extra_headers`, edit that header in the configuration layer where it was set.
+
+The global **Third-party CLI compatibility** settings under `runtime.providers.client_versions` provide the `codex`, `claude`, and `gemini` npm versions used by the corresponding presets. Automatic npm refresh defaults to `auto_update: false`. Enable it to refresh versions for active compatibility profiles, or use `Ctrl+R` in the compatibility settings to fetch and persist all three versions on demand.
+
 ## Capability coverage
 
 | Capability | OpenAI (`chatgpt`) | Anthropic (`claude`) | Google (`gemini`) |

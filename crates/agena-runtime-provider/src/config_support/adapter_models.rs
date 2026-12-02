@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 
 use crate::ProviderError;
+use agena_provider::draft::ProviderDraftAdapterIdentityEdit;
 use agena_provider::{
     AuthData, CredentialIssuer, OpenAiResponsesBackendConfig, ProviderCapabilityFamilyConfig,
-    ProviderCredentialAuthConfig, ProviderGitlabApiAccessConfig,
+    ProviderClientIdentityProfile, ProviderCredentialAuthConfig, ProviderGitlabApiAccessConfig,
     ProviderGitlabCredentialAuthConfig, ProviderHttpCredentialAuthConfig,
     ProviderInlineCredentialAuthConfig, ProviderProtocolPathsConfig,
     ProviderSapAiCoreCredentialAuthConfig, ProviderSecretSourceConfig, StreamTransportMode,
@@ -35,6 +36,82 @@ pub struct ProviderAdapterModelsTarget {
     pub provider_id: String,
     pub auth: ProviderAuthConfig,
     pub adapters: BTreeMap<String, ResolvedProviderAdapterConfig>,
+}
+
+impl ProviderAdapterModelsTarget {
+    pub fn apply_draft_adapter_identities(
+        &mut self,
+        saved: Option<&ResolvedProviderConfig>,
+        edits: &BTreeMap<String, ProviderDraftAdapterIdentityEdit>,
+    ) {
+        for (adapter_id, adapter) in &mut self.adapters {
+            let saved = saved
+                .and_then(|provider| provider.adapters.get(adapter_id))
+                .and_then(|adapter| HttpAdapterIdentity::from_definition(&adapter.definition));
+            let edit = edits.get(adapter_id);
+            match &mut adapter.definition {
+                ProviderAdapterDefinition::OpenAiResponses(config) => {
+                    apply_identity(config, saved, edit)
+                }
+                ProviderAdapterDefinition::OpenAiChatCompletions(config) => {
+                    apply_identity(config, saved, edit)
+                }
+                ProviderAdapterDefinition::Anthropic(config) => apply_identity(config, saved, edit),
+                ProviderAdapterDefinition::Gemini(config) => apply_identity(config, saved, edit),
+                ProviderAdapterDefinition::GeminiInteractions(config) => {
+                    apply_identity(config, saved, edit)
+                }
+                ProviderAdapterDefinition::Ollama(_)
+                | ProviderAdapterDefinition::Gitlab(_)
+                | ProviderAdapterDefinition::AmazonBedrock(_) => {}
+            }
+        }
+    }
+}
+
+struct HttpAdapterIdentity<'a> {
+    client_identity: Option<ProviderClientIdentityProfile>,
+    user_agent: Option<&'a str>,
+    extra_headers: &'a BTreeMap<String, String>,
+}
+
+impl<'a> HttpAdapterIdentity<'a> {
+    fn from_definition(definition: &'a ProviderAdapterDefinition) -> Option<Self> {
+        fn identity<T>(config: &HttpProviderAdapterConfig<T>) -> HttpAdapterIdentity<'_> {
+            HttpAdapterIdentity {
+                client_identity: config.client_identity,
+                user_agent: config.user_agent.as_deref(),
+                extra_headers: &config.extra_headers,
+            }
+        }
+        match definition {
+            ProviderAdapterDefinition::OpenAiResponses(config) => Some(identity(config)),
+            ProviderAdapterDefinition::OpenAiChatCompletions(config) => Some(identity(config)),
+            ProviderAdapterDefinition::Anthropic(config) => Some(identity(config)),
+            ProviderAdapterDefinition::Gemini(config) => Some(identity(config)),
+            ProviderAdapterDefinition::GeminiInteractions(config) => Some(identity(config)),
+            ProviderAdapterDefinition::Ollama(_)
+            | ProviderAdapterDefinition::Gitlab(_)
+            | ProviderAdapterDefinition::AmazonBedrock(_) => None,
+        }
+    }
+}
+
+fn apply_identity<T>(
+    config: &mut HttpProviderAdapterConfig<T>,
+    saved: Option<HttpAdapterIdentity<'_>>,
+    edit: Option<&ProviderDraftAdapterIdentityEdit>,
+) {
+    if let Some(saved) = saved {
+        config.client_identity = saved.client_identity;
+        config.user_agent = saved.user_agent.map(ToOwned::to_owned);
+        config.extra_headers.clone_from(saved.extra_headers);
+    }
+    if let Some(edit) = edit {
+        let (profile, user_agent) = edit.settings();
+        config.client_identity = profile;
+        config.user_agent = user_agent.map(ToOwned::to_owned);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -338,6 +415,7 @@ fn default_adapter_model_list_adapters(
                 model_discovery: Default::default(),
                 definition: ProviderAdapterDefinition::OpenAiResponses(HttpProviderAdapterConfig {
                     user_agent: None,
+                    client_identity: None,
                     extra_headers: BTreeMap::new(),
                     options: OpenAiResponsesProviderOptions {
                         backend: openai_backend_for_listing(defaults),
@@ -354,6 +432,7 @@ fn default_adapter_model_list_adapters(
                 definition: ProviderAdapterDefinition::OpenAiChatCompletions(
                     HttpProviderAdapterConfig {
                         user_agent: None,
+                        client_identity: None,
                         extra_headers: BTreeMap::new(),
                         options: OpenAiChatCompletionsProviderOptions {
                             models_url: None,
@@ -369,6 +448,7 @@ fn default_adapter_model_list_adapters(
                 model_discovery: Default::default(),
                 definition: ProviderAdapterDefinition::Anthropic(HttpProviderAdapterConfig {
                     user_agent: None,
+                    client_identity: None,
                     extra_headers: BTreeMap::new(),
                     options: AnthropicProviderOptions {
                         models_url: None,
@@ -386,6 +466,7 @@ fn default_adapter_model_list_adapters(
                 model_discovery: Default::default(),
                 definition: ProviderAdapterDefinition::Gemini(HttpProviderAdapterConfig {
                     user_agent: None,
+                    client_identity: None,
                     extra_headers: BTreeMap::new(),
                     options: GeminiProviderOptions {
                         auth_header: Some("x-goog-api-key".to_owned()),
@@ -401,6 +482,7 @@ fn default_adapter_model_list_adapters(
                 definition: ProviderAdapterDefinition::GeminiInteractions(
                     HttpProviderAdapterConfig {
                         user_agent: None,
+                        client_identity: None,
                         extra_headers: BTreeMap::new(),
                         options: GeminiInteractionsProviderOptions {
                             auth_header: None,

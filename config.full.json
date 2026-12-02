@@ -30,7 +30,7 @@
         "codex": "0.144.4",
         "claude": "2.1.209",
         "gemini": "0.50.0",
-        "auto_update": true
+        "auto_update": false
       }
     },
     "auxiliary_model": null
@@ -382,6 +382,7 @@
       "adapters": {
         "anthropic": {
           "enabled": true,
+          "user_agent": "example-app/1.0",
           "models": {
             "claude-sonnet-4-6": {
               "agena_tools": {
@@ -408,7 +409,8 @@
       "adapters": {
         "openai_responses": {
           "enabled": true,
-          "backend": "chatgpt_codex"
+          "backend": "chatgpt_codex",
+          "client_identity": "codex"
         }
       }
     },

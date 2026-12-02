@@ -186,9 +186,10 @@ impl App {
                 result,
             } => self.handle_provider_studio_auth_completed(request_key, result),
             AppMessage::ProviderStudioSaved {
+                request_id,
                 provider_id,
                 result,
-            } => self.handle_provider_studio_saved(provider_id, result),
+            } => self.handle_provider_studio_saved(request_id, provider_id, result),
             AppMessage::ModelCatalogRefreshed { result } => {
                 self.handle_model_catalog_refreshed(result)
             }

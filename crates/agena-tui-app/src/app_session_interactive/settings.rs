@@ -201,7 +201,10 @@ impl App {
         let mut runtime_session_items = vec![SettingsStudioItem::new(
             ui_text::t(&self.i18n, "settings-client-versions-entry-label"),
             ui_text::t(&self.i18n, "settings-client-versions-entry-value"),
-            ui_text::t(&self.i18n, "settings-client-versions-entry-detail"),
+            self.i18n.text_args(
+                "settings-client-versions-entry-detail",
+                &agena_tui::fl_args!("user_agent" => agena_domain::AGENA_USER_AGENT),
+            ),
             SettingsPickerAction::OpenProviderClientVersions,
         )];
         runtime_session_items.extend(settings_studio_field_items(
@@ -399,8 +402,14 @@ impl App {
         );
         let sections = vec![SettingsStudioSection {
             id: SettingsStudioSectionId::ProviderClientVersions,
-            label: ui_text::t(&self.i18n, "settings-client-versions-section-label"),
-            summary: ui_text::t(&self.i18n, "settings-client-versions-section-summary"),
+            label: self.i18n.text_args(
+                "settings-client-versions-section-label",
+                &agena_tui::fl_args!("user_agent" => agena_domain::AGENA_USER_AGENT),
+            ),
+            summary: self.i18n.text_args(
+                "settings-client-versions-section-summary",
+                &agena_tui::fl_args!("user_agent" => agena_domain::AGENA_USER_AGENT),
+            ),
             description: ui_text::t(&self.i18n, "settings-client-versions-section-description"),
             items,
         }];

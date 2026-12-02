@@ -452,8 +452,7 @@ impl ModelRuntime for OpenAiResponsesAdapter {
                 include: OpenAiTransport::responses_include(
                     tool_plan.include,
                     reasoning.as_ref(),
-                    adapter.supports_codex_compat_headers()
-                        || adapter.is_official_openai_endpoint(),
+                    adapter.supports_encrypted_reasoning_include(),
                 ),
                 max_output_tokens: adapter.responses_request_max_output_tokens(&request),
                 temperature: (!matches!(adapter.backend, OpenAiResponsesBackend::ChatgptCodex))
@@ -474,9 +473,8 @@ impl ModelRuntime for OpenAiResponsesAdapter {
                 reasoning,
                 service_tier: OpenAiTransport::responses_service_tier(&request),
                 text: OpenAiTransport::responses_text_config(&request),
-                client_metadata: OpenAiTransport::responses_client_metadata(
-                    RequestHeaderContext::from_request(&request),
-                ),
+                client_metadata: adapter
+                    .responses_client_metadata(RequestHeaderContext::from_request(&request)),
             };
             let body_json =
                 utils::prepare_request_body_sync(&body, &request.request_override.body_patch)?;
@@ -644,8 +642,7 @@ impl ModelRuntime for OpenAiResponsesAdapter {
                 let include = OpenAiTransport::responses_include(
                     std::mem::take(&mut tool_plan.include),
                     reasoning.as_ref(),
-                    adapter.supports_codex_compat_headers()
-                        || adapter.is_official_openai_endpoint(),
+                    adapter.supports_encrypted_reasoning_include(),
                 );
 
                 Ok((request, model, input, tool_plan, reasoning, include))
@@ -704,7 +701,7 @@ impl ModelRuntime for OpenAiResponsesAdapter {
                         reasoning: reasoning.clone(),
                         service_tier: OpenAiTransport::responses_service_tier(&request),
                         text: OpenAiTransport::responses_text_config(&request),
-                        client_metadata: OpenAiTransport::responses_client_metadata(
+                        client_metadata: adapter.responses_client_metadata(
                             RequestHeaderContext::from_request(&request),
                         ),
                     };

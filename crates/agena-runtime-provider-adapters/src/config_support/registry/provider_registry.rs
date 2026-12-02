@@ -1,7 +1,10 @@
+use std::collections::HashMap;
+
+use crate::provider::utils;
 use agena_provider::{
     AnthropicProfile, AuthRefreshStrategy, AuthSecretSelector, CapabilityFamily,
     GitlabProviderConfig, OpenAiProfile, ProviderCapabilityFamilyConfig,
-    ProviderModelDiscoveryConfig,
+    ProviderClientIdentityProfile, ProviderCredentialAuthConfig, ProviderModelDiscoveryConfig,
 };
 
 use super::{
@@ -11,14 +14,15 @@ use super::{
     GitlabProvider, GitlabRoutedAdapter, GitlabRoutedBackend, HttpAdapterKind, ManagedCredential,
     ModelCatalogSnapshot, ModelId, ModelRuntime, MultiAdapterProvider, OllamaAdapter,
     OpenAiChatCompletionsAdapter, OpenAiChatCompletionsAdapterOptions, OpenAiResponsesAdapter,
-    OpenAiResponsesAdapterOptions, Path, ProviderAdapterDefinition, ProviderAuthConfig,
-    ProviderModelRoute, ProviderRegistry, ResolvedProviderAdapterConfig, ResolvedProviderConfig,
-    api_auth_managed_credential, copilot_base_url, gitlab_auth_managed_credential,
-    gitlab_credential_instance_url, gitlab_credential_runtime_config, gitlab_runtime_config,
-    http_adapter_default_user_agent, http_adapter_extra_headers, openai_adapter_api_credential,
-    openai_adapter_capability_family, parse_adapter_model_ref, require_provider_auth_credential,
-    required_api_auth_credential, resolve_adapter_default_models, resolve_http_adapter_base_url,
-    runtime_adapter_provider_id, static_bedrock_credentials, to_hash_map,
+    OpenAiResponsesAdapterOptions, Path, ProviderAdapterDefinition, ProviderApiAuthConfig,
+    ProviderAuthConfig, ProviderModelRoute, ProviderRegistry, ResolvedProviderAdapterConfig,
+    ResolvedProviderConfig, api_auth_managed_credential, copilot_base_url,
+    gitlab_auth_managed_credential, gitlab_credential_instance_url,
+    gitlab_credential_runtime_config, gitlab_runtime_config, http_adapter_extra_headers,
+    openai_adapter_api_credential, openai_adapter_capability_family, parse_adapter_model_ref,
+    require_provider_auth_credential, required_api_auth_credential, resolve_adapter_default_models,
+    resolve_effective_client_identity, resolve_http_adapter_base_url, runtime_adapter_provider_id,
+    static_bedrock_credentials, to_hash_map,
 };
 
 fn config_adapter_error(error: crate::ProviderError) -> ConfigError {
@@ -281,60 +285,62 @@ fn resolve_openai_connection(
     }
 }
 
-fn build_gitlab_routed_openai_adapter(
+fn build_gitlab_routed_adapter(
     provider_id: &str,
     auth: &ProviderAuthConfig,
-    client: reqwest::Client,
-    env: &dyn ConfigEnvironment,
-    config_path: Option<&Path>,
+    context: AdapterBuildContext<'_>,
     adapter_default_model: &str,
     backend: GitlabRoutedBackend,
-    client_identity: &crate::ProviderClientIdentity,
+    client_identity_profile: ProviderClientIdentityProfile,
+    extra_headers: HashMap<String, String>,
 ) -> Result<Arc<dyn ModelRuntime>, ConfigError> {
-    let inner = match auth {
-        ProviderAuthConfig::Credential(credential_auth) if credential_auth.gitlab().is_some() => {
-            GitlabProvider::from_managed_token_with_config(
-                client_identity.clone(),
-                client,
-                require_provider_auth_credential(
-                    provider_id,
-                    "api_key",
-                    auth,
-                    AuthSecretSelector::AccessOrApiKey,
-                    AuthRefreshStrategy::GitlabOAuth {
-                        instance_url: gitlab_credential_instance_url(credential_auth),
-                    },
-                    env,
-                    config_path,
-                )?
-                .credential,
-                gitlab_credential_runtime_config(
-                    credential_auth,
-                    adapter_default_model,
-                    client_identity,
-                ),
-            )
-            .map_err(config_adapter_error)?
-        }
+    let (credential, mut runtime_config) = match auth {
+        ProviderAuthConfig::Credential(credential_auth) if credential_auth.gitlab().is_some() => (
+            require_provider_auth_credential(
+                provider_id,
+                "api_key",
+                auth,
+                AuthSecretSelector::AccessOrApiKey,
+                AuthRefreshStrategy::GitlabOAuth {
+                    instance_url: gitlab_credential_instance_url(credential_auth),
+                },
+                context.env,
+                context.config_path,
+            )?
+            .credential,
+            gitlab_credential_runtime_config(credential_auth, adapter_default_model),
+        ),
         ProviderAuthConfig::Api(api) if api.gitlab().is_some() => {
             let gitlab = api.gitlab().expect("guard ensures gitlab api auth");
-            GitlabProvider::from_managed_token_with_config(
-                client_identity.clone(),
-                client,
-                gitlab_auth_managed_credential(provider_id, auth, env, config_path)?.credential,
-                gitlab_runtime_config(&gitlab, adapter_default_model, client_identity),
+            (
+                gitlab_auth_managed_credential(
+                    provider_id,
+                    auth,
+                    context.env,
+                    context.config_path,
+                )?
+                .credential,
+                gitlab_runtime_config(&gitlab, adapter_default_model),
             )
-            .map_err(config_adapter_error)?
         }
         _ => {
             return Err(ConfigError::InvalidProviderConfig {
                 provider_id: provider_id.to_owned(),
-                message:
-                    "GitLab-routed OpenAI protocol adapter requires GitLab API or credential auth"
-                        .to_owned(),
+                message: "GitLab-routed adapter requires GitLab API or credential auth".to_owned(),
             });
         }
     };
+    for (name, value) in extra_headers {
+        utils::insert_header_case_insensitive(&mut runtime_config.ai_gateway_headers, name, value);
+    }
+    let inner = GitlabProvider::from_managed_token_with_config(
+        context.client_identity.clone(),
+        context.client,
+        credential,
+        runtime_config,
+    )
+    .map_err(config_adapter_error)?
+    .with_client_identity_profile(client_identity_profile);
     Ok(Arc::new(GitlabRoutedAdapter {
         inner: Arc::new(inner),
         backend,
@@ -350,6 +356,53 @@ pub(crate) fn build_adapter_provider(
     auth: &ProviderAuthConfig,
     context: AdapterBuildContext<'_>,
 ) -> Result<Arc<dyn ModelRuntime>, ConfigError> {
+    if matches!(
+        auth,
+        ProviderAuthConfig::Api(ProviderApiAuthConfig::Gitlab { .. })
+            | ProviderAuthConfig::Credential(ProviderCredentialAuthConfig::Gitlab { .. })
+    ) {
+        let route = match &config.definition {
+            ProviderAdapterDefinition::OpenAiResponses(adapter) => Some((
+                GitlabRoutedBackend::OpenAiResponses,
+                resolve_effective_client_identity(
+                    auth,
+                    Some(adapter.options.backend.into()),
+                    adapter.client_identity,
+                ),
+                http_adapter_extra_headers(adapter, None),
+            )),
+            ProviderAdapterDefinition::OpenAiChatCompletions(adapter) => Some((
+                GitlabRoutedBackend::OpenAiChatCompletions,
+                resolve_effective_client_identity(auth, None, adapter.client_identity),
+                http_adapter_extra_headers(adapter, None),
+            )),
+            ProviderAdapterDefinition::Anthropic(adapter) => {
+                let mut headers = http_adapter_extra_headers(adapter, None);
+                if let Some(beta) = &adapter.options.extra_beta_header {
+                    utils::ensure_header_case_insensitive(&mut headers, "anthropic-beta", || {
+                        beta.clone()
+                    });
+                }
+                Some((
+                    GitlabRoutedBackend::Anthropic,
+                    resolve_effective_client_identity(auth, None, adapter.client_identity),
+                    headers,
+                ))
+            }
+            _ => None,
+        };
+        if let Some((backend, profile, extra_headers)) = route {
+            return build_gitlab_routed_adapter(
+                provider_id,
+                auth,
+                context,
+                adapter_default_model,
+                backend,
+                profile,
+                extra_headers,
+            );
+        }
+    }
     let AdapterBuildContext {
         client,
         env,
@@ -367,347 +420,92 @@ pub(crate) fn build_adapter_provider(
                 .unwrap_or_else(|| "http://localhost:11434".to_owned()),
             adapter_default_model.to_owned(),
         )),
-        ProviderAdapterDefinition::OpenAiResponses(adapter) => match auth {
-            ProviderAuthConfig::Credential(credential_auth)
-                if credential_auth.gitlab().is_some() =>
-            {
-                Arc::new(GitlabRoutedAdapter {
-                    inner: Arc::new(
-                        GitlabProvider::from_managed_token_with_config(
-                            client_identity.clone(),
-                            client,
-                            require_provider_auth_credential(
-                                provider_id,
-                                "api_key",
-                                auth,
-                                AuthSecretSelector::AccessOrApiKey,
-                                AuthRefreshStrategy::GitlabOAuth {
-                                    instance_url: gitlab_credential_instance_url(credential_auth),
-                                },
-                                env,
-                                config_path,
-                            )?
-                            .credential,
-                            gitlab_credential_runtime_config(
-                                credential_auth,
-                                adapter_default_model,
-                                client_identity,
-                            ),
-                        )
-                        .map_err(config_adapter_error)?,
-                    ),
-                    backend: GitlabRoutedBackend::OpenAiResponses,
-                    default_model: ModelId::new(adapter_default_model),
-                })
-            }
-            ProviderAuthConfig::Api(api) if api.gitlab().is_some() => {
-                let gitlab = api.gitlab().expect("guard ensures gitlab api auth");
-                Arc::new(GitlabRoutedAdapter {
-                    inner: Arc::new(
-                        GitlabProvider::from_managed_token_with_config(
-                            client_identity.clone(),
-                            client,
-                            gitlab_auth_managed_credential(provider_id, auth, env, config_path)?
-                                .credential,
-                            gitlab_runtime_config(&gitlab, adapter_default_model, client_identity),
-                        )
-                        .map_err(config_adapter_error)?,
-                    ),
-                    backend: GitlabRoutedBackend::OpenAiResponses,
-                    default_model: ModelId::new(adapter_default_model),
-                })
-            }
-            ProviderAuthConfig::Api(_) => {
-                let credential = openai_adapter_api_credential(
-                    provider_id,
-                    auth,
-                    client.clone(),
-                    adapter.options.capability_family,
-                    env,
-                )?;
-                let provider = OpenAiResponsesAdapter::new_managed_with_options(
-                    runtime_provider_id.as_str(),
-                    client,
-                    credential.credential,
-                    resolve_http_adapter_base_url(provider_id, auth, HttpAdapterKind::OpenAi)?,
-                    adapter_default_model.to_owned(),
-                    OpenAiResponsesAdapterOptions {
-                        client_identity: client_identity.clone(),
-                        backend: adapter.options.backend.into(),
-                        auth_data: credential.auth_data,
-                        profile: OpenAiProfile::Standard,
-                        models_url: adapter.options.models_url.clone(),
-                        auth_header: adapter.options.auth_header.clone(),
-                        auth_scheme: adapter.options.auth_scheme.clone(),
-                        capability_family: openai_adapter_capability_family(
-                            provider_id,
-                            auth,
-                            adapter.options.capability_family,
-                            adapter.options.models_url.as_deref(),
-                        )
-                        .unwrap_or(agena_provider::CapabilityFamily::OpenAi),
-                        extra_headers: http_adapter_extra_headers(
-                            adapter,
-                            Some(http_adapter_default_user_agent(
-                                client_identity,
-                                auth,
-                                HttpAdapterKind::OpenAi,
-                                adapter_default_model,
-                            )),
+        ProviderAdapterDefinition::OpenAiResponses(adapter) => {
+            let backend = adapter.options.backend.into();
+            let client_identity_profile =
+                resolve_effective_client_identity(auth, Some(backend), adapter.client_identity);
+            let connection = resolve_openai_connection(
+                provider_id,
+                auth,
+                client.clone(),
+                env,
+                config_path,
+                adapter.options.capability_family,
+                adapter.options.models_url.as_deref(),
+            )?;
+            Arc::new(OpenAiResponsesAdapter::new_managed_with_options(
+                runtime_provider_id.as_str(),
+                client,
+                connection.credential,
+                connection.base_url,
+                adapter_default_model.to_owned(),
+                OpenAiResponsesAdapterOptions {
+                    client_identity: client_identity.clone(),
+                    client_identity_profile,
+                    backend,
+                    auth_data: connection.auth_data,
+                    profile: connection.profile,
+                    models_url: adapter.options.models_url.clone(),
+                    auth_header: adapter.options.auth_header.clone(),
+                    auth_scheme: adapter.options.auth_scheme.clone(),
+                    capability_family: connection.capability_family,
+                    extra_headers: http_adapter_extra_headers(
+                        adapter,
+                        Some(
+                            client_identity
+                                .user_agent_for(client_identity_profile, adapter_default_model),
                         ),
-                        top_level_prompt_cache_override: None,
-                    },
-                );
-                Arc::new(provider)
-            }
-            ProviderAuthConfig::Credential(credential_auth) => match credential_auth.issuer() {
-                agena_provider::CredentialIssuer::OpenaiChatgpt => {
-                    let credential = require_provider_auth_credential(
-                        provider_id,
-                        "api_key",
-                        auth,
-                        AuthSecretSelector::AccessOrApiKey,
-                        AuthRefreshStrategy::OpenAiOAuth,
-                        env,
-                        config_path,
-                    )?;
-                    let provider = OpenAiResponsesAdapter::new_managed_with_options(
-                        runtime_provider_id.as_str(),
-                        client,
-                        credential.credential,
-                        "https://chatgpt.com/backend-api/codex".to_owned(),
-                        adapter_default_model.to_owned(),
-                        OpenAiResponsesAdapterOptions {
-                            client_identity: client_identity.clone(),
-                            backend: adapter.options.backend.into(),
-                            auth_data: credential.auth_data,
-                            profile: OpenAiProfile::Standard,
-                            models_url: adapter.options.models_url.clone(),
-                            auth_header: adapter.options.auth_header.clone(),
-                            auth_scheme: adapter.options.auth_scheme.clone(),
-                            capability_family: agena_provider::CapabilityFamily::OpenAi,
-                            extra_headers: http_adapter_extra_headers(
-                                adapter,
-                                Some(http_adapter_default_user_agent(
-                                    client_identity,
-                                    auth,
-                                    HttpAdapterKind::OpenAi,
-                                    adapter_default_model,
-                                )),
-                            ),
-                            top_level_prompt_cache_override: None,
-                        },
-                    );
-                    Arc::new(provider)
-                }
-                agena_provider::CredentialIssuer::GithubCopilot => {
-                    let credential = require_provider_auth_credential(
-                        provider_id,
-                        "bearer_token",
-                        auth,
-                        AuthSecretSelector::RefreshOrAccess,
-                        AuthRefreshStrategy::ReloadFromStore,
-                        env,
-                        config_path,
-                    )?;
-                    let provider = OpenAiResponsesAdapter::new_managed_with_options(
-                        runtime_provider_id.as_str(),
-                        client,
-                        credential.credential,
-                        "https://api.githubcopilot.com".to_owned(),
-                        adapter_default_model.to_owned(),
-                        OpenAiResponsesAdapterOptions {
-                            client_identity: client_identity.clone(),
-                            backend: adapter.options.backend.into(),
-                            auth_data: credential.auth_data,
-                            profile: OpenAiProfile::GithubCopilot,
-                            models_url: adapter.options.models_url.clone(),
-                            auth_header: adapter.options.auth_header.clone(),
-                            auth_scheme: adapter.options.auth_scheme.clone(),
-                            capability_family: agena_provider::CapabilityFamily::OpenAi,
-                            extra_headers: http_adapter_extra_headers(
-                                adapter,
-                                Some(http_adapter_default_user_agent(
-                                    client_identity,
-                                    auth,
-                                    HttpAdapterKind::OpenAi,
-                                    adapter_default_model,
-                                )),
-                            ),
-                            top_level_prompt_cache_override: None,
-                        },
-                    );
-                    Arc::new(provider)
-                }
-                agena_provider::CredentialIssuer::GoogleAdc
-                | agena_provider::CredentialIssuer::SapAiCore => {
-                    let credential = openai_adapter_api_credential(
-                        provider_id,
-                        auth,
-                        client.clone(),
-                        adapter.options.capability_family,
-                        env,
-                    )?;
-                    let provider = OpenAiResponsesAdapter::new_managed_with_options(
-                        runtime_provider_id.as_str(),
-                        client,
-                        credential.credential,
-                        resolve_http_adapter_base_url(provider_id, auth, HttpAdapterKind::OpenAi)?,
-                        adapter_default_model.to_owned(),
-                        OpenAiResponsesAdapterOptions {
-                            client_identity: client_identity.clone(),
-                            backend: adapter.options.backend.into(),
-                            auth_data: credential.auth_data,
-                            profile: OpenAiProfile::Standard,
-                            models_url: adapter.options.models_url.clone(),
-                            auth_header: adapter.options.auth_header.clone(),
-                            auth_scheme: adapter.options.auth_scheme.clone(),
-                            capability_family: openai_adapter_capability_family(
-                                provider_id,
-                                auth,
-                                adapter.options.capability_family,
-                                adapter.options.models_url.as_deref(),
-                            )
-                            .unwrap_or(agena_provider::CapabilityFamily::OpenAi),
-                            extra_headers: http_adapter_extra_headers(
-                                adapter,
-                                Some(http_adapter_default_user_agent(
-                                    client_identity,
-                                    auth,
-                                    HttpAdapterKind::OpenAi,
-                                    adapter_default_model,
-                                )),
-                            ),
-                            top_level_prompt_cache_override: None,
-                        },
-                    );
-                    Arc::new(provider)
-                }
-                _ => {
-                    return Err(ConfigError::InvalidProviderConfig {
-                        provider_id: provider_id.to_owned(),
-                        message:
-                            "credential issuer is not supported by the OpenAI Responses adapter"
-                                .to_owned(),
-                    });
-                }
-            },
-            _ => {
-                return Err(ConfigError::InvalidProviderConfig {
-                    provider_id: provider_id.to_owned(),
-                    message: "OpenAI Responses adapter requires compatible API or credential auth"
-                        .to_owned(),
-                });
-            }
-        },
-        ProviderAdapterDefinition::OpenAiChatCompletions(adapter) => {
-            if matches!(auth, ProviderAuthConfig::Credential(config) if config.gitlab().is_some())
-                || matches!(auth, ProviderAuthConfig::Api(api) if api.gitlab().is_some())
-            {
-                build_gitlab_routed_openai_adapter(
-                    provider_id,
-                    auth,
-                    client,
-                    env,
-                    config_path,
-                    adapter_default_model,
-                    GitlabRoutedBackend::OpenAiChatCompletions,
-                    client_identity,
-                )?
-            } else {
-                let connection = resolve_openai_connection(
-                    provider_id,
-                    auth,
-                    client.clone(),
-                    env,
-                    config_path,
-                    adapter.options.capability_family,
-                    adapter.options.models_url.as_deref(),
-                )?;
-                Arc::new(OpenAiChatCompletionsAdapter::new_managed_with_options(
-                    runtime_provider_id.as_str(),
-                    client,
-                    connection.credential,
-                    connection.base_url,
-                    adapter_default_model.to_owned(),
-                    OpenAiChatCompletionsAdapterOptions {
-                        client_identity: client_identity.clone(),
-                        auth_data: connection.auth_data,
-                        profile: connection.profile,
-                        models_url: adapter.options.models_url.clone(),
-                        auth_header: adapter.options.auth_header.clone(),
-                        auth_scheme: adapter.options.auth_scheme.clone(),
-                        capability_family: connection.capability_family,
-                        extra_headers: http_adapter_extra_headers(
-                            adapter,
-                            Some(http_adapter_default_user_agent(
-                                client_identity,
-                                auth,
-                                HttpAdapterKind::OpenAi,
-                                adapter_default_model,
-                            )),
-                        ),
-                        top_level_prompt_cache_override: None,
-                    },
-                ))
-            }
+                    ),
+                    top_level_prompt_cache_override: None,
+                },
+            ))
         }
-        ProviderAdapterDefinition::Anthropic(adapter) => match auth {
-            ProviderAuthConfig::Credential(credential_auth)
-                if credential_auth.gitlab().is_some() =>
-            {
-                Arc::new(GitlabRoutedAdapter {
-                    inner: Arc::new(
-                        GitlabProvider::from_managed_token_with_config(
-                            client_identity.clone(),
-                            client,
-                            require_provider_auth_credential(
-                                provider_id,
-                                "api_key",
-                                auth,
-                                AuthSecretSelector::AccessOrApiKey,
-                                AuthRefreshStrategy::GitlabOAuth {
-                                    instance_url: gitlab_credential_instance_url(credential_auth),
-                                },
-                                env,
-                                config_path,
-                            )?
-                            .credential,
-                            gitlab_credential_runtime_config(
-                                credential_auth,
-                                adapter_default_model,
-                                client_identity,
-                            ),
-                        )
-                        .map_err(config_adapter_error)?,
+        ProviderAdapterDefinition::OpenAiChatCompletions(adapter) => {
+            let client_identity_profile =
+                resolve_effective_client_identity(auth, None, adapter.client_identity);
+            let connection = resolve_openai_connection(
+                provider_id,
+                auth,
+                client.clone(),
+                env,
+                config_path,
+                adapter.options.capability_family,
+                adapter.options.models_url.as_deref(),
+            )?;
+            Arc::new(OpenAiChatCompletionsAdapter::new_managed_with_options(
+                runtime_provider_id.as_str(),
+                client,
+                connection.credential,
+                connection.base_url,
+                adapter_default_model.to_owned(),
+                OpenAiChatCompletionsAdapterOptions {
+                    client_identity: client_identity.clone(),
+                    client_identity_profile,
+                    auth_data: connection.auth_data,
+                    profile: connection.profile,
+                    models_url: adapter.options.models_url.clone(),
+                    auth_header: adapter.options.auth_header.clone(),
+                    auth_scheme: adapter.options.auth_scheme.clone(),
+                    capability_family: connection.capability_family,
+                    extra_headers: http_adapter_extra_headers(
+                        adapter,
+                        Some(
+                            client_identity
+                                .user_agent_for(client_identity_profile, adapter_default_model),
+                        ),
                     ),
-                    backend: GitlabRoutedBackend::Anthropic,
-                    default_model: ModelId::new(adapter_default_model),
-                })
-            }
-            ProviderAuthConfig::Api(api) if api.gitlab().is_some() => {
-                let gitlab = api.gitlab().expect("guard ensures gitlab api auth");
-                Arc::new(GitlabRoutedAdapter {
-                    inner: Arc::new(
-                        GitlabProvider::from_managed_token_with_config(
-                            client_identity.clone(),
-                            client,
-                            gitlab_auth_managed_credential(provider_id, auth, env, config_path)?
-                                .credential,
-                            gitlab_runtime_config(&gitlab, adapter_default_model, client_identity),
-                        )
-                        .map_err(config_adapter_error)?,
-                    ),
-                    backend: GitlabRoutedBackend::Anthropic,
-                    default_model: ModelId::new(adapter_default_model),
-                })
-            }
-            ProviderAuthConfig::Credential(credential_auth)
-                if matches!(
-                    credential_auth.issuer(),
-                    agena_provider::CredentialIssuer::GithubCopilot
-                ) =>
-            {
+                    top_level_prompt_cache_override: None,
+                },
+            ))
+        }
+        ProviderAdapterDefinition::Anthropic(adapter) => {
+            let client_identity_profile =
+                resolve_effective_client_identity(auth, None, adapter.client_identity);
+            let (credential, auth_data, base_url, profile) = if matches!(
+                auth,
+                ProviderAuthConfig::Credential(credential_auth)
+                    if credential_auth.issuer() == agena_provider::CredentialIssuer::GithubCopilot
+            ) {
                 let credential = require_provider_auth_credential(
                     provider_id,
                     "bearer_token",
@@ -719,41 +517,14 @@ pub(crate) fn build_adapter_provider(
                 )?;
                 let base_url = copilot_base_url(credential.auth_data.as_ref(), None)
                     .unwrap_or_else(|| "https://api.githubcopilot.com".to_owned());
-
-                let provider = AnthropicAdapter::new_managed_with_options(
-                    runtime_provider_id.as_str(),
-                    client,
+                (
                     credential.credential,
+                    credential.auth_data,
                     base_url,
-                    adapter_default_model.to_owned(),
-                    AnthropicAdapterOptions {
-                        client_identity: client_identity.clone(),
-                        auth_data: credential.auth_data,
-                        auth_header: adapter.options.auth_header.clone(),
-                        auth_scheme: adapter.options.auth_scheme.clone(),
-                        models_url: adapter.options.models_url.clone(),
-                        messages_url: adapter.options.messages_url.clone(),
-                        profile: AnthropicProfile::GithubCopilot,
-                        extra_beta_header: adapter.options.extra_beta_header.clone(),
-                        override_beta_header: adapter.options.extra_beta_header.is_some(),
-                        extra_headers: http_adapter_extra_headers(
-                            adapter,
-                            Some(http_adapter_default_user_agent(
-                                client_identity,
-                                auth,
-                                HttpAdapterKind::Anthropic,
-                                adapter_default_model,
-                            )),
-                        ),
-                        eager_input_streaming_override: adapter.options.eager_input_streaming,
-                    },
-                );
-                Arc::new(provider)
-            }
-            _ => Arc::new(AnthropicAdapter::new_managed_with_options(
-                runtime_provider_id.as_str(),
-                client,
-                api_auth_managed_credential(
+                    AnthropicProfile::GithubCopilot,
+                )
+            } else {
+                let credential = api_auth_managed_credential(
                     provider_id,
                     "api_key",
                     auth,
@@ -761,33 +532,44 @@ pub(crate) fn build_adapter_provider(
                     AuthRefreshStrategy::ReloadFromStore,
                     env,
                     true,
-                )?
-                .credential,
-                resolve_http_adapter_base_url(provider_id, auth, HttpAdapterKind::Anthropic)?,
+                )?;
+                let base_url =
+                    resolve_http_adapter_base_url(provider_id, auth, HttpAdapterKind::Anthropic)?;
+                (
+                    credential.credential,
+                    None,
+                    base_url,
+                    AnthropicProfile::Standard,
+                )
+            };
+            Arc::new(AnthropicAdapter::new_managed_with_options(
+                runtime_provider_id.as_str(),
+                client,
+                credential,
+                base_url,
                 adapter_default_model.to_owned(),
                 AnthropicAdapterOptions {
                     client_identity: client_identity.clone(),
-                    auth_data: None,
+                    client_identity_profile,
+                    auth_data,
                     auth_header: adapter.options.auth_header.clone(),
                     auth_scheme: adapter.options.auth_scheme.clone(),
                     models_url: adapter.options.models_url.clone(),
                     messages_url: adapter.options.messages_url.clone(),
-                    profile: AnthropicProfile::Standard,
+                    profile,
                     extra_beta_header: adapter.options.extra_beta_header.clone(),
                     override_beta_header: adapter.options.extra_beta_header.is_some(),
                     extra_headers: http_adapter_extra_headers(
                         adapter,
-                        Some(http_adapter_default_user_agent(
-                            client_identity,
-                            auth,
-                            HttpAdapterKind::Anthropic,
-                            adapter_default_model,
-                        )),
+                        Some(
+                            client_identity
+                                .user_agent_for(client_identity_profile, adapter_default_model),
+                        ),
                     ),
                     eager_input_streaming_override: adapter.options.eager_input_streaming,
                 },
-            )),
-        },
+            ))
+        }
         ProviderAdapterDefinition::Gemini(adapter) => {
             Arc::new(GeminiAdapter::new_managed_with_options(
                 client,
@@ -805,21 +587,19 @@ pub(crate) fn build_adapter_provider(
                 adapter_default_model.to_owned(),
                 GeminiAdapterOptions {
                     client_identity: client_identity.clone(),
+                    client_identity_profile: resolve_effective_client_identity(
+                        auth,
+                        None,
+                        adapter.client_identity,
+                    ),
                     auth_header: adapter
                         .options
                         .auth_header
                         .clone()
                         .map(|header| (header, adapter.options.auth_scheme.clone())),
                     auth_query_parameter: None,
-                    extra_headers: http_adapter_extra_headers(
-                        adapter,
-                        Some(http_adapter_default_user_agent(
-                            client_identity,
-                            auth,
-                            HttpAdapterKind::Gemini,
-                            adapter_default_model,
-                        )),
-                    ),
+                    // Let Gemini generate its default so only generated Gemini CLI UAs vary by model.
+                    extra_headers: http_adapter_extra_headers(adapter, None),
                     stream_mode: adapter.options.stream_mode.into(),
                     realtime_ws_url: adapter.options.realtime_ws_url.clone(),
                 },
@@ -857,6 +637,16 @@ pub(crate) fn build_adapter_provider(
             ))
         }
         ProviderAdapterDefinition::Gitlab(adapter) => {
+            let auth_headers = match auth {
+                ProviderAuthConfig::Api(ProviderApiAuthConfig::Gitlab {
+                    ai_gateway_headers,
+                    ..
+                }) => to_hash_map(ai_gateway_headers),
+                ProviderAuthConfig::Credential(ProviderCredentialAuthConfig::Gitlab { config }) => {
+                    to_hash_map(&config.ai_gateway_headers)
+                }
+                _ => HashMap::new(),
+            };
             let runtime_config = GitlabProviderConfig {
                 instance_url: adapter
                     .instance_url
@@ -867,7 +657,10 @@ pub(crate) fn build_adapter_provider(
                     .clone()
                     .unwrap_or_else(|| "https://cloud.gitlab.com".to_owned()),
                 default_model: adapter_default_model.to_owned(),
-                ai_gateway_headers: to_hash_map(&adapter.ai_gateway_headers),
+                ai_gateway_headers: utils::merged_request_headers(
+                    &auth_headers,
+                    &adapter.ai_gateway_headers,
+                ),
                 feature_flags: to_hash_map(&adapter.feature_flags),
             };
             let credential = match auth {

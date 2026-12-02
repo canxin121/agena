@@ -5,6 +5,15 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub use agena_provider::draft::ProviderStudioValidationProblem;
+
+/// An API problem with the field-level detail needed by Provider Studio.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderStudioSaveValidationResponse {
+    pub problem: agena_failure::UserProblem,
+    pub validation: ProviderStudioValidationProblem,
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }

@@ -12,7 +12,7 @@ use agena_runtime_config::{
 pub fn compose_lsp_services(
     plugins: &PluginsConfig,
     workspace_root: &Path,
-    originator: impl Into<String>,
+    client_name: impl Into<String>,
     package_version: impl Into<String>,
 ) -> Result<
     (
@@ -33,7 +33,7 @@ pub fn compose_lsp_services(
     let specs = server_specs(config)?;
     let registry = Arc::new(agena_lsp::LspRegistry::with_servers(
         workspace_root.to_path_buf(),
-        originator,
+        client_name,
         package_version,
         specs,
     ));

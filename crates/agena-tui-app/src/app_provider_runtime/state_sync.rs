@@ -62,6 +62,16 @@ impl App {
     ) {
         dialog.adapter_models.clear();
         dialog.selected_model_keys.clear();
+        let auth_kind = &dialog.draft.auth_kind;
+        if !matches!(
+            auth_kind,
+            ProviderDraftAuthKind::ApiPending | ProviderDraftAuthKind::Credential(None)
+        ) {
+            dialog
+                .draft
+                .adapter_identities
+                .retain(|adapter_id, _| auth_kind.supports_adapter(adapter_id));
+        }
         self.sync_provider_studio_shape(dialog);
         dialog.selection.set_right_selected(0);
         dialog.pending_adapter_models_key = None;
@@ -74,3 +84,4 @@ use crate::{
     provider_studio_detail_fields, provider_studio_restore_model_selection,
     provider_studio_selected_adapter_models, provider_studio_visible_fields,
 };
+use agena_provider::draft::ProviderDraftAuthKind;

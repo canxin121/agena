@@ -622,27 +622,25 @@ settings-mcp-oauth-issuer-derived = abgeleitet von MCP Resource Origin
 
 
 
-settings-field-runtime-codex-version-label = Codex Client Version
+settings-field-runtime-client-versions-auto-update-label = Kompatibilitätsversionen automatisch aktualisieren
+settings-field-runtime-client-versions-auto-update-description = npm regelmäßig nach neuen Versionen für aktive CLI-Kompatibilitätsprofile durchsuchen. Standardmäßig deaktiviert.
+settings-field-runtime-codex-version-label = Codex-CLI-Version
 
-settings-field-runtime-claude-version-label = Claude Code Version
+settings-field-runtime-claude-version-label = Claude-Code-Version
 
-settings-field-runtime-gemini-version-label = Gemini CLI Version
+settings-field-runtime-gemini-version-label = Gemini-CLI-Version
 
 settings-field-session-compaction-auto-label = Automatische Komprimierung
 
 settings-field-session-compaction-reserved-tokens-label = Reservierte Komprimierungs-Tokens
 
-settings-client-versions-refresh-label = Kundenversionen aktualisieren
+settings-client-versions-entry-label = Kompatibilität mit Drittanbieter-CLIs
 
-settings-client-versions-refresh-value = Abrufen letzten
+settings-client-versions-entry-value = codex · claude · gemini
 
-settings-client-versions-entry-label = Clientversionen des Anbieters
+settings-client-versions-section-label = Standardidentität: { $user_agent }
 
-settings-client-versions-entry-value = Codex · claude · gemini
-
-settings-client-versions-section-label = Clientversionen
-
-settings-client-versions-section-summary = Laufzeitidentitätsversionen
+settings-client-versions-section-summary = Standard-Client-Identität: Agena ({ $user_agent })
 
 settings-provider-workbench-label = Anbieterliste
 
@@ -838,7 +836,7 @@ overlay-provider-studio-title = Anbieter Config
 
 overlay-provider-studio-header = Anbieter Config
 
-overlay-provider-studio-footer = Tab/Shift+Tab panels · Pfeile auswählen · Space toggle · Enter edit · Strg+D ausgewählt löschen · Strg+R aktualisieren · Strg+N Modell hinzufügen · Strg+ Ein Save-Adapter · Ctrl+S save provider · Esc close
+overlay-provider-studio-footer = Tab Bereich wechseln · ↑/↓ auswählen · Leertaste umschalten · Enter Feld/Identität/Modell bearbeiten · Strg+D löschen · Strg+R aktualisieren · Strg+N Modell hinzufügen · Strg+A Adapter speichern · Strg+S Anbieter speichern · Esc schließen
 
 overlay-provider-studio-providers = Anbieter
 
@@ -1207,14 +1205,13 @@ settings-mcp-anonymous-access-read-only-detail = Opt-in mit hohem Risiko: Nur-Le
 settings-mcp-anonymous-access-inactive-detail = Diese Richtlinie gilt nur im gemischten Authentifizierungsmodus; Schalten Sie die Authentifizierung auf gemischt um, um sie zu verwenden.
 settings-mcp-public-url-detail = Geben Sie die Adresse für Agena ein; MCP- und OAuth-Adressen werden automatisch abgeleitet. Leer lassen für die lokale Adresse. Fernverbindungen erfordern HTTPS; Loopback-Adressen unterstützen auch HTTP.
 settings-mcp-oauth-issuer-detail = Legen Sie den öffentlichen, browserseitigen Autorisierungsserver-Aussteller fest. Von Agena verwaltetes OAuth erfordert einen Ursprung ohne Pfad, z. B. https://auth.example.com; Lassen Sie es leer, wenn OAuth und MCP dieselbe Domäne verwenden.
-settings-field-runtime-codex-version-description = Genaue @openai/codex-Kompatibilitätsversion, die in den Headern der Anbieteranforderungsidentität verwendet wird.
-settings-field-runtime-claude-version-description = Genaue @anthropic-ai/claude-code-Kompatibilitätsversion, die in Identitätsheadern der Anbieteranforderung verwendet wird.
-settings-field-runtime-gemini-version-description = Genaue @google/gemini-cli-Kompatibilitätsversion, die in den Headern der Anbieteranforderungsidentität verwendet wird.
+settings-field-runtime-codex-version-description = Exakte Version von @openai/codex für das Codex-CLI-Kompatibilitätsprofil.
+settings-field-runtime-claude-version-description = Exakte Version von @anthropic-ai/claude-code für das Claude-Code-Kompatibilitätsprofil.
+settings-field-runtime-gemini-version-description = Exakte Version von @google/gemini-cli für das Gemini-CLI-Kompatibilitätsprofil.
 settings-field-session-compaction-auto-description = Sitzungen automatisch komprimieren, wenn sie sich der Kontextfenstergrenze nähern.
 settings-field-session-compaction-reserved-tokens-description = Im Kontextfenster reservierte Token bei der Entscheidung, wann komprimiert werden soll; Es ist klar, dass der berechnete Standardwert verwendet werden soll.
-settings-client-versions-refresh-description = Rufen Sie die neuesten kompatiblen Paketversionen von npm ab, behalten Sie alle drei genauen Werte bei und laden Sie die Laufzeit neu.
-settings-client-versions-entry-detail = Öffnen Sie die genauen Kompatibilitätsversionen, die in den Headern der Anbieteranforderungsidentität verwendet werden.
-settings-client-versions-section-description = Genaue Kompatibilitätsversionen, die in den Headern der Anbieteranforderungsidentität verwendet werden. Bearbeiten Sie jeden Wert oder drücken Sie Ctrl+R, um von npm zu aktualisieren.
+settings-client-versions-entry-detail = Agena ({ $user_agent }) ist die Standard-Client-Identität. Hier lassen sich die npm-Versionen für die CLI-Profile von Drittanbietern verwalten.
+settings-client-versions-section-description = Diese npm-Versionen gelten für die CLI-Profile von Drittanbietern. Sie lassen sich einzeln bearbeiten oder mit Strg+R gemeinsam aus npm aktualisieren.
 
 provider-field-api-key = API-Schlüssel
 provider-issuer-atomgit-label = atomgit
@@ -1325,6 +1322,19 @@ provider-field-service-key-env = Dienstschlüsselumgebung
 provider-field-request-timeout = Anforderungszeitlimit (Sekunden)
 provider-field-connect-timeout = Verbindungs-Timeout (Sekunden)
 provider-field-adapter-id = Adapter-ID
+provider-field-client-identity = Client-Identität
+provider-field-user-agent = User-Agent
+provider-client-identity-row = Identität: { $identity }
+provider-client-identity-default = Standard ({ $profile })
+provider-client-identity-custom = Benutzerdefinierter User-Agent
+provider-client-identity-custom-value = benutzerdef.
+provider-client-identity-prompt = Client-Identität für { $adapter } auswählen.
+provider-client-identity-user-agent-prompt = Benutzerdefinierten User-Agent für { $adapter } eingeben.
+provider-client-identity-extra-header = Ein User-Agent in extra_headers hat Vorrang vor den Profilen.
+provider-client-identity-agena = Agena
+provider-client-identity-codex = Codex CLI
+provider-client-identity-claude-code = Claude Code
+provider-client-identity-gemini-cli = Gemini CLI
 provider-field-model-id = Modell-ID
 provider-model-field-model-id = Modell-ID
 provider-model-field-enabled = Aktiviert
@@ -1503,6 +1513,12 @@ flash-provider-delete-adapter = Der konfigurierte Adapter { $provider }/{ $adapt
 flash-provider-delete-model = Konfiguriertes Modell { $provider }/{ $adapter }/{ $model } gelöscht.
 flash-provider-studio-adapter-delete-empty = Es sind keine Adaptereinstellungen zum Löschen ausgewählt.
 flash-provider-save-error-required-field = { $field } ist erforderlich
+flash-provider-save-error-unsupported-adapter-identity = Mit diesem Authentifizierungsverfahren lässt sich die Client-Identität von { $adapter } nicht bearbeiten.
+flash-provider-save-error-unsupported-client-identity = Ein unterstütztes Client-Identitätsprofil für { $adapter } auswählen.
+flash-provider-save-error-invalid-user-agent = Für { $adapter } einen User-Agent mit druckbaren ASCII-Zeichen, Leerzeichen oder Tabulatoren eingeben. Der Wert darf nicht leer sein.
+flash-provider-save-error-auth-adapters = Adapter auswählen, die das aktuelle Authentifizierungsverfahren unterstützen.
+flash-provider-save-error-auth-base-url = Eine Basis-URL für den ausgewählten Anmeldedatenanbieter eingeben.
+flash-provider-save-error-auth-service-key-env = Eine Umgebungsvariable für den Dienstschlüssel des ausgewählten Anmeldedatenanbieters eingeben.
 flash-provider-save-error-unsupported-adapters = auth { $auth } unterstützt keine Adapter: { $adapters }; erwartet einen von { $supported }
 flash-provider-save-error-api-base-url = Für die API-Authentifizierung ist base_url erforderlich, wenn das OpenAI-Protokoll, Anthropic- oder Gemini-Adapter verwendet werden
 flash-provider-save-error-gitlab-token = Für die Authentifizierung von gitlab_api ist eine API-Schlüsselquelle erforderlich
@@ -1553,7 +1569,7 @@ flash-provider-save-error-adapter-object = Der Anbieteradapter `{ $adapter }` mu
 flash-provider-save-error-model-object = Die Anbietermodellkonfiguration muss ein JSON-Objekt sein
 flash-provider-save-error-configured-adapter-object = Die konfigurierten Provider-Adaptereinstellungen müssen ein JSON-Objekt sein
 flash-provider-save-error-configured-models-object = Die konfigurierten Anbieteradaptermodelle müssen ein JSON-Objekt sein
-flash-provider-client-versions-refreshed = Aktualisierte Client-Versionen: Codex { $codex }, Claude { $claude }, Gemini { $gemini }
+flash-provider-client-versions-refreshed = CLI-Kompatibilitätsversionen aktualisiert: Codex { $codex }, Claude { $claude }, Gemini { $gemini }
 terminal-diagnostics-title = Terminaldiagnose
 terminal-diagnostics-eyebrow = Kompatibilitäts- und Protokollnachweise
 terminal-diagnostics-footer = ↑/↓ scrollen · c/y Bericht kopieren · Esc schließen
@@ -2454,7 +2470,7 @@ overlay-choice-clear-permission-access-kind = Überschreibung der Dateizugriffsa
 overlay-choice-clear-permission-scope = Regelgeltungsbereich auf Arbeitsbereich zurücksetzen.
 overlay-choice-clear-permission-mode = Regelmodus auf Nachfragen zurücksetzen.
 overlay-choice-clear-permission-override-detail = Aktuelle Überschreibung für {$field} entfernen.
-overlay-client-versions-title = Client-Versionen der Anbieter
+overlay-client-versions-title = Kompatibilität mit Drittanbieter-CLIs
 overlay-insert-content-title = Inhalt einfügen
 overlay-insert-content-prompt = Inhalt zum Einfügen an der Cursorposition im Eingabefeld auswählen
 overlay-resume-title = Sitzung fortsetzen
@@ -2581,6 +2597,7 @@ context-help-key-save = Vollständig bearbeiteten Wert speichern.
 context-help-key-refresh = Aktuelle Daten aktualisieren.
 context-help-key-provider-add-model = Dem ausgewählten Anbieteradapter ein Modell hinzufügen.
 context-help-key-provider-save-adapter = Ausgewählten Anbieteradapter speichern.
+context-help-tip-provider-client-identity = Auf einer HTTP-Adapterzeile Enter drücken, um die Client-Identität zu bearbeiten.
 context-help-key-usage-period = Berichtszeitraum durchschalten.
 context-help-key-usage-view = Dashboard-Ansicht durchschalten.
 context-help-key-usage-provider = Anbieterfilter durchschalten.

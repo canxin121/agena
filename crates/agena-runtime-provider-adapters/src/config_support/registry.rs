@@ -169,7 +169,7 @@ impl ModelRuntime for GitlabRoutedAdapter {
     async fn list_models(&self) -> Result<Vec<crate::provider::Model>, ProviderError> {
         Ok(self
             .inner
-            .list_models()
+            .list_models_on_proxy(self.backend == GitlabRoutedBackend::Anthropic)
             .await?
             .into_iter()
             .filter(|model| self.supports_model(&model.id))

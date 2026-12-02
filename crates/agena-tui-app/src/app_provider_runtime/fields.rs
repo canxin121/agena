@@ -19,7 +19,13 @@ impl App {
                     _ => self.activate_provider_studio_field_editor(dialog, field),
                 }
             }
-            ProviderStudioFocus::Adapters => {}
+            ProviderStudioFocus::Adapters => {
+                if let Some(adapter_id) = provider_studio_selected_adapter_id(dialog)
+                    && provider_studio_adapter_selectable(dialog, &adapter_id)
+                {
+                    self.open_provider_studio_adapter_identity_choice(&dialog.draft, adapter_id);
+                }
+            }
             ProviderStudioFocus::Models => {
                 if let Some((adapter_id, model_id, provider_model)) =
                     provider_studio_selected_model_target(dialog)

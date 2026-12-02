@@ -1,6 +1,9 @@
 //! Client-side error types for the `agena-client` SDK.
 
 use agena_api::error::ApiError;
+use agena_api::management::provider::{
+    ProviderStudioSaveValidationResponse, ProviderStudioValidationProblem,
+};
 
 #[derive(Debug)]
 /// Error returned by the API client: transport, decoding, API, or protocol failures.
@@ -8,6 +11,7 @@ pub enum ClientError {
     Transport(String),
     Decode(serde_json::Error),
     Api(ApiError),
+    ProviderStudioValidation(Box<ProviderStudioSaveValidationResponse>),
     SubscriptionClosed,
     Protocol(String),
 }
@@ -16,6 +20,14 @@ impl ClientError {
     pub fn problem(&self) -> Option<&agena_failure::UserProblem> {
         match self {
             Self::Api(error) => Some(&error.problem),
+            Self::ProviderStudioValidation(error) => Some(&error.problem),
+            _ => None,
+        }
+    }
+
+    pub fn provider_studio_validation(&self) -> Option<&ProviderStudioValidationProblem> {
+        match self {
+            Self::ProviderStudioValidation(error) => Some(&error.validation),
             _ => None,
         }
     }
@@ -25,7 +37,7 @@ impl ClientError {
             Self::Transport(diagnostic) => Some(diagnostic.clone()),
             Self::Decode(error) => Some(agena_failure::diagnostic::format_error_chain(error)),
             Self::Protocol(diagnostic) => Some(diagnostic.clone()),
-            Self::Api(_) | Self::SubscriptionClosed => None,
+            Self::Api(_) | Self::ProviderStudioValidation(_) | Self::SubscriptionClosed => None,
         }
     }
 
@@ -43,6 +55,7 @@ impl ClientError {
     pub fn user_message(&self) -> String {
         match self {
             Self::Api(error) => error.to_string(),
+            Self::ProviderStudioValidation(error) => error.problem.user.fallback.clone(),
             Self::SubscriptionClosed => {
                 "The live update connection was closed. Reconnect and try again.".to_owned()
             }

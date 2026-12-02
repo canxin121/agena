@@ -206,13 +206,8 @@ impl App {
                 return;
             }
         };
-        dialog.saving = true;
-        self.request_provider_studio_save_model_value(
-            dialog.draft.clone(),
-            page.adapter_id.clone(),
-            model_id,
-            model_value,
-        );
+        let adapter_id = page.adapter_id.clone();
+        self.request_provider_studio_save_model_value(dialog, adapter_id, model_id, model_value);
     }
 
     pub(crate) fn delete_provider_studio_model(
@@ -222,8 +217,7 @@ impl App {
         model_id: String,
     ) {
         if dialog.draft.source_provider_id.is_some() {
-            dialog.saving = true;
-            self.request_provider_studio_delete_model(dialog.draft.clone(), adapter_id, model_id);
+            self.request_provider_studio_delete_model(dialog, adapter_id, model_id);
         } else {
             remove_provider_studio_model_from_dialog(
                 dialog,
@@ -242,8 +236,7 @@ impl App {
         if dialog.draft.source_provider_id.is_some()
             && dialog.configured_adapter_ids.contains(adapter_id.as_str())
         {
-            dialog.saving = true;
-            self.request_provider_studio_delete_adapter(dialog.draft.clone(), adapter_id);
+            self.request_provider_studio_delete_adapter(dialog, adapter_id);
         } else {
             remove_provider_studio_adapter_from_dialog(dialog, adapter_id.as_str());
             dialog.selection.set_focus(ProviderStudioFocus::Adapters);
@@ -276,11 +269,11 @@ impl App {
                 self.activate_provider_studio_model_page_selection(dialog);
                 false
             }
-            Some(KeyAction::Delete) => {
+            Some(KeyAction::Delete) if dialog.save_request.is_none() => {
                 self.open_provider_studio_delete_selected_model_confirm(dialog);
                 false
             }
-            Some(KeyAction::ProviderSave) => {
+            Some(KeyAction::ProviderSave) if dialog.save_request.is_none() => {
                 self.save_provider_studio_model_page(dialog);
                 false
             }

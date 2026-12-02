@@ -7,13 +7,14 @@ use super::{
 };
 use agena_provider::{
     OpenAiResponsesBackendConfig, ProviderAdapterOverlay, ProviderApiSubtype, ProviderAuthMode,
-    ProviderAuthOverlay, ProviderCapabilityFamilyConfig, ProviderCredentialAuthConfig,
-    ProviderGitlabApiAccessConfig, ProviderGitlabApiAccessOverlay,
+    ProviderAuthOverlay, ProviderCapabilityFamilyConfig, ProviderClientIdentityProfile,
+    ProviderCredentialAuthConfig, ProviderGitlabApiAccessConfig, ProviderGitlabApiAccessOverlay,
     ProviderGitlabCredentialAuthConfig, ProviderHttpCredentialAuthConfig,
     ProviderInlineCredentialAuthConfig, ProviderModelDiscoveryConfig, ProviderNetworkConfig,
     ProviderOverlay, ProviderProtocolPathsConfig, ProviderProtocolPathsOverlay,
     ProviderSapAiCoreCredentialAuthConfig, ProviderSecretSourceConfig, ProviderSecretSourceOverlay,
-    ResolvedProviderModelConfig, StreamTransportMode,
+    ResolvedProviderModelConfig, StreamTransportMode, is_valid_user_agent,
+    supported_client_identities_for_adapter,
 };
 use std::str::FromStr;
 
@@ -84,6 +85,9 @@ impl ProviderOverlayExt for ProviderOverlay {
         }
 
         let auth = resolve_provider_auth(provider_id.as_str(), self.auth, adapters.values())?;
+        for (adapter_id, adapter) in &adapters {
+            validate_client_identity(&provider_id, adapter_id, &auth, &adapter.definition)?;
+        }
         validate_provider_auth(provider_id.as_str(), &auth, adapters.values())?;
         let network = self.network.unwrap_or_default();
         let network = ProviderNetworkConfig {
@@ -159,6 +163,7 @@ fn resolve_adapter(
         raw.auth_header,
         raw.auth_scheme,
         raw.user_agent,
+        raw.client_identity,
         raw.extra_beta_header,
         raw.eager_input_streaming,
         raw.extra_headers,
@@ -187,7 +192,7 @@ fn resolve_adapter(
 #[allow(clippy::too_many_arguments)]
 fn resolve_adapter_config(
     provider_id: &str,
-    _adapter_id: &str,
+    adapter_id: &str,
     kind: ProviderKind,
     backend: Option<OpenAiResponsesBackendConfig>,
     enabled: Option<bool>,
@@ -199,6 +204,7 @@ fn resolve_adapter_config(
     auth_header: Option<String>,
     auth_scheme: Option<String>,
     user_agent: Option<String>,
+    client_identity: Option<ProviderClientIdentityProfile>,
     extra_beta_header: Option<String>,
     eager_input_streaming: Option<bool>,
     extra_headers: BTreeMap<String, String>,
@@ -209,6 +215,28 @@ fn resolve_adapter_config(
     ai_gateway_headers: BTreeMap<String, String>,
     feature_flags: BTreeMap<String, bool>,
 ) -> Result<ResolvedProviderAdapterConfig, ConfigError> {
+    let user_agent = normalize_optional(user_agent);
+    if user_agent
+        .as_deref()
+        .is_some_and(|value| !is_valid_user_agent(value))
+    {
+        return Err(ConfigError::InvalidProviderConfig {
+            provider_id: provider_id.to_owned(),
+            message: format!(
+                "adapter `{adapter_id}` has an invalid HTTP `user_agent` header value"
+            ),
+        });
+    }
+    if client_identity.is_some()
+        && supported_client_identities_for_adapter(adapter_id, None, backend, capability_family)
+            .is_empty()
+    {
+        return Err(ConfigError::InvalidProviderConfig {
+            provider_id: provider_id.to_owned(),
+            message: format!("adapter `{adapter_id}` does not support `client_identity`"),
+        });
+    }
+
     let definition = match kind {
         ProviderKind::Ollama => ProviderAdapterDefinition::Ollama(crate::OllamaProviderOptions {
             base_url: normalize_optional(base_url),
@@ -232,7 +260,8 @@ fn resolve_adapter_config(
                 });
             }
             ProviderAdapterDefinition::OpenAiResponses(HttpProviderAdapterConfig {
-                user_agent: normalize_optional(user_agent),
+                user_agent,
+                client_identity,
                 extra_headers,
                 options: crate::OpenAiResponsesProviderOptions {
                     backend,
@@ -267,7 +296,8 @@ fn resolve_adapter_config(
                 });
             }
             ProviderAdapterDefinition::OpenAiChatCompletions(HttpProviderAdapterConfig {
-                user_agent: normalize_optional(user_agent),
+                user_agent,
+                client_identity,
                 extra_headers,
                 options: crate::OpenAiChatCompletionsProviderOptions {
                     models_url: normalize_optional(models_url),
@@ -288,7 +318,8 @@ fn resolve_adapter_config(
                 });
             }
             ProviderAdapterDefinition::Anthropic(HttpProviderAdapterConfig {
-                user_agent: normalize_optional(user_agent),
+                user_agent,
+                client_identity,
                 extra_headers,
                 options: crate::AnthropicProviderOptions {
                     models_url: normalize_optional(models_url),
@@ -312,7 +343,8 @@ fn resolve_adapter_config(
                 });
             }
             ProviderAdapterDefinition::Gemini(HttpProviderAdapterConfig {
-                user_agent: normalize_optional(user_agent),
+                user_agent,
+                client_identity,
                 extra_headers,
                 options: crate::GeminiProviderOptions {
                     auth_header: normalize_optional(auth_header)
@@ -341,7 +373,8 @@ fn resolve_adapter_config(
                 });
             }
             ProviderAdapterDefinition::GeminiInteractions(HttpProviderAdapterConfig {
-                user_agent: normalize_optional(user_agent),
+                user_agent,
+                client_identity,
                 extra_headers,
                 options: crate::GeminiInteractionsProviderOptions {
                     auth_header: normalize_optional(auth_header),
@@ -365,6 +398,53 @@ fn resolve_adapter_config(
         model_discovery: model_discovery.unwrap_or_default(),
         definition,
     })
+}
+
+fn validate_client_identity(
+    provider_id: &str,
+    adapter_id: &str,
+    auth: &ProviderAuthConfig,
+    definition: &ProviderAdapterDefinition,
+) -> Result<(), ConfigError> {
+    let issuer = match auth {
+        ProviderAuthConfig::Credential(config) => Some(config.issuer()),
+        _ => None,
+    };
+    let (configured, backend, capability_family) = match definition {
+        ProviderAdapterDefinition::OpenAiResponses(config) => {
+            (config.client_identity, Some(config.options.backend), None)
+        }
+        ProviderAdapterDefinition::OpenAiChatCompletions(config) => (
+            config.client_identity,
+            None,
+            config.options.capability_family,
+        ),
+        ProviderAdapterDefinition::Anthropic(config) => (config.client_identity, None, None),
+        ProviderAdapterDefinition::Gemini(config) => (config.client_identity, None, None),
+        ProviderAdapterDefinition::GeminiInteractions(config) => {
+            (config.client_identity, None, None)
+        }
+        _ => return Ok(()),
+    };
+    let supported =
+        supported_client_identities_for_adapter(adapter_id, issuer, backend, capability_family);
+    if let Some(profile) = configured
+        && !supported.contains(&profile)
+    {
+        let supported = supported
+            .iter()
+            .map(|profile| profile.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(ConfigError::InvalidProviderConfig {
+            provider_id: provider_id.to_owned(),
+            message: format!(
+                "adapter `{adapter_id}` does not support client_identity `{}` with its auth and backend (allowed: {supported})",
+                profile.as_str(),
+            ),
+        });
+    }
+    Ok(())
 }
 
 fn resolve_provider_auth<'a>(
@@ -581,6 +661,18 @@ fn resolve_credential_auth(
     raw_auth: ProviderAuthOverlay,
     issuer: CredentialIssuer,
 ) -> Result<ProviderAuthConfig, ConfigError> {
+    if issuer == CredentialIssuer::OpenaiChatgpt
+        && raw_auth
+            .credential
+            .as_ref()
+            .and_then(agena_provider::AuthData::issuer)
+            .is_some_and(|actual| actual != issuer)
+    {
+        return Err(ConfigError::InvalidProviderConfig {
+            provider_id: provider_id.to_owned(),
+            message: "inline credential issuer does not match `openai_chatgpt` auth".to_owned(),
+        });
+    }
     let credential = raw_auth
         .credential
         .clone()
@@ -1000,5 +1092,163 @@ fn issuer_label(issuer: CredentialIssuer) -> &'static str {
         CredentialIssuer::Gitlab => "gitlab",
         CredentialIssuer::GoogleAdc => "google_adc",
         CredentialIssuer::SapAiCore => "sap_ai_core",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn resolve_adapter(kind: &str, auth: &Value, options: Value) -> Result<Value, ConfigError> {
+        let provider: ProviderOverlay = serde_json::from_value(json!({
+            "auth": auth,
+            "adapters": { (kind): options }
+        }))
+        .unwrap();
+        let (_, resolved) = provider.resolve("test-provider".into())?;
+        Ok(serde_json::to_value(&resolved.adapters[kind].definition).unwrap())
+    }
+
+    fn assert_invalid_field(result: Result<Value, ConfigError>, kind: &str, field: &str) {
+        let ConfigError::InvalidProviderConfig {
+            provider_id,
+            message,
+        } = result.unwrap_err()
+        else {
+            panic!("expected an invalid-provider configuration error for {kind}.{field}");
+        };
+        assert_eq!(provider_id, "test-provider");
+        assert!(
+            message.contains(kind) && message.contains(field),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn client_identity_profiles_are_optional_and_match_the_adapter_and_auth() {
+        let api =
+            json!({"mode": "api", "subtype": "custom", "base_url": "https://gateway.example.test"});
+        let chatgpt = json!({"mode": "credential", "issuer": "openai_chatgpt"});
+        let adc = json!({
+            "mode": "credential",
+            "issuer": "google_adc",
+            "base_url": "https://aiplatform.example.test"
+        });
+        let cases: [(_, _, _, &[_]); 8] = [
+            ("openai_responses", &api, json!({}), &["agena", "codex"]),
+            (
+                "openai_responses",
+                &chatgpt,
+                json!({"backend": "chatgpt_codex"}),
+                &["codex"],
+            ),
+            (
+                "openai_chat_completions",
+                &api,
+                json!({}),
+                &["agena", "codex"],
+            ),
+            (
+                "openai_chat_completions",
+                &api,
+                json!({"capability_family": "gemini"}),
+                &["agena", "codex", "gemini_cli"],
+            ),
+            (
+                "openai_chat_completions",
+                &adc,
+                json!({"capability_family": "gemini"}),
+                &["agena", "codex", "gemini_cli"],
+            ),
+            ("anthropic", &api, json!({}), &["agena", "claude_code"]),
+            ("gemini", &api, json!({}), &["agena", "gemini_cli"]),
+            ("gemini_interactions", &api, json!({}), &["agena"]),
+        ];
+        for (kind, auth, mut options, supported) in cases {
+            let legacy = resolve_adapter(kind, auth, options.clone()).unwrap();
+            assert!(legacy.get("client_identity").is_none(), "{kind}");
+            for profile in ["agena", "codex", "claude_code", "gemini_cli"] {
+                options["client_identity"] = json!(profile);
+                let result = resolve_adapter(kind, auth, options.clone());
+                if supported.contains(&profile) {
+                    assert_eq!(result.unwrap()["client_identity"], profile, "{kind}");
+                } else {
+                    assert_invalid_field(result, kind, "client_identity");
+                }
+            }
+        }
+
+        for (auth, options) in [
+            (&chatgpt, json!({"client_identity": "agena"})),
+            (
+                &api,
+                json!({"backend": "chatgpt_codex", "client_identity": "agena"}),
+            ),
+        ] {
+            assert_invalid_field(
+                resolve_adapter("openai_responses", auth, options),
+                "openai_responses",
+                "client_identity",
+            );
+        }
+        for kind in ["ollama", "gitlab", "amazon_bedrock"] {
+            assert_invalid_field(
+                resolve_adapter(kind, &api, json!({"client_identity": "agena"})),
+                kind,
+                "client_identity",
+            );
+        }
+    }
+
+    #[test]
+    fn user_agent_is_trimmed_and_rejects_invalid_header_bytes() {
+        let api =
+            json!({"mode": "api", "subtype": "custom", "base_url": "https://gateway.example.test"});
+        let kind = "gemini";
+        let resolve = |value: &str| resolve_adapter(kind, &api, json!({"user_agent": value}));
+        assert_eq!(
+            resolve(" \tcustom/1.0\tteam ").unwrap()["user_agent"],
+            "custom/1.0\tteam"
+        );
+        assert!(resolve("\t ").unwrap().get("user_agent").is_none());
+        for value in [
+            "agent\r\nvalue",
+            "agent\nvalue",
+            "agent\0value",
+            "agent\u{7f}",
+            "agént",
+        ] {
+            assert_invalid_field(resolve(value), kind, "user_agent");
+        }
+    }
+
+    #[test]
+    fn chatgpt_accepts_legacy_inline_oauth_and_rejects_a_different_issuer() {
+        let kind = "openai_responses";
+        let mut auth = json!({
+            "mode": "credential",
+            "issuer": "openai_chatgpt",
+            "credential": {
+                "type": "oauth",
+                "access": "fixture-access",
+                "refresh": "fixture-refresh",
+                "expires_at_ms": 0
+            }
+        });
+        let options = json!({"backend": "chatgpt_codex"});
+        resolve_adapter(kind, &auth, options.clone()).unwrap();
+        auth["credential"]["issuer"] = json!("openai_chatgpt");
+        resolve_adapter(kind, &auth, options.clone()).unwrap();
+        auth["credential"]["issuer"] = json!("github_copilot");
+        let ConfigError::InvalidProviderConfig {
+            provider_id,
+            message,
+        } = resolve_adapter(kind, &auth, options).unwrap_err()
+        else {
+            panic!("expected a credential issuer validation error");
+        };
+        assert_eq!(provider_id, "test-provider");
+        assert!(message.contains("inline credential issuer") && message.contains("openai_chatgpt"));
     }
 }

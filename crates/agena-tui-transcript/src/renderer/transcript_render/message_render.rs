@@ -31,6 +31,7 @@ use crate::{
     TranscriptAssistantReplyLifecycle, TranscriptEntryPart, TranscriptPartContent,
 };
 use agena_api::resource::RunRole;
+use agena_tui_components::text::{clip_grapheme_chars, display_width, grapheme_display_width};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -1037,56 +1038,32 @@ pub(crate) fn tool_output_preview_with_limits(
 
     let total_lines = normalized.split('\n').count();
     let mut preview = String::new();
-    let mut used_chars = 0_usize;
+    let mut remaining_chars = max_chars;
     let mut included_lines = 0_usize;
-    let mut truncated = false;
 
-    for (index, line) in normalized.split('\n').enumerate() {
-        if index >= max_lines {
-            truncated = true;
+    for (index, line) in normalized.split('\n').take(max_lines).enumerate() {
+        let Some(line_budget) = remaining_chars.checked_sub(usize::from(index > 0)) else {
+            break;
+        };
+        let visible = clip_grapheme_chars(line, line_budget);
+        if visible.is_empty() && !line.is_empty() {
             break;
         }
-
-        let separator_chars = usize::from(index > 0);
-        let line_chars = line.chars().count();
-        if used_chars
-            .saturating_add(separator_chars)
-            .saturating_add(line_chars)
-            > max_chars
-        {
-            if index > 0 {
-                preview.push('\n');
-            }
-            let remaining = max_chars
-                .saturating_sub(used_chars)
-                .saturating_sub(separator_chars);
-            preview.extend(line.chars().take(remaining));
-            included_lines = index + 1;
-            truncated = true;
-            break;
-        }
-
         if index > 0 {
             preview.push('\n');
-            used_chars += 1;
         }
-        preview.push_str(line);
-        used_chars += line_chars;
-        included_lines = index + 1;
-    }
-
-    let mut omitted_lines = if truncated {
-        total_lines.saturating_sub(included_lines)
-    } else {
-        0
-    };
-    if truncated && omitted_lines == 0 {
-        omitted_lines = 1;
+        preview.push_str(visible);
+        // An incomplete line still has content to reveal when expanded.
+        if visible.len() < line.len() {
+            break;
+        }
+        remaining_chars = line_budget - line.chars().count();
+        included_lines += 1;
     }
 
     ToolOutputPreview {
         text: preview,
-        omitted_lines,
+        omitted_lines: total_lines - included_lines,
     }
 }
 
@@ -2473,12 +2450,12 @@ fn push_interaction_editor_row(
             column = 0;
             continue;
         }
-        let grapheme = if UnicodeWidthStr::width(grapheme) > available {
+        let grapheme = if grapheme_display_width(grapheme) > available {
             "…"
         } else {
             grapheme
         };
-        let cells = UnicodeWidthStr::width(grapheme);
+        let cells = grapheme_display_width(grapheme);
         if column + cells > available {
             rows.push(Line::from(std::mem::take(&mut spans)));
             column = 0;
@@ -2970,7 +2947,7 @@ fn render_user_document(
                 tokens.extend(sanitized.graphemes(true).map(|grapheme| UserDocumentToken {
                     text: grapheme.to_owned(),
                     style: Style::default(),
-                    width: UnicodeWidthStr::width(grapheme),
+                    width: grapheme_display_width(grapheme),
                     newline: grapheme == "\n",
                 }));
             }
@@ -2979,7 +2956,7 @@ fn render_user_document(
             } => {
                 let placeholder = sanitize_terminal_text(placeholder);
                 tokens.push(UserDocumentToken {
-                    width: UnicodeWidthStr::width(placeholder.as_str()),
+                    width: display_width(&placeholder),
                     text: placeholder,
                     style: match style {
                         crate::TranscriptUserActivityStyle::Resource => Style::default()
@@ -3049,4 +3026,29 @@ fn push_user_document_line(out: &mut Vec<RenderedLine>, tokens: Vec<UserDocument
     out.push(
         RenderedLine::rich(Line::from(spans)).with_copy_projection(copy_text, BODY_PREFIX.len()),
     );
+}
+
+#[cfg(test)]
+mod tool_preview_tests {
+    use super::tool_output_preview_with_limits;
+
+    #[test]
+    fn counts_partial_lines_and_only_adds_separators_that_fit() {
+        for (source, lines, chars, text, omitted) in [
+            ("abc\nnext\nlast", 8, 3, "abc", 2),
+            ("abc\nnext\nlast", 8, 4, "abc", 2),
+            ("a\nbc\nd", 8, 3, "a\nb", 2),
+            ("a\nbc\nd", 2, 99, "a\nbc", 1),
+            ("a\n\nb", 3, 4, "a\n\nb", 0),
+            ("long", 1, 2, "lo", 1),
+            ("a\ne\u{301}", 2, 3, "a", 1),
+            ("a", 0, 1, "", 1),
+            ("a", 1, 0, "", 1),
+        ] {
+            let preview = tool_output_preview_with_limits(source, lines, chars);
+            assert_eq!(preview.text, text);
+            assert_eq!(preview.omitted_lines, omitted);
+            assert!(preview.text.chars().count() <= chars);
+        }
+    }
 }

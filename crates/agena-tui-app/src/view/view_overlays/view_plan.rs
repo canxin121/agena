@@ -24,7 +24,7 @@ impl App {
                 if state.external_activity {
                     document
                         .lines()
-                        .map(|line| ratatui::text::Line::raw(agena_tui::sanitize_picker_text(line)))
+                        .map(|line| ratatui::text::Line::raw(crate::sanitize_terminal_text(line)))
                         .collect()
                 } else {
                     crate::app_plan_document::render_plan_document(document, width)

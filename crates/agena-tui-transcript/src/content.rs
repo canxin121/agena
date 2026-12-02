@@ -4,6 +4,7 @@
 use crate::RenderedLine;
 use crate::layout::{BODY_PREFIX, CONTENT_GUTTER, CONTENT_PREFIX};
 use agena_domain::{ContentCursor, ContentPage, ContentPayload, ContentResource, ContentState};
+use agena_tui_components::text::{line_plain_text, truncate_line_display_width};
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -645,19 +646,17 @@ pub fn render_content(
         } else {
             crate::wrap_rich_line(&line.spans, available, available)
         };
-        for wrapped in rows {
-            let mut spans = vec![Span::styled(
-                CONTENT_PREFIX,
-                Style::default().fg(agena_tui_components::theme::muted_color()),
-            )];
-            let copy = wrapped
-                .spans
-                .iter()
-                .map(|span| span.content.as_ref())
-                .collect::<String>();
-            spans.extend(wrapped.spans);
+        for mut wrapped in rows {
+            let copy = line_plain_text(&wrapped);
+            wrapped.spans.insert(
+                0,
+                Span::styled(
+                    CONTENT_PREFIX,
+                    Style::default().fg(agena_tui_components::theme::muted_color()),
+                ),
+            );
             out.push(
-                RenderedLine::rich(Line::from(spans))
+                RenderedLine::rich(wrapped)
                     .with_copy_projection(copy, usize::from(CONTENT_GUTTER))
                     .with_shared_navigation_unit(
                         navigation_base + group_start,
@@ -706,28 +705,7 @@ fn push_content_status(out: &mut Vec<RenderedLine>, text: &str, style: Style, wi
 }
 
 fn clip_cells(line: &Line<'static>, width: usize) -> Line<'static> {
-    use unicode_segmentation::UnicodeSegmentation;
-    use unicode_width::UnicodeWidthStr;
-    let mut used = 0usize;
-    let mut spans = Vec::new();
-    for span in &line.spans {
-        let mut text = String::new();
-        for grapheme in span.content.graphemes(true) {
-            let cells = UnicodeWidthStr::width(grapheme);
-            if used + cells > width {
-                if !text.is_empty() {
-                    spans.push(Span::styled(text, span.style));
-                }
-                return Line::from(spans);
-            }
-            text.push_str(grapheme);
-            used += cells;
-        }
-        if !text.is_empty() {
-            spans.push(Span::styled(text, span.style));
-        }
-    }
-    Line::from(spans)
+    truncate_line_display_width(line.clone(), width, None).0
 }
 
 #[cfg(test)]
@@ -736,6 +714,18 @@ mod tests {
     use agena_domain::{
         ContentChunk, ContentKind, TerminalAttributes, TerminalCellRun, TerminalSnapshot,
     };
+
+    #[test]
+    fn clipping_terminal_cells_preserves_line_and_grapheme_styles() {
+        let leading_style = Style::default().fg(Color::Green);
+        let line = Line::from(vec![Span::styled("👩", leading_style), Span::raw("‍💻x")])
+            .style(Style::default().bg(Color::Blue))
+            .right_aligned();
+        let visible = clip_cells(&line, 2);
+        assert_eq!(visible.spans, [Span::styled("👩‍💻", leading_style)]);
+        assert_eq!(visible.style, line.style);
+        assert_eq!(visible.alignment, line.alignment);
+    }
 
     fn page(kind: ContentKind, sequence: u64, payload: ContentPayload) -> ContentPage {
         let cursor = ContentCursor {

@@ -227,6 +227,7 @@ pub(crate) struct InlineUiDialog {
     // Derived viewport limit: rendering clamps it after live content shrinks.
     scroll_limit: std::cell::Cell<u16>,
     pub(crate) editing: Option<String>,
+    paste_truncated: bool,
     error: Option<String>,
 }
 fn field(node: &UiResolvedNode, key: &str) -> String {

@@ -8,6 +8,7 @@ use agena_api::resource::{
 };
 use agena_domain::PermissionReplyKind;
 use agena_plugin_sdk::AttachmentKind;
+use agena_tui_components::text::clip_grapheme_chars;
 use chrono::{DateTime, Local, Utc};
 
 use agena_tui::{
@@ -533,8 +534,8 @@ pub fn text_artifact_display_label(text: &str, label: Option<&str>) -> String {
     const TEXT_PREFIX_CHARS: usize = 12;
     let count = text.chars().count();
     if count > TEXT_PREFIX_CHARS {
-        let prefix: String = text.chars().take(TEXT_PREFIX_CHARS).collect();
-        return format!("{prefix}… +{} chars", count - TEXT_PREFIX_CHARS);
+        let prefix = clip_grapheme_chars(text, TEXT_PREFIX_CHARS);
+        return format!("{prefix}… +{} chars", count - prefix.chars().count());
     }
     if count > 0 {
         return text.to_owned();
@@ -544,12 +545,11 @@ pub fn text_artifact_display_label(text: &str, label: Option<&str>) -> String {
         .filter(|label| !label.is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| t(&I18n::english(), "activity-title-pasted-text"));
-    let mut chars = base.chars();
-    let mut truncated: String = chars.by_ref().take(MAX_PLACEHOLDER_CHARS).collect();
-    if chars.next().is_some() {
-        truncated.push('…');
+    let prefix = clip_grapheme_chars(&base, MAX_PLACEHOLDER_CHARS);
+    if prefix.len() < base.len() {
+        return format!("{prefix}…");
     }
-    truncated
+    base
 }
 
 pub fn attachment_placeholder_base(

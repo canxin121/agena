@@ -1,4 +1,49 @@
 use super::*;
+use ratatui::{Terminal, backend::TestBackend, layout::Rect, widgets::Paragraph};
+
+#[test]
+fn horizontal_view_aligns_the_caret_after_a_clipped_wide_grapheme() {
+    let mut editor = Editor::from_text("a界bcxy".into());
+    editor.set_cursor("a界bc".len());
+    let view = editor.render_view(4, 1);
+    assert_eq!(view.lines[0].to_string(), " bcx");
+    assert_eq!((view.cursor_x, view.cursor_y), (3, 0));
+    let mut terminal = Terminal::new(TestBackend::new(4, 1)).unwrap();
+    terminal
+        .draw(|frame| {
+            frame.render_widget(Paragraph::new(view.lines), frame.area());
+            frame.set_cursor_position((view.cursor_x, view.cursor_y));
+        })
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(0, 0)].symbol(), " ");
+    assert_eq!(buffer[(1, 0)].symbol(), "b");
+    assert_eq!(buffer[(2, 0)].symbol(), "c");
+    assert_eq!(buffer[(view.cursor_x, 0)].symbol(), "x");
+}
+
+#[test]
+fn editor_views_leave_a_wide_grapheme_out_when_it_overruns_the_right_edge() {
+    let mut editor = Editor::from_text("a界b".into());
+    editor.set_cursor(0);
+    let view = editor.render_view(2, 1);
+    assert_eq!(view.lines[0].to_string(), "a");
+    let mut terminal = Terminal::new(TestBackend::new(3, 1)).unwrap();
+    terminal
+        .draw(|frame| {
+            frame.render_widget(Paragraph::new(view.lines), Rect::new(0, 0, 2, 1));
+            frame.render_widget(Paragraph::new("|"), Rect::new(2, 0, 1, 1));
+        })
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(0, 0)].symbol(), "a");
+    assert_eq!(buffer[(1, 0)].symbol(), " ");
+    assert_eq!(buffer[(2, 0)].symbol(), "|");
+
+    editor.set_cursor(1);
+    let view = editor.render_wrapped_view(1, 1);
+    assert_eq!(view.lines[0].to_string(), "");
+}
 
 impl Editor {
     fn reference_wrapped_view(&self, width: u16, height: u16) -> EditorView {
@@ -35,7 +80,7 @@ impl Editor {
                     self.text.as_str(),
                     line.range.clone(),
                     line.start_column,
-                    line.end_column,
+                    line.end_column.min(line.start_column + width),
                     self.elements.as_slice(),
                 )
             })

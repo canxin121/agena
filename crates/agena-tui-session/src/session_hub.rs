@@ -8,6 +8,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use agena_tui::i18n::I18n;
+use agena_tui_components::text::sanitize_terminal_text;
 use agena_tui_components::theme::{accent_color, danger_color, muted_style, selection_style};
 use agena_tui_components::{ShortcutHint, build_shortcut_line};
 use ratatui::{
@@ -1164,7 +1165,7 @@ pub fn render_session_hub(
         frame.render_widget(
             Paragraph::new(i18n.text_args(
                 "hub-search-active",
-                &agena_tui::fl_args!("query" => agena_tui::sanitize_picker_text(query)),
+                &agena_tui::fl_args!("query" => sanitize_terminal_text(query)),
             ))
             .style(Style::default().fg(accent_color())),
             search,
@@ -1172,7 +1173,7 @@ pub fn render_session_hub(
     }
     if let Some(error) = error {
         frame.render_widget(
-            Paragraph::new(agena_tui::sanitize_picker_text(error))
+            Paragraph::new(sanitize_terminal_text(error))
                 .style(Style::default().fg(danger_color())),
             Rect::new(content.x, content.y.saturating_sub(1), content.width, 1),
         );
@@ -1609,7 +1610,7 @@ fn render_rows(
                             .map(|p| {
                                 format!(
                                     " · {}{}",
-                                    agena_tui::sanitize_picker_text(&i18n.text_args(
+                                    sanitize_terminal_text(&i18n.text_args(
                                         "session-bucket-page",
                                         &agena_tui::fl_args!("page" => (p.page + 1) as i64)
                                     )),
@@ -1643,7 +1644,7 @@ fn render_rows(
                 count,
                 ..
             } => {
-                let path = agena_tui::sanitize_picker_text(path);
+                let path = sanitize_terminal_text(path);
                 let name = std::path::Path::new(&path)
                     .file_name()
                     .and_then(|name| name.to_str())
@@ -1659,7 +1660,7 @@ fn render_rows(
                 ]))
             }
             HubRow::Page { page, forward, .. } => {
-                ListItem::new(agena_tui::sanitize_picker_text(&i18n.text_args(
+                ListItem::new(sanitize_terminal_text(&i18n.text_args(
                     if *forward {
                         "hub-page-next"
                     } else {
@@ -1669,7 +1670,7 @@ fn render_rows(
                 )))
             }
             HubRow::More { remaining, .. } => {
-                ListItem::new(agena_tui::sanitize_picker_text(&i18n.text_args(
+                ListItem::new(sanitize_terminal_text(&i18n.text_args(
                     "hub-directory-more",
                     &agena_tui::fl_args!("count" => *remaining as i64),
                 )))

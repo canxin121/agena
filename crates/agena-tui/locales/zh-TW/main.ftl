@@ -3102,6 +3102,7 @@ inline-ui-controls = 操作控制項
 inline-ui-loading = 正在讀取即時介面…
 inline-ui-no-content = 目前沒有互動內容，請先開啟包含 inline-ui 引用的回覆。
 inline-ui-invalid-number = 請輸入範圍內的有效數字。
+inline-ui-paste-truncated = 貼上的文字已依 {$limit} 個字元的上限截斷。
 inline-ui-copied = 已複製目前介面摘要。
 inline-ui-edit = 編輯
 inline-ui-keys = Tab 切換 · ←/→ 調整 · 空白鍵 勾選 · Enter 操作/編輯 · PgUp/PgDn 捲動 · Esc 關閉

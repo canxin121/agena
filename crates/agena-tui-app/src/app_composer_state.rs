@@ -182,7 +182,7 @@ impl App {
     ) -> String {
         let label = sanitize_editor_text(&format!(
             "[preparing: {}]",
-            resource.name.chars().take(80).collect::<String>()
+            agena_tui_components::text::clip_grapheme_chars(&resource.name, 80)
         ));
         let placeholder = self.make_unique_composer_placeholder(label);
         self.composer.insert_element(placeholder.as_str());

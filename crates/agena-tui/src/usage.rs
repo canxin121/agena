@@ -15,7 +15,9 @@ use ratatui::{
 use crate::i18n::I18n;
 use crate::performance::{PerformanceSummary, format_duration_ms, format_token_rate};
 use agena_domain::format_usage_count;
-use agena_tui_components::text::{format_fixed_columns, truncate_display_text_with_suffix};
+use agena_tui_components::text::{
+    display_width, format_display_column, truncate_display_text_with_suffix,
+};
 use unicode_width::UnicodeWidthStr;
 
 /// Usage-dashboard data view selected by the terminal user.
@@ -848,21 +850,12 @@ fn render_overview_rows(
     let lines = rows
         .into_iter()
         .map(|row| {
-            let label = if daily {
-                compact_date(&row.label).to_owned()
-            } else {
-                truncate_display_text_with_suffix(&row.label, name_width, "…")
-            };
             Line::from(vec![
                 Span::styled(
                     if daily {
-                        format!("{label} ")
+                        format!("{} ", compact_date(&row.label))
                     } else {
-                        format_fixed_columns(
-                            &[(&label, name_width)],
-                            name_width as u16,
-                            str::to_owned,
-                        )
+                        format_display_column(&row.label, name_width, "…")
                     },
                     Style::default().fg(agena_tui_components::theme::info_color()),
                 ),
@@ -929,14 +922,13 @@ fn render_usage_table(
         .fold(0.0_f64, f64::max);
     let right_aligned_header = |key: &str, width: usize| {
         let label = truncate_display_text_with_suffix(&i18n.text(key), width, "…");
-        format!("{}{label}", " ".repeat(width.saturating_sub(label.width())))
+        format!(
+            "{}{label}",
+            " ".repeat(width.saturating_sub(display_width(&label)))
+        )
     };
     let name = i18n.text("usage-column-name");
-    let mut header = vec![format_fixed_columns(
-        &[(&name, name_width)],
-        name_width as u16,
-        str::to_owned,
-    )];
+    let mut header = vec![format_display_column(&name, name_width, "…")];
     if !compact {
         header.push(" ".repeat(bar_width));
     }
@@ -987,8 +979,7 @@ fn render_usage_table(
             Style::default()
         };
         let label_width = name_width.saturating_sub(2);
-        let name = truncate_display_text_with_suffix(&row.label, label_width, "…");
-        let name = format_fixed_columns(&[(&name, label_width)], label_width as u16, str::to_owned);
+        let name = format_display_column(&row.label, label_width, "…");
         let text = if compact {
             format!(
                 "{} {name} {:>10} {:>7}",
@@ -1294,6 +1285,34 @@ mod usage_width_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn narrow_usage_table_uses_the_same_single_cell_ellipsis_for_names() {
+        let i18n = I18n::resolve(Some("es-ES"), None);
+        let row = UsageDashboardRow {
+            label: "abcdef".into(),
+            totals: UsageDashboardTotals::default(),
+            session: None,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(25, 5)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_usage_table(
+                    frame,
+                    frame.area(),
+                    "",
+                    &[&row],
+                    &UsageDashboardPresentation::default(),
+                    &i18n,
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(1, 1)].symbol(), "n");
+        assert_eq!(buffer[(4, 1)].symbol(), "…");
+        assert_eq!(buffer[(3, 2)].symbol(), "a");
+        assert_eq!(buffer[(4, 2)].symbol(), "…");
     }
 
     #[test]

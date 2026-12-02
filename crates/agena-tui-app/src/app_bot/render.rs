@@ -13,7 +13,7 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 fn short(text: &str, width: u16) -> String {
     truncate_display_text_with_suffix(
-        &agena_tui::sanitize_picker_text(text),
+        &crate::sanitize_terminal_text(text),
         usize::from(width),
         "…",
     )
@@ -33,7 +33,7 @@ fn avatar_lines(source: Option<&str>, name: &str, width: u16) -> [Line<'static>;
                 .unwrap_or_else(|| Line::from(" ".repeat(usize::from(width))))
         });
     }
-    let initial = agena_tui::sanitize_picker_text(name)
+    let initial = crate::sanitize_terminal_text(name)
         .chars()
         .find(|ch| !ch.is_whitespace())
         .unwrap_or('◉')
@@ -138,7 +138,7 @@ impl App {
         let error = self.bot.error.as_ref().map(|e| {
             format!(
                 "{} {}",
-                agena_tui::sanitize_picker_text(e),
+                crate::sanitize_terminal_text(e),
                 text("bot-error-guidance")
             )
         });
@@ -434,7 +434,7 @@ impl App {
                 frame.render_widget(
                     Paragraph::new(format!(
                         "{}\n{}",
-                        agena_tui::sanitize_picker_text(name),
+                        crate::sanitize_terminal_text(name),
                         text("bot-archive-confirm")
                     ))
                     .wrap(Wrap { trim: true }),
@@ -462,7 +462,7 @@ impl App {
                 frame.render_widget(
                     Paragraph::new(format!(
                         "{}\n{prompt}",
-                        agena_tui::sanitize_picker_text(title)
+                        crate::sanitize_terminal_text(title)
                     ))
                     .wrap(Wrap { trim: true }),
                     body,

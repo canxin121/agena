@@ -2,8 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use agena_tui_components::text::display_cell_slice;
-use unicode_width::UnicodeWidthStr;
+use agena_tui_components::text::{display_cell_slice, display_width};
 
 use crate::{
     RenderedLine, RenderedTranscriptNode, TranscriptPointerSelection, TranscriptTextPosition,
@@ -158,7 +157,7 @@ fn segmented_line_slice(line: &RenderedLine, selected: std::ops::Range<usize>) -
     let mut output = String::new();
     for segment in &line.copy_segments {
         let text = segment.text.as_str();
-        let width = UnicodeWidthStr::width(text);
+        let width = display_width(text);
         let display = segment.display_column..segment.display_column.saturating_add(width);
         let overlap = selected.start.max(display.start)..selected.end.min(display.end);
         if overlap.start >= overlap.end {

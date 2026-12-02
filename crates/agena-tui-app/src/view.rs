@@ -19,7 +19,6 @@ use ratatui::{
     text::{Line, Span, Text},
     widgets::Paragraph,
 };
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::I18n;
 

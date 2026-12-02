@@ -1,3 +1,8 @@
+use agena_tui_components::text::{
+    display_width, format_display_column, sanitize_single_line_text, truncate_display_text,
+    truncate_display_text_tail,
+};
+
 pub(crate) struct PermissionStudioColumns {
     label: usize,
     value: usize,
@@ -31,7 +36,7 @@ pub(crate) fn permission_studio_columns(
     let value = section
         .items
         .iter()
-        .map(|item| UnicodeWidthStr::width(sanitize_display_text(&item.value).as_str()))
+        .map(|item| display_width(&sanitize_single_line_text(&item.value)))
         .max()
         .unwrap_or(0)
         .min(width / 3);
@@ -47,9 +52,9 @@ pub(crate) fn permission_studio_columns(
                     0
                 }
             } else if source == crate::PermissionStudioValueSource::Inherited {
-                UnicodeWidthStr::width(parent_source.as_str())
+                display_width(&parent_source)
             } else {
-                UnicodeWidthStr::width(crate::permission_studio_source_label(i18n, source).as_str())
+                display_width(&crate::permission_studio_source_label(i18n, source))
             }
         })
         .max()
@@ -62,14 +67,11 @@ pub(crate) fn permission_studio_columns(
         .iter()
         .filter(|item| !has_sources || item.source.is_some())
         .map(|item| {
-            UnicodeWidthStr::width(
-                sanitize_display_text(permission_studio_table_label(
-                    item,
-                    section.id,
-                    label_budget,
-                ))
-                .as_str(),
-            )
+            display_width(&sanitize_single_line_text(&permission_studio_table_label(
+                item,
+                section.id,
+                label_budget,
+            )))
         })
         .max()
         .unwrap_or(0)
@@ -132,7 +134,7 @@ pub(crate) fn permission_studio_dense_line(
     }
     if item.value.is_empty() {
         return Line::from(Span::styled(
-            super::truncate_display_text(&sanitize_display_text(&item.label), width),
+            truncate_display_text(&sanitize_single_line_text(&item.label), width),
             muted,
         ));
     }
@@ -148,9 +150,7 @@ pub(crate) fn permission_studio_dense_line(
 }
 
 fn permission_studio_cell(text: &str, width: usize) -> String {
-    let text = super::truncate_display_text(&sanitize_display_text(text), width);
-    let padding = width.saturating_sub(UnicodeWidthStr::width(text.as_str()));
-    format!("{text}{}", " ".repeat(padding))
+    format_display_column(&sanitize_single_line_text(text), width, "...")
 }
 
 pub(crate) fn permission_studio_table_label(
@@ -177,12 +177,12 @@ pub(crate) fn permission_studio_table_label(
 /// This preserves a meaningful root marker when it fits and replaces only the shared middle
 /// with an ellipsis: `/…/generated/client` or `<workspace>/…/src`.
 pub(crate) fn compact_permission_path_pattern(pattern: &str, max_width: usize) -> String {
-    let pattern = sanitize_display_text(pattern);
-    if UnicodeWidthStr::width(pattern.as_str()) <= max_width {
-        return pattern;
-    }
+    let pattern = sanitize_single_line_text(pattern);
     if max_width == 0 {
         return String::new();
+    }
+    if display_width(&pattern) <= max_width {
+        return pattern;
     }
 
     let (root, remainder) = if let Some(remainder) = pattern.strip_prefix("<workspace>/") {
@@ -199,7 +199,7 @@ pub(crate) fn compact_permission_path_pattern(pattern: &str, max_width: usize) -
         .filter(|component| !component.is_empty())
         .collect::<Vec<_>>();
     if components.len() < 2 {
-        return ellipsize_from_start(pattern.as_str(), max_width);
+        return truncate_display_text_tail(&pattern, max_width, "…");
     }
 
     let root_ellipsis = match root {
@@ -211,36 +211,12 @@ pub(crate) fn compact_permission_path_pattern(pattern: &str, max_width: usize) -
     for start in 0..components.len() {
         let tail = components[start..].join("/");
         let candidate = format!("{root_ellipsis}/{tail}");
-        if UnicodeWidthStr::width(candidate.as_str()) <= max_width {
+        if display_width(&candidate) <= max_width {
             return candidate;
         }
     }
-    ellipsize_from_start(components.last().copied().unwrap_or_default(), max_width)
-}
-
-pub(crate) fn ellipsize_from_start(text: &str, max_width: usize) -> String {
-    if UnicodeWidthStr::width(text) <= max_width {
-        return text.to_string();
-    }
-    if max_width == 0 {
-        return String::new();
-    }
-    if max_width == 1 {
-        return "…".to_string();
-    }
-
-    let content_width = max_width.saturating_sub(1);
-    let mut tail = String::new();
-    let mut width = 0_usize;
-    for character in text.chars().rev() {
-        let character_width = UnicodeWidthChar::width(character).unwrap_or(0);
-        if width.saturating_add(character_width) > content_width {
-            break;
-        }
-        tail.insert(0, character);
-        width = width.saturating_add(character_width);
-    }
-    format!("…{tail}")
+    let basename = components.last().copied().unwrap_or_default();
+    truncate_display_text_tail(&format!("…{basename}"), max_width, "…")
 }
 
 pub(crate) fn provider_studio_main_field_display(
@@ -293,15 +269,41 @@ pub(crate) fn provider_studio_detail_text_spec() -> DetailTextSpec<'static> {
 use super::{
     DetailTextSpec, I18n, PermissionStudioAction, PermissionStudioItem, PermissionStudioModeTarget,
     PermissionStudioSectionId, ProviderDraftSecretSourceKind, ProviderStudioField,
-    ProviderStudioOverlay, UnicodeWidthChar, UnicodeWidthStr, provider_draft_auth_mode_label,
-    provider_draft_auth_subtype_label, provider_studio_auth_login_kind_label,
-    provider_studio_main_field_value, sanitize_display_text,
+    ProviderStudioOverlay, provider_draft_auth_mode_label, provider_draft_auth_subtype_label,
+    provider_studio_auth_login_kind_label, provider_studio_main_field_value,
 };
 use crate::ui_text;
 
 #[cfg(test)]
 mod inheritance_render_tests {
     use super::*;
+
+    #[test]
+    fn permission_path_fallback_marks_omitted_directories_and_keeps_graphemes() {
+        assert_eq!(
+            compact_permission_path_pattern("/a/basename", 9),
+            "…basename"
+        );
+        assert_eq!(
+            compact_permission_path_pattern("/a/basename", 8),
+            "…asename"
+        );
+        assert_eq!(
+            compact_permission_path_pattern("<workspace>/src/e\u{301}", 2),
+            "…e\u{301}"
+        );
+        for (width, expected) in [(0, ""), (1, "…"), (2, "…"), (3, "…👩‍💻")] {
+            assert_eq!(
+                compact_permission_path_pattern("~/build/👩‍💻", width),
+                expected
+            );
+        }
+        assert_eq!(
+            compact_permission_path_pattern("/verylong/path/src", 10),
+            "/…/src"
+        );
+    }
+
     #[test]
     fn inherited_permission_value_and_parent_source_render_muted() {
         use ratatui::{Terminal, backend::TestBackend, style::Modifier, widgets::Paragraph};

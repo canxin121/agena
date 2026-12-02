@@ -1,5 +1,5 @@
 //! Compact session rows shared by the home screen and resume picker.
-use agena_tui::sanitize_picker_text;
+use agena_tui_components::text::{display_width, sanitize_terminal_text};
 use agena_tui_components::{theme, truncate_display_text};
 use ratatui::{
     Frame,
@@ -25,8 +25,8 @@ pub(crate) fn session_line(
         0
     };
     let title_width = available.saturating_sub(summary_width + usize::from(summary_width > 0) * 2);
-    let title = truncate_display_text(&sanitize_picker_text(label), title_width);
-    let padding = title_width.saturating_sub(Line::from(title.as_str()).width());
+    let title = truncate_display_text(&sanitize_terminal_text(label), title_width);
+    let padding = title_width.saturating_sub(display_width(&title));
     let mut spans = vec![
         Span::raw(prefix),
         Span::styled(if pinned { "◆ " } else { "  " }, theme::accent_color()),
@@ -36,7 +36,7 @@ pub(crate) fn session_line(
     if summary_width > 0 {
         spans.push(Span::raw(" ".repeat(padding + 2)));
         spans.push(Span::styled(
-            truncate_display_text(&sanitize_picker_text(summary), summary_width),
+            truncate_display_text(&sanitize_terminal_text(summary), summary_width),
             theme::muted_style(),
         ));
     }
@@ -49,11 +49,11 @@ pub(crate) fn render_details(frame: &mut Frame<'_>, area: Rect, title: &str, det
     }
     let lines = vec![
         Line::from(Span::styled(
-            truncate_display_text(&sanitize_picker_text(title), usize::from(area.width)),
+            truncate_display_text(&sanitize_terminal_text(title), usize::from(area.width)),
             Style::default().add_modifier(Modifier::BOLD),
         )),
         Line::from(Span::styled(
-            truncate_display_text(&sanitize_picker_text(detail), usize::from(area.width)),
+            truncate_display_text(&sanitize_terminal_text(detail), usize::from(area.width)),
             theme::muted_style(),
         )),
     ];

@@ -3061,6 +3061,7 @@ inline-ui-controls = Controles
 inline-ui-loading = Cargando interfaz…
 inline-ui-no-content = Primero abre una respuesta con una referencia inline-ui.
 inline-ui-invalid-number = Introduce un número válido dentro del rango.
+inline-ui-paste-truncated = El texto pegado se recortó al límite de {$limit} caracteres.
 inline-ui-copied = Resumen actual copiado.
 inline-ui-edit = Editar
 inline-ui-keys = Tab: foco · ←/→: ajustar · Espacio: cambiar · Enter: activar/editar · PgUp/PgDn: desplazar · Esc: cerrar

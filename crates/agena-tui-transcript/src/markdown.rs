@@ -4,7 +4,13 @@ use crate::RenderedLine;
 use crate::math::{
     display_math_source, inline_math_unicode_text, push_inline_math, push_math_block,
 };
-pub use agena_tui_components::text::{sanitize_terminal_text, strip_terminal_ansi_sequences};
+use agena_tui_components::text::{
+    display_width, grapheme_display_width, push_styled_text, spans_plain_text, styled_graphemes,
+    truncate_line_display_width,
+};
+pub use agena_tui_components::text::{
+    sanitize_terminal_text, strip_terminal_ansi_sequences, truncate_display_width,
+};
 use agena_tui_components::{line_plain_text, trim_empty_line_edges};
 use ratatui::{
     style::{Modifier, Style},
@@ -216,47 +222,8 @@ pub fn owned_line(line: &Line<'_>) -> Line<'static> {
 /// Bound a rich inline line without discarding per-span Markdown styling.
 /// This is the rich equivalent of `truncate_display_width` and is primarily
 /// used by one-line Activity headlines.
-pub fn truncate_rich_line(mut line: Line<'static>, max_width: usize) -> Line<'static> {
-    let visible_width = line
-        .spans
-        .iter()
-        .map(|span| UnicodeWidthStr::width(span.content.as_ref()))
-        .sum::<usize>();
-    if visible_width <= max_width {
-        return line;
-    }
-    if max_width == 0 {
-        line.spans.clear();
-        return line;
-    }
-
-    let content_width = max_width.saturating_sub(1);
-    let mut used_width = 0_usize;
-    let mut tokens = Vec::new();
-    'spans: for span in &line.spans {
-        for grapheme in span.content.as_ref().graphemes(true) {
-            let width = UnicodeWidthStr::width(grapheme);
-            if used_width.saturating_add(width) > content_width {
-                break 'spans;
-            }
-            tokens.push(StyledGrapheme {
-                text: grapheme.to_owned(),
-                style: span.style,
-                width,
-                whitespace: grapheme.chars().all(char::is_whitespace),
-            });
-            used_width = used_width.saturating_add(width);
-        }
-    }
-    while tokens.last().is_some_and(|token| token.whitespace) {
-        tokens.pop();
-    }
-    let ellipsis_style = tokens.last().map_or(line.style, |token| token.style);
-    let mut truncated = styled_tokens_to_line(tokens);
-    truncated.spans.push(Span::styled("…", ellipsis_style));
-    truncated.style = line.style;
-    truncated.alignment = line.alignment;
-    truncated
+pub fn truncate_rich_line(line: Line<'static>, max_width: usize) -> Line<'static> {
+    truncate_line_display_width(line, max_width, Some("…")).0
 }
 
 pub fn flush_markdown_chunk(
@@ -728,55 +695,36 @@ pub fn pad_table_cell(text: &str, width: usize, alignment: TableColumnAlignment)
     }
 }
 
-#[derive(Debug, Clone)]
-/// A styled grapheme for rendering.
-pub struct StyledGrapheme {
-    pub text: String,
-    pub style: Style,
-    pub width: usize,
-    pub whitespace: bool,
-}
-
 pub fn wrap_rich_line(
     spans: &[Span<'static>],
     initial_width: usize,
     continuation_width: usize,
 ) -> Vec<Line<'static>> {
-    let text = spans
-        .iter()
-        .map(|span| span.content.as_ref())
-        .collect::<String>();
+    let text = spans_plain_text(spans);
     if text.is_empty() {
         return vec![Line::default()];
     }
-    if spans.len() == 1 && UnicodeWidthStr::width(text.as_str()) <= initial_width {
+    if spans.len() == 1 && display_width(&text) <= initial_width {
         return vec![Line::from(spans.to_vec())];
     }
 
     // Segment the complete text, not individual style spans: a style change
     // can occur inside a word or even an emoji/combining-character sequence.
     let mut breaks = linebreaks(&text).peekable();
-    let mut span_index = 0;
-    let mut span_end = spans[0].content.len();
-    let tokens = text
-        .grapheme_indices(true)
-        .map(|(start, grapheme)| {
+    let tokens = styled_graphemes(&text, spans)
+        .map(|grapheme| {
+            let start = grapheme.offset;
+            let style = grapheme.style;
+            let grapheme = grapheme.text;
             let end = start + grapheme.len();
             while breaks.peek().is_some_and(|(offset, _)| *offset < end) {
                 breaks.next();
             }
-            while start >= span_end {
-                span_index += 1;
-                span_end += spans[span_index].content.len();
-            }
             WrapGrapheme {
                 start,
                 end,
-                // Ratatui segments each span separately. A grapheme spanning
-                // styles must therefore use its leading character's style as
-                // a whole, or emoji and combining marks are drawn incorrectly.
-                style: spans[span_index].style,
-                width: UnicodeWidthStr::width(grapheme),
+                style,
+                width: grapheme_display_width(grapheme),
                 break_after: breaks.peek().is_some_and(|(offset, _)| *offset == end),
                 // Non-breaking spaces are content, including at a forced wrap.
                 whitespace: grapheme
@@ -845,14 +793,7 @@ pub fn wrap_rich_line(
         .map(|range| {
             let mut row = Vec::<Span<'static>>::new();
             for token in &tokens[range] {
-                let grapheme = &text[token.start..token.end];
-                if let Some(last) = row.last_mut()
-                    && last.style == token.style
-                {
-                    last.content.to_mut().push_str(grapheme);
-                } else {
-                    row.push(Span::styled(grapheme.to_owned(), token.style));
-                }
+                push_styled_text(&mut row, &text[token.start..token.end], token.style);
             }
             Line::from(row)
         })
@@ -867,22 +808,3 @@ struct WrapGrapheme {
     break_after: bool,
     whitespace: bool,
 }
-
-pub fn styled_tokens_to_line(tokens: Vec<StyledGrapheme>) -> Line<'static> {
-    let mut spans = Vec::<Span<'static>>::new();
-    for token in tokens {
-        if let Some(last) = spans.last_mut()
-            && last.style == token.style
-        {
-            last.content = format!("{}{}", last.content.as_ref(), token.text).into();
-        } else {
-            spans.push(Span::styled(token.text, token.style));
-        }
-    }
-    Line::from(spans)
-}
-
-pub fn truncate_display_width(text: &str, max_width: usize) -> String {
-    agena_tui_components::text::clip_display_width(&sanitize_terminal_text(text), max_width)
-}
-use unicode_segmentation::UnicodeSegmentation;

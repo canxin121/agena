@@ -219,5 +219,5 @@ fn queue_part_preview(part: &agena_api::part::PartResource) -> String {
     } else {
         text.split_whitespace().collect::<Vec<_>>().join(" ")
     };
-    preview.chars().take(160).collect()
+    agena_tui_components::text::clip_grapheme_chars(&preview, 160).to_owned()
 }

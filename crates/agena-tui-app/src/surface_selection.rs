@@ -9,16 +9,10 @@
 //! turns a committed gesture into clean clipboard text (via the app's OSC 52
 //! copy path).
 
-use agena_tui_components::text::display_cell_slice;
+use agena_tui_components::text::{display_cell_slice, display_width, style_line_cells};
 use std::ops::Range;
 
-use ratatui::{
-    layout::Rect,
-    style::Modifier,
-    text::{Line, Span},
-};
-use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
+use ratatui::{layout::Rect, style::Modifier, text::Line};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SurfaceSelectionKind {
@@ -99,11 +93,11 @@ pub(crate) struct SurfaceDisplayLine {
 
 impl SurfaceDisplayLine {
     pub(crate) fn width(&self) -> u16 {
-        UnicodeWidthStr::width(self.text.as_str()) as u16
+        u16::try_from(display_width(&self.text)).unwrap_or(u16::MAX)
     }
 }
 
-/// Per-line selected cell ranges (in absolute columns) for a committed
+/// Per-line selected cell ranges relative to the displayed line for a committed
 /// selection. Lines outside the selection yield `None`.
 pub(crate) fn surface_selection_ranges(
     lines: &[SurfaceDisplayLine],
@@ -135,7 +129,7 @@ pub(crate) fn surface_selection_ranges(
             };
             let from = from.clamp(line.column, line_end);
             let to = to.clamp(line.column, line_end);
-            (from < to).then_some(from..to)
+            (from < to).then_some((from - line.column)..(to - line.column))
         })
         .collect()
 }
@@ -150,8 +144,7 @@ pub(crate) fn surface_selection_text(
     let mut fragments = Vec::new();
     for (line, range) in lines.iter().zip(ranges) {
         if let Some(range) = range {
-            let local = usize::from(range.start.saturating_sub(line.column))
-                ..usize::from(range.end.saturating_sub(line.column));
+            let local = usize::from(range.start)..usize::from(range.end);
             fragments.push(display_cell_slice(line.text.as_str(), local));
         }
     }
@@ -159,10 +152,10 @@ pub(crate) fn surface_selection_text(
 }
 
 /// Apply an inverse-video highlight to the cells of a line that fall inside
-/// `selected` (absolute columns). Spans are split at grapheme boundaries so
+/// `selected` (line-relative columns). Spans are split at grapheme boundaries so
 /// only the selected cells change style; unselected spans keep their styling.
 pub(crate) fn apply_cell_range_highlight(
-    mut line: Line<'static>,
+    line: Line<'static>,
     selected: Option<Range<u16>>,
 ) -> Line<'static> {
     let Some(selected) = selected else {
@@ -172,71 +165,10 @@ pub(crate) fn apply_cell_range_highlight(
         return line;
     }
 
-    let mut column = 0_u16;
-    let mut spans = Vec::new();
-    for span in std::mem::take(&mut line.spans) {
-        let span_width = UnicodeWidthStr::width(span.content.as_ref()) as u16;
-        let span_start = column;
-        let span_end = column.saturating_add(span_width);
-        column = span_end;
-
-        if span_end <= selected.start || span_start >= selected.end {
-            spans.push(span);
-            continue;
-        }
-        spans.extend(split_span_by_selection(span, span_start, &selected));
-    }
-    line.spans = spans;
+    let (line, _) = style_line_cells(
+        line,
+        usize::from(selected.start)..usize::from(selected.end),
+        |style| style.add_modifier(Modifier::REVERSED),
+    );
     line
-}
-
-fn split_span_by_selection(
-    span: Span<'static>,
-    span_start: u16,
-    selected: &Range<u16>,
-) -> Vec<Span<'static>> {
-    let mut prefix = String::new();
-    let mut highlighted = String::new();
-    let mut suffix = String::new();
-    let mut column = span_start;
-    let mut started = false;
-    let mut finished = false;
-
-    for grapheme in span.content.graphemes(true) {
-        let width = UnicodeWidthStr::width(grapheme) as u16;
-        let grapheme_start = column;
-        column = column.saturating_add(width);
-        if grapheme_start >= selected.end {
-            finished = true;
-        }
-        if finished {
-            suffix.push_str(grapheme);
-        } else if grapheme_start.saturating_add(width) > selected.start
-            && grapheme_start < selected.end
-        {
-            started = true;
-            highlighted.push_str(grapheme);
-        } else if started {
-            finished = true;
-            suffix.push_str(grapheme);
-        } else {
-            prefix.push_str(grapheme);
-        }
-    }
-
-    let style = span.style;
-    let mut spans = Vec::new();
-    if !prefix.is_empty() {
-        spans.push(Span::styled(prefix, style));
-    }
-    if !highlighted.is_empty() {
-        spans.push(Span::styled(
-            highlighted,
-            style.add_modifier(Modifier::REVERSED),
-        ));
-    }
-    if !suffix.is_empty() {
-        spans.push(Span::styled(suffix, style));
-    }
-    spans
 }

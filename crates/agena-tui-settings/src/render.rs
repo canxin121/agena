@@ -4,7 +4,9 @@ use agena_tui::i18n::I18n;
 use agena_tui_components::{
     SurfaceMode,
     pointer::{self, PointerAction},
-    sanitize_editor_text, theme, truncate_display_text,
+    sanitize_editor_text,
+    text::format_display_column,
+    theme, truncate_display_text,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
@@ -269,18 +271,11 @@ fn render_navigation<A>(
             .len()
             .to_string();
         let label_width = target.width.saturating_sub(count.len() as u16 + 5);
-        let label = truncate_display_text(&clean(label), label_width as usize);
-        let padding = (label_width as usize).saturating_sub(UnicodeWidthStr::width(label.as_str()));
+        let label = format_display_column(&clean(label), usize::from(label_width), "...");
         line(
             frame,
             target,
-            format!(
-                "{} {}{}  {} ",
-                if active { "›" } else { " " },
-                label,
-                " ".repeat(padding),
-                count
-            ),
+            format!("{} {label}  {count} ", if active { "›" } else { " " }),
             style,
         );
         pointer::register(

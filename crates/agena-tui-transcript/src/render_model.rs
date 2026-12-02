@@ -14,6 +14,7 @@ use agena_domain::{
 };
 use agena_runtime_contracts::part::OperationPart;
 use agena_tui_components::ThemePalette;
+use agena_tui_components::text::line_plain_text;
 use chrono::{DateTime, Utc};
 use ratatui::{
     layout::Rect,
@@ -637,11 +638,7 @@ impl RenderedLine {
     }
 
     pub fn rich(line: Line<'static>) -> Self {
-        let text = line
-            .spans
-            .iter()
-            .map(|span| span.content.as_ref())
-            .collect::<String>();
+        let text = line_plain_text(&line);
         let style = line.style;
         Self {
             controls: Vec::new(),

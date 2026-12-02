@@ -8,6 +8,7 @@ use super::super::{
     schema_string_is_multiline, schema_type_choices, title_from_key, truncate_display_text,
 };
 use agena_tui::i18n::I18n;
+use agena_tui_components::text::sanitize_single_line_text;
 
 fn localized_kind_label(i18n: &I18n, label: &str) -> String {
     let key = match label {
@@ -522,7 +523,7 @@ pub(crate) fn append_string_editor_lines(
     } else {
         lines.push(Line::from(format!(
             "{indent}{title}        [ {} ]{}",
-            clean(truncate_display_text(text, 48)),
+            truncate_display_text(&sanitize_single_line_text(text), 48),
             format_suffix
         )));
     }

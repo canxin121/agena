@@ -3,7 +3,7 @@ use super::super::provider_selection::*;
 use super::super::{
     CredentialIssuer, I18n, ProviderConfigDraft, ProviderDraftAuthKind,
     ProviderDraftInteractiveLoginKind, ProviderDraftSecretSourceKind, ProviderStudioField,
-    ProviderStudioOverlay, provider_studio_field_value, truncate_display_width,
+    ProviderStudioOverlay, provider_studio_field_value,
 };
 use super::{
     provider_studio_auth_details_summary, provider_studio_auth_login_kind,
@@ -11,6 +11,7 @@ use super::{
     provider_studio_start_auth_summary,
 };
 use crate::ui_text;
+use agena_tui_components::text::truncate_display_width;
 
 pub(crate) fn provider_studio_main_field_value(
     i18n: &I18n,

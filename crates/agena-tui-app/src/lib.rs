@@ -212,7 +212,6 @@ use agena_tui_session::session_helpers::{
     execution_model_name_status_label, execution_model_status_label, find_search_ranges,
     model_name_status_label, user_input_answer_values, user_input_question_label,
 };
-use agena_tui_transcript::markdown::truncate_display_width;
 pub(crate) use agena_tui_transcript::renderer as transcript_view;
 pub(crate) use agena_tui_transcript::text as ui_text;
 use agena_tui_transcript::text::attachment_placeholder_base;
@@ -224,4 +223,4 @@ use agena_tui_transcript::{
 };
 
 use self::transcript_view::{current_spinner_millis, refresh_spinner_line, spinner_frame};
-pub(crate) use agena_tui_transcript::sanitize_terminal_text;
+pub(crate) use agena_tui_components::text::sanitize_terminal_text;

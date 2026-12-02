@@ -1,5 +1,6 @@
 use super::SessionSearchOverlay;
-use agena_tui::{i18n::I18n, sanitize_picker_text};
+use agena_tui::i18n::I18n;
+use agena_tui_components::text::sanitize_terminal_text;
 use agena_tui_components::{
     EditorPanelSpec, SearchPickerFocus, SearchPickerPhase,
     pointer::{self, PointerAction},
@@ -27,7 +28,7 @@ pub fn render_overlay(
     frame.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(format!(" {} ", sanitize_picker_text(&dialog.title)));
+        .title(format!(" {} ", sanitize_terminal_text(&dialog.title)));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let rows = Layout::vertical([
@@ -128,7 +129,7 @@ pub fn render_overlay(
         let message = if dialog.is_loading() {
             i18n.text("overlay-picker-loading")
         } else if let Some(error) = &dialog.error_message {
-            sanitize_picker_text(error)
+            sanitize_terminal_text(error)
         } else {
             i18n.text("overlay-resume-empty")
         };
@@ -184,13 +185,13 @@ pub fn render_overlay(
         format!(
             "^R {} · {}",
             i18n.text("hub-action-refresh"),
-            sanitize_picker_text(error)
+            sanitize_terminal_text(error)
         )
     } else {
         page
     };
     frame.render_widget(
-        Paragraph::new(sanitize_picker_text(&status)).style(theme::muted_style()),
+        Paragraph::new(sanitize_terminal_text(&status)).style(theme::muted_style()),
         rows[3],
     );
     if !hides_results && let Some(item) = dialog.selected_item() {

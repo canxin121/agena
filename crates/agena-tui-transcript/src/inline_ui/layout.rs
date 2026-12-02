@@ -1,9 +1,6 @@
 use super::*;
+pub(super) use agena_tui_components::text::sanitize_single_line_text as single_line;
 use agena_tui_components::truncate_display_text;
-
-pub(super) fn single_line(value: &str) -> String {
-    crate::sanitize_terminal_text(value).replace(['\n', '\t'], " ")
-}
 
 pub(super) fn text(value: &str, width: u16, style: Style) -> Vec<RenderedLine> {
     crate::sanitize_terminal_text(value)

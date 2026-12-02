@@ -9,7 +9,7 @@ use std::ops::Range;
 use agena_api::resource::SessionExecutionContextResource;
 use agena_domain::{ModelRef, UserInputQuestion};
 use agena_tui::user_input::UserInputAnswerDraft;
-use unicode_segmentation::UnicodeSegmentation;
+pub use agena_tui_components::text::next_grapheme_boundary;
 
 pub fn model_name_status_label(model: &ModelRef) -> String {
     model.model_id.to_string()
@@ -188,7 +188,7 @@ pub fn find_search_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
 }
 
 pub fn find_query_match_from(text: &str, query: &str, start_at: usize) -> Option<(usize, usize)> {
-    let start_at = snap_to_char_boundary(text, start_at);
+    let start_at = text.floor_char_boundary(start_at);
     let search = PreparedSearch::new(query);
     if search.is_empty() {
         return None;
@@ -212,24 +212,6 @@ pub fn find_query_match_from(text: &str, query: &str, start_at: usize) -> Option
         }
     }
     None
-}
-
-pub fn next_grapheme_boundary(text: &str, index: usize) -> usize {
-    if index >= text.len() {
-        return text.len();
-    }
-    let grapheme = text[index..].graphemes(true).next().unwrap_or_default();
-    index + grapheme.len()
-}
-
-/// Back the byte index off to the nearest UTF-8 char boundary (0 when it
-/// lands inside a multi-byte char), so text slicing never panics.
-fn snap_to_char_boundary(text: &str, mut index: usize) -> usize {
-    index = index.min(text.len());
-    while index > 0 && !text.is_char_boundary(index) {
-        index -= 1;
-    }
-    index
 }
 
 #[cfg(test)]

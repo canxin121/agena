@@ -102,68 +102,29 @@ fn apply_line_cell_highlight_with_style(
     range: std::ops::Range<usize>,
     highlight: Style,
 ) -> Line<'static> {
-    let Line {
-        style: line_style,
-        alignment,
-        spans,
-    } = line;
-    let mut column = 0_usize;
-    let mut highlighted_spans = Vec::new();
-
-    for span in spans {
-        let base_style = span.style;
-        let mut run_text = String::new();
-        let mut run_highlighted = None;
-        for grapheme in span.content.graphemes(true) {
-            let width = UnicodeWidthStr::width(grapheme);
-            let start = column;
-            let end = column.saturating_add(width);
-            column = end;
-            let selected = start < range.end && end > range.start;
-            if run_highlighted.is_some_and(|current| current != selected) {
-                let style = if run_highlighted == Some(true) {
-                    merge_highlight_style(base_style, highlight)
-                } else {
-                    base_style
-                };
-                highlighted_spans.push(Span::styled(std::mem::take(&mut run_text), style));
-            }
-            run_highlighted = Some(selected);
-            run_text.push_str(grapheme);
-        }
-        if !run_text.is_empty() {
-            let style = if run_highlighted == Some(true) {
-                merge_highlight_style(base_style, highlight)
-            } else {
-                base_style
-            };
-            highlighted_spans.push(Span::styled(run_text, style));
-        }
-    }
+    let (mut line, column) = style_line_cells(line, range.clone(), |base| {
+        merge_highlight_style(base, highlight)
+    });
 
     // A terminal selection may end in cells after the text. Materialize only
     // that finite trailing interval so the visual feedback matches the pointer
     // without extending multi-line selections to an unbounded width.
     if range.end != usize::MAX && range.end > column {
-        let gap = range.start.saturating_sub(column);
+        let start = range.start.max(column);
+        let gap = start - column;
         if gap > 0 {
-            highlighted_spans.push(Span::raw(" ".repeat(gap)));
-            column = column.saturating_add(gap);
+            line.spans.push(Span::raw(" ".repeat(gap)));
         }
-        let selected_cells = range.end.saturating_sub(column);
+        let selected_cells = range.end.saturating_sub(start);
         if selected_cells > 0 {
-            highlighted_spans.push(Span::styled(
+            line.spans.push(Span::styled(
                 " ".repeat(selected_cells),
                 merge_highlight_style(Style::default(), highlight),
             ));
         }
     }
 
-    Line {
-        style: line_style,
-        alignment,
-        spans: highlighted_spans,
-    }
+    line
 }
 
 fn merge_highlight_style(mut base: Style, highlight: Style) -> Style {
@@ -316,5 +277,5 @@ use super::{
     Style, Text, sanitize_terminal_text,
 };
 use crate::ui_text;
-use unicode_segmentation::UnicodeSegmentation;
+use agena_tui_components::text::style_line_cells;
 use unicode_width::UnicodeWidthStr;

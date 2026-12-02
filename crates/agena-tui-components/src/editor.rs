@@ -13,9 +13,9 @@ use ratatui::{
     text::{Line, Span},
 };
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 use crate::search_picker::SearchPickerInput;
+use crate::text::{grapheme_display_width, next_grapheme_boundary};
 
 #[cfg(test)]
 #[path = "editor_responsiveness_tests.rs"]
@@ -83,10 +83,7 @@ impl Editor {
     /// shell behavior: older entries begin at their start, newer entries and
     /// restored drafts end at their end.
     pub fn set_cursor(&mut self, position: usize) {
-        let mut position = min(position, self.text.len());
-        while position > 0 && !self.text.is_char_boundary(position) {
-            position -= 1;
-        }
+        let position = self.text.floor_char_boundary(position);
         self.cursor = self.clamp_pos_to_nearest_boundary(position);
         self.preferred_column = None;
     }
@@ -103,8 +100,8 @@ impl Editor {
         let mut normalized = elements
             .into_iter()
             .filter_map(|range| {
-                let start = snap_to_char_boundary(&self.text, range.start);
-                let end = snap_to_char_boundary(&self.text, range.end);
+                let start = self.text.floor_char_boundary(range.start);
+                let end = self.text.floor_char_boundary(range.end);
                 (start < end).then_some(EditorElement { range: start..end })
             })
             .collect::<Vec<_>>();
@@ -280,7 +277,7 @@ impl Editor {
             line.start_column
                 + self.text[line.visible_range.start..self.cursor]
                     .graphemes(true)
-                    .map(grapheme_cell_width)
+                    .map(grapheme_display_width)
                     .sum::<usize>()
         });
         // set_cursor also accepts a UTF-8 boundary inside a multi-codepoint
@@ -309,7 +306,7 @@ impl Editor {
                     self.text.as_str(),
                     line.visible_range.clone(),
                     0,
-                    line.end_column.saturating_sub(line.start_column),
+                    line.end_column.saturating_sub(line.start_column).min(width),
                     self.elements.as_slice(),
                 )
             })
@@ -951,7 +948,7 @@ impl Editor {
         }
         let column = self.text[self.current_line_start()..self.cursor]
             .graphemes(true)
-            .map(grapheme_cell_width)
+            .map(grapheme_display_width)
             .sum();
         *self
             .layout
@@ -1191,7 +1188,7 @@ fn wrapped_editor_lines(text: &str, width: u16) -> Vec<WrappedEditorLine> {
         let mut start_byte = range.start;
         let mut column = 0_usize;
         for (offset, grapheme) in line_text.grapheme_indices(true) {
-            let grapheme_width = grapheme_cell_width(grapheme);
+            let grapheme_width = grapheme_display_width(grapheme);
             let row_width = column.saturating_sub(start_column);
             if row_width > 0 && row_width.saturating_add(grapheme_width) > width {
                 lines.push(WrappedEditorLine {
@@ -1218,17 +1215,6 @@ fn wrapped_editor_lines(text: &str, width: u16) -> Vec<WrappedEditorLine> {
     lines
 }
 
-/// Back the byte index off to the nearest UTF-8 char boundary (0 when it
-/// lands inside a multi-byte char). Guards every `text[a..b]` slice in the
-/// editor against the "not a char boundary" panic.
-fn snap_to_char_boundary(text: &str, mut index: usize) -> usize {
-    index = min(index, text.len());
-    while index > 0 && !text.is_char_boundary(index) {
-        index -= 1;
-    }
-    index
-}
-
 fn previous_grapheme_boundary(text: &str, index: usize) -> usize {
     text[..index]
         .grapheme_indices(true)
@@ -1237,18 +1223,10 @@ fn previous_grapheme_boundary(text: &str, index: usize) -> usize {
         .unwrap_or(0)
 }
 
-fn next_grapheme_boundary(text: &str, index: usize) -> usize {
-    if index >= text.len() {
-        return text.len();
-    }
-    let grapheme = text[index..].graphemes(true).next().unwrap_or_default();
-    index + grapheme.len()
-}
-
 fn byte_index_at_display_column(line: &str, offset: usize, target_column: usize) -> usize {
     let mut width = 0_usize;
     for (index, grapheme) in line.grapheme_indices(true) {
-        let grapheme_width = grapheme_cell_width(grapheme);
+        let grapheme_width = grapheme_display_width(grapheme);
         if width.saturating_add(grapheme_width) > target_column {
             return offset + index;
         }
@@ -1315,13 +1293,15 @@ fn slice_display_window_styled(
     let mut spans = Vec::new();
 
     for (offset, grapheme) in line_text.grapheme_indices(true) {
-        let grapheme_width = grapheme_cell_width(grapheme);
+        let grapheme_width = grapheme_display_width(grapheme);
         let next_column = current_column.saturating_add(grapheme_width);
         if next_column <= start_column {
             current_column = next_column;
             continue;
         }
-        if current_column >= end_column {
+        if current_column >= end_column
+            || (current_column >= start_column && next_column > end_column)
+        {
             break;
         }
 
@@ -1345,7 +1325,14 @@ fn slice_display_window_styled(
             ));
         }
         current_style = Some(style);
-        current_segment.push_str(grapheme);
+        if current_column < start_column {
+            // Keep the visible cells of the clipped grapheme empty so that
+            // the following text stays aligned with the cursor's columns.
+            let visible_width = next_column.min(end_column) - start_column;
+            current_segment.extend(std::iter::repeat_n(' ', visible_width));
+        } else {
+            current_segment.push_str(grapheme);
+        }
         current_column = next_column;
     }
 
@@ -1380,28 +1367,6 @@ fn slice_display_window_styled(
 /// match the editor element text and the attachment would be dropped.
 pub fn sanitize_editor_text(text: &str) -> String {
     crate::text::sanitize_terminal_text(text).replace('\t', "    ")
-}
-
-/// Halfwidth Katakana Voiced Sound Mark (dakuten).
-const HALFWIDTH_KATAKANA_VOICED_SOUND_MARK: char = '\u{FF9E}';
-/// Halfwidth Katakana Semi-Voiced Sound Mark (handakuten).
-const HALFWIDTH_KATAKANA_SEMI_VOICED_SOUND_MARK: char = '\u{FF9F}';
-
-/// Display width of one grapheme in terminal cells, matching ratatui's
-/// `CellWidth` (unicode-width plus a +1 adjustment for the halfwidth katakana
-/// dakuten/handakuten that terminals render as standalone halfwidth chars).
-fn grapheme_cell_width(grapheme: &str) -> usize {
-    let width = UnicodeWidthStr::width(grapheme);
-    let marks = grapheme
-        .chars()
-        .filter(|ch| {
-            matches!(
-                *ch,
-                HALFWIDTH_KATAKANA_VOICED_SOUND_MARK | HALFWIDTH_KATAKANA_SEMI_VOICED_SOUND_MARK
-            )
-        })
-        .count();
-    width.saturating_add(marks)
 }
 
 fn is_altgr(modifiers: KeyModifiers) -> bool {

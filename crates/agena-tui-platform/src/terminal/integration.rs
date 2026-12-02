@@ -14,12 +14,10 @@
 //!   one-shot Dock attention instead of leaving a persistent badge.
 
 use crate::terminal::TerminalFamily;
+use agena_tui_components::text::clip_display_width_and_bytes;
 
-/// Hard upper bound on an OSC title/notification payload. Titles are truncated
-/// by display width first; notifications are truncated by byte length because
-/// they may carry a user summary.
 const MAX_TITLE_DISPLAY_WIDTH: usize = 120;
-const MAX_NOTIFICATION_TEXT_BYTES: usize = 512;
+const MAX_OSC_TEXT_BYTES: usize = 512;
 
 /// Neutralizes control characters in OSC payload text so a title or
 /// notification cannot terminate its own frame with an embedded BEL/ESC or
@@ -39,20 +37,12 @@ pub fn sanitize_osc_text(text: &str) -> String {
 
 fn title_display_text(text: &str) -> String {
     let sanitized = sanitize_osc_text(text);
-    let mut width = 0_usize;
-    let mut out = String::new();
-    for ch in sanitized.chars() {
-        let ch_width = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-        if width.saturating_add(ch_width) > MAX_TITLE_DISPLAY_WIDTH {
-            break;
-        }
-        out.push(ch);
-        width = width.saturating_add(ch_width);
-    }
-    if out.is_empty() {
+    let title =
+        clip_display_width_and_bytes(&sanitized, MAX_TITLE_DISPLAY_WIDTH, MAX_OSC_TEXT_BYTES);
+    if title.is_empty() {
         "agena".to_owned()
     } else {
-        out
+        title.to_owned()
     }
 }
 
@@ -107,26 +97,12 @@ pub fn notification_method(family: TerminalFamily) -> Option<NotificationMethod>
     }
 }
 
-fn notification_text(text: &str) -> String {
-    let mut out = sanitize_osc_text(text);
-    // String::truncate panics when the byte index falls inside a multi-byte
-    // char, so back off to the previous char boundary when the hard cap cuts
-    // through one. At most four bytes are dropped (a UTF-8 char is ≤4 bytes).
-    if out.len() > MAX_NOTIFICATION_TEXT_BYTES {
-        let mut end = MAX_NOTIFICATION_TEXT_BYTES;
-        while !out.is_char_boundary(end) {
-            end -= 1;
-        }
-        out.truncate(end);
-    }
-    out
-}
-
 /// Builds the OSC frames that raise `text` as a terminal-native notification
 /// using `method`. The returned frames are ordered so the one-shot attention
 /// request follows the desktop notification.
 pub fn notification_frames(method: NotificationMethod, text: &str) -> Vec<Vec<u8>> {
-    let text = notification_text(text);
+    let sanitized = sanitize_osc_text(text);
+    let text = clip_display_width_and_bytes(&sanitized, usize::MAX, MAX_OSC_TEXT_BYTES);
     match method {
         NotificationMethod::Bell => vec![b"\x07".to_vec()],
         NotificationMethod::Osc9 => vec![format!("\x1b]9;{text}\x07").into_bytes()],
@@ -172,4 +148,34 @@ impl ProgressState {
 /// an OSC 9 notification.
 pub fn progress_frames(state: ProgressState) -> Vec<Vec<u8>> {
     vec![format!("\x1b]9;4;{}\x07", state.osc_state()).into_bytes()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn osc_titles_respect_the_cell_and_byte_caps_at_grapheme_boundaries() {
+        assert_eq!(title_display_text(&"界".repeat(61)), "界".repeat(60));
+        assert_eq!(title_display_text(&"👩‍💻".repeat(50)), "👩‍💻".repeat(46));
+
+        let prefix = format!("Az{}", "\u{200b}".repeat(170));
+        let title = format!("{prefix}\u{200b}!");
+        let frames = title_frames(TerminalFamily::Iterm2, &title);
+        assert_eq!(
+            frames,
+            [
+                format!("\x1b]2;{prefix}\x07").into_bytes(),
+                format!("\x1b]0;{prefix}\x07").into_bytes(),
+            ]
+        );
+        assert_eq!(prefix.len(), 512);
+
+        let oversized_grapheme = format!("e{}", "\u{301}".repeat(300));
+        assert_eq!(
+            title_display_text(&format!("ok/{oversized_grapheme}")),
+            "ok/"
+        );
+        assert_eq!(title_display_text(&oversized_grapheme), "agena");
+    }
 }

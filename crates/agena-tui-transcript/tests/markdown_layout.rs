@@ -3,11 +3,13 @@ use agena_tui_transcript::{
     render_markdown_document, transcript_text_selection_text, wrap_rich_line, wrap_table_cell,
 };
 use ratatui::{
+    Terminal,
+    backend::TestBackend,
     buffer::Buffer,
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::Widget,
+    widgets::{Paragraph, Widget},
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -641,6 +643,49 @@ fn table_cells_reflow_without_losing_content_at_multiple_widths() {
     }
     let emoji = "👩\u{200d}💻🇨🇳e\u{301}👩\u{200d}💻";
     assert_eq!(wrap_table_cell(emoji, 3).concat(), emoji);
+}
+
+#[test]
+fn one_cell_table_columns_elide_wide_graphemes_and_preserve_copy_offsets() {
+    let lines = render_markdown_document("| A | B |\n| - | - |\n| 界 | x |", 9);
+    let header = lines
+        .iter()
+        .position(|line| line.text == "│ A │ B │")
+        .unwrap();
+    let (row, body) = lines
+        .iter()
+        .enumerate()
+        .find(|(_, line)| line.text == "│ … │ x │")
+        .unwrap();
+    assert_eq!(body.copy_text, "…\tx");
+    assert_eq!(body.navigation_copy_text.as_ref(), "界\tx");
+    assert_eq!(body.copy_segments.len(), 2);
+    assert_eq!(body.copy_segments[0].display_column, 2);
+    assert_eq!(body.copy_segments[1].display_column, 6);
+    assert_eq!(body.copy_segments[1].text, "x");
+
+    let mut terminal = Terminal::new(TestBackend::new(9, lines.len() as u16)).unwrap();
+    terminal
+        .draw(|frame| {
+            let rows = lines
+                .iter()
+                .map(|line| {
+                    line.rich_line
+                        .clone()
+                        .unwrap_or_else(|| Line::raw(line.text.clone()))
+                })
+                .collect::<Vec<_>>();
+            frame.render_widget(Paragraph::new(rows), frame.area());
+        })
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    for y in [header as u16, row as u16] {
+        for x in [0, 4, 8] {
+            assert_eq!(buffer[(x, y)].symbol(), "│");
+        }
+    }
+    assert_eq!(buffer[(2, row as u16)].symbol(), "…");
+    assert_eq!(buffer[(6, row as u16)].symbol(), "x");
 }
 
 #[test]

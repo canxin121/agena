@@ -283,7 +283,7 @@ impl App {
         let label = if normalized.is_empty() {
             turn_label.clone()
         } else {
-            normalized.chars().take(96).collect()
+            agena_tui_components::text::clip_grapheme_chars(&normalized, 96).to_owned()
         };
         let detail = self.i18n.text_args(
             "rewind-turn-detail",

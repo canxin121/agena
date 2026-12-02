@@ -1,4 +1,8 @@
+use super::editor::EDITOR_CHAR_LIMIT;
 use super::*;
+use agena_tui_components::text::{
+    display_width, sanitize_single_line_text, truncate_display_text, truncate_display_text_tail,
+};
 
 fn reply_for(reference: &str, read: &InlineUiRead) -> InlineReply {
     let mut reply = InlineReply {
@@ -93,9 +97,8 @@ pub(crate) fn render_modal(
                             let text =
                                 format!("{} {}", if selected { "●" } else { "○" }, option.label);
                             let mut row = RenderedLine::plain(
-                                agena_tui_components::truncate_display_text(
-                                    &agena_tui_transcript::sanitize_terminal_text(&text)
-                                        .replace(['\n', '\t'], " "),
+                                truncate_display_text(
+                                    &sanitize_single_line_text(&text),
                                     usize::from(width),
                                 ),
                                 if selected {
@@ -161,7 +164,18 @@ pub(crate) fn render_modal(
     } else {
         i18n.text("inline-ui-native-help")
     };
-    let mut footer = plain_lines(&footer_text, width, theme::muted_style());
+    let mut footer = Vec::new();
+    if dialog.paste_truncated {
+        footer.extend(plain_lines(
+            &i18n.text_args(
+                "inline-ui-paste-truncated",
+                &agena_tui::fl_args!("limit" => EDITOR_CHAR_LIMIT as i64),
+            ),
+            width,
+            Style::default().fg(theme::warning_color()),
+        ));
+    }
+    footer.extend(plain_lines(&footer_text, width, theme::muted_style()));
     if let Some(error) = dialog
         .error
         .as_ref()
@@ -190,9 +204,7 @@ pub(crate) fn render_modal(
         outer,
         SurfaceMode::Route,
         &FramedSurfaceSpec {
-            title: agena_tui_transcript::sanitize_terminal_text(&title)
-                .replace(['\n', '\t'], " ")
-                .into(),
+            title: sanitize_single_line_text(&title).into(),
             target_width: outer_width,
             target_height: outer_height,
         },
@@ -330,26 +342,16 @@ fn plain_lines(text: &str, width: u16, style: Style) -> Vec<RenderedLine> {
 }
 
 fn editor_line(value: &str, mut cursor: usize, width: u16) -> String {
-    use unicode_segmentation::UnicodeSegmentation;
     if !value.is_char_boundary(cursor) {
         cursor = value.len();
     }
     let width = usize::from(width.max(1));
     let (before, after) = value.split_at(cursor);
-    let before = agena_tui_transcript::sanitize_terminal_text(before).replace(['\n', '\t'], " ");
-    let after = agena_tui_transcript::sanitize_terminal_text(after).replace(['\n', '\t'], " ");
-    let tail = after.width().min(width / 3);
+    let before = sanitize_single_line_text(before);
+    let after = sanitize_single_line_text(after);
+    let tail = display_width(&after).min(width / 3);
     let before_budget = width.saturating_sub(1 + tail);
-    let mut used = 0;
-    let mut start = before.len();
-    for (index, grapheme) in before.grapheme_indices(true).rev() {
-        if used + grapheme.width() > before_budget {
-            break;
-        }
-        used += grapheme.width();
-        start = index;
-    }
-    let suffix =
-        agena_tui_components::truncate_display_text(&after, width.saturating_sub(used + 1));
-    format!("{}▏{suffix}", &before[start..])
+    let before = truncate_display_text_tail(&before, before_budget, "");
+    let suffix = truncate_display_text(&after, width.saturating_sub(display_width(&before) + 1));
+    format!("{before}▏{suffix}")
 }

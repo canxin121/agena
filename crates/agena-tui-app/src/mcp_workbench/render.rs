@@ -699,7 +699,7 @@ fn state_style(state: &str) -> Style {
 }
 fn pretty(value: &Value) -> String {
     let text = serde_json::to_string_pretty(value).unwrap_or_default();
-    let mut result: String = text.chars().take(96 * 1024).collect();
+    let mut result = agena_tui_components::text::clip_grapheme_chars(&text, 96 * 1024).to_owned();
     if result.len() < text.len() {
         result.push_str("\n\nPreview truncated after 96 Ki characters.");
     }

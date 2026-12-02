@@ -2759,6 +2759,7 @@ inline-ui-controls = Controls
 inline-ui-loading = Loading live UI…
 inline-ui-no-content = No inline UI is available. Open a reply containing an inline-ui reference first.
 inline-ui-invalid-number = Enter a finite number within the control range.
+inline-ui-paste-truncated = Paste truncated at the {$limit}-character limit.
 inline-ui-copied = Copied the current UI summary.
 inline-ui-edit = Edit
 inline-ui-keys = Tab/Shift+Tab: focus · ←/→: adjust · Space: toggle · Enter: activate/edit · PgUp/PgDn: scroll · Esc: close

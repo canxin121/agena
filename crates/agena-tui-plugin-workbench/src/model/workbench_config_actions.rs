@@ -769,7 +769,7 @@ pub fn preview_value(value: &JsonValue) -> String {
             }
         }
         JsonValue::Number(number) => number.to_string(),
-        JsonValue::String(text) => truncate_display_text(text, 40),
+        JsonValue::String(text) => truncate_display_text(&sanitize_single_line_text(text), 40),
         JsonValue::Array(items) => format!("{} item(s)", items.len()),
         JsonValue::Object(object) => format!("{} field(s)", object.len()),
     }
@@ -887,6 +887,8 @@ pub fn schema_string_is_multiline(schema: &JsonValue) -> bool {
 pub(crate) fn pattern_key_matches(pattern: &str, key: &str) -> bool {
     pattern_matches(pattern, key).unwrap_or(false)
 }
+use agena_tui_components::text::sanitize_single_line_text;
+
 use super::{
     ArrayItemActionInfo, ConfigPath, ConfigRowCell, ConfigRowPrimaryAction, ConfigRowView,
     DiagnosticSeverity, JsonNumber, JsonValue, PathSegment, PluginConfigAction,

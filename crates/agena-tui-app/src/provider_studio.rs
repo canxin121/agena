@@ -41,6 +41,6 @@ use crate::{
     BTreeSet, CredentialIssuer, Duration, I18n, JsonValue, ProviderAdapterModelsResource,
     ProviderConfigDraft, ProviderDraftAdapterRule, ProviderDraftAuthKind,
     ProviderDraftInteractiveLoginKind, ProviderModelConfigDraft, ProviderModelConfigField,
-    ProviderStudioField, ProviderStudioOverlay, join_inline_segments, truncate_display_width,
+    ProviderStudioField, ProviderStudioOverlay, join_inline_segments,
 };
 pub(super) use agena_tui_provider_studio::provider_model_helpers::*;

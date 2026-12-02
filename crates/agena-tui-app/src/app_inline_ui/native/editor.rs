@@ -1,4 +1,7 @@
 use super::*;
+use agena_tui_components::text::clip_grapheme_chars;
+
+pub(super) const EDITOR_CHAR_LIMIT: usize = 6_000;
 
 pub(super) fn apply_modal_effect(dialog: &mut InlineUiDialog, effect: Effect) -> InlineKeyEffect {
     let mut outcome = InlineKeyEffect {
@@ -10,6 +13,7 @@ pub(super) fn apply_modal_effect(dialog: &mut InlineUiDialog, effect: Effect) ->
     if let Some(edit) = effect.edit {
         dialog.edit_cursor = Some(edit.len());
         dialog.editing = Some(edit);
+        dialog.paste_truncated = false;
     }
     if effect.picker {
         dialog.picker = true;
@@ -34,6 +38,7 @@ pub(crate) fn handle_modal_key(
         if (dialog.editing.is_some() || dialog.picker) && !dialog.editor_only {
             dialog.editing = None;
             dialog.picker = false;
+            dialog.paste_truncated = false;
             dialog.error = None;
         } else {
             outcome.close = true;
@@ -124,13 +129,14 @@ pub(crate) fn handle_modal_key(
             KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
                 buffer.clear();
                 cursor = 0;
+                dialog.paste_truncated = false;
             }
             KeyCode::Char(character)
                 if !key
                     .modifiers
                     .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL)
                     && !character.is_control()
-                    && buffer.chars().count() < 6000 =>
+                    && buffer.chars().count() < EDITOR_CHAR_LIMIT =>
             {
                 buffer.insert(cursor, character);
                 cursor += character.len_utf8();
@@ -159,6 +165,7 @@ pub(crate) fn handle_modal_key(
                         read.states.insert(target.block.clone(), result.state);
                         outcome.changed = true;
                         dialog.editing = None;
+                        dialog.paste_truncated = false;
                         dialog.error = None;
                         outcome.close = dialog.editor_only;
                         dialog.reveal_native.set(true);
@@ -246,12 +253,10 @@ pub(crate) fn paste_editor(dialog: &mut InlineUiDialog, text: &str) {
     if !buffer.is_char_boundary(cursor) {
         cursor = buffer.len();
     }
-    let remaining = 6000usize.saturating_sub(buffer.chars().count());
-    let insertion = text
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(remaining)
-        .collect::<String>();
-    buffer.insert_str(cursor, &insertion);
+    let remaining = EDITOR_CHAR_LIMIT.saturating_sub(buffer.chars().count());
+    let filtered: String = text.chars().filter(|c| !c.is_control()).collect();
+    let insertion = clip_grapheme_chars(&filtered, remaining);
+    dialog.paste_truncated |= insertion.len() < filtered.len();
+    buffer.insert_str(cursor, insertion);
     dialog.edit_cursor = Some(cursor + insertion.len());
 }

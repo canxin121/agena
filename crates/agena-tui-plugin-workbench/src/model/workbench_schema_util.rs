@@ -248,27 +248,19 @@ pub(crate) fn object_field_state(
 }
 
 pub(crate) fn object_array_columns(schema: Option<&JsonValue>, items: &[JsonValue]) -> Vec<String> {
-    let mut keys = Vec::new();
     let mut seen = BTreeSet::new();
-    if let Some(schema) = schema {
-        for key in schema_declared_property_keys(schema).into_iter().take(4) {
-            if seen.insert(key.clone()) {
-                keys.push(key);
-            }
-        }
-    }
-    for item in items {
-        if let Some(object) = item.as_object() {
-            for key in object.keys().take(4) {
-                if seen.insert(key.clone()) {
-                    keys.push(key.clone());
-                }
-                if keys.len() >= 4 {
-                    return keys;
-                }
-            }
-        }
-    }
+    let mut keys: Vec<_> = schema
+        .into_iter()
+        .flat_map(schema_declared_property_keys)
+        .chain(
+            items
+                .iter()
+                .filter_map(JsonValue::as_object)
+                .flat_map(|object| object.keys().cloned()),
+        )
+        .filter(|key| seen.insert(key.clone()))
+        .take(4)
+        .collect();
     if keys.is_empty() {
         keys.push("value".to_owned());
     }
@@ -404,9 +396,7 @@ pub(crate) fn fit_column_widths(preferred: &[usize], width: u16) -> Vec<usize> {
 }
 
 pub(crate) fn pad_to_width(text: &str, width: usize) -> String {
-    let clipped = truncate_display_text(text, width);
-    let padding = width.saturating_sub(clipped.width());
-    format!("{clipped}{}", " ".repeat(padding))
+    agena_tui_components::text::format_display_column(text, width, "...")
 }
 
 pub(crate) fn plugin_package_preview(value: &JsonValue) -> String {
@@ -472,26 +462,14 @@ pub fn move_index(index: &mut usize, item_count: usize, delta: isize) {
 }
 
 pub fn clean(text: impl AsRef<str>) -> String {
-    text.as_ref()
-        .chars()
-        .map(|ch| {
-            if ch.is_control() && ch != '\n' && ch != '\t' {
-                ' '
-            } else {
-                ch
-            }
-        })
-        .collect()
+    agena_tui_components::text::sanitize_terminal_text(text.as_ref())
 }
-use super::truncate_display_text;
 use super::{
     BTreeSet, JsonMap, JsonValue, PluginDetailTab, PluginWorkbenchOverlay, PluginWorkbenchPlugin,
     Style, active_schema_for_value, json, object_property_schema, pattern_key_matches,
     preview_value, schema_has_array_shape, schema_has_object_shape, section_row_count,
     settings_contract_editor_schema,
 };
-use unicode_width::UnicodeWidthStr;
-
 #[cfg(test)]
 mod display_width_tests {
     use super::*;
@@ -503,5 +481,23 @@ mod display_width_tests {
         assert_eq!(pad_to_width("e\u{301}", 4), "e\u{301}   ");
         assert_eq!(pad_to_width("text", 2), "..");
         assert_eq!(pad_to_width("界", 0), "");
+    }
+
+    #[test]
+    fn object_array_columns_take_at_most_four_distinct_schema_and_data_keys() {
+        let schema = json!({"properties": {"a": {}, "b": {}, "c": {}, "d": {}}});
+        let items = [json!({"e": 1, "f": 2})];
+        assert_eq!(
+            object_array_columns(Some(&schema), &items),
+            ["a", "b", "c", "d"]
+        );
+
+        let schema = json!({"properties": {"a": {}, "b": {}, "c": {}}});
+        let items = [json!({"a": 1, "b": 2, "c": 3}), json!({"d": 4, "e": 5})];
+        assert_eq!(
+            object_array_columns(Some(&schema), &items),
+            ["a", "b", "c", "d"]
+        );
+        assert_eq!(object_array_columns(None, &[]), ["value"]);
     }
 }

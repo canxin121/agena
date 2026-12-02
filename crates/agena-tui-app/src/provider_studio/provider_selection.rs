@@ -332,6 +332,6 @@ pub(crate) enum ProviderStudioAuthStatus {
 use super::{
     BTreeSet, ProviderAdapterModelsResource, ProviderConfigDraft, ProviderDraftAdapterRule,
     ProviderDraftAuthKind, ProviderStudioOverlay, provider_studio_model_key,
-    truncate_display_width,
 };
 use agena_api::resource::ProviderModelResource;
+use agena_tui_components::text::truncate_display_width;

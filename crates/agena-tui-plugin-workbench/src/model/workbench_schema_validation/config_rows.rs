@@ -1,13 +1,14 @@
 use super::super::{
     ConfigDiagnostic, ConfigPath, ConfigRowEditor, ConfigRowState, ConfigRowTypeMode,
     ConfigRowView, DiagnosticSeverity, JsonNumber, JsonValue, PathSegment, PluginConfigFocus,
-    PluginWorkbenchPlugin, active_branch_label, branch_choices, clean, config_row_action_display,
+    PluginWorkbenchPlugin, active_branch_label, branch_choices, config_row_action_display,
     declared_schema_for_path, effective_schema_kind, get_value_at_path, json_kind_label,
     path_is_prefix_of, path_present_in_value, preview_value, schema_constraints, schema_for_path,
     schema_type_selector_choices, structured_preview, title_for_schema_or_key, title_from_key,
     truncate_display_text,
 };
 use super::schema_description_text;
+use agena_tui_components::text::sanitize_single_line_text;
 
 pub(crate) fn config_row_type_meta(
     plugin: &PluginWorkbenchPlugin,
@@ -207,7 +208,10 @@ pub(crate) fn format_bool_checkbox(value: bool) -> String {
 pub(crate) fn format_value_with_brackets(path: &ConfigPath, value: &JsonValue) -> String {
     match value {
         JsonValue::Bool(value) => format_bool_checkbox(*value),
-        JsonValue::String(text) => format!("[ {} ]", clean(truncate_display_text(text, 28))),
+        JsonValue::String(text) => format!(
+            "[ {} ]",
+            truncate_display_text(&sanitize_single_line_text(text), 28)
+        ),
         JsonValue::Number(number) => format!("[ {} ]", format_number_with_unit(path, number)),
         JsonValue::Null => "[ null ]".to_owned(),
         JsonValue::Array(_) | JsonValue::Object(_) => format!("[ {} ]", structured_preview(value)),
@@ -217,7 +221,7 @@ pub(crate) fn format_value_with_brackets(path: &ConfigPath, value: &JsonValue) -
 pub(crate) fn format_default_value(path: &ConfigPath, value: &JsonValue) -> String {
     match value {
         JsonValue::Bool(value) => value.to_string(),
-        JsonValue::String(text) => clean(truncate_display_text(text, 28)),
+        JsonValue::String(text) => truncate_display_text(&sanitize_single_line_text(text), 28),
         JsonValue::Number(number) => format_number_with_unit(path, number),
         JsonValue::Null => "Not set".to_owned(),
         JsonValue::Array(_) | JsonValue::Object(_) => structured_preview(value),
@@ -227,7 +231,10 @@ pub(crate) fn format_default_value(path: &ConfigPath, value: &JsonValue) -> Stri
 pub(crate) fn format_nullable_value_for_cell(value: &JsonValue) -> String {
     match value {
         JsonValue::Null => "[ Not set ]".to_owned(),
-        JsonValue::String(text) => format!("[ {} ]", clean(truncate_display_text(text, 24))),
+        JsonValue::String(text) => format!(
+            "[ {} ]",
+            truncate_display_text(&sanitize_single_line_text(text), 24)
+        ),
         _ => format!("[ {} ]", preview_value(value)),
     }
 }
@@ -235,7 +242,7 @@ pub(crate) fn format_nullable_value_for_cell(value: &JsonValue) -> String {
 pub(crate) fn format_default_nullable_value(value: &JsonValue) -> String {
     match value {
         JsonValue::Null => "Not set".to_owned(),
-        JsonValue::String(text) => clean(truncate_display_text(text, 28)),
+        JsonValue::String(text) => truncate_display_text(&sanitize_single_line_text(text), 28),
         _ => preview_value(value),
     }
 }
@@ -315,5 +322,23 @@ pub fn previous_config_focus(focus: PluginConfigFocus, compact: bool) -> PluginC
         PluginConfigFocus::Editor => PluginConfigFocus::Structure,
         PluginConfigFocus::Structure => PluginConfigFocus::Editor,
         _ => PluginConfigFocus::Editor,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_cells_budget_the_sanitized_text() {
+        let value = JsonValue::String(format!(
+            "\x1b]0;{}\x07\x1b[31m界\t👩‍💻\x1b[0m\nend",
+            "窗口".repeat(30)
+        ));
+        let path = Vec::new();
+        assert_eq!(format_value_with_brackets(&path, &value), "[ 界 👩‍💻 end ]");
+        assert_eq!(format_nullable_value_for_cell(&value), "[ 界 👩‍💻 end ]");
+        assert_eq!(format_default_value(&path, &value), "界 👩‍💻 end");
+        assert_eq!(format_default_nullable_value(&value), "界 👩‍💻 end");
     }
 }

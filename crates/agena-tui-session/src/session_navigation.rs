@@ -18,7 +18,8 @@ use agena_tui_components::{
     SearchPickerItem, SearchPickerNoCustom, render_search_picker_dialog,
 };
 
-use agena_tui::{i18n::I18n, sanitize_picker_text};
+use agena_tui::i18n::I18n;
+use agena_tui_components::text::sanitize_terminal_text;
 
 #[derive(Debug, Clone)]
 /// A navigation item of a session.
@@ -333,5 +334,5 @@ pub fn render_overlay(
         i18n.text("overlay-attach-matches").into(),
     )
     .with_text(i18n);
-    render_search_picker_dialog(frame, area, dialog, &spec, sanitize_picker_text);
+    render_search_picker_dialog(frame, area, dialog, &spec, sanitize_terminal_text);
 }

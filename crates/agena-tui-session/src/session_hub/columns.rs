@@ -1,7 +1,13 @@
 //! Fixed columns measured in terminal cells, shared by headers and all rows.
 use super::SessionHubItem;
-use agena_tui::{i18n::I18n, sanitize_picker_text};
-use agena_tui_components::{theme, truncate_display_text_with_suffix};
+use agena_tui::i18n::I18n;
+use agena_tui_components::{
+    text::{
+        display_width, format_display_column, sanitize_terminal_text,
+        truncate_display_text_with_suffix,
+    },
+    theme,
+};
 use ratatui::text::{Line, Span};
 
 pub(super) struct HubColumns {
@@ -63,14 +69,20 @@ impl HubColumns {
         );
         let title_width = self
             .name
-            .saturating_sub(prefix.len() + Line::from(suffix.as_str()).width());
-        let title =
-            truncate_display_text_with_suffix(&sanitize_picker_text(&item.label), title_width, "…");
+            .saturating_sub(prefix.len() + display_width(&suffix));
+        let title = truncate_display_text_with_suffix(
+            &sanitize_terminal_text(&item.label),
+            title_width,
+            "…",
+        );
         let mut name = vec![Span::raw(format!("{prefix}{title}"))];
         if !suffix.is_empty() {
             name.push(Span::styled(suffix, theme::accent_color()));
         }
-        let used = name.iter().map(Span::width).sum::<usize>();
+        let used = name
+            .iter()
+            .map(|span| display_width(&span.content))
+            .sum::<usize>();
         name.push(Span::raw(" ".repeat(self.name.saturating_sub(used))));
         self.line(name, &item.status, &item.updated)
     }
@@ -97,9 +109,7 @@ impl HubColumns {
 }
 
 fn cell(text: &str, width: usize) -> String {
-    let text = truncate_display_text_with_suffix(&sanitize_picker_text(text), width, "…");
-    let padding = width.saturating_sub(Line::from(text.as_str()).width());
-    format!("{text}{}", " ".repeat(padding))
+    format_display_column(&sanitize_terminal_text(text), width, "…")
 }
 
 #[cfg(test)]

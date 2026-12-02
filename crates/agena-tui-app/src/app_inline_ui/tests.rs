@@ -351,6 +351,49 @@ async fn native_ui_utf8_editor_paste_delete_and_validation_are_atomic() {
     assert!(dialog.error.is_some());
     assert_eq!(before, read.states);
 }
+
+#[tokio::test]
+async fn native_ui_paste_warns_before_submit_and_omits_partial_graphemes() {
+    let (mut read, _tx) = reader();
+    small(
+        &mut read,
+        json!([{"id":"field","kind":"input","bind":"query","props":{"label":"Query"}}]),
+        json!({"query":{"kind":"text","initial":""}}),
+        "field",
+    );
+    for (remaining, grapheme) in [(1, "e\u{301}"), (2, "👩‍💻")] {
+        let mut dialog = InlineUiDialog {
+            reference: fixture().reference,
+            ..Default::default()
+        };
+        press(&mut dialog, &mut read, "field", None, KeyCode::Enter);
+        let prefix = "a".repeat(6_000 - remaining);
+        native::paste_editor(&mut dialog, &prefix);
+        assert!(!dialog.paste_truncated);
+        native::paste_editor(&mut dialog, grapheme);
+        assert_eq!(dialog.editing.as_deref(), Some(prefix.as_str()));
+        assert_eq!(dialog.edit_cursor, Some(prefix.len()));
+        assert!(read.states.is_empty());
+
+        let terminal = draw(&read, &dialog, 54, 7);
+        let text = terminal_text(&terminal);
+        assert!(text.contains("Paste truncated"), "{text}");
+        let buffer = terminal.backend().buffer();
+        assert!(buffer.content.iter().any(|cell| {
+            cell.symbol() == "P" && cell.fg == agena_tui_components::theme::warning_color()
+        }));
+
+        native::handle_modal_key(
+            &mut dialog,
+            &mut read,
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+            &agena_tui::i18n::I18n::english(),
+        );
+        assert_eq!(dialog.editing.as_deref(), Some(""));
+        assert!(!terminal_text(&draw(&read, &dialog, 54, 7)).contains("Paste truncated"));
+    }
+}
+
 #[tokio::test]
 async fn native_ui_live_shrink_clamps_focused_surface_scroll() {
     let (mut read, _tx) = reader();

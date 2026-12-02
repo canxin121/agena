@@ -1,43 +1,3 @@
-pub(crate) fn highlight_search_line(
-    text: &str,
-    base_style: Style,
-    query: &str,
-    active_match: bool,
-    has_match: bool,
-) -> Line<'static> {
-    let line_style = base_style;
-    if !has_match || query.trim().is_empty() {
-        return Line::from(Span::styled(text.to_string(), line_style));
-    }
-    let ranges = find_search_ranges(text, query);
-    if ranges.is_empty() {
-        return Line::from(Span::styled(text.to_string(), line_style));
-    }
-    let mut spans = Vec::new();
-    let mut cursor = 0;
-    for range in ranges {
-        if cursor < range.start {
-            spans.push(Span::styled(
-                text[cursor..range.start].to_string(),
-                line_style,
-            ));
-        }
-        let match_style = if active_match {
-            line_style.patch(agena_tui_components::theme::selection_style())
-        } else {
-            line_style
-                .fg(agena_tui_components::theme::accent_color())
-                .add_modifier(Modifier::UNDERLINED)
-        };
-        spans.push(Span::styled(text[range.clone()].to_string(), match_style));
-        cursor = range.end;
-    }
-    if cursor < text.len() {
-        spans.push(Span::styled(text[cursor..].to_string(), line_style));
-    }
-    Line::from(spans)
-}
-
 pub(crate) fn highlight_search_line_with_rich(
     rich_line: Option<&Line<'static>>,
     text: &str,
@@ -46,72 +6,49 @@ pub(crate) fn highlight_search_line_with_rich(
     active_match: bool,
     has_match: bool,
 ) -> Line<'static> {
+    let mut line = rich_line
+        .cloned()
+        .unwrap_or_else(|| Line::from(Span::styled(text.to_owned(), base_style)));
     if !has_match || query.trim().is_empty() {
-        return rich_line
-            .cloned()
-            .unwrap_or_else(|| Line::from(Span::styled(text.to_string(), base_style)));
+        return line;
     }
-    let Some(rich_line) = rich_line else {
-        return highlight_search_line(text, base_style, query, active_match, has_match);
-    };
-    let ranges = find_search_ranges(text, query);
-    if ranges.is_empty() {
-        return rich_line.clone();
+    let text = spans_plain_text(&line.spans);
+    let mut ranges = find_search_ranges(&text, query).into_iter().peekable();
+    if ranges.peek().is_none() {
+        return line;
     }
 
+    let highlight = if active_match {
+        agena_tui_components::theme::selection_style()
+    } else {
+        Style::default()
+            .fg(agena_tui_components::theme::accent_color())
+            .add_modifier(Modifier::UNDERLINED)
+    };
     let mut spans = Vec::new();
-    let mut offset = 0_usize;
-    let mut first_range = 0usize;
-    for span in &rich_line.spans {
-        let span_text = span.content.as_ref();
-        let span_start = offset;
-        let span_end = span_start.saturating_add(span_text.len());
-        let mut cursor: usize = span_start;
-        while ranges
-            .get(first_range)
-            .is_some_and(|range| range.end <= span_start)
-        {
-            first_range += 1;
+    let mut previous_span = None;
+    for grapheme in styled_graphemes(&text, &line.spans) {
+        let start = grapheme.offset;
+        while ranges.peek().is_some_and(|range| range.end <= start) {
+            ranges.next();
         }
-        for range in ranges[first_range..]
-            .iter()
-            .take_while(|range| range.start < span_end)
-        {
-            let match_start = range.start.max(span_start);
-            let match_end = range.end.min(span_end);
-            if match_start > cursor
-                && let Some(slice) = span_text
-                    .get(cursor.saturating_sub(span_start)..match_start.saturating_sub(span_start))
-            {
-                spans.push(Span::styled(slice.to_string(), span.style));
-            }
-            if match_start < match_end
-                && let Some(slice) = span_text.get(
-                    match_start.saturating_sub(span_start)..match_end.saturating_sub(span_start),
-                )
-            {
-                let match_style = if active_match {
-                    span.style
-                        .patch(agena_tui_components::theme::selection_style())
-                } else {
-                    span.style
-                        .fg(agena_tui_components::theme::accent_color())
-                        .add_modifier(Modifier::UNDERLINED)
-                };
-                spans.push(Span::styled(slice.to_string(), match_style));
-            }
-            cursor = cursor.max(match_end);
+        let matched = ranges
+            .peek()
+            .is_some_and(|range| range.start < start + grapheme.text.len());
+        let style = if matched {
+            grapheme.style.patch(highlight)
+        } else {
+            grapheme.style
+        };
+        if previous_span == Some(grapheme.span_index) {
+            push_styled_text(&mut spans, grapheme.text, style);
+        } else {
+            spans.push(Span::styled(grapheme.text.to_owned(), style));
         }
-        if cursor < span_end
-            && let Some(slice) = span_text.get(cursor.saturating_sub(span_start)..)
-        {
-            spans.push(Span::styled(slice.to_string(), span.style));
-        }
-        offset = span_end;
+        previous_span = Some(grapheme.span_index);
     }
-    let mut highlighted = Line::from(spans);
-    highlighted.style = rich_line.style;
-    highlighted
+    line.spans = spans;
+    line
 }
 
 impl App {
@@ -383,11 +320,11 @@ impl App {
                 })
                 .collect::<Vec<_>>()
         };
-        let title = sanitize_display_text(self.transcript_surface_title());
+        let title = self.transcript_surface_title();
         let subtitle = self
             .transcript_surface_subtitle()
             .map(|path| sanitize_display_text(path.as_str()));
-        let right = sanitize_display_text(self.transcript_surface_top_right().join("  ·  "));
+        let right = self.transcript_surface_top_right().join("  ·  ");
         let footer = if layout.footer.height > 0 {
             let footer_lines = self.transcript_footer_lines(layout.footer.width);
             (!footer_lines.is_empty()).then(|| Text::from(footer_lines))
@@ -422,7 +359,7 @@ impl App {
             } else if let Some(error) = &self.transcript.transcript_older_error {
                 self.i18n.text_args(
                     "transcript-history-error",
-                    &agena_tui::fl_args!("error" => agena_tui::sanitize_picker_text(error)),
+                    &agena_tui::fl_args!("error" => crate::sanitize_terminal_text(error)),
                 )
             } else if self.transcript.transcript_has_more {
                 self.i18n.text("transcript-history-more")
@@ -500,7 +437,7 @@ impl App {
 
     pub(crate) fn transcript_surface_title(&self) -> String {
         let title = if let Some(profile) = self.current_bot_profile() {
-            agena_tui::sanitize_picker_text(&profile.name)
+            crate::sanitize_terminal_text(&profile.name)
         } else {
             ui_text::transcript_header_title(
                 &self.i18n,
@@ -1045,10 +982,9 @@ impl App {
         let layout = self.surface_layout;
         match kind {
             crate::SurfaceSelectionKind::HeaderTitle => {
-                let title = sanitize_display_text(self.transcript_surface_title());
-                let right =
-                    sanitize_display_text(self.transcript_surface_top_right().join("  ·  "));
-                vec![header_row_display_line(layout.header_title, title, right)]
+                let title = self.transcript_surface_title();
+                let right = self.transcript_surface_top_right().join("  ·  ");
+                vec![header_row_display_line(layout.header_title, &title, &right)]
             }
             crate::SurfaceSelectionKind::HeaderSubtitle => {
                 let text = self
@@ -1273,44 +1209,9 @@ fn transcript_visible_range(
     start..start.saturating_add(viewport_height).min(line_count)
 }
 
-/// Reconstruct the visible header row exactly as `render_header_row` lays it
-/// out: the title (truncated to the left budget) followed by the right-side
-/// text right-aligned in its reserved column. Used both to copy mouse
-/// selections and to render their highlight.
-fn header_row_display_line(area: Rect, left: String, right: String) -> crate::SurfaceDisplayLine {
-    let text = if right.trim().is_empty() {
-        agena_tui_components::text::truncate_display_text(left.as_str(), area.width as usize)
-    } else {
-        let max_right_width = if area.width < 52 {
-            area.width.saturating_div(2).max(8)
-        } else {
-            area.width.saturating_mul(2).saturating_div(5).max(16)
-        };
-        let truncated_right = agena_tui_components::text::truncate_display_text(
-            right.as_str(),
-            max_right_width as usize,
-        );
-        let right_width = UnicodeWidthStr::width(truncated_right.as_str()).saturating_add(1) as u16;
-        let left_budget = area
-            .width
-            .saturating_sub(right_width)
-            .saturating_sub(1)
-            .max(1);
-        let truncated_left =
-            agena_tui_components::text::truncate_display_text(left.as_str(), left_budget as usize);
-        let left_text_width = UnicodeWidthStr::width(truncated_left.as_str()) as u16;
-        let right_text_width = UnicodeWidthStr::width(truncated_right.as_str()) as u16;
-        let gap = area
-            .width
-            .saturating_sub(left_text_width)
-            .saturating_sub(right_text_width);
-        format!(
-            "{truncated_left}{}{truncated_right}",
-            " ".repeat(gap as usize)
-        )
-    };
+fn header_row_display_line(area: Rect, left: &str, right: &str) -> crate::SurfaceDisplayLine {
     crate::SurfaceDisplayLine {
-        text,
+        text: layout_header_row(left, right, area.width).display_text(),
         row: area.y,
         column: area.x,
     }
@@ -1373,7 +1274,8 @@ mod search_highlight_tests {
                 .contains(Modifier::ITALIC | Modifier::UNDERLINED)
         );
         assert_eq!(
-            highlight_search_line(text, Style::default(), "k", false, true).to_string(),
+            highlight_search_line_with_rich(None, text, Style::default(), "k", false, true)
+                .to_string(),
             text
         );
     }
@@ -1393,11 +1295,73 @@ mod search_highlight_tests {
                 .all(|span| span.style.add_modifier.contains(Modifier::UNDERLINED))
         );
     }
+
+    #[test]
+    fn search_highlight_keeps_a_grapheme_joined_across_match_and_style_boundaries() {
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        let line = Line::from(vec![Span::styled("👩", bold), Span::raw("‍💻!")]).right_aligned();
+        let highlighted = highlight_search_line_with_rich(
+            Some(&line),
+            "👩‍💻!",
+            Style::default(),
+            "💻",
+            false,
+            true,
+        );
+        assert_eq!(highlighted.alignment, line.alignment);
+        assert_eq!(highlighted.spans[0].content, "👩‍💻");
+        assert!(
+            highlighted.spans[0]
+                .style
+                .add_modifier
+                .contains(Modifier::BOLD | Modifier::UNDERLINED)
+        );
+        assert_eq!(highlighted.spans[1], Span::raw("!"));
+    }
 }
 use crate::NoticeSeverity;
 use crate::ui_text;
 use crate::{current_spinner_millis, refresh_spinner_line, spinner_frame};
 use agena_tui::main_focus::Focus;
-use agena_tui_components::text::{line_plain_text, truncate_display_text_middle};
+use agena_tui_components::text::{
+    layout_header_row, line_plain_text, push_styled_text, spans_plain_text, styled_graphemes,
+    truncate_display_text_middle,
+};
 use ratatui::widgets::{Scrollbar, ScrollbarOrientation, ScrollbarState};
 use unicode_width::UnicodeWidthStr;
+
+#[cfg(test)]
+mod header_selection_tests {
+    use super::*;
+    use crate::{
+        SurfaceSelection, SurfaceSelectionKind, surface_selection_ranges, surface_selection_text,
+    };
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn header_selection_copies_and_highlights_the_same_wide_glyph_at_an_inset() {
+        let area = Rect::new(4, 0, 7, 1);
+        let line = header_row_display_line(area, "a", "界x");
+        let selection = SurfaceSelection {
+            kind: SurfaceSelectionKind::HeaderTitle,
+            anchor: (9, 0),
+            head: (10, 0),
+        };
+        assert_eq!(
+            surface_selection_text(std::slice::from_ref(&line), &selection),
+            "界"
+        );
+        let ranges = surface_selection_ranges(std::slice::from_ref(&line), &selection);
+        let highlighted =
+            crate::apply_cell_range_highlight(Line::raw(line.text), ranges[0].clone());
+        let mut terminal = Terminal::new(TestBackend::new(area.right(), 1)).unwrap();
+        terminal
+            .draw(|frame| frame.render_widget(Paragraph::new(highlighted), area))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(8, 0)].symbol(), "界");
+        assert!(buffer[(8, 0)].modifier.contains(Modifier::REVERSED));
+        assert_eq!(buffer[(10, 0)].symbol(), "x");
+        assert!(!buffer[(10, 0)].modifier.contains(Modifier::REVERSED));
+    }
+}

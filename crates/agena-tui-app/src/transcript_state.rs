@@ -1,5 +1,7 @@
 use std::time::Instant;
 
+use agena_tui_components::text::grapheme_display_width;
+
 mod action_cursor;
 #[cfg(test)]
 mod tests;
@@ -2087,7 +2089,7 @@ impl TranscriptState {
                             Some(self.i18n.text("transcript-fold-loading"))
                         } else {
                             self.transcript_fold_errors.iter().find(|(id, _)| owns_run(id)).map(|(_, error)| self.i18n.text_args(
-                            "transcript-fold-error", &agena_tui::fl_args!("error" => agena_tui::sanitize_picker_text(error)),
+                            "transcript-fold-error", &agena_tui::fl_args!("error" => crate::sanitize_terminal_text(error)),
                         ))
                         };
                         if let Some(label) = label
@@ -4235,7 +4237,7 @@ fn push_transcript_cursor_graphemes(
     mut column: usize,
 ) {
     for grapheme in text.graphemes(true) {
-        let width = UnicodeWidthStr::width(grapheme);
+        let width = grapheme_display_width(grapheme);
         let start = column;
         column = column.saturating_add(width);
         if width > 0 {

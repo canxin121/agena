@@ -22,7 +22,7 @@ pub(crate) fn push_label_value(
     style: Style,
     width: u16,
 ) {
-    let continuation = " ".repeat(UnicodeWidthStr::width(label));
+    let continuation = " ".repeat(display_width(label));
     push_wrapped_line(out, label, continuation.as_str(), value, style, width);
 }
 
@@ -63,7 +63,7 @@ pub(crate) fn push_single_line(
     width: u16,
 ) {
     let available_width = width.max(1) as usize;
-    let prefix_width = UnicodeWidthStr::width(prefix);
+    let prefix_width = display_width(prefix);
     if prefix_width >= available_width {
         out.push(
             RenderedLine::plain(truncate_display_width(prefix, available_width), style)
@@ -220,7 +220,7 @@ fn push_activity_headline_content(
     let disclosure = if toggleable && expanded { "▾" } else { "▸" };
     let icon = activity_status_icon(status);
     let chrome = format!("{disclosure} {icon} ");
-    let content_width = usize::from(width).saturating_sub(UnicodeWidthStr::width(chrome.as_str()));
+    let content_width = usize::from(width).saturating_sub(display_width(&chrome));
     let summary_style = Style::default().fg(agena_tui_components::theme::muted_color());
     let summary = match summary {
         ActivitySummary::Markdown(summary) => {
@@ -249,9 +249,7 @@ fn push_activity_headline_content(
     let mut content_spans = vec![Span::styled(title.clone(), title_style)];
     if !bounded_summary.is_empty() {
         content_spans.push(Span::styled(" · ", summary_style));
-        content_spans.extend(
-            truncate_rich_line(summary, UnicodeWidthStr::width(bounded_summary.as_str())).spans,
-        );
+        content_spans.extend(truncate_rich_line(summary, display_width(&bounded_summary)).spans);
     }
     let mut spans = vec![
         Span::styled(
@@ -270,10 +268,10 @@ fn push_activity_headline_content(
         .map(|span| span.content.as_ref())
         .collect::<String>();
     let copy_text = visible.strip_prefix(&chrome).unwrap_or_default().to_owned();
-    out.push(RenderedLine::rich(line).with_copy_projection(
-        copy_text,
-        UnicodeWidthStr::width(chrome.as_str()).min(usize::from(width)),
-    ));
+    out.push(
+        RenderedLine::rich(line)
+            .with_copy_projection(copy_text, display_width(&chrome).min(usize::from(width))),
+    );
 }
 
 pub(crate) const fn transcript_spinner_placeholder() -> &'static str {
@@ -330,41 +328,32 @@ pub(crate) fn bounded_title_summary_parts(
         return (String::new(), String::new());
     }
     if title.is_empty() {
-        return (truncate_with_ellipsis(&summary, max_width), String::new());
+        return (
+            truncate_display_text_ellipsis(&summary, max_width),
+            String::new(),
+        );
     }
-    let separator_width = UnicodeWidthStr::width(SEPARATOR);
+    let separator_width = display_width(SEPARATOR);
     if summary.is_empty()
         || normalized_tool_text(&title) == normalized_tool_text(&summary)
         || max_width < MIN_TITLE_WIDTH + separator_width + MIN_SUMMARY_WIDTH
     {
-        return (truncate_with_ellipsis(&title, max_width), String::new());
+        return (
+            truncate_display_text_ellipsis(&title, max_width),
+            String::new(),
+        );
     }
     // Reserve useful subject text even when the title contains a long path or
     // command. Both pieces stay on one physical line at every disclosure state.
     let reserved_summary =
-        UnicodeWidthStr::width(summary.as_str()).min((max_width / 3).clamp(MIN_SUMMARY_WIDTH, 32));
-    let title = truncate_with_ellipsis(&title, max_width - separator_width - reserved_summary);
-    let summary_width = max_width - UnicodeWidthStr::width(title.as_str()) - separator_width;
+        display_width(&summary).min((max_width / 3).clamp(MIN_SUMMARY_WIDTH, 32));
+    let title =
+        truncate_display_text_ellipsis(&title, max_width - separator_width - reserved_summary);
+    let summary_width = max_width - display_width(&title) - separator_width;
     (
         title,
-        truncate_with_ellipsis(summary.as_str(), summary_width),
+        truncate_display_text_ellipsis(summary.as_str(), summary_width),
     )
-}
-
-fn truncate_with_ellipsis(value: &str, max_width: usize) -> String {
-    if UnicodeWidthStr::width(value) <= max_width {
-        return value.to_string();
-    }
-    if max_width == 0 {
-        return String::new();
-    }
-    if max_width == 1 {
-        return "…".to_string();
-    }
-    let mut bounded = agena_tui_components::text::clip_display_width(value, max_width - 1);
-    bounded.truncate(bounded.trim_end().len());
-    bounded.push('…');
-    bounded
 }
 
 /// Return the execution-tool name plus its arguments, unwrapping `tools.call` so a
@@ -418,11 +407,12 @@ pub(crate) fn concise_text(text: &str, max_width: usize) -> String {
 
 use super::transcript_ast::markdown_inline_line;
 use super::{
-    Color, I18n, Line, Modifier, RenderedLine, Span, Style, UnicodeWidthStr, normalized_tool_text,
+    Color, I18n, Line, Modifier, RenderedLine, Span, Style, normalized_tool_text,
     push_markdown_document, push_multiline, push_wrapped_line, sanitize_terminal_text,
     tool_api_display_name, tool_output_preview, truncate_display_width,
 };
 use crate::{PartExecutionStatusResource, truncate_rich_line};
+use agena_tui_components::text::{display_width, truncate_display_text_ellipsis};
 
 #[cfg(test)]
 mod terminal_title_tests {

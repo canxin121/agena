@@ -1,5 +1,8 @@
 use super::*;
 use agena_tui::i18n::I18n;
+use agena_tui_components::text::{
+    display_width, line_plain_text, spans_plain_text, truncate_line_display_width,
+};
 
 use crate::ui_text;
 
@@ -746,10 +749,7 @@ fn append_bottom_aligned_rich(
 }
 
 fn rich_spans_width(spans: &[Span<'_>]) -> usize {
-    spans
-        .iter()
-        .map(|span| UnicodeWidthStr::width(span.content.as_ref()))
-        .sum()
+    display_width(&spans_plain_text(spans))
 }
 
 fn append_rich_inline_atoms(
@@ -1395,14 +1395,14 @@ fn render_rich_table_row(
                 .and_then(|lines| lines.get(line_index))
                 .cloned()
                 .unwrap_or_default();
-            let copy_text = content_line
-                .spans
-                .iter()
-                .map(|span| span.content.as_ref())
-                .collect::<String>();
+            // Wrapping can leave a single wide grapheme in a narrower cell.
+            // Use the visible replacement for both padding and pointer copy.
+            let (content_line, _) =
+                truncate_line_display_width(content_line, *cell_width, Some("…"));
+            let copy_text = line_plain_text(&content_line);
+            let content_width = display_width(&copy_text);
             copy_cells.push(copy_text.clone());
             let mut content = content_line.spans;
-            let content_width = rich_spans_width(&content).min(*cell_width);
             let padding = cell_width.saturating_sub(content_width);
             let alignment = alignments
                 .get(column)
@@ -1439,7 +1439,7 @@ fn render_rich_table_row(
             spans.push(Span::styled("│", border_style));
         }
         let line = Line::from(spans);
-        if UnicodeWidthStr::width(line.to_string().as_str()) <= usize::from(width) {
+        if display_width(&line_plain_text(&line)) <= usize::from(width) {
             out.push(
                 RenderedLine::rich(line)
                     .with_copy_projection(

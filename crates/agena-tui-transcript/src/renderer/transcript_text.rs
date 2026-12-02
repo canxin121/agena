@@ -11,6 +11,9 @@ use super::{
 use crate::ui_text;
 use crate::{ToolCallView, TranscriptEntryPart, TranscriptPartContent};
 use agena_domain::ViewBlock;
+use agena_tui_components::text::{
+    grapheme_display_width, push_styled_text, spans_plain_text, styled_graphemes,
+};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub(crate) fn transcript_message_parts<'a>(
@@ -914,30 +917,20 @@ pub(crate) fn syntax_highlight_lines(
 
 fn wrap_styled_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Vec<Span<'static>>> {
     let width = width.max(1);
-    let mut rows = vec![Vec::new()];
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
     let mut row_width = 0_usize;
-    for span in spans {
-        let mut chunk = String::new();
-        for grapheme in span.content.graphemes(true) {
-            let grapheme_width = UnicodeWidthStr::width(grapheme);
-            if row_width > 0 && row_width.saturating_add(grapheme_width) > width {
-                if !chunk.is_empty() {
-                    rows.last_mut()
-                        .expect("styled rows are never empty")
-                        .push(Span::styled(std::mem::take(&mut chunk), span.style));
-                }
-                rows.push(Vec::new());
-                row_width = 0;
-            }
-            chunk.push_str(grapheme);
-            row_width = row_width.saturating_add(grapheme_width);
+    let text = spans_plain_text(&spans);
+    for grapheme in styled_graphemes(&text, &spans) {
+        let grapheme_width = grapheme_display_width(grapheme.text);
+        if row_width > 0 && row_width.saturating_add(grapheme_width) > width {
+            rows.push(std::mem::take(&mut row));
+            row_width = 0;
         }
-        if !chunk.is_empty() {
-            rows.last_mut()
-                .expect("styled rows are never empty")
-                .push(Span::styled(chunk, span.style));
-        }
+        push_styled_text(&mut row, grapheme.text, grapheme.style);
+        row_width = row_width.saturating_add(grapheme_width);
     }
+    rows.push(row);
     rows
 }
 
@@ -964,7 +957,7 @@ pub(crate) fn wrap_display_text(text: &str, width: usize) -> Vec<String> {
     let mut line = String::new();
     let mut line_width = 0_usize;
     for grapheme in text.graphemes(true) {
-        let grapheme_width = UnicodeWidthStr::width(grapheme);
+        let grapheme_width = grapheme_display_width(grapheme);
         if !line.is_empty() && line_width.saturating_add(grapheme_width) > width {
             lines.push(std::mem::take(&mut line));
             line_width = 0;

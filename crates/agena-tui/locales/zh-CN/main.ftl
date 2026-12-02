@@ -2759,6 +2759,7 @@ inline-ui-controls = 操作控件
 inline-ui-loading = 正在读取实时界面…
 inline-ui-no-content = 当前没有可操作的富内容。请先打开含 inline-ui 引用的回复。
 inline-ui-invalid-number = 请输入控件范围内的有效数字。
+inline-ui-paste-truncated = 粘贴内容已按 {$limit} 个字符的上限截断。
 inline-ui-copied = 已复制当前界面摘要。
 inline-ui-edit = 编辑
 inline-ui-keys = Tab/Shift+Tab 切换控件 · ←/→ 调整 · 空格 勾选 · Enter 操作/编辑 · PgUp/PgDn 滚动 · Esc 关闭

@@ -3059,6 +3059,7 @@ inline-ui-controls = 操作
 inline-ui-loading = UIを読み込み中…
 inline-ui-no-content = 先に inline-ui を含む回答を開いてください。
 inline-ui-invalid-number = 範囲内の有効な数値を入力してください。
+inline-ui-paste-truncated = 貼り付けたテキストは {$limit} 文字の上限で切り詰められました。
 inline-ui-copied = 現在の要約をコピーしました。
 inline-ui-edit = 編集
 inline-ui-keys = Tab: 移動 · ←/→: 調整 · Space: 切替 · Enter: 操作/編集 · PgUp/PgDn: スクロール · Esc: 閉じる

@@ -3205,6 +3205,7 @@ inline-ui-controls = Steuerelemente
 inline-ui-loading = Oberfläche wird geladen…
 inline-ui-no-content = Zuerst eine Antwort mit inline-ui-Referenz öffnen.
 inline-ui-invalid-number = Eine gültige Zahl im zulässigen Bereich eingeben.
+inline-ui-paste-truncated = Eingefügter Text wurde auf höchstens {$limit} Zeichen gekürzt.
 inline-ui-copied = Aktuelle Zusammenfassung kopiert.
 inline-ui-edit = Bearbeiten
 inline-ui-keys = Tab: Fokus · ←/→: ändern · Leertaste: umschalten · Enter: ausführen/bearbeiten · PgUp/PgDn: blättern · Esc: schließen

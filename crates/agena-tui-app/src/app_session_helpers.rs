@@ -151,10 +151,8 @@ pub(crate) fn find_placeholder_occurrence(
     }
     None
 }
-use crate::{
-    Command, ComposerDraft, Duration, I18n, Range, Stdio, truncate_display_width, ui_text,
-};
-use agena_tui_session::session_helpers::next_grapheme_boundary;
+use crate::{Command, ComposerDraft, Duration, I18n, Range, Stdio, ui_text};
+use agena_tui_components::text::{next_grapheme_boundary, truncate_display_width};
 use anyhow::Context as _;
 use tokio::io::AsyncReadExt;
 

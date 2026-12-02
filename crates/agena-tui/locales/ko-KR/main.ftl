@@ -3055,6 +3055,7 @@ inline-ui-controls = 컨트롤
 inline-ui-loading = UI를 불러오는 중…
 inline-ui-no-content = 먼저 inline-ui 참조가 포함된 답변을 여세요.
 inline-ui-invalid-number = 범위 내의 유효한 숫자를 입력하세요.
+inline-ui-paste-truncated = 붙여넣은 텍스트가 {$limit}자 제한에 맞춰 잘렸습니다.
 inline-ui-copied = 현재 요약을 복사했습니다.
 inline-ui-edit = 편집
 inline-ui-keys = Tab 이동 · ←/→ 조절 · Space 전환 · Enter 실행/편집 · PgUp/PgDn 스크롤 · Esc 닫기

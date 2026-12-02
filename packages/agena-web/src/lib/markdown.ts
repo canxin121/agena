@@ -4,6 +4,15 @@ import katex from 'katex'
 
 import { highlightCodeToHtml } from '@/lib/highlight'
 import {
+  CODE_COLLAPSE_CHAR_LIMIT,
+  CODE_COLLAPSE_LINE_LIMIT,
+  CODE_PREVIEW_MAX_CHARS,
+  CODE_PREVIEW_MAX_LINES,
+  codeBlockPreview,
+  codeLineCount,
+  normalizeNewlines,
+} from '@/lib/textPreview'
+import {
   applyCjkFriendlyEmphasis,
   applyGfmAlerts,
   applyInlineDollarGuard,
@@ -34,19 +43,8 @@ export function renderMarkdownPlainText(content: string): string {
   return `<div class="whitespace-pre-wrap break-words">${escapeHtml(content)}</div>`
 }
 
-function normalizeNewlines(value: string): string {
-  return value.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
-}
-
-function countLines(code: string): number {
-  const normalized = normalizeNewlines(code)
-  if (!normalized) return 0
-  return normalized.split('\n').length
-}
-
-function isLargeBlock(code: string): boolean {
-  const normalized = normalizeNewlines(code)
-  return countLines(normalized) > 18 || normalized.length > 1400
+export function markdownCodePreview(code: string): string {
+  return codeBlockPreview(code, CODE_PREVIEW_MAX_LINES, CODE_PREVIEW_MAX_CHARS)
 }
 
 function inlineIcon(name: 'copy' | 'check' | 'chevronDown' | 'chevronUp'): string {
@@ -105,7 +103,7 @@ let currentLabels: MarkdownUiLabels = DEFAULT_LABELS
 
 function renderMermaidBlock(code: string): string {
   const normalized = normalizeNewlines(String(code ?? '')).trimEnd()
-  const lines = countLines(normalized)
+  const lines = codeLineCount(normalized)
   const large = lines > 24 || normalized.length > 1800
   const expanded = !large
 
@@ -155,10 +153,12 @@ function renderFencedCodeBlock(code: string, lang?: string): string {
   const langClass = safeLangClass(lang)
   const label = langClass || 'text'
   const normalized = normalizeNewlines(String(code ?? ''))
-  const lines = countLines(normalized)
-  const large = isLargeBlock(normalized)
+  const lines = codeLineCount(normalized)
+  const large = lines > CODE_COLLAPSE_LINE_LIMIT || normalized.length > CODE_COLLAPSE_CHAR_LIMIT
   const expanded = !large
-  const highlighted = highlightCodeToHtml(normalized, langClass)
+  const preview = large ? markdownCodePreview(normalized) : normalized
+  const highlighted = highlightCodeToHtml(preview, langClass)
+  const source = preview === normalized ? '' : `<template data-oc-code-source>${escapeHtml(normalized)}</template>`
   const classAttr = langClass ? `language-${langClass}` : ''
 
   const langEsc = escapeHtml(label)
@@ -183,7 +183,7 @@ function renderFencedCodeBlock(code: string, lang?: string): string {
     : ''
 
   return `
-<div class="not-prose oc-md-codeblock" data-oc-codeblock="1" data-oc-expanded="${expanded ? '1' : '0'}" data-oc-large="${large ? '1' : '0'}" data-oc-lang="${langEsc}" data-oc-lines="${linesEsc}">
+<div class="not-prose oc-md-codeblock" data-oc-codeblock="1" data-oc-expanded="${expanded ? '1' : '0'}" data-oc-large="${large ? '1' : '0'}" data-oc-lang="${langClass}" data-oc-lines="${linesEsc}">
   <div class="oc-md-codeblock__header part-toolbar">
     <span class="oc-md-codeblock__lang" title="${titleEsc}">${langEsc}</span>
     <div class="oc-md-codeblock__actions part-actionbar">
@@ -196,6 +196,7 @@ function renderFencedCodeBlock(code: string, lang?: string): string {
   </div>
   <div class="oc-md-codeblock__body">
     <pre class="oc-md-pre" tabindex="0" data-transcript-keyboard-owner="true"><code class="hljs ${classAttr}">${highlighted}</code></pre>
+    ${source}
     <div class="oc-md-codeblock__fade" aria-hidden="true"></div>
     ${moreBtn}
   </div>

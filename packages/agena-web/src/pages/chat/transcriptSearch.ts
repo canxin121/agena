@@ -19,30 +19,39 @@ function asciiCaseInsensitive(query: string): boolean {
   return /^[\x00-\x7F]*$/u.test(query)
 }
 
+function restoreSearchOffsets(text: string, ranges: TextRange[]): TextRange[] {
+  const starts: number[] = []
+  const ends: number[] = []
+  let offset = 0
+  for (const point of text) {
+    const end = offset + point.length
+    const lowerLength = point.toLowerCase().length
+    for (let index = 0; index < lowerLength; index++) {
+      starts.push(offset)
+      ends.push(end)
+    }
+    offset = end
+  }
+  return ranges.map(({ start, end }) => ({ start: starts[start]!, end: ends[end - 1]! }))
+}
+
 export function transcriptSearchRanges(text: string, query: string): TextRange[] {
   const needle = query.trim()
   if (!needle) return []
 
+  const insensitive = asciiCaseInsensitive(needle)
+  const haystack = insensitive ? text.toLowerCase() : text
+  const searched = insensitive ? needle.toLowerCase() : needle
   const ranges: TextRange[] = []
   let cursor = 0
-  if (asciiCaseInsensitive(needle)) {
-    const lowerText = text.toLocaleLowerCase()
-    const lowerNeedle = needle.toLocaleLowerCase()
-    while (cursor < lowerText.length) {
-      const found = lowerText.indexOf(lowerNeedle, cursor)
-      if (found < 0) break
-      ranges.push({ start: found, end: found + lowerNeedle.length })
-      cursor = found + Math.max(1, lowerNeedle.length)
-    }
-  } else {
-    while (cursor < text.length) {
-      const found = text.indexOf(needle, cursor)
-      if (found < 0) break
-      ranges.push({ start: found, end: found + needle.length })
-      cursor = found + Math.max(1, needle.length)
-    }
+  while (cursor < haystack.length) {
+    const found = haystack.indexOf(searched, cursor)
+    if (found < 0) break
+    cursor = found + searched.length
+    ranges.push({ start: found, end: cursor })
   }
-  return ranges
+  // Full lowercase can expand a single source code point (İ → i + combining dot).
+  return ranges.length && haystack.length !== text.length ? restoreSearchOffsets(text, ranges) : ranges
 }
 
 export function collectTranscriptSearchMatches(

@@ -632,6 +632,17 @@ describe('MCP Apps bridge', () => {
     expect(await mcpAppResourceDownload({ contents: [{ uri, text: 'linked file' }] }, uri)?.text()).toBe('linked file')
   })
 
+  test('download filename limits preserve complete UTF-8 code points', () => {
+    const uri = 'fixture://report/data.txt'
+    const prefix = 'é'.repeat(79)
+    expect(
+      mcpAppAction({
+        method: 'ui/download-file',
+        params: { contents: [{ type: 'resource_link', uri, name: prefix + '😀.txt' }] },
+      }),
+    ).toEqual({ kind: 'download', files: [{ filename: prefix, uri }] })
+  })
+
   test('negotiates exact origins, strict TLS subdomain wildcards, and browser device permissions', () => {
     const host = 'https://agena.example'
     const policy = mcpAppBrowserPolicy(

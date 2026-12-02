@@ -53,6 +53,7 @@ export function useGitStashOps(opts: {
   const stashViewOpen = ref(false)
   const stashViewTitle = ref('')
   const stashViewDiff = ref('')
+  const stashViewTruncated = ref(false)
   const stashViewLoading = ref(false)
   const stashViewError = ref<string | null>(null)
 
@@ -119,6 +120,7 @@ export function useGitStashOps(opts: {
     stashList.value = []
     stashViewOpen.value = false
     stashViewDiff.value = ''
+    stashViewTruncated.value = false
   }, { flush: 'sync' })
   watch(stashViewOpen, (open) => {
     if (!open) { viewController?.abort(); viewController = null; stashViewLoading.value = false; }
@@ -283,6 +285,7 @@ export function useGitStashOps(opts: {
     stashViewLoading.value = true
     stashViewError.value = null
     stashViewDiff.value = ''
+    stashViewTruncated.value = false
     try {
       const resp = await readJson<GitStashShowResponse>('stash/show', dir, { ref: r }, {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]),
@@ -290,6 +293,7 @@ export function useGitStashOps(opts: {
       if (viewController !== controller || controller.signal.aborted || !stashViewOpen.value) return
       stashViewTitle.value = (resp?.ref || r).trim() || r
       stashViewDiff.value = (resp?.diff || '').trimEnd()
+      stashViewTruncated.value = Boolean(resp?.truncated)
       if (!stashViewDiff.value) {
         stashViewError.value = i18n.global.t('git.ui.dialogs.stashDiff.empty')
       }
@@ -313,6 +317,7 @@ export function useGitStashOps(opts: {
     stashViewOpen,
     stashViewTitle,
     stashViewDiff,
+    stashViewTruncated,
     stashViewLoading,
     stashViewError,
     loadStash,

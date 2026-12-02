@@ -2,6 +2,14 @@ import { pluginWebMessages } from '../pluginWeb'
 
 export default {
   pluginWeb: pluginWebMessages['zh-CN'],
+  completeness: {
+    diffOriginal: '原始文件内容已截断。',
+    diffModified: '修改后的文件内容已截断。',
+    diffPatch: '差异补丁已截断。',
+    textWindow: '当前仅显示最近的文本。',
+    terminalHistory: '较早的终端输出已从回放记录中移除。',
+    browserTextInput: '只向浏览器发送了前 {limit} 个字符。',
+  },
   bot: {
     conversations: {
       openLocal: '打开本机会话',
@@ -2512,11 +2520,6 @@ export default {
             manual: '手动',
           },
         },
-        reasoningInvocation: {
-          types: {
-            thinking: '思考',
-          },
-        },
       },
       controls: {
         expandNextCount: '再加载 {count}个片段',
@@ -4000,6 +4003,9 @@ export default {
         showReplace: '显示替换',
         hideReplace: '隐藏替换',
         replacePlaceholder: '替换为',
+        replaceAll: '全部替换',
+        replaceShownFiles: '在所示文件中替换',
+        replaceShownFilesWarning: '搜索结果受限。替换将应用于所示文件中的所有匹配项。',
         matchCase: '区分大小写',
         matchWholeWord: '全词匹配',
         useRegex: '使用正则表达式',
@@ -4036,9 +4042,6 @@ export default {
         missingInCommit: '此提交中该文件不存在。',
         binaryUnavailable: '所选提交中该文件为二进制文件，无法进行文本对比。',
         noBlameData: '当前文件未返回 blame 数据，请尝试重新加载。',
-      },
-      info: {
-        truncated: '提交内容过大，已截断用于预览。',
       },
     },
     viewer: {
@@ -4150,6 +4153,7 @@ export default {
       saveCurrentFileBeforeReplaceAcrossFiles: '跨文件替换前请先保存当前文件',
       searchAgainBeforeReplace: '请重新搜索后再替换。',
       replaceAcrossFiles: {
+        shownFilesResult: '替换仅在所示文件中执行。{text}',
         partial: '已替换 {files} 个文件中的 {matches} 处匹配，在 {path} 停止：{error}',
         truncated: '部分文件未包含在本次替换中，请重新搜索并检查剩余匹配。',
         replacedMatch: '已替换 {count} 处匹配{suffix}',

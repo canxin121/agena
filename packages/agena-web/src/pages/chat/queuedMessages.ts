@@ -1,4 +1,5 @@
 import type { MessageLike } from '@/components/chat/messageList.types'
+import { truncateGraphemes } from '@/lib/textPreview'
 import type { QueuedMessage } from '@/stores/chat/api'
 import type { SessionState } from '@/types/chat'
 import { isQueuedUserMessage } from './conversationMessages'
@@ -17,17 +18,16 @@ function messagePreview(message: MessageLike | undefined): string {
   const content = record(message?.info.runContent)
   const body =
     typeof content.text === 'string' ? content.text : message?.parts.map((part) => part.text || '').join('') || ''
-  if (body.trim()) return body.replace(/\s+/g, ' ').trim().slice(0, 320)
+  if (body.trim()) return truncateGraphemes(body, 320, { normalizeWhitespace: true }).text
   const document = Array.isArray(content.document) ? content.document : []
-  return document
+  const labels = document
     .flatMap((node) => {
       const payload = record(record(record(node).activity).payload)
       const label = payload.name || payload.label || payload.text
       return typeof label === 'string' && label.trim() ? [label.trim()] : []
     })
     .join(' · ')
-    .replace(/\s+/g, ' ')
-    .slice(0, 320)
+  return truncateGraphemes(labels, 320, { normalizeWhitespace: true }).text
 }
 
 /** A display projection only. Delivery and removal remain backend operations. */

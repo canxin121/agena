@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { RiHistoryLine } from '@remixicon/vue'
 import { useI18n } from 'vue-i18n'
+import { truncateGraphemes } from '@/lib/textPreview'
 import ComposerPalette from './ComposerPalette.vue'
 
 defineProps<{
@@ -21,7 +22,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 function preview(text: string) {
-  return text.slice(0, 600).replace(/\s+/g, ' ').trim()
+  return truncateGraphemes(text, 600, { normalizeWhitespace: true }).text
 }
 </script>
 

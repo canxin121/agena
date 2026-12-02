@@ -2,6 +2,14 @@ import { pluginWebMessages } from '../pluginWeb'
 
 export default {
   pluginWeb: pluginWebMessages['hi-IN'],
+  completeness: {
+    diffOriginal: 'मूल फ़ाइल की सामग्री काट दी गई है।',
+    diffModified: 'बदली हुई फ़ाइल की सामग्री काट दी गई है।',
+    diffPatch: 'डिफ़ पैच काट दिया गया है।',
+    textWindow: 'केवल सबसे नया टेक्स्ट दिख रहा है।',
+    terminalHistory: 'पुराना टर्मिनल आउटपुट रीप्ले के इतिहास से हटा दिया गया है।',
+    browserTextInput: 'ब्राउज़र को केवल पहले {limit} वर्ण भेजे गए।',
+  },
   bot: {
     conversations: {
       openLocal: 'स्थानीय बातचीत खोलें',
@@ -904,6 +912,9 @@ export default {
         showReplace: 'बदलने के विकल्प दिखाएँ',
         hideReplace: 'बदलने के विकल्प छिपाएँ',
         replacePlaceholder: 'बदलें',
+        replaceAll: 'सभी बदलें',
+        replaceShownFiles: 'दिख रही फ़ाइलों में बदलें',
+        replaceShownFilesWarning: 'खोज के नतीजे सीमित हैं। दिख रही फ़ाइलों में सभी मिलान बदले जाएँगे।',
         matchCase: 'अक्षर-मामला मिलाएँ',
         matchWholeWord: 'पूरा शब्द मिलाएँ',
         useRegex: 'नियमित व्यंजक उपयोग करें',
@@ -933,7 +944,6 @@ export default {
         binaryUnavailable: 'चुने गए कमिट में यह फ़ाइल बाइनरी के रूप में है। टेक्स्ट तुलना उपलब्ध नहीं है।',
         noBlameData: 'मौजूदा फ़ाइल के लिए blame डेटा नहीं मिला। blame फिर से लोड करें।',
       },
-      info: { truncated: 'कमिट की सामग्री बड़ी है, इसलिए पूर्वावलोकन में काट दी गई है।' },
     },
     viewer: {
       title: { selectFile: 'फ़ाइल चुनें' },
@@ -1023,6 +1033,7 @@ export default {
       saveCurrentFileBeforeReplaceAcrossFiles: 'कई फ़ाइलों में बदलने से पहले मौजूदा फ़ाइल सहेजें',
       searchAgainBeforeReplace: 'बदलने से पहले खोज फिर चलाएँ।',
       replaceAcrossFiles: {
+        shownFilesResult: 'बदलाव केवल दिख रही फ़ाइलों तक सीमित था। {text}',
         partial: 'रुकने से पहले {files} फ़ाइलों में {matches} मिलान बदले गए; रुकने का स्थान {path}: {error}',
         truncated: 'कुछ फ़ाइलें इस बदलाव बैच में शामिल नहीं थीं। बाकी मिलानों की समीक्षा के लिए फिर खोजें।',
         replacedMatch: '{count} मिलान बदला{suffix}',
@@ -2890,7 +2901,6 @@ export default {
           types: { snapshot: 'स्नैपशॉट', patch: 'पैच', retry: 'पुनः प्रयास', compaction: 'संक्षेपण', meta: 'मेटा' },
           summary: { files: '{count} फ़ाइलें', attempt: 'प्रयास {count}', auto: 'स्वचालित', manual: 'मैन्युअल' },
         },
-        reasoningInvocation: { types: { thinking: 'विचार' } },
       },
       controls: {
         expandNextCount: '{count} और हिस्से लोड करें',

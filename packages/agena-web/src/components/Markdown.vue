@@ -5,7 +5,14 @@ import { onClickOutside } from '@vueuse/core'
 import { RiListUnordered } from '@remixicon/vue'
 import { useI18n } from 'vue-i18n'
 import { renderMermaid } from '@/lib/mermaidRenderer'
-import { renderMarkdown, renderMarkdownPlainText, type MarkdownUiLabels, type MarkdownReferences } from '@/lib/markdown'
+import {
+  markdownCodePreview,
+  renderMarkdown,
+  renderMarkdownPlainText,
+  type MarkdownUiLabels,
+  type MarkdownReferences,
+} from '@/lib/markdown'
+import { highlightCodeToHtml } from '@/lib/highlight'
 import { useNearViewport } from '@/composables/useNearViewport'
 import { createMarkdownStreamKey, releaseMarkdownStream, renderMarkdownAsync } from '@/lib/markdownAsync'
 import { useWorkspacePaneContext } from '@/app/workspace/workspacePaneContext'
@@ -917,8 +924,13 @@ async function handleRootClick(event: Event) {
   const block = btn.closest?.('[data-oc-codeblock], [data-oc-mermaidblock]') as HTMLElement | null
   if (!block) return
 
+  const source = block.querySelector<HTMLTemplateElement>('[data-oc-code-source]')?.content.textContent
+  const codeEl = block.querySelector<HTMLElement>('pre code')
   if (action === 'toggle') {
     const next = block.getAttribute('data-oc-expanded') === '1' ? '0' : '1'
+    if (source != null && codeEl) {
+      codeEl.innerHTML = highlightCodeToHtml(next === '1' ? source : markdownCodePreview(source), block.dataset.ocLang)
+    }
     if (next === '1' && btn.classList.contains('oc-md-codeblock__more')) {
       block
         .querySelector<HTMLElement>('.oc-md-codeblock__header [data-oc-code-action="toggle"]')
@@ -933,8 +945,7 @@ async function handleRootClick(event: Event) {
 
   if (action === 'copy') {
     const mermaidSrcEl = block.querySelector<HTMLElement>('[data-oc-mermaid-source]')
-    const codeEl = block.querySelector('pre code') as HTMLElement | null
-    const code = mermaidSrcEl?.textContent ?? codeEl?.textContent ?? ''
+    const code = mermaidSrcEl?.textContent ?? source ?? codeEl?.textContent ?? ''
     const ok = await copyTextToClipboard(code)
     if (!ok) {
       toasts.push('error', t('common.copyFailed'))

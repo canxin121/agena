@@ -7,6 +7,7 @@ import { useMonacoFindSession } from '@/components/editor/useMonacoFindSession'
 import { ensureMonacoReady } from '@/lib/monacoSetup'
 import { languageByPath } from '@/components/editor/languageByPath'
 import { VueMonacoEditor } from '@/lib/monaco-editor'
+import { truncateGraphemes } from '@/lib/textPreview'
 import { usePaneVisibility } from '@/composables/usePaneVisibility'
 import type * as Monaco from 'monaco-editor'
 
@@ -243,12 +244,7 @@ function updateCodeLens() {
 }
 
 function formatInlineText(text: string): string {
-  const cleaned = String(text || '')
-    .replace(/\s+/g, ' ')
-    .trim()
-  if (!cleaned) return ''
-  if (cleaned.length <= 80) return cleaned
-  return `${cleaned.slice(0, 77)}...`
+  return truncateGraphemes(text, 80, { marker: '...', normalizeWhitespace: true }).text
 }
 
 function normalizeInlineClassName(value?: string): string {

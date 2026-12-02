@@ -1,3 +1,4 @@
+import { truncateUtf8Bytes } from '@/lib/textPreview'
 import type { McpAppRequest, McpAppServerRequest, McpAppViewCall, McpAppViewPrompt } from './api'
 import { MAX_MCP_APP_MEDIA_BYTES, mcpAppMessageContent, type McpAppMessageContent } from './media'
 import { mcpAppResourceContents, mcpAppResourceUri, record } from './resources'
@@ -227,15 +228,11 @@ function downloadFilename(uri: URL, name?: unknown) {
       // Preserve a filename with malformed percent encoding as literal text.
     }
   }
-  return (
-    filename
-      .split(/[\\/]/)
-      .pop()
-      ?.replace(/[<>:"|?*\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '_')
-      .trim()
-      .slice(0, 160)
-      .replace(/^\.+|[. ]+$/g, '') || 'mcp-app-download'
-  )
+  const basename = (filename.split(/[\\/]/).at(-1) ?? '')
+    .replace(/[<>:"|?*\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '_')
+    .trim()
+  const clipped = truncateUtf8Bytes(basename, 160, { marker: '' }).text
+  return clipped.replace(/^\.+|[. ]+$/g, '') || 'mcp-app-download'
 }
 
 function downloadBlob(resource: Record<string, unknown>) {

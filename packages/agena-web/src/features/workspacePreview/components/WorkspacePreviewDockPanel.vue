@@ -36,6 +36,7 @@ import { isEmbeddedWorkspacePaneContext } from '@/app/windowScope'
 import { usePaneVisibility } from '@/composables/usePaneVisibility'
 import { useVisibleSubscription } from '@/composables/useVisibleSubscription'
 import { isImeComposing } from '@/lib/imeKeyboard'
+import { truncateGraphemes } from '@/lib/textPreview'
 import { installPreviewKeyboardBridge, keyboardViewportSize, type ViewportResizeAxis } from '../model/previewKeyboard'
 
 const { t } = useI18n()
@@ -869,11 +870,13 @@ function extractProxyErrorDetail(raw: string, contentType: string): string {
     }
   }
 
-  return body.replace(/\s+/g, ' ').slice(0, 180)
+  return body
 }
 
 function formatProxyHttpError(status: number, detail: string): string {
-  const cleanDetail = String(detail || '').trim() || String(t('workspaceDock.preview.states.proxyHttpErrorNoDetail'))
+  const cleanDetail =
+    truncateGraphemes(detail, 180, { normalizeWhitespace: true }).text ||
+    t('workspaceDock.preview.states.proxyHttpErrorNoDetail')
   return String(t('workspaceDock.preview.states.proxyHttpError', { status, detail: cleanDetail }))
 }
 

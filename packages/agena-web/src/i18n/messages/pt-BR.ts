@@ -2,6 +2,14 @@ import { pluginWebMessages } from '../pluginWeb'
 
 export default {
   pluginWeb: pluginWebMessages['pt-BR'],
+  completeness: {
+    diffOriginal: 'O conteúdo do arquivo original foi truncado.',
+    diffModified: 'O conteúdo do arquivo modificado foi truncado.',
+    diffPatch: 'O patch de diferenças foi truncado.',
+    textWindow: 'Apenas o texto mais recente é exibido.',
+    terminalHistory: 'A saída antiga do terminal foi removida do histórico de reprodução.',
+    browserTextInput: 'Apenas os primeiros {limit} caracteres foram enviados ao navegador.',
+  },
   bot: {
     conversations: {
       openLocal: 'Abrir conversa local',
@@ -1336,11 +1344,6 @@ export default {
             attempt: 'tentativa {count}',
             auto: 'automático',
             manual: 'manual',
-          },
-        },
-        reasoningInvocation: {
-          types: {
-            thinking: 'Raciocínio',
           },
         },
       },
@@ -3569,6 +3572,9 @@ export default {
         showReplace: 'Mostrar substituição',
         hideReplace: 'Ocultar substituição',
         replacePlaceholder: 'Substituir',
+        replaceAll: 'Substituir tudo',
+        replaceShownFiles: 'Substituir nos arquivos exibidos',
+        replaceShownFilesWarning: 'Os resultados da busca são limitados. A substituição se aplica a todas as ocorrências nos arquivos exibidos.',
         matchCase: 'Diferenciar maiúsculas de minúsculas',
         matchWholeWord: 'Corresponder à palavra inteira',
         useRegex: 'Usar expressão regular',
@@ -3607,9 +3613,6 @@ export default {
           'O commit selecionado armazena este arquivo como binário. A comparação de texto não está disponível.',
         noBlameData: 'Nenhum dado de blame foi retornado para o arquivo atual. Tente recarregar o blame.',
       },
-      info: {
-        truncated: 'O conteúdo do commit é grande e foi truncado para a pré-visualização.',
-      },
     },
     toasts: {
       refreshFileFailed: 'Falha ao atualizar o arquivo',
@@ -3623,6 +3626,7 @@ export default {
       saveCurrentFileBeforeReplaceAcrossFiles: 'Salve o arquivo atual antes de substituir em vários arquivos',
       searchAgainBeforeReplace: 'Execute a busca novamente antes de substituir.',
       replaceAcrossFiles: {
+        shownFilesResult: 'A substituição ficou restrita aos arquivos exibidos. {text}',
         partial: '{matches} correspondências substituídas em {files} arquivos antes de parar em {path}: {error}',
         truncated:
           'Alguns arquivos ficaram fora deste lote de substituição. Faça outra busca para revisar as correspondências restantes.',

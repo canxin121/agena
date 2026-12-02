@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import Dialog from '@/components/ui/Dialog.vue'
+import TruncatedNotice from '@/components/ui/TruncatedNotice.vue'
 import MonacoDiffEditor from '@/components/MonacoDiffEditor.vue'
 import { buildUnifiedMonacoDiffModel } from '@/features/git/diff/unifiedDiff'
 
@@ -12,6 +13,7 @@ const props = defineProps<{
   open: boolean
   title: string
   diff: string
+  truncated?: boolean
   loading: boolean
   error: string | null
 }>()
@@ -49,23 +51,26 @@ const stashModelId = computed(() => `git-stash:${stashDiffModel.value.path}`)
       >
         {{ error }}
       </div>
-      <div v-else-if="diff.trim()" class="h-[min(65dvh,44rem)] min-h-0">
-        <MonacoDiffEditor
-          :original-value="stashDiffModel.original"
-          :modified-value="stashDiffModel.modified"
-          :initial-top-line="stashDiffModel.initialTopLine"
-          :original-start-line="stashDiffModel.originalStartLine"
-          :modified-start-line="stashDiffModel.modifiedStartLine"
-          :original-line-numbers="stashDiffModel.originalLineNumbers"
-          :modified-line-numbers="stashDiffModel.modifiedLineNumbers"
-          :path="stashDiffModel.path"
-          :language-path="stashDiffModel.path"
-          :model-id="stashModelId"
-          :original-model-id="`${stashModelId}:base`"
-          :use-files-theme="true"
-          :read-only="true"
-          :wrap="false"
-        />
+      <div v-else-if="diff.trim()" class="space-y-2">
+        <TruncatedNotice v-if="truncated" :message="t('completeness.diffPatch')" />
+        <div class="h-[min(65dvh,44rem)] min-h-0">
+          <MonacoDiffEditor
+            :original-value="stashDiffModel.original"
+            :modified-value="stashDiffModel.modified"
+            :initial-top-line="stashDiffModel.initialTopLine"
+            :original-start-line="stashDiffModel.originalStartLine"
+            :modified-start-line="stashDiffModel.modifiedStartLine"
+            :original-line-numbers="stashDiffModel.originalLineNumbers"
+            :modified-line-numbers="stashDiffModel.modifiedLineNumbers"
+            :path="stashDiffModel.path"
+            :language-path="stashDiffModel.path"
+            :model-id="stashModelId"
+            :original-model-id="`${stashModelId}:base`"
+            :use-files-theme="true"
+            :read-only="true"
+            :wrap="false"
+          />
+        </div>
       </div>
       <div v-else class="text-xs text-muted-foreground">{{ t('git.ui.dialogs.stashDiff.empty') }}</div>
     </div>

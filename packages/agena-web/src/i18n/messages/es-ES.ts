@@ -2,6 +2,14 @@ import { pluginWebMessages } from '../pluginWeb'
 
 export default {
   pluginWeb: pluginWebMessages['es-ES'],
+  completeness: {
+    diffOriginal: 'El contenido del archivo original está truncado.',
+    diffModified: 'El contenido del archivo modificado está truncado.',
+    diffPatch: 'El parche de diferencias está truncado.',
+    textWindow: 'Solo se muestra el texto más reciente.',
+    terminalHistory: 'La salida anterior de la terminal se ha eliminado del historial de reproducción.',
+    browserTextInput: 'Solo se han enviado al navegador los primeros {limit} caracteres.',
+  },
   bot: {
     conversations: {
       openLocal: 'Abrir conversación local',
@@ -889,6 +897,9 @@ export default {
         showReplace: 'Mostrar reemplazo',
         hideReplace: 'Ocultar reemplazo',
         replacePlaceholder: 'Reemplazar',
+        replaceAll: 'Reemplazar todo',
+        replaceShownFiles: 'Reemplazar en los archivos mostrados',
+        replaceShownFilesWarning: 'Los resultados de la búsqueda son limitados. Se reemplazarán todas las coincidencias en los archivos mostrados.',
         matchCase: 'Distinguir mayúsculas y minúsculas',
         matchWholeWord: 'Buscar palabras completas',
         useRegex: 'Usar expresión regular',
@@ -926,9 +937,6 @@ export default {
         binaryUnavailable:
           'El commit seleccionado guarda este archivo como binario. La comparación de texto no está disponible.',
         noBlameData: 'No se recibieron datos de atribución para el archivo actual. Prueba a volver a cargarlos.',
-      },
-      info: {
-        truncated: 'El contenido del commit es grande y se ha truncado para la vista previa.',
       },
     },
     viewer: {
@@ -1041,6 +1049,7 @@ export default {
       saveCurrentFileBeforeReplaceAcrossFiles: 'Guarda el archivo actual antes de reemplazar en varios archivos',
       searchAgainBeforeReplace: 'Vuelve a ejecutar la búsqueda antes de reemplazar.',
       replaceAcrossFiles: {
+        shownFilesResult: 'El reemplazo se limitó a los archivos mostrados. {text}',
         partial: 'Se han reemplazado {matches} coincidencias en {files} archivos antes de detenerse en {path}: {error}',
         truncated:
           'Algunos archivos quedaron fuera de este lote de reemplazo. Vuelve a buscar para revisar las coincidencias restantes.',
@@ -2799,11 +2808,6 @@ export default {
             attempt: 'intento {count}',
             auto: 'automático',
             manual: 'manual',
-          },
-        },
-        reasoningInvocation: {
-          types: {
-            thinking: 'Razonamiento',
           },
         },
       },

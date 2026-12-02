@@ -47,6 +47,8 @@ export type FsContentSearchMatch = {
   endOffset: number
   before: string
   matched: string
+  matchedTruncated?: boolean
+  matchedDigest?: string
   after: string
 }
 
@@ -151,7 +153,8 @@ export async function replaceFileContent(input: {
     path: string
     startOffset: number
     endOffset: number
-    expected: string
+    expected?: string
+    expectedDigest?: string
     expectedRevision?: string
   }
 }): Promise<FsContentReplaceResponse> {

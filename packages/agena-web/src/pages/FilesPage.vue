@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { resourceDirectory } from '@/app/workspace/resourceDirectory'
@@ -14,6 +14,7 @@ import Input from '@/components/ui/Input.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import SegmentedButton from '@/components/ui/SegmentedButton.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
+import TruncatedNotice from '@/components/ui/TruncatedNotice.vue'
 
 import FileViewerPane from './files/components/FileViewerPane.vue'
 import FilesExplorerPane from './files/components/FilesExplorerPane.vue'
@@ -43,7 +44,7 @@ import type {
 import type {
   GitBlameLine,
   GitBlameResponse,
-  GitDiffMeta,
+  GitDiffResponse,
   GitCommitFileContentResponse,
   GitLogCommit,
   GitLogResponse,
@@ -98,7 +99,7 @@ import {
 import type { FsContentSearchFileResult, FsContentSearchMatch } from '@/features/files/api/filesApi'
 import {
   contentReplacementProgress,
-  contentSearchRevisions,
+  contentReplacementTargets,
   refreshContentReplacement,
 } from '@/features/files/contentReplacement'
 import { invalidateFileReadCache, readFileChunkCached } from '@/features/files/fileReadCache'
@@ -468,9 +469,9 @@ const gitInlineEnabled = ref(false)
 const gitDiffMode = ref<GitDiffMode>('working')
 const gitDiffLoading = ref(false)
 const gitDiffError = ref<string | null>(null)
-const gitDiffText = ref('')
-const gitDiffMeta = ref<GitDiffMeta | null>(null)
-const gitDiffKey = ref('')
+const gitDiff = shallowRef<GitDiffResponse | null>(null)
+let gitDiffKey = ''
+let gitDiffRequest = 0
 const gitPatchBusy = ref(false)
 
 const fileTimelineEnabled = ref(false)
@@ -483,14 +484,15 @@ const fileTimelineOffset = ref(0)
 const FILE_TIMELINE_PAGE_SIZE = 10
 
 type TimelineSide = 'left' | 'right'
+type TimelineCommitContent = Pick<GitCommitFileContentResponse, 'content' | 'truncated'>
 
 const fileTimelineLeftCommit = ref<GitLogCommit | null>(null)
-const fileTimelineLeftContent = ref('')
+const fileTimelineLeftContent = shallowRef<TimelineCommitContent | null>(null)
 const fileTimelineLeftLoading = ref(false)
 const fileTimelineLeftError = ref<string | null>(null)
 
 const fileTimelineRightCommit = ref<GitLogCommit | null>(null)
-const fileTimelineRightContent = ref('')
+const fileTimelineRightContent = shallowRef<TimelineCommitContent | null>(null)
 const fileTimelineRightLoading = ref(false)
 const fileTimelineRightError = ref<string | null>(null)
 
@@ -1639,12 +1641,12 @@ function resetFileTimelineState() {
   fileTimelineOffset.value = 0
 
   fileTimelineLeftCommit.value = null
-  fileTimelineLeftContent.value = ''
+  fileTimelineLeftContent.value = null
   fileTimelineLeftLoading.value = false
   fileTimelineLeftError.value = null
 
   fileTimelineRightCommit.value = null
-  fileTimelineRightContent.value = ''
+  fileTimelineRightContent.value = null
   fileTimelineRightLoading.value = false
   fileTimelineRightError.value = null
 }
@@ -1669,41 +1671,26 @@ function timelineContentCacheKey(commitHash: string): string {
 
 function applyTimelineCommitContent(side: TimelineSide, requestSeq: number, payload: GitCommitFileContentResponse) {
   if (isTimelineSideRequestStale(side, requestSeq)) return
-  const isLeft = side === 'left'
+  const content = side === 'left' ? fileTimelineLeftContent : fileTimelineRightContent
+  const error = side === 'left' ? fileTimelineLeftError : fileTimelineRightError
 
   if (!payload?.exists) {
-    if (isLeft) {
-      fileTimelineLeftContent.value = ''
-      fileTimelineLeftError.value = t('files.timeline.errors.missingInCommit')
-    } else {
-      fileTimelineRightContent.value = ''
-      fileTimelineRightError.value = t('files.timeline.errors.missingInCommit')
-    }
+    content.value = null
+    error.value = t('files.timeline.errors.missingInCommit')
     return
   }
 
   if (payload.binary) {
-    if (isLeft) {
-      fileTimelineLeftContent.value = ''
-      fileTimelineLeftError.value = t('files.timeline.errors.binaryUnavailable')
-    } else {
-      fileTimelineRightContent.value = ''
-      fileTimelineRightError.value = t('files.timeline.errors.binaryUnavailable')
-    }
+    content.value = null
+    error.value = t('files.timeline.errors.binaryUnavailable')
     return
   }
 
-  if (isLeft) {
-    fileTimelineLeftContent.value = typeof payload.content === 'string' ? payload.content : ''
-    fileTimelineLeftError.value = null
-  } else {
-    fileTimelineRightContent.value = typeof payload.content === 'string' ? payload.content : ''
-    fileTimelineRightError.value = null
+  content.value = {
+    content: typeof payload.content === 'string' ? payload.content : '',
+    truncated: payload.truncated === true,
   }
-
-  if (payload.truncated) {
-    toasts.push('info', t('files.timeline.info.truncated'))
-  }
+  error.value = null
 }
 
 async function selectFileTimelineCommit(side: TimelineSide, commit: GitLogCommit) {
@@ -1717,10 +1704,12 @@ async function selectFileTimelineCommit(side: TimelineSide, commit: GitLogCommit
 
   if (isLeft) {
     fileTimelineLeftCommit.value = commit
+    fileTimelineLeftContent.value = null
     fileTimelineLeftError.value = null
     fileTimelineLeftLoading.value = true
   } else {
     fileTimelineRightCommit.value = commit
+    fileTimelineRightContent.value = null
     fileTimelineRightError.value = null
     fileTimelineRightLoading.value = true
   }
@@ -1749,11 +1738,13 @@ async function selectFileTimelineCommit(side: TimelineSide, commit: GitLogCommit
       if (cacheKey) {
         inFlight = request
         fileTimelineContentInFlight.set(cacheKey, request)
-        void request.finally(() => {
-          if (fileTimelineContentInFlight.get(cacheKey) === request) {
-            fileTimelineContentInFlight.delete(cacheKey)
-          }
-        })
+        void request
+          .catch(() => {})
+          .finally(() => {
+            if (fileTimelineContentInFlight.get(cacheKey) === request) {
+              fileTimelineContentInFlight.delete(cacheKey)
+            }
+          })
       } else {
         inFlight = request
       }
@@ -1798,11 +1789,11 @@ async function loadFileTimeline(reset = false) {
     fileTimelineLeftRequestSeq += 1
     fileTimelineRightRequestSeq += 1
     fileTimelineLeftCommit.value = null
-    fileTimelineLeftContent.value = ''
+    fileTimelineLeftContent.value = null
     fileTimelineLeftLoading.value = false
     fileTimelineLeftError.value = null
     fileTimelineRightCommit.value = null
-    fileTimelineRightContent.value = ''
+    fileTimelineRightContent.value = null
     fileTimelineRightLoading.value = false
     fileTimelineRightError.value = null
   }
@@ -2308,11 +2299,11 @@ function reloadBlame() {
 }
 
 function clearGitDiff() {
-  gitDiffText.value = ''
-  gitDiffMeta.value = null
+  gitDiff.value = null
   gitDiffError.value = null
   gitDiffLoading.value = false
-  gitDiffKey.value = ''
+  gitDiffKey = ''
+  gitDiffRequest++
 }
 
 async function loadBlame(opts?: { force?: boolean }) {
@@ -2384,7 +2375,9 @@ async function loadGitDiff() {
   if (!rel) return
 
   const key = `${rootPath}::${rel}::${gitDiffMode.value}`
-  gitDiffKey.value = key
+  if (gitDiffKey !== key) gitDiff.value = null
+  gitDiffKey = key
+  const request = ++gitDiffRequest
 
   gitDiffLoading.value = true
   gitDiffError.value = null
@@ -2396,16 +2389,14 @@ async function loadGitDiff() {
       contextLines: 3,
       includeMeta: true,
     })
-    if (gitDiffKey.value !== key) return
-    gitDiffText.value = typeof resp?.diff === 'string' ? resp.diff : ''
-    gitDiffMeta.value = resp?.meta && typeof resp.meta === 'object' ? resp.meta : null
+    if (request !== gitDiffRequest) return
+    gitDiff.value = resp
   } catch (err) {
-    if (gitDiffKey.value !== key) return
-    gitDiffText.value = ''
-    gitDiffMeta.value = null
+    if (request !== gitDiffRequest) return
+    gitDiff.value = null
     gitDiffError.value = err instanceof Error ? err.message : String(err)
   } finally {
-    if (gitDiffKey.value === key) {
+    if (request === gitDiffRequest) {
       gitDiffLoading.value = false
     }
   }
@@ -2415,7 +2406,7 @@ async function applyGitPatch(patch: string, mode: GitPatchMode) {
   const rootPath = root.value
   const file = selectedFile.value
   if (!rootPath || !file || !patch.trim()) return
-  if (gitPatchBusy.value) return
+  if (gitPatchBusy.value || gitDiffLoading.value || gitDiff.value?.truncated) return
   if (dirty.value) {
     toasts.push('error', t('files.toasts.saveFileBeforeGitHunkActions'))
     return
@@ -2597,7 +2588,7 @@ async function replaceContentSearchMatch(file: FsContentSearchFileResult, match:
   const rootPath = root.value
   if (!rootPath || contentSearchReplacing.value || contentSearchLoading.value) return
   if (
-    !contentSearchRevisions([file]) ||
+    !contentReplacementTargets([file]) ||
     !contentSearchFiles.value.some((current) => current.path === file.path && current.revision === file.revision)
   ) {
     toasts.push('error', t('files.toasts.searchAgainBeforeReplace'))
@@ -2618,7 +2609,9 @@ async function replaceContentSearchMatch(file: FsContentSearchFileResult, match:
         path: file.path,
         startOffset: match.startOffset,
         endOffset: match.endOffset,
-        expected: match.matched,
+        ...(match.matchedTruncated && match.matchedDigest
+          ? { expectedDigest: match.matchedDigest }
+          : { expected: match.matched }),
         expectedRevision: file.revision,
       },
     })
@@ -2661,8 +2654,8 @@ async function replaceAllContentSearchMatches() {
   const q = contentSearchQuery.value.trim()
   if (!rootPath || !q || !contentSearchFiles.value.length || contentSearchReplacing.value || contentSearchLoading.value)
     return
-  const expectedRevisions = contentSearchRevisions(contentSearchFiles.value)
-  if (!expectedRevisions) {
+  const targets = contentReplacementTargets(contentSearchFiles.value)
+  if (!targets) {
     toasts.push('error', t('files.toasts.searchAgainBeforeReplace'))
     return
   }
@@ -2672,6 +2665,9 @@ async function replaceAllContentSearchMatches() {
   }
 
   const request = ++contentReplaceRequest
+  const limited = contentSearchTruncated.value
+  const scopeMessage = (text: string) =>
+    limited ? t('files.toasts.replaceAcrossFiles.shownFilesResult', { text }) : text
   contentSearchReplacing.value = true
   try {
     const resp = await replaceFileContent({
@@ -2683,8 +2679,7 @@ async function replaceAllContentSearchMatches() {
       isRegex: contentSearchRegex.value,
       caseSensitive: contentSearchCaseSensitive.value,
       wholeWord: contentSearchWholeWord.value,
-      paths: contentSearchFiles.value.map((file) => file.path),
-      expectedRevisions,
+      ...targets,
     })
 
     const replacements = Number(resp.replacementCount || 0)
@@ -2698,12 +2693,14 @@ async function replaceAllContentSearchMatches() {
           : ''
       toasts.push(
         'success',
-        replacements === 1
-          ? t('files.toasts.replaceAcrossFiles.replacedMatch', { count: replacements, suffix })
-          : t('files.toasts.replaceAcrossFiles.replacedMatches', { count: replacements, suffix }),
+        scopeMessage(
+          replacements === 1
+            ? t('files.toasts.replaceAcrossFiles.replacedMatch', { count: replacements, suffix })
+            : t('files.toasts.replaceAcrossFiles.replacedMatches', { count: replacements, suffix }),
+        ),
       )
     } else {
-      toasts.push('info', t('files.toasts.noMatchesReplaced'))
+      toasts.push('info', scopeMessage(t('files.toasts.noMatchesReplaced')))
     }
 
     if (resp.truncated) {
@@ -2718,14 +2715,16 @@ async function replaceAllContentSearchMatches() {
     const error = err instanceof Error ? err.message : String(err)
     toasts.push(
       'error',
-      progress
-        ? t('files.toasts.replaceAcrossFiles.partial', {
-            matches: progress.completed.replacementCount,
-            files: progress.completed.fileCount,
-            path: progress.failedPath,
-            error,
-          })
-        : error,
+      scopeMessage(
+        progress
+          ? t('files.toasts.replaceAcrossFiles.partial', {
+              matches: progress.completed.replacementCount,
+              files: progress.completed.fileCount,
+              path: progress.failedPath,
+              error,
+            })
+          : error,
+      ),
     )
     await refreshAfterContentReplacement(rootPath)
   } finally {
@@ -4576,11 +4575,11 @@ onMounted(async () => {
                               </div>
                             </div>
 
-                            <div v-if="contentSearchReplaceOpen" class="ml-[18px] flex items-center gap-1">
+                            <div v-if="contentSearchReplaceOpen" class="ml-[18px] flex flex-wrap items-center gap-1">
                               <Input
                                 v-model="contentSearchReplace"
                                 :placeholder="String(t('files.search.content.replacePlaceholder'))"
-                                class="oc-vscode-subtle-input h-[26px] flex-1 font-mono text-[12px]"
+                                class="oc-vscode-subtle-input h-[26px] min-w-[7rem] flex-1 font-mono text-[12px]"
                               />
                               <Button
                                 size="sm"
@@ -4593,9 +4592,22 @@ onMounted(async () => {
                                 "
                                 @click="replaceAllContentSearchMatches"
                               >
-                                {{ contentSearchReplacing ? t('common.loading') : t('common.all') }}
+                                {{
+                                  contentSearchReplacing
+                                    ? t('common.loading')
+                                    : t(
+                                        contentSearchTruncated
+                                          ? 'files.search.content.replaceShownFiles'
+                                          : 'files.search.content.replaceAll',
+                                      )
+                                }}
                               </Button>
                             </div>
+                            <TruncatedNotice
+                              v-if="contentSearchReplaceOpen && contentSearchTruncated"
+                              class="ml-[18px]"
+                              :message="t('files.search.content.replaceShownFilesWarning')"
+                            />
 
                             <div class="ml-[18px] px-0.5 text-[11px] text-muted-foreground">
                               <span>{{ contentSearchSummary }}</span>
@@ -4707,7 +4719,7 @@ onMounted(async () => {
                                         <span class="text-muted-foreground">{{ match.before }}</span>
                                         <span
                                           class="rounded-sm border border-primary/35 bg-primary/20 px-0.5 text-foreground"
-                                          >{{ match.matched }}</span
+                                          >{{ match.matched }}{{ match.matchedTruncated ? '…' : '' }}</span
                                         >
                                         <span class="text-muted-foreground">{{ match.after }}</span>
                                       </span>
@@ -4783,18 +4795,21 @@ onMounted(async () => {
                 :timeline-commits="fileTimelineCommits"
                 :timeline-has-more="fileTimelineHasMore"
                 :timeline-left-commit="fileTimelineLeftCommit"
-                :timeline-left-content="fileTimelineLeftContent"
+                :timeline-left-content="fileTimelineLeftContent?.content ?? ''"
+                :timeline-left-truncated="fileTimelineLeftContent?.truncated === true"
                 :timeline-left-loading="fileTimelineLeftLoading"
                 :timeline-left-error="fileTimelineLeftError"
                 :timeline-right-commit="fileTimelineRightCommit"
-                :timeline-right-content="fileTimelineRightContent"
+                :timeline-right-content="fileTimelineRightContent?.content ?? ''"
+                :timeline-right-truncated="fileTimelineRightContent?.truncated === true"
                 :timeline-right-loading="fileTimelineRightLoading"
                 :timeline-right-error="fileTimelineRightError"
                 :git-inline-enabled="gitInlineEnabled"
                 :git-diff-loading="gitDiffLoading"
                 :git-diff-error="gitDiffError"
-                :git-diff-text="gitDiffText"
-                :git-diff-meta="gitDiffMeta"
+                :git-diff-text="gitDiff?.diff ?? ''"
+                :git-diff-meta="gitDiff?.meta ?? null"
+                :git-diff-truncated="gitDiff?.truncated === true"
                 :git-diff-mode="gitDiffMode"
                 :git-patch-busy="gitPatchBusy"
                 :toggle-blame="toggleBlame"

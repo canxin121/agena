@@ -1,4 +1,5 @@
 import type { GitDiffMeta, GitDiffHunkMeta, GitDiffSummary } from '@/types/git'
+import { diffHunkLineKind, parseDiffHunkHeader } from './hunkLines'
 
 export type ParsedUnifiedDiffHunk = {
   id: string
@@ -34,25 +35,6 @@ export type UnifiedMonacoDiffModel = {
   modifiedStartLine: number | null
   originalLineNumbers: Array<number | null> | null
   modifiedLineNumbers: Array<number | null> | null
-}
-
-export type VirtualDiffInput = {
-  modelId?: string | null
-  path?: string | null
-  original?: string | null
-  modified?: string | null
-  diff?: string | null
-  meta?: GitDiffMeta | null
-  preferPatch?: boolean
-  compactSnapshots?: boolean
-  contextLines?: number
-}
-
-type ParsedHunkHeader = {
-  oldStart: number
-  oldCount: number
-  newStart: number
-  newCount: number
 }
 
 const FALLBACK_CACHE_LIMIT = 24
@@ -99,76 +81,8 @@ function firstMappedLine(map: Array<number | null> | null | undefined): number |
   return null
 }
 
-function compactSnapshotPair(
-  originalText: string,
-  modifiedText: string,
-  contextLines: number,
-): { original: string; modified: string } {
-  const originalLines = normalizeTextBlock(originalText).split('\n')
-  const modifiedLines = normalizeTextBlock(modifiedText).split('\n')
-
-  const maxHead = Math.min(originalLines.length, modifiedLines.length)
-  let sharedPrefix = 0
-  while (sharedPrefix < maxHead && originalLines[sharedPrefix] === modifiedLines[sharedPrefix]) {
-    sharedPrefix += 1
-  }
-
-  const maxTail = Math.min(originalLines.length - sharedPrefix, modifiedLines.length - sharedPrefix)
-  let sharedSuffix = 0
-  while (
-    sharedSuffix < maxTail &&
-    originalLines[originalLines.length - 1 - sharedSuffix] === modifiedLines[modifiedLines.length - 1 - sharedSuffix]
-  ) {
-    sharedSuffix += 1
-  }
-
-  if (sharedPrefix === originalLines.length && sharedPrefix === modifiedLines.length) {
-    return {
-      original: normalizeTextBlock(originalText),
-      modified: normalizeTextBlock(modifiedText),
-    }
-  }
-
-  const context = Math.max(0, Math.floor(contextLines))
-  const start = Math.max(0, sharedPrefix - context)
-  const originalEnd = Math.min(originalLines.length, originalLines.length - sharedSuffix + context)
-  const modifiedEnd = Math.min(modifiedLines.length, modifiedLines.length - sharedSuffix + context)
-
-  const originalSlice = originalLines.slice(start, originalEnd)
-  const modifiedSlice = modifiedLines.slice(start, modifiedEnd)
-
-  if (start > 0) {
-    originalSlice.unshift('... (omitted)')
-    modifiedSlice.unshift('... (omitted)')
-  }
-
-  if (originalEnd < originalLines.length || modifiedEnd < modifiedLines.length) {
-    originalSlice.push('... (omitted)')
-    modifiedSlice.push('... (omitted)')
-  }
-
-  return {
-    original: originalSlice.join('\n'),
-    modified: modifiedSlice.join('\n'),
-  }
-}
-
-function parseHunkHeader(header: string): ParsedHunkHeader {
-  const match = header.match(/^@@\s*-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s*@@/)
-  if (!match) {
-    return {
-      oldStart: 0,
-      oldCount: 0,
-      newStart: 0,
-      newCount: 0,
-    }
-  }
-  return {
-    oldStart: asSafeInt(match[1], 0),
-    oldCount: asSafeInt(match[2], 1),
-    newStart: asSafeInt(match[3], 0),
-    newCount: asSafeInt(match[4], 1),
-  }
+function parseHunkHeader(header: string) {
+  return parseDiffHunkHeader(header) ?? { oldStart: 0, oldCount: 0, newStart: 0, newCount: 0 }
 }
 
 function formatHunkRange(header: string): string {
@@ -180,10 +94,9 @@ function countHunkChanges(lines: string[]): { additions: number; deletions: numb
   let additions = 0
   let deletions = 0
   for (const line of lines) {
-    if (!line) continue
-    if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@') || line.startsWith('\\')) continue
-    if (line.startsWith('+')) additions += 1
-    else if (line.startsWith('-')) deletions += 1
+    const kind = diffHunkLineKind(line)
+    if (kind === 'added') additions += 1
+    else if (kind === 'removed') deletions += 1
   }
   return { additions, deletions }
 }
@@ -191,13 +104,12 @@ function countHunkChanges(lines: string[]): { additions: number; deletions: numb
 function computeHunkAnchorLine(oldStart: number, newStart: number, lines: string[]): number {
   let nextNewLine = Math.max(1, newStart || 1)
   for (const line of lines) {
-    if (!line) continue
-    const prefix = line[0] || ''
-    if (prefix === ' ') {
+    const kind = diffHunkLineKind(line)
+    if (kind === 'context') {
       nextNewLine += 1
       continue
     }
-    if (prefix === '+' || prefix === '-') return Math.max(1, nextNewLine)
+    if (kind) return Math.max(1, nextNewLine)
   }
   return Math.max(1, newStart || oldStart || 1)
 }
@@ -245,8 +157,8 @@ function normalizeMetaHunk(
     oldCount,
     newStart,
     newCount,
-    additions: asSafeInt(rawHunk.additions, counted.additions),
-    deletions: asSafeInt(rawHunk.deletions, counted.deletions),
+    additions: Math.max(counted.additions, asSafeInt(rawHunk.additions, 0)),
+    deletions: Math.max(counted.deletions, asSafeInt(rawHunk.deletions, 0)),
     anchorLine: asSafeInt(rawHunk.anchorLine, computeHunkAnchorLine(oldStart, newStart, lines)),
     lines,
     patch,
@@ -265,21 +177,14 @@ function normalizeMeta(meta: GitDiffMeta): ParsedUnifiedDiffModel {
     changedLines,
   }
   const summary = normalizeSummary(meta.summary, fallbackSummary)
-  const normalized: ParsedUnifiedDiffModel = {
+  summary.hunks ||= hunks.length
+  summary.changedLines = Math.max(summary.changedLines, changedLines)
+  return {
     fileHeader,
     hasPatchHeader: Boolean(meta.hasPatchHeader) || hasPatchHeader(fileHeader),
     hunks,
     summary,
   }
-
-  if (!normalized.summary.hunks) {
-    normalized.summary.hunks = hunks.length
-  }
-  if (!normalized.summary.changedLines) {
-    normalized.summary.changedLines = changedLines
-  }
-
-  return normalized
 }
 
 function parseFallback(diff: string): ParsedUnifiedDiffModel {
@@ -557,7 +462,8 @@ function buildMonacoDiffFromRawUnified(source: string): {
   const modified: string[] = []
   const originalLineNumbers: Array<number | null> = []
   const modifiedLineNumbers: Array<number | null> = []
-  let inHunk = false
+  let oldRemaining = 0
+  let newRemaining = 0
   let sawHunkHeader = false
   let hasChanges = false
   let oldLineCursor = 1
@@ -578,9 +484,9 @@ function buildMonacoDiffFromRawUnified(source: string): {
     const line = normalizeLine(rawLine)
 
     if (line.startsWith('@@')) {
-      const parsedHeader = parseHunkHeader(line)
-      const nextOld = normalizePositiveLine(parsedHeader.oldStart)
-      const nextNew = normalizePositiveLine(parsedHeader.newStart)
+      const parsedHeader = parseDiffHunkHeader(line)
+      const nextOld = normalizePositiveLine(parsedHeader?.oldStart)
+      const nextNew = normalizePositiveLine(parsedHeader?.newStart)
       if (nextOld !== null) oldLineCursor = nextOld
       if (nextNew !== null) newLineCursor = nextNew
       if (initialTopLine === null) {
@@ -588,49 +494,29 @@ function buildMonacoDiffFromRawUnified(source: string): {
       }
 
       sawHunkHeader = true
-      inHunk = true
+      oldRemaining = parsedHeader?.oldCount ?? Infinity
+      newRemaining = parsedHeader?.newCount ?? Infinity
       pushOriginal(line, null)
       pushModified(line, null)
       continue
     }
 
-    if (isUnifiedDiffMetaLine(line)) {
-      inHunk = false
-      pushOriginal(line, null)
-      pushModified(line, null)
+    const kind = oldRemaining > 0 || newRemaining > 0 ? diffHunkLineKind(line) : null
+    if (kind) {
+      const text = line.slice(1)
+      if (kind !== 'added') {
+        pushOriginal(text, oldLineCursor++)
+        oldRemaining--
+      }
+      if (kind !== 'removed') {
+        pushModified(text, newLineCursor++)
+        newRemaining--
+      }
+      if (kind !== 'context') hasChanges = true
       continue
     }
-
-    if (inHunk) {
-      if (line.startsWith('+') && !line.startsWith('+++')) {
-        pushModified(line.slice(1), newLineCursor)
-        if (initialTopLine === null) initialTopLine = newLineCursor
-        newLineCursor += 1
-        hasChanges = true
-        continue
-      }
-
-      if (line.startsWith('-') && !line.startsWith('---')) {
-        pushOriginal(line.slice(1), oldLineCursor)
-        if (initialTopLine === null) initialTopLine = newLineCursor
-        oldLineCursor += 1
-        hasChanges = true
-        continue
-      }
-
-      if (line.startsWith('\\')) {
-        continue
-      }
-
-      if (line.startsWith(' ') || line.startsWith('\t')) {
-        const content = line.slice(1)
-        pushOriginal(content, oldLineCursor)
-        pushModified(content, newLineCursor)
-        oldLineCursor += 1
-        newLineCursor += 1
-        continue
-      }
-    }
+    if (sawHunkHeader && line.startsWith('\\')) continue
+    if (isUnifiedDiffMetaLine(line)) oldRemaining = newRemaining = 0
 
     pushOriginal(line, null)
     pushModified(line, null)
@@ -745,6 +631,7 @@ export function buildUnifiedMonacoDiffModel(diff: string, meta?: GitDiffMeta | n
 
     for (const rawLine of hunk.lines) {
       const line = normalizeLine(rawLine)
+      const kind = diffHunkLineKind(line)
       if (!line) {
         pushOriginal('', oldLineCursor)
         pushModified('', newLineCursor)
@@ -753,7 +640,7 @@ export function buildUnifiedMonacoDiffModel(diff: string, meta?: GitDiffMeta | n
         continue
       }
 
-      if (line.startsWith(' ') || line.startsWith('\t')) {
+      if (kind === 'context') {
         const content = line.slice(1)
         pushOriginal(content, oldLineCursor)
         pushModified(content, newLineCursor)
@@ -762,14 +649,14 @@ export function buildUnifiedMonacoDiffModel(diff: string, meta?: GitDiffMeta | n
         continue
       }
 
-      if (line.startsWith('-') && !line.startsWith('---')) {
+      if (kind === 'removed') {
         pushOriginal(line.slice(1), oldLineCursor)
         oldLineCursor += 1
         hasChanges = true
         continue
       }
 
-      if (line.startsWith('+') && !line.startsWith('+++')) {
+      if (kind === 'added') {
         pushModified(line.slice(1), newLineCursor)
         newLineCursor += 1
         hasChanges = true
@@ -806,74 +693,6 @@ export function buildUnifiedMonacoDiffModel(diff: string, meta?: GitDiffMeta | n
     modifiedStartLine,
     originalLineNumbers: normalizedOriginalLineNumbers,
     modifiedLineNumbers: normalizedModifiedLineNumbers,
-  }
-}
-
-export function buildVirtualMonacoDiffModel(input: VirtualDiffInput): UnifiedMonacoDiffModel {
-  const explicitOriginal = typeof input.original === 'string' ? normalizeTextBlock(input.original) : ''
-  const explicitModified = typeof input.modified === 'string' ? normalizeTextBlock(input.modified) : ''
-  const hasExplicitContent = typeof input.original === 'string' || typeof input.modified === 'string'
-  const preferPatch = input.preferPatch === true
-  const compactSnapshots = input.compactSnapshots === true
-  const contextLines = Math.max(0, Math.floor(input.contextLines || 3))
-
-  let path = String(input.path || '').trim()
-  let original = explicitOriginal
-  let modified = explicitModified
-  let hasChanges = original !== modified
-  let initialTopLine: number | null = null
-  let originalStartLine: number | null = null
-  let modifiedStartLine: number | null = null
-  let originalLineNumbers: Array<number | null> | null = null
-  let modifiedLineNumbers: Array<number | null> | null = null
-  let usedPatchFallback = false
-
-  const diffText = typeof input.diff === 'string' ? input.diff : ''
-  const hasPatchFallback = diffText.trim().length > 0 || Boolean(input.meta)
-
-  if (hasPatchFallback && (preferPatch || !hasExplicitContent || (!original && !modified))) {
-    const fallback = buildUnifiedMonacoDiffModel(diffText, input.meta)
-    if (!path) path = fallback.path
-    const hasSnapshotFallback = hasExplicitContent && (explicitOriginal.length > 0 || explicitModified.length > 0)
-    if (!preferPatch || fallback.hasChanges || !hasSnapshotFallback) {
-      original = fallback.original
-      modified = fallback.modified
-      hasChanges = fallback.hasChanges
-      initialTopLine = fallback.initialTopLine
-      originalStartLine = fallback.originalStartLine
-      modifiedStartLine = fallback.modifiedStartLine
-      originalLineNumbers = fallback.originalLineNumbers
-      modifiedLineNumbers = fallback.modifiedLineNumbers
-      usedPatchFallback = true
-    }
-  }
-
-  if (!usedPatchFallback && compactSnapshots && (original || modified)) {
-    const compacted = compactSnapshotPair(original, modified, contextLines)
-    original = compacted.original
-    modified = compacted.modified
-    hasChanges = original !== modified
-  }
-
-  if (!path) path = 'virtual.diff'
-
-  if (hasChanges && initialTopLine === null) {
-    initialTopLine = resolveInitialTopLineFromTextPair(original, modified)
-  }
-
-  const modelId = String(input.modelId || '').trim() || `virtual:${path}`
-
-  return {
-    modelId,
-    path,
-    original,
-    modified,
-    hasChanges,
-    initialTopLine,
-    originalStartLine,
-    modifiedStartLine,
-    originalLineNumbers,
-    modifiedLineNumbers,
   }
 }
 

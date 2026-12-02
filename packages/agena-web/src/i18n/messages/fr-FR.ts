@@ -2,6 +2,14 @@ import { pluginWebMessages } from '../pluginWeb'
 
 export default {
   pluginWeb: pluginWebMessages['fr-FR'],
+  completeness: {
+    diffOriginal: 'Le contenu du fichier d’origine est tronqué.',
+    diffModified: 'Le contenu du fichier modifié est tronqué.',
+    diffPatch: 'Le correctif est tronqué.',
+    textWindow: 'Seul le texte le plus récent est affiché.',
+    terminalHistory: 'Les anciennes sorties du terminal ont été retirées de l’historique de relecture.',
+    browserTextInput: 'Seuls les {limit} premiers caractères ont été envoyés au navigateur.',
+  },
   bot: {
     conversations: {
       openLocal: 'Ouvrir la conversation locale',
@@ -1021,6 +1029,9 @@ export default {
         showReplace: 'Afficher le remplacement',
         hideReplace: 'Masquer le remplacement',
         replacePlaceholder: 'Remplacer',
+        replaceAll: 'Tout remplacer',
+        replaceShownFiles: 'Remplacer dans les fichiers affichés',
+        replaceShownFilesWarning: 'Les résultats de recherche sont limités. Le remplacement s’applique à toutes les occurrences dans les fichiers affichés.',
         matchCase: 'Respecter la casse',
         matchWholeWord: 'Mot entier',
         useRegex: 'Utiliser une expression régulière',
@@ -1054,7 +1065,6 @@ export default {
           'Le commit sélectionné stocke ce fichier au format binaire. La comparaison de texte n’est pas disponible.',
         noBlameData: 'Aucune donnée de responsabilité pour le fichier actuel. Essayez de recharger ces informations.',
       },
-      info: { truncated: 'Le contenu du commit est volumineux et a été tronqué dans l’aperçu.' },
     },
     viewer: {
       title: { selectFile: 'Sélectionner un fichier' },
@@ -1151,6 +1161,7 @@ export default {
         'Enregistrez le fichier actuel avant de remplacer dans plusieurs fichiers',
       searchAgainBeforeReplace: 'Relancez la recherche avant de remplacer.',
       replaceAcrossFiles: {
+        shownFilesResult: 'Le remplacement a été limité aux fichiers affichés. {text}',
         partial: '{matches} correspondances remplacées dans {files} fichiers avant l’arrêt à {path} : {error}',
         truncated:
           'Certains fichiers ne faisaient pas partie de ce lot de remplacement. Relancez une recherche pour examiner les autres correspondances.',
@@ -1652,7 +1663,6 @@ export default {
             manual: 'manuelle',
           },
         },
-        reasoningInvocation: { types: { thinking: 'Réflexion' } },
       },
       controls: {
         expandNextCount: 'Charger {count} parties supplémentaires',

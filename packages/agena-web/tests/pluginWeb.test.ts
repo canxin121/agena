@@ -125,6 +125,19 @@ describe('plugin Web discovery and page identities', () => {
 })
 
 describe('plugin Web SDK ownership', () => {
+  test('titles and notifications keep complete graphemes when they exceed their display budgets', () => {
+    const titles: string[] = []
+    const notifications: Array<[string, string]> = []
+    const { sdk } = hostFixture({
+      setTitle: (title) => titles.push(title),
+      notify: (message, tone) => notifications.push([message, tone]),
+    })
+    sdk.ui.setTitle('🇺🇳'.repeat(201))
+    sdk.ui.notify('e\u0301'.repeat(2001), 'success')
+    expect(titles).toEqual(['🇺🇳'.repeat(199) + '…'])
+    expect(notifications).toEqual([['e\u0301'.repeat(1999) + '…', 'success']])
+  })
+
   test('commands bind page, generation and input without exposing an authentication parameter', async () => {
     const { sdk, calls, controller } = hostFixture()
     const result = await sdk.commands.invoke('update', { value: 3 })

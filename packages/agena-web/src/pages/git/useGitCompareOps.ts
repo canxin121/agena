@@ -24,6 +24,7 @@ export function useGitCompareOps(opts: { repoRoot: { value: string | null }; git
   const compareHead = ref('')
   const comparePath = ref('')
   const compareDiff = ref('')
+  const compareTruncated = ref(false)
   const compareLoading = ref(false)
   const compareError = ref<string | null>(null)
   let compareSequence = 0
@@ -34,6 +35,7 @@ export function useGitCompareOps(opts: { repoRoot: { value: string | null }; git
       compareLoading.value = false
       compareOpen.value = false
       compareDiff.value = ''
+      compareTruncated.value = false
       compareError.value = null
     },
   )
@@ -48,6 +50,7 @@ export function useGitCompareOps(opts: { repoRoot: { value: string | null }; git
 
   function resetCompare() {
     compareDiff.value = ''
+    compareTruncated.value = false
     compareError.value = null
   }
 
@@ -71,6 +74,7 @@ export function useGitCompareOps(opts: { repoRoot: { value: string | null }; git
     const sequence = ++compareSequence
     compareLoading.value = true
     compareError.value = null
+    compareTruncated.value = false
     try {
       const resp = await gitJson<GitCompareResponse>('compare', dir, {
         base,
@@ -80,6 +84,7 @@ export function useGitCompareOps(opts: { repoRoot: { value: string | null }; git
       })
       if (sequence !== compareSequence || dir !== repoRoot.value) return
       compareDiff.value = resp?.diff || ''
+      compareTruncated.value = Boolean(resp?.truncated)
       if (!compareDiff.value.trim()) {
         toasts.push('info', i18n.global.t('git.toasts.noDifferencesFound'))
       }
@@ -109,6 +114,7 @@ export function useGitCompareOps(opts: { repoRoot: { value: string | null }; git
     compareHead,
     comparePath,
     compareDiff,
+    compareTruncated,
     compareLoading,
     compareError,
     openCompareDialog,

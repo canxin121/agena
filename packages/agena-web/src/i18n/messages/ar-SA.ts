@@ -2,6 +2,14 @@ import { pluginWebMessages } from '../pluginWeb'
 
 export default {
   pluginWeb: pluginWebMessages['ar-SA'],
+  completeness: {
+    diffOriginal: 'محتوى الملف الأصلي مقتطع.',
+    diffModified: 'محتوى الملف المعدّل مقتطع.',
+    diffPatch: 'رقعة الفروقات مقتطعة.',
+    textWindow: 'يُعرض أحدث النص فقط.',
+    terminalHistory: 'أُزيلت المخرجات القديمة للطرفية من سجل إعادة العرض.',
+    browserTextInput: 'أُرسل أول {limit} حرف فقط إلى المتصفح.',
+  },
   bot: {
     conversations: {
       openLocal: 'فتح المحادثة المحلية',
@@ -1241,9 +1249,6 @@ export default {
             manual: 'يدوي',
           },
         },
-        reasoningInvocation: {
-          types: { thinking: 'تفكير' },
-        },
       },
       controls: {
         expandNextCount: 'تحميل {count} أجزاء أخرى',
@@ -2105,6 +2110,9 @@ export default {
         showReplace: 'إظهار الاستبدال',
         hideReplace: 'إخفاء الاستبدال',
         replacePlaceholder: 'استبدال',
+        replaceAll: 'استبدال الكل',
+        replaceShownFiles: 'الاستبدال في الملفات المعروضة',
+        replaceShownFilesWarning: 'نتائج البحث محدودة. يشمل الاستبدال كل التطابقات في الملفات المعروضة.',
         matchCase: 'مطابقة حالة الأحرف',
         matchWholeWord: 'مطابقة الكلمة كاملة',
         useRegex: 'استخدام تعبير نمطي',
@@ -2134,7 +2142,6 @@ export default {
         binaryUnavailable: 'تخزّن عملية الإيداع المحددة هذا الملف بصيغة ثنائية. مقارنة النص غير متاحة.',
         noBlameData: 'لم تُرجع بيانات إسناد لهذا الملف. جرّب إعادة تحميل الإسناد.',
       },
-      info: { truncated: 'محتوى عملية الإيداع كبير، لذا اقتُطع في المعاينة.' },
     },
     viewer: {
       title: { selectFile: 'حدّد ملفًا' },
@@ -2224,6 +2231,7 @@ export default {
       saveCurrentFileBeforeReplaceAcrossFiles: 'احفظ الملف الحالي قبل الاستبدال في ملفات متعددة',
       searchAgainBeforeReplace: 'أعِد البحث قبل الاستبدال.',
       replaceAcrossFiles: {
+        shownFilesResult: 'اقتصر الاستبدال على الملفات المعروضة. {text}',
         partial: 'تم استبدال {matches} تطابقًا في {files} ملفات قبل التوقف عند {path}: {error}',
         truncated: 'توجد ملفات خارج دفعة الاستبدال هذه. أجرِ بحثًا آخر لمراجعة النتائج المتبقية.',
         replacedMatch: 'تم استبدال {count} تطابق{suffix}',

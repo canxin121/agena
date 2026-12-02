@@ -1,6 +1,7 @@
 import { computed, ref, onScopeDispose, watch, type Ref } from 'vue'
 import { createBlobUrlRegistry, MAX_LOCAL_ATTACHMENT_MEMORY_BYTES } from '../../lib/blobUrlRegistry'
 import { i18n } from '@/i18n'
+import { truncateGraphemes } from '@/lib/textPreview'
 import {
   createAttachmentIngestor,
   filesFromClipboard,
@@ -210,10 +211,10 @@ export function useChatAttachments(opts: {
   }
 
   function pastedTextPreview(text: string): string {
-    const compact = text.slice(0, 2048).replace(/\s+/g, ' ').trim()
-    if (!compact) return String(i18n.global.t('chat.attachments.whitespaceOnly'))
-    const characters = Array.from(compact.slice(0, 1000))
-    return characters.length > 240 ? `${characters.slice(0, 240).join('')}…` : compact
+    return (
+      truncateGraphemes(text, 240, { normalizeWhitespace: true }).text ||
+      i18n.global.t('chat.attachments.whitespaceOnly')
+    )
   }
 
   async function handlePaste(e: ClipboardEvent) {
@@ -227,7 +228,7 @@ export function useChatAttachments(opts: {
     }
     if (
       text.length >= LONG_PASTE_TEXT_CHARS * 2 ||
-      Array.from(text.slice(0, LONG_PASTE_TEXT_CHARS * 2)).length >= LONG_PASTE_TEXT_CHARS
+      (text.length >= LONG_PASTE_TEXT_CHARS && Array.from(text).length >= LONG_PASTE_TEXT_CHARS)
     ) {
       e.preventDefault()
       const textFile = longPasteTextFile(text)

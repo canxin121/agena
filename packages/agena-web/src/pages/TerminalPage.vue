@@ -28,6 +28,7 @@ import OptionMenu from '@/components/ui/OptionMenu.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import SelectionToolbar from '@/components/ui/SelectionToolbar.vue'
 import SidebarIconButton from '@/components/ui/SidebarIconButton.vue'
+import TruncatedNotice from '@/components/ui/TruncatedNotice.vue'
 import type { OptionMenuGroup, OptionMenuItem } from '@/components/ui/optionMenu.types'
 import TerminalKeybar from '@/components/TerminalKeybar.vue'
 import { useUnifiedMultiSelect } from '@/composables/useUnifiedMultiSelect'
@@ -59,6 +60,7 @@ import {
   type TerminalSessionMeta as NameKeyedTerminalSessionMeta,
 } from '@/features/terminal/lib/sessionNameKey'
 import { useTerminalViewport } from '@/features/terminal/lib/useTerminalViewport'
+import { createTerminalOutputBuffers } from '@/features/terminal/lib/terminalOutputBuffer'
 import TerminalViewport from '@/features/terminal/components/TerminalViewport.vue'
 import WorkspacePageSidebar from '@/layout/WorkspacePageSidebar.vue'
 import { isEmbeddedWorkspacePaneContext, withEmbeddedWorkspaceScopeQuery } from '@/app/windowScope'
@@ -1346,17 +1348,13 @@ const { term, ensureTerminalMounted, scheduleResize, resetResize } = useTerminal
 })
 
 type SessionStreamStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'error' | 'exited'
-type SessionOutputBuffer = { chunks: string[]; bytes: number }
-
-const SESSION_OUTPUT_MAX_BYTES = 256 * 1024
-
 const streamStatusById = ref<Record<string, SessionStreamStatus>>({})
 const streamSourceById = new Map<string, ReturnType<typeof connectSse>>()
 const streamReconnectTimerById = new Map<string, number>()
 const streamReconnectAttemptsById = new Map<string, number>()
 const streamGenerationById = new Map<string, number>()
 const streamManuallyDisconnected = new Set<string>()
-const streamOutputById = new Map<string, SessionOutputBuffer>()
+const outputBuffers = createTerminalOutputBuffers()
 let sessionSwitchToken = 0
 
 function nextSessionSwitchToken(): number {
@@ -1433,44 +1431,16 @@ function hasSessionStreamSource(id: string): boolean {
   return streamSourceById.has(sid)
 }
 
-function outputBufferForSession(id: string): SessionOutputBuffer {
-  const sid = normalizeSessionId(id)
-  if (!sid) return { chunks: [], bytes: 0 }
-  const existing = streamOutputById.get(sid)
-  if (existing) return existing
-  const next: SessionOutputBuffer = { chunks: [], bytes: 0 }
-  streamOutputById.set(sid, next)
-  return next
-}
-
-function appendSessionOutput(id: string, chunk: string) {
-  const sid = normalizeSessionId(id)
-  if (!sid || !chunk) return
-  const buffer = outputBufferForSession(sid)
-  buffer.chunks.push(chunk)
-  buffer.bytes += chunk.length
-
-  while (buffer.bytes > SESSION_OUTPUT_MAX_BYTES) {
-    const removed = buffer.chunks.shift()
-    if (!removed) break
-    buffer.bytes = Math.max(0, buffer.bytes - removed.length)
-  }
-}
-
 function clearSessionOutput(id: string) {
-  const sid = normalizeSessionId(id)
-  if (!sid) return
-  streamOutputById.delete(sid)
+  outputBuffers.delete(normalizeSessionId(id))
 }
 
 function renderSessionOutput(id: string) {
   const sid = normalizeSessionId(id)
   if (!sid || !term.value || !isTerminalVisible()) return
-  const buffer = streamOutputById.get(sid)
+  const text = outputBuffers.get(sid)?.text()
   term.value.reset()
-  if (buffer && buffer.chunks.length > 0) {
-    term.value.write(buffer.chunks.join(''))
-  }
+  if (text) term.value.write(text)
   window.requestAnimationFrame(() => scheduleResize())
 }
 
@@ -1604,7 +1574,7 @@ function connectSessionStream(id: string) {
       if (e.type === 'data') {
         rememberStreamSeq(sid, e.seq)
         if (typeof e.data === 'string') {
-          appendSessionOutput(sid, e.data)
+          outputBuffers.append(sid, e.data)
           if (sessionId.value === sid && term.value) {
             term.value.write(e.data)
           }
@@ -2406,6 +2376,12 @@ onBeforeUnmount(() => {
             </li>
           </ul>
         </div>
+
+        <TruncatedNotice
+          v-if="outputBuffers.get(sessionId)?.evicted"
+          class="mx-4 my-2"
+          :message="t('completeness.terminalHistory')"
+        />
 
         <!-- Terminal Area -->
         <div class="flex min-h-[300px] flex-1 flex-col">

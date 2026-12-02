@@ -194,6 +194,7 @@ const {
   stashViewOpen,
   stashViewTitle,
   stashViewDiff,
+  stashViewTruncated,
   stashViewLoading,
   stashViewError,
 
@@ -280,6 +281,7 @@ const {
   compareHead,
   comparePath,
   compareDiff,
+  compareTruncated,
   compareLoading,
   compareError,
   openCompareDialog,
@@ -2560,6 +2562,7 @@ void diffPaneRef
       v-model:head="compareHead"
       v-model:path="comparePath"
       :diff="compareDiff"
+      :truncated="compareTruncated"
       :loading="compareLoading"
       :error="compareError"
       @update:open="
@@ -2938,6 +2941,7 @@ void diffPaneRef
       :open="stashViewOpen"
       :title="stashViewTitle"
       :diff="stashViewDiff"
+      :truncated="stashViewTruncated"
       :loading="stashViewLoading"
       :error="stashViewError"
       @update:open="(v: boolean) => (stashViewOpen = v)"

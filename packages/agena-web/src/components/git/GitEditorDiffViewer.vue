@@ -8,6 +8,7 @@ import { apiJson } from '@/lib/api'
 import { createRevalidator } from '@/lib/revalidation'
 import { confirmAction } from '@/lib/appConfirm'
 import IconButton from '@/components/ui/IconButton.vue'
+import TruncatedNotice from '@/components/ui/TruncatedNotice.vue'
 import { buildUnifiedDiffModel } from '@/features/git/diff/unifiedDiff'
 import { useUiStore } from '@/stores/ui'
 import type { GitCommitDiffResponse, GitCommitFileContentResponse, GitDiffMeta, GitDiffResponse } from '@/types/git'
@@ -71,6 +72,7 @@ const diffText = ref('')
 const diffMeta = ref<GitDiffMeta | null>(null)
 const original = ref('')
 const modified = ref('')
+const truncation = ref({ original: false, modified: false, patch: false })
 const loadedModelScope = ref('')
 const loadedLanguagePath = ref('')
 
@@ -121,14 +123,23 @@ const rightLabel = computed(() =>
 )
 const canOpenFile = computed(() => Boolean(props.onOpenFile) && Boolean(normalizedPath.value))
 const canRevealFile = computed(() => Boolean(props.onRevealFile) && Boolean(normalizedPath.value))
-const actionsScoped = computed(() => loadedModelScope.value === requestedModelScope.value)
-const actionsReady = computed(() => !loading.value && actionsScoped.value)
-const canStageHunk = computed(() => actionsScoped.value && !props.staged && Boolean(props.onStageHunk))
-const canUnstageHunk = computed(() => actionsScoped.value && Boolean(props.staged) && Boolean(props.onUnstageHunk))
-const canDiscardHunk = computed(() => actionsScoped.value && !props.staged && Boolean(props.onDiscardHunk))
+const patchAvailable = computed(() => !truncation.value.patch && loadedModelScope.value === requestedModelScope.value)
+const actionsReady = computed(() => !loading.value && patchAvailable.value)
+const canStageHunk = computed(() => patchAvailable.value && !props.staged && Boolean(props.onStageHunk))
+const canUnstageHunk = computed(() => patchAvailable.value && Boolean(props.staged) && Boolean(props.onUnstageHunk))
+const canDiscardHunk = computed(() => patchAvailable.value && !props.staged && Boolean(props.onDiscardHunk))
 const hasAnyHunkAction = computed(() => canStageHunk.value || canUnstageHunk.value || canDiscardHunk.value)
 const isAnyActionBusy = computed(() => Boolean(activeHunkAction.value))
 
+const truncationMessage = computed(() =>
+  [
+    truncation.value.original && t('completeness.diffOriginal'),
+    truncation.value.modified && t('completeness.diffModified'),
+    truncation.value.patch && t('completeness.diffPatch'),
+  ]
+    .filter(Boolean)
+    .join(' '),
+)
 const activeDiff = computed(() => (loading.value ? diffText.value || staleDiffText.value : diffText.value))
 const activeDiffMeta = computed(() => (loading.value ? diffMeta.value || staleDiffMeta.value : diffMeta.value))
 const parsedDiff = computed(() => buildUnifiedDiffModel(activeDiff.value, activeDiffMeta.value))
@@ -213,6 +224,7 @@ function resetState() {
   diffMeta.value = null
   original.value = ''
   modified.value = ''
+  truncation.value = { original: false, modified: false, patch: false }
   loadedModelScope.value = ''
   loadedLanguagePath.value = ''
   staleDiffText.value = ''
@@ -301,6 +313,11 @@ async function load(opts: {
 
       if (opts.signal.aborted || opts.seq !== loadSeq) return
 
+      truncation.value = {
+        original: originalResponse?.truncated === true,
+        modified: modifiedResponse?.truncated === true,
+        patch: diffResponse?.truncated === true,
+      }
       if (originalResponse?.binary || modifiedResponse?.binary) {
         error.value = t('files.timeline.errors.binaryUnavailable')
         diffText.value = ''
@@ -336,6 +353,7 @@ async function load(opts: {
     diffMeta.value = diffResponse?.meta && typeof diffResponse.meta === 'object' ? diffResponse.meta : null
     original.value = fileResponse?.original || ''
     modified.value = fileResponse?.modified || ''
+    truncation.value = { original: false, modified: false, patch: diffResponse?.truncated === true }
     loadedModelScope.value = opts.modelScope
     loadedLanguagePath.value = opts.path
   } catch (e) {
@@ -455,6 +473,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="git-editor-diff" :aria-busy="loading ? 'true' : 'false'">
     <div v-if="error" class="error">{{ error }}</div>
+    <TruncatedNotice v-if="truncationMessage" class="mx-2 mb-2" :message="truncationMessage" />
 
     <div v-if="isImageDiff" class="images">
       <div class="image-panel">

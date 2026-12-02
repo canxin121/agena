@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vu
 import { useI18n } from 'vue-i18n'
 import MarkdownRenderer from '@/components/markdown/MarkdownRenderer.vue'
 import CodeBlock from '@/components/ui/CodeBlock.vue'
+import TruncatedNotice from '@/components/ui/TruncatedNotice.vue'
 import AgenaDiffBlock from './AgenaDiffBlock.vue'
 import PartLoadingIndicator from './PartLoadingIndicator.vue'
 import { type ContentFormat, type ContentRef } from '@/lib/content'
@@ -16,12 +17,14 @@ const props = defineProps<{
   sourcePath?: string
   format?: ContentFormat
   allowInlineUi?: boolean
+  windowNotice?: string
 }>()
 const { t } = useI18n()
 const pane = useWorkspacePaneContext()
 const body = shallowRef('')
 const active = ref(true)
 const gap = ref(false)
+const windowed = ref(false)
 const error = ref('')
 const loading = ref(true)
 const root = ref<HTMLElement>()
@@ -58,6 +61,7 @@ function connect() {
       frame.buffer.resource.state === 'active' ||
       (frame.buffer.cursor?.sequence ?? 0) < frame.buffer.resource.cursor.sequence
     gap.value = frame.buffer.gap
+    windowed.value = frame.buffer.windowed
     error.value = frame.error
     loading.value = !frame.buffer.resource && !frame.text && !frame.error
   })
@@ -85,6 +89,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="root" :aria-busy="loading" data-content-text>
+    <TruncatedNotice v-if="windowed" class="mb-1" :message="windowNotice || t('completeness.textWindow')" />
     <PartLoadingIndicator v-if="loading" class="min-h-8 py-1" />
     <AgenaDiffBlock v-else-if="format === 'diff'" :diff="body" />
     <CodeBlock

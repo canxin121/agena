@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test'
 import {
   buildUnifiedDiffModel,
   buildUnifiedMonacoDiffModel,
-  buildVirtualMonacoDiffModel,
   resolveInitialTopLineFromParsedDiff,
   resolveInitialTopLineFromTextPair,
   resolveInitialTopLineFromUnifiedDiff,
@@ -119,10 +118,11 @@ describe('unified diff parsing', () => {
   })
 })
 
-describe('monaco and virtual diff models', () => {
+describe('Monaco diff models', () => {
   test('rebuilds original and modified text from a patch', () => {
     const model = buildUnifiedMonacoDiffModel(singleFileDiff)
 
+    expect(model.modelId).toBe('diff:src/app.ts')
     expect(model.path).toBe('src/app.ts')
     expect(model.original.split('\n')).toEqual([
       '@@ -1,4 +1,5 @@',
@@ -162,29 +162,41 @@ describe('monaco and virtual diff models', () => {
     expect(model.modified.split('\n')).toContain('new')
   })
 
-  test('prefers patch text for a virtual diff when requested', () => {
-    const model = buildVirtualMonacoDiffModel({ diff: singleFileDiff, preferPatch: true })
+  test('preserves header-like source lines and keeps following lines aligned', () => {
+    const fileDiff = [
+      'diff --git a/patch.txt b/patch.txt',
+      '--- a/patch.txt',
+      '+++ b/patch.txt',
+      '@@ -10,3 +20,3 @@',
+      '---',
+      '--- old',
+      '+++',
+      '+++ new',
+      ' context',
+      '',
+    ].join('\n')
+    const parsed = buildUnifiedDiffModel(fileDiff)
+    expect(parsed.hunks[0]).toMatchObject({
+      additions: 2,
+      deletions: 2,
+      lines: ['---', '--- old', '+++', '+++ new', ' context'],
+    })
+    const meta: GitDiffMeta = {
+      ...parsed,
+      hunks: parsed.hunks.map((hunk) => ({ ...hunk, additions: 0, deletions: 0 })),
+      summary: { files: 1, hunks: 1, changedLines: 0 },
+    }
+    expect(buildUnifiedDiffModel(fileDiff, meta).summary.changedLines).toBe(4)
 
-    expect(model.modelId).toBe('virtual:src/app.ts')
-    expect(model.path).toBe('src/app.ts')
-    expect(model.hasChanges).toBe(true)
-    expect(model.modified.split('\n')).toContain('  return greeting')
-  })
+    const model = buildUnifiedMonacoDiffModel(fileDiff, meta)
+    expect(model.original.split('\n').slice(1)).toEqual(['--', '-- old', 'context'])
+    expect(model.modified.split('\n').slice(1)).toEqual(['++', '++ new', 'context'])
+    expect(model.originalLineNumbers).toEqual([null, 10, 11, 12])
+    expect(model.modifiedLineNumbers).toEqual([null, 20, 21, 22])
 
-  test('uses explicit snapshots without a patch', () => {
-    const model = buildVirtualMonacoDiffModel({ original: 'a\nb\nc', modified: 'a\nB\nc' })
-
-    expect(model.path).toBe('virtual.diff')
-    expect(model.modelId).toBe('virtual:virtual.diff')
-    expect(model.hasChanges).toBe(true)
-    expect(model.initialTopLine).toBe(2)
-  })
-
-  test('reports no changes for identical snapshots', () => {
-    const model = buildVirtualMonacoDiffModel({ path: 'same.txt', original: 'same', modified: 'same' })
-
-    expect(model.hasChanges).toBe(false)
-    expect(model.initialTopLine).toBeNull()
+    const multi = buildUnifiedMonacoDiffModel(fileDiff + singleFileDiff)
+    expect(multi.original).toContain('--\n-- old\ncontext\ndiff --git a/src/app.ts')
+    expect(multi.modified).toContain('++\n++ new\ncontext\ndiff --git a/src/app.ts')
   })
 })
 

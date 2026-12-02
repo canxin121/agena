@@ -8,10 +8,12 @@ import IconButton from '@/components/ui/IconButton.vue'
 import Input from '@/components/ui/Input.vue'
 import OptionPicker from '@/components/ui/OptionPicker.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
+import TruncatedNotice from '@/components/ui/TruncatedNotice.vue'
 import PermissionBulkActions from './permissions/PermissionBulkActions.vue'
 import PermissionHelp from './permissions/PermissionHelp.vue'
 import { isAcpSessionId } from '@/lib/acpSession'
 import { apiJson } from '@/lib/api'
+import { isContentPartial, type CompletenessFlags } from '@/lib/completeness'
 import { useToastsStore } from '@/stores/toasts'
 import { settingsText as st } from '@/i18n/settingsText'
 import { usePaneRead } from '@/composables/usePaneRead'
@@ -43,14 +45,8 @@ type PermissionRule = {
   updated_at: string
 }
 
-type PermissionRulePage = {
+type PermissionRulePage = CompletenessFlags & {
   items?: PermissionRule[]
-  page?: {
-    limit: number
-    returned: number
-    has_more: boolean
-    next_cursor?: string | null
-  }
 }
 
 const PERMISSION_RULE_BATCH_SIZE = 200
@@ -60,7 +56,7 @@ const toasts = useToastsStore()
 const chat = useChatStore()
 
 const rules = ref<PermissionRule[]>([])
-const hasMore = ref(false)
+const rulesPartial = ref(false)
 const selectedIds = ref<Set<number>>(new Set())
 
 const createBusy = ref(false)
@@ -228,41 +224,42 @@ const activeSessionIsAcp = computed(() =>
 )
 const { loading, error, refresh } = usePaneRead(
   async (signal) => {
+    const scope = props.scope
     const workspace = workspaceRuleTarget.value
     const isAcp = activeSessionIsAcp.value
-    if (props.scope === 'workspace' && workspace === null) return {}
+    if (scope === 'workspace' && workspace === null) return { items: [], partial: false }
     const query = new URLSearchParams({ limit: String(PERMISSION_RULE_BATCH_SIZE) })
     if (workspace !== null) query.set('workspace_id', String(workspace))
-    if (props.scope === 'session' && isAcp) {
-      const data = await apiJson<PermissionRulePage>(`/api/v1/acp/permission-rules?${query}`, { signal })
-      return workspace === workspaceRuleTarget.value && isAcp === activeSessionIsAcp.value ? data : null
-    }
-    if (props.scope === 'effective' && isAcp) {
+    const isCurrent = () =>
+      scope === props.scope && workspace === workspaceRuleTarget.value && isAcp === activeSessionIsAcp.value
+    if (scope === 'effective' && isAcp) {
       const [persistent, acp] = await Promise.all([
         apiJson<PermissionRulePage>(`/api/v1/permission-rules?${query}`, { signal }),
-        apiJson<PermissionRulePage>(`/api/v1/acp/permission-rules?${query}`, { signal }).catch(() => ({ items: [] })),
+        apiJson<PermissionRulePage>(`/api/v1/acp/permission-rules?${query}`, { signal }).catch(() => null),
       ])
-      if (workspace !== workspaceRuleTarget.value || isAcp !== activeSessionIsAcp.value) return null
+      if (!isCurrent()) return null
       const persistentItems = Array.isArray(persistent?.items) ? persistent.items : []
       const acpItems = (Array.isArray(acp?.items) ? acp.items : []).filter((item) => item.scope === 'session')
       return {
         items: [...persistentItems, ...acpItems],
-        page: persistent?.page,
+        partial: acp === null || isContentPartial(persistent, acp),
       }
     }
-    const data = await apiJson<PermissionRulePage>(`/api/v1/permission-rules?${query}`, { signal })
-    return workspace === workspaceRuleTarget.value && isAcp === activeSessionIsAcp.value ? data : null
+    const endpoint = scope === 'session' && isAcp ? '/api/v1/acp/permission-rules' : '/api/v1/permission-rules'
+    const data = await apiJson<PermissionRulePage>(`${endpoint}?${query}`, { signal })
+    if (!isCurrent()) return null
+    return { items: Array.isArray(data?.items) ? data.items : [], partial: isContentPartial(data) }
   },
   (data) => {
     if (!data) return
-    rules.value = Array.isArray(data?.items) ? data.items : []
-    hasMore.value = data?.page?.has_more === true
+    rules.value = data.items
+    rulesPartial.value = data.partial
   },
 )
 defineExpose({ refresh, busy })
-watch([workspaceRuleTarget, activeSessionIsAcp], () => {
+watch([() => props.scope, workspaceRuleTarget, activeSessionIsAcp], () => {
   rules.value = []
-  hasMore.value = false
+  rulesPartial.value = false
   void refresh()
 })
 watch(
@@ -708,9 +705,10 @@ async function removeRule(id: number) {
         </div>
       </template>
 
-      <p v-if="hasMore" class="text-xs text-muted-foreground">
-        {{ $st('More than 200 rules exist. Refine or manage older rules through the CLI.') }}
-      </p>
+      <TruncatedNotice
+        v-if="rulesPartial"
+        :message="$st('Only part of the rule list is shown. Use the CLI to inspect the full list.')"
+      />
     </div>
   </section>
 </template>

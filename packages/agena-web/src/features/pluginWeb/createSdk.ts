@@ -1,3 +1,4 @@
+import { truncateGraphemes } from '@/lib/textPreview'
 import type {
   AgenaPluginUI,
   PluginCommandResult,
@@ -111,12 +112,12 @@ export function createPluginUI(host: PluginUIHost): AgenaPluginUI {
     ui: Object.freeze({
       setTitle(title) {
         active()
-        host.setTitle(String(title).trim().slice(0, 200))
+        host.setTitle(truncateGraphemes(String(title).trim(), 200).text)
       },
       notify(message, tone = 'info') {
         active()
         if (!['success', 'error', 'info'].includes(tone)) throw new Error(host.messages.unavailable)
-        host.notify(String(message).trim().slice(0, 2000), tone)
+        host.notify(truncateGraphemes(String(message).trim(), 2000).text, tone)
       },
     }),
   }

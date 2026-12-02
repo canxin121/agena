@@ -58,9 +58,16 @@ export function contentReplacementProgress(error: unknown): ReplacementProgress 
   }
 }
 
-export function contentSearchRevisions(files: readonly FsContentSearchFileResult[]): Record<string, string> | null {
-  if (files.some((file) => typeof file.revision !== 'string' || !/^[a-f0-9]{64}$/i.test(file.revision))) return null
-  return Object.fromEntries(files.map((file) => [file.path, file.revision]))
+export function contentReplacementTargets(files: readonly Pick<FsContentSearchFileResult, 'path' | 'revision'>[]) {
+  const revisions = new Map<string, string>()
+  for (const { path, revision } of files) {
+    if (!path.trim() || revisions.has(path) || typeof revision !== 'string' || !/^[a-f0-9]{64}$/i.test(revision)) {
+      return null
+    }
+    revisions.set(path, revision)
+  }
+  // Omitting paths or sending an empty list would request a workspace-wide replacement.
+  return revisions.size ? { paths: [...revisions.keys()], expectedRevisions: Object.fromEntries(revisions) } : null
 }
 
 type RefreshOptions = {

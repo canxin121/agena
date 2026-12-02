@@ -2,8 +2,6 @@ import { RiCodeLine, RiFileImageLine, RiFileTextLine } from '@remixicon/vue'
 
 export const DEFAULT_IGNORED_DIR_NAMES = new Set(['node_modules'])
 
-export const MAX_VIEW_CHARS = 200_000
-
 export const CODE_EXTENSIONS = new Set([
   'js',
   'jsx',
@@ -265,9 +263,4 @@ export function fileIconClass(ext?: string): string {
 export function languageForPath(path: string): string {
   const ext = extensionFromPath(path)
   return ext || 'text'
-}
-
-export function truncateContent(content: string): string {
-  if (content.length <= MAX_VIEW_CHARS) return content
-  return `${content.slice(0, MAX_VIEW_CHARS)}\n\n... truncated ...`
 }

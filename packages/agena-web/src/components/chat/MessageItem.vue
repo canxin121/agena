@@ -14,6 +14,7 @@ import Button from '@/components/ui/Button.vue'
 import ConfirmPopover from '@/components/ui/ConfirmPopover.vue'
 import IconButton from '@/components/ui/IconButton.vue'
 import ToolbarChipButton from '@/components/ui/ToolbarChipButton.vue'
+import TruncatedNotice from '@/components/ui/TruncatedNotice.vue'
 import PartLoadingIndicator from '@/components/chat/PartLoadingIndicator.vue'
 import BrailleSpinner from '@/components/ui/BrailleSpinner.vue'
 import type { MessageLike, TranscriptDisplayPart } from '@/components/chat/messageList.types'
@@ -567,6 +568,7 @@ function handlePartControlsKeydown(event: KeyboardEvent) {
                   </span>
                 </div>
                 <div v-if="checkpointDiffOpen" class="space-y-1">
+                  <TruncatedNotice v-if="checkpointDiff?.truncated" :message="t('completeness.diffPatch')" />
                   <p v-if="checkpointDiffLoading" class="text-[11px] text-muted-foreground">
                     {{ t('common.loading') }}
                   </p>

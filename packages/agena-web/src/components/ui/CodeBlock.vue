@@ -4,6 +4,15 @@ import { RiArrowDownSLine, RiArrowUpSLine, RiCheckLine, RiClipboardLine } from '
 import { useI18n } from 'vue-i18n'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { highlightCodeToHtml } from '@/lib/highlight'
+import {
+  CODE_COLLAPSE_CHAR_LIMIT,
+  CODE_COLLAPSE_LINE_LIMIT,
+  CODE_PREVIEW_MAX_CHARS,
+  CODE_PREVIEW_MAX_LINES,
+  codeBlockPreview,
+  codeLineCount,
+  normalizeNewlines,
+} from '@/lib/textPreview'
 import { useToastsStore } from '@/stores/toasts'
 
 const props = defineProps<{
@@ -13,15 +22,11 @@ const props = defineProps<{
   compact?: boolean
 }>()
 
-const lines = computed(() => {
-  if (!props.code) return 0
-  return props.code.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n').length
-})
-
-const isLarge = computed(() => {
-  const len = props.code ? props.code.length : 0
-  return lines.value > 18 || len > 1400
-})
+const normalizedCode = computed(() => normalizeNewlines(props.code))
+const lines = computed(() => codeLineCount(normalizedCode.value))
+const isLarge = computed(
+  () => lines.value > CODE_COLLAPSE_LINE_LIMIT || normalizedCode.value.length > CODE_COLLAPSE_CHAR_LIMIT,
+)
 
 const userExpanded = ref<boolean>()
 const toggleEl = ref<HTMLButtonElement | null>(null)
@@ -43,7 +48,9 @@ const copyState = ref<'idle' | 'copied' | 'error'>('idle')
 let copyTimer: number | null = null
 
 const highlighted = computed(() => {
-  const code = expanded.value ? props.code : props.code.split('\n', 24).join('\n').slice(0, 4096)
+  const code = expanded.value
+    ? normalizedCode.value
+    : codeBlockPreview(normalizedCode.value, CODE_PREVIEW_MAX_LINES, CODE_PREVIEW_MAX_CHARS)
   return highlightCodeToHtml(code, props.lang)
 })
 

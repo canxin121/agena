@@ -14,6 +14,35 @@ const response = (status: number) => ({
 })
 
 describe('preview startup readiness', () => {
+  test('a bounded diagnostic drops only the incomplete UTF-8 code point at the byte limit', async () => {
+    const prefix = 'x'.repeat(16_378) + 'é'
+    const encoder = new TextEncoder()
+    const body = new ReadableStream({
+      start(controller) {
+        const bytes = encoder.encode(prefix + '𠮷😀')
+        controller.enqueue(bytes.subarray(0, 16_379))
+        controller.enqueue(bytes.subarray(16_379))
+        controller.close()
+      },
+    })
+    const result = await probePreviewProxyResponse(
+      src,
+      new AbortController().signal,
+      async (_url, options) => new Response(options.method === 'GET' ? body : null, { status: 502 }),
+    )
+    expect(result.body).toBe(prefix + '𠮷')
+  })
+
+  test('a diagnostic finishing before the byte limit flushes its UTF-8 decoder at EOF', async () => {
+    const body = Uint8Array.of(65, 0xc3)
+    const result = await probePreviewProxyResponse(
+      src,
+      new AbortController().signal,
+      async (_url, options) => new Response(options.method === 'GET' ? body : null, { status: 502 }),
+    )
+    expect(result.body).toBe('A�')
+  })
+
   test('a delayed server becomes visible without another run identity or manual refresh', async () => {
     const statuses = [502, 503, 504, 200]
     let attempts = 0

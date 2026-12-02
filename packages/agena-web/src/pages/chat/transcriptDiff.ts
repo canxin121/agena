@@ -1,3 +1,5 @@
+import { diffHunkLineKind, parseDiffHunkHeader } from '@/features/git/diff/hunkLines'
+
 export type DiffRow = {
   kind: 'context' | 'added' | 'removed' | 'hunk' | 'note'
   text: string
@@ -36,12 +38,12 @@ export function transcriptDiffFiles(diff: string): DiffFile[] {
       file.path = path(raw.slice(raw.lastIndexOf(' b/') + 1))
       continue
     }
-    const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(raw)
+    const hunk = parseDiffHunkHeader(raw)
     if (hunk) {
-      oldLine = Number(hunk[1])
-      newLine = Number(hunk[3])
-      oldRemaining = Number(hunk[2] ?? 1)
-      newRemaining = Number(hunk[4] ?? 1)
+      oldLine = hunk.oldStart
+      newLine = hunk.newStart
+      oldRemaining = hunk.oldCount
+      newRemaining = hunk.newCount
       file.rows.push({ kind: 'hunk', text: raw, oldLine: null, newLine: null })
       continue
     }
@@ -76,8 +78,8 @@ export function transcriptDiffFiles(diff: string): DiffFile[] {
       file.path = raw.slice(10)
       continue
     }
-    if (inHunk && /^[ +\-]/.test(raw)) {
-      const kind = raw[0] === '+' ? 'added' : raw[0] === '-' ? 'removed' : 'context'
+    const kind = inHunk ? diffHunkLineKind(raw) : null
+    if (kind) {
       file.rows.push({
         kind,
         text: raw.slice(1),

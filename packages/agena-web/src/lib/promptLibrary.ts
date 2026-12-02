@@ -7,6 +7,7 @@ import {
   type PromptLayerScope,
   type PromptScopeConfig,
 } from './promptLayers'
+import { extractSingleLineExcerpt } from './textPreview'
 
 export type SavedPromptOption = {
   id: string
@@ -69,14 +70,7 @@ export function savedPromptDisplayName(fragment: PromptFragment): string {
 }
 
 export function promptExcerpt(body: string, hasMore = false): string {
-  const text = body.trim().replace(/^#{1,6}[ \t]+[^\r\n]+[\r\n]+\s*/, '')
-  const newline = text.search(/[\r\n]/)
-  const firstLine = (newline < 0 ? text : text.slice(0, newline)).trim().replace(/\s+/g, ' ')
-  const prefix = firstLine.match(/^.{1,120}/u)?.[0].trimEnd() ?? ''
-  if (prefix && (hasMore || newline >= 0 || prefix.length < firstLine.length) && !prefix.endsWith('…')) {
-    return `${prefix}…`
-  }
-  return prefix
+  return extractSingleLineExcerpt(body, 120, { skipLeadingHeading: true, hasMore }).text
 }
 
 export function savedPromptMatches(fragment: PromptFragment, query: string): boolean {

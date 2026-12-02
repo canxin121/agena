@@ -1,3 +1,5 @@
+import { truncateGraphemes } from '@/lib/textPreview'
+
 /**
  * Placeholder that marks an attachment's position inside the submitted text.
  *
@@ -26,10 +28,6 @@ export function attachmentPlaceholder(label: string, options: { fallback?: strin
   const ordinal = Number.isFinite(options.ordinal) ? Math.floor(Number(options.ordinal)) : 0
   const badge = ordinal > 0 ? `#${ordinal} ` : ''
   if (!value) return badge ? `[${badge.trim()}]` : ''
-  const characters = Array.from(value)
-  const compact =
-    characters.length > ATTACHMENT_PLACEHOLDER_MAX_CHARS
-      ? `${characters.slice(0, ATTACHMENT_PLACEHOLDER_MAX_CHARS).join('')}…`
-      : value
+  const { text: compact } = truncateGraphemes(value, ATTACHMENT_PLACEHOLDER_MAX_CHARS)
   return `[${badge}${compact}]`
 }

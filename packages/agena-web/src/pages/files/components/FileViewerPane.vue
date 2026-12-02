@@ -23,9 +23,12 @@ import OptionMenu from '@/components/ui/OptionMenu.vue'
 import SegmentedButton from '@/components/ui/SegmentedButton.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
+import TruncatedNotice from '@/components/ui/TruncatedNotice.vue'
 import type { OptionMenuGroup, OptionMenuItem } from '@/components/ui/optionMenu.types'
+import { diffHunkLineKind } from '@/features/git/diff/hunkLines'
 import { buildUnifiedDiffModel, resolveInitialTopLineFromTextPair } from '@/features/git/diff/unifiedDiff'
 import { formatDateTimeYMDHM, formatDateYMDShort2DigitYear } from '@/i18n/intl'
+import { truncateGraphemes } from '@/lib/textPreview'
 import { useWorkspacePaneContext } from '@/app/workspace/workspacePaneContext'
 import { useMobileHeaderSlot } from '@/layout/mobileHeaderHost'
 import { useUiStore, type ImageViewerItem } from '@/stores/ui'
@@ -104,10 +107,12 @@ const props = defineProps<{
   timelineHasMore: boolean
   timelineLeftCommit: GitLogCommit | null
   timelineLeftContent: string
+  timelineLeftTruncated: boolean
   timelineLeftLoading: boolean
   timelineLeftError: string | null
   timelineRightCommit: GitLogCommit | null
   timelineRightContent: string
+  timelineRightTruncated: boolean
   timelineRightLoading: boolean
   timelineRightError: string | null
   gitInlineEnabled: boolean
@@ -115,6 +120,7 @@ const props = defineProps<{
   gitDiffError: string | null
   gitDiffText: string
   gitDiffMeta: GitDiffMeta | null
+  gitDiffTruncated: boolean
   gitDiffMode: GitDiffMode
   gitPatchBusy: boolean
   toggleBlame: () => boolean | void | Promise<boolean | void>
@@ -703,12 +709,7 @@ function formatBlameDate(unixSeconds: number): string {
 }
 
 function clampBlameLabel(text: string, max = 72): string {
-  const cleaned = String(text || '')
-    .replace(/\s+/g, ' ')
-    .trim()
-  if (!cleaned) return ''
-  if (cleaned.length <= max) return cleaned
-  return `${cleaned.slice(0, Math.max(0, max - 3))}...`
+  return truncateGraphemes(text, max, { marker: '...', normalizeWhitespace: true }).text
 }
 
 function formatBlameDateShort(unixSeconds: number): string {
@@ -922,14 +923,10 @@ const gitDiffZones = computed(() => {
     }
 
     for (const line of hunk.lines) {
-      if (line.startsWith('---') || line.startsWith('+++') || line.startsWith('@@') || line.startsWith('\\')) continue
-
-      if (line.startsWith('-')) {
+      const kind = diffHunkLineKind(line)
+      if (kind === 'removed') {
         pendingDeletes.push(line)
-      } else if (line.startsWith('+')) {
-        flush()
-        currentLine += 1
-      } else if (line.startsWith(' ')) {
+      } else if (kind) {
         flush()
         currentLine += 1
       }
@@ -980,24 +977,19 @@ const gitLineDecorations = computed<GitLineDecoration[]>(() => {
     let newLine = Math.max(1, hunk.newStart || 1)
 
     while (index < hunk.lines.length) {
-      const raw = hunk.lines[index] || ''
+      const kind = diffHunkLineKind(hunk.lines[index] || '')
 
-      if (raw.startsWith(' ')) {
+      if (kind === 'context') {
         newLine += 1
         index += 1
         continue
       }
 
-      if (raw.startsWith('\\')) {
-        index += 1
-        continue
-      }
-
-      if (raw.startsWith('-') && !raw.startsWith('---')) {
+      if (kind === 'removed') {
         const deleted: string[] = []
         while (index < hunk.lines.length) {
           const line = hunk.lines[index] || ''
-          if (!line.startsWith('-') || line.startsWith('---')) break
+          if (diffHunkLineKind(line) !== 'removed') break
           deleted.push(line.slice(1))
           index += 1
         }
@@ -1006,7 +998,7 @@ const gitLineDecorations = computed<GitLineDecoration[]>(() => {
         const added: string[] = []
         while (index < hunk.lines.length) {
           const line = hunk.lines[index] || ''
-          if (!line.startsWith('+') || line.startsWith('+++')) break
+          if (diffHunkLineKind(line) !== 'added') break
           added.push(line.slice(1))
           newLine += 1
           index += 1
@@ -1040,12 +1032,12 @@ const gitLineDecorations = computed<GitLineDecoration[]>(() => {
         continue
       }
 
-      if (raw.startsWith('+') && !raw.startsWith('+++')) {
+      if (kind === 'added') {
         const addedStart = newLine
         let addedCount = 0
         while (index < hunk.lines.length) {
           const line = hunk.lines[index] || ''
-          if (!line.startsWith('+') || line.startsWith('+++')) break
+          if (diffHunkLineKind(line) !== 'added') break
           addedCount += 1
           newLine += 1
           index += 1
@@ -1116,7 +1108,7 @@ const codeLensActions = computed(() => {
     },
   })
 
-  if (props.gitDiffLoading || props.gitDiffError || props.gitPatchBusy || props.dirty) {
+  if (props.gitDiffLoading || props.gitDiffError || props.gitDiffTruncated || props.gitPatchBusy || props.dirty) {
     actions.push({
       line: 1,
       title: props.dirty ? 'Save file to enable hunk actions' : 'Git hunk actions unavailable',
@@ -1389,6 +1381,11 @@ function handleHeaderBackClick() {
       v-if="statusStripVisible"
       class="flex flex-wrap items-center gap-3 border-b border-border/40 px-3 py-1 text-[11px] text-muted-foreground"
     >
+      <TruncatedNotice
+        v-if="gitInlineEnabled && gitDiffTruncated"
+        variant="pill"
+        :message="t('completeness.diffPatch')"
+      />
       <span v-if="timelineEnabled && timelineAnyLoading" class="inline-flex items-center gap-1">
         <RiLoader4Line class="h-3 w-3 animate-spin" />
         {{ t('files.viewer.status.loadingTimelineCommits') }}
@@ -1415,10 +1412,10 @@ function handleHeaderBackClick() {
         {{ t('files.viewer.status.loadingChanges', { scope: gitDiffModeLabel }) }}
       </span>
       <span v-else-if="gitInlineEnabled && gitDiffError" class="text-destructive">{{ gitDiffError }}</span>
-      <span v-else-if="gitInlineEnabled && !gitHunks.length">
+      <span v-else-if="gitInlineEnabled && !gitHunks.length && !gitDiffTruncated">
         {{ t('files.viewer.status.noChanges', { scope: gitDiffModeLabel }) }}
       </span>
-      <span v-else-if="gitInlineEnabled">
+      <span v-else-if="gitInlineEnabled && gitHunks.length">
         {{ t('files.viewer.status.hunksSummary', { count: gitHunks.length, range: gitDiffRangeLabel }) }}
       </span>
     </div>
@@ -1653,6 +1650,11 @@ function handleHeaderBackClick() {
                 <span class="truncate">{{ timelineRightButtonLabel }}</span>
                 <RiArrowDownSLine class="h-4 w-4 shrink-0 text-muted-foreground" />
               </button>
+            </div>
+
+            <div v-if="timelineLeftTruncated || timelineRightTruncated" class="flex flex-wrap gap-1.5 px-2 py-1">
+              <TruncatedNotice v-if="timelineLeftTruncated" variant="pill" :message="t('completeness.diffOriginal')" />
+              <TruncatedNotice v-if="timelineRightTruncated" variant="pill" :message="t('completeness.diffModified')" />
             </div>
 
             <div class="flex-1 min-h-0 relative">

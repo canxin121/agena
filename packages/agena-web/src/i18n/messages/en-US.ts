@@ -2,6 +2,14 @@ import { pluginWebMessages } from '../pluginWeb'
 
 export default {
   pluginWeb: pluginWebMessages['en-US'],
+  completeness: {
+    diffOriginal: 'Original file content is truncated.',
+    diffModified: 'Modified file content is truncated.',
+    diffPatch: 'The diff patch is truncated.',
+    textWindow: 'Only the most recent text is shown.',
+    terminalHistory: 'Older terminal output has been dropped from replay history.',
+    browserTextInput: 'Only the first {limit} characters were sent to the browser.',
+  },
   bot: {
     conversations: {
       openLocal: 'Open local conversation',
@@ -2555,11 +2563,6 @@ export default {
             manual: 'manual',
           },
         },
-        reasoningInvocation: {
-          types: {
-            thinking: 'Thinking',
-          },
-        },
       },
       controls: {
         expandNextCount: 'Load {count} more parts',
@@ -4051,6 +4054,9 @@ export default {
         showReplace: 'Show replace',
         hideReplace: 'Hide replace',
         replacePlaceholder: 'Replace',
+        replaceAll: 'Replace all',
+        replaceShownFiles: 'Replace in shown files',
+        replaceShownFilesWarning: 'Search results are limited. Replacement applies to all matches within the files shown.',
         matchCase: 'Match case',
         matchWholeWord: 'Match whole word',
         useRegex: 'Use regular expression',
@@ -4087,9 +4093,6 @@ export default {
         missingInCommit: 'File does not exist in this commit.',
         binaryUnavailable: 'Selected commit stores this file as binary. Text compare is unavailable.',
         noBlameData: 'No blame data returned for current file. Try reloading blame.',
-      },
-      info: {
-        truncated: 'Commit content is large and has been truncated for preview.',
       },
     },
     viewer: {
@@ -4201,6 +4204,7 @@ export default {
       saveCurrentFileBeforeReplaceAcrossFiles: 'Save current file before replacing across files',
       searchAgainBeforeReplace: 'Run the search again before replacing.',
       replaceAcrossFiles: {
+        shownFilesResult: 'Replacement was limited to the files shown. {text}',
         partial: 'Replaced {matches} matches in {files} files before stopping at {path}: {error}',
         truncated:
           'Some files were outside this replacement batch. Run another search to review the remaining matches.',

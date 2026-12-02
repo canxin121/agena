@@ -170,6 +170,8 @@ export interface GitStashListResponse {
 export interface GitStashShowResponse {
   ref: string
   diff: string
+  truncated?: boolean
+  totalBytes?: number
 }
 
 export interface GitLogCommit {
@@ -201,6 +203,7 @@ export interface GitLogResponse {
 
 export interface GitCommitDiffResponse {
   diff: string
+  truncated?: boolean
 }
 
 export interface GitDiffSummary {
@@ -248,6 +251,8 @@ export interface GitCommitFileContentResponse {
 
 export interface GitCompareResponse {
   diff: string
+  truncated?: boolean
+  totalBytes?: number
 }
 
 export interface GitCommitFilesResponse {

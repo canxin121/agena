@@ -1,14 +1,20 @@
 <script setup lang="ts">
 import { nextTick, ref, useId, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import { handleOptionKeydown, isPlainNavigationKey } from '@/lib/keyboardNavigation'
+import { useToastsStore } from '@/stores/toasts'
 import type { BrowserFrame, BrowserInput } from './api'
 import { useBrowserCopy } from './copy'
 
 const props = defineProps<{ frame: BrowserFrame | null; interactive: boolean }>()
 const emit = defineEmits<{ input: [event: BrowserInput] }>()
 const t = useBrowserCopy()
+const { t: translate } = useI18n()
+const toasts = useToastsStore()
+const TEXT_CHUNK_LIMIT = 4096
+const TEXT_INPUT_LIMIT = 16_384
 const viewport = ref<HTMLImageElement>()
 const keyboard = ref<HTMLTextAreaElement>()
 const dialogPanel = ref<HTMLElement>()
@@ -135,10 +141,20 @@ function releaseKeyboard() {
 function text(value: string) {
   if (!props.interactive || props.frame?.dialog || !value) return
   // Bound each message without splitting a Unicode code point.
-  const characters = Array.from(value).slice(0, 16384)
-  for (let i = 0; i < characters.length; i += 4096) {
-    emit('input', { kind: 'text', text: characters.slice(i, i + 4096).join('') })
+  let chunk = ''
+  let count = 0
+  for (const point of value) {
+    if (count === TEXT_INPUT_LIMIT) {
+      toasts.push('info', translate('completeness.browserTextInput', { limit: TEXT_INPUT_LIMIT }), 5000)
+      break
+    }
+    chunk += point
+    if (++count % TEXT_CHUNK_LIMIT === 0) {
+      emit('input', { kind: 'text', text: chunk })
+      chunk = ''
+    }
   }
+  if (chunk) emit('input', { kind: 'text', text: chunk })
 }
 
 function input(event: Event) {

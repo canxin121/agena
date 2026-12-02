@@ -24,7 +24,9 @@ export type TerminalUiState = {
 }
 
 import { ApiError, apiJson, apiText, apiUrl } from '@/lib/api'
+import { truncateAtCodePointLimit } from '@/lib/textPreview'
 import type { JsonValue as JsonLike } from '@/types/json'
+import { normalizeTerminalSessionName } from '../lib/sessionNameKey'
 
 function asObject(value: JsonLike): Record<string, JsonLike> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
@@ -39,17 +41,14 @@ function normalizeSessionId(value: JsonLike): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
-function normalizeCollapsedName(value: JsonLike, maxLen: number): string {
-  const raw = typeof value === 'string' ? value : ''
-  const collapsed = raw.replace(/\s+/g, ' ').trim().slice(0, maxLen)
-  return collapsed
-}
-
 function parseTerminalUiFolder(value: JsonLike): TerminalUiFolder | null {
   const record = asObject(value)
   if (!record) return null
   const id = normalizeSessionId(record.id)
-  const name = normalizeCollapsedName(record.name, 40)
+  const name =
+    typeof record.name === 'string'
+      ? truncateAtCodePointLimit(record.name.replace(/\s+/g, ' ').trim(), 40).trimEnd()
+      : ''
   if (!id || !name) return null
   return { id, name }
 }
@@ -59,7 +58,7 @@ function parseTerminalUiSessionMeta(value: JsonLike): TerminalUiSessionMeta | nu
   if (!record) return null
 
   const out: TerminalUiSessionMeta = {}
-  const name = normalizeCollapsedName(record.name, 80)
+  const name = normalizeTerminalSessionName(record.name)
   if (name) out.name = name
 
   const folderId = normalizeSessionId(record.folderId)

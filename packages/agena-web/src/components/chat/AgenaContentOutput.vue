@@ -18,6 +18,7 @@ import {
 } from '@/lib/content'
 import AgenaContentText from './AgenaContentText.vue'
 import AgenaContentStatic from './AgenaContentStatic.vue'
+import TruncatedNotice from '@/components/ui/TruncatedNotice.vue'
 import PartLoadingIndicator from './PartLoadingIndicator.vue'
 import OperationBlock from './AgenaOperationBlock.vue'
 import { observeContent } from '@/lib/contentSubscriptions'
@@ -599,10 +600,10 @@ watch(
         </button>
       </div>
     </div>
-    <div v-if="gap" class="border-b border-border/40 px-3 py-1 text-[11px] text-amber-600">{{ t('content.gap') }}</div>
-    <div v-if="windowed" class="border-b border-border/40 px-3 py-1 text-[11px] text-muted-foreground">
-      {{ t('content.window') }}
+    <div v-if="gap && resource.kind !== 'text'" class="border-b border-border/40 px-3 py-1 text-[11px] text-amber-600">
+      {{ t('content.gap') }}
     </div>
+    <TruncatedNotice v-if="windowed && resource.kind !== 'text'" class="m-2" :message="t('content.window')" />
     <div v-if="semanticDocument" class="space-y-1 p-2" data-content-document>
       <OperationBlock v-for="block in semanticDocument.blocks" :key="block.id" :block="block" :session-id="sessionId" />
     </div>
@@ -611,6 +612,7 @@ watch(
       :resource="resource"
       :session-id="sessionId"
       :format="format || 'plain'"
+      :window-notice="t('content.window')"
       class="px-2 py-1"
     />
     <AgenaContentStatic

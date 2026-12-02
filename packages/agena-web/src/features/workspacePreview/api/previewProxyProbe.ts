@@ -58,12 +58,15 @@ export async function probePreviewProxyResponse(src: string, signal: AbortSignal
   try {
     while (reader && remaining > 0) {
       const { done, value } = await reader.read()
-      if (done) break
+      if (done) {
+        // Flush at EOF. At the byte limit, leave any unfinished code point buffered.
+        body += decoder.decode()
+        break
+      }
       const chunk = value.subarray(0, remaining)
       body += decoder.decode(chunk, { stream: true })
       remaining -= chunk.length
     }
-    body += decoder.decode()
   } finally {
     await reader?.cancel()
   }

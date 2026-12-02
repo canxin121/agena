@@ -9,6 +9,7 @@ import SidebarListItem from '@/components/ui/SidebarListItem.vue'
 import BotAvatar from '@/features/bots/BotAvatar.vue'
 import { formatTime } from '@/features/sessions/model/labels'
 import type { BotProfile } from '@/lib/bots'
+import { extractSingleLineExcerpt } from '@/lib/textPreview'
 import SidebarSessionActionMenu from '@/layout/chatSidebar/components/SidebarSessionActionMenu.vue'
 import type { SessionActionItem } from '@/layout/chatSidebar/useSessionActionMenu'
 
@@ -49,12 +50,9 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 const subtitle = computed(() => {
-  const instructions = String(props.profile.persona.instructions || '')
-    .trim()
-    .split('\n')[0]
-    .trim()
-  if (!instructions) return String(t('bot.profiles.instructionsNotSet'))
-  return instructions.length > 100 ? `${instructions.slice(0, 100)}…` : instructions
+  return (
+    extractSingleLineExcerpt(props.profile.persona.instructions || '', 100).text || t('bot.profiles.instructionsNotSet')
+  )
 })
 const updatedAt = computed(() => {
   const ms = Number(props.profile.updated_at_ms || 0)

@@ -6,6 +6,7 @@ import * as vue from 'vue'
 
 import { permissionRuleMatchesScope } from '../src/lib/permissionRuleScope'
 import { isAcpSessionId, sessionApiPath } from '../src/lib/acpSession'
+import { isContentPartial, type CompletenessFlags } from '../src/lib/completeness'
 
 const source = readFileSync(new URL('../src/components/settings/PermissionsPanel.vue', import.meta.url), 'utf8')
 const { descriptor } = parse(source)
@@ -25,6 +26,10 @@ function savedRules(
     sessionId?: string
     workspaceId?: number
     sessions?: Record<string, { workspace_id?: number | null }>
+    rulePages?: {
+      persistent: CompletenessFlags
+      acp: (CompletenessFlags & { items: Array<Record<string, unknown>> }) | null
+    }
   } = {},
 ) {
   let records = structuredClone(initial)
@@ -42,13 +47,24 @@ function savedRules(
     vue: { ...vue, useId: () => 'saved-rules-test' },
     '@remixicon/vue': {},
     '@/lib/acpSession': { isAcpSessionId, sessionApiPath },
+    '@/lib/completeness': { isContentPartial },
     '@/lib/api': {
-      async apiJson(url: string, options: { method?: string; body?: string } = {}) {
-        const body = options.body ? JSON.parse(options.body) : undefined
-        calls.push({ url, method: options.method || 'GET', body })
-        if (writeGate && (options.method === 'POST' || options.method === 'DELETE')) await writeGate
-        if (options.method === 'POST' && failure) throw new Error(failure)
-        if (url === '/api/v1/permission-rules' && options.method === 'POST') {
+      async apiJson(url: string, request: { method?: string; body?: string } = {}) {
+        const body = request.body ? JSON.parse(request.body) : undefined
+        calls.push({ url, method: request.method || 'GET', body })
+        if (options.rulePages && !request.method) {
+          if (url === '/api/v1/permission-rules?limit=200') {
+            return { ...options.rulePages.persistent, items: structuredClone(records) }
+          }
+          if (url === '/api/v1/acp/permission-rules?limit=200') {
+            if (!options.rulePages.acp) throw new Error('ACP rules unavailable')
+            return structuredClone(options.rulePages.acp)
+          }
+          throw new Error(`Unexpected permissions request ${url}`)
+        }
+        if (writeGate && (request.method === 'POST' || request.method === 'DELETE')) await writeGate
+        if (request.method === 'POST' && failure) throw new Error(failure)
+        if (url === '/api/v1/permission-rules' && request.method === 'POST') {
           const created = {
             id: Math.max(0, ...records.map((record) => Number(record.id))) + 1,
             ...body,
@@ -58,7 +74,7 @@ function savedRules(
           records.push(created)
           return structuredClone(created)
         }
-        if (options.method === 'DELETE') records = records.filter((record) => !url.endsWith('/' + record.id))
+        if (request.method === 'DELETE') records = records.filter((record) => !url.endsWith('/' + record.id))
         const affected = records.filter((record) => body?.rule_ids?.includes(record.id))
         if (body?.operation?.action === 'set_mode') {
           for (const record of affected) record.mode = body.operation.mode
@@ -69,8 +85,13 @@ function savedRules(
       },
     },
     '@/composables/usePaneRead': {
-      usePaneRead: (_query: unknown, onData: (data: unknown) => void) => {
-        const refresh = async () => onData({ items: structuredClone(records) })
+      usePaneRead: (read: (signal: AbortSignal) => Promise<unknown>, onData: (data: unknown) => void) => {
+        const refresh = async () =>
+          onData(
+            options.rulePages
+              ? await read(new AbortController().signal)
+              : { items: structuredClone(records), partial: false },
+          )
         void refresh()
         return { loading: vue.ref(false), error: vue.ref(''), refresh }
       },
@@ -219,6 +240,45 @@ describe('saved native network decisions', () => {
 })
 
 describe('saved approval rules', () => {
+  test.each([
+    ['a paginated persistent source', { page: { has_more: true } }, {}, true],
+    ['a paginated ACP source', {}, { page: { has_more: true } }, true],
+    ['a truncated persistent source', { truncated: true }, {}, true],
+    ['a truncated ACP source', {}, { truncated: true }, true],
+    ['two complete sources', { has_more: false }, { page: { has_more: false } }, false],
+  ] as const)('effective ACP rules retain completeness with %s', async (_name, persistent, acp, partial) => {
+    const sessionId = String(2 ** 52 + 1)
+    const { panel, calls } = savedRules([rule(1, 'tool')], {
+      scope: 'effective',
+      sessionId,
+      rulePages: {
+        persistent,
+        acp: {
+          ...acp,
+          items: [{ ...rule(2, 'tool'), scope: 'session', session_id: Number(sessionId) }, rule(3, 'tool')],
+        },
+      },
+    })
+    await panel.refresh()
+    expect(panel.rules.value.map((item: { id: number }) => item.id)).toEqual([1, 2])
+    expect(panel.rulesPartial.value).toBe(partial)
+    expect(calls.slice(0, 2).map(({ url }) => url)).toEqual([
+      '/api/v1/permission-rules?limit=200',
+      '/api/v1/acp/permission-rules?limit=200',
+    ])
+  })
+
+  test('an unavailable ACP page leaves the persistent rules visible with a partial status', async () => {
+    const { panel } = savedRules([rule(1, 'tool')], {
+      scope: 'effective',
+      sessionId: String(2 ** 52 + 1),
+      rulePages: { persistent: {}, acp: null },
+    })
+    await panel.refresh()
+    expect(panel.rules.value.map((item: { id: number }) => item.id)).toEqual([1])
+    expect(panel.rulesPartial.value).toBe(true)
+  })
+
   test('creation opens on demand and persists independently in the selected scope', async () => {
     const { panel, calls } = savedRules([])
     expect(panel.createExpanded.value).toBe(false)

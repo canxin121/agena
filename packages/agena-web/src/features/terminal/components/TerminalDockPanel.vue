@@ -7,6 +7,7 @@ import IconButton from '@/components/ui/IconButton.vue'
 import NameInputPrompt from '@/components/ui/NameInputPrompt.vue'
 import OptionMenu from '@/components/ui/OptionMenu.vue'
 import PickerTrigger from '@/components/ui/PickerTrigger.vue'
+import TruncatedNotice from '@/components/ui/TruncatedNotice.vue'
 import { usePickerMenu } from '@/components/ui/usePickerMenu'
 import type { OptionMenuGroup, OptionMenuItem } from '@/components/ui/optionMenu.types'
 import { connectSse } from '@/lib/sse'
@@ -27,6 +28,8 @@ import {
 import { useDirectoryStore } from '@/stores/directory'
 import { useUiStore } from '@/stores/ui'
 import { usePaneVisibility } from '@/composables/usePaneVisibility'
+import { normalizeTerminalSessionName } from '../lib/sessionNameKey'
+import { createTerminalOutputBuffers } from '../lib/terminalOutputBuffer'
 import { useTerminalViewport } from '../lib/useTerminalViewport'
 import TerminalViewport from './TerminalViewport.vue'
 
@@ -35,13 +38,6 @@ type TerminalStreamEvent =
   | { type: 'data'; data?: string; seq?: number }
   | { type: 'exit'; seq?: number }
   | { type: string; data?: unknown; seq?: number }
-
-type SessionBuffer = {
-  chunks: string[]
-  bytes: number
-}
-
-const SESSION_OUTPUT_MAX_BYTES = 192 * 1024
 
 const { t } = useI18n()
 const directoryStore = useDirectoryStore()
@@ -63,7 +59,7 @@ const visible = usePaneVisibility()
 const streamClient = shallowRef<ReturnType<typeof connectSse> | null>(null)
 const streamSessionId = ref('')
 const streamSeqById = ref<Record<string, number>>({})
-const outputById = new Map<string, SessionBuffer>()
+const outputBuffers = createTerminalOutputBuffers()
 const {
   trigger: sessionTrigger,
   open: sessionMenuOpen,
@@ -109,7 +105,7 @@ const sessionItems = computed(() => {
   const baseLabel = String(t('nav.terminal'))
   const total = sessionIds.value.length
   return sessionIds.value.map((sid, index) => {
-    const custom = String(uiState.value?.sessionMetaById?.[sid]?.name || '').trim()
+    const custom = normalizeTerminalSessionName(uiState.value?.sessionMetaById?.[sid]?.name)
     const fallback = total > 1 ? `${baseLabel} ${index + 1}` : baseLabel
     return {
       id: sid,
@@ -155,45 +151,12 @@ const connectionToggleDisabled = computed(() => {
   return loading.value || refreshing.value || creating.value || togglingConnection.value
 })
 
-function normalizeSessionName(input: unknown): string {
-  const collapsed = String(input || '')
-    .replace(/\s+/g, ' ')
-    .trim()
-  if (!collapsed) return ''
-  return collapsed.slice(0, 80)
-}
-
-function sessionBuffer(id: string): SessionBuffer {
-  const sid = String(id || '').trim()
-  if (!sid) return { chunks: [], bytes: 0 }
-  const existing = outputById.get(sid)
-  if (existing) return existing
-  const next: SessionBuffer = { chunks: [], bytes: 0 }
-  outputById.set(sid, next)
-  return next
-}
-
-function appendSessionOutput(id: string, chunk: string) {
-  const sid = String(id || '').trim()
-  if (!sid || !chunk) return
-  const buffer = sessionBuffer(sid)
-  buffer.chunks.push(chunk)
-  buffer.bytes += chunk.length
-  while (buffer.bytes > SESSION_OUTPUT_MAX_BYTES) {
-    const removed = buffer.chunks.shift()
-    if (!removed) break
-    buffer.bytes = Math.max(0, buffer.bytes - removed.length)
-  }
-}
-
 function renderSessionOutput(id: string) {
   const sid = String(id || '').trim()
   if (!sid || !term.value) return
   term.value.reset()
-  const buffer = outputById.get(sid)
-  if (buffer && buffer.chunks.length > 0) {
-    term.value.write(buffer.chunks.join(''))
-  }
+  const text = outputBuffers.get(sid)?.text()
+  if (text) term.value.write(text)
 }
 
 function rememberSeq(id: string, seq: unknown) {
@@ -267,7 +230,7 @@ function openStream(id: string) {
       }
 
       if (event.type === 'data' && typeof event.data === 'string') {
-        appendSessionOutput(sid, event.data)
+        outputBuffers.append(sid, event.data)
         if (activeSessionId.value === sid && term.value) {
           term.value.write(event.data)
         }
@@ -439,7 +402,7 @@ async function createSession(name?: string) {
     const sid = String(created.sessionId || '').trim()
     if (!sid) return
 
-    const sessionName = normalizeSessionName(name)
+    const sessionName = normalizeTerminalSessionName(name)
 
     const now = Date.now()
     await updateState({
@@ -547,7 +510,7 @@ function cancelCreateSession() {
 }
 
 function saveCreateSession() {
-  const name = normalizeSessionName(sessionCreateDraft.value)
+  const name = normalizeTerminalSessionName(sessionCreateDraft.value)
   if (!name || creating.value) return
   void createSession(name)
 }
@@ -628,7 +591,7 @@ onBeforeUnmount(() => {
   closeStream()
   stateStream?.close()
   document.removeEventListener('visibilitychange', watchTerminalState)
-  outputById.clear()
+  outputBuffers.clear()
 })
 </script>
 
@@ -739,6 +702,10 @@ onBeforeUnmount(() => {
     </div>
 
     <template v-else>
+      <TruncatedNotice
+        v-if="outputBuffers.get(activeSessionId)?.evicted"
+        :message="t('completeness.terminalHistory')"
+      />
       <TerminalViewport ref="viewport" class="min-h-[220px] rounded-md border border-border/60" />
 
       <div class="text-[11px] text-muted-foreground">

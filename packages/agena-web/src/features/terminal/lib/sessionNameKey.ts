@@ -1,3 +1,5 @@
+import { truncateAtCodePointLimit } from '@/lib/textPreview'
+
 export type TerminalSessionMeta = {
   name?: string
   pinned?: boolean
@@ -11,16 +13,17 @@ function normalizeNameKey(input: string): string {
   return input.trim().toLowerCase()
 }
 
-function clipChars(input: string, maxLen: number): string {
-  return Array.from(input).slice(0, maxLen).join('')
+function clipName(input: string, maxLen: number): string {
+  return truncateAtCodePointLimit(input, maxLen).trimEnd()
 }
 
 export function normalizeTerminalSessionName(input: unknown): string {
-  const collapsed = String(input || '')
+  if (typeof input !== 'string') return ''
+  const collapsed = input
+    .replace(/[\uD800-\uDFFF]/gu, '\uFFFD')
     .replace(/\s+/g, ' ')
     .trim()
-  if (!collapsed) return ''
-  return clipChars(collapsed, MAX_TERMINAL_NAME_LEN)
+  return clipName(collapsed, MAX_TERMINAL_NAME_LEN)
 }
 
 export function createUniqueTerminalSessionName(
@@ -39,7 +42,7 @@ export function createUniqueTerminalSessionName(
   for (let n = 2; n < 10000; n += 1) {
     const suffix = ` (${n})`
     const maxBaseLen = Math.max(1, MAX_TERMINAL_NAME_LEN - suffix.length)
-    const clippedBase = clipChars(base, maxBaseLen)
+    const clippedBase = clipName(base, maxBaseLen)
     const next = `${clippedBase}${suffix}`
     const nextKey = normalizeNameKey(next)
     if (usedNameKeys.has(nextKey)) continue
@@ -47,7 +50,8 @@ export function createUniqueTerminalSessionName(
     return next
   }
 
-  const forced = `${clipChars(base, 70)} ${Date.now()}`
+  const suffix = ` ${Date.now()}`
+  const forced = clipName(base, MAX_TERMINAL_NAME_LEN - suffix.length) + suffix
   const forcedKey = normalizeNameKey(forced)
   usedNameKeys.add(forcedKey)
   return forced

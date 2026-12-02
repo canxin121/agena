@@ -7,6 +7,7 @@ import Button from '@/components/ui/Button.vue'
 import FormDialog from '@/components/ui/FormDialog.vue'
 import IconButton from '@/components/ui/IconButton.vue'
 import Input from '@/components/ui/Input.vue'
+import TruncatedNotice from '@/components/ui/TruncatedNotice.vue'
 import MonacoDiffEditor from '@/components/MonacoDiffEditor.vue'
 import { buildUnifiedMonacoDiffModel } from '@/features/git/diff/unifiedDiff'
 
@@ -21,6 +22,7 @@ const props = defineProps<{
   head: string
   path: string
   diff: string
+  truncated?: boolean
   loading: boolean
   error: string | null
 }>()
@@ -122,23 +124,26 @@ function onUpdateText(key: 'base' | 'head' | 'path', v: string | number) {
         <div v-if="error" class="text-xs text-red-500">{{ error }}</div>
         <div v-else-if="loading" class="text-xs text-muted-foreground">{{ t('git.ui.diffViewer.loading') }}</div>
         <div v-else-if="!diff" class="text-xs text-muted-foreground">{{ t('git.ui.dialogs.compare.empty') }}</div>
-        <div v-else class="h-[420px] min-h-0">
-          <MonacoDiffEditor
-            :original-value="compareDiffModel.original"
-            :modified-value="compareDiffModel.modified"
-            :initial-top-line="compareDiffModel.initialTopLine"
-            :original-start-line="compareDiffModel.originalStartLine"
-            :modified-start-line="compareDiffModel.modifiedStartLine"
-            :original-line-numbers="compareDiffModel.originalLineNumbers"
-            :modified-line-numbers="compareDiffModel.modifiedLineNumbers"
-            :path="compareDiffModel.path"
-            :language-path="compareDiffModel.path"
-            :model-id="compareModelId"
-            :original-model-id="`${compareModelId}:base`"
-            :use-files-theme="true"
-            :read-only="true"
-            :wrap="wrapLines"
-          />
+        <div v-else class="space-y-2">
+          <TruncatedNotice v-if="truncated" :message="t('completeness.diffPatch')" />
+          <div class="h-[420px] min-h-0">
+            <MonacoDiffEditor
+              :original-value="compareDiffModel.original"
+              :modified-value="compareDiffModel.modified"
+              :initial-top-line="compareDiffModel.initialTopLine"
+              :original-start-line="compareDiffModel.originalStartLine"
+              :modified-start-line="compareDiffModel.modifiedStartLine"
+              :original-line-numbers="compareDiffModel.originalLineNumbers"
+              :modified-line-numbers="compareDiffModel.modifiedLineNumbers"
+              :path="compareDiffModel.path"
+              :language-path="compareDiffModel.path"
+              :model-id="compareModelId"
+              :original-model-id="`${compareModelId}:base`"
+              :use-files-theme="true"
+              :read-only="true"
+              :wrap="wrapLines"
+            />
+          </div>
         </div>
       </div>
     </div>

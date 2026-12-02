@@ -659,58 +659,6 @@ impl Application {
         })
     }
 
-    /// Refreshes the configured provider client versions as one product use
-    /// case: fetch current versions, persist the Runtime settings patch, and
-    /// reload only when the settings service requires it.
-    pub async fn refresh_provider_client_versions(
-        &self,
-    ) -> Result<agena_provider::ProviderClientVersions, ApplicationError> {
-        let target = agena_runtime::ConfigSettingsPathInput {
-            path: Some("runtime.providers.client_versions".to_owned()),
-        };
-        let revision = self
-            .runtime_config_settings
-            .read_file_settings(agena_runtime::ConfigSettingsGetInput {
-                target: target.clone(),
-                source: agena_runtime::ConfigSettingsSource::File,
-            })
-            .map_err(|error| ApplicationError::internal_error(&error))?
-            .revision
-            .ok_or_else(|| {
-                ApplicationError::internal("missing provider client-version file revision")
-            })?;
-        let versions = self
-            .runtime_control
-            .fetch_provider_client_versions()
-            .await
-            .map_err(|error| ApplicationError::internal_error(&error))?;
-        let response = self
-            .runtime_config_settings
-            .patch_file_settings(agena_runtime::ConfigSettingsPatchInput {
-                target,
-                changes: serde_json::json!({
-                    "codex": versions.codex,
-                    "claude": versions.claude,
-                    "gemini": versions.gemini,
-                }),
-                options: agena_runtime::ConfigSettingsEditOptions {
-                    expected_revision: Some(revision),
-                    dry_run: false,
-                    validate: true,
-                    reload: true,
-                },
-            })
-            .map_err(provider_client_version_patch_error)?;
-
-        if response.reload_required {
-            self.runtime_control
-                .reload()
-                .await
-                .map_err(ApplicationError::from)?;
-        }
-        Ok(versions)
-    }
-
     /// Stable read-only plugin-host operations for application transports.
     pub fn plugin_runtime(&self) -> &Arc<dyn agena_runtime::PluginRuntimeService> {
         &self.plugin_runtime
@@ -1281,22 +1229,6 @@ impl Application {
     }
 }
 
-fn provider_client_version_patch_error(
-    error: agena_runtime::RuntimeConfigSettingsError,
-) -> ApplicationError {
-    // The settings service reports a stale revision through its invalid-input diagnostic.
-    if error.kind() == agena_runtime::RuntimeConfigSettingsErrorKind::InvalidInput
-        && error.diagnostic()
-            == "settings revision changed; read source=file and retry with the returned revision"
-    {
-        return ApplicationError::conflict_with_diagnostic(
-            "The provider client-version settings changed. Refresh the settings and try again.",
-            error,
-        );
-    }
-    ApplicationError::from_failure_with_diagnostic(error.failure().clone(), error.diagnostic())
-}
-
 fn model_catalog_summary(
     runtime: &dyn agena_runtime::ModelCatalogRuntimeService,
     catalog: &agena_provider::ModelCatalogResponse,
@@ -1593,65 +1525,5 @@ fn plugin_surface_catalog_resource_from_domain(
                 })
                 .collect(),
         },
-    }
-}
-
-#[cfg(test)]
-mod provider_client_version_tests {
-    use super::*;
-    use agena_runtime::{
-        ConfigSettingsEditOptions, ConfigSettingsGetInput, ConfigSettingsPatchInput,
-        ConfigSettingsPathInput, ConfigSettingsSource, patch_runtime_file_settings,
-        read_runtime_file_setting,
-    };
-    use serde_json::json;
-
-    #[test]
-    fn manual_refresh_reports_a_conflict_for_a_concurrent_settings_edit() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("agena.json");
-        std::fs::write(
-            &path,
-            r#"{"runtime":{"providers":{"client_versions":{"codex":"1.0.0"}}}}"#,
-        )
-        .unwrap();
-        let target = ConfigSettingsPathInput {
-            path: Some("runtime.providers.client_versions".to_owned()),
-        };
-        let read = read_runtime_file_setting(
-            &path,
-            ConfigSettingsGetInput {
-                target: target.clone(),
-                source: ConfigSettingsSource::File,
-            },
-        )
-        .unwrap();
-
-        // Replace the file after the refresh captures its revision, while the registry fetch would be in flight.
-        let concurrent_edit = r#"{"runtime":{"providers":{"client_versions":{"codex":"2.0.0"}}}}"#;
-        std::fs::write(&path, concurrent_edit).unwrap();
-        let error = patch_runtime_file_settings(
-            &path,
-            ConfigSettingsPatchInput {
-                target,
-                changes: json!({"codex": "3.0.0"}),
-                options: ConfigSettingsEditOptions {
-                    expected_revision: read.revision,
-                    ..Default::default()
-                },
-            },
-            None,
-        )
-        .map_err(provider_client_version_patch_error)
-        .unwrap_err();
-        assert_eq!(
-            error.failure.category,
-            agena_failure::FailureCategory::Conflict
-        );
-        assert_eq!(
-            error.failure.retry,
-            agena_failure::RetryDirective::AfterRefresh
-        );
-        assert_eq!(std::fs::read_to_string(path).unwrap(), concurrent_edit);
     }
 }

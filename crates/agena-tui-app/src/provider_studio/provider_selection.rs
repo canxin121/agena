@@ -45,25 +45,17 @@ pub(crate) fn provider_studio_adapter_selectable(
     provider_studio_adapter_rule(dialog, adapter_id).is_some()
 }
 
-pub(crate) fn provider_studio_adapter_identity_profiles<'a>(
+pub(crate) fn provider_studio_custom_user_agent<'a>(
     draft: &'a ProviderConfigDraft,
     adapter_id: &str,
-) -> &'a [ProviderClientIdentityProfile] {
-    let profiles = supported_client_identities_for_adapter(
-        adapter_id,
-        draft.auth_kind.credential_issuer(),
-        None,
-        None,
-    );
-    // The configured projection knows the saved backend and capability family.
-    // A draft credential issuer can also determine the profile for its route.
-    if profiles == supported_client_identities_for_adapter(adapter_id, None, None, None)
-        && let Some(configured) = draft.configured_adapter_identities.get(adapter_id)
-        && !configured.supported_client_identities.is_empty()
-    {
-        return &configured.supported_client_identities;
+) -> Option<&'a str> {
+    match draft.adapter_user_agents.get(adapter_id) {
+        Some(edit) => edit.user_agent(),
+        None => draft
+            .configured_adapter_user_agents
+            .get(adapter_id)
+            .and_then(|configured| configured.user_agent.as_deref()),
     }
-    profiles
 }
 
 pub(crate) fn provider_studio_request_adapter_ids(dialog: &ProviderStudioOverlay) -> Vec<String> {
@@ -183,9 +175,9 @@ pub(crate) fn provider_studio_selected_adapter_models_for_save(
 ) -> Option<ProviderAdapterModelsResource> {
     let Some(adapter_models) = provider_studio_selected_adapter_models(dialog) else {
         let adapter_id = provider_studio_selected_adapter_id(dialog)?;
-        // A new route with an identity edit can be saved before model discovery.
+        // A new route with a User-Agent edit can be saved before model discovery.
         return (!dialog.configured_adapter_ids.contains(&adapter_id)
-            && dialog.draft.adapter_identities.contains_key(&adapter_id)
+            && dialog.draft.adapter_user_agents.contains_key(&adapter_id)
             && provider_studio_adapter_selectable(dialog, &adapter_id))
         .then_some(ProviderAdapterModelsResource {
             adapter_id,
@@ -343,4 +335,3 @@ use super::{
     truncate_display_width,
 };
 use agena_api::resource::ProviderModelResource;
-use agena_provider::{ProviderClientIdentityProfile, supported_client_identities_for_adapter};

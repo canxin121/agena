@@ -432,7 +432,7 @@ overlay-settings-section-ui-description = Lenguaje persistente, color, gráficos
 
 overlay-settings-section-runtime-session-label = Runtime y sesión
 
-overlay-settings-section-runtime-session-summary = Identidades del cliente proveedor y compactación de contexto
+overlay-settings-section-runtime-session-summary = Comportamiento en tiempo de ejecución y compactación de sesiones
 
 settings-permission-global-label = Global Permission
 
@@ -643,31 +643,9 @@ settings-mcp-oauth-issuer-label = URL del emisor OAuth
 
 settings-mcp-oauth-issuer-derived = derivada del origen de los recursos del MCP
 
-
-
-
-
-
-
-settings-field-runtime-client-versions-auto-update-label = Actualizar automáticamente las versiones de compatibilidad
-settings-field-runtime-client-versions-auto-update-description = Consulta npm periódicamente para buscar nuevas versiones de los perfiles de compatibilidad activos. Desactivado de forma predeterminada.
-settings-field-runtime-codex-version-label = Versión de Codex CLI
-
-settings-field-runtime-claude-version-label = Versión de Claude Code
-
-settings-field-runtime-gemini-version-label = Versión de Gemini CLI
-
 settings-field-session-compaction-auto-label = Compactación automática
 
 settings-field-session-compaction-reserved-tokens-label = Tokens reservados para compactación
-
-settings-client-versions-entry-label = Compatibilidad con CLI de terceros
-
-settings-client-versions-entry-value = codex · claude · gemini
-
-settings-client-versions-section-label = Identidad predeterminada: { $user_agent }
-
-settings-client-versions-section-summary = Identidad de cliente predeterminada: Agena ({ $user_agent })
 
 settings-provider-workbench-label = Lista de proveedores
 
@@ -863,7 +841,7 @@ overlay-provider-studio-title = Config del proveedor
 
 overlay-provider-studio-header = Config del proveedor
 
-overlay-provider-studio-footer = Tab cambiar de panel · ↑/↓ seleccionar · Espacio alternar · Intro editar campo, identidad o modelo · Ctrl+D eliminar · Ctrl+R actualizar · Ctrl+N añadir modelo · Ctrl+A guardar adaptador · Ctrl+S guardar proveedor · Esc cerrar
+overlay-provider-studio-footer = Tab cambiar de panel · ↑/↓ seleccionar · Espacio alternar · Intro editar campo, User-Agent o modelo · Ctrl+D eliminar · Ctrl+R actualizar · Ctrl+N añadir modelo · Ctrl+A guardar adaptador · Ctrl+S guardar proveedor · Esc cerrar
 
 overlay-provider-studio-providers = Proveedores
 
@@ -1213,7 +1191,7 @@ overlay-settings-section-plugins-description = Configure plugins y consulte sus 
 overlay-settings-section-providers-description = Configure los proveedores y su comportamiento de red e inspeccione el catálogo de modelos.
 overlay-settings-section-model-catalog-description = Explore el catálogo de modelos resuelto, inspeccione los metadatos del modelo y actualice la caché local.
 overlay-settings-section-permissions-description = Gestionar archivos, red, herramientas y decisiones recordadas en una sola página.
-overlay-settings-section-runtime-session-description = Configure las versiones del cliente de compatibilidad y el comportamiento de compactación automática de la sesión.
+overlay-settings-section-runtime-session-description = Configura el comportamiento en tiempo de ejecución, incluida la compactación automática de sesiones.
 settings-permission-effective-detail = Sólo lectura · combinado desde global, espacio de trabajo y sesión.
 settings-permission-effective-read-only = El permiso efectivo es de sólo lectura; en su lugar, edite la sesión, el espacio de trabajo o la fuente global.
 settings-field-permission-approval-model-description = Variantes de modelo y pensamiento/velocidad utilizadas para decisiones automáticas de permisos; las selecciones no disponibles recurren a Preguntar
@@ -1232,13 +1210,8 @@ settings-mcp-anonymous-access-read-only-detail = Opción de participación de al
 settings-mcp-anonymous-access-inactive-detail = Esta política se aplica únicamente en modo de autenticación mixta; cambie la autenticación a mixta para usarla.
 settings-mcp-public-url-detail = Introduzca la dirección de acceso a Agena; MCP y OAuth se configuran automáticamente. Déjela vacía para usar la dirección local. Las conexiones remotas requieren HTTPS; las de bucle local también admiten HTTP.
 settings-mcp-oauth-issuer-detail = Establezca el emisor del servidor de autorización público orientado al navegador. OAuth administrado por Agena requiere un origen sin ruta, como https://auth.example.com; déjelo vacío cuando OAuth y MCP utilicen el mismo dominio.
-settings-field-runtime-codex-version-description = Versión exacta de @openai/codex que usa el perfil de compatibilidad con Codex CLI.
-settings-field-runtime-claude-version-description = Versión exacta de @anthropic-ai/claude-code que usa el perfil de compatibilidad con Claude Code.
-settings-field-runtime-gemini-version-description = Versión exacta de @google/gemini-cli que usa el perfil de compatibilidad con Gemini CLI.
 settings-field-session-compaction-auto-description = Sesiones compactas automáticamente a medida que se acercan al límite de la ventana de contexto.
 settings-field-session-compaction-reserved-tokens-description = Tokens reservados desde la ventana contextual al decidir cuándo compactar; claro para utilizar el valor predeterminado calculado.
-settings-client-versions-entry-detail = Agena ({ $user_agent }) es la identidad de cliente predeterminada. Aquí puedes gestionar las versiones de npm que usan los perfiles de CLI de terceros.
-settings-client-versions-section-description = Estas versiones de npm se usan en los perfiles de CLI de terceros. Edítalas por separado o pulsa Ctrl+R para actualizar las tres desde npm.
 settings-provider-workbench-detail = Abra la lista de proveedores con capacidad de búsqueda antes de configurar la autenticación, los adaptadores, el enrutamiento del modelo o nuevos proveedores.
 settings-provider-new-detail = Cree un nuevo proveedor, enumere los modelos de adaptadores en vivo y edite la configuración del adaptador del proveedor; Elija el modelo por separado.
 settings-model-catalog-open-detail = Inspeccione los metadatos del modelo resuelto y actualice la caché del catálogo de modelos local.
@@ -1311,19 +1284,11 @@ provider-field-service-key-env = Sobre de clave de servicio
 provider-field-request-timeout = Solicitar tiempo de espera (segundos)
 provider-field-connect-timeout = Tiempo de espera de conexión (segundos)
 provider-field-adapter-id = ID del adaptador
-provider-field-client-identity = Identidad de cliente
 provider-field-user-agent = User-Agent
-provider-client-identity-row = Identidad: { $identity }
-provider-client-identity-default = Predeterminada ({ $profile })
-provider-client-identity-custom = User-Agent personalizado
-provider-client-identity-custom-value = personalizado
-provider-client-identity-prompt = Elige una identidad de cliente para { $adapter }.
-provider-client-identity-user-agent-prompt = Introduce un User-Agent personalizado para { $adapter }.
-provider-client-identity-extra-header = Un User-Agent en extra_headers tiene prioridad sobre los perfiles.
-provider-client-identity-agena = Agena
-provider-client-identity-codex = Codex CLI
-provider-client-identity-claude-code = Claude Code
-provider-client-identity-gemini-cli = Gemini CLI
+provider-user-agent-row = { provider-field-user-agent } { $user_agent }
+provider-user-agent-title = User-Agent personalizado
+provider-user-agent-prompt = Deja el campo vacío para que { $adapter } use { $user_agent }.
+provider-user-agent-extra-header-prompt = Deja el campo vacío para que { $adapter } use el User-Agent de extra_headers.
 provider-field-model-id = ID del modelo
 provider-model-field-model-id = ID del modelo
 provider-model-field-enabled = Habilitado
@@ -1502,9 +1467,9 @@ flash-provider-delete-adapter = Se eliminó el adaptador configurado { $provider
 flash-provider-delete-model = Se eliminó el modelo configurado { $provider }/{ $adapter }/{ $model }.
 flash-provider-studio-adapter-delete-empty = No se ha seleccionado ninguna configuración del adaptador para eliminar.
 flash-provider-save-error-required-field = { $field } es obligatorio
-flash-provider-save-error-unsupported-adapter-identity = La edición de identidad de cliente de { $adapter } no está disponible con este modo de autenticación.
-flash-provider-save-error-unsupported-client-identity = Elige un perfil de identidad de cliente compatible con { $adapter }.
-flash-provider-save-error-invalid-user-agent = Introduce un User-Agent no vacío para { $adapter } con caracteres ASCII imprimibles, espacios o tabulaciones.
+flash-provider-save-error-unsupported-adapter-user-agent = Este modo de autenticación no admite un User-Agent personalizado para { $adapter }.
+flash-provider-save-error-invalid-user-agent = Usa solo caracteres ASCII imprimibles, espacios o tabulaciones en el User-Agent de { $adapter }.
+flash-provider-save-error-rename-requires-provider-save = Usa «Guardar proveedor» (Ctrl+S) para cambiar su nombre.
 flash-provider-save-error-auth-adapters = Elige adaptadores compatibles con el modo de autenticación actual.
 flash-provider-save-error-auth-base-url = Introduce una URL base para el emisor de credenciales seleccionado.
 flash-provider-save-error-auth-service-key-env = Introduce una variable de entorno para la clave de servicio del emisor de credenciales seleccionado.
@@ -1519,7 +1484,6 @@ flash-provider-save-error-adapter-object = El adaptador de proveedor `{ $adapter
 flash-provider-save-error-model-object = La configuración del modelo de proveedor debe ser un objeto JSON.
 flash-provider-save-error-configured-adapter-object = La configuración del adaptador del proveedor configurada debe ser un objeto JSON.
 flash-provider-save-error-configured-models-object = Los modelos de adaptador de proveedor configurados deben ser un objeto JSON.
-flash-provider-client-versions-refreshed = Versiones de compatibilidad con CLI actualizadas: Codex { $codex }, Claude { $claude }, Gemini { $gemini }
 terminal-diagnostics-title = Diagnóstico de terminales
 terminal-diagnostics-eyebrow = Compatibilidad y evidencia de protocolo.
 terminal-diagnostics-footer = ↑/↓ desplazarse · c/y copiar informe · Esc cerrar
@@ -2146,7 +2110,7 @@ context-help-key-save = Guarda el valor editado completo.
 context-help-key-refresh = Actualiza los datos actuales.
 context-help-key-provider-add-model = Añade un modelo al adaptador de proveedor seleccionado.
 context-help-key-provider-save-adapter = Guarda el adaptador de proveedor seleccionado.
-context-help-tip-provider-client-identity = Pulsa Intro en la fila de un adaptador HTTP para editar su identidad de cliente.
+context-help-tip-provider-user-agent = Pulsa Intro en la fila de un adaptador HTTP para editar su User-Agent.
 context-help-key-usage-period = Cambia el periodo del informe.
 context-help-key-usage-view = Cambia la vista del panel.
 context-help-key-usage-provider = Cambia el filtro de proveedor.
@@ -2437,7 +2401,6 @@ overlay-choice-clear-permission-access-kind = Borrar la anulación del tipo de a
 overlay-choice-clear-permission-scope = Restablecer el ámbito de la regla al espacio de trabajo.
 overlay-choice-clear-permission-mode = Restablecer el modo de la regla a preguntar.
 overlay-choice-clear-permission-override-detail = Quitar la anulación actual de {$field}.
-overlay-client-versions-title = Compatibilidad con CLI de terceros
 overlay-insert-content-title = Insertar contenido
 overlay-insert-content-prompt = Elige el contenido que quieres insertar en la posición del cursor del editor
 overlay-resume-title = Reanudar sesión

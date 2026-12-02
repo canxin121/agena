@@ -231,7 +231,6 @@ overlay-choice-clear-permission-access-kind = 清除路徑存取類型覆寫值�
 overlay-choice-clear-permission-scope = 將規則範圍重設為工作區。
 overlay-choice-clear-permission-mode = 將規則模式重設為 ask。
 overlay-choice-clear-permission-override-detail = 移除 {$field} 的目前覆寫值。
-overlay-client-versions-title = 第三方 CLI 相容性
 overlay-insert-content-title = 插入內容
 overlay-insert-content-prompt = 選擇要插入輸入區游標位置的內容
 overlay-resume-title = 繼續工作階段
@@ -556,9 +555,9 @@ overlay-settings-section-ui-description = 持久化的語言、配色、圖形�
 
 overlay-settings-section-runtime-session-label = 執行階段與工作階段
 
-overlay-settings-section-runtime-session-summary = Provider 用戶端身份與上下文壓縮
+overlay-settings-section-runtime-session-summary = 執行階段行為與工作階段壓縮
 
-overlay-settings-section-runtime-session-description = 設定兼容用戶端版本，以及工作階段自動壓縮行為。
+overlay-settings-section-runtime-session-description = 設定執行階段行為，包括工作階段自動壓縮。
 
 settings-permission-global-label = 全域權限
 
@@ -801,28 +800,6 @@ settings-mcp-oauth-issuer-derived = 從 MCP resource origin 推導
 
 settings-mcp-oauth-issuer-detail = 設定瀏覽器可訪問的公共授權服務器 issuer。Agena 內置 OAuth 要求使用不帶路徑的 origin，例如 https://auth.example.com；OAuth 與 MCP 同域時可留空自動推導。
 
-
-
-
-
-
-
-
-
-settings-field-runtime-client-versions-auto-update-label = 自動更新相容版本
-settings-field-runtime-client-versions-auto-update-description = 定期在 npm 上檢查使用中的 CLI 相容預設是否有新版本。預設關閉。
-settings-field-runtime-codex-version-label = Codex CLI 版本
-
-settings-field-runtime-codex-version-description = Codex CLI 相容預設使用的確切 @openai/codex 版本。
-
-settings-field-runtime-claude-version-label = Claude Code 版本
-
-settings-field-runtime-claude-version-description = Claude Code 相容預設使用的確切 @anthropic-ai/claude-code 版本。
-
-settings-field-runtime-gemini-version-label = Gemini CLI 版本
-
-settings-field-runtime-gemini-version-description = Gemini CLI 相容預設使用的確切 @google/gemini-cli 版本。
-
 settings-field-session-compaction-auto-label = 自動壓縮
 
 settings-field-session-compaction-auto-description = 工作階段接近上下文視窗上限時自動壓縮。
@@ -830,18 +807,6 @@ settings-field-session-compaction-auto-description = 工作階段接近上下文
 settings-field-session-compaction-reserved-tokens-label = 壓縮保留 Token
 
 settings-field-session-compaction-reserved-tokens-description = 判斷壓縮時從上下文視窗中預留的 Token 數；清除後使用自動計算值。
-
-settings-client-versions-entry-label = 第三方 CLI 相容性
-
-settings-client-versions-entry-value = codex · claude · gemini
-
-settings-client-versions-entry-detail = 預設用戶端身分為 Agena（{ $user_agent }）。在此管理第三方 CLI 預設使用的 npm 版本。
-
-settings-client-versions-section-label = 預設身分：{ $user_agent }
-
-settings-client-versions-section-summary = 預設用戶端身分：Agena（{ $user_agent }）
-
-settings-client-versions-section-description = 這些 npm 版本適用於第三方 CLI 預設。可逐項編輯，也可按 Ctrl+R 從 npm 更新三個版本。
 
 settings-provider-workbench-label = 服務商設定
 
@@ -1052,7 +1017,7 @@ overlay-provider-studio-title = 服務商設定
 
 overlay-provider-studio-header = 服務商設定
 
-overlay-provider-studio-footer = Tab 切換面板 · 方向鍵選取 · 空白鍵切換 · Enter 編輯欄位、身分或模型 · Ctrl+D 刪除 · Ctrl+R 重新整理 · Ctrl+N 新增模型 · Ctrl+A 儲存轉接器 · Ctrl+S 儲存供應商 · Esc 關閉
+overlay-provider-studio-footer = Tab 切換面板 · 方向鍵選取 · 空白鍵切換 · Enter 編輯欄位、User-Agent 或模型 · Ctrl+D 刪除 · Ctrl+R 重新整理 · Ctrl+N 新增模型 · Ctrl+A 儲存轉接器 · Ctrl+S 儲存供應商 · Esc 關閉
 
 overlay-provider-studio-providers = 服務商
 
@@ -1567,19 +1532,11 @@ provider-field-service-key-env = 服務密鑰環境
 provider-field-request-timeout = 請求超時（秒）
 provider-field-connect-timeout = 連接逾時（秒）
 provider-field-adapter-id = 適配器ID
-provider-field-client-identity = 用戶端身分
 provider-field-user-agent = User-Agent
-provider-client-identity-row = 身分：{ $identity }
-provider-client-identity-default = 預設（{ $profile }）
-provider-client-identity-custom = 自訂 User-Agent
-provider-client-identity-custom-value = 自訂
-provider-client-identity-prompt = 選擇 { $adapter } 的用戶端身分。
-provider-client-identity-user-agent-prompt = 輸入 { $adapter } 的自訂 User-Agent。
-provider-client-identity-extra-header = extra_headers 中的 User-Agent 優先於預設。
-provider-client-identity-agena = Agena
-provider-client-identity-codex = Codex CLI
-provider-client-identity-claude-code = Claude Code
-provider-client-identity-gemini-cli = Gemini CLI
+provider-user-agent-row = { provider-field-user-agent } { $user_agent }
+provider-user-agent-title = 自訂 User-Agent
+provider-user-agent-prompt = 留空時，{ $adapter } 使用 { $user_agent }。
+provider-user-agent-extra-header-prompt = 留空時，{ $adapter } 使用 extra_headers 中的 User-Agent。
 provider-field-model-id = 型號編號
 provider-model-field-model-id = 型號編號
 provider-model-field-catalog-template = 目錄範本
@@ -1760,9 +1717,9 @@ flash-provider-delete-adapter = 刪除了設定的適配器 { $provider }/{ $ada
 flash-provider-delete-model = 刪除了設定的模型 { $provider }/{ $adapter }/{ $model }。
 flash-provider-studio-adapter-delete-empty = 未選擇要刪除的適配器設定。
 flash-provider-save-error-required-field = { $field } 是必要的
-flash-provider-save-error-unsupported-adapter-identity = 目前的驗證方式無法編輯 { $adapter } 的用戶端身分。
-flash-provider-save-error-unsupported-client-identity = 請為 { $adapter } 選擇支援的用戶端身分預設。
-flash-provider-save-error-invalid-user-agent = 請為 { $adapter } 輸入非空白的 User-Agent，僅可使用可列印的 ASCII 字元、空格或定位字元。
+flash-provider-save-error-unsupported-adapter-user-agent = 目前的驗證方式下，{ $adapter } 無法使用自訂 User-Agent。
+flash-provider-save-error-invalid-user-agent = { $adapter } 的 User-Agent 只能包含可列印的 ASCII 字元、空格或定位字元。
+flash-provider-save-error-rename-requires-provider-save = 請使用「儲存供應商」（Ctrl+S）重新命名供應商。
 flash-provider-save-error-auth-adapters = 請選擇目前驗證方式支援的轉接器。
 flash-provider-save-error-auth-base-url = 請輸入所選憑證簽發者的基礎 URL。
 flash-provider-save-error-auth-service-key-env = 請輸入所選憑證簽發者的服務金鑰環境變數。
@@ -1777,7 +1734,6 @@ flash-provider-save-error-adapter-object = 提供者適配器 `{ $adapter }` 必
 flash-provider-save-error-model-object = 提供者模型設定必須是 JSON 對象
 flash-provider-save-error-configured-adapter-object = 設定的提供者適配器設定必須是 JSON 對象
 flash-provider-save-error-configured-models-object = 設定的提供者適配器模型必須是 JSON 對象
-flash-provider-client-versions-refreshed = 已更新 CLI 相容版本：Codex { $codex }、Claude { $claude }、Gemini { $gemini }
 terminal-diagnostics-title = 終端診斷
 terminal-diagnostics-eyebrow = 相容性和協議證據
 terminal-diagnostics-footer = ↑/↓ 捲動 · c/y 複製報告 · Esc 關閉
@@ -2354,7 +2310,7 @@ context-help-key-save = 儲存完整編輯後的值。
 context-help-key-refresh = 重新整理目前資料。
 context-help-key-provider-add-model = 將模型新增至所選提供者介接器。
 context-help-key-provider-save-adapter = 儲存所選提供者介接器。
-context-help-tip-provider-client-identity = 在 HTTP 轉接器的列上按 Enter 可編輯其用戶端身分。
+context-help-tip-provider-user-agent = 在 HTTP 轉接器列按 Enter 可編輯其 User-Agent。
 context-help-key-usage-period = 切換報表期間。
 context-help-key-usage-view = 切換儀表板檢視方式。
 context-help-key-usage-provider = 切換提供者篩選條件。

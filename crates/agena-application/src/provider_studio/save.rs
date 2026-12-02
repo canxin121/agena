@@ -11,12 +11,11 @@ use super::catalog::{
     build_provider_model_adapter_patch_for_save, build_provider_patch_value_for_save,
     canonical_provider_model_id, catalog_lookup_candidates,
     catalog_model_to_provider_model_overlay, preferred_catalog_model_for_lookup_ids,
-    preferred_catalog_model_for_provider_model, provider_adapter_identity_patch_fields,
+    preferred_catalog_model_for_provider_model, provider_adapter_user_agent_patch_fields,
     provider_auth_required_adapter_settings, provider_model_catalog_lookup_candidates,
     provider_model_json_for_model_id, provider_model_overlay_to_json,
     provider_model_selection_contains, provider_model_settings_path, provider_settings_path,
     quoted_settings_segment, required_provider_save_field, required_trimmed,
-    validate_provider_adapter_identity_edit,
 };
 use crate::Application;
 use crate::provider_queries::provider_adapter_models_response;
@@ -198,18 +197,37 @@ pub(crate) async fn list_draft_provider_adapter_models(
     app: &Application,
     draft: &ProviderConfigDraft,
     adapter_ids: &[String],
-) -> std::result::Result<agena_api::resource::ProviderAdapterModelsResponse, crate::ApplicationError>
-{
+) -> Result<agena_api::resource::ProviderAdapterModelsResponse, ProviderStudioSaveError> {
     let mut draft = draft.clone();
     draft.normalize_shape();
+    // The request builder flattens User-Agent validation errors into diagnostics.
+    for adapter_id in adapter_ids.iter().map(|id| id.trim()) {
+        if let Some(edit) = draft.adapter_user_agents.get(adapter_id) {
+            draft
+                .validate_adapter_user_agent_edit(adapter_id, edit)
+                .map_err(ProviderStudioSaveError::Validation)?;
+        }
+    }
+    let listing_error = |error: crate::ApplicationError| {
+        if let Some(diagnostic) = error.diagnostic_message() {
+            tracing::error!(
+                failure_id = %error.failure.id,
+                failure_code = %error.failure.code,
+                diagnostic,
+                "Provider Studio model listing failed"
+            );
+        }
+        ProviderStudioSaveError::Other((*error.failure).into())
+    };
     let request = draft
         .build_listing_request(adapter_ids)
-        .map_err(crate::ApplicationError::internal)?;
+        .map_err(crate::ApplicationError::internal)
+        .map_err(listing_error)?;
     let adapter_models = app
         .provider_catalog()
         .list_provider_draft_models(request)
         .await
-        .map_err(|error| crate::ApplicationError::internal_error(&error))?;
+        .map_err(|error| listing_error(crate::ApplicationError::internal_error(&error)))?;
     Ok(provider_adapter_models_response(app, adapter_models))
 }
 
@@ -304,26 +322,17 @@ pub(crate) async fn save_provider_draft(
     for adapter_id in known_adapter_ids
         .into_iter()
         .chain(selected.iter().cloned())
-        .chain(draft.adapter_identities.keys().cloned())
+        .chain(draft.adapter_user_agents.keys().cloned())
     {
         adapters.entry(adapter_id).or_insert_with(|| json!({}));
     }
 
-    let project_adapters = if draft.adapter_identities.is_empty() {
-        JsonValue::Null
-    } else {
-        read_project_provider_adapters(app, provider_id).await?
-    };
     for (adapter_id, value) in &mut adapters {
-        let edit = draft.adapter_identities.get(adapter_id);
+        let edit = draft.adapter_user_agents.get(adapter_id);
         if let Some(edit) = edit {
-            validate_provider_adapter_identity_edit(
-                &draft,
-                adapter_id,
-                edit,
-                Some(value),
-                project_adapters.get(adapter_id),
-            )?;
+            draft
+                .validate_adapter_user_agent_edit(adapter_id, edit)
+                .map_err(ProviderStudioSaveError::Validation)?;
         }
         let adapter = value.as_object_mut().ok_or_else(|| {
             ProviderStudioSaveError::ProviderAdapterMustBeObject {
@@ -342,13 +351,15 @@ pub(crate) async fn save_provider_draft(
         );
         adapter.extend(defaults);
         if let Some(edit) = edit {
-            for (field, value) in provider_adapter_identity_patch_fields(edit) {
+            for (field, value) in provider_adapter_user_agent_patch_fields(edit) {
                 if value.is_null() {
                     adapter.remove(field);
                 } else {
                     adapter.insert(field.to_owned(), value);
                 }
             }
+        } else {
+            adapter.remove("client_identity");
         }
     }
 
@@ -467,15 +478,10 @@ pub(crate) async fn save_provider_adapter_matches(
         .value
         .get("adapters")
         .and_then(|adapters| adapters.get(adapter_id));
-    if let Some(edit) = draft.adapter_identities.get(adapter_id) {
-        let project_adapters = read_project_provider_adapters(app, provider_id).await?;
-        validate_provider_adapter_identity_edit(
-            &draft,
-            adapter_id,
-            edit,
-            existing_adapter,
-            project_adapters.get(adapter_id),
-        )?;
+    if let Some(edit) = draft.adapter_user_agents.get(adapter_id) {
+        draft
+            .validate_adapter_user_agent_edit(adapter_id, edit)
+            .map_err(ProviderStudioSaveError::Validation)?;
     }
     let catalog_entries = app.lookup_model_catalog_models(
         &adapter_models
@@ -795,11 +801,13 @@ fn build_provider_adapter_matches_patch(
     );
     adapter_patch.insert("enabled".to_owned(), JsonValue::Bool(true));
     adapter_patch.insert("models".to_owned(), JsonValue::Object(configured_models));
-    if let Some(edit) = draft.adapter_identities.get(adapter_id) {
+    if let Some(edit) = draft.adapter_user_agents.get(adapter_id) {
         adapter_patch.extend(
-            provider_adapter_identity_patch_fields(edit)
+            provider_adapter_user_agent_patch_fields(edit)
                 .map(|(field, value)| (field.to_owned(), value)),
         );
+    } else {
+        adapter_patch.insert("client_identity".to_owned(), JsonValue::Null);
     }
     build_provider_patch_value_for_save(draft, existing_auth, json!({ adapter_id: adapter_patch }))
 }
@@ -821,26 +829,6 @@ async fn read_file_provider_settings(
     })
     .await
     .map_err(ProviderStudioSaveError::other)?
-    .map_err(provider_studio_save_error_from_settings)
-}
-
-async fn read_project_provider_adapters(
-    app: &Application,
-    provider_id: &str,
-) -> std::result::Result<JsonValue, ProviderStudioSaveError> {
-    let path = format!("{}.adapters", provider_settings_path(provider_id));
-    app.run_blocking(move |app| {
-        app.runtime_config_settings().read_project_file_settings(
-            agena_runtime::ConfigSettingsGetInput {
-                target: agena_runtime::ConfigSettingsPathInput { path: Some(path) },
-                source: agena_runtime::ConfigSettingsSource::File,
-            },
-            None,
-        )
-    })
-    .await
-    .map_err(ProviderStudioSaveError::other)?
-    .map(|response| response.value)
     .map_err(provider_studio_save_error_from_settings)
 }
 
@@ -1203,10 +1191,10 @@ fn provider_studio_save_error_from_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agena_provider::CredentialIssuer;
     use agena_provider::draft::{
-        CLINE_API_MODELS_URL, ProviderDraftAdapterIdentityEdit, ProviderDraftAuthKind,
+        CLINE_API_MODELS_URL, ProviderDraftAuthKind, ProviderDraftUserAgentEdit,
     };
-    use agena_provider::{CredentialIssuer, ProviderClientIdentityProfile};
 
     #[test]
     fn adapter_save_rejects_pending_provider_renames() {
@@ -1227,15 +1215,16 @@ mod tests {
     }
 
     #[test]
-    fn responses_identity_is_validated_against_the_backend_being_saved() {
+    fn responses_keeps_user_agent_edits_across_chatgpt_backend_transitions() {
         let mut draft = ProviderConfigDraft::new_empty();
         draft.auth_kind = ProviderDraftAuthKind::Api;
         let adapter_id = "openai_responses";
         let adapter = json!({"backend": "chatgpt_codex"});
-        let agena = ProviderDraftAdapterIdentityEdit::Preset {
-            profile: ProviderClientIdentityProfile::Agena,
+        let edit = ProviderDraftUserAgentEdit::Custom {
+            user_agent: "editor-agent/1".to_owned(),
         };
-        validate_provider_adapter_identity_edit(&draft, adapter_id, &agena, Some(&adapter), None)
+        draft
+            .validate_adapter_user_agent_edit(adapter_id, &edit)
             .unwrap();
         let settings =
             provider_auth_required_adapter_settings(&draft, adapter_id, None, adapter.as_object());
@@ -1243,14 +1232,9 @@ mod tests {
 
         draft.auth_kind = ProviderDraftAuthKind::Credential(Some(CredentialIssuer::OpenaiChatgpt));
         let api = json!({"backend": "api"});
-        let error =
-            validate_provider_adapter_identity_edit(&draft, adapter_id, &agena, Some(&api), None)
-                .unwrap_err();
-        assert!(matches!(error, ProviderStudioSaveError::Validation(
-            ProviderStudioSaveValidationError::UnsupportedClientIdentity {
-                adapter_id: id, profile: ProviderClientIdentityProfile::Agena,
-            }
-        ) if id == adapter_id));
+        draft
+            .validate_adapter_user_agent_edit(adapter_id, &edit)
+            .unwrap();
         let settings =
             provider_auth_required_adapter_settings(&draft, adapter_id, None, api.as_object());
         assert_eq!(settings.get("backend"), Some(&json!("chatgpt_codex")));
@@ -1315,41 +1299,6 @@ mod tests {
     }
 
     #[test]
-    fn adapter_preset_must_be_valid_in_both_configuration_scopes() {
-        let mut draft = ProviderConfigDraft::new_empty();
-        draft.auth_kind = ProviderDraftAuthKind::Api;
-        let adapter_id = "openai_chat_completions";
-        let edit = ProviderDraftAdapterIdentityEdit::Preset {
-            profile: ProviderClientIdentityProfile::GeminiCli,
-        };
-        let gemini = json!({"capability_family": "gemini"});
-        let openai = json!({"capability_family": "openai"});
-        assert!(
-            validate_provider_adapter_identity_edit(&draft, adapter_id, &edit, Some(&gemini), None)
-                .is_ok()
-        );
-        for (global, project) in [(&openai, &gemini), (&gemini, &openai)] {
-            let error = validate_provider_adapter_identity_edit(
-                &draft,
-                adapter_id,
-                &edit,
-                Some(global),
-                Some(project),
-            )
-            .unwrap_err();
-            assert!(matches!(
-                error,
-                ProviderStudioSaveError::Validation(
-                    agena_provider::draft::ProviderStudioSaveValidationError::UnsupportedClientIdentity {
-                        adapter_id: id,
-                        profile: ProviderClientIdentityProfile::GeminiCli,
-                    }
-                ) if id == adapter_id
-            ));
-        }
-    }
-
-    #[test]
     fn adapter_save_patch_only_contains_intended_adapter_fields() {
         let adapter_id = "openai_chat_completions";
         let mut draft = ProviderConfigDraft::new_empty();
@@ -1375,43 +1324,37 @@ mod tests {
         };
         assert_eq!(
             adapter_patch(&draft, None, None),
-            json!({ adapter_id: {"enabled": true, "models": {}, "models_url": CLINE_API_MODELS_URL} })
+            json!({ adapter_id: {
+                "enabled": true, "models": {}, "models_url": CLINE_API_MODELS_URL, "client_identity": null,
+            } })
         );
         assert_eq!(
             adapter_patch(&draft, Some(&custom_auth), Some(&existing)),
-            json!({ adapter_id: {"enabled": true, "models": {}, "models_url": CLINE_API_MODELS_URL} })
+            json!({ adapter_id: {
+                "enabled": true, "models": {}, "models_url": CLINE_API_MODELS_URL, "client_identity": null,
+            } })
         );
         assert_eq!(
             adapter_patch(&draft, Some(&cline_auth), Some(&existing)),
-            json!({ adapter_id: {"enabled": true, "models": {}} })
+            json!({ adapter_id: {"enabled": true, "models": {}, "client_identity": null} })
         );
 
-        for (edit, profile, user_agent) in [
+        for (edit, user_agent) in [
+            (ProviderDraftUserAgentEdit::Default, JsonValue::Null),
             (
-                ProviderDraftAdapterIdentityEdit::Default,
-                JsonValue::Null,
-                JsonValue::Null,
-            ),
-            (
-                ProviderDraftAdapterIdentityEdit::Preset {
-                    profile: ProviderClientIdentityProfile::Codex,
-                },
-                json!("codex"),
-                JsonValue::Null,
-            ),
-            (
-                ProviderDraftAdapterIdentityEdit::Custom {
+                ProviderDraftUserAgentEdit::Custom {
                     user_agent: "  editor-agent/2  ".to_owned(),
                 },
-                JsonValue::Null,
                 json!("editor-agent/2"),
             ),
         ] {
-            draft.adapter_identities.insert(adapter_id.to_owned(), edit);
+            draft
+                .adapter_user_agents
+                .insert(adapter_id.to_owned(), edit);
             assert_eq!(
                 adapter_patch(&draft, Some(&cline_auth), Some(&existing)),
                 json!({ adapter_id: {
-                    "enabled": true, "models": {}, "client_identity": profile, "user_agent": user_agent,
+                    "enabled": true, "models": {}, "client_identity": null, "user_agent": user_agent,
                 } })
             );
         }

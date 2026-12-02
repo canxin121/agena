@@ -1255,17 +1255,6 @@ impl AgenaClient {
         .await
     }
 
-    /// Fetch and persist the server's Codex CLI, Claude Code, and Gemini CLI
-    /// compatibility versions from npm via `POST /api/v1/providers/client-versions/refresh`.
-    /// This manual refresh works with the default `auto_update: false` setting.
-    pub async fn refresh_provider_client_versions(&self) -> Result<serde_json::Value, ClientError> {
-        self.post_json(
-            "/api/v1/providers/client-versions/refresh",
-            serde_json::json!({}),
-        )
-        .await
-    }
-
     pub async fn aws_profile_names(
         &self,
     ) -> Result<agena_api::resource::AwsProfileNamesResponse, ClientError> {
@@ -1426,8 +1415,8 @@ impl AgenaClient {
         Ok((filename, bytes))
     }
 
-    /// Load a Provider Studio draft and its `configured_adapter_identities`
-    /// projection of saved identity settings keyed by adapter ID.
+    /// Load a Provider Studio draft and its `configured_adapter_user_agents`
+    /// projection of saved User-Agent settings keyed by adapter ID.
     pub async fn provider_studio_draft(
         &self,
         provider_id: Option<&str>,
@@ -1443,11 +1432,11 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
-    /// Call a Provider Studio operation. Save requests carry explicit edits in
-    /// `draft.adapter_identities` keyed by adapter ID. Supported edit modes are
-    /// `default`, `preset` with a `profile`, and `custom` with a `user_agent`.
-    /// An omitted entry preserves the stored identity. `save-adapter` applies
-    /// only the target adapter's edit.
+    /// Call a Provider Studio operation. Save requests carry edits in
+    /// `draft.adapter_user_agents` keyed by adapter ID. Use `default` to
+    /// clear the override or `custom` with a `user_agent` value to set it.
+    /// An omitted entry preserves the stored User-Agent. `save-adapter` applies
+    /// only the target adapter`s edit.
     pub async fn provider_studio_operation(
         &self,
         operation: &str,

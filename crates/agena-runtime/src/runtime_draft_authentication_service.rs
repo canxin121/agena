@@ -147,20 +147,18 @@ pub async fn poll_copilot_draft_auth_device(
         .map_err(|error| draft_protocol_error("github copilot device oauth poll", error))
 }
 
-pub async fn start_openai_draft_auth_device(
-    user_agent: &str,
-) -> Result<RuntimeDraftAuthDeviceStart, RuntimeAuthenticationError> {
-    protocol::start_openai_headless_device_code(user_agent)
+pub async fn start_openai_draft_auth_device()
+-> Result<RuntimeDraftAuthDeviceStart, RuntimeAuthenticationError> {
+    protocol::start_openai_headless_device_code()
         .await
         .map_err(|error| draft_protocol_error("openai device oauth start", error))
 }
 
 pub async fn poll_openai_draft_auth_device(
-    user_agent: &str,
     device_auth_id: &str,
     user_code: &str,
 ) -> Result<Option<RuntimeDraftAuthToken>, RuntimeAuthenticationError> {
-    protocol::poll_openai_headless_device_code(user_agent, device_auth_id, user_code)
+    protocol::poll_openai_headless_device_code(device_auth_id, user_code)
         .await
         .map(|token| token.map(Into::into))
         .map_err(|error| draft_protocol_error("openai device oauth poll", error))
@@ -174,13 +172,11 @@ pub fn start_openai_draft_auth_browser(
 }
 
 pub async fn finish_openai_draft_auth_browser(
-    user_agent: &str,
     code: &str,
     pkce_verifier: &str,
     redirect_uri: &str,
 ) -> Result<RuntimeDraftAuthToken, RuntimeAuthenticationError> {
     protocol::exchange_openai_oauth_code(
-        user_agent,
         code,
         pkce_verifier,
         redirect_uri,

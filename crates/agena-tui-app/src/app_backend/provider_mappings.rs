@@ -236,30 +236,3 @@ fn preferred_model_display_name(models: Vec<ProviderModel>, model: &ModelRef) ->
         .map(|display_name| display_name.trim().to_owned())
         .filter(|display_name| !display_name.is_empty())
 }
-
-pub(crate) async fn refresh_provider_client_versions(
-    application: &crate::TuiBackend,
-) -> Result<agena_provider::ProviderClientVersions> {
-    let value = application
-        .client()
-        .refresh_provider_client_versions()
-        .await
-        .context("failed to refresh provider client versions")?;
-    let string = |key: &str| -> Result<String> {
-        value
-            .get(key)
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-            .with_context(|| format!("server omitted provider client version `{key}`"))
-    };
-    let versions = agena_provider::ProviderClientVersions {
-        codex: string("codex")?,
-        claude: string("claude")?,
-        gemini: string("gemini")?,
-    };
-    application
-        .refresh_config_sources()
-        .await
-        .context("versions were refreshed but settings cache refresh failed")?;
-    Ok(versions)
-}

@@ -68,26 +68,13 @@ impl App {
             return;
         };
         let application = self.application.clone();
-        let draft = dialog.draft.clone();
+        let mut draft = dialog.draft.clone();
+        draft
+            .adapter_user_agents
+            .retain(|adapter_id, _| adapter_id == &adapter_models.adapter_id);
         self.spawn_provider_studio_save(dialog, draft.provider_id.clone(), async move {
             application
                 .save_provider_adapter_matches(draft, adapter_models)
-                .await
-        });
-    }
-
-    pub(crate) fn request_provider_studio_save_model_value(
-        &mut self,
-        dialog: &mut ProviderStudioOverlay,
-        adapter_id: String,
-        model_id: String,
-        model_value: JsonValue,
-    ) {
-        let application = self.application.clone();
-        let draft = dialog.draft.clone();
-        self.spawn_provider_studio_save(dialog, draft.provider_id.clone(), async move {
-            application
-                .save_provider_model_value(draft, &adapter_id, &model_id, model_value)
                 .await
         });
     }
@@ -132,7 +119,7 @@ impl App {
         });
     }
 
-    fn spawn_provider_studio_save(
+    pub(super) fn spawn_provider_studio_save(
         &self,
         dialog: &mut ProviderStudioOverlay,
         provider_id: String,
@@ -544,7 +531,7 @@ use agena_provider::draft::ProviderStudioSaveResult;
 use crate::app_backend::ProviderStudioSaveFailure;
 use crate::provider_studio::provider_studio_snapshot;
 use crate::{
-    App, AppMessage, ChoiceOverlayAction, ConfirmAction, Editor, JsonValue, KeyEvent, Overlay,
+    App, AppMessage, ChoiceOverlayAction, ConfirmAction, Editor, KeyEvent, Overlay,
     ProviderStudioDetailPage, ProviderStudioEditor, ProviderStudioEditorAction,
     ProviderStudioField, ProviderStudioFocus, ProviderStudioModelPage, ProviderStudioOverlay,
     SelectionCursor, SessionModelChoiceItem, UiResult, apply_provider_model_config_supported_modes,

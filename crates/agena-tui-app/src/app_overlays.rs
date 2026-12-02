@@ -534,6 +534,48 @@ impl App {
         }
     }
 
+    pub(crate) fn open_provider_studio_user_agent_editor(
+        &self,
+        dialog: &mut ProviderStudioOverlay,
+        adapter_id: String,
+    ) {
+        let prompt_key = if dialog
+            .draft
+            .configured_adapter_user_agents
+            .get(&adapter_id)
+            .is_some_and(|configured| configured.has_extra_user_agent_header)
+        {
+            "provider-user-agent-extra-header-prompt"
+        } else {
+            "provider-user-agent-prompt"
+        };
+        let input = provider_studio_custom_user_agent(&dialog.draft, &adapter_id)
+            .unwrap_or_default()
+            .replace('\t', USER_AGENT_TAB);
+        dialog.editor = Some(ProviderStudioEditor::new(
+            self.i18n.text("provider-user-agent-title"),
+            self.i18n.text_args(
+                prompt_key,
+                &agena_tui::fl_args!("adapter" => adapter_id, "user_agent" => agena_domain::AGENA_USER_AGENT),
+            ),
+            self.i18n.text("overlay-provider-studio-edit-footer"),
+            false,
+            Editor::from_text(input),
+            ProviderStudioEditorAction::AdapterUserAgent { adapter_id },
+        ));
+    }
+
+    pub(crate) fn paste_provider_studio_editor(editor: &mut ProviderStudioEditor, text: &str) {
+        if matches!(
+            editor.action,
+            ProviderStudioEditorAction::AdapterUserAgent { .. }
+        ) {
+            editor.input.insert_str(&text.replace('\t', USER_AGENT_TAB));
+        } else {
+            editor.input.insert_str(text);
+        }
+    }
+
     pub(crate) fn handle_provider_studio_overlay_key(
         &mut self,
         key: KeyEvent,
@@ -558,34 +600,40 @@ impl App {
                         return false;
                     }
                     ProviderStudioEditorAction::AdapterUserAgent { adapter_id } => {
+                        let input = input.replace(USER_AGENT_TAB, "\t");
                         let user_agent = input.trim();
-                        if !agena_provider::is_valid_user_agent(user_agent) {
-                            let error =
-                                ProviderStudioSaveValidationError::InvalidUserAgent { adapter_id };
-                            self.flash_error(provider_studio_save_validation_message(
-                                &self.i18n,
-                                &error.problem(),
-                            ));
-                            return false;
-                        }
-                        let unchanged = match dialog.draft.adapter_identities.get(&adapter_id) {
-                            None => {
-                                dialog
-                                    .draft
-                                    .configured_adapter_identities
-                                    .get(&adapter_id)
-                                    .and_then(|configured| configured.user_agent.as_deref())
-                                    == Some(user_agent)
-                            }
-                            Some(edit) => edit.settings().1 == Some(user_agent),
-                        };
-                        if !unchanged {
-                            dialog.draft.adapter_identities.insert(
-                                adapter_id,
-                                ProviderDraftAdapterIdentityEdit::Custom {
+                        let draft = &mut dialog.draft;
+                        let configured = draft
+                            .configured_adapter_user_agents
+                            .get(&adapter_id)
+                            .and_then(|configured| configured.user_agent.as_deref())
+                            .unwrap_or_default();
+                        let changed = if user_agent == configured {
+                            draft.adapter_user_agents.remove(&adapter_id).is_some()
+                        } else {
+                            let edit = if user_agent.is_empty() {
+                                ProviderDraftUserAgentEdit::Default
+                            } else {
+                                ProviderDraftUserAgentEdit::Custom {
                                     user_agent: user_agent.to_owned(),
-                                },
-                            );
+                                }
+                            };
+                            if let Err(error) =
+                                draft.validate_adapter_user_agent_edit(&adapter_id, &edit)
+                            {
+                                self.flash_error(provider_studio_save_validation_message(
+                                    &self.i18n,
+                                    &error.problem(),
+                                ));
+                                return false;
+                            }
+                            let changed = draft.adapter_user_agents.get(&adapter_id) != Some(&edit);
+                            draft.adapter_user_agents.insert(adapter_id, edit);
+                            changed
+                        };
+                        if changed {
+                            dialog.pending_adapter_models_key = None;
+                            dialog.listing_adapter_models = false;
                         }
                         dialog.editor = None;
                         return false;
@@ -766,18 +814,19 @@ impl App {
     }
 }
 
-use crate::app_provider_text::provider_studio_save_validation_message;
+use crate::app_provider_text::{USER_AGENT_TAB, provider_studio_save_validation_message};
+use crate::provider_studio::provider_selection::provider_studio_custom_user_agent;
 use crate::{
-    App, ChoiceOverlay, CommandPaletteCommand, CommandPaletteOverlay, EditorDialogKeyResult,
-    InputDialogKeyResult, KeyEvent, ModelCatalogStudioOverlay, ModelRef,
-    ProviderStudioEditorAction, ProviderStudioFocus, ProviderStudioOverlay, Route,
-    SearchPickerInputResult, SelectionPickerCommand, SelectionPickerOverlay,
+    App, ChoiceOverlay, CommandPaletteCommand, CommandPaletteOverlay, Editor,
+    EditorDialogKeyResult, InputDialogKeyResult, KeyEvent, ModelCatalogStudioOverlay, ModelRef,
+    ProviderStudioEditor, ProviderStudioEditorAction, ProviderStudioFocus, ProviderStudioOverlay,
+    Route, SearchPickerInputResult, SelectionPickerCommand, SelectionPickerOverlay,
     SessionModelChooserOverlay, SessionModelChooserPurpose, SessionModelModeStep,
     SessionNavigationCommand, SessionNavigationOverlay, SessionSearchOverlay, TimelineOverlay,
     drive_editor_dialog_key, drive_input_dialog_key, plugin_command_accepts_empty_arguments,
     plugin_command_slash_name, ui_text,
 };
-use agena_provider::draft::{ProviderDraftAdapterIdentityEdit, ProviderStudioSaveValidationError};
+use agena_provider::draft::ProviderDraftUserAgentEdit;
 use agena_tui::keymap::{KeyAction, KeyContext, resolve as resolve_tui_key};
 use agena_tui::main_focus::Focus;
 use agena_tui::model_chooser::SessionModelIdentity;

@@ -71,31 +71,6 @@ fn resolved(path: &Path) -> Value {
 }
 
 #[test]
-fn provider_client_version_auto_update_defaults_to_disabled() {
-    let path = "/runtime/providers/client_versions/auto_update";
-    let defaults = RawConfig::default().resolve().unwrap();
-    assert_eq!(
-        resolved_config_json_value(&defaults).unwrap().pointer(path),
-        Some(&json!(false))
-    );
-
-    let root = tempfile::tempdir().unwrap();
-    let global = root.path().join("global.json");
-    fs::write(
-        &global,
-        r#"{"runtime":{"providers":{"client_versions":{"codex":"1.2.3"}}}}"#,
-    )
-    .unwrap();
-    assert_eq!(resolved(&global).pointer(path), Some(&json!(false)));
-    fs::write(
-        &global,
-        r#"{"runtime":{"providers":{"client_versions":{"auto_update":true}}}}"#,
-    )
-    .unwrap();
-    assert_eq!(resolved(&global).pointer(path), Some(&json!(true)));
-}
-
-#[test]
 fn global_values_edit_directly_and_reset_to_defaults_without_materializing_them() {
     for runtime in [false, true] {
         let root = tempfile::tempdir().unwrap();

@@ -630,7 +630,7 @@ impl App {
         match result {
             Ok(action) => {
                 let mut draft = action.draft;
-                draft.adapter_identities = std::mem::take(&mut dialog.draft.adapter_identities);
+                draft.adapter_user_agents = std::mem::take(&mut dialog.draft.adapter_user_agents);
                 dialog.draft = draft;
                 self.sync_provider_studio_shape(&mut dialog);
                 self.sync_provider_studio_auth_poll_deadline(&mut dialog, Instant::now(), true);
@@ -703,7 +703,7 @@ impl App {
             let mut preserved_selected_adapter_ids = dialog.selected_adapter_ids.clone();
             let mut preserved_selected_adapter_id = provider_studio_selected_adapter_id(&dialog);
             let mut preserved_selected_model_keys = dialog.selected_model_keys.clone();
-            let mut preserved_identity_edits = std::mem::take(&mut dialog.draft.adapter_identities);
+            let mut user_agent_edits = std::mem::take(&mut dialog.draft.adapter_user_agents);
             match &message {
                 agena_provider::draft::ProviderStudioSaveResult::ModelDeleted {
                     adapter_id,
@@ -717,7 +717,7 @@ impl App {
                     adapter_id,
                     ..
                 } => {
-                    preserved_identity_edits.remove(adapter_id);
+                    user_agent_edits.remove(adapter_id);
                     preserved_selected_adapter_ids.remove(adapter_id.as_str());
                     if preserved_selected_adapter_id.as_deref() == Some(adapter_id.as_str()) {
                         preserved_selected_adapter_id = None;
@@ -726,13 +726,13 @@ impl App {
                     preserved_selected_model_keys.retain(|key| !key.starts_with(prefix.as_str()));
                 }
                 agena_provider::draft::ProviderStudioSaveResult::ProviderDraftSaved { .. } => {
-                    preserved_identity_edits.clear();
+                    user_agent_edits.clear();
                 }
                 agena_provider::draft::ProviderStudioSaveResult::AdapterMatchesSaved {
                     adapter_id,
                     ..
                 } => {
-                    preserved_identity_edits.remove(adapter_id);
+                    user_agent_edits.remove(adapter_id);
                     preserved_selected_adapter_ids.insert(adapter_id.clone());
                 }
                 agena_provider::draft::ProviderStudioSaveResult::ProviderDeleted { .. }
@@ -759,7 +759,7 @@ impl App {
                 .unwrap_or(0);
             dialog.providers = SelectableListState::new(provider_rows, selected_provider);
             self.load_provider_studio_draft(&mut dialog, Some(provider_id.as_str()), None);
-            dialog.draft.adapter_identities = preserved_identity_edits;
+            dialog.draft.adapter_user_agents = user_agent_edits;
             restore_provider_studio_adapter_selection(
                 &mut dialog,
                 &preserved_selected_adapter_ids,

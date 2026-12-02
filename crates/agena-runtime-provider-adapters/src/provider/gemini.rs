@@ -4,9 +4,8 @@ use agena_provider::{
     GeminiFunctionCall, GeminiFunctionDeclaration, GeminiGenerateRequest, GeminiGenerateResponse,
     GeminiGenerationConfig, GeminiInstruction, GeminiLiveClientContent,
     GeminiLiveConversationRequest, GeminiLiveServerContent, GeminiLiveServerMessage,
-    GeminiLiveSetup, GeminiModelListResponse, GeminiPart, GeminiStreamMode,
-    ProviderClientIdentityProfile, ProviderNativeToolKind, ProviderNativeToolRoute, ResponseFormat,
-    gemini_thinking_config, gemini_usage_to_completion,
+    GeminiLiveSetup, GeminiModelListResponse, GeminiPart, GeminiStreamMode, ProviderNativeToolKind,
+    ProviderNativeToolRoute, ResponseFormat, gemini_thinking_config, gemini_usage_to_completion,
 };
 
 use agena_domain::Role;
@@ -35,8 +34,6 @@ const GEMINI_FINAL_PART_SIGNATURE_KEY: &str = "$final_part";
 #[derive(Clone)]
 /// Adapter for Gemini.
 pub struct GeminiAdapter {
-    client_identity: crate::ProviderClientIdentity,
-    uses_generated_gemini_cli_ua: bool,
     client: reqwest::Client,
     api_key: ManagedCredential,
     base_url: String,
@@ -61,8 +58,6 @@ enum GeminiAuthMode {
 #[derive(Clone)]
 /// Options for the Gemini adapter.
 pub struct GeminiAdapterOptions {
-    pub client_identity: crate::ProviderClientIdentity,
-    pub client_identity_profile: ProviderClientIdentityProfile,
     pub auth_header: Option<(String, Option<String>)>,
     pub auth_query_parameter: Option<String>,
     pub extra_headers: HashMap<String, String>,
@@ -73,8 +68,6 @@ pub struct GeminiAdapterOptions {
 impl Default for GeminiAdapterOptions {
     fn default() -> Self {
         Self {
-            client_identity: Default::default(),
-            client_identity_profile: ProviderClientIdentityProfile::Agena,
             auth_header: None,
             auth_query_parameter: None,
             extra_headers: HashMap::new(),
@@ -991,58 +984,45 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn gemini_cli_user_agent_changes_model_only_when_generated() {
+    fn gemini_user_agent_is_stable_with_adapter_and_request_overrides() {
         let mut request: CompletionRequest = serde_json::from_value(json!({
             "model": "gemini-request",
             "messages": []
         }))
         .unwrap();
-        let build = |client_identity_profile, extra_headers| {
+        let build = |extra_headers| {
             GeminiAdapter::new_managed_with_options(
                 reqwest::Client::new(),
                 ManagedCredential::static_value("test key", "key"),
                 "https://gemini.example.test/v1beta",
                 "gemini-default",
                 GeminiAdapterOptions {
-                    client_identity_profile,
                     extra_headers,
                     ..Default::default()
                 },
             )
         };
-        let standard = build(ProviderClientIdentityProfile::Agena, HashMap::new());
+        let standard = build(HashMap::new());
         assert_eq!(
             standard.completion_request_headers(&request)["user-agent"],
             AGENA_USER_AGENT
         );
 
-        let generated = build(ProviderClientIdentityProfile::GeminiCli, HashMap::new());
-        let default_ua = generated
-            .client_identity
-            .gemini_cli_user_agent("gemini-default");
-        assert_eq!(generated.extra_headers["user-agent"], default_ua);
-        assert_eq!(
-            generated.completion_request_headers(&request)["user-agent"],
-            generated
-                .client_identity
-                .gemini_cli_user_agent("gemini-request"),
-        );
-
-        let explicit = build(
-            ProviderClientIdentityProfile::GeminiCli,
-            HashMap::from([("User-Agent".into(), default_ua.clone())]),
-        );
+        let explicit = build(HashMap::from([(
+            "User-Agent".into(),
+            "adapter-agent/1".into(),
+        )]));
         assert_eq!(
             explicit.completion_request_headers(&request)["User-Agent"],
-            default_ua
+            "adapter-agent/1"
         );
 
         request
             .request_override
             .headers
-            .insert("USER-AGENT".into(), default_ua.clone());
-        let headers = generated.completion_request_headers(&request);
-        assert_eq!(headers["USER-AGENT"], default_ua);
+            .insert("USER-AGENT".into(), "request-agent/2".into());
+        let headers = explicit.completion_request_headers(&request);
+        assert_eq!(headers["USER-AGENT"], "request-agent/2");
         assert!(!headers.contains_key("user-agent"));
     }
 }

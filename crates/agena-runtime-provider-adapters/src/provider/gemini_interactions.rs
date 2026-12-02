@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use agena_domain::{AttachmentItem, AttachmentKind, Model, ModelId, ProviderId, Role};
+use agena_domain::{
+    AGENA_USER_AGENT, AttachmentItem, AttachmentKind, Model, ModelId, ProviderId, Role,
+};
 use agena_provider::{
     CapabilityFamily, CompletionFinishReason, CompletionInputRun, CompletionInputToolResultStatus,
     CompletionRequest, CompletionStreamEvent, CompletionUsage, GEMINI_SKIP_THOUGHT_SIGNATURE,
@@ -32,7 +34,6 @@ const GEMINI_FINAL_PART_SIGNATURE_KEY: &str = "$final_part";
 #[derive(Clone, Default)]
 /// Options for [`GeminiInteractionsAdapter`].
 pub struct GeminiInteractionsAdapterOptions {
-    pub client_identity: crate::ProviderClientIdentity,
     pub auth_header: Option<(String, Option<String>)>,
     pub extra_headers: HashMap<String, String>,
 }
@@ -58,18 +59,12 @@ impl GeminiInteractionsAdapter {
         default_model: impl Into<String>,
         options: GeminiInteractionsAdapterOptions,
     ) -> Self {
-        let user_agent = options.client_identity.agena_user_agent();
-        let mut extra_headers =
-            HashMap::from([(reqwest::header::USER_AGENT.as_str().to_owned(), user_agent)]);
-        if options
-            .extra_headers
-            .keys()
-            .any(|key| key.eq_ignore_ascii_case(reqwest::header::USER_AGENT.as_str()))
-        {
-            extra_headers
-                .retain(|key, _| !key.eq_ignore_ascii_case(reqwest::header::USER_AGENT.as_str()));
-        }
-        extra_headers.extend(options.extra_headers);
+        let mut extra_headers = options.extra_headers;
+        utils::ensure_header_case_insensitive(
+            &mut extra_headers,
+            reqwest::header::USER_AGENT.as_str(),
+            || AGENA_USER_AGENT.to_owned(),
+        );
 
         let auth_header = options
             .auth_header
@@ -78,7 +73,7 @@ impl GeminiInteractionsAdapter {
         Self {
             provider_id: provider_id.into(),
             client,
-            api_key: api_key.with_client_identity(options.client_identity),
+            api_key,
             base_url: utils::normalize_base_url(base_url.into().as_str()),
             default_model: ModelId::new(default_model.into()),
             auth_header,

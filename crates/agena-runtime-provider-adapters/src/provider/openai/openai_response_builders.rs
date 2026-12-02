@@ -2,18 +2,17 @@ use super::RESPONSES_ADAPTER_KIND;
 use super::openai_response_types::apply_chat_prompt_cache_hints;
 use super::openai_wire::openai_chat_tool_name;
 use super::{
-    AttachmentItem, AttachmentKind, AttachmentSource, BTreeMap, CHATGPT_CODEX_ORIGINATOR,
-    CompletionRequest, CompletionToolCall, Deserialize, HashMap, ModelId, OpenAiFunctionCallItem,
-    OpenAiFunctionCallOutputItem, OpenAiInputContent, OpenAiInputMessage, OpenAiListedModel,
-    OpenAiOutputItem, OpenAiProfile, OpenAiResponsesBackend, OpenAiResponsesInputItem,
-    OpenAiResponsesReasoningConfig, OpenAiResponsesTextConfig, OpenAiResponsesTextFormat,
-    OpenAiResponsesToolPlan, OpenAiTransport, ProviderError, ProviderId, RequestHeaderContext,
-    Role, chat_wire, clear_responses_prompt_cache_hints, responses_input_call_id,
-    responses_model_tool_name, responses_output_call_id, session_text_lossy, utils,
-    validate_responses_input, wire_message,
+    AttachmentItem, AttachmentKind, AttachmentSource, BTreeMap, CompletionRequest,
+    CompletionToolCall, Deserialize, ModelId, OpenAiFunctionCallItem, OpenAiFunctionCallOutputItem,
+    OpenAiInputContent, OpenAiInputMessage, OpenAiListedModel, OpenAiOutputItem, OpenAiProfile,
+    OpenAiResponsesBackend, OpenAiResponsesInputItem, OpenAiResponsesReasoningConfig,
+    OpenAiResponsesTextConfig, OpenAiResponsesTextFormat, OpenAiResponsesToolPlan, OpenAiTransport,
+    ProviderError, ProviderId, RequestHeaderContext, Role, chat_wire,
+    clear_responses_prompt_cache_hints, responses_input_call_id, responses_model_tool_name,
+    responses_output_call_id, session_text_lossy, utils, validate_responses_input, wire_message,
 };
 use agena_domain::Model;
-use agena_provider::{CompletionInputRun, ProviderCompactionContext, ResponsesApiRequestMetadata};
+use agena_provider::{CompletionInputRun, ProviderCompactionContext};
 
 impl OpenAiTransport {
     pub(super) fn is_vision_request(request: &CompletionRequest) -> bool {
@@ -159,25 +158,6 @@ impl OpenAiTransport {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(ToOwned::to_owned)
-    }
-
-    pub(super) fn responses_client_metadata(
-        &self,
-        context: RequestHeaderContext<'_>,
-    ) -> Option<HashMap<String, String>> {
-        if !self.uses_codex_identity() {
-            return None;
-        }
-        context
-            .responses_api_metadata
-            .map(ResponsesApiRequestMetadata::client_metadata)
-            .or_else(|| {
-                let mut metadata = HashMap::new();
-                if let Some(window_id) = context.window_id_header() {
-                    metadata.insert("x-codex-window-id".to_owned(), window_id);
-                }
-                (!metadata.is_empty()).then_some(metadata)
-            })
     }
 
     pub(super) fn responses_include(
@@ -791,26 +771,12 @@ impl OpenAiTransport {
         context: RequestHeaderContext<'_>,
     ) -> BTreeMap<String, String> {
         let mut headers = self.extra_headers.clone();
-        if self.uses_codex_identity() {
-            utils::ensure_header_case_insensitive(&mut headers, "originator", || {
-                CHATGPT_CODEX_ORIGINATOR.to_owned()
-            });
-        }
-        utils::ensure_header_case_insensitive(
-            &mut headers,
-            reqwest::header::USER_AGENT.as_str(),
-            || self.default_user_agent(),
-        );
-
-        if self.uses_codex_identity()
-            && let Some(metadata) = context.responses_api_metadata
-        {
-            for (key, value) in metadata.session_headers() {
-                utils::insert_header_case_insensitive(&mut headers, key, value);
-            }
-        }
-
         if matches!(self.backend, OpenAiResponsesBackend::ChatgptCodex) {
+            if let Some(metadata) = context.responses_api_metadata {
+                for (key, value) in metadata.session_headers() {
+                    utils::insert_header_case_insensitive(&mut headers, key, value);
+                }
+            }
             if let Some(account_id) = self.chatgpt_account_id() {
                 utils::insert_header_case_insensitive(
                     &mut headers,
@@ -820,16 +786,6 @@ impl OpenAiTransport {
             }
             if self.chatgpt_account_is_fedramp() {
                 utils::insert_header_case_insensitive(&mut headers, "X-OpenAI-Fedramp", "true");
-            }
-        }
-
-        if self.uses_codex_identity() {
-            if let Some(metadata) = context.responses_api_metadata {
-                for (key, value) in metadata.compatibility_headers() {
-                    utils::insert_header_case_insensitive(&mut headers, key, value);
-                }
-            } else if let Some(window_id) = context.window_id_header() {
-                utils::insert_header_case_insensitive(&mut headers, "x-codex-window-id", window_id);
             }
         }
 

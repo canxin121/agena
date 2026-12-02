@@ -139,7 +139,6 @@ pub enum ProviderQuery {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum ProviderCommand {
-    RefreshClientVersions,
     SaveDraft {
         draft: ProviderConfigDraft,
         #[serde(default)]

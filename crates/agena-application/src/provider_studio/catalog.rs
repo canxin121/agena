@@ -2,15 +2,14 @@
 
 pub(crate) use agena_api::resource::model_catalog::*;
 use agena_provider::draft::{
-    CLINE_API_MODELS_URL, ProviderConfigDraft, ProviderDraftAdapterIdentityEdit,
-    ProviderDraftAuthKind, ProviderStudioSaveError, ProviderStudioSaveField,
-    ProviderStudioSaveValidationError, optional_non_empty,
+    CLINE_API_MODELS_URL, ProviderConfigDraft, ProviderDraftAuthKind, ProviderDraftUserAgentEdit,
+    ProviderStudioSaveError, ProviderStudioSaveField, ProviderStudioSaveValidationError,
+    optional_non_empty,
 };
 use agena_provider::{
     CredentialIssuer, OpenAiResponsesBackendConfig, ProviderCapabilityFamilyConfig,
 };
 use anyhow::anyhow;
-use serde::Deserialize;
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
 
 pub(crate) fn build_provider_patch_value_for_save(
@@ -129,52 +128,12 @@ pub(crate) fn provider_auth_required_adapter_settings(
     JsonMap::from_iter([(setting.0.to_owned(), setting.1)])
 }
 
-pub(crate) fn validate_provider_adapter_identity_edit(
-    draft: &ProviderConfigDraft,
-    adapter_id: &str,
-    edit: &ProviderDraftAdapterIdentityEdit,
-    file_adapter: Option<&JsonValue>,
-    project_adapter: Option<&JsonValue>,
-) -> std::result::Result<(), ProviderStudioSaveError> {
-    let backend = (adapter_id == "openai_responses").then(|| {
-        if draft.auth_kind.credential_issuer() == Some(CredentialIssuer::OpenaiChatgpt) {
-            OpenAiResponsesBackendConfig::ChatgptCodex
-        } else {
-            OpenAiResponsesBackendConfig::Api
-        }
-    });
-    let validate = |project_adapter: Option<&JsonValue>| {
-        let setting = |field| {
-            project_adapter
-                .and_then(|adapter| adapter.get(field))
-                .filter(|value| !value.is_null())
-                .or_else(|| file_adapter.and_then(|adapter| adapter.get(field)))
-                .filter(|value| !value.is_null())
-        };
-        let capability_family = setting("capability_family")
-            .map(ProviderCapabilityFamilyConfig::deserialize)
-            .transpose()
-            .map_err(ProviderStudioSaveError::other)?;
-        draft
-            .validate_adapter_identity_edit(adapter_id, edit, backend, capability_family)
-            .map_err(ProviderStudioSaveError::Validation)
-    };
-    // Runtime reload resolves the global file independently of the workspace.
-    // Provider Studio writes globally, so the preset must work in both scopes.
-    validate(None)?;
-    if project_adapter.is_some() {
-        validate(project_adapter)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn provider_adapter_identity_patch_fields(
-    edit: &ProviderDraftAdapterIdentityEdit,
+pub(crate) fn provider_adapter_user_agent_patch_fields(
+    edit: &ProviderDraftUserAgentEdit,
 ) -> [(&'static str, JsonValue); 2] {
-    let (profile, user_agent) = edit.settings();
     [
-        ("client_identity", json!(profile)),
-        ("user_agent", json!(user_agent)),
+        ("user_agent", json!(edit.user_agent())),
+        ("client_identity", JsonValue::Null),
     ]
 }
 

@@ -1,7 +1,7 @@
 use serde::Deserialize;
 
 use crate::ProviderError;
-use crate::RUNTIME_CODEX_ORIGINATOR;
+use agena_domain::{AGENA_CLIENT_NAME, AGENA_USER_AGENT};
 use agena_provider::{DeviceCodeStart, OAuthAuthorizeStart, ProviderErrorKind};
 
 use super::shared::{
@@ -12,15 +12,12 @@ use super::shared::{
 };
 use agena_provider::OAuthTokenResponse;
 
-/// Request-local identity keeps the shared HTTP pool independent of any
-/// runtime generation, including token refreshes and device authorization.
 fn openai_auth_post(
-    user_agent: &str,
     endpoint: impl reqwest::IntoUrl,
 ) -> Result<reqwest::RequestBuilder, ProviderError> {
     Ok(provider_http_client()?
         .post(endpoint)
-        .header(reqwest::header::USER_AGENT, user_agent))
+        .header(reqwest::header::USER_AGENT, AGENA_USER_AGENT))
 }
 
 /// Payload compatibility is explicit: device and draft flows historically
@@ -50,13 +47,12 @@ pub fn start_openai_browser_oauth(
         &[
             ("id_token_add_organizations", "true"),
             ("codex_cli_simplified_flow", "true"),
-            ("originator", RUNTIME_CODEX_ORIGINATOR),
+            ("originator", AGENA_CLIENT_NAME),
         ],
     ))
 }
 
 pub async fn exchange_openai_oauth_code(
-    user_agent: &str,
     code: &str,
     pkce_verifier: &str,
     redirect_uri: &str,
@@ -65,7 +61,6 @@ pub async fn exchange_openai_oauth_code(
     let encoded_form = authorization_code_form(code, pkce_verifier, redirect_uri);
 
     request_openai_oauth_token(
-        user_agent,
         encoded_form,
         "openai oauth token exchange failed",
         None,
@@ -76,7 +71,6 @@ pub async fn exchange_openai_oauth_code(
 }
 
 pub async fn refresh_openai_token(
-    user_agent: &str,
     refresh_token: &str,
 ) -> Result<OAuthTokenResponse, ProviderError> {
     let refresh_token = refresh_token.trim();
@@ -95,7 +89,6 @@ pub async fn refresh_openai_token(
     };
 
     request_openai_oauth_token(
-        user_agent,
         encoded_form,
         "openai oauth token refresh failed",
         Some(refresh_token),
@@ -105,9 +98,7 @@ pub async fn refresh_openai_token(
     .await
 }
 
-pub async fn start_openai_headless_device_code(
-    user_agent: &str,
-) -> Result<DeviceCodeStart, ProviderError> {
+pub async fn start_openai_headless_device_code() -> Result<DeviceCodeStart, ProviderError> {
     #[derive(Debug, Deserialize)]
     struct DeviceCodeResponse {
         device_auth_id: String,
@@ -116,16 +107,13 @@ pub async fn start_openai_headless_device_code(
         interval: Option<serde_json::Value>,
     }
 
-    let response = openai_auth_post(
-        user_agent,
-        format!("{OPENAI_ISSUER}/api/accounts/deviceauth/usercode"),
-    )?
-    .header(reqwest::header::CONTENT_TYPE, "application/json")
-    .json(&serde_json::json!({
-        "client_id": OPENAI_CLIENT_ID,
-    }))
-    .send()
-    .await?;
+    let response = openai_auth_post(format!("{OPENAI_ISSUER}/api/accounts/deviceauth/usercode"))?
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .json(&serde_json::json!({
+            "client_id": OPENAI_CLIENT_ID,
+        }))
+        .send()
+        .await?;
 
     let response = ensure_http_success("openai", None, response).await?;
     let data: DeviceCodeResponse = response_json_bounded(response).await?;
@@ -138,7 +126,6 @@ pub async fn start_openai_headless_device_code(
 }
 
 pub async fn poll_openai_headless_device_code(
-    user_agent: &str,
     device_auth_id: &str,
     user_code: &str,
 ) -> Result<Option<OAuthTokenResponse>, ProviderError> {
@@ -148,17 +135,14 @@ pub async fn poll_openai_headless_device_code(
         code_verifier: String,
     }
 
-    let poll_response = openai_auth_post(
-        user_agent,
-        format!("{OPENAI_ISSUER}/api/accounts/deviceauth/token"),
-    )?
-    .header(reqwest::header::CONTENT_TYPE, "application/json")
-    .json(&serde_json::json!({
-        "device_auth_id": device_auth_id,
-        "user_code": user_code,
-    }))
-    .send()
-    .await?;
+    let poll_response = openai_auth_post(format!("{OPENAI_ISSUER}/api/accounts/deviceauth/token"))?
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .json(&serde_json::json!({
+            "device_auth_id": device_auth_id,
+            "user_code": user_code,
+        }))
+        .send()
+        .await?;
 
     if openai_device_authorization_pending(poll_response.status()) {
         return Ok(None);
@@ -173,7 +157,7 @@ pub async fn poll_openai_headless_device_code(
         &format!("{OPENAI_ISSUER}/deviceauth/callback"),
     );
 
-    let token_response = openai_auth_post(user_agent, format!("{OPENAI_ISSUER}/oauth/token"))?
+    let token_response = openai_auth_post(format!("{OPENAI_ISSUER}/oauth/token"))?
         .header(
             reqwest::header::CONTENT_TYPE,
             "application/x-www-form-urlencoded",
@@ -232,14 +216,13 @@ struct OpenAiTokenResponseBody {
 }
 
 async fn request_openai_oauth_token(
-    user_agent: &str,
     encoded_form: String,
     error_context: &str,
     refresh_fallback: Option<&str>,
     refresh_flow: bool,
     refresh_requirement: OpenAiRefreshTokenRequirement,
 ) -> Result<OAuthTokenResponse, ProviderError> {
-    let response = openai_auth_post(user_agent, format!("{OPENAI_ISSUER}/oauth/token"))?
+    let response = openai_auth_post(format!("{OPENAI_ISSUER}/oauth/token"))?
         .header(
             reqwest::header::CONTENT_TYPE,
             "application/x-www-form-urlencoded",
@@ -359,7 +342,7 @@ mod tests {
         assert_eq!(query["state"], start.state);
         assert!(!start.state.is_empty());
         assert_eq!(query["client_id"], OPENAI_CLIENT_ID);
-        assert_eq!(query["originator"], RUNTIME_CODEX_ORIGINATOR);
+        assert_eq!(query["originator"], AGENA_CLIENT_NAME);
         assert_eq!(query["redirect_uri"], "http://localhost:3210/callback");
         assert_eq!(query["code_challenge_method"], "S256");
         let challenge = oauth2::PkceCodeChallenge::from_code_verifier_sha256(
@@ -379,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn token_form_and_request_keep_exact_request_local_identity() {
+    fn token_form_and_request_use_agena_identity() {
         let form =
             authorization_code_form("code & +", "verifier/=", "http://localhost/callback?q=1");
         let values: std::collections::BTreeMap<_, _> = url::form_urlencoded::parse(form.as_bytes())
@@ -389,14 +372,14 @@ mod tests {
         assert_eq!(values["code_verifier"], "verifier/=");
         assert_eq!(values["grant_type"], "authorization_code");
         assert_eq!(values["client_id"], OPENAI_CLIENT_ID);
-        let request = openai_auth_post("test-agent/1", "https://example.invalid/oauth/token")
+        let request = openai_auth_post("https://example.invalid/oauth/token")
             .unwrap()
             .body(form)
             .build()
             .unwrap();
         assert_eq!(
             request.headers()[reqwest::header::USER_AGENT],
-            "test-agent/1"
+            AGENA_USER_AGENT
         );
     }
 

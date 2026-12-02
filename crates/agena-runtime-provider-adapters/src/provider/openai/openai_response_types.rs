@@ -49,11 +49,6 @@ pub(super) fn normalize_domain(value: &str) -> String {
         .to_owned()
 }
 
-pub(super) fn append_query_param(endpoint: &str, key: &str, value: &str) -> String {
-    let separator = if endpoint.contains('?') { '&' } else { '?' };
-    format!("{endpoint}{separator}{key}={value}")
-}
-
 pub(super) fn model_supports_input_modality(
     input_modality: &str,
     modality: ModelInputModality,

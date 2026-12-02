@@ -121,9 +121,8 @@ pub use agena_runtime_config::{
     ConfigResolutionMeta, ConfigSource, GeminiInteractionsProviderOptions, GeminiProviderOptions,
     GitlabProviderOptions, HttpProviderAdapterConfig, OllamaProviderOptions,
     OpenAiChatCompletionsProviderOptions, OpenAiResponsesProviderOptions,
-    ProviderAdapterDefinition, ProviderApiAuthConfig, ProviderAuthConfig,
-    ProviderClientVersionSettings, ProviderGitlabAuthConfig, ResolvedConfig,
-    ResolvedProviderAdapterConfig, ResolvedProviderConfig, RuntimeConfig, RuntimeProvidersConfig,
+    ProviderAdapterDefinition, ProviderApiAuthConfig, ProviderAuthConfig, ProviderGitlabAuthConfig,
+    ResolvedConfig, ResolvedProviderAdapterConfig, ResolvedProviderConfig, RuntimeConfig,
     SessionCompactionConfig, SessionConfig, SimpleHttpProviderOptions, UiConfig,
     config_resolution_json_value, resolved_config_json_value,
 };
@@ -164,8 +163,6 @@ pub(crate) use agena_runtime_plugins::plugin_shutdown::PluginShutdownCoordinator
 pub(crate) use agena_runtime_plugins::plugin_slot::{
     current_plugin_host, install_global_plugin_host, install_plugin_host,
 };
-pub(crate) use agena_runtime_provider::ProviderClientIdentity;
-pub(crate) use agena_runtime_provider::fetch_latest_provider_client_versions;
 pub(crate) use agena_runtime_provider::provider_model_catalog_priorities;
 pub(crate) use agena_runtime_provider::{
     JsonEventPayload, ProviderJsonStreamError, json_events, json_events_with_done, json_lines,

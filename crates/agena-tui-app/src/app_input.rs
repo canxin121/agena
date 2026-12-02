@@ -287,9 +287,6 @@ impl App {
             Route::SessionWork(id) => self.handle_session_work_route_key(key, *id),
             Route::Btw(_) => self.handle_btw_route_key(key),
             Route::SettingsStudio(dialog) => self.handle_settings_studio_overlay_key(key, dialog),
-            Route::ClientVersionsStudio(dialog) => {
-                self.handle_client_versions_studio_overlay_key(key, dialog)
-            }
             Route::PermissionStudio(dialog) => {
                 self.handle_permission_studio_overlay_key(key, dialog)
             }

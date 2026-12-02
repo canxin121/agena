@@ -48,14 +48,13 @@ pub use auth_values::{
 pub use contract::*;
 mod client_identity;
 mod config_patch_values;
-pub use client_identity::{is_valid_user_agent, supported_client_identities_for_adapter};
+pub use client_identity::{adapter_supports_user_agent, is_valid_user_agent};
 pub use config_patch_values::{
     HostedCodeExecutionContainerOverlay, OpenAiResponsesBackendConfig, ProviderAdapterOverlay,
     ProviderApiSubtype, ProviderAuthMode, ProviderAuthOverlay, ProviderCapabilityFamilyConfig,
-    ProviderClientIdentityProfile, ProviderGitlabApiAccessOverlay,
-    ProviderHostedCodeExecutionOverlay, ProviderHostedFileSearchOverlay,
-    ProviderHostedImageGenerationOverlay, ProviderHostedToolsOverlay,
-    ProviderHostedUrlContextOverlay, ProviderHostedWebSearchOverlay,
+    ProviderGitlabApiAccessOverlay, ProviderHostedCodeExecutionOverlay,
+    ProviderHostedFileSearchOverlay, ProviderHostedImageGenerationOverlay,
+    ProviderHostedToolsOverlay, ProviderHostedUrlContextOverlay, ProviderHostedWebSearchOverlay,
     ProviderNativeToolConnectorOverlay, ProviderNativeToolHarnessBindingsOverlay,
     ProviderNativeToolHarnessRefOverlay, ProviderNativeToolRoutesOverlay,
     ProviderNativeToolUserLocationOverlay, ProviderNativeToolsOverlay, ProviderNetworkOverlay,

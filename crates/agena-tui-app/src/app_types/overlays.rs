@@ -343,9 +343,6 @@ pub(crate) enum ChoiceOverlayAction {
         verbosity: Option<String>,
     },
     ProviderStudioField(ProviderStudioField),
-    ProviderStudioAdapterIdentity {
-        adapter_id: String,
-    },
     ProviderStudioModelField(ProviderModelConfigField),
     PermissionRuleStudio(PermissionRuleStudioChoiceField),
     RememberedPermissionRules {
@@ -432,7 +429,6 @@ pub(crate) enum SettingsPickerAction {
     OpenWorkspacePermissionApprovalModelChooser,
     OpenProviderList,
     OpenModelCatalogWorkbench,
-    OpenProviderClientVersions,
     OpenGlobalPermissionWorkbench,
     OpenWorkspacePermissionWorkbench,
     OpenCurrentSessionPermissionWorkbench,

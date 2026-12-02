@@ -1468,7 +1468,6 @@ impl HostClient for RuntimeHostClient {
                 model.adapter_id.as_ref().map(AsRef::as_ref),
                 model.model_id.as_ref(),
                 &agena_runtime_config::ProcessEnvironment,
-                snapshot.client_identity(),
             )
             .await
             .map_err(plugin_error)?;

@@ -48,7 +48,6 @@ pub async fn list_provider_adapter_models(
     catalog: Option<&ModelCatalogSnapshot>,
     client: reqwest::Client,
     env: &dyn ConfigEnvironment,
-    client_identity: &crate::ProviderClientIdentity,
 ) -> Vec<ProviderAdapterModelsResult> {
     let mut results = Vec::new();
     for (adapter_id, adapter) in adapters {
@@ -77,7 +76,6 @@ pub async fn list_provider_adapter_models(
                 client: client.clone(),
                 env,
                 config_path: None,
-                client_identity,
             },
         ) {
             Ok(provider) => provider,

@@ -1,7 +1,5 @@
 use super::*;
-use agena_provider::{
-    ProviderClientIdentityProfile, ProviderModelDiscoveryConfig, ProviderSecretSourceConfig,
-};
+use agena_provider::{ProviderModelDiscoveryConfig, ProviderSecretSourceConfig};
 use agena_runtime_config::{OpenAiResponsesProviderOptions, ProcessEnvironment};
 
 fn gateway() -> ResolvedProviderConfig {
@@ -49,7 +47,6 @@ async fn tool_protocol_uses_current_provider_paths_and_key_without_a_chat_adapte
             None,
             "chat-model",
             &ProcessEnvironment,
-            &Default::default(),
         )
         .await
         .unwrap();
@@ -74,7 +71,6 @@ async fn selected_provider_adapter_controls_auth_headers_and_default_model() {
             enabled: true,
             model_discovery: ProviderModelDiscoveryConfig::ConfiguredOnly,
             definition: ProviderAdapterDefinition::OpenAiResponses(HttpProviderAdapterConfig {
-                client_identity: Some(ProviderClientIdentityProfile::Codex),
                 user_agent: Some("gateway-client".into()),
                 extra_headers: BTreeMap::from([
                     ("X-Tenant".into(), "tenant-a".into()),
@@ -98,7 +94,6 @@ async fn selected_provider_adapter_controls_auth_headers_and_default_model() {
         Some("responses"),
         "team/model-alias",
         &ProcessEnvironment,
-        &Default::default(),
     )
     .await
     .unwrap();
@@ -116,7 +111,7 @@ async fn selected_provider_adapter_controls_auth_headers_and_default_model() {
     else {
         unreachable!();
     };
-    let configured_headers = http_adapter_extra_headers(adapter, None);
+    let configured_headers = http_adapter_extra_headers(adapter);
     assert_eq!(
         configured_headers
             .iter()
@@ -136,12 +131,7 @@ async fn selected_provider_adapter_controls_auth_headers_and_default_model() {
     );
     // A tool using another protocol still defaults to the actual session
     // model, even when this protocol has a different configured model.
-    let identity = crate::ProviderClientIdentity::default();
-    for (protocol, user_agent) in [
-        ("chatgpt", identity.codex_user_agent()),
-        ("claude", identity.agena_user_agent()),
-        ("gemini", identity.agena_user_agent()),
-    ] {
+    for protocol in ["chatgpt", "claude", "gemini"] {
         let connection = resolve_provider_tool_connection(
             "agena-tool-adapter-test",
             &provider,
@@ -149,12 +139,11 @@ async fn selected_provider_adapter_controls_auth_headers_and_default_model() {
             Some("another-session-adapter"),
             "current-session-model",
             &ProcessEnvironment,
-            &identity,
         )
         .await
         .unwrap();
         assert_eq!(connection.model.as_deref(), Some("current-session-model"));
-        assert_eq!(connection.headers["user-agent"], user_agent);
+        assert_eq!(connection.headers["user-agent"], AGENA_USER_AGENT);
     }
 }
 
@@ -169,7 +158,6 @@ async fn missing_provider_endpoint_never_falls_back_to_a_vendor() {
         None,
         "model",
         &ProcessEnvironment,
-        &Default::default(),
     )
     .await;
     assert!(result.is_err());
@@ -206,7 +194,6 @@ fn model_discovery_permission_targets_include_custom_models_urls_and_skip_config
             enabled: true,
             model_discovery: ProviderModelDiscoveryConfig::default(),
             definition: ProviderAdapterDefinition::OpenAiResponses(HttpProviderAdapterConfig {
-                client_identity: None,
                 user_agent: None,
                 extra_headers: Default::default(),
                 options: OpenAiResponsesProviderOptions {

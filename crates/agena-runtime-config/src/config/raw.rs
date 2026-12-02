@@ -21,8 +21,7 @@ use agena_provider::{
 use crate::{
     ConfigEnvironment, ConfigError, HttpProviderAdapterConfig, ProviderAdapterDefinition,
     ProviderApiAuthConfig, ProviderAuthConfig, ResolvedConfig, ResolvedProviderAdapterConfig,
-    ResolvedProviderConfig, RuntimeConfig, RuntimeProvidersConfig, SessionCompactionConfig,
-    SessionConfig, UiConfig,
+    ResolvedProviderConfig, RuntimeConfig, SessionCompactionConfig, SessionConfig, UiConfig,
 };
 
 pub use crate::merge_optional_config as merge_option;
@@ -638,25 +637,6 @@ impl RawConfig {
             ..Default::default()
         });
 
-        let client_version = |key| env.var(key).filter(|value| !value.trim().is_empty());
-        let codex = client_version("AGENA_CODEX_CLIENT_VERSION");
-        let claude = client_version("AGENA_CLAUDE_CLIENT_VERSION");
-        let gemini = client_version("AGENA_GEMINI_CLIENT_VERSION");
-        let client_versions = (codex.is_some() || claude.is_some() || gemini.is_some()).then_some(
-            RawProviderClientVersionSettings {
-                codex,
-                claude,
-                gemini,
-                auto_update: None,
-            },
-        );
-        let runtime = client_versions.map(|client_versions| RawRuntimeConfig {
-            providers: Some(RawRuntimeProvidersConfig {
-                client_versions: Some(client_versions),
-            }),
-            ..Default::default()
-        });
-
         // The process environment can force isolation off, but cannot re-enable
         // a setting disabled by the user. Keep the historical alias precedence.
         let sandbox = env
@@ -705,7 +685,7 @@ impl RawConfig {
         Ok(Self {
             tracing,
             ui,
-            runtime,
+            runtime: None,
             sandbox,
             resource_guard: None,
             session,
@@ -748,7 +728,12 @@ impl RawConfig {
                 .filter(|value| !value.is_empty()),
             preferences: raw_ui.preferences,
         };
-        let runtime = RuntimeConfig::from_raw(self.runtime.unwrap_or_default())?;
+        let runtime = RuntimeConfig {
+            auxiliary_model: self
+                .runtime
+                .and_then(|runtime| runtime.auxiliary_model)
+                .filter(|selection| !selection.is_empty()),
+        };
         let sandbox = self.sandbox.unwrap_or(true);
         let resource_guard = self.resource_guard.unwrap_or(true);
         if let Some(prompts) = &self.prompts {
@@ -1128,90 +1113,18 @@ fn preference_map_merge(
 #[serde(default, deny_unknown_fields)]
 /// Raw runtime configuration.
 pub struct RawRuntimeConfig {
-    #[merge(strategy = option_struct_merge)]
-    pub providers: Option<RawRuntimeProvidersConfig>,
+    #[serde(rename = "providers", default, skip_serializing)]
+    #[merge(strategy = option_override)]
+    legacy_providers: Option<RawLegacyRuntimeProvidersConfig>,
     #[merge(strategy = option_override)]
     pub auxiliary_model: Option<agena_domain::ModelSelectionConfig>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, DeriveMerge)]
-#[serde(default, deny_unknown_fields)]
-/// Raw runtime provider settings.
-pub struct RawRuntimeProvidersConfig {
-    #[merge(strategy = option_struct_merge)]
-    pub client_versions: Option<RawProviderClientVersionSettings>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default, DeriveMerge)]
-#[serde(default, deny_unknown_fields)]
-/// Raw provider client version settings.
-pub struct RawProviderClientVersionSettings {
-    #[merge(strategy = option_override)]
-    pub codex: Option<String>,
-    #[merge(strategy = option_override)]
-    pub claude: Option<String>,
-    #[merge(strategy = option_override)]
-    pub gemini: Option<String>,
-    #[merge(strategy = option_override)]
-    pub auto_update: Option<bool>,
-}
-
-impl RuntimeConfig {
-    pub fn from_raw(raw: RawRuntimeConfig) -> Result<Self, ConfigError> {
-        let client_versions = raw
-            .providers
-            .unwrap_or_default()
-            .client_versions
-            .unwrap_or_default();
-        let defaults = crate::ProviderClientVersionSettings::default();
-        Ok(Self {
-            auxiliary_model: raw
-                .auxiliary_model
-                .filter(|selection| !selection.is_empty()),
-            providers: RuntimeProvidersConfig {
-                client_versions: crate::ProviderClientVersionSettings {
-                    codex: normalize_provider_client_version(
-                        "runtime.providers.client_versions.codex",
-                        client_versions.codex,
-                        defaults.codex.as_str(),
-                    )?,
-                    claude: normalize_provider_client_version(
-                        "runtime.providers.client_versions.claude",
-                        client_versions.claude,
-                        defaults.claude.as_str(),
-                    )?,
-                    gemini: normalize_provider_client_version(
-                        "runtime.providers.client_versions.gemini",
-                        client_versions.gemini,
-                        defaults.gemini.as_str(),
-                    )?,
-                    auto_update: client_versions.auto_update.unwrap_or(false),
-                },
-            },
-        })
-    }
-}
-
-fn normalize_provider_client_version(
-    path: &str,
-    value: Option<String>,
-    default: &str,
-) -> Result<String, ConfigError> {
-    let Some(value) = value else {
-        return Ok(default.to_owned());
-    };
-    let value = value.trim();
-    if value.is_empty()
-        || value.len() > 128
-        || !value
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || ".-+_".contains(character))
-    {
-        return Err(ConfigError::Validation(format!(
-            "{path} must be a version containing only ASCII letters, numbers, dot, dash, plus, or underscore"
-        )));
-    }
-    Ok(value.to_owned())
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLegacyRuntimeProvidersConfig {
+    #[serde(rename = "client_versions", default)]
+    _client_versions: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, DeriveMerge)]
@@ -1385,8 +1298,6 @@ impl_local_merge_via_crate!(
     RawTracingConfig,
     RawUiConfig,
     RawRuntimeConfig,
-    RawRuntimeProvidersConfig,
-    RawProviderClientVersionSettings,
     RawSessionConfig,
     RawSessionAutoTitleConfig,
     RawSessionCompactionConfig,
@@ -1615,8 +1526,47 @@ pub fn parse_adapter_model_ref(
 }
 
 #[cfg(test)]
-mod subagent_budget_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_provider_client_settings_are_ignored_when_loading_agena_json() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("agena.json");
+        let document = serde_json::json!({
+            "runtime": { "providers": { "client_versions": {
+                "codex": "0.144.4", "claude": "2.1.209", "gemini": "0.50.0", "auto_update": true
+            } } },
+            "providers": { "relay": {
+                "auth": { "mode": "api", "subtype": "custom", "base_url": "https://relay.example.test" },
+                "adapters": { "openai_responses": {
+                    "enabled": true, "client_identity": "codex", "user_agent": "relay/1"
+                } }
+            } }
+        });
+        std::fs::write(&path, document.to_string()).unwrap();
+
+        let raw = RawConfigFile::read(&path).unwrap().config;
+        let serialized = serde_json::to_value(&raw).unwrap();
+        assert!(serialized.pointer("/runtime/providers").is_none());
+        assert!(
+            serialized
+                .pointer("/providers/relay/adapters/openai_responses/client_identity")
+                .is_none()
+        );
+        let resolved = raw.resolve().unwrap();
+        assert_eq!(resolved.runtime, RuntimeConfig::default());
+        let ProviderAdapterDefinition::OpenAiResponses(adapter) =
+            &resolved.providers["relay"].adapters["openai_responses"].definition
+        else {
+            panic!("expected a resolved OpenAI Responses adapter");
+        };
+        assert_eq!(adapter.user_agent.as_deref(), Some("relay/1"));
+
+        let mut invalid = document;
+        invalid["runtime"]["providers"]["unknown"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<RawConfig>(invalid).is_err());
+    }
 
     #[test]
     fn subagent_budget_merges_and_validates_bounds() {

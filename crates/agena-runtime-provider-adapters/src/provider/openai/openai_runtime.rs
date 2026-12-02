@@ -473,8 +473,7 @@ impl ModelRuntime for OpenAiResponsesAdapter {
                 reasoning,
                 service_tier: OpenAiTransport::responses_service_tier(&request),
                 text: OpenAiTransport::responses_text_config(&request),
-                client_metadata: adapter
-                    .responses_client_metadata(RequestHeaderContext::from_request(&request)),
+                client_metadata: None,
             };
             let body_json =
                 utils::prepare_request_body_sync(&body, &request.request_override.body_patch)?;
@@ -701,9 +700,7 @@ impl ModelRuntime for OpenAiResponsesAdapter {
                         reasoning: reasoning.clone(),
                         service_tier: OpenAiTransport::responses_service_tier(&request),
                         text: OpenAiTransport::responses_text_config(&request),
-                        client_metadata: adapter.responses_client_metadata(
-                            RequestHeaderContext::from_request(&request),
-                        ),
+                        client_metadata: None,
                     };
                     let body_json = utils::prepare_request_body_sync(
                         &body,

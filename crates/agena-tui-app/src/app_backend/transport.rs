@@ -1632,12 +1632,14 @@ impl TuiBackend {
             .ok_or_else(|| anyhow::anyhow!(format!("provider draft is not loaded: {provider_id}")))
     }
 
-    pub async fn list_draft_provider_adapter_models(
+    pub(crate) async fn list_draft_provider_adapter_models(
         &self,
         draft: &agena_provider::draft::ProviderConfigDraft,
         adapter_ids: &[String],
-    ) -> std::result::Result<agena_api::resource::ProviderAdapterModelsResponse, anyhow::Error>
-    {
+    ) -> std::result::Result<
+        agena_api::resource::ProviderAdapterModelsResponse,
+        ProviderStudioSaveFailure,
+    > {
         let value = self
             .client()
             .provider_studio_operation(
@@ -1648,14 +1650,12 @@ impl TuiBackend {
                 }),
             )
             .await
-            .map_err(|error| {
-                let context =
-                    format!("failed to list provider draft models through the server: {error}");
-                anyhow::Error::from(error).context(context)
-            })?;
+            .map_err(provider_studio_client_error)?;
         serde_json::from_value(value).map_err(|error| {
-            let context = format!("the server returned undecodable provider draft models: {error}");
-            anyhow::Error::from(error).context(context)
+            provider_studio_transport_error(format_args!(
+                "failed to decode Provider Studio model listing response: {}",
+                agena_failure::diagnostic::format_error_chain(&error),
+            ))
         })
     }
 
@@ -3393,24 +3393,53 @@ fn provider_studio_transport_error(error: impl std::fmt::Display) -> ProviderStu
 #[cfg(test)]
 mod provider_studio_tests {
     use super::*;
-    use agena_provider::CredentialIssuer;
-    use agena_provider::ProviderClientIdentityProfile::{Agena, ClaudeCode, Codex};
-    use agena_provider::ProviderConfiguredAdapterIdentity;
+    use crate::{App, ProviderStudioEditor, ProviderStudioFocus, ProviderStudioOverlay, Route};
+    use agena_domain::AGENA_USER_AGENT;
     use agena_provider::draft::{
-        ProviderConfigDraft, ProviderDraftAdapterIdentityEdit, ProviderDraftAuthKind,
-        ProviderStudioSaveValidationError,
+        ProviderConfigDraft, ProviderDraftAuthActionResult, ProviderDraftAuthKind,
+        ProviderDraftAuthMessage, ProviderDraftUserAgentEdit, ProviderStudioSaveValidationError,
     };
+    use agena_provider::{CredentialIssuer, ProviderConfiguredAdapterUserAgent};
     use agena_tui::i18n::I18n;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+    const ENTER: KeyEvent = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+
+    fn studio(app: &mut App) -> &mut ProviderStudioOverlay {
+        let Route::ProviderStudio(dialog) = &mut app.current_route else {
+            panic!("expected Provider Studio");
+        };
+        dialog
+    }
+
+    fn focus_adapter(app: &mut App, adapter_id: &str) {
+        let dialog = studio(app);
+        dialog.selection.set_focus(ProviderStudioFocus::Adapters);
+        dialog.selection.set_left_selected(
+            dialog
+                .adapter_candidate_ids
+                .iter()
+                .position(|id| id == adapter_id)
+                .unwrap(),
+        );
+    }
+
+    fn user_agent_editor(app: &mut App) -> &mut ProviderStudioEditor {
+        assert!(app.overlay.is_none());
+        studio(app)
+            .editor
+            .as_mut()
+            .expect("expected a custom User-Agent editor")
+    }
+
     #[test]
-    fn provider_studio_keeps_identity_edits_until_the_auth_subtype_is_selected() {
+    fn provider_studio_keeps_user_agent_edits_until_the_auth_subtype_is_selected() {
         use crate::ProviderStudioField::{AuthMode, AuthSubtype};
 
         let temp = tempfile::tempdir().unwrap();
         let backend = TuiBackend::isolated_test_backend(temp.path().to_path_buf());
         let mut app =
-            crate::App::new_with_backend(backend, crate::LaunchOptions::default(), I18n::english());
+            App::new_with_backend(backend, crate::LaunchOptions::default(), I18n::english());
         app.open_provider_studio(None);
         let (_, mut dialog) = app.take_provider_studio_dialog().unwrap();
         for (initial, mode, pending, subtype, compatible) in [
@@ -3433,81 +3462,223 @@ mod provider_studio_tests {
             let edits = [
                 (
                     compatible.to_owned(),
-                    ProviderDraftAdapterIdentityEdit::Preset { profile: Codex },
-                ),
-                (
-                    "anthropic".to_owned(),
-                    ProviderDraftAdapterIdentityEdit::Preset {
-                        profile: ClaudeCode,
+                    ProviderDraftUserAgentEdit::Custom {
+                        user_agent: "custom/1.0".to_owned(),
                     },
                 ),
+                ("anthropic".to_owned(), ProviderDraftUserAgentEdit::Default),
             ]
             .into();
-            dialog.draft.adapter_identities = edits;
-            let original = dialog.draft.adapter_identities.clone();
+            dialog.draft.adapter_user_agents = edits;
+            let original = dialog.draft.adapter_user_agents.clone();
             app.commit_provider_studio_field(&mut dialog, AuthMode, mode.to_owned())
                 .unwrap();
             assert_eq!(dialog.draft.auth_kind, pending);
-            assert_eq!(dialog.draft.adapter_identities, original);
+            assert_eq!(dialog.draft.adapter_user_agents, original);
 
             app.commit_provider_studio_field(&mut dialog, AuthSubtype, subtype.to_owned())
                 .unwrap();
             assert_eq!(
-                dialog.draft.adapter_identities,
+                dialog.draft.adapter_user_agents,
                 [(compatible.to_owned(), original[compatible].clone())].into()
             );
         }
     }
 
     #[test]
-    fn provider_studio_enter_on_a_prefilled_user_agent_keeps_its_saved_preset() {
+    fn provider_studio_keeps_the_latest_user_agent_edit_during_auth_polling() {
         let temp = tempfile::tempdir().unwrap();
         let backend = TuiBackend::isolated_test_backend(temp.path().to_path_buf());
-        let adapter_id = "openai_responses";
         let mut app =
-            crate::App::new_with_backend(backend, crate::LaunchOptions::default(), I18n::english());
+            App::new_with_backend(backend, crate::LaunchOptions::default(), I18n::english());
         app.open_provider_studio(None);
-        let (host, mut dialog) = app.take_provider_studio_dialog().unwrap();
-        dialog.draft.auth_kind = ProviderDraftAuthKind::Api;
-        dialog.draft.configured_adapter_identities.insert(
-            adapter_id.to_owned(),
-            ProviderConfiguredAdapterIdentity {
-                client_identity: Some(Codex),
-                user_agent: Some("saved-agent/1.0".to_owned()),
-                effective_client_identity: Codex,
-                supported_client_identities: vec![Agena, Codex],
-                has_extra_user_agent_header: false,
-            },
-        );
-        app.sync_provider_studio_shape(&mut dialog);
-        let draft = dialog.draft.clone();
-        app.restore_provider_studio_dialog(host, dialog);
-        app.open_provider_studio_adapter_identity_choice(&draft, adapter_id.to_owned());
-        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
-        app.handle_key_event(enter);
-        let crate::Route::ProviderStudio(dialog) = &mut app.current_route else {
-            panic!("expected Provider Studio");
+        let adapter_id = "openai_responses";
+        let dialog = studio(&mut app);
+        dialog.draft.auth_kind =
+            ProviderDraftAuthKind::Credential(Some(CredentialIssuer::OpenaiChatgpt));
+        dialog.pending_auth_key = Some("pending".to_owned());
+        let auth_draft = dialog.draft.clone();
+        let edit = ProviderDraftUserAgentEdit::Custom {
+            user_agent: "custom/1.0".to_owned(),
         };
-        let editor = dialog
-            .editor
-            .as_mut()
-            .expect("expected a custom User-Agent editor");
-        assert_eq!(editor.input.text(), "saved-agent/1.0");
-        editor.input.set_text("  saved-agent/1.0 ".to_owned());
-        app.handle_key_event(enter);
-        let crate::Route::ProviderStudio(dialog) = &app.current_route else {
-            panic!("expected Provider Studio");
-        };
-        assert!(dialog.editor.is_none());
-        assert!(dialog.draft.adapter_identities.is_empty());
-        assert_eq!(
-            dialog.draft.configured_adapter_identities[adapter_id].client_identity,
-            Some(Codex)
+        dialog
+            .draft
+            .adapter_user_agents
+            .insert(adapter_id.to_owned(), edit.clone());
+
+        app.handle_provider_studio_auth_completed(
+            "pending".to_owned(),
+            Ok(ProviderDraftAuthActionResult {
+                draft: auth_draft,
+                message: ProviderDraftAuthMessage::OpenaiPending,
+                clipboard_text: None,
+            }),
         );
+
+        let dialog = studio(&mut app);
+        assert!(dialog.pending_auth_key.is_none());
+        assert_eq!(dialog.draft.adapter_user_agents[adapter_id], edit);
     }
 
     #[test]
-    fn provider_studio_preserves_sibling_identity_edits_after_an_adapter_save() {
+    fn provider_studio_ignores_model_discovery_started_before_a_user_agent_edit() {
+        use agena_api::resource::{ProviderAdapterModelsResource, ProviderAdapterModelsResponse};
+
+        let temp = tempfile::tempdir().unwrap();
+        let backend = TuiBackend::isolated_test_backend(temp.path().to_path_buf());
+        let mut app =
+            App::new_with_backend(backend, crate::LaunchOptions::default(), I18n::english());
+        app.open_provider_studio(None);
+        let adapter_id = "openai_responses";
+        let (host, mut dialog) = app.take_provider_studio_dialog().unwrap();
+        dialog.draft.auth_kind =
+            ProviderDraftAuthKind::Credential(Some(CredentialIssuer::OpenaiChatgpt));
+        app.sync_provider_studio_shape(&mut dialog);
+        dialog.selected_adapter_ids.insert(adapter_id.to_owned());
+        let request_key =
+            crate::provider_studio_request_key(&dialog.draft, &[adapter_id.to_owned()]);
+        dialog.pending_adapter_models_key = Some(request_key.clone());
+        dialog.listing_adapter_models = true;
+        dialog.pending_auth_key = Some("pending-auth".to_owned());
+        app.open_provider_studio_user_agent_editor(&mut dialog, adapter_id.to_owned());
+        app.restore_provider_studio_dialog(host, dialog);
+
+        app.handle_key_event(ENTER);
+        assert_eq!(
+            studio(&mut app).pending_adapter_models_key.as_deref(),
+            Some(request_key.as_str()),
+        );
+        assert!(studio(&mut app).listing_adapter_models);
+
+        focus_adapter(&mut app, adapter_id);
+        app.handle_key_event(ENTER);
+        user_agent_editor(&mut app)
+            .input
+            .set_text("custom/1.0".to_owned());
+        app.handle_key_event(ENTER);
+        let dialog = studio(&mut app);
+        assert_eq!(
+            dialog.draft.adapter_user_agents[adapter_id].user_agent(),
+            Some("custom/1.0")
+        );
+        assert!(dialog.pending_adapter_models_key.is_none());
+        assert!(!dialog.listing_adapter_models);
+        assert_eq!(dialog.pending_auth_key.as_deref(), Some("pending-auth"));
+
+        app.handle_provider_studio_adapter_models_loaded(
+            request_key,
+            Ok(ProviderAdapterModelsResponse {
+                provider_id: String::new(),
+                adapters: vec![ProviderAdapterModelsResource {
+                    adapter_id: adapter_id.to_owned(),
+                    enabled: true,
+                    resolved_base_url: None,
+                    models: Vec::new(),
+                    failure: None,
+                }],
+            }),
+        );
+        let dialog = studio(&mut app);
+        assert!(dialog.adapter_models.is_empty());
+        assert_eq!(dialog.pending_auth_key.as_deref(), Some("pending-auth"));
+    }
+
+    #[test]
+    fn provider_studio_edits_and_resets_user_agents_from_the_adapter_row() {
+        let temp = tempfile::tempdir().unwrap();
+        let backend = TuiBackend::isolated_test_backend(temp.path().to_path_buf());
+        let adapter_id = "openai_responses";
+        let i18n = I18n::english();
+        let mut app = App::new_with_backend(backend, crate::LaunchOptions::default(), i18n.clone());
+        app.open_provider_studio(None);
+        let (host, mut dialog) = app.take_provider_studio_dialog().unwrap();
+        dialog.draft.auth_kind = ProviderDraftAuthKind::Api;
+        app.sync_provider_studio_shape(&mut dialog);
+        app.restore_provider_studio_dialog(host, dialog);
+        focus_adapter(&mut app, adapter_id);
+
+        let row = |app: &mut App| {
+            crate::app_provider_text::provider_studio_adapter_user_agent_display(
+                &i18n,
+                studio(app),
+                adapter_id,
+            )
+            .unwrap()
+        };
+        for (configured, has_extra_user_agent_header) in [
+            (None, false),
+            (Some("saved-agent/1.0"), false),
+            (Some("saved-agent/1.0\tteam"), true),
+        ] {
+            let dialog = studio(&mut app);
+            dialog.draft.adapter_user_agents.clear();
+            dialog.draft.configured_adapter_user_agents.insert(
+                adapter_id.to_owned(),
+                ProviderConfiguredAdapterUserAgent {
+                    user_agent: configured.map(str::to_owned),
+                    has_extra_user_agent_header,
+                },
+            );
+            let fallback = if has_extra_user_agent_header {
+                "extra_headers"
+            } else {
+                AGENA_USER_AGENT
+            };
+            assert!(row(&mut app).contains(&configured.unwrap_or(fallback).replace('\t', "␉")));
+
+            app.handle_key_event(ENTER);
+            let editor = user_agent_editor(&mut app);
+            assert!(editor.prompt.contains(fallback));
+            assert_eq!(
+                editor.input.text(),
+                configured.unwrap_or_default().replace('\t', "␉"),
+            );
+            app.handle_key_event(ENTER);
+            assert!(studio(&mut app).editor.is_none());
+            assert!(studio(&mut app).draft.adapter_user_agents.is_empty());
+
+            app.handle_key_event(ENTER);
+            user_agent_editor(&mut app)
+                .input
+                .set_text("bad\nheader".to_owned());
+            app.handle_key_event(ENTER);
+            assert!(studio(&mut app).draft.adapter_user_agents.is_empty());
+            let editor = user_agent_editor(&mut app);
+            assert_eq!(editor.input.text(), "bad\nheader");
+            editor.input.set_text(" edited-agent/2.0 ".to_owned());
+            app.handle_key_event(ENTER);
+            assert_eq!(
+                studio(&mut app).draft.adapter_user_agents[adapter_id],
+                ProviderDraftUserAgentEdit::Custom {
+                    user_agent: "edited-agent/2.0".to_owned()
+                },
+            );
+            assert!(row(&mut app).contains("edited-agent/2.0"));
+
+            app.handle_key_event(ENTER);
+            let input = &mut user_agent_editor(&mut app).input;
+            assert_eq!(input.text(), "edited-agent/2.0");
+            input.clear();
+            app.handle_paste(format!("  {} ", configured.unwrap_or_default()));
+            app.handle_key_event(ENTER);
+            assert!(studio(&mut app).draft.adapter_user_agents.is_empty());
+
+            app.handle_key_event(ENTER);
+            user_agent_editor(&mut app).input.set_text("  ".to_owned());
+            app.handle_key_event(ENTER);
+            assert_eq!(
+                studio(&mut app).draft.adapter_user_agents.get(adapter_id),
+                configured.map(|_| &ProviderDraftUserAgentEdit::Default),
+            );
+            assert!(row(&mut app).contains(fallback));
+            app.handle_key_event(ENTER);
+            assert_eq!(user_agent_editor(&mut app).input.text(), "");
+            app.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        }
+    }
+
+    #[test]
+    fn provider_studio_preserves_sibling_user_agent_edits_after_an_adapter_save() {
         let temp = tempfile::tempdir().unwrap();
         let backend = TuiBackend::isolated_test_backend(temp.path().to_path_buf());
         let provider_id = "gateway";
@@ -3515,16 +3686,6 @@ mod provider_studio_tests {
         draft.provider_id = provider_id.to_owned();
         draft.source_provider_id = Some(provider_id.to_owned());
         draft.auth_kind = ProviderDraftAuthKind::Api;
-        draft.configured_adapter_identities.insert(
-            "anthropic".to_owned(),
-            ProviderConfiguredAdapterIdentity {
-                client_identity: None,
-                user_agent: Some("saved-agent/1.0".to_owned()),
-                effective_client_identity: Agena,
-                supported_client_identities: vec![Agena, ClaudeCode],
-                has_extra_user_agent_header: false,
-            },
-        );
         backend
             .inner
             .providers
@@ -3540,79 +3701,38 @@ mod provider_studio_tests {
             .try_write()
             .unwrap()
             .insert(provider_id.to_owned(), draft.clone());
-        let mut app = crate::App::new_with_backend(
+        let mut app = App::new_with_backend(
             backend.clone(),
             crate::LaunchOptions::default(),
             I18n::english(),
         );
         app.open_provider_studio(Some(provider_id));
-        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
-        let focus_adapter = |app: &mut crate::App, adapter| {
-            let crate::Route::ProviderStudio(dialog) = &mut app.current_route else {
-                panic!("expected Provider Studio");
-            };
-            dialog
-                .selection
-                .set_focus(crate::ProviderStudioFocus::Adapters);
-            dialog.selection.set_left_selected(
-                dialog
-                    .adapter_candidate_ids
-                    .iter()
-                    .position(|id| id == adapter)
-                    .unwrap(),
-            );
-        };
-
-        focus_adapter(&mut app, "anthropic");
-        app.handle_key_event(key(KeyCode::Enter));
-        let Some(crate::Overlay::Choice(picker)) = &app.overlay else {
-            panic!("expected an adapter identity picker");
-        };
-        assert_eq!(
-            picker
-                .presentation
-                .items
-                .iter()
-                .map(|item| item.value.as_str())
-                .collect::<Vec<_>>(),
-            ["default", "agena", "claude_code", "custom"],
-        );
-        app.handle_key_event(key(KeyCode::Enter));
-        let crate::Route::ProviderStudio(dialog) = &mut app.current_route else {
-            panic!("expected Provider Studio");
-        };
-        let editor = dialog
-            .editor
-            .as_mut()
-            .expect("expected a custom User-Agent editor");
-        assert_eq!(editor.input.text(), "saved-agent/1.0");
-        editor.input.set_text("edited-agent/2.0".to_owned());
-        app.handle_key_event(key(KeyCode::Enter));
-
-        focus_adapter(&mut app, "openai_responses");
-        for code in [KeyCode::Enter, KeyCode::Down, KeyCode::Down, KeyCode::Enter] {
-            app.handle_key_event(key(code));
+        for (adapter_id, user_agent) in [
+            ("anthropic", "sibling-agent/2.0"),
+            ("openai_responses", "saved-agent/1.0"),
+        ] {
+            focus_adapter(&mut app, adapter_id);
+            app.handle_key_event(ENTER);
+            let editor = user_agent_editor(&mut app);
+            assert_eq!(editor.input.text(), "");
+            editor.input.set_text(user_agent.to_owned());
+            app.handle_key_event(ENTER);
         }
-        let crate::Route::ProviderStudio(dialog) = &mut app.current_route else {
-            panic!("expected Provider Studio");
-        };
+
+        let dialog = studio(&mut app);
+        let edits = &dialog.draft.adapter_user_agents;
         assert_eq!(
-            dialog.draft.adapter_identities["openai_responses"],
-            ProviderDraftAdapterIdentityEdit::Preset { profile: Codex },
+            edits["openai_responses"].user_agent(),
+            Some("saved-agent/1.0")
         );
-        let custom = ProviderDraftAdapterIdentityEdit::Custom {
-            user_agent: "edited-agent/2.0".to_owned(),
-        };
-        assert_eq!(dialog.draft.adapter_identities["anthropic"], custom);
+        let sibling_edit = edits["anthropic"].clone();
+        assert_eq!(sibling_edit.user_agent(), Some("sibling-agent/2.0"));
         let request_id = dialog.begin_save();
 
-        draft.configured_adapter_identities.insert(
+        draft.configured_adapter_user_agents.insert(
             "openai_responses".to_owned(),
-            ProviderConfiguredAdapterIdentity {
-                client_identity: Some(Codex),
-                user_agent: None,
-                effective_client_identity: Codex,
-                supported_client_identities: vec![Agena, Codex],
+            ProviderConfiguredAdapterUserAgent {
+                user_agent: Some("saved-agent/1.0".to_owned()),
                 has_extra_user_agent_header: false,
             },
         );
@@ -3622,8 +3742,8 @@ mod provider_studio_tests {
             .try_write()
             .unwrap()
             .insert(provider_id.to_owned(), draft);
-        let studio = std::mem::replace(&mut app.current_route, crate::Route::Main);
-        app.route_stack.push(studio);
+        let route = std::mem::replace(&mut app.current_route, Route::Main);
+        app.route_stack.push(route);
         app.handle_provider_studio_saved(
             request_id,
             provider_id.to_owned(),
@@ -3634,44 +3754,41 @@ mod provider_studio_tests {
                 matched_model_count: 0,
             }),
         );
-        let Some(crate::Route::ProviderStudio(dialog)) = app.route_stack.pop() else {
+        let Some(Route::ProviderStudio(dialog)) = app.route_stack.pop() else {
             panic!("expected the suspended Provider Studio");
         };
         assert!(dialog.save_request.is_none());
         assert_eq!(
-            dialog.draft.configured_adapter_identities["openai_responses"]
-                .effective_client_identity,
-            Codex
+            dialog.draft.configured_adapter_user_agents["openai_responses"]
+                .user_agent
+                .as_deref(),
+            Some("saved-agent/1.0"),
         );
         assert_eq!(
-            dialog.draft.adapter_identities,
-            [("anthropic".to_owned(), custom)].into()
+            dialog.draft.adapter_user_agents,
+            [("anthropic".to_owned(), sibling_edit)].into()
         );
     }
 
     #[test]
     fn provider_studio_transport_preserves_validation_details_for_localized_feedback() {
-        let adapter_id = "openai_responses".to_owned();
         let i18n = I18n::resolve(Some("zh-CN"), None);
         for (validation, key) in [
             (
-                ProviderStudioSaveValidationError::UnsupportedAdapterIdentity {
-                    adapter_id: adapter_id.clone(),
+                ProviderStudioSaveValidationError::UnsupportedAdapterUserAgent {
+                    adapter_id: "amazon_bedrock".to_owned(),
                 },
-                "flash-provider-save-error-unsupported-adapter-identity",
-            ),
-            (
-                ProviderStudioSaveValidationError::UnsupportedClientIdentity {
-                    adapter_id: adapter_id.clone(),
-                    profile: ClaudeCode,
-                },
-                "flash-provider-save-error-unsupported-client-identity",
+                "flash-provider-save-error-unsupported-adapter-user-agent",
             ),
             (
                 ProviderStudioSaveValidationError::InvalidUserAgent {
-                    adapter_id: adapter_id.clone(),
+                    adapter_id: "openai_responses".to_owned(),
                 },
                 "flash-provider-save-error-invalid-user-agent",
+            ),
+            (
+                ProviderStudioSaveValidationError::RenameRequiresProviderSave,
+                "flash-provider-save-error-rename-requires-provider-save",
             ),
         ] {
             let validation = validation.problem();
@@ -3690,10 +3807,13 @@ mod provider_studio_tests {
             );
             let feedback =
                 crate::app_provider_text::provider_studio_save_error_message(&i18n, &error);
-            assert_eq!(
-                feedback,
-                i18n.text_args(key, &agena_tui::fl_args!("adapter" => adapter_id))
-            );
+            let localized = match validation.adapter_id.as_deref() {
+                Some(adapter_id) => {
+                    i18n.text_args(key, &agena_tui::fl_args!("adapter" => adapter_id))
+                }
+                None => i18n.text(key),
+            };
+            assert_eq!(feedback, localized);
             assert_ne!(feedback, validation.message);
         }
     }

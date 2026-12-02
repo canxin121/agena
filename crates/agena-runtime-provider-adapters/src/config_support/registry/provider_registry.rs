@@ -4,7 +4,7 @@ use crate::provider::utils;
 use agena_provider::{
     AnthropicProfile, AuthRefreshStrategy, AuthSecretSelector, CapabilityFamily,
     GitlabProviderConfig, OpenAiProfile, ProviderCapabilityFamilyConfig,
-    ProviderClientIdentityProfile, ProviderCredentialAuthConfig, ProviderModelDiscoveryConfig,
+    ProviderCredentialAuthConfig, ProviderModelDiscoveryConfig,
 };
 
 use super::{
@@ -16,13 +16,13 @@ use super::{
     OpenAiChatCompletionsAdapter, OpenAiChatCompletionsAdapterOptions, OpenAiResponsesAdapter,
     OpenAiResponsesAdapterOptions, Path, ProviderAdapterDefinition, ProviderApiAuthConfig,
     ProviderAuthConfig, ProviderModelRoute, ProviderRegistry, ResolvedProviderAdapterConfig,
-    ResolvedProviderConfig, api_auth_managed_credential, copilot_base_url,
-    gitlab_auth_managed_credential, gitlab_credential_instance_url,
+    ResolvedProviderConfig, api_auth_managed_credential, configured_http_adapter_headers,
+    copilot_base_url, gitlab_auth_managed_credential, gitlab_credential_instance_url,
     gitlab_credential_runtime_config, gitlab_runtime_config, http_adapter_extra_headers,
     openai_adapter_api_credential, openai_adapter_capability_family, parse_adapter_model_ref,
     require_provider_auth_credential, required_api_auth_credential, resolve_adapter_default_models,
-    resolve_effective_client_identity, resolve_http_adapter_base_url, runtime_adapter_provider_id,
-    static_bedrock_credentials, to_hash_map,
+    resolve_http_adapter_base_url, runtime_adapter_provider_id, static_bedrock_credentials,
+    to_hash_map,
 };
 
 fn config_adapter_error(error: crate::ProviderError) -> ConfigError {
@@ -34,7 +34,6 @@ pub fn build_provider_registry_from_configs(
     catalog: Option<&ModelCatalogSnapshot>,
     env: &dyn ConfigEnvironment,
     config_path: Option<&Path>,
-    client_identity: &crate::ProviderClientIdentity,
 ) -> Result<ProviderRegistry, ConfigError> {
     let mut registry = ProviderRegistry::new();
 
@@ -58,7 +57,6 @@ pub fn build_provider_registry_from_configs(
             env,
             catalog,
             config_path,
-            client_identity,
         )?;
         registry.register_arc(provider);
     }
@@ -73,7 +71,6 @@ pub(crate) fn build_provider(
     env: &dyn ConfigEnvironment,
     catalog: Option<&ModelCatalogSnapshot>,
     config_path: Option<&Path>,
-    client_identity: &crate::ProviderClientIdentity,
 ) -> Result<Arc<dyn ModelRuntime>, ConfigError> {
     let adapter_defaults = resolve_adapter_default_models(provider_id, resolved)?;
     let adapters = resolved
@@ -96,7 +93,6 @@ pub(crate) fn build_provider(
                         client: client.clone(),
                         env,
                         config_path,
-                        client_identity,
                     },
                 )?,
             ))
@@ -291,7 +287,6 @@ fn build_gitlab_routed_adapter(
     context: AdapterBuildContext<'_>,
     adapter_default_model: &str,
     backend: GitlabRoutedBackend,
-    client_identity_profile: ProviderClientIdentityProfile,
     extra_headers: HashMap<String, String>,
 ) -> Result<Arc<dyn ModelRuntime>, ConfigError> {
     let (credential, mut runtime_config) = match auth {
@@ -330,17 +325,13 @@ fn build_gitlab_routed_adapter(
             });
         }
     };
+    // Merge explicit route headers over gateway headers before the GitLab transport adds defaults.
     for (name, value) in extra_headers {
         utils::insert_header_case_insensitive(&mut runtime_config.ai_gateway_headers, name, value);
     }
-    let inner = GitlabProvider::from_managed_token_with_config(
-        context.client_identity.clone(),
-        context.client,
-        credential,
-        runtime_config,
-    )
-    .map_err(config_adapter_error)?
-    .with_client_identity_profile(client_identity_profile);
+    let inner =
+        GitlabProvider::from_managed_token_with_config(context.client, credential, runtime_config)
+            .map_err(config_adapter_error)?;
     Ok(Arc::new(GitlabRoutedAdapter {
         inner: Arc::new(inner),
         backend,
@@ -364,41 +355,30 @@ pub(crate) fn build_adapter_provider(
         let route = match &config.definition {
             ProviderAdapterDefinition::OpenAiResponses(adapter) => Some((
                 GitlabRoutedBackend::OpenAiResponses,
-                resolve_effective_client_identity(
-                    auth,
-                    Some(adapter.options.backend.into()),
-                    adapter.client_identity,
-                ),
-                http_adapter_extra_headers(adapter, None),
+                configured_http_adapter_headers(adapter),
             )),
             ProviderAdapterDefinition::OpenAiChatCompletions(adapter) => Some((
                 GitlabRoutedBackend::OpenAiChatCompletions,
-                resolve_effective_client_identity(auth, None, adapter.client_identity),
-                http_adapter_extra_headers(adapter, None),
+                configured_http_adapter_headers(adapter),
             )),
             ProviderAdapterDefinition::Anthropic(adapter) => {
-                let mut headers = http_adapter_extra_headers(adapter, None);
+                let mut headers = configured_http_adapter_headers(adapter);
                 if let Some(beta) = &adapter.options.extra_beta_header {
                     utils::ensure_header_case_insensitive(&mut headers, "anthropic-beta", || {
                         beta.clone()
                     });
                 }
-                Some((
-                    GitlabRoutedBackend::Anthropic,
-                    resolve_effective_client_identity(auth, None, adapter.client_identity),
-                    headers,
-                ))
+                Some((GitlabRoutedBackend::Anthropic, headers))
             }
             _ => None,
         };
-        if let Some((backend, profile, extra_headers)) = route {
+        if let Some((backend, extra_headers)) = route {
             return build_gitlab_routed_adapter(
                 provider_id,
                 auth,
                 context,
                 adapter_default_model,
                 backend,
-                profile,
                 extra_headers,
             );
         }
@@ -407,7 +387,6 @@ pub(crate) fn build_adapter_provider(
         client,
         env,
         config_path,
-        client_identity,
     } = context;
     let runtime_provider_id = runtime_adapter_provider_id(provider_id, adapter_id);
     let provider: Arc<dyn ModelRuntime> = match &config.definition {
@@ -422,8 +401,6 @@ pub(crate) fn build_adapter_provider(
         )),
         ProviderAdapterDefinition::OpenAiResponses(adapter) => {
             let backend = adapter.options.backend.into();
-            let client_identity_profile =
-                resolve_effective_client_identity(auth, Some(backend), adapter.client_identity);
             let connection = resolve_openai_connection(
                 provider_id,
                 auth,
@@ -440,8 +417,6 @@ pub(crate) fn build_adapter_provider(
                 connection.base_url,
                 adapter_default_model.to_owned(),
                 OpenAiResponsesAdapterOptions {
-                    client_identity: client_identity.clone(),
-                    client_identity_profile,
                     backend,
                     auth_data: connection.auth_data,
                     profile: connection.profile,
@@ -449,20 +424,12 @@ pub(crate) fn build_adapter_provider(
                     auth_header: adapter.options.auth_header.clone(),
                     auth_scheme: adapter.options.auth_scheme.clone(),
                     capability_family: connection.capability_family,
-                    extra_headers: http_adapter_extra_headers(
-                        adapter,
-                        Some(
-                            client_identity
-                                .user_agent_for(client_identity_profile, adapter_default_model),
-                        ),
-                    ),
+                    extra_headers: http_adapter_extra_headers(adapter),
                     top_level_prompt_cache_override: None,
                 },
             ))
         }
         ProviderAdapterDefinition::OpenAiChatCompletions(adapter) => {
-            let client_identity_profile =
-                resolve_effective_client_identity(auth, None, adapter.client_identity);
             let connection = resolve_openai_connection(
                 provider_id,
                 auth,
@@ -479,28 +446,18 @@ pub(crate) fn build_adapter_provider(
                 connection.base_url,
                 adapter_default_model.to_owned(),
                 OpenAiChatCompletionsAdapterOptions {
-                    client_identity: client_identity.clone(),
-                    client_identity_profile,
                     auth_data: connection.auth_data,
                     profile: connection.profile,
                     models_url: adapter.options.models_url.clone(),
                     auth_header: adapter.options.auth_header.clone(),
                     auth_scheme: adapter.options.auth_scheme.clone(),
                     capability_family: connection.capability_family,
-                    extra_headers: http_adapter_extra_headers(
-                        adapter,
-                        Some(
-                            client_identity
-                                .user_agent_for(client_identity_profile, adapter_default_model),
-                        ),
-                    ),
+                    extra_headers: http_adapter_extra_headers(adapter),
                     top_level_prompt_cache_override: None,
                 },
             ))
         }
         ProviderAdapterDefinition::Anthropic(adapter) => {
-            let client_identity_profile =
-                resolve_effective_client_identity(auth, None, adapter.client_identity);
             let (credential, auth_data, base_url, profile) = if matches!(
                 auth,
                 ProviderAuthConfig::Credential(credential_auth)
@@ -549,8 +506,6 @@ pub(crate) fn build_adapter_provider(
                 base_url,
                 adapter_default_model.to_owned(),
                 AnthropicAdapterOptions {
-                    client_identity: client_identity.clone(),
-                    client_identity_profile,
                     auth_data,
                     auth_header: adapter.options.auth_header.clone(),
                     auth_scheme: adapter.options.auth_scheme.clone(),
@@ -559,13 +514,7 @@ pub(crate) fn build_adapter_provider(
                     profile,
                     extra_beta_header: adapter.options.extra_beta_header.clone(),
                     override_beta_header: adapter.options.extra_beta_header.is_some(),
-                    extra_headers: http_adapter_extra_headers(
-                        adapter,
-                        Some(
-                            client_identity
-                                .user_agent_for(client_identity_profile, adapter_default_model),
-                        ),
-                    ),
+                    extra_headers: http_adapter_extra_headers(adapter),
                     eager_input_streaming_override: adapter.options.eager_input_streaming,
                 },
             ))
@@ -586,20 +535,13 @@ pub(crate) fn build_adapter_provider(
                 resolve_http_adapter_base_url(provider_id, auth, HttpAdapterKind::Gemini)?,
                 adapter_default_model.to_owned(),
                 GeminiAdapterOptions {
-                    client_identity: client_identity.clone(),
-                    client_identity_profile: resolve_effective_client_identity(
-                        auth,
-                        None,
-                        adapter.client_identity,
-                    ),
                     auth_header: adapter
                         .options
                         .auth_header
                         .clone()
                         .map(|header| (header, adapter.options.auth_scheme.clone())),
                     auth_query_parameter: None,
-                    // Let Gemini generate its default so only generated Gemini CLI UAs vary by model.
-                    extra_headers: http_adapter_extra_headers(adapter, None),
+                    extra_headers: http_adapter_extra_headers(adapter),
                     stream_mode: adapter.options.stream_mode.into(),
                     realtime_ws_url: adapter.options.realtime_ws_url.clone(),
                 },
@@ -623,16 +565,12 @@ pub(crate) fn build_adapter_provider(
                 resolve_http_adapter_base_url(provider_id, auth, HttpAdapterKind::Gemini)?,
                 adapter_default_model.to_owned(),
                 GeminiInteractionsAdapterOptions {
-                    client_identity: client_identity.clone(),
                     auth_header: adapter
                         .options
                         .auth_header
                         .clone()
                         .map(|header| (header, adapter.options.auth_scheme.clone())),
-                    extra_headers: http_adapter_extra_headers(
-                        adapter,
-                        Some(client_identity.agena_user_agent()),
-                    ),
+                    extra_headers: http_adapter_extra_headers(adapter),
                 },
             ))
         }
@@ -697,13 +635,8 @@ pub(crate) fn build_adapter_provider(
                 }
             };
             Arc::new(
-                GitlabProvider::from_managed_token_with_config(
-                    client_identity.clone(),
-                    client,
-                    credential,
-                    runtime_config,
-                )
-                .map_err(config_adapter_error)?,
+                GitlabProvider::from_managed_token_with_config(client, credential, runtime_config)
+                    .map_err(config_adapter_error)?,
             )
         }
         ProviderAdapterDefinition::AmazonBedrock(_) => Arc::new(match auth {

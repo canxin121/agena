@@ -185,7 +185,6 @@ pub fn local_model_config(base_url: &str, model_id: &str) -> Result<Value> {
                 }
             }
         },
-        "runtime": {"providers": {"client_versions": {"auto_update": false}}},
         "session": {"auto_title": {"enabled": false}}
     }))
 }

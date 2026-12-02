@@ -6,21 +6,6 @@ pub async fn list_providers(
     ))
 }
 
-pub async fn refresh_provider_client_versions(
-    State(state): State<AppState>,
-) -> Result<impl IntoResponse, ServerError> {
-    let versions = state
-        .application()
-        .refresh_provider_client_versions()
-        .await
-        .map_err(server_error_from_application)?;
-    Ok(Json(serde_json::json!({
-        "codex": versions.codex,
-        "claude": versions.claude,
-        "gemini": versions.gemini,
-    })))
-}
-
 pub async fn list_aws_profile_names(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, ServerError> {
@@ -206,12 +191,12 @@ pub async fn get_provider_studio_draft(
 pub async fn list_provider_studio_draft_models(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioDraftModelsRequest>,
-) -> Result<impl IntoResponse, ServerError> {
+) -> Result<impl IntoResponse, ProviderStudioSaveRejection> {
     let response = state
         .application()
         .list_draft_provider_adapter_models(&request.draft, &request.adapter_ids)
         .await
-        .map_err(server_error_from_application)?;
+        .map_err(ProviderStudioSaveRejection)?;
     Ok(Json(response))
 }
 

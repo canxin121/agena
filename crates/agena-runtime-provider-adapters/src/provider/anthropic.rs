@@ -2,7 +2,6 @@ use agena_domain::Role;
 use agena_domain::*;
 use agena_provider::{
     AnthropicProfile, CompletionFinishReason, CompletionToolCall, CompletionUsage,
-    ProviderClientIdentityProfile,
 };
 use async_trait::async_trait;
 use futures_core::Stream;
@@ -28,7 +27,6 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 const FIRST_PARTY_ANTHROPIC_HOSTS: &[&str] = &["api.anthropic.com", "api-staging.anthropic.com"];
 const DEFAULT_ANTHROPIC_FEATURE_BETA_HEADER: &str =
     "interleaved-thinking-2025-05-14,thinking-token-count-2026-05-13,effort-2025-11-24";
-const CLAUDE_CODE_BETA_TOKEN: &str = "claude-code-20250219";
 const DEFAULT_COPILOT_BASE_URL: &str = "https://api.githubcopilot.com";
 const DEFAULT_COPILOT_ANTHROPIC_BETA_HEADER: &str = "interleaved-thinking-2025-05-14";
 const ADAPTER_KIND: &str = "anthropic";
@@ -36,8 +34,6 @@ const ADAPTER_KIND: &str = "anthropic";
 #[derive(Clone)]
 /// Adapter for Anthropic.
 pub struct AnthropicAdapter {
-    client_identity: crate::ProviderClientIdentity,
-    client_identity_profile: ProviderClientIdentityProfile,
     id: String,
     client: reqwest::Client,
     api_key: ManagedCredential,
@@ -56,8 +52,6 @@ pub struct AnthropicAdapter {
 #[derive(Clone)]
 /// Options for the Anthropic adapter.
 pub struct AnthropicAdapterOptions {
-    pub client_identity: crate::ProviderClientIdentity,
-    pub client_identity_profile: ProviderClientIdentityProfile,
     pub auth_data: Option<Arc<Mutex<AuthData>>>,
     pub auth_header: String,
     pub auth_scheme: Option<String>,
@@ -73,8 +67,6 @@ pub struct AnthropicAdapterOptions {
 impl Default for AnthropicAdapterOptions {
     fn default() -> Self {
         Self {
-            client_identity: Default::default(),
-            client_identity_profile: ProviderClientIdentityProfile::Agena,
             auth_data: None,
             auth_header: "x-api-key".to_owned(),
             auth_scheme: None,
@@ -108,7 +100,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn anthropic_feature_betas_are_independent_of_claude_code_identity() {
+    fn anthropic_uses_agena_identity_with_route_specific_feature_betas() {
         let request = serde_json::from_value(json!({
             "model": "claude-opus-4-6",
             "messages": [],
@@ -121,7 +113,7 @@ mod tests {
             }
         }))
         .unwrap();
-        let build = |base, profile, client_identity_profile| {
+        let build = |base, profile| {
             AnthropicAdapter::new_managed_with_options(
                 "anthropic",
                 reqwest::Client::new(),
@@ -130,45 +122,22 @@ mod tests {
                 "claude-opus-4-6",
                 AnthropicAdapterOptions {
                     profile,
-                    client_identity_profile,
                     ..Default::default()
                 },
             )
         };
         let features =
             "interleaved-thinking-2025-05-14,thinking-token-count-2026-05-13,effort-2025-11-24";
-        let standard = build(
-            "https://api.anthropic.com/v1",
-            AnthropicProfile::Standard,
-            ProviderClientIdentityProfile::Agena,
-        );
+        let standard = build("https://api.anthropic.com/v1", AnthropicProfile::Standard);
         let headers = standard.auth_headers("key", Some(&request));
         assert_eq!(headers["user-agent"], AGENA_USER_AGENT);
         assert_eq!(headers["anthropic-beta"], features);
         assert!(!headers.contains_key("x-app"));
         assert!(!headers.contains_key("X-Claude-Code-Session-Id"));
 
-        let claude_code = build(
-            "https://api.anthropic.com/v1",
-            AnthropicProfile::Standard,
-            ProviderClientIdentityProfile::ClaudeCode,
-        );
-        let headers = claude_code.auth_headers("key", Some(&request));
-        assert_eq!(
-            headers["user-agent"],
-            claude_code.client_identity.claude_code_api_user_agent()
-        );
-        assert_eq!(
-            headers["anthropic-beta"],
-            format!("claude-code-20250219,{features}")
-        );
-        assert_eq!(headers["x-app"], "cli");
-        assert_eq!(headers["X-Claude-Code-Session-Id"], "session");
-
         let copilot = build(
             "https://api.githubcopilot.com",
             AnthropicProfile::GithubCopilot,
-            ProviderClientIdentityProfile::Agena,
         );
         let headers = copilot.auth_headers("key", Some(&request));
         assert_eq!(headers["user-agent"], AGENA_USER_AGENT);

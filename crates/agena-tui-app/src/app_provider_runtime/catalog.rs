@@ -497,7 +497,16 @@ impl App {
                 application
                     .list_draft_provider_adapter_models(&draft, &adapter_ids)
                     .await
-                    .map_err(crate::UiFailure::internal)
+                    .map_err(|error| match error {
+                        ProviderStudioSaveFailure::Validation(problem) => {
+                            crate::UiFailure::message(provider_studio_save_validation_message(
+                                &i18n, &problem,
+                            ))
+                        }
+                        ProviderStudioSaveFailure::Other(problem) => {
+                            crate::UiFailure::from_failure(problem.into())
+                        }
+                    })
             } else if let Some(provider_id) = draft.source_provider_id.as_deref() {
                 application
                     .list_saved_provider_adapter_models(provider_id, &adapter_ids)
@@ -528,7 +537,8 @@ impl App {
         dialog.pending_auth_key = Some(request_key.clone());
         let application = self.application.clone();
         let tx = self.tx.clone();
-        let draft = dialog.draft.clone();
+        let mut draft = dialog.draft.clone();
+        draft.adapter_user_agents.clear();
         tokio::spawn(async move {
             let result = crate::provider_studio::provider_auth::start_provider_draft_auth(
                 &application,
@@ -555,7 +565,8 @@ impl App {
         dialog.pending_auth_key = Some(request_key.clone());
         let application = self.application.clone();
         let tx = self.tx.clone();
-        let draft = dialog.draft.clone();
+        let mut draft = dialog.draft.clone();
+        draft.adapter_user_agents.clear();
         tokio::spawn(async move {
             let result = crate::provider_studio::provider_auth::continue_provider_draft_auth(
                 &application,
@@ -571,6 +582,8 @@ impl App {
         });
     }
 }
+use crate::app_backend::ProviderStudioSaveFailure;
+use crate::app_provider_text::provider_studio_save_validation_message;
 use crate::{
     App, AppMessage, BTreeMap, BTreeSet, DashboardSelectionState, ModelCatalogResponse,
     ModelCatalogStudioOverlay, ProviderConfigDraft, ProviderPickerPurpose, ProviderStudioFocus,

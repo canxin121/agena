@@ -35,7 +35,6 @@ impl App {
             | Route::PlanViewer(_)
             | Route::SessionWork(_)
             | Route::SettingsStudio(_)
-            | Route::ClientVersionsStudio(_)
             | Route::Hub(_) => false,
             Route::PermissionStudio(dialog) => dialog.editor.is_some(),
             Route::PermissionRuleStudio(dialog) => dialog.editor.is_some(),
@@ -115,7 +114,7 @@ impl App {
                 Route::SessionWork(_) | Route::Btw(_) => {
                     handled_route = true;
                 }
-                Route::SettingsStudio(dialog) | Route::ClientVersionsStudio(dialog) => {
+                Route::SettingsStudio(dialog) => {
                     dialog.state.paste(&text);
                     handled_route = true;
                 }
@@ -181,7 +180,7 @@ impl App {
                 }
                 Route::ProviderStudio(dialog) => {
                     if let Some(editor) = dialog.editor.as_mut() {
-                        editor.input.insert_str(text.as_str());
+                        Self::paste_provider_studio_editor(editor, text.as_str());
                         handled_route = true;
                     }
                 }
@@ -248,7 +247,7 @@ impl App {
                 Overlay::SessionSearch(_) => {}
                 Overlay::ProviderStudio(dialog) => {
                     if let Some(editor) = dialog.editor.as_mut() {
-                        editor.input.insert_str(text.as_str());
+                        Self::paste_provider_studio_editor(editor, text.as_str());
                     }
                 }
                 Overlay::ModelCatalogStudio(dialog) => {

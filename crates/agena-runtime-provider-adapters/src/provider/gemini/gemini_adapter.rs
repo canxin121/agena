@@ -1,3 +1,4 @@
+use agena_domain::AGENA_USER_AGENT;
 use agena_provider::{CompletionFinishReason, CompletionUsage};
 use futures_util::{SinkExt, StreamExt};
 
@@ -7,8 +8,8 @@ use super::{
     GeminiContent, GeminiGenerateRequest, GeminiGenerationConfig, GeminiInstruction,
     GeminiLiveClientContent, GeminiLiveConversationRequest, GeminiLiveServerMessage,
     GeminiLiveSetup, GeminiPart, GeminiStreamMode, HashMap, ManagedCredential, ModelId,
-    ModelRuntime, PROVIDER_ID, ProviderClientIdentityProfile, ProviderError, ProviderId,
-    ResponseFormat, Role, Stream, build_gemini_tools, gemini_live_server_content_provider_metadata,
+    ModelRuntime, PROVIDER_ID, ProviderError, ProviderId, ResponseFormat, Role, Stream,
+    build_gemini_tools, gemini_live_server_content_provider_metadata,
     gemini_reasoning_text_from_content, gemini_text_from_content, gemini_thinking_config,
     gemini_tool_call_arguments_json, gemini_tool_response_name, gemini_usage_to_completion,
     gemini_wire_tool_name, merge_gemini_provider_metadata, parse_json_or_object,
@@ -26,19 +27,8 @@ impl GeminiAdapter {
         let default_model = ModelId::new(default_model);
         let user_agent = reqwest::header::USER_AGENT.as_str();
         let mut extra_headers = options.extra_headers;
-        let uses_generated_gemini_cli_ua = options.client_identity_profile
-            == ProviderClientIdentityProfile::GeminiCli
-            && !extra_headers
-                .keys()
-                .any(|key| key.eq_ignore_ascii_case(user_agent));
         utils::ensure_header_case_insensitive(&mut extra_headers, user_agent, || {
-            if uses_generated_gemini_cli_ua {
-                options
-                    .client_identity
-                    .gemini_cli_user_agent(default_model.as_ref())
-            } else {
-                options.client_identity.agena_user_agent()
-            }
+            AGENA_USER_AGENT.to_owned()
         });
         let auth_mode = if let Some(name) = options.auth_query_parameter {
             GeminiAuthMode::QueryParameter { name }
@@ -52,9 +42,7 @@ impl GeminiAdapter {
         };
         Self {
             client,
-            api_key: api_key.with_client_identity(options.client_identity.clone()),
-            client_identity: options.client_identity,
-            uses_generated_gemini_cli_ua,
+            api_key,
             base_url: utils::normalize_base_url(base_url.into().as_str()),
             default_model,
             auth_mode,
@@ -139,23 +127,7 @@ impl GeminiAdapter {
         &self,
         request: &CompletionRequest,
     ) -> HashMap<String, String> {
-        let mut headers =
-            utils::merged_request_headers(&self.extra_headers, &request.request_override.headers);
-        let user_agent = reqwest::header::USER_AGENT.as_str();
-        if self.uses_generated_gemini_cli_ua
-            && !request
-                .request_override
-                .headers
-                .keys()
-                .any(|key| key.eq_ignore_ascii_case(user_agent))
-        {
-            headers.insert(
-                user_agent.to_owned(),
-                self.client_identity
-                    .gemini_cli_user_agent(request.model.as_ref()),
-            );
-        }
-        headers
+        utils::merged_request_headers(&self.extra_headers, &request.request_override.headers)
     }
 
     pub(super) fn request_system_and_contents(

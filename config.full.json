@@ -25,14 +25,6 @@
     }
   },
   "runtime": {
-    "providers": {
-      "client_versions": {
-        "codex": "0.144.4",
-        "claude": "2.1.209",
-        "gemini": "0.50.0",
-        "auto_update": false
-      }
-    },
     "auxiliary_model": null
   },
   "sandbox": true,
@@ -409,8 +401,7 @@
       "adapters": {
         "openai_responses": {
           "enabled": true,
-          "backend": "chatgpt_codex",
-          "client_identity": "codex"
+          "backend": "chatgpt_codex"
         }
       }
     },

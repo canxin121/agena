@@ -11,44 +11,13 @@ pub struct UiConfig {
     pub preferences: BTreeMap<String, serde_json::Value>,
 }
 
-/// Runtime identity settings that affect provider request headers.
+/// Resolved runtime configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
 pub struct RuntimeConfig {
-    pub providers: RuntimeProvidersConfig,
     /// Shared model for short, tool-free background tasks. Unset uses the
     /// current session's model without changing its selection or transcript.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auxiliary_model: Option<agena_domain::ModelSelectionConfig>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
-/// Resolved runtime provider settings.
-pub struct RuntimeProvidersConfig {
-    pub client_versions: ProviderClientVersionSettings,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-/// Preferred client versions for built-in providers.
-pub struct ProviderClientVersionSettings {
-    pub codex: String,
-    pub claude: String,
-    pub gemini: String,
-    /// Whether Runtime should periodically refresh these versions from npm.
-    /// Explicit values provide the initial version until the next refresh.
-    pub auto_update: bool,
-}
-
-impl Default for ProviderClientVersionSettings {
-    fn default() -> Self {
-        let defaults = agena_provider::ProviderClientVersions::default();
-        Self {
-            codex: defaults.codex,
-            claude: defaults.claude,
-            gemini: defaults.gemini,
-            auto_update: false,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

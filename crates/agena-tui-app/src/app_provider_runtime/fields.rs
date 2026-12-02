@@ -21,9 +21,10 @@ impl App {
             }
             ProviderStudioFocus::Adapters => {
                 if let Some(adapter_id) = provider_studio_selected_adapter_id(dialog)
+                    && adapter_supports_user_agent(&adapter_id)
                     && provider_studio_adapter_selectable(dialog, &adapter_id)
                 {
-                    self.open_provider_studio_adapter_identity_choice(&dialog.draft, adapter_id);
+                    self.open_provider_studio_user_agent_editor(dialog, adapter_id);
                 }
             }
             ProviderStudioFocus::Models => {
@@ -224,3 +225,4 @@ use crate::{
     provider_studio_selected_adapter_id, provider_studio_selected_model_target,
     provider_studio_visible_fields, ui_text,
 };
+use agena_provider::adapter_supports_user_agent;

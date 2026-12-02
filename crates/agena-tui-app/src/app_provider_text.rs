@@ -227,7 +227,6 @@ pub(crate) fn provider_studio_save_validation_message(
                 "model_id" => Some("provider-field-model-id"),
                 "auth_mode" => Some("provider-field-auth-mode"),
                 "auth_subtype" | "credential_issuer" => Some("provider-field-auth-subtype"),
-                "client_identity" => Some("provider-field-client-identity"),
                 "user_agent" => Some("provider-field-user-agent"),
                 _ => None,
             };
@@ -246,14 +245,14 @@ pub(crate) fn provider_studio_save_validation_message(
         ("bedrock_key_pair_required", "access_key_id") => {
             "flash-provider-save-error-bedrock-key-pair"
         }
-        ("unsupported_adapter_identity", "adapter_id") if adapter_id.is_some() => {
-            "flash-provider-save-error-unsupported-adapter-identity"
-        }
-        ("unsupported_client_identity", "client_identity") if adapter_id.is_some() => {
-            "flash-provider-save-error-unsupported-client-identity"
+        ("unsupported_adapter_user_agent", "user_agent") if adapter_id.is_some() => {
+            "flash-provider-save-error-unsupported-adapter-user-agent"
         }
         ("invalid_user_agent", "user_agent") if adapter_id.is_some() => {
             "flash-provider-save-error-invalid-user-agent"
+        }
+        ("rename_requires_provider_save", "provider_id") => {
+            "flash-provider-save-error-rename-requires-provider-save"
         }
         _ => {
             return agena_failure::UserPresentation::validated(
@@ -268,18 +267,6 @@ pub(crate) fn provider_studio_save_validation_message(
     } else {
         i18n.text(key)
     }
-}
-
-pub(crate) fn provider_client_identity_profile_label(
-    i18n: &I18n,
-    profile: ProviderClientIdentityProfile,
-) -> String {
-    i18n.text(match profile {
-        ProviderClientIdentityProfile::Agena => "provider-client-identity-agena",
-        ProviderClientIdentityProfile::Codex => "provider-client-identity-codex",
-        ProviderClientIdentityProfile::ClaudeCode => "provider-client-identity-claude-code",
-        ProviderClientIdentityProfile::GeminiCli => "provider-client-identity-gemini-cli",
-    })
 }
 
 pub(crate) fn provider_credential_issuer_label_localized(
@@ -510,35 +497,32 @@ pub(crate) fn provider_studio_adapter_list_detail(
     }
 }
 
-pub(crate) fn provider_studio_adapter_identity_display(
+// The shared editor expands tabs to spaces. This symbol preserves literal tabs in header values.
+pub(crate) const USER_AGENT_TAB: &str = "\u{2409}";
+
+pub(crate) fn provider_studio_adapter_user_agent_display(
     i18n: &I18n,
     dialog: &ProviderStudioOverlay,
     adapter_id: &str,
 ) -> Option<String> {
+    if !adapter_supports_user_agent(adapter_id) {
+        return None;
+    }
     let draft = &dialog.draft;
-    let default = provider_studio_adapter_identity_profiles(draft, adapter_id).first()?;
-    let configured = draft.configured_adapter_identities.get(adapter_id);
-    let has_extra_header = configured.is_some_and(|identity| identity.has_extra_user_agent_header);
-    let edit = draft.adapter_identities.get(adapter_id);
-    let custom = has_extra_header
-        || match edit {
-            Some(edit) => matches!(edit, ProviderDraftAdapterIdentityEdit::Custom { .. }),
-            None => configured.is_some_and(|identity| identity.user_agent.is_some()),
-        };
-    let identity = if custom {
-        i18n.text("provider-client-identity-custom-value")
-    } else {
-        match edit {
-            Some(ProviderDraftAdapterIdentityEdit::Preset { profile }) => *profile,
-            None => configured.map_or(*default, |identity| identity.effective_client_identity),
-            _ => *default,
+    let user_agent = provider_studio_custom_user_agent(draft, adapter_id).unwrap_or_else(|| {
+        if draft
+            .configured_adapter_user_agents
+            .get(adapter_id)
+            .is_some_and(|configured| configured.has_extra_user_agent_header)
+        {
+            "extra_headers"
+        } else {
+            agena_domain::AGENA_USER_AGENT
         }
-        .as_str()
-        .to_owned()
-    };
+    });
     Some(i18n.text_args(
-        "provider-client-identity-row",
-        &agena_tui::fl_args!("identity" => identity),
+        "provider-user-agent-row",
+        &agena_tui::fl_args!("user_agent" => user_agent.replace('\t', USER_AGENT_TAB)),
     ))
 }
 
@@ -572,80 +556,104 @@ pub(crate) fn provider_studio_listing_auth_required_message(
     )
 }
 use crate::app_backend::ProviderStudioSaveFailure;
-use crate::provider_studio::provider_selection::provider_studio_adapter_identity_profiles;
+use crate::provider_studio::provider_selection::provider_studio_custom_user_agent;
 use crate::{
     CredentialIssuer, I18n, ProviderDraftAdapterRule, ProviderDraftAuthKind, ProviderModelResource,
     ProviderStudioOverlay, join_inline_segments, provider_studio_adapter_rule, ui_text,
 };
-use agena_provider::ProviderClientIdentityProfile;
-use agena_provider::draft::{ProviderDraftAdapterIdentityEdit, ProviderStudioValidationProblem};
+use agena_provider::adapter_supports_user_agent;
+use agena_provider::draft::ProviderStudioValidationProblem;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     #[test]
-    fn client_identity_and_compatibility_messages_resolve_in_every_locale() {
-        let keys = [
-            "settings-client-versions-entry-label",
-            "settings-client-versions-entry-value",
-            "settings-client-versions-entry-detail",
-            "overlay-client-versions-title",
-            "settings-client-versions-section-label",
-            "settings-client-versions-section-summary",
-            "settings-client-versions-section-description",
-            "flash-provider-client-versions-refreshed",
-            "provider-field-client-identity",
+    fn provider_studio_messages_resolve_in_every_locale() {
+        let mut keys = BTreeSet::from([
+            "overlay-settings-section-runtime-session-summary",
+            "overlay-settings-section-runtime-session-description",
+            "context-help-summary-provider",
             "provider-field-user-agent",
-            "provider-client-identity-row",
-            "provider-client-identity-default",
-            "provider-client-identity-agena",
-            "provider-client-identity-codex",
-            "provider-client-identity-claude-code",
-            "provider-client-identity-gemini-cli",
-            "provider-client-identity-custom",
-            "provider-client-identity-custom-value",
-            "provider-client-identity-prompt",
-            "provider-client-identity-user-agent-prompt",
-            "provider-client-identity-extra-header",
-            "context-help-tip-provider-client-identity",
+            "provider-user-agent-row",
+            "provider-user-agent-title",
+            "provider-user-agent-prompt",
+            "provider-user-agent-extra-header-prompt",
+            "context-help-tip-provider-user-agent",
             "overlay-provider-studio-footer",
-            "flash-provider-save-error-unsupported-adapter-identity",
-            "flash-provider-save-error-unsupported-client-identity",
+            "overlay-provider-studio-edit-footer",
+            "flash-provider-save-error-required-field",
+            "flash-provider-save-error-unsupported-adapter-user-agent",
             "flash-provider-save-error-invalid-user-agent",
+            "flash-provider-save-error-rename-requires-provider-save",
             "flash-provider-save-error-auth-adapters",
+            "flash-provider-save-error-api-base-url",
+            "flash-provider-save-error-gitlab-token",
             "flash-provider-save-error-auth-base-url",
             "flash-provider-save-error-auth-service-key-env",
+            "flash-provider-save-error-bedrock-key-pair",
+        ]);
+        let prefixes = [
+            "overlay-provider-studio-",
+            "provider-studio-",
+            "flash-provider-studio-",
+            "flash-provider-save-",
+            "flash-provider-delete-",
+            "flash-provider-auth-",
+            "provider-field-",
+            "provider-model-",
+            "provider-auth-",
+            "provider-api-key-",
+            "provider-adapter-",
+            "provider-issuer-",
+            "provider-user-agent-",
+            "context-help-key-provider-",
+            "context-help-tip-provider-",
         ];
-        let fields = crate::settings_fields()
-            .into_iter()
-            .filter(|field| field.section == crate::SettingsStudioSectionId::ProviderClientVersions)
-            .collect::<Vec<_>>();
+        // The English catalog supplies the message IDs. Each locale formats them in its own bundle.
+        keys.extend(
+            include_str!("../../agena-tui/locales/en-US/main.ftl")
+                .lines()
+                .filter_map(|line| line.split_once(" =").map(|(key, _)| key))
+                .filter(|key| prefixes.iter().any(|prefix| key.starts_with(prefix))),
+        );
         let args = agena_tui::fl_args!(
             "adapter" => "openai_responses",
-            "identity" => "agena",
-            "profile" => "Agena",
+            "adapters" => "openai_responses",
+            "auth" => "api",
+            "code" => "example-code",
+            "count" => 1,
+            "error" => "test error",
+            "field" => "User-Agent",
+            "issuer" => "openai_chatgpt",
+            "listed" => 1,
+            "matched" => 1,
+            "model" => "test-model",
+            "provider" => "test-provider",
+            "seconds" => 1,
+            "state" => "test-state",
+            "supported" => "openai_responses",
+            "url" => "https://example.com",
             "user_agent" => agena_domain::AGENA_USER_AGENT,
-            "codex" => "1.2.3",
-            "claude" => "4.5.6",
-            "gemini" => "7.8.9",
         );
         for &(locale, _) in agena_tui::i18n::SUPPORTED_LOCALES {
             let i18n = I18n::resolve(Some(locale), None);
             assert_eq!(i18n.locale_tag(), locale);
-            for key in keys.into_iter().chain(
-                fields
-                    .iter()
-                    .flat_map(|field| [field.label_key, field.description_key]),
-            ) {
+            for &key in &keys {
                 let text = i18n
                     .try_text_args_in_locale(key, &args)
                     .unwrap_or_else(|| panic!("{locale} could not resolve {key}"));
                 assert!(!text.is_empty(), "{locale} has an empty {key}");
-            }
-            let refresh = i18n.text_args("flash-provider-client-versions-refreshed", &args);
-            for version in ["1.2.3", "4.5.6", "7.8.9"] {
-                assert!(refresh.contains(version), "{locale} omits {version}");
+                if matches!(
+                    key,
+                    "provider-user-agent-prompt" | "provider-user-agent-row"
+                ) {
+                    assert!(
+                        text.contains(agena_domain::AGENA_USER_AGENT),
+                        "{locale} {key}"
+                    );
+                }
             }
         }
     }

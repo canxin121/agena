@@ -2,7 +2,7 @@ use serde::Deserialize;
 
 use super::{
     ADAPTER_KIND, ANTHROPIC_VERSION, AnthropicAdapter, AnthropicProfile, BTreeMap,
-    CompletionRequest, HashMap, ProviderClientIdentityProfile, ProviderError, utils,
+    CompletionRequest, HashMap, ProviderError, utils,
 };
 
 impl AnthropicAdapter {
@@ -54,17 +54,6 @@ impl AnthropicAdapter {
             })
             .unwrap_or_else(|| self.extra_headers.clone());
         if matches!(self.profile, AnthropicProfile::GithubCopilot) {
-            utils::ensure_header_case_insensitive(
-                &mut headers,
-                reqwest::header::USER_AGENT.as_str(),
-                || {
-                    if self.client_identity_profile == ProviderClientIdentityProfile::ClaudeCode {
-                        self.client_identity.claude_code_api_user_agent()
-                    } else {
-                        self.client_identity.agena_user_agent()
-                    }
-                },
-            );
             utils::ensure_header_case_insensitive(&mut headers, "openai-intent", || {
                 "conversation-edits".to_owned()
             });
@@ -82,19 +71,6 @@ impl AnthropicAdapter {
                     );
                 }
             }
-        }
-        if self.client_identity_profile == ProviderClientIdentityProfile::ClaudeCode
-            && Self::is_bundled_base_url(self.base_url.as_str())
-            && let Some(session_id) = request
-                .and_then(|request| request.responses_api_metadata.as_ref())
-                .map(|metadata| metadata.session_id.trim())
-                .filter(|session_id| !session_id.is_empty())
-        {
-            utils::insert_header_case_insensitive(
-                &mut headers,
-                "X-Claude-Code-Session-Id",
-                session_id,
-            );
         }
         headers
     }

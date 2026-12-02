@@ -286,14 +286,14 @@ async fn plugin_settings_reload_waits_for_callback_and_keeps_backend_attached() 
         .await
         .generation;
     let get = json!({"method":"management","params":{"domain":"settings","request":{
-        "method":"get","params":{"path":"runtime.providers.client_versions.auto_update","source":"file"}
+        "method":"get","params":{"path":"session.compaction.auto","source":"file"}
     }}});
     let initial = fixture.query(get.clone()).await;
     let revision = initial["data"]["revision"].clone();
     let set = |value: bool, revision: Value, reload: bool| {
         json!({"method":"management","params":{
             "domain":"settings","request":{"method":"set","params":{
-                "path":"runtime.providers.client_versions.auto_update","value":value,
+                "path":"session.compaction.auto","value":value,
                 "expected_revision":revision,"reload":reload,"validate":true,"dry_run":false
             }}
         }})

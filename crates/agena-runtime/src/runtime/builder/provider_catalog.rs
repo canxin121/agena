@@ -1,46 +1,30 @@
 use super::*;
-use agena_provider::{ProviderConfiguredAdapterIdentity, supported_client_identities_for_adapter};
+use agena_provider::ProviderConfiguredAdapterUserAgent;
 use agena_runtime::HttpProviderAdapterConfig;
 
-fn configured_adapter_identity(
-    adapter_id: &str,
-    issuer: Option<CredentialIssuer>,
+fn configured_adapter_user_agent(
     definition: &ProviderAdapterDefinition,
-) -> Option<ProviderConfiguredAdapterIdentity> {
-    fn project<T>(
-        config: &HttpProviderAdapterConfig<T>,
-        supported: &[ProviderClientIdentityProfile],
-    ) -> Option<ProviderConfiguredAdapterIdentity> {
-        let default = *supported.first()?;
-        Some(ProviderConfiguredAdapterIdentity {
-            client_identity: config.client_identity,
+) -> Option<ProviderConfiguredAdapterUserAgent> {
+    fn project<T>(config: &HttpProviderAdapterConfig<T>) -> ProviderConfiguredAdapterUserAgent {
+        ProviderConfiguredAdapterUserAgent {
             user_agent: config.user_agent.clone(),
-            effective_client_identity: config.client_identity.unwrap_or(default),
-            supported_client_identities: supported.to_vec(),
             has_extra_user_agent_header: config
                 .extra_headers
                 .keys()
                 .any(|name| name.eq_ignore_ascii_case("user-agent")),
-        })
+        }
     }
 
-    let supported = |backend, capability_family| {
-        supported_client_identities_for_adapter(adapter_id, issuer, backend, capability_family)
-    };
-    match definition {
-        ProviderAdapterDefinition::OpenAiResponses(config) => {
-            project(config, supported(Some(config.options.backend), None))
-        }
-        ProviderAdapterDefinition::OpenAiChatCompletions(config) => {
-            project(config, supported(None, config.options.capability_family))
-        }
-        ProviderAdapterDefinition::Anthropic(config) => project(config, supported(None, None)),
-        ProviderAdapterDefinition::Gemini(config) => project(config, supported(None, None)),
-        ProviderAdapterDefinition::GeminiInteractions(config) => {
-            project(config, supported(None, None))
-        }
-        _ => None,
-    }
+    Some(match definition {
+        ProviderAdapterDefinition::OpenAiResponses(config) => project(config),
+        ProviderAdapterDefinition::OpenAiChatCompletions(config) => project(config),
+        ProviderAdapterDefinition::Anthropic(config) => project(config),
+        ProviderAdapterDefinition::Gemini(config) => project(config),
+        ProviderAdapterDefinition::GeminiInteractions(config) => project(config),
+        ProviderAdapterDefinition::Ollama(_)
+        | ProviderAdapterDefinition::Gitlab(_)
+        | ProviderAdapterDefinition::AmazonBedrock(_) => return None,
+    })
 }
 
 #[async_trait::async_trait]
@@ -221,16 +205,12 @@ impl agena_provider::ProviderCatalog for AgenaRuntime {
                 }
             }
         };
-        let issuer = match &provider.auth {
-            ProviderAuthConfig::Credential(config) => Some(config.issuer()),
-            _ => None,
-        };
-        let adapter_identities = global_provider
+        let adapter_user_agents = global_provider
             .into_iter()
             .flat_map(|provider| &provider.adapters)
             .filter_map(|(adapter_id, adapter)| {
-                configured_adapter_identity(adapter_id, issuer, &adapter.definition)
-                    .map(|identity| (adapter_id.clone(), identity))
+                configured_adapter_user_agent(&adapter.definition)
+                    .map(|user_agent| (adapter_id.clone(), user_agent))
             })
             .collect();
         Some(agena_provider::ProviderConfiguredEditor {
@@ -238,7 +218,7 @@ impl agena_provider::ProviderCatalog for AgenaRuntime {
             auth,
             request_timeout_secs: provider.network.request_timeout_secs,
             connect_timeout_secs: provider.network.connect_timeout_secs,
-            adapter_identities,
+            adapter_user_agents,
         })
     }
 
@@ -445,7 +425,7 @@ impl agena_provider::ProviderCatalog for AgenaRuntime {
             .source_provider_id
             .as_deref()
             .and_then(|id| snapshot.global_provider_configs().get(id));
-        target.apply_draft_adapter_identities(saved, &request.adapter_identities);
+        target.apply_draft_adapter_user_agents(saved, &request.adapter_user_agents);
         self.list_adapter_models_target(target, snapshot).await
     }
 

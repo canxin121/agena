@@ -207,7 +207,14 @@ impl App {
             }
         };
         let adapter_id = page.adapter_id.clone();
-        self.request_provider_studio_save_model_value(dialog, adapter_id, model_id, model_value);
+        let application = self.application.clone();
+        let mut draft = dialog.draft.clone();
+        draft.adapter_user_agents.clear();
+        self.spawn_provider_studio_save(dialog, draft.provider_id.clone(), async move {
+            application
+                .save_provider_model_value(draft, &adapter_id, &model_id, model_value)
+                .await
+        });
     }
 
     pub(crate) fn delete_provider_studio_model(

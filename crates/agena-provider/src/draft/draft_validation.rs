@@ -4,59 +4,40 @@ use anyhow::{Result, anyhow};
 
 use super::ProviderConfigDraft;
 use super::{
-    CLINE_API_MODELS_URL, ProviderDraftAdapterIdentityEdit, ProviderDraftAuthKind,
+    CLINE_API_MODELS_URL, ProviderDraftAuthKind, ProviderDraftUserAgentEdit,
     ProviderStudioSaveField, ProviderStudioSaveValidationError,
 };
 use super::{credential_issuer_label, optional_non_empty, supported_provider_draft_adapter_list};
 use crate::{
-    DraftHttpProviderAdapterModelsRequest, DraftProviderAdapterModelsRequest,
-    OpenAiResponsesBackendConfig, ProviderApiKeySource, ProviderCapabilityFamilyConfig,
-    ProviderDraftModelListingRequest, ProviderProtocolPaths, is_valid_user_agent,
-    supported_client_identities_for_adapter,
+    DraftHttpProviderAdapterModelsRequest, DraftProviderAdapterModelsRequest, ProviderApiKeySource,
+    ProviderDraftModelListingRequest, ProviderProtocolPaths, adapter_supports_user_agent,
+    is_valid_user_agent,
 };
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 impl ProviderConfigDraft {
-    pub fn validate_adapter_identity_edit(
+    pub fn validate_adapter_user_agent_edit(
         &self,
         adapter_id: &str,
-        edit: &ProviderDraftAdapterIdentityEdit,
-        backend: Option<OpenAiResponsesBackendConfig>,
-        capability_family: Option<ProviderCapabilityFamilyConfig>,
+        edit: &ProviderDraftUserAgentEdit,
     ) -> std::result::Result<(), ProviderStudioSaveValidationError> {
-        let supported = supported_client_identities_for_adapter(
-            adapter_id,
-            self.auth_kind.credential_issuer(),
-            backend,
-            capability_family,
-        );
-        if supported.is_empty() || !self.auth_kind.supports_adapter(adapter_id) {
+        if !adapter_supports_user_agent(adapter_id) || !self.auth_kind.supports_adapter(adapter_id)
+        {
             return Err(
-                ProviderStudioSaveValidationError::UnsupportedAdapterIdentity {
+                ProviderStudioSaveValidationError::UnsupportedAdapterUserAgent {
                     adapter_id: adapter_id.to_owned(),
                 },
             );
         }
-        match edit {
-            ProviderDraftAdapterIdentityEdit::Preset { profile }
-                if !supported.contains(profile) =>
-            {
-                Err(
-                    ProviderStudioSaveValidationError::UnsupportedClientIdentity {
-                        adapter_id: adapter_id.to_owned(),
-                        profile: *profile,
-                    },
-                )
-            }
-            ProviderDraftAdapterIdentityEdit::Custom { user_agent }
-                if !is_valid_user_agent(user_agent.trim()) =>
-            {
-                Err(ProviderStudioSaveValidationError::InvalidUserAgent {
-                    adapter_id: adapter_id.to_owned(),
-                })
-            }
-            _ => Ok(()),
+        if edit
+            .user_agent()
+            .is_some_and(|value| !is_valid_user_agent(value))
+        {
+            return Err(ProviderStudioSaveValidationError::InvalidUserAgent {
+                adapter_id: adapter_id.to_owned(),
+            });
         }
+        Ok(())
     }
 
     fn validate_for_adapters(
@@ -270,19 +251,12 @@ impl ProviderConfigDraft {
             ));
         }
         self.validate_listing_request(adapter_ids)?;
-        let mut adapter_identities = std::collections::BTreeMap::new();
+        let mut adapter_user_agents = std::collections::BTreeMap::new();
         for adapter_id in adapter_ids.iter().map(|id| id.trim()) {
-            if let Some(edit) = self.adapter_identities.get(adapter_id) {
-                if edit
-                    .settings()
-                    .1
-                    .is_some_and(|value| !is_valid_user_agent(value))
-                {
-                    return Err(anyhow!(
-                        "invalid custom User-Agent for adapter `{adapter_id}`"
-                    ));
-                }
-                adapter_identities.insert(adapter_id.to_owned(), edit.clone());
+            if let Some(edit) = self.adapter_user_agents.get(adapter_id) {
+                self.validate_adapter_user_agent_edit(adapter_id, edit)
+                    .map_err(|error| anyhow!("adapter `{adapter_id}`: {}", error.message()))?;
+                adapter_user_agents.insert(adapter_id.to_owned(), edit.clone());
             }
         }
         let provider_id = Some(self.provider_id.clone());
@@ -357,7 +331,7 @@ impl ProviderConfigDraft {
                 .as_deref()
                 .and_then(optional_non_empty)
                 .map(ToOwned::to_owned),
-            adapter_identities,
+            adapter_user_agents,
         })
     }
 
@@ -477,6 +451,12 @@ impl ProviderConfigDraft {
             .collect::<Vec<_>>();
         normalized_adapter_ids.sort_unstable();
         normalized_adapter_ids.hash(&mut hasher);
+        for adapter_id in normalized_adapter_ids {
+            self.adapter_user_agents
+                .get(adapter_id)
+                .map(ProviderDraftUserAgentEdit::user_agent)
+                .hash(&mut hasher);
+        }
         format!("{:016x}", hasher.finish())
     }
 }
@@ -484,7 +464,7 @@ impl ProviderConfigDraft {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CredentialIssuer, ProviderClientIdentityProfile};
+    use crate::CredentialIssuer;
 
     #[test]
     fn model_listing_carries_source_id_and_edits_for_the_requested_adapters() {
@@ -493,15 +473,12 @@ mod tests {
         draft.provider_id = "renamed-relay".to_owned();
         draft.auth_kind = ProviderDraftAuthKind::Api;
         draft.auth.base_url = "http://127.0.0.1:12345".to_owned();
-        let edit = ProviderDraftAdapterIdentityEdit::Custom {
+        let edit = ProviderDraftUserAgentEdit::Custom {
             user_agent: " staged-agent/2 ".to_owned(),
         };
-        draft.adapter_identities = [
+        draft.adapter_user_agents = [
             ("openai_responses".to_owned(), edit.clone()),
-            (
-                "anthropic".to_owned(),
-                ProviderDraftAdapterIdentityEdit::Default,
-            ),
+            ("anthropic".to_owned(), ProviderDraftUserAgentEdit::Default),
         ]
         .into();
         let requested = ["openai_responses".to_owned()];
@@ -511,7 +488,7 @@ mod tests {
             Some("existing-relay")
         );
         assert_eq!(
-            request.adapter_identities,
+            request.adapter_user_agents,
             [("openai_responses".to_owned(), edit)].into()
         );
         assert!(
@@ -519,9 +496,9 @@ mod tests {
             if auth.provider_id.as_deref() == Some("renamed-relay"))
         );
 
-        draft.adapter_identities.insert(
+        draft.adapter_user_agents.insert(
             "openai_responses".to_owned(),
-            ProviderDraftAdapterIdentityEdit::Custom {
+            ProviderDraftUserAgentEdit::Custom {
                 user_agent: "agent\r\nx-extra-header: value".to_owned(),
             },
         );
@@ -529,31 +506,30 @@ mod tests {
     }
 
     #[test]
-    fn draft_identity_errors_identify_the_adapter_and_field() {
+    fn draft_user_agent_errors_identify_the_adapter_and_field() {
         let mut draft = ProviderConfigDraft::new_empty();
         draft.auth_kind = ProviderDraftAuthKind::Credential(Some(CredentialIssuer::OpenaiChatgpt));
         let adapter_id = "openai_responses";
-        let validate = |edit: &ProviderDraftAdapterIdentityEdit| {
-            draft.validate_adapter_identity_edit(adapter_id, edit, None, None)
+        let validate = |edit: &ProviderDraftUserAgentEdit| {
+            draft.validate_adapter_user_agent_edit(adapter_id, edit)
         };
 
-        let unsupported = validate(&ProviderDraftAdapterIdentityEdit::Preset {
-            profile: ProviderClientIdentityProfile::Agena,
-        })
-        .unwrap_err()
-        .problem();
-        assert_eq!(unsupported.code, "unsupported_client_identity");
-        assert_eq!(unsupported.field, "client_identity");
-        assert_eq!(unsupported.adapter_id.as_deref(), Some(adapter_id));
-        assert!(
-            validate(&ProviderDraftAdapterIdentityEdit::Preset {
-                profile: ProviderClientIdentityProfile::Codex,
-            })
-            .is_ok()
-        );
+        for unsupported_adapter in ["ollama", "openai_chat_completions"] {
+            let unsupported = draft
+                .validate_adapter_user_agent_edit(
+                    unsupported_adapter,
+                    &ProviderDraftUserAgentEdit::Default,
+                )
+                .unwrap_err()
+                .problem();
+            assert_eq!(unsupported.code, "unsupported_adapter_user_agent");
+            assert_eq!(unsupported.field, "user_agent");
+            assert_eq!(unsupported.adapter_id.as_deref(), Some(unsupported_adapter));
+        }
+        assert!(validate(&ProviderDraftUserAgentEdit::Default).is_ok());
 
         for user_agent in [" \t ", "agent/1\r\nX-Test: injected", "agent/1\u{7f}"] {
-            let invalid = validate(&ProviderDraftAdapterIdentityEdit::Custom {
+            let invalid = validate(&ProviderDraftUserAgentEdit::Custom {
                 user_agent: user_agent.to_owned(),
             })
             .unwrap_err()
@@ -563,7 +539,7 @@ mod tests {
             assert_eq!(invalid.adapter_id.as_deref(), Some(adapter_id));
         }
         assert!(
-            validate(&ProviderDraftAdapterIdentityEdit::Custom {
+            validate(&ProviderDraftUserAgentEdit::Custom {
                 user_agent: " agent/2\ttest ".to_owned(),
             })
             .is_ok()

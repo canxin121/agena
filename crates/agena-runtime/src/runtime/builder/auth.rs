@@ -19,12 +19,9 @@ pub(super) fn auth_internal(
     agena_runtime::RuntimeAuthenticationError::internal(error.to_string())
 }
 
-pub(super) fn auth_manager_for_runtime(
-    runtime: &AgenaRuntime,
-) -> crate::provider::auth::AuthManager<crate::config::ProviderSecretCredentialStore> {
-    let snapshot = runtime.current_snapshot();
+pub(super) fn auth_manager()
+-> crate::provider::auth::AuthManager<crate::config::ProviderSecretCredentialStore> {
     crate::provider::auth::AuthManager::new(crate::config::ProviderSecretCredentialStore::new())
-        .with_client_identity(snapshot.client_identity().clone())
 }
 
 pub(super) fn auth_provider_is_configured(

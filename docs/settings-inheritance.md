@@ -42,11 +42,11 @@
 
 工作区的本层模型对象会替换整个父层模型对象，组内省略的响应模式不会继续继承父层模式。共享命令规则表也有同样的替换边界，并且可以替换内置规则。组内叶字段仍可直接编辑并保留其他字段；恢复继承按完整组确认和删除。全局模型中缺失的可选模式使用程序默认值，不会因此启用清除整个模型的恢复按钮。
 
-## Provider 客户端身份与 CLI 兼容版本
+## Provider 适配器的 User-Agent
 
-`runtime.providers.client_versions` 是全局的第三方 CLI 兼容设置。`codex`、`claude`、`gemini` 分别提供相应预设使用的 npm 版本。`auto_update` 默认为 `false`。全局设置中的手动刷新会保存三个版本并重载运行时。
+`providers.<provider_id>.adapters.<adapter_id>.user_agent` 按适配器逐层合并。工作区省略该字段或设为 `null` 时继承全局值。请求优先使用 `user_agent`，其次使用 `extra_headers` 中的 `User-Agent`（名称不区分大小写），最后使用 Agena 的默认值 `agena/<version>`。
 
-`providers.<provider_id>.adapters.<adapter_id>.client_identity` 按适配器逐层合并。工作区省略该字段或写 `null` 时，继承全局值。各层均未指定时使用适配器的默认身份，通常为 `agena`，ChatGPT Codex 路由则使用 `codex`。支持 Agena 预设的适配器可以显式写 `"agena"`，以覆盖上层的 CLI 预设。`user_agent` 独立继承，清除自定义 User-Agent 时应在声明它的那一层移除对应字段。Provider Studio 的“默认”选项清除全局适配器的 `client_identity` 和 `user_agent`，工作区覆盖仍按配置层级生效。
+在 Provider Studio 中选中 HTTP 适配器，按 `Enter` 编辑 User-Agent。清空后保存会移除该适配器的全局 `user_agent`。工作区覆盖仍按层级生效。在配置文件中重置时，从声明该值的层移除 `user_agent` 或对应的 `extra_headers` 条目。
 
 ## TUI
 

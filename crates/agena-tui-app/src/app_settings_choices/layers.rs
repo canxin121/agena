@@ -81,49 +81,6 @@ mod tests {
     }
 
     #[test]
-    fn client_versions_auto_update_displays_and_edits_the_false_default() {
-        let (_temp, mut app) = app();
-        let defaults = json!({"runtime":{"providers":{"client_versions":{"auto_update":false}}}});
-        let mut sources = sources(json!({}), defaults.clone());
-        sources.global_resolved = defaults.clone();
-        sources.effective = defaults;
-        let item = crate::settings_studio_field_items(
-            &app.i18n,
-            &sources,
-            crate::SettingsStudioSectionId::ProviderClientVersions,
-        )
-        .remove(0);
-        assert_eq!(item.value, "false");
-        assert_eq!(item.restore_default, Some(false));
-        let SettingsPickerAction::EditField(field) = item.action else {
-            panic!("expected an editable compatibility setting");
-        };
-        assert_eq!(field.path, "runtime.providers.client_versions.auto_update");
-        assert!(!field.workspace);
-        app.open_settings_field_editor_with_sources(field.clone(), &sources);
-        let Some(crate::Overlay::Choice(picker)) = &app.overlay else {
-            panic!("expected a boolean picker");
-        };
-        assert_eq!(
-            picker.presentation.meta.current_value.as_deref(),
-            Some("false")
-        );
-        assert_eq!(
-            picker
-                .presentation
-                .items
-                .iter()
-                .map(|item| item.value.as_str())
-                .collect::<Vec<_>>(),
-            ["true", "false"],
-        );
-        assert_eq!(
-            crate::parse_settings_field_input(&app.i18n, &field, "true"),
-            Ok(Some(json!(true)))
-        );
-    }
-
-    #[test]
     fn inherited_field_rejects_value_entry_until_source_explicitly_selects_local() {
         let (_temp, mut app) = app();
         let sources = sources(json!({}), json!({"custom":{"label":"parent label"}}));

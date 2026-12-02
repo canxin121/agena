@@ -67,10 +67,9 @@ impl App {
             auth_kind,
             ProviderDraftAuthKind::ApiPending | ProviderDraftAuthKind::Credential(None)
         ) {
-            dialog
-                .draft
-                .adapter_identities
-                .retain(|adapter_id, _| auth_kind.supports_adapter(adapter_id));
+            dialog.draft.adapter_user_agents.retain(|adapter_id, _| {
+                adapter_supports_user_agent(adapter_id) && auth_kind.supports_adapter(adapter_id)
+            });
         }
         self.sync_provider_studio_shape(dialog);
         dialog.selection.set_right_selected(0);
@@ -84,4 +83,5 @@ use crate::{
     provider_studio_detail_fields, provider_studio_restore_model_selection,
     provider_studio_selected_adapter_models, provider_studio_visible_fields,
 };
+use agena_provider::adapter_supports_user_agent;
 use agena_provider::draft::ProviderDraftAuthKind;

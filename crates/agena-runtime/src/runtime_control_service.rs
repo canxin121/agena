@@ -6,8 +6,6 @@ use async_trait::async_trait;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
-use agena_provider::ProviderClientVersions;
-
 use crate::{
     RuntimeBackgroundTask, RuntimeBackgroundTaskControlError, RuntimeBackgroundTaskKind,
     RuntimeBackgroundTaskOrigin, RuntimeBackgroundTaskOutcome, RuntimeBackgroundTaskStart,
@@ -93,12 +91,6 @@ pub trait RuntimeControlService: Send + Sync {
     }
 
     async fn reload(&self) -> Result<RuntimeReloadReport, RuntimeControlServiceError>;
-
-    /// Fetches provider client-version data through the Runtime-owned network
-    /// effect without exposing its HTTP helper to an upper-layer use case.
-    async fn fetch_provider_client_versions(
-        &self,
-    ) -> Result<ProviderClientVersions, RuntimeControlServiceError>;
 
     /// Reads the Runtime-owned process telemetry through the composed control
     /// capability rather than a global public helper.

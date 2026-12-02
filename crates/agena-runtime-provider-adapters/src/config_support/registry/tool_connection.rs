@@ -69,7 +69,6 @@ pub async fn resolve_provider_tool_connection(
     selected_adapter: Option<&str>,
     selected_model: &str,
     env: &dyn ConfigEnvironment,
-    identity: &crate::ProviderClientIdentity,
 ) -> Result<ProviderToolConnection, ConfigError> {
     let kind = match protocol {
         "chatgpt" => HttpAdapterKind::OpenAi,
@@ -100,7 +99,6 @@ pub async fn resolve_provider_tool_connection(
     )?;
     let key = credential
         .credential
-        .with_client_identity(identity.clone())
         .resolve()
         .await
         .map_err(|error| ConfigError::Validation(error.to_string()))?;
@@ -128,15 +126,8 @@ pub async fn resolve_provider_tool_connection(
     };
     if let Some((_, adapter)) = adapter {
         macro_rules! adapter_headers {
-            ($config:expr, $backend:expr) => {
-                let profile = resolve_effective_client_identity(
-                    &resolved.auth,
-                    $backend,
-                    $config.client_identity,
-                );
-                let user_agent =
-                    identity.user_agent_for(profile, model.as_deref().unwrap_or(selected_model));
-                for (name, value) in http_adapter_extra_headers($config, Some(user_agent)) {
+            ($config:expr) => {
+                for (name, value) in http_adapter_extra_headers($config) {
                     headers.insert(name.to_ascii_lowercase(), value);
                 }
             };
@@ -145,18 +136,18 @@ pub async fn resolve_provider_tool_connection(
             ProviderAdapterDefinition::OpenAiResponses(config) => {
                 auth_header = config.options.auth_header.clone();
                 auth_scheme = config.options.auth_scheme.clone();
-                adapter_headers!(config, Some(config.options.backend.into()));
+                adapter_headers!(config);
             }
             ProviderAdapterDefinition::OpenAiChatCompletions(config) => {
                 auth_header = config.options.auth_header.clone();
                 auth_scheme = config.options.auth_scheme.clone();
-                adapter_headers!(config, None);
+                adapter_headers!(config);
             }
             ProviderAdapterDefinition::Anthropic(config) => {
                 messages_url = config.options.messages_url.clone();
                 auth_header = config.options.auth_header.clone();
                 auth_scheme = config.options.auth_scheme.clone();
-                adapter_headers!(config, None);
+                adapter_headers!(config);
                 if let Some(beta) = &config.options.extra_beta_header {
                     headers.insert("anthropic-beta".into(), beta.clone());
                 }
@@ -167,19 +158,19 @@ pub async fn resolve_provider_tool_connection(
                     auth_header = header.clone();
                     auth_scheme = config.options.auth_scheme.clone();
                 }
-                adapter_headers!(config, None);
+                adapter_headers!(config);
             }
             ProviderAdapterDefinition::GeminiInteractions(config) => {
                 if let Some(header) = &config.options.auth_header {
                     auth_header = header.clone();
                     auth_scheme = config.options.auth_scheme.clone();
                 }
-                adapter_headers!(config, None);
+                adapter_headers!(config);
             }
             _ => unreachable!("adapter was filtered by protocol"),
         }
     } else {
-        headers.insert("user-agent".into(), identity.agena_user_agent());
+        headers.insert("user-agent".into(), AGENA_USER_AGENT.to_owned());
     }
     headers
         .entry(auth_header.to_ascii_lowercase())

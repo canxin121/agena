@@ -281,15 +281,6 @@ impl ProviderModelPriorities {
     }
 }
 
-/// Version values used when provider adapters identify their client protocol.
-/// Fetching and configuration persistence remain concrete runtime concerns.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProviderClientVersions {
-    pub codex: String,
-    pub claude: String,
-    pub gemini: String,
-}
-
 /// Transport-neutral provider HTTP timeout settings.
 /// Concrete client construction remains in the runtime/infrastructure layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -382,16 +373,6 @@ impl Default for ProviderHttpClientConfig {
         Self {
             timeout: Duration::from_secs(120),
             connect_timeout: Duration::from_secs(15),
-        }
-    }
-}
-
-impl Default for ProviderClientVersions {
-    fn default() -> Self {
-        Self {
-            codex: "0.144.4".to_owned(),
-            claude: "2.1.209".to_owned(),
-            gemini: "0.50.0".to_owned(),
         }
     }
 }
@@ -2233,143 +2214,12 @@ pub struct ResponsesApiRequestMetadata {
 }
 
 impl ResponsesApiRequestMetadata {
-    pub fn client_metadata(&self) -> HashMap<String, String> {
-        let mut metadata = HashMap::from([
-            (
-                "x-codex-installation-id".to_owned(),
-                self.installation_id.clone(),
-            ),
-            ("session_id".to_owned(), self.session_id.clone()),
-            ("thread_id".to_owned(), self.thread_id.clone()),
-            ("turn_id".to_owned(), self.turn_id.clone()),
-            ("x-codex-window-id".to_owned(), self.window_id.clone()),
-            (
-                "x-codex-turn-metadata".to_owned(),
-                self.turn_metadata_json(),
-            ),
-        ]);
-        if let Some(value) = self.subagent_header.as_ref() {
-            metadata.insert("x-openai-subagent".to_owned(), value.clone());
-        }
-        if let Some(value) = self.parent_thread_id.as_ref() {
-            metadata.insert("x-codex-parent-thread-id".to_owned(), value.clone());
-        }
-        metadata
-    }
-
-    pub fn compatibility_headers(&self) -> BTreeMap<String, String> {
-        let mut headers = BTreeMap::from([
-            ("x-codex-window-id".to_owned(), self.window_id.clone()),
-            (
-                "x-codex-turn-metadata".to_owned(),
-                self.turn_metadata_json(),
-            ),
-        ]);
-        if let Some(value) = self.subagent_header.as_ref() {
-            headers.insert("x-openai-subagent".to_owned(), value.clone());
-        }
-        if let Some(value) = self.parent_thread_id.as_ref() {
-            headers.insert("x-codex-parent-thread-id".to_owned(), value.clone());
-        }
-        headers
-    }
-
     pub fn session_headers(&self) -> BTreeMap<String, String> {
         BTreeMap::from([
             ("session-id".to_owned(), self.session_id.clone()),
             ("thread-id".to_owned(), self.thread_id.clone()),
         ])
     }
-
-    pub fn turn_metadata_json(&self) -> String {
-        let mut value = serde_json::Map::from_iter([
-            (
-                "installation_id".to_owned(),
-                serde_json::Value::String(self.installation_id.clone()),
-            ),
-            (
-                "session_id".to_owned(),
-                serde_json::Value::String(self.session_id.clone()),
-            ),
-            (
-                "thread_id".to_owned(),
-                serde_json::Value::String(self.thread_id.clone()),
-            ),
-            (
-                "turn_id".to_owned(),
-                serde_json::Value::String(self.turn_id.clone()),
-            ),
-            (
-                "window_id".to_owned(),
-                serde_json::Value::String(self.window_id.clone()),
-            ),
-        ]);
-        for (name, value_to_insert) in [
-            ("parent_thread_id", self.parent_thread_id.as_ref()),
-            ("subagent_kind", self.subagent_kind.as_ref()),
-            ("request_kind", self.request_kind.as_ref()),
-        ] {
-            if let Some(value_to_insert) = value_to_insert {
-                value.insert(
-                    name.to_owned(),
-                    serde_json::Value::String(value_to_insert.clone()),
-                );
-            }
-        }
-        if let Some(value_to_insert) = self.turn_started_at_unix_ms {
-            value.insert(
-                "turn_started_at_unix_ms".to_owned(),
-                serde_json::Value::from(value_to_insert),
-            );
-        }
-        for (key, field_value) in &self.extra {
-            if !key.trim().is_empty()
-                && !field_value.trim().is_empty()
-                && !reserved_responses_metadata_key(key)
-            {
-                value.insert(key.clone(), serde_json::Value::String(field_value.clone()));
-            }
-        }
-        match serde_json::to_string(&value) {
-            Ok(value) => value,
-            Err(error) => {
-                tracing::error!(
-                    diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
-                        "serialize Responses request metadata",
-                        &error,
-                    ),
-                    "Responses request metadata could not be encoded"
-                );
-                // All fields above are JSON-native strings/integers, so this
-                // is an invariant fallback rather than a recoverable data
-                // conversion. Keep the wire type valid while preserving the
-                // failure in the operator channel.
-                "{}".to_owned()
-            }
-        }
-    }
-}
-
-fn reserved_responses_metadata_key(key: &str) -> bool {
-    matches!(
-        key,
-        "installation_id"
-            | "x-codex-installation-id"
-            | "session_id"
-            | "session-id"
-            | "thread_id"
-            | "thread-id"
-            | "turn_id"
-            | "window_id"
-            | "x-codex-window-id"
-            | "x-codex-turn-metadata"
-            | "x-codex-parent-thread-id"
-            | "x-openai-subagent"
-            | "request_kind"
-            | "turn_started_at_unix_ms"
-            | "parent_thread_id"
-            | "subagent_kind"
-    )
 }
 
 /// Opaque provider-native compacted output, persisted separately from messages.

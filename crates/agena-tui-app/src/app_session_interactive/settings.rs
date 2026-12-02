@@ -198,20 +198,11 @@ impl App {
             &self.application,
             &sources,
         ));
-        let mut runtime_session_items = vec![SettingsStudioItem::new(
-            ui_text::t(&self.i18n, "settings-client-versions-entry-label"),
-            ui_text::t(&self.i18n, "settings-client-versions-entry-value"),
-            self.i18n.text_args(
-                "settings-client-versions-entry-detail",
-                &agena_tui::fl_args!("user_agent" => agena_domain::AGENA_USER_AGENT),
-            ),
-            SettingsPickerAction::OpenProviderClientVersions,
-        )];
-        runtime_session_items.extend(settings_studio_field_items(
+        let mut runtime_session_items = settings_studio_field_items(
             &self.i18n,
             &sources,
             SettingsStudioSectionId::RuntimeSession,
-        ));
+        );
         if let Some(session_id) = self.current_or_selected_session_id() {
             let profile = self
                 .transcript
@@ -387,64 +378,6 @@ impl App {
 
     pub(crate) fn refresh_settings_studio_overlay(&mut self, dialog: &mut SettingsStudioOverlay) {
         match self.rebuild_settings_studio_overlay(dialog) {
-            Ok(updated) => *dialog = updated,
-            Err(error) => self.flash_error(error),
-        }
-    }
-
-    pub(crate) fn build_client_versions_studio_overlay(&self) -> UiResult<SettingsStudioOverlay> {
-        let sources = crate::app_backend::config::config_json_sources(&self.application)
-            .map_err(crate::UiFailure::internal)?;
-        let items = settings_studio_field_items(
-            &self.i18n,
-            &sources,
-            SettingsStudioSectionId::ProviderClientVersions,
-        );
-        let sections = vec![SettingsStudioSection {
-            id: SettingsStudioSectionId::ProviderClientVersions,
-            label: self.i18n.text_args(
-                "settings-client-versions-section-label",
-                &agena_tui::fl_args!("user_agent" => agena_domain::AGENA_USER_AGENT),
-            ),
-            summary: self.i18n.text_args(
-                "settings-client-versions-section-summary",
-                &agena_tui::fl_args!("user_agent" => agena_domain::AGENA_USER_AGENT),
-            ),
-            description: ui_text::t(&self.i18n, "settings-client-versions-section-description"),
-            items,
-        }];
-        Ok(SettingsStudioOverlay {
-            title: ui_text::t(&self.i18n, "overlay-client-versions-title"),
-            state: SettingsStudioPresentation::new(sections, 0, 0, SettingsStudioFocus::Items),
-        })
-    }
-
-    pub(crate) fn rebuild_client_versions_studio_overlay(
-        &self,
-        dialog: &SettingsStudioOverlay,
-    ) -> UiResult<SettingsStudioOverlay> {
-        let mut rebuilt = self.build_client_versions_studio_overlay()?;
-        rebuilt.state.set_indices(
-            dialog.state.selected_section_index(),
-            dialog.state.selected_item_index(),
-        );
-        rebuilt.state.set_focus(dialog.state.focus());
-        rebuilt.state.restore_view(&dialog.state);
-        Ok(rebuilt)
-    }
-
-    pub(crate) fn open_client_versions_studio(&mut self) {
-        match self.build_client_versions_studio_overlay() {
-            Ok(dialog) => self.current_route = Route::ClientVersionsStudio(dialog),
-            Err(error) => self.flash_error(error),
-        }
-    }
-
-    pub(crate) fn refresh_client_versions_studio_overlay(
-        &mut self,
-        dialog: &mut SettingsStudioOverlay,
-    ) {
-        match self.rebuild_client_versions_studio_overlay(dialog) {
             Ok(updated) => *dialog = updated,
             Err(error) => self.flash_error(error),
         }

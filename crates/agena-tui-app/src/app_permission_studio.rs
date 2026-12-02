@@ -475,11 +475,6 @@ impl App {
                 self.open_model_catalog_studio();
                 false
             }
-            SettingsPickerAction::OpenProviderClientVersions => {
-                self.route_stack.push(Route::SettingsStudio(dialog.clone()));
-                self.open_client_versions_studio();
-                false
-            }
             SettingsPickerAction::OpenGlobalPermissionWorkbench => {
                 self.route_stack.push(Route::SettingsStudio(dialog.clone()));
                 self.open_global_permission_studio();
@@ -542,10 +537,6 @@ impl App {
                 .rebuild_settings_studio_overlay(&dialog)
                 .map(Route::SettingsStudio)
                 .unwrap_or(Route::SettingsStudio(dialog)),
-            Route::ClientVersionsStudio(dialog) => self
-                .rebuild_client_versions_studio_overlay(&dialog)
-                .map(Route::ClientVersionsStudio)
-                .unwrap_or(Route::ClientVersionsStudio(dialog)),
             // Nested rule editors and other routes keep this exact permission
             // snapshot, including pending form input and the selected section.
             Route::PermissionStudio(dialog) => Route::PermissionStudio(dialog),

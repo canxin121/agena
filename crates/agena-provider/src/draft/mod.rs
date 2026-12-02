@@ -6,7 +6,7 @@ mod draft_auth_data;
 mod draft_config;
 mod draft_validation;
 pub use draft_auth_data::*;
-pub use draft_config::{ProviderConfigDraft, ProviderDraftAdapterIdentityEdit};
+pub use draft_config::{ProviderConfigDraft, ProviderDraftUserAgentEdit};
 
 pub fn credential_issuer_label(issuer: CredentialIssuer) -> &'static str {
     match issuer {

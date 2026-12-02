@@ -3,15 +3,6 @@
 use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 
 use agena_plugin_sdk::CommandTarget;
-use agena_provider::{
-    CredentialIssuer, OpenAiResponsesBackendConfig, ProviderClientIdentityProfile,
-    ProviderClientVersions,
-};
-use agena_runtime_config::ConfigEnvironment;
-use agena_runtime_provider::{
-    ProviderClientVersionFamilies, ProviderClientVersionUpdates,
-    fetch_latest_provider_client_versions_for,
-};
 use agena_storage::MemoryStore;
 use tokio_util::sync::CancellationToken;
 
@@ -39,128 +30,21 @@ use auth::*;
 mod provider_catalog;
 use provider_catalog::*;
 
-const PROVIDER_CLIENT_VERSION_REFRESH_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
-
 type BoxedRuntimeTaskFuture = std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<RuntimeBackgroundTaskOutcome, AppError>> + Send>,
 >;
 type BoxedRuntimeTaskFactory = Box<dyn FnOnce(CancellationToken) -> BoxedRuntimeTaskFuture + Send>;
-const PROVIDER_CLIENT_VERSION_SETTINGS_POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
-const PROVIDER_CLIENT_VERSION_RETRY_BASE: Duration = Duration::from_secs(5 * 60);
-const PROVIDER_CLIENT_VERSION_RETRY_MAX: Duration = Duration::from_secs(6 * 60 * 60);
 const MODEL_CATALOG_REFRESH_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 
-fn provider_client_version_retry_delay(failures: u32) -> Duration {
-    let exponent = failures.saturating_sub(1).min(7);
-    PROVIDER_CLIENT_VERSION_RETRY_BASE
-        .saturating_mul(1_u32 << exponent)
-        .min(PROVIDER_CLIENT_VERSION_RETRY_MAX)
-}
-
-fn provider_client_version_wait_duration(enabled: bool, until_refresh: Duration) -> Duration {
-    if enabled {
-        until_refresh.min(PROVIDER_CLIENT_VERSION_SETTINGS_POLL_INTERVAL)
-    } else {
-        PROVIDER_CLIENT_VERSION_SETTINGS_POLL_INTERVAL
-    }
-}
-
-fn provider_client_versions_file_opted_in(settings: &serde_json::Value) -> bool {
-    settings
-        .get("auto_update")
-        .and_then(serde_json::Value::as_bool)
-        == Some(true)
-}
-
-pub(super) fn active_provider_client_version_families<'a>(
-    providers: impl IntoIterator<Item = &'a ResolvedProviderConfig>,
-) -> ProviderClientVersionFamilies {
-    use ProviderClientIdentityProfile::{ClaudeCode, Codex, GeminiCli};
-
-    let mut families = ProviderClientVersionFamilies::default();
-    for provider in providers.into_iter().filter(|provider| provider.enabled) {
-        families.codex |= matches!(
-            &provider.auth,
-            ProviderAuthConfig::Credential(config) if config.issuer() == CredentialIssuer::OpenaiChatgpt
-        );
-        for adapter in provider.adapters.values().filter(|adapter| adapter.enabled) {
-            match &adapter.definition {
-                ProviderAdapterDefinition::OpenAiResponses(config) => {
-                    families.codex |= config.options.backend
-                        == OpenAiResponsesBackendConfig::ChatgptCodex
-                        || config.client_identity == Some(Codex);
-                }
-                ProviderAdapterDefinition::OpenAiChatCompletions(config) => {
-                    families.codex |= config.client_identity == Some(Codex);
-                    families.gemini |= config.client_identity == Some(GeminiCli);
-                }
-                ProviderAdapterDefinition::Anthropic(config) => {
-                    families.claude |= config.client_identity == Some(ClaudeCode);
-                }
-                ProviderAdapterDefinition::Gemini(config) => {
-                    families.gemini |= config.client_identity == Some(GeminiCli);
-                }
-                _ => {}
-            }
-        }
-    }
-    families
-}
-
-fn unpinned_provider_client_version_families(
-    active: ProviderClientVersionFamilies,
-    env: &dyn ConfigEnvironment,
-) -> ProviderClientVersionFamilies {
-    let pinned = |key| env.var(key).is_some_and(|value| !value.trim().is_empty());
-    ProviderClientVersionFamilies {
-        codex: active.codex && !pinned("AGENA_CODEX_CLIENT_VERSION"),
-        claude: active.claude && !pinned("AGENA_CLAUDE_CLIENT_VERSION"),
-        gemini: active.gemini && !pinned("AGENA_GEMINI_CLIENT_VERSION"),
-    }
-}
-
-fn changed_provider_client_versions(
-    current: &ProviderClientVersions,
-    latest: ProviderClientVersionUpdates,
-) -> serde_json::Map<String, serde_json::Value> {
-    [
-        ("codex", &current.codex, latest.codex),
-        ("claude", &current.claude, latest.claude),
-        ("gemini", &current.gemini, latest.gemini),
-    ]
-    .into_iter()
-    .filter_map(|(key, current, latest)| {
-        latest
-            .filter(|version| version != current)
-            .map(|version| (key.to_owned(), serde_json::Value::String(version)))
-    })
-    .collect()
-}
-
 #[cfg(test)]
-mod provider_client_version_tests {
+mod provider_studio_discovery_tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn background_refresh_requires_an_explicit_opt_in_in_the_current_global_file() {
-        assert!(provider_client_versions_file_opted_in(
-            &json!({"auto_update": true})
-        ));
-        for settings in [
-            serde_json::Value::Null,
-            json!({"codex": "1.0.0"}),
-            json!({"auto_update": false}),
-            json!({"auto_update": "true"}),
-        ] {
-            assert!(!provider_client_versions_file_opted_in(&settings));
-        }
-    }
-
     #[tokio::test]
-    async fn global_provider_settings_drive_refresh_and_studio_discovery() {
+    async fn studio_uses_global_user_agent_and_headers_for_draft_discovery() {
         use agena_provider::ProviderCatalog;
-        use agena_provider::draft::{ProviderConfigDraft, ProviderDraftAdapterIdentityEdit};
+        use agena_provider::draft::{ProviderConfigDraft, ProviderDraftUserAgentEdit};
 
         const CASE_DIR: &str = "AGENA_GLOBAL_PROVIDER_SETTINGS_TEST_DIR";
         // Snapshot composition uses process-wide storage. Run against a private instance and loopback peer.
@@ -173,7 +57,7 @@ mod provider_client_version_tests {
                     "--exact",
                     concat!(
                         module_path!(),
-                        "::global_provider_settings_drive_refresh_and_studio_discovery"
+                        "::studio_uses_global_user_agent_and_headers_for_draft_discovery"
                     )
                     .trim_start_matches("agena_runtime::"),
                     "--nocapture",
@@ -216,7 +100,6 @@ mod provider_client_version_tests {
         let config_path = directory.join("agena.json");
         let workspace_config_path = workspace.join(".agena/agena.json");
         let mut global = json!({
-            "runtime": {"providers": {"client_versions": {"auto_update": true}}},
             "plugins": {"list": {}},
             "providers": {"relay": {
                 "auth": {
@@ -224,8 +107,8 @@ mod provider_client_version_tests {
                     "api_key": {"kind": "inline", "value": "loopback-only-key"},
                 },
                 "adapters": {"openai_responses": {
-                    "enabled": true, "client_identity": "codex", "user_agent": "global-agent/1",
-                    "extra_headers": {"X-Listing-Route": "global"},
+                    "enabled": true, "user_agent": "global-agent/1",
+                    "extra_headers": {"X-Listing-Route": "global", "User-Agent": "global-header/1"},
                 }},
             }},
         });
@@ -233,10 +116,9 @@ mod provider_client_version_tests {
             global["plugins"]["list"][id] =
                 json!({"enabled": false, "package": {"kind": "static"}});
         }
-        let mut project = json!({
-            "runtime": {"providers": {"client_versions": {"auto_update": false}}},
+        let project = json!({
             "providers": {"relay": {"adapters": {"openai_responses": {
-                "client_identity": "agena", "user_agent": "workspace-agent/1",
+                "user_agent": "workspace-agent/1",
                 "extra_headers": {"X-Listing-Route": "workspace"},
             }}}},
         });
@@ -259,49 +141,39 @@ mod provider_client_version_tests {
         .await
         .unwrap();
         let snapshot = runtime.current_snapshot();
-        assert!(snapshot.provider_client_versions_auto_update());
         let ProviderAdapterDefinition::OpenAiResponses(workspace_adapter) =
             &snapshot.provider_configs()["relay"].adapters["openai_responses"].definition
         else {
             panic!("expected the workspace Responses adapter")
         };
         assert_eq!(
-            workspace_adapter.client_identity,
-            Some(ProviderClientIdentityProfile::Agena)
+            workspace_adapter.user_agent.as_deref(),
+            Some("workspace-agent/1")
         );
 
         let editor = runtime
             .configured_editor(&agena_domain::ProviderId::new("relay"))
             .unwrap();
-        let identity = &editor.adapter_identities["openai_responses"];
-        assert_eq!(
-            identity.client_identity,
-            Some(ProviderClientIdentityProfile::Codex)
-        );
-        assert_eq!(identity.user_agent.as_deref(), Some("global-agent/1"));
+        let configured = &editor.adapter_user_agents["openai_responses"];
+        assert_eq!(configured.user_agent.as_deref(), Some("global-agent/1"));
+        assert!(configured.has_extra_user_agent_header);
         let mut draft = ProviderConfigDraft::from_configured_editor(editor);
         draft.provider_id = "renamed-relay".to_owned();
         let adapter_ids = ["openai_responses".to_owned()];
         for (edit, expected_user_agent) in [
             (None, "global-agent/1".to_owned()),
             (
-                Some(ProviderDraftAdapterIdentityEdit::Custom {
+                Some(ProviderDraftUserAgentEdit::Custom {
                     user_agent: "  staged-agent/2 ".to_owned(),
                 }),
                 "staged-agent/2".to_owned(),
             ),
             (
-                Some(ProviderDraftAdapterIdentityEdit::Preset {
-                    profile: ProviderClientIdentityProfile::Codex,
-                }),
-                snapshot.client_identity().codex_user_agent(),
-            ),
-            (
-                Some(ProviderDraftAdapterIdentityEdit::Default),
-                snapshot.client_identity().agena_user_agent(),
+                Some(ProviderDraftUserAgentEdit::Default),
+                "global-header/1".to_owned(),
             ),
         ] {
-            draft.adapter_identities = edit
+            draft.adapter_user_agents = edit
                 .map(|edit| (adapter_ids[0].clone(), edit))
                 .into_iter()
                 .collect();
@@ -315,118 +187,8 @@ mod provider_client_version_tests {
             assert_eq!(headers["x-listing-route"], "global");
         }
 
-        global["runtime"]["providers"]["client_versions"]
-            .as_object_mut()
-            .unwrap()
-            .remove("auto_update");
-        project["runtime"]["providers"]["client_versions"]["auto_update"] = json!(true);
-        std::fs::write(config_path, global.to_string()).unwrap();
-        std::fs::write(workspace_config_path, project.to_string()).unwrap();
-        runtime.reload().await.unwrap();
-        assert!(
-            !runtime
-                .current_snapshot()
-                .provider_client_versions_auto_update()
-        );
         runtime.shutdown_and_wait().await.unwrap();
         server.abort();
-    }
-
-    struct PinnedEnvironment;
-
-    impl ConfigEnvironment for PinnedEnvironment {
-        fn var(&self, key: &str) -> Option<String> {
-            match key {
-                "AGENA_CODEX_CLIENT_VERSION" => Some("1.2.3".into()),
-                "AGENA_CLAUDE_CLIENT_VERSION" => Some(" ".into()),
-                _ => None,
-            }
-        }
-
-        fn vars(&self) -> Vec<(String, String)> {
-            vec![
-                ("AGENA_CODEX_CLIENT_VERSION".into(), "1.2.3".into()),
-                ("AGENA_CLAUDE_CLIENT_VERSION".into(), " ".into()),
-            ]
-        }
-    }
-
-    #[test]
-    fn background_refresh_selects_active_unpinned_families_from_both_configs() {
-        let resolve = |providers| {
-            serde_json::from_value::<agena_runtime_config::RawConfig>(
-                json!({"providers": providers}),
-            )
-            .unwrap()
-            .resolve()
-            .unwrap()
-            .providers
-        };
-        let mut workspace = resolve(json!({
-            "claude": {
-                "enabled": false,
-                "auth": {"mode": "api", "subtype": "custom", "base_url": "https://anthropic.example.test"},
-                "adapters": {"anthropic": {"enabled": true, "client_identity": "claude_code"}}
-            },
-            "google": {
-                "auth": {"mode": "api", "subtype": "custom", "base_url": "https://google.example.test"},
-                "adapters": {
-                    "gemini": {"enabled": true},
-                    "openai_chat_completions": {"enabled": false, "capability_family": "gemini", "client_identity": "gemini_cli"}
-                }
-            }
-        }));
-        let global = resolve(json!({
-            "chatgpt": {
-                "auth": {"mode": "credential", "issuer": "openai_chatgpt"},
-                "adapters": {"openai_responses": {"enabled": true, "backend": "chatgpt_codex"}}
-            }
-        }));
-        assert_eq!(
-            active_provider_client_version_families(workspace.values().chain(global.values())),
-            ProviderClientVersionFamilies {
-                codex: true,
-                ..Default::default()
-            },
-        );
-
-        workspace.get_mut("claude").unwrap().enabled = true;
-        workspace
-            .get_mut("google")
-            .unwrap()
-            .adapters
-            .get_mut("openai_chat_completions")
-            .unwrap()
-            .enabled = true;
-        let families =
-            active_provider_client_version_families(workspace.values().chain(global.values()));
-        assert_eq!(
-            unpinned_provider_client_version_families(families, &PinnedEnvironment),
-            ProviderClientVersionFamilies {
-                codex: false,
-                claude: true,
-                gemini: true
-            },
-        );
-    }
-
-    #[test]
-    fn background_refresh_patches_only_changed_fetched_versions() {
-        let current = ProviderClientVersions {
-            codex: "1.0.0".into(),
-            claude: "2.0.0".into(),
-            gemini: "3.0.0".into(),
-        };
-        let latest = ProviderClientVersionUpdates {
-            codex: None,
-            claude: Some(current.claude.clone()),
-            gemini: Some("3.1.0".into()),
-        };
-        let changes = changed_provider_client_versions(&current, latest);
-        assert_eq!(
-            serde_json::Value::Object(changes),
-            json!({"gemini": "3.1.0"})
-        );
     }
 }
 
@@ -1342,7 +1104,7 @@ impl agena_runtime::RuntimeAuthenticationService for AgenaRuntime {
                 "{provider_id} does not support api key login"
             )));
         }
-        auth_manager_for_runtime(self)
+        auth_manager()
             .set_api_key(provider_id, api_key)
             .map_err(auth_internal)
     }
@@ -1355,7 +1117,7 @@ impl agena_runtime::RuntimeAuthenticationService for AgenaRuntime {
     ) -> Result<agena_runtime::RuntimeAuthBrowserStart, agena_runtime::RuntimeAuthenticationError>
     {
         let target = auth_oauth_target(self, provider_id, AuthOAuthPurpose::BrowserLogin)?;
-        let manager = auth_manager_for_runtime(self);
+        let manager = auth_manager();
         match (kind, target) {
             (
                 agena_runtime::RuntimeAuthLoginKind::OpenaiChatgpt,
@@ -1414,7 +1176,7 @@ impl agena_runtime::RuntimeAuthenticationService for AgenaRuntime {
         redirect_uri: String,
     ) -> Result<(), agena_runtime::RuntimeAuthenticationError> {
         let target = auth_oauth_target(self, provider_id, AuthOAuthPurpose::BrowserLogin)?;
-        let manager = auth_manager_for_runtime(self);
+        let manager = auth_manager();
         match (kind, target) {
             (
                 agena_runtime::RuntimeAuthLoginKind::OpenaiChatgpt,
@@ -1447,7 +1209,7 @@ impl agena_runtime::RuntimeAuthenticationService for AgenaRuntime {
     ) -> Result<agena_runtime::RuntimeAuthDeviceStart, agena_runtime::RuntimeAuthenticationError>
     {
         let target = auth_device_target(self, provider_id)?;
-        let manager = auth_manager_for_runtime(self);
+        let manager = auth_manager();
         let start = match (kind, target) {
             (
                 agena_runtime::RuntimeAuthLoginKind::OpenaiChatgpt,
@@ -1487,7 +1249,7 @@ impl agena_runtime::RuntimeAuthenticationService for AgenaRuntime {
         enterprise_domain: Option<String>,
     ) -> Result<bool, agena_runtime::RuntimeAuthenticationError> {
         let target = auth_device_target(self, provider_id)?;
-        let manager = auth_manager_for_runtime(self);
+        let manager = auth_manager();
         match (kind, target) {
             (
                 agena_runtime::RuntimeAuthLoginKind::OpenaiChatgpt,
@@ -1521,9 +1283,7 @@ impl agena_runtime::RuntimeAuthenticationService for AgenaRuntime {
         provider_id: &str,
     ) -> Result<(), agena_runtime::RuntimeAuthenticationError> {
         auth_resolved_provider(self, provider_id)?;
-        auth_manager_for_runtime(self)
-            .remove(provider_id)
-            .map_err(auth_internal)
+        auth_manager().remove(provider_id).map_err(auth_internal)
     }
 
     async fn refresh_auth_provider(
@@ -1531,7 +1291,7 @@ impl agena_runtime::RuntimeAuthenticationService for AgenaRuntime {
         provider_id: &str,
     ) -> Result<(), agena_runtime::RuntimeAuthenticationError> {
         let target = auth_oauth_target(self, provider_id, AuthOAuthPurpose::CredentialRefresh)?;
-        let manager = auth_manager_for_runtime(self);
+        let manager = auth_manager();
         match target {
             crate::config::ProviderOAuthTarget::OpenAi => manager
                 .refresh_openai_login(provider_id)
@@ -1587,9 +1347,7 @@ impl agena_runtime::RuntimeDraftAuthenticationService for AgenaRuntime {
     {
         match kind {
             agena_runtime::RuntimeDraftAuthKind::OpenaiChatgpt => {
-                let user_agent = self.current_snapshot().client_identity().codex_user_agent();
                 agena_runtime::finish_openai_draft_auth_browser(
-                    user_agent.as_str(),
                     code.as_str(),
                     pkce_verifier.as_str(),
                     redirect_uri.as_str(),
@@ -1621,8 +1379,7 @@ impl agena_runtime::RuntimeDraftAuthenticationService for AgenaRuntime {
     {
         match kind {
             agena_runtime::RuntimeDraftAuthKind::OpenaiChatgpt => {
-                let user_agent = self.current_snapshot().client_identity().codex_user_agent();
-                agena_runtime::start_openai_draft_auth_device(user_agent.as_str()).await
+                agena_runtime::start_openai_draft_auth_device().await
             }
             agena_runtime::RuntimeDraftAuthKind::GithubCopilot => {
                 agena_runtime::start_copilot_draft_auth_device(
@@ -1648,9 +1405,7 @@ impl agena_runtime::RuntimeDraftAuthenticationService for AgenaRuntime {
     > {
         match kind {
             agena_runtime::RuntimeDraftAuthKind::OpenaiChatgpt => {
-                let user_agent = self.current_snapshot().client_identity().codex_user_agent();
                 agena_runtime::poll_openai_draft_auth_device(
-                    user_agent.as_str(),
                     device_code.as_str(),
                     user_code.as_deref().unwrap_or_default(),
                 )
@@ -2047,15 +1802,6 @@ impl agena_runtime::RuntimeControlService for AgenaRuntime {
             })
     }
 
-    async fn fetch_provider_client_versions(
-        &self,
-    ) -> Result<agena_provider::ProviderClientVersions, agena_runtime::RuntimeControlServiceError>
-    {
-        agena_runtime::fetch_latest_provider_client_versions()
-            .await
-            .map_err(|error| agena_runtime::RuntimeControlServiceError::from_error(&error))
-    }
-
     fn runtime_metrics(&self) -> agena_runtime::RuntimeMetricsSnapshot {
         agena_runtime::runtime_metrics_snapshot()
     }
@@ -2310,7 +2056,6 @@ impl AgenaRuntime {
             Some(&catalog),
             client,
             &crate::config::ProcessEnvironment,
-            snapshot.client_identity(),
         )
         .await;
         Ok(agena_provider::ProviderAdapterModelsListing {
@@ -3088,7 +2833,6 @@ impl AgenaRuntime {
     fn spawn_background_tasks(&self) {
         let janitor_runtime = self.clone();
         let reload_runtime = self.clone();
-        let client_versions_runtime = self.clone();
         let model_catalog_runtime = self.clone();
         agena_runtime::spawn_runtime_maintenance_loops(
             self.inner.control_state.task_control(),
@@ -3130,61 +2874,6 @@ impl AgenaRuntime {
             },
             async move { reload::run(reload_runtime).await },
             async move {
-                let control = client_versions_runtime.task_control_handle();
-                let mut next_refresh_at = tokio::time::Instant::now();
-                let mut failures = 0_u32;
-                loop {
-                    let enabled = client_versions_runtime
-                        .current_snapshot()
-                        .provider_client_versions_auto_update();
-                    if !enabled {
-                        failures = 0;
-                        // Config reloads do not own this long-lived maintenance
-                        // task, so poll briefly while disabled. Re-enabling the
-                        // setting can then take effect without waiting a day.
-                        next_refresh_at = tokio::time::Instant::now();
-                    }
-
-                    let remaining =
-                        next_refresh_at.saturating_duration_since(tokio::time::Instant::now());
-                    let wait = provider_client_version_wait_duration(enabled, remaining);
-                    if !wait.is_zero() {
-                        tokio::select! {
-                            biased;
-                            _ = control.cancelled() => break,
-                            _ = tokio::time::sleep(wait) => {}
-                        }
-                        continue;
-                    }
-                    match client_versions_runtime
-                        .refresh_provider_client_versions_if_enabled()
-                        .await
-                    {
-                        Ok(true) => {
-                            failures = 0;
-                            next_refresh_at = tokio::time::Instant::now()
-                                + PROVIDER_CLIENT_VERSION_REFRESH_INTERVAL;
-                        }
-                        Ok(false) => {
-                            // The file settings can disable auto-update before
-                            // the active runtime snapshot has reloaded.
-                            failures = 0;
-                            next_refresh_at = tokio::time::Instant::now()
-                                + PROVIDER_CLIENT_VERSION_SETTINGS_POLL_INTERVAL;
-                        }
-                        Err(error) => {
-                            failures = failures.saturating_add(1);
-                            next_refresh_at = tokio::time::Instant::now()
-                                + provider_client_version_retry_delay(failures);
-                            tracing::warn!(
-                                error = %error,
-                                "automatic provider client-version refresh failed"
-                            );
-                        }
-                    }
-                }
-            },
-            async move {
                 let control = model_catalog_runtime.task_control_handle();
                 loop {
                     tokio::select! {
@@ -3222,77 +2911,6 @@ impl AgenaRuntime {
                 "failed to start the initial background model catalog refresh"
             );
         }
-    }
-
-    async fn refresh_provider_client_versions_if_enabled(&self) -> Result<bool, AppError> {
-        if self.is_shutdown() {
-            return Ok(false);
-        }
-        let snapshot = self.current_snapshot();
-        if !snapshot.provider_client_versions_auto_update() {
-            return Ok(false);
-        }
-        let families = unpinned_provider_client_version_families(
-            snapshot.provider_client_version_families(),
-            &ProcessEnvironment,
-        );
-        if families.is_empty() {
-            return Ok(true);
-        }
-        let file_settings =
-            <Self as agena_runtime::RuntimeConfigSettingsService>::read_file_settings(
-                self,
-                agena_runtime::ConfigSettingsGetInput {
-                    target: agena_runtime::ConfigSettingsPathInput {
-                        path: Some("runtime.providers.client_versions".to_owned()),
-                    },
-                    source: agena_runtime::ConfigSettingsSource::File,
-                },
-            )
-            .map_err(|error| AppError::Internal(error.to_string()))?;
-        if !provider_client_versions_file_opted_in(&file_settings.value) {
-            return Ok(false);
-        }
-        let expected_revision = file_settings.revision;
-        let latest = fetch_latest_provider_client_versions_for(families)
-            .await
-            .map_err(|error| AppError::Internal(error.to_string()))?;
-        let current = self.current_snapshot();
-        if !current.provider_client_versions_auto_update()
-            || current.generation() != snapshot.generation()
-        {
-            return Ok(false);
-        }
-        let changes =
-            changed_provider_client_versions(&current.client_identity().versions(), latest);
-        if changes.is_empty() {
-            return Ok(true);
-        }
-
-        let response = <Self as agena_runtime::RuntimeConfigSettingsService>::patch_file_settings(
-            self,
-            agena_runtime::ConfigSettingsPatchInput {
-                target: agena_runtime::ConfigSettingsPathInput {
-                    path: Some("runtime.providers.client_versions".to_owned()),
-                },
-                changes: serde_json::Value::Object(changes),
-                options: agena_runtime::ConfigSettingsEditOptions {
-                    expected_revision,
-                    dry_run: false,
-                    validate: true,
-                    reload: true,
-                },
-            },
-        )
-        .map_err(|error| AppError::Internal(error.to_string()))?;
-        if response.reload_required {
-            self.reload().await?;
-        }
-        tracing::info!(
-            generation = self.current_snapshot().generation(),
-            "provider client identities refreshed from npm"
-        );
-        Ok(true)
     }
 
     fn apply_tracing_filter(&self, tracing: &agena_runtime::RuntimeTracingConfiguration) {

@@ -88,7 +88,6 @@ async fn discovery_follows_vendor_pages_and_preserves_all_routes_and_failures() 
             Default::default()
         },
         definition: ProviderAdapterDefinition::OpenAiResponses(HttpProviderAdapterConfig {
-            client_identity: None,
             user_agent: None,
             extra_headers: Default::default(),
             options: OpenAiResponsesProviderOptions {
@@ -134,7 +133,6 @@ async fn discovery_follows_vendor_pages_and_preserves_all_routes_and_failures() 
                     enabled: true,
                     model_discovery: Default::default(),
                     definition: ProviderAdapterDefinition::Anthropic(HttpProviderAdapterConfig {
-                        client_identity: None,
                         user_agent: None,
                         extra_headers: Default::default(),
                         options: AnthropicProviderOptions {
@@ -154,7 +152,6 @@ async fn discovery_follows_vendor_pages_and_preserves_all_routes_and_failures() 
                     enabled: true,
                     model_discovery: Default::default(),
                     definition: ProviderAdapterDefinition::Gemini(HttpProviderAdapterConfig {
-                        client_identity: None,
                         user_agent: None,
                         extra_headers: Default::default(),
                         options: GeminiProviderOptions {
@@ -189,7 +186,6 @@ async fn discovery_follows_vendor_pages_and_preserves_all_routes_and_failures() 
         None,
         &ProcessEnvironment,
         None,
-        &Default::default(),
     )
     .unwrap();
     // Catalog-only choices must not be reported as discovered account models.

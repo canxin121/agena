@@ -64,7 +64,7 @@ stdio、HTTP callback 和 cdylib 的驱动已经传输完整请求枚举。新�
 | 领域 | 共享能力 |
 |---|---|
 | `Settings` | effective/file 读取，global/workspace 分层读取与写入，批量 sources，entries 列举，resolved config，validate，set/patch/delete；保留 expected revision、dry run、validate、reload 选项 |
-| `Providers` | configured models/adapters、AWS profiles、Provider Studio draft、draft models、model draft、catalog template；保存或删除 provider/adapter/model、draft auth start/continue、client versions refresh |
+| `Providers` | configured models/adapters、AWS profiles、Provider Studio draft、draft models、model draft、catalog template；保存或删除 provider/adapter/model、draft auth start/continue |
 | `Auth` | provider 认证状态列表/详情，写 API key、删除或刷新凭证，browser start/finish、device start/poll |
 | `ModelCatalog` | 搜索、origin 筛选与分页、lookup、match；`ModelCatalogRefresh` 启动刷新 |
 | `Mcp` | 外部 MCP connection CRUD、enabled、bridge enabled、导入预览/导入、重连、测试、capabilities、resource、prompt、credential、OAuth start/complete/cancel/logout |
@@ -78,11 +78,9 @@ stdio、HTTP callback 和 cdylib 的驱动已经传输完整请求枚举。新�
 
 Provider/model 的一般发现使用顶层 Query；Provider Studio 和配置管理使用 Management。MCP connection 管理与下节的 MCP server listener 控制分别有独立契约。
 
-`GET /api/v1/provider-studio/draft` 的 `configured_adapter_identities` 按适配器 ID 提供当前配置与解析结果，包括可选的 `client_identity`、`user_agent`、`effective_client_identity`、`supported_client_identities` 和 `has_extra_user_agent_header`。保存请求通过 `draft.adapter_identities` 提交显式修改。每项为 `{"mode":"default"}`、`{"mode":"preset","profile":"codex"}` 或 `{"mode":"custom","user_agent":"example-app/1.0"}`。省略某个适配器的修改会保留其保存值。`POST /api/v1/provider-studio/save` 应用整份草稿的修改，`POST /api/v1/provider-studio/save-adapter` 应用目标适配器的修改。
+`GET /api/v1/provider-studio/draft` 的 `configured_adapter_user_agents` 按适配器 ID 提供已配置的可选 `user_agent`，以及表示 `extra_headers` 中是否含有 User-Agent 的 `has_extra_user_agent_header`。保存请求通过 `draft.adapter_user_agents` 提交修改。`{"mode":"default"}` 清除该适配器的 `user_agent`，`{"mode":"custom","user_agent":"example-app/1.0"}` 保存自定义值。省略某个适配器会保留其保存值。`POST /api/v1/provider-studio/save` 应用整份草稿的修改，`POST /api/v1/provider-studio/save-adapter` 应用目标适配器的修改。
 
-保存时的结构化验证错误提供 `validation.code`、`validation.field`、可选的 `validation.adapter_id` 和 `validation.message`。客户端身份相关的代码和字段分别为 `unsupported_adapter_identity`／`adapter_id`、`unsupported_client_identity`／`client_identity`、`invalid_user_agent`／`user_agent`。
-
-`POST /api/v1/providers/client-versions/refresh` 从 npm 获取兼容版本，将 `codex`、`claude`、`gemini` 保存到全局 `runtime.providers.client_versions`，重载运行时并返回三个版本。手动刷新可在 `auto_update: false` 的默认设置下使用。
+保存时的结构化验证错误提供 `validation.code`、`validation.field`、可选的 `validation.adapter_id` 和 `validation.message`。`unsupported_adapter_user_agent` 和 `invalid_user_agent` 的字段均为 `user_agent`，并携带适配器 ID。单独保存适配器时若草稿包含重命名，返回 `rename_requires_provider_save`，字段为 `provider_id`。
 
 `RuntimeMetrics` 共用运行时业务计数；HTTP 请求、延迟及 Prometheus 服务器观测仍由 HTTP 层提供。
 

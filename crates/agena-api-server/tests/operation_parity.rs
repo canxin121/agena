@@ -25,6 +25,37 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with_providers(json!({})).await
+    }
+
+    async fn isolated_provider_studio(test_name: &str, providers: Value) -> Option<Self> {
+        // Provider secrets use the process-wide storage root.
+        const CHILD: &str = "AGENA_PROVIDER_STUDIO_PARITY_CHILD";
+        if std::env::var(CHILD).as_deref() == Ok(test_name) {
+            return Some(Self::with_providers(providers).await);
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", test_name, "--nocapture"])
+            .env(CHILD, test_name)
+            .env("AGENA_DATA_DIR", directory.path().join("managed"))
+            .current_dir(directory.path())
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(std::time::Duration::from_secs(60), command.output())
+            .await
+            .expect("isolated Provider Studio test timed out")
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        None
+    }
+
+    async fn with_providers(providers: Value) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         std::fs::create_dir(root.join("workspace")).unwrap();
@@ -34,7 +65,8 @@ impl Fixture {
             .collect::<serde_json::Map<String, Value>>();
         std::fs::write(
             root.join("agena.json"),
-            serde_json::to_vec(&json!({"plugins": {"list": plugins}})).unwrap(),
+            serde_json::to_vec(&json!({"plugins": {"list": plugins}, "providers": providers}))
+                .unwrap(),
         )
         .unwrap();
         let (application, runtime) =
@@ -169,6 +201,135 @@ fn business(method: &str, params: Value) -> Value {
 
 fn extended_session(method: &str, params: Value) -> Value {
     json!({"method": "extended_session", "params": {"method": method, "params": params}})
+}
+
+#[tokio::test]
+async fn provider_studio_draft_model_listing_returns_structured_user_agent_validation() {
+    use agena_api::management::provider::ProviderStudioSaveValidationResponse;
+
+    let Some(fixture) = Fixture::isolated_provider_studio(
+        "provider_studio_draft_model_listing_returns_structured_user_agent_validation",
+        json!({}),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, draft) = fixture
+        .http(Method::GET, "/api/v1/provider-studio/draft", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{draft}");
+
+    for (auth_kind, adapter_id, user_agent, validation_code) in [
+        ("Api", "openai_responses", "client/é", "invalid_user_agent"),
+        (
+            "None",
+            "ollama",
+            "client/1.0",
+            "unsupported_adapter_user_agent",
+        ),
+    ] {
+        let mut draft = draft.clone();
+        draft["provider_id"] = json!("test-provider");
+        draft["auth_kind"] = json!(auth_kind);
+        draft["auth"]["base_url"] = json!("http://127.0.0.1:1");
+        draft["adapter_user_agents"] = json!({ (adapter_id): {
+            "mode": "custom",
+            "user_agent": user_agent,
+        } });
+        let (status, body) = fixture
+            .http(
+                Method::POST,
+                "/api/v1/provider-studio/draft/models",
+                Some(json!({ "draft": draft, "adapter_ids": [adapter_id] })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let response: ProviderStudioSaveValidationResponse = serde_json::from_value(body).unwrap();
+        assert_eq!(response.problem.code.as_str(), "request.invalid");
+        assert_eq!(response.validation.code, validation_code);
+        assert_eq!(response.validation.field, "user_agent");
+        assert_eq!(response.validation.adapter_id.as_deref(), Some(adapter_id));
+    }
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn provider_studio_saves_remove_legacy_client_identity_from_disk() {
+    let adapter_id = "openai_chat_completions";
+    let blank_adapter_id = "openai_responses";
+    let Some(fixture) = Fixture::isolated_provider_studio(
+        "provider_studio_saves_remove_legacy_client_identity_from_disk",
+        json!({
+            "legacy": {
+                "auth": {
+                    "mode": "api",
+                    "subtype": "custom",
+                    "base_url": "http://127.0.0.1:1",
+                    "api_key": {"kind": "inline", "value": "fixture-key"},
+                },
+                "adapters": {
+                    (adapter_id): {"enabled": true, "client_identity": "codex", "user_agent": "stored/1.0"},
+                    (blank_adapter_id): {"enabled": true, "client_identity": "codex", "user_agent": ""},
+                }
+            }
+        }),
+    )
+    .await
+    else {
+        return;
+    };
+    let config_path = fixture._directory.path().join("agena.json");
+    let on_disk = |adapter_id: &str| {
+        let config: Value = serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
+        config["providers"]["legacy"]["adapters"][adapter_id].clone()
+    };
+    assert_eq!(on_disk(adapter_id)["client_identity"], "codex");
+    assert_eq!(on_disk(blank_adapter_id)["client_identity"], "codex");
+
+    let (status, draft) = fixture
+        .http(
+            Method::GET,
+            "/api/v1/provider-studio/draft?provider_id=legacy",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{draft}");
+    assert!(draft.get("adapter_user_agents").is_none());
+
+    let (status, body) = fixture
+        .http(
+            Method::POST,
+            "/api/v1/provider-studio/save-adapter",
+            Some(json!({
+                "draft": draft,
+                "adapter_models": {
+                    "adapter_id": adapter_id,
+                    "enabled": true,
+                    "models": [{"provider_id": "legacy", "id": "fixture-model"}],
+                },
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let saved = on_disk(adapter_id);
+    assert!(saved.get("client_identity").is_none());
+    assert_eq!(saved["user_agent"], "stored/1.0");
+    assert!(saved["models"].get("fixture-model").is_some());
+    assert_eq!(on_disk(blank_adapter_id)["client_identity"], "codex");
+
+    let (status, body) = fixture
+        .http(
+            Method::POST,
+            "/api/v1/provider-studio/save",
+            Some(json!({ "draft": draft, "selected_adapter_ids": [adapter_id, blank_adapter_id] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let saved = on_disk(blank_adapter_id);
+    assert!(saved.get("client_identity").is_none());
+    assert_eq!(saved["user_agent"], "");
+    fixture.close().await;
 }
 
 #[tokio::test]

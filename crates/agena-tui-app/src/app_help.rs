@@ -128,9 +128,6 @@ impl App {
             Route::SettingsStudio(dialog) => {
                 self.help_for(HelpPreset::Settings, dialog.title.clone())
             }
-            Route::ClientVersionsStudio(dialog) => {
-                self.help_for(HelpPreset::Settings, dialog.title.clone())
-            }
             Route::PermissionStudio(dialog) => {
                 if let Some(editor) = dialog.editor.as_ref() {
                     self.help_for_editor(editor.title.clone(), editor.multiline)
@@ -253,7 +250,7 @@ impl App {
         }
         let mut help = self.help_for(HelpPreset::Provider, dialog.title.clone());
         help.tips
-            .push(self.i18n.text("context-help-tip-provider-client-identity"));
+            .push(self.i18n.text("context-help-tip-provider-user-agent"));
         help
     }
 

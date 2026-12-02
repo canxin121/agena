@@ -3,11 +3,11 @@ use std::{collections::HashMap, path::Path, sync::Arc};
 use agena_provider_bedrock_auth::{AwsCredentials as Credentials, static_credentials};
 use tokio::sync::Mutex;
 
-use crate::provider::{ManagedCredential, default_gitlab_feature_flags};
+use crate::provider::{ManagedCredential, default_gitlab_feature_flags, utils};
+use agena_domain::AGENA_USER_AGENT;
 use agena_provider::{
-    AuthRefreshStrategy, AuthSecretSelector, CLINE_API_BASE_URL, CredentialIssuer,
-    GitlabProviderConfig, OpenAiResponsesBackend, ProviderCapabilityFamilyConfig,
-    ProviderClientIdentityProfile, ProviderCredentialAuthConfig, ProviderProtocolPathsConfig,
+    AuthRefreshStrategy, AuthSecretSelector, CLINE_API_BASE_URL, GitlabProviderConfig,
+    ProviderCapabilityFamilyConfig, ProviderCredentialAuthConfig, ProviderProtocolPathsConfig,
 };
 
 use super::{
@@ -69,20 +69,6 @@ pub(crate) enum HttpAdapterKind {
     OpenAi,
     Anthropic,
     Gemini,
-}
-
-pub(crate) fn resolve_effective_client_identity(
-    auth: &ProviderAuthConfig,
-    backend: Option<OpenAiResponsesBackend>,
-    configured: Option<ProviderClientIdentityProfile>,
-) -> ProviderClientIdentityProfile {
-    if backend == Some(OpenAiResponsesBackend::ChatgptCodex)
-        || matches!(auth, ProviderAuthConfig::Credential(config) if config.issuer() == CredentialIssuer::OpenaiChatgpt)
-    {
-        ProviderClientIdentityProfile::Codex
-    } else {
-        configured.unwrap_or(ProviderClientIdentityProfile::Agena)
-    }
 }
 
 pub(crate) fn resolve_http_adapter_base_url(
@@ -743,31 +729,30 @@ pub(crate) fn auth_supports_selector(auth: &AuthData, selector: AuthSecretSelect
     }
 }
 
-pub(crate) fn http_adapter_extra_headers<T>(
+pub(crate) fn configured_http_adapter_headers<T>(
     adapter: &HttpProviderAdapterConfig<T>,
-    default_user_agent: Option<String>,
 ) -> HashMap<String, String> {
     let mut headers = to_hash_map(&adapter.extra_headers);
     if let Some(user_agent) = adapter.user_agent.as_deref().and_then(normalize_text) {
-        set_user_agent_header(&mut headers, user_agent);
-    } else if !has_user_agent_header(&headers)
-        && let Some(user_agent) = default_user_agent.as_deref().and_then(normalize_text)
-    {
-        set_user_agent_header(&mut headers, user_agent);
+        utils::insert_header_case_insensitive(
+            &mut headers,
+            reqwest::header::USER_AGENT.as_str(),
+            user_agent,
+        );
     }
     headers
 }
 
-pub(crate) fn has_user_agent_header(headers: &HashMap<String, String>) -> bool {
+pub(crate) fn http_adapter_extra_headers<T>(
+    adapter: &HttpProviderAdapterConfig<T>,
+) -> HashMap<String, String> {
+    let mut headers = configured_http_adapter_headers(adapter);
+    utils::ensure_header_case_insensitive(
+        &mut headers,
+        reqwest::header::USER_AGENT.as_str(),
+        || AGENA_USER_AGENT.to_owned(),
+    );
     headers
-        .keys()
-        .any(|key| key.eq_ignore_ascii_case(reqwest::header::USER_AGENT.as_str()))
-}
-
-pub(crate) fn set_user_agent_header(headers: &mut HashMap<String, String>, user_agent: String) {
-    let name = reqwest::header::USER_AGENT.as_str();
-    headers.retain(|key, _| !key.eq_ignore_ascii_case(name));
-    headers.insert(name.to_owned(), user_agent);
 }
 
 pub(crate) fn to_hash_map<K, V>(map: &std::collections::BTreeMap<K, V>) -> HashMap<K, V>

@@ -15,14 +15,14 @@
 pub(crate) mod catalog;
 pub(crate) mod save;
 
-pub use agena_provider::ProviderConfiguredAdapterIdentity;
+pub use agena_provider::ProviderConfiguredAdapterUserAgent;
 pub use agena_provider::draft::{
     GithubCopilotCredentialDraft, GitlabCredentialDraft, OpenAiChatgptCredentialDraft,
     ProviderBrowserAuthSessionDraft, ProviderConfigDraft, ProviderCredentialDraftBundle,
-    ProviderDeviceAuthSessionDraft, ProviderDraftAdapterIdentityEdit, ProviderDraftAdapterRule,
-    ProviderDraftAuthActionResult, ProviderDraftAuthDetails, ProviderDraftAuthError,
-    ProviderDraftAuthField, ProviderDraftAuthKind, ProviderDraftAuthMessage,
-    ProviderDraftInteractiveLoginKind, ProviderDraftSecretSourceKind, ProviderOAuthTokensDraft,
+    ProviderDeviceAuthSessionDraft, ProviderDraftAdapterRule, ProviderDraftAuthActionResult,
+    ProviderDraftAuthDetails, ProviderDraftAuthError, ProviderDraftAuthField,
+    ProviderDraftAuthKind, ProviderDraftAuthMessage, ProviderDraftInteractiveLoginKind,
+    ProviderDraftSecretSourceKind, ProviderDraftUserAgentEdit, ProviderOAuthTokensDraft,
     ProviderStudioSaveError, ProviderStudioSaveField, ProviderStudioSaveResult,
     ProviderStudioSaveValidationError, ProviderStudioValidationProblem,
 };

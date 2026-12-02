@@ -147,7 +147,7 @@ context-help-key-save = 編集した値全体を保存します。
 context-help-key-refresh = 現在のデータを更新します。
 context-help-key-provider-add-model = 選択したプロバイダーアダプターにモデルを追加します。
 context-help-key-provider-save-adapter = 選択したプロバイダーアダプターを保存します。
-context-help-tip-provider-client-identity = HTTP アダプターの行で Enter を押すと、クライアント ID を編集できます。
+context-help-tip-provider-user-agent = HTTP アダプターの行で Enter を押すと、User-Agent を編集できます。
 context-help-key-usage-period = 集計期間を切り替えます。
 context-help-key-usage-view = ダッシュボード表示を切り替えます。
 context-help-key-usage-provider = プロバイダーフィルターを切り替えます。
@@ -545,7 +545,7 @@ overlay-settings-section-ui-description = 持続的な言語、色、グラフ�
 
 overlay-settings-section-runtime-session-label = ランタイムとセッション
 
-overlay-settings-section-runtime-session-summary = プロバイダーのクライアントのアイデンティティとコンテクストのコンパクト化
+overlay-settings-section-runtime-session-summary = ランタイムの動作とセッション圧縮
 
 settings-permission-global-label = グローバル権限
 
@@ -756,31 +756,9 @@ settings-mcp-oauth-issuer-label = OAuth 発行者 URL
 
 settings-mcp-oauth-issuer-derived = MCP リソースの起源から得られる
 
-
-
-
-
-
-
-settings-field-runtime-client-versions-auto-update-label = 互換バージョンを自動更新
-settings-field-runtime-client-versions-auto-update-description = 使用中の CLI 互換プリセットの新しいバージョンを npm で定期的に確認します。既定ではオフです。
-settings-field-runtime-codex-version-label = Codex CLI のバージョン
-
-settings-field-runtime-claude-version-label = Claude Code のバージョン
-
-settings-field-runtime-gemini-version-label = Gemini CLI のバージョン
-
 settings-field-session-compaction-auto-label = 自動圧縮
 
 settings-field-session-compaction-reserved-tokens-label = 圧縮予約トークン
-
-settings-client-versions-entry-label = サードパーティー CLI 互換性
-
-settings-client-versions-entry-value = codex · claude · gemini
-
-settings-client-versions-section-label = 既定の ID：{ $user_agent }
-
-settings-client-versions-section-summary = 既定のクライアント ID：Agena（{ $user_agent }）
 
 settings-provider-workbench-label = プロバイダーリスト
 
@@ -976,7 +954,7 @@ overlay-provider-studio-title = プロバイダー Config
 
 overlay-provider-studio-header = プロバイダー Config
 
-overlay-provider-studio-footer = Tab パネル切替 · ↑/↓ 選択 · Space 切替 · Enter 項目・ID・モデルを編集 · Ctrl+D 削除 · Ctrl+R 更新 · Ctrl+N モデル追加 · Ctrl+A アダプター保存 · Ctrl+S プロバイダー保存 · Esc 閉じる
+overlay-provider-studio-footer = Tab パネル切替 · ↑/↓ 選択 · Space 切替 · Enter 項目・User-Agent・モデルを編集 · Ctrl+D 削除 · Ctrl+R 更新 · Ctrl+N モデル追加 · Ctrl+A アダプター保存 · Ctrl+S プロバイダー保存 · Esc 閉じる
 
 overlay-provider-studio-providers = プロバイダー
 
@@ -1374,7 +1352,7 @@ overlay-settings-section-plugins-description = プラグインを設定し、ツ
 overlay-settings-section-providers-description = プロバイダーとそのネットワーク動作を構成し、モデル カタログを検査します。
 overlay-settings-section-model-catalog-description = 解決されたモデル カタログを参照し、モデルのメタデータを検査し、ローカル キャッシュを更新します。
 overlay-settings-section-permissions-description = ファイル、ネットワーク、ツール、記憶した承認結果を一つのページで管理します。
-overlay-settings-section-runtime-session-description = 互換性のあるクライアントのバージョンと自動セッション圧縮動作を構成します。
+overlay-settings-section-runtime-session-description = セッションの自動圧縮など、ランタイムの動作を設定します。
 settings-permission-effective-detail = 読み取り専用 · グローバル、ワークスペース、セッションからマージされます。
 settings-permission-effective-read-only = 有効な権限は読み取り専用です。代わりにセッション、ワークスペース、またはグローバル ソースを編集してください。
 settings-field-permission-approval-model-description = 自動許可決定に使用されるモデルと思考/速度のバリアント。利用できない選択は「Ask」にフォールバックします
@@ -1393,13 +1371,8 @@ settings-mcp-anonymous-access-read-only-detail = 高リスクのオプトイン:
 settings-mcp-anonymous-access-inactive-detail = このポリシーは混合認証モードにのみ適用されます。認証を混合に切り替えて使用します。
 settings-mcp-public-url-detail = Agena にアクセスするアドレスを入力すると、MCP と OAuth のアドレスが自動設定されます。空欄ではローカルの待受アドレスを使用します。リモート接続には HTTPS が必要です。ループバックアドレスは HTTP も使用できます。
 settings-mcp-oauth-issuer-detail = パブリックのブラウザ向け認可サーバー発行者を設定します。 Agena 管理の OAuth には、パスのないオリジン (https://auth.example.com など) が必要です。 OAuth と MCP が同じドメインを使用する場合は、空のままにしてください。
-settings-field-runtime-codex-version-description = Codex CLI 互換プリセットで使う @openai/codex の正確なバージョン。
-settings-field-runtime-claude-version-description = Claude Code 互換プリセットで使う @anthropic-ai/claude-code の正確なバージョン。
-settings-field-runtime-gemini-version-description = Gemini CLI 互換プリセットで使う @google/gemini-cli の正確なバージョン。
 settings-field-session-compaction-auto-description = コンテキスト ウィンドウの制限に近づくとセッションを自動的に圧縮します。
 settings-field-session-compaction-reserved-tokens-description = いつ圧縮するかを決定するときにコンテキスト ウィンドウから予約されるトークン。計算されたデフォルトを使用する場合はクリアします。
-settings-client-versions-entry-detail = 既定のクライアント ID は Agena（{ $user_agent }）です。サードパーティー CLI のプリセットで使う npm のバージョンを管理します。
-settings-client-versions-section-description = サードパーティー CLI のプリセットで使う npm のバージョンです。個別に編集するか、Ctrl+R で 3 件とも npm から更新できます。
 settings-provider-workbench-detail = 認証、アダプター、モデルルーティング、または新しいプロバイダーを構成する前に、検索可能なプロバイダーのリストを開きます。
 settings-provider-new-detail = 新しいプロバイダーを作成し、ライブアダプターモデルをリストし、プロバイダーアダプター構成を編集します。モデルは別途選択してください。
 settings-model-catalog-open-detail = 解決されたモデル メタデータを検査し、ローカル モデル カタログ キャッシュを更新します。
@@ -1472,19 +1445,11 @@ provider-field-service-key-env = サービスキー環境
 provider-field-request-timeout = リクエストのタイムアウト (秒)
 provider-field-connect-timeout = 接続タイムアウト (秒)
 provider-field-adapter-id = アダプターID
-provider-field-client-identity = クライアント ID
 provider-field-user-agent = User-Agent
-provider-client-identity-row = ID：{ $identity }
-provider-client-identity-default = 既定（{ $profile }）
-provider-client-identity-custom = カスタム User-Agent
-provider-client-identity-custom-value = カスタム
-provider-client-identity-prompt = { $adapter } のクライアント ID を選択します。
-provider-client-identity-user-agent-prompt = { $adapter } のカスタム User-Agent を入力します。
-provider-client-identity-extra-header = extra_headers の User-Agent がプリセットより優先されます。
-provider-client-identity-agena = Agena
-provider-client-identity-codex = Codex CLI
-provider-client-identity-claude-code = Claude Code
-provider-client-identity-gemini-cli = Gemini CLI
+provider-user-agent-row = { provider-field-user-agent } { $user_agent }
+provider-user-agent-title = カスタム User-Agent
+provider-user-agent-prompt = 空欄にすると、{ $adapter } は { $user_agent } を使用します。
+provider-user-agent-extra-header-prompt = 空欄にすると、{ $adapter } は extra_headers の User-Agent を使用します。
 provider-field-model-id = モデルID
 provider-model-field-model-id = モデルID
 provider-model-field-enabled = 有効
@@ -1663,9 +1628,9 @@ flash-provider-delete-adapter = 構成済みアダプター { $provider }/{ $ada
 flash-provider-delete-model = 構成済みモデル { $provider }/{ $adapter }/{ $model } を削除しました。
 flash-provider-studio-adapter-delete-empty = 削除するアダプター設定が選択されていません。
 flash-provider-save-error-required-field = { $field } は必須です
-flash-provider-save-error-unsupported-adapter-identity = この認証方式では { $adapter } のクライアント ID を編集できません。
-flash-provider-save-error-unsupported-client-identity = { $adapter } で使えるクライアント ID プリセットを選択してください。
-flash-provider-save-error-invalid-user-agent = { $adapter } の User-Agent を空欄にせず、印字可能な ASCII 文字、スペース、タブで入力してください。
+flash-provider-save-error-unsupported-adapter-user-agent = 現在の認証方式では、{ $adapter } にカスタム User-Agent を設定できません。
+flash-provider-save-error-invalid-user-agent = { $adapter } の User-Agent には、印刷可能な ASCII 文字、スペース、タブのみを使用できます。
+flash-provider-save-error-rename-requires-provider-save = プロバイダー名を変更するには「プロバイダー保存」（Ctrl+S）を使います。
 flash-provider-save-error-auth-adapters = 現在の認証方式に対応するアダプターを選択してください。
 flash-provider-save-error-auth-base-url = 選択した認証情報の発行元のベース URL を入力してください。
 flash-provider-save-error-auth-service-key-env = 選択した認証情報の発行元のサービスキー用環境変数を入力してください。
@@ -1680,7 +1645,6 @@ flash-provider-save-error-adapter-object = プロバイダー アダプター `{
 flash-provider-save-error-model-object = プロバイダー モデルの構成は JSON オブジェクトである必要があります
 flash-provider-save-error-configured-adapter-object = 構成されたプロバイダーアダプター設定は JSON オブジェクトである必要があります
 flash-provider-save-error-configured-models-object = 構成されたプロバイダー アダプター モデルは JSON オブジェクトである必要があります
-flash-provider-client-versions-refreshed = CLI 互換バージョンを更新しました：Codex { $codex }、Claude { $claude }、Gemini { $gemini }
 terminal-diagnostics-title = 端末診断
 terminal-diagnostics-eyebrow = 互換性とプロトコルの証拠
 terminal-diagnostics-footer = ↑/↓ スクロール · c/y レポートのコピー · Esc 閉じる
@@ -2290,7 +2254,6 @@ overlay-choice-clear-permission-access-kind = パスアクセス種別の上書�
 overlay-choice-clear-permission-scope = ルールの範囲をワークスペースに戻します。
 overlay-choice-clear-permission-mode = ルールのモードを ask に戻します。
 overlay-choice-clear-permission-override-detail = {$field} の上書きを解除します。
-overlay-client-versions-title = サードパーティー CLI 互換性
 overlay-insert-content-title = コンテンツを挿入
 overlay-insert-content-prompt = 入力カーソル位置に挿入するコンテンツを選択
 overlay-resume-title = セッションを再開

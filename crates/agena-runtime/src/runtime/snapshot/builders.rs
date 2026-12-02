@@ -218,7 +218,6 @@ pub(super) async fn build_model_catalog_services(
         &PluginHost,
         Option<Arc<dyn agena_storage::ModelCatalogRepository>>,
     >,
-    client_identity: &crate::ProviderClientIdentity,
 ) -> Result<
     (
         Arc<ProviderRegistry>,
@@ -238,7 +237,6 @@ pub(super) async fn build_model_catalog_services(
             Some(config_path),
             plugins,
             None,
-            client_identity,
         )
         .await?,
     );
@@ -253,7 +251,6 @@ pub(super) async fn build_runtime_provider_registry(
     config_path: &Path,
     plugins: &PluginHost,
     catalog_snapshot: &agena_provider::ModelCatalogSnapshot,
-    client_identity: &crate::ProviderClientIdentity,
 ) -> Result<Arc<ProviderRegistry>, crate::AppError> {
     Ok(Arc::new(
         crate::config::build_provider_registry_from_inputs(
@@ -261,7 +258,6 @@ pub(super) async fn build_runtime_provider_registry(
             Some(config_path),
             plugins,
             Some(catalog_snapshot),
-            client_identity,
         )
         .await?,
     ))

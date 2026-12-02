@@ -53,7 +53,7 @@ impl Application {
         &self,
         draft: &ProviderConfigDraft,
         adapter_ids: &[String],
-    ) -> Result<agena_api::resource::ProviderAdapterModelsResponse, ApplicationError> {
+    ) -> Result<agena_api::resource::ProviderAdapterModelsResponse, ProviderStudioSaveError> {
         save::list_draft_provider_adapter_models(self, draft, adapter_ids).await
     }
 

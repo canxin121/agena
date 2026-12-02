@@ -5,24 +5,20 @@
 //! Owns the provider adapter contract ([`provider`]), configuration support
 //! ([`config_support`]), SSE handling ([`provider_sse`]), the provider error
 //! type ([`ProviderError`]), request context ([`ProviderRequestContext`]),
-//! model selection and priorities, and the runtime Codex user-agent.
+//! and model selection and priorities.
 
-mod codex_user_agent;
 pub mod config_support;
 pub mod provider;
-mod provider_client_versions;
 mod provider_model_selection;
 mod provider_priorities;
 pub mod provider_sse;
 
-pub use codex_user_agent::{RUNTIME_CODEX_ORIGINATOR, runtime_codex_user_agent};
 pub use provider::{
     CatalogedModelsProvider, ManagedCredential, ModelRuntime, MultiAdapterProvider,
     ProviderModelRoute, ProviderRegistry, ProviderRequestHeaderHook, catalog_decoration_source,
     parse_sap_ai_core_service_key, project_classifier_input_run_text, with_request_cancellation,
     with_request_header_hook,
 };
-pub use provider_client_versions::*;
 pub use provider_model_selection::*;
 pub use provider_priorities::*;
 pub use provider_sse::*;

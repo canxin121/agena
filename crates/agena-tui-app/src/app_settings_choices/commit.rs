@@ -376,60 +376,6 @@ impl App {
                     }
                 }
             }
-            ChoiceOverlayAction::ProviderStudioAdapterIdentity { adapter_id } => {
-                let Some((host, mut parent)) = self.take_provider_studio_dialog() else {
-                    self.flash_error(self.i18n.text("flash-provider-studio-context-lost"));
-                    return true;
-                };
-                let profiles =
-                    provider_studio_adapter_identity_profiles(&parent.draft, &adapter_id);
-                let value = choice_selection_value(&selection);
-                if !profiles.is_empty() && provider_studio_adapter_selectable(&parent, &adapter_id)
-                {
-                    let edit = match value.as_str() {
-                        "default" => Some(ProviderDraftAdapterIdentityEdit::Default),
-                        "custom" => {
-                            let user_agent = match parent.draft.adapter_identities.get(&adapter_id)
-                            {
-                                Some(ProviderDraftAdapterIdentityEdit::Custom { user_agent }) => {
-                                    Some(user_agent)
-                                }
-                                Some(_) => None,
-                                None => parent
-                                    .draft
-                                    .configured_adapter_identities
-                                    .get(&adapter_id)
-                                    .and_then(|identity| identity.user_agent.as_ref()),
-                            };
-                            parent.editor = Some(ProviderStudioEditor::new(
-                                self.i18n.text("provider-client-identity-custom"),
-                                self.i18n.text_args(
-                                    "provider-client-identity-user-agent-prompt",
-                                    &agena_tui::fl_args!("adapter" => adapter_id),
-                                ),
-                                self.i18n.text("overlay-provider-studio-edit-footer"),
-                                false,
-                                Editor::from_text(user_agent.cloned().unwrap_or_default()),
-                                ProviderStudioEditorAction::AdapterUserAgent {
-                                    adapter_id: adapter_id.clone(),
-                                },
-                            ));
-                            None
-                        }
-                        profile => profiles
-                            .iter()
-                            .find(|candidate| candidate.as_str() == profile)
-                            .map(|profile| ProviderDraftAdapterIdentityEdit::Preset {
-                                profile: *profile,
-                            }),
-                    };
-                    if let Some(edit) = edit {
-                        parent.draft.adapter_identities.insert(adapter_id, edit);
-                    }
-                }
-                self.restore_provider_studio_dialog(host, parent);
-                true
-            }
             ChoiceOverlayAction::ProviderStudioModelField(field) => {
                 let value = choice_selection_value(&selection);
                 let Some((host, mut parent)) = self.take_provider_studio_dialog() else {
@@ -817,17 +763,13 @@ fn choice_selection_value(selection: &agena_tui::choice::ChoiceSelection) -> Str
         | agena_tui::choice::ChoiceSelection::Item { value: raw } => raw.clone(),
     }
 }
-use crate::provider_studio::provider_selection::provider_studio_adapter_identity_profiles;
 use crate::{
     App, ChoiceOverlay, ChoiceOverlayAction, Editor, JsonValue, Overlay,
     PERMISSION_STUDIO_CUSTOM_ENTRY, PermissionMode, PermissionRuleStudioChoiceField,
-    PermissionRuleSubjectKind, PermissionStudioEditorAction, ProviderStudioEditor,
-    ProviderStudioEditorAction, Route, SessionModelModeStep, SettingsFieldSpec,
-    SettingsValueEditOverlay, apply_permission_studio_entries_mode,
+    PermissionRuleSubjectKind, PermissionStudioEditorAction, Route, SessionModelModeStep,
+    SettingsFieldSpec, SettingsValueEditOverlay, apply_permission_studio_entries_mode,
     apply_permission_studio_mode_input, parse_settings_field_input,
-    provider_studio_adapter_selectable, refresh_permission_rule_studio_dialog,
-    setting_value_input_text, settings_edit_title, settings_field_edit_title,
-    settings_path_cleared_message, settings_path_updated_message, settings_value_edit_prompt,
-    ui_text,
+    refresh_permission_rule_studio_dialog, setting_value_input_text, settings_edit_title,
+    settings_field_edit_title, settings_path_cleared_message, settings_path_updated_message,
+    settings_value_edit_prompt, ui_text,
 };
-use agena_provider::draft::ProviderDraftAdapterIdentityEdit;

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::credential_issuer_label;
 use super::draft_config::ProviderConfigDraft;
 use super::parse_credential_issuer;
-use crate::{CredentialIssuer, ProviderClientIdentityProfile};
+use crate::CredentialIssuer;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 /// Kind of a draft provider authentication flow.
@@ -698,7 +698,6 @@ pub enum ProviderStudioSaveField {
     AuthMode,
     AuthSubtype,
     CredentialIssuer,
-    ClientIdentity,
     UserAgent,
 }
 
@@ -711,7 +710,6 @@ impl ProviderStudioSaveField {
             Self::AuthMode => "auth_mode",
             Self::AuthSubtype => "auth_subtype",
             Self::CredentialIssuer => "credential_issuer",
-            Self::ClientIdentity => "client_identity",
             Self::UserAgent => "user_agent",
         }
     }
@@ -736,12 +734,8 @@ pub enum ProviderStudioSaveValidationError {
         issuer: CredentialIssuer,
     },
     BedrockKeyPairRequired,
-    UnsupportedAdapterIdentity {
+    UnsupportedAdapterUserAgent {
         adapter_id: String,
-    },
-    UnsupportedClientIdentity {
-        adapter_id: String,
-        profile: ProviderClientIdentityProfile,
     },
     InvalidUserAgent {
         adapter_id: String,
@@ -788,7 +782,6 @@ impl ProviderStudioSaveValidationError {
                     Field::AuthMode => "Choose an authentication mode.",
                     Field::AuthSubtype => "Choose an authentication subtype.",
                     Field::CredentialIssuer => "Choose a credential issuer.",
-                    Field::ClientIdentity => "Choose a client identity preset.",
                     Field::UserAgent => "A custom User-Agent is required.",
                 },
             ),
@@ -837,17 +830,11 @@ impl ProviderStudioSaveValidationError {
                 None,
                 "An AWS profile or both Bedrock access-key fields are required.",
             ),
-            Self::UnsupportedAdapterIdentity { adapter_id } => (
-                "unsupported_adapter_identity",
-                Field::AdapterId.as_str(),
+            Self::UnsupportedAdapterUserAgent { adapter_id } => (
+                "unsupported_adapter_user_agent",
+                Field::UserAgent.as_str(),
                 Some(adapter_id),
-                "This adapter does not support client identity settings with this authentication mode.",
-            ),
-            Self::UnsupportedClientIdentity { adapter_id, .. } => (
-                "unsupported_client_identity",
-                Field::ClientIdentity.as_str(),
-                Some(adapter_id),
-                "This client identity preset is unavailable with the adapter's saved authentication, backend, or capability family.",
+                "A custom User-Agent is unavailable for this adapter with the selected authentication mode.",
             ),
             Self::InvalidUserAgent { adapter_id } => (
                 "invalid_user_agent",

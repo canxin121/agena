@@ -25,7 +25,6 @@ use agena_provider::{ModelCatalogResponse, decorate_provider_models};
 use agena_runtime::{
     ConfigResolutionMeta, ModelCatalogService, ResolvedConfig, ResolvedProviderConfig,
 };
-use agena_runtime_provider::ProviderClientVersionFamilies;
 
 pub(super) type RuntimeServices = agena_runtime::RuntimeServiceBundle<
     Arc<ProviderRegistry>,
@@ -135,9 +134,6 @@ pub(crate) struct SnapshotDatabases {
 }
 
 pub(crate) struct RuntimeSnapshot {
-    client_identity: crate::ProviderClientIdentity,
-    provider_client_version_families: ProviderClientVersionFamilies,
-    global_provider_client_versions_auto_update: bool,
     global_provider_configs: std::collections::BTreeMap<String, ResolvedProviderConfig>,
     plugin_shutdown: agena_runtime::PluginShutdownCoordinator,
     global_plugins: Arc<PluginHost>,
@@ -158,9 +154,6 @@ pub(crate) struct RuntimeSnapshot {
 const _: fn(&RuntimeSnapshot) = |snapshot| {
     fn assert_send_sync<T: Send + Sync>(_: &T) {}
     let RuntimeSnapshot {
-        client_identity,
-        provider_client_version_families,
-        global_provider_client_versions_auto_update,
         global_provider_configs,
         plugin_shutdown,
         global_plugins,
@@ -177,9 +170,6 @@ const _: fn(&RuntimeSnapshot) = |snapshot| {
         callback_server,
         pending_session_reconfiguration,
     } = snapshot;
-    assert_send_sync(client_identity);
-    assert_send_sync(provider_client_version_families);
-    assert_send_sync(global_provider_client_versions_auto_update);
     assert_send_sync(global_provider_configs);
     assert_send_sync(plugin_shutdown);
     assert_send_sync(global_plugins);
@@ -329,30 +319,6 @@ impl RuntimeSnapshot {
                     .root()
                     .to_path_buf()
             });
-        let client_identity =
-            crate::ProviderClientIdentity::new(agena_provider::ProviderClientVersions {
-                codex: resolution
-                    .config
-                    .runtime
-                    .providers
-                    .client_versions
-                    .codex
-                    .clone(),
-                claude: resolution
-                    .config
-                    .runtime
-                    .providers
-                    .client_versions
-                    .claude
-                    .clone(),
-                gemini: resolution
-                    .config
-                    .runtime
-                    .providers
-                    .client_versions
-                    .gemini
-                    .clone(),
-            });
         let mcp_state = session_kernel
             .as_ref()
             .map(|kernel| kernel.instance_state.clone());
@@ -480,25 +446,22 @@ impl RuntimeSnapshot {
                     return Err(AppError::Internal(report.to_string()));
                 }
             };
-        let (catalog_source_providers, model_catalog) = build_model_catalog_services(
-            agena_runtime::ModelCatalogCompositionInputs {
+        let (catalog_source_providers, model_catalog) =
+            build_model_catalog_services(agena_runtime::ModelCatalogCompositionInputs {
                 providers: &resolution.config.providers,
                 config_path: resolution.meta.config_path.as_path(),
                 plugins: plugins.as_ref(),
                 store: session_kernel
                     .as_ref()
                     .map(|kernel| kernel.model_catalog.clone()),
-            },
-            &client_identity,
-        )
-        .await?;
+            })
+            .await?;
         let catalog_snapshot = model_catalog.snapshot();
         let providers = build_runtime_provider_registry(
             &resolution.config.providers,
             resolution.meta.config_path.as_path(),
             plugins.as_ref(),
             &catalog_snapshot,
-            &client_identity,
         )
         .await?;
         let global_providers = build_runtime_provider_registry(
@@ -506,7 +469,6 @@ impl RuntimeSnapshot {
             global_resolution.meta.config_path.as_path(),
             global_plugins.as_ref(),
             &catalog_snapshot,
-            &client_identity,
         )
         .await?;
         let global_session_config =
@@ -581,14 +543,6 @@ impl RuntimeSnapshot {
             &resolution.config.plugins,
         ));
 
-        let provider_client_version_families =
-            super::builder::active_provider_client_version_families(
-                resolution
-                    .config
-                    .providers
-                    .values()
-                    .chain(global_resolution.config.providers.values()),
-            );
         let config = resolution.config;
         let meta = resolution.meta;
         Ok(Self {
@@ -609,14 +563,6 @@ impl RuntimeSnapshot {
                 },
             ),
             resolution_meta: meta,
-            client_identity,
-            provider_client_version_families,
-            global_provider_client_versions_auto_update: global_resolution
-                .config
-                .runtime
-                .providers
-                .client_versions
-                .auto_update,
             global_provider_configs: global_resolution.config.providers,
             host_client,
             global_host_client,
@@ -639,18 +585,6 @@ impl RuntimeSnapshot {
         if let Some(pending) = pending {
             pending.publish(&self.session_manager().expect("prepared session manager"));
         }
-    }
-
-    pub(super) fn client_identity(&self) -> &crate::ProviderClientIdentity {
-        &self.client_identity
-    }
-
-    pub(super) fn provider_client_version_families(&self) -> ProviderClientVersionFamilies {
-        self.provider_client_version_families
-    }
-
-    pub(crate) fn provider_client_versions_auto_update(&self) -> bool {
-        self.global_provider_client_versions_auto_update
     }
 
     pub(crate) fn generation(&self) -> u64 {

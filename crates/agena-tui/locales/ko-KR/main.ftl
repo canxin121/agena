@@ -459,7 +459,7 @@ overlay-settings-section-ui-description = 지속적인 언어, 색깔, 도표 �
 
 overlay-settings-section-runtime-session-label = 런타임 및 세션
 
-overlay-settings-section-runtime-session-summary = 공급자 클라이언트 identities 및 context compaction
+overlay-settings-section-runtime-session-summary = 런타임 동작 및 세션 압축
 
 settings-permission-global-label = 글로벌 권한
 
@@ -670,31 +670,9 @@ settings-mcp-oauth-issuer-label = OAuth 발급자 URL
 
 settings-mcp-oauth-issuer-derived = MCP 자원 근원에서 파생하는
 
-
-
-
-
-
-
-settings-field-runtime-client-versions-auto-update-label = 호환 버전 자동 갱신
-settings-field-runtime-client-versions-auto-update-description = 사용 중인 CLI 호환 프리셋의 새 버전을 npm에서 주기적으로 확인합니다. 기본값은 꺼짐입니다.
-settings-field-runtime-codex-version-label = Codex CLI 버전
-
-settings-field-runtime-claude-version-label = Claude Code 버전
-
-settings-field-runtime-gemini-version-label = Gemini CLI 버전
-
 settings-field-session-compaction-auto-label = 자동 압축
 
 settings-field-session-compaction-reserved-tokens-label = 압축 예약 토큰
-
-settings-client-versions-entry-label = 타사 CLI 호환성
-
-settings-client-versions-entry-value = codex · claude · gemini
-
-settings-client-versions-section-label = 기본 ID: { $user_agent }
-
-settings-client-versions-section-summary = 기본 클라이언트 ID: Agena({ $user_agent })
 
 settings-provider-workbench-label = 공급자 명부
 
@@ -890,7 +868,7 @@ overlay-provider-studio-title = 공급자 Config
 
 overlay-provider-studio-header = 공급자 Config
 
-overlay-provider-studio-footer = Tab 패널 전환 · ↑/↓ 선택 · Space 전환 · Enter 필드·ID·모델 편집 · Ctrl+D 삭제 · Ctrl+R 새로 고침 · Ctrl+N 모델 추가 · Ctrl+A 어댑터 저장 · Ctrl+S 공급자 저장 · Esc 닫기
+overlay-provider-studio-footer = Tab 패널 전환 · ↑/↓ 선택 · Space 전환 · Enter 필드·User-Agent·모델 편집 · Ctrl+D 삭제 · Ctrl+R 새로 고침 · Ctrl+N 모델 추가 · Ctrl+A 어댑터 저장 · Ctrl+S 공급자 저장 · Esc 닫기
 
 overlay-provider-studio-providers = 공급자
 
@@ -1240,7 +1218,7 @@ overlay-settings-section-plugins-description = 플러그인을 구성하고 도�
 overlay-settings-section-providers-description = 공급자와 해당 네트워크 동작을 구성하고, 모델 카탈로그를 검사합니다.
 overlay-settings-section-model-catalog-description = 확인된 모델 카탈로그를 찾아보고, 모델 메타데이터를 검사하고, 로컬 캐시를 새로 고칩니다.
 overlay-settings-section-permissions-description = 파일, 네트워크, 도구 및 기억된 승인 결정을 한 페이지에서 관리합니다.
-overlay-settings-section-runtime-session-description = 호환성 클라이언트 버전 및 자동 세션 압축 동작을 구성합니다.
+overlay-settings-section-runtime-session-description = 자동 세션 압축을 포함한 런타임 동작을 설정합니다.
 settings-permission-effective-detail = 읽기 전용 · 전역, 작업 공간 및 세션에서 병합되었습니다.
 settings-permission-effective-read-only = 유효 권한은 읽기 전용입니다. 대신 세션, 작업공간 또는 전역 소스를 편집하세요.
 settings-field-permission-approval-model-description = 자동 권한 결정에 사용되는 모델 및 사고/속도 변형. 사용할 수 없는 선택 항목은 질문으로 대체됩니다.
@@ -1259,13 +1237,8 @@ settings-mcp-anonymous-access-read-only-detail = 고위험 옵트인: 읽기 전
 settings-mcp-anonymous-access-inactive-detail = 이 정책은 혼합 인증 모드에만 적용됩니다. 인증을 혼합으로 전환하여 사용하세요.
 settings-mcp-public-url-detail = Agena 접속 주소를 입력하면 MCP 및 OAuth 주소가 자동으로 설정됩니다. 비워 두면 로컬 수신 주소를 사용합니다. 원격 연결에는 HTTPS가 필요하며 루프백 주소는 HTTP도 지원합니다.
 settings-mcp-oauth-issuer-detail = 공용 브라우저에 표시되는 인증 서버 발급자를 설정합니다. Agena 관리 OAuth에는 https://auth.example.com과 같은 경로가 없는 원본이 필요합니다. OAuth와 MCP가 동일한 도메인을 사용하는 경우에는 비워 두세요.
-settings-field-runtime-codex-version-description = Codex CLI 호환 프리셋에서 사용하는 정확한 @openai/codex 버전입니다.
-settings-field-runtime-claude-version-description = Claude Code 호환 프리셋에서 사용하는 정확한 @anthropic-ai/claude-code 버전입니다.
-settings-field-runtime-gemini-version-description = Gemini CLI 호환 프리셋에서 사용하는 정확한 @google/gemini-cli 버전입니다.
 settings-field-session-compaction-auto-description = 컨텍스트 창 제한에 접근하면 자동으로 세션을 압축합니다.
 settings-field-session-compaction-reserved-tokens-description = 압축 시기를 결정할 때 컨텍스트 창에서 예약된 토큰입니다. 계산된 기본값을 사용하려면 선택을 취소하세요.
-settings-client-versions-entry-detail = 기본 클라이언트 ID는 Agena({ $user_agent })입니다. 타사 CLI 프리셋에서 사용하는 npm 버전을 관리합니다.
-settings-client-versions-section-description = 이 npm 버전은 타사 CLI 프리셋에 적용됩니다. 각 버전을 편집하거나 Ctrl+R을 눌러 세 버전을 모두 npm에서 갱신할 수 있습니다.
 settings-provider-workbench-detail = 인증, 어댑터, 모델 라우팅 또는 새 공급자를 구성하기 전에 검색 가능한 공급자 목록을 엽니다.
 settings-provider-new-detail = 새 공급자를 만들고, 라이브 어댑터 모델을 나열하고, 공급자 어댑터 구성을 편집합니다. 모델을 별도로 선택하십시오.
 settings-model-catalog-open-detail = 확인된 모델 메타데이터를 검사하고 로컬 모델 카탈로그 캐시를 새로 고칩니다.
@@ -1338,19 +1311,11 @@ provider-field-service-key-env = 서비스 키 환경
 provider-field-request-timeout = 요청 시간 초과(초)
 provider-field-connect-timeout = 연결 시간 초과(초)
 provider-field-adapter-id = 어댑터 ID
-provider-field-client-identity = 클라이언트 ID
 provider-field-user-agent = User-Agent
-provider-client-identity-row = ID: { $identity }
-provider-client-identity-default = 기본값({ $profile })
-provider-client-identity-custom = 사용자 지정 User-Agent
-provider-client-identity-custom-value = 사용자 지정
-provider-client-identity-prompt = { $adapter }의 클라이언트 ID를 선택하세요.
-provider-client-identity-user-agent-prompt = { $adapter }의 사용자 지정 User-Agent를 입력하세요.
-provider-client-identity-extra-header = extra_headers의 User-Agent가 프리셋보다 우선합니다.
-provider-client-identity-agena = Agena
-provider-client-identity-codex = Codex CLI
-provider-client-identity-claude-code = Claude Code
-provider-client-identity-gemini-cli = Gemini CLI
+provider-user-agent-row = { provider-field-user-agent } { $user_agent }
+provider-user-agent-title = 사용자 지정 User-Agent
+provider-user-agent-prompt = 비워 두면 { $adapter }에 { $user_agent }를 사용합니다.
+provider-user-agent-extra-header-prompt = 비워 두면 { $adapter }에 extra_headers의 User-Agent를 사용합니다.
 provider-field-model-id = 모델 ID
 provider-model-field-model-id = 모델 ID
 provider-model-field-enabled = 활성화됨
@@ -1567,9 +1532,9 @@ flash-provider-delete-adapter = 구성된 어댑터 { $provider }/{ $adapter }�
 flash-provider-delete-model = 구성된 모델 { $provider }/{ $adapter }/{ $model }을 삭제했습니다.
 flash-provider-studio-adapter-delete-empty = 삭제할 어댑터 설정을 선택하지 않았습니다.
 flash-provider-save-error-required-field = { $field }이 필요합니다
-flash-provider-save-error-unsupported-adapter-identity = 이 인증 방식에서는 { $adapter }의 클라이언트 ID를 편집할 수 없습니다.
-flash-provider-save-error-unsupported-client-identity = { $adapter }에서 지원하는 클라이언트 ID 프리셋을 선택하세요.
-flash-provider-save-error-invalid-user-agent = { $adapter }의 User-Agent는 비워 둘 수 없습니다. 인쇄 가능한 ASCII 문자, 공백 또는 탭을 사용하세요.
+flash-provider-save-error-unsupported-adapter-user-agent = 현재 인증 방식에서는 { $adapter }에 사용자 지정 User-Agent를 설정할 수 없습니다.
+flash-provider-save-error-invalid-user-agent = { $adapter }의 User-Agent에는 인쇄 가능한 ASCII 문자, 공백 또는 탭만 사용할 수 있습니다.
+flash-provider-save-error-rename-requires-provider-save = 공급자 이름을 변경하려면 ‘공급자 저장’(Ctrl+S)을 사용합니다.
 flash-provider-save-error-auth-adapters = 현재 인증 방식에서 지원하는 어댑터를 선택하세요.
 flash-provider-save-error-auth-base-url = 선택한 자격 증명 발급자의 기본 URL을 입력하세요.
 flash-provider-save-error-auth-service-key-env = 선택한 자격 증명 발급자의 서비스 키 환경 변수를 입력하세요.
@@ -1584,7 +1549,6 @@ flash-provider-save-error-adapter-object = 공급자 어댑터 `{ $adapter }`은
 flash-provider-save-error-model-object = 공급자 모델 구성은 JSON 객체여야 합니다.
 flash-provider-save-error-configured-adapter-object = 구성된 공급자 어댑터 설정은 JSON 객체여야 합니다.
 flash-provider-save-error-configured-models-object = 구성된 공급자 어댑터 모델은 JSON 객체여야 합니다.
-flash-provider-client-versions-refreshed = CLI 호환 버전을 갱신했습니다. Codex { $codex }, Claude { $claude }, Gemini { $gemini }
 terminal-diagnostics-title = 터미널 진단
 terminal-diagnostics-eyebrow = 호환성 및 프로토콜 증거
 terminal-diagnostics-footer = ↑/↓ 스크롤 · c/y 보고서 복사 · Esc 닫기
@@ -2276,7 +2240,7 @@ context-help-key-save = 편집한 전체 값을 저장합니다.
 context-help-key-refresh = 현재 데이터를 새로고침합니다.
 context-help-key-provider-add-model = 선택한 provider 어댑터에 모델을 추가합니다.
 context-help-key-provider-save-adapter = 선택한 provider 어댑터를 저장합니다.
-context-help-tip-provider-client-identity = HTTP 어댑터 행에서 Enter를 누르면 클라이언트 ID를 편집할 수 있습니다.
+context-help-tip-provider-user-agent = HTTP 어댑터 행에서 Enter를 눌러 User-Agent를 편집합니다.
 context-help-key-usage-period = 집계 기간을 순환합니다.
 context-help-key-usage-view = 대시보드 보기를 순환합니다.
 context-help-key-usage-provider = provider 필터를 순환합니다.
@@ -2337,7 +2301,6 @@ overlay-choice-clear-runtime-detail = {$field}의 현재 세션 재정의를 제
 overlay-choice-current-unavailable-detail = 현재 값이며 사용 가능한 옵션에는 없습니다
 overlay-choice-footer = Enter 선택 · Esc 닫기
 overlay-choice-footer-select = Enter 선택 · Esc 닫기
-overlay-client-versions-title = 타사 CLI 호환성
 overlay-confirm-footer = Y 확인
 overlay-detail-current-value = 현재 값
 overlay-help-footer = 화살표 키로 스크롤 · Esc 닫기

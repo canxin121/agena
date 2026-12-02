@@ -1,18 +1,16 @@
 use super::{
-    AuthData, CHATGPT_CODEX_ORIGINATOR, CapabilityFamily, DEFAULT_COPILOT_BASE_URL,
+    AuthData, CHATGPT_CODEX_MODELS_CLIENT_VERSION, CapabilityFamily, DEFAULT_COPILOT_BASE_URL,
     DashscopeReasoningProfile, ManagedCredential, ModelId, OpenAiChatCompletionResponse,
     OpenAiChatCompletionsAdapter, OpenAiChatCompletionsAdapterOptions, OpenAiProfile,
     OpenAiResponsesAdapter, OpenAiResponsesAdapterOptions, OpenAiResponsesBackend, OpenAiTransport,
-    OpenAiTransportOptions, ProviderError, append_query_param, normalize_domain, utils,
+    OpenAiTransportOptions, ProviderError, normalize_domain, utils,
 };
 use crate::provider::chat_wire::ChatCompletionResponse;
-use agena_provider::ProviderClientIdentityProfile;
+use agena_domain::{AGENA_CLIENT_NAME, AGENA_USER_AGENT};
 
 impl From<OpenAiResponsesAdapterOptions> for OpenAiTransportOptions {
     fn from(options: OpenAiResponsesAdapterOptions) -> Self {
         Self {
-            client_identity: options.client_identity,
-            client_identity_profile: options.client_identity_profile,
             backend: options.backend,
             auth_data: options.auth_data,
             profile: options.profile,
@@ -29,8 +27,6 @@ impl From<OpenAiResponsesAdapterOptions> for OpenAiTransportOptions {
 impl From<OpenAiChatCompletionsAdapterOptions> for OpenAiTransportOptions {
     fn from(options: OpenAiChatCompletionsAdapterOptions) -> Self {
         Self {
-            client_identity: options.client_identity,
-            client_identity_profile: options.client_identity_profile,
             backend: OpenAiResponsesBackend::Api,
             auth_data: options.auth_data,
             profile: options.profile,
@@ -101,9 +97,7 @@ impl OpenAiTransport {
         let mut transport = Self {
             id,
             client,
-            api_key: api_key.with_client_identity(options.client_identity.clone()),
-            client_identity: options.client_identity,
-            client_identity_profile: options.client_identity_profile,
+            api_key,
             base_url: utils::normalize_base_url(base_url.into().as_str()),
             default_model: ModelId::new(default_model),
             backend: options.backend,
@@ -118,17 +112,16 @@ impl OpenAiTransport {
             extra_headers: options.extra_headers,
             top_level_prompt_cache_override: options.top_level_prompt_cache_override,
         };
-        let user_agent = transport.default_user_agent();
         utils::ensure_header_case_insensitive(
             &mut transport.extra_headers,
             reqwest::header::USER_AGENT.as_str(),
-            || user_agent,
+            || AGENA_USER_AGENT.to_owned(),
         );
-        if transport.uses_codex_identity() {
+        if matches!(transport.backend, OpenAiResponsesBackend::ChatgptCodex) {
             utils::ensure_header_case_insensitive(
                 &mut transport.extra_headers,
                 "originator",
-                || CHATGPT_CODEX_ORIGINATOR.to_owned(),
+                || AGENA_CLIENT_NAME.to_owned(),
             );
         }
         transport
@@ -187,11 +180,21 @@ impl OpenAiTransport {
     pub(super) fn list_models_endpoint(&self) -> Result<String, ProviderError> {
         let endpoint = self.model_endpoint()?;
         if matches!(self.backend, OpenAiResponsesBackend::ChatgptCodex) {
-            Ok(append_query_param(
-                endpoint.as_str(),
-                "client_version",
-                self.client_identity.codex_package_version().as_str(),
-            ))
+            // ChatGPT filters the catalog by minimal_client_version. Agena's own version
+            // would omit newer models, so request the full catalog with a fixed high version.
+            let mut endpoint = url::Url::parse(&endpoint)
+                .map_err(|_| ProviderError::Config("invalid model discovery endpoint".into()))?;
+            let query = endpoint
+                .query_pairs()
+                .into_owned()
+                .filter(|(key, _)| key != "client_version")
+                .collect::<Vec<_>>();
+            endpoint
+                .query_pairs_mut()
+                .clear()
+                .extend_pairs(query)
+                .append_pair("client_version", CHATGPT_CODEX_MODELS_CLIENT_VERSION);
+            Ok(endpoint.into())
         } else {
             Ok(endpoint)
         }
@@ -447,20 +450,6 @@ impl OpenAiTransport {
             || self.is_official_openai_endpoint()
     }
 
-    pub(super) fn uses_codex_identity(&self) -> bool {
-        matches!(self.backend, OpenAiResponsesBackend::ChatgptCodex)
-            || self.client_identity_profile == ProviderClientIdentityProfile::Codex
-    }
-
-    pub(super) fn default_user_agent(&self) -> String {
-        if self.uses_codex_identity() {
-            self.client_identity.codex_user_agent()
-        } else {
-            self.client_identity
-                .user_agent_for(self.client_identity_profile, self.default_model.as_ref())
-        }
-    }
-
     pub(super) fn should_require_sse_content_type(&self) -> bool {
         !matches!(self.backend, OpenAiResponsesBackend::ChatgptCodex)
     }
@@ -470,5 +459,44 @@ impl OpenAiTransport {
             .ok()
             .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
             .is_some_and(|host| host == "api.openai.com" || host.ends_with(".openai.com"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_model_listing_sets_a_single_client_version() {
+        let base = "https://chatgpt.com/backend-api/codex";
+        for (query, expected) in [
+            ("", "client_version=99.0.0"),
+            (
+                "?client_version=0.144.4&foo=bar",
+                "foo=bar&client_version=99.0.0",
+            ),
+            (
+                "?client_version=0.144.4&foo=bar&client%5Fversion=1.0.0&foo=baz",
+                "foo=bar&foo=baz&client_version=99.0.0",
+            ),
+        ] {
+            let transport = OpenAiTransport::new_managed_with_options(
+                "codex",
+                reqwest::Client::new(),
+                ManagedCredential::static_value("test key", "key"),
+                base,
+                "gpt-5",
+                OpenAiResponsesAdapterOptions {
+                    backend: OpenAiResponsesBackend::ChatgptCodex,
+                    models_url: Some(format!("{base}/models{query}")),
+                    ..Default::default()
+                }
+                .into(),
+            );
+            assert_eq!(
+                transport.list_models_endpoint().unwrap(),
+                format!("{base}/models?{expected}")
+            );
+        }
     }
 }

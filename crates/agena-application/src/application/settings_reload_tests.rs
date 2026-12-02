@@ -29,12 +29,6 @@ impl RuntimeControlService for FailFirstReload {
         self.inner.reload().await
     }
 
-    async fn fetch_provider_client_versions(
-        &self,
-    ) -> Result<agena_provider::ProviderClientVersions, RuntimeControlServiceError> {
-        self.inner.fetch_provider_client_versions().await
-    }
-
     fn runtime_metrics(&self) -> RuntimeMetricsSnapshot {
         self.inner.runtime_metrics()
     }

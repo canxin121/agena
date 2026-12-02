@@ -116,58 +116,6 @@ impl App {
         }
     }
 
-    pub(crate) fn handle_client_versions_studio_overlay_key(
-        &mut self,
-        key: KeyEvent,
-        dialog: &mut SettingsStudioOverlay,
-    ) -> bool {
-        match agena_tui_settings::handle_key(&mut dialog.state, key) {
-            agena_tui_settings::SettingsStudioEffect::Close => true,
-            // Ctrl+R refreshes the exact client versions from npm, then
-            // rebuilds this interface in place so the user stays here.
-            agena_tui_settings::SettingsStudioEffect::Refresh => {
-                self.dispatch_backend_operation(
-                    |application| async move {
-                        crate::app_backend::provider_mappings::refresh_provider_client_versions(
-                            &application,
-                        )
-                        .await
-                    },
-                    |app, result| {
-                        match result {
-                            Ok(versions) => app.flash_success(app.i18n.text_args(
-                                "flash-provider-client-versions-refreshed",
-                                &agena_tui::fl_args!(
-                                    "codex" => versions.codex,
-                                    "claude" => versions.claude,
-                                    "gemini" => versions.gemini,
-                                ),
-                            )),
-                            Err(error) => app.flash_error(error),
-                        }
-                        let route = std::mem::replace(&mut app.current_route, Route::Main);
-                        app.current_route = match route {
-                            Route::ClientVersionsStudio(mut dialog) => {
-                                app.refresh_client_versions_studio_overlay(&mut dialog);
-                                Route::ClientVersionsStudio(dialog)
-                            }
-                            route => route,
-                        };
-                    },
-                );
-                false
-            }
-            agena_tui_settings::SettingsStudioEffect::Source => {
-                self.open_settings_studio_source(dialog);
-                false
-            }
-            agena_tui_settings::SettingsStudioEffect::Activate => {
-                self.activate_settings_studio_selection(dialog)
-            }
-            agena_tui_settings::SettingsStudioEffect::KeepOpen => false,
-        }
-    }
-
     pub(crate) fn handle_permission_studio_overlay_key(
         &mut self,
         key: KeyEvent,

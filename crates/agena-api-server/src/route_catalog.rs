@@ -232,26 +232,21 @@
 //! | POST | `/api/v1/provider-studio/auth/start` | `start_provider_studio_auth()` |
 //! | POST | `/api/v1/provider-studio/auth/continue` | `continue_provider_studio_auth()` |
 //!
-//! Draft reads expose `configured_adapter_identities` as an adapter-keyed projection.
-//! Saves consume explicit edits in `draft.adapter_identities` with modes `default`,
-//! `preset` (`profile`), or `custom` (`user_agent`). Omitted edits preserve saved
-//! identities. `save-adapter` applies the edit for the target adapter only.
+//! Draft reads expose `configured_adapter_user_agents` as an adapter-keyed projection.
+//! Saves consume explicit edits in `draft.adapter_user_agents` with modes `default`
+//! and `custom` (`user_agent`). Omitted edits preserve saved User-Agents.
+//! `save-adapter` applies the edit for the target adapter only.
 //!
 //! ### `providers`
 //!
 //! | Method | Path | Handlers |
 //! |---|---|---|
 //! | GET | `/api/v1/providers` | `list_providers()` |
-//! | POST | `/api/v1/providers/client-versions/refresh` | `refresh_provider_client_versions()` |
 //! | GET | `/api/v1/providers/aws-profiles` | `list_aws_profile_names()` |
 //! | POST | `/api/v1/providers/models` | `list_provider_adapter_models()` |
 //! | GET,POST | `/api/v1/providers/{provider_id}/models` | `list_provider_models()`, `list_saved_provider_adapter_models()` |
 //! | GET | `/api/v1/providers/{provider_id}/configured-models` | `list_configured_provider_adapter_models()` |
 //! | GET | `/api/v1/providers/{provider_id}/configured-local-models` | `list_configured_provider_models()` |
-//!
-//! The client versions refresh route fetches and persists Codex CLI, Claude Code,
-//! and Gemini CLI compatibility versions from npm. Background refresh is controlled
-//! by the global `runtime.providers.client_versions.auto_update` setting (default `false`).
 //!
 //! ### `queries`
 //!

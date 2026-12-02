@@ -1,8 +1,10 @@
+use agena_domain::AGENA_USER_AGENT;
+
 use super::{
-    AnthropicAdapter, AnthropicAdapterOptions, AnthropicProfile, AuthData, CLAUDE_CODE_BETA_TOKEN,
+    AnthropicAdapter, AnthropicAdapterOptions, AnthropicProfile, AuthData,
     DEFAULT_ANTHROPIC_FEATURE_BETA_HEADER, DEFAULT_COPILOT_ANTHROPIC_BETA_HEADER,
-    DEFAULT_COPILOT_BASE_URL, HashMap, ManagedCredential, ModelId, ProviderClientIdentityProfile,
-    ProviderError, normalize_domain, utils,
+    DEFAULT_COPILOT_BASE_URL, HashMap, ManagedCredential, ModelId, ProviderError, normalize_domain,
+    utils,
 };
 
 impl AnthropicAdapter {
@@ -17,16 +19,11 @@ impl AnthropicAdapter {
         let id = id.into();
         let base_url = utils::normalize_base_url(base_url.into().as_str());
         let mut extra_headers = HashMap::new();
-        let uses_claude_code =
-            options.client_identity_profile == ProviderClientIdentityProfile::ClaudeCode;
         if Self::is_bundled_base_url(base_url.as_str()) {
-            let beta = if uses_claude_code {
-                extra_headers.insert("x-app".to_owned(), "cli".to_owned());
-                format!("{CLAUDE_CODE_BETA_TOKEN},{DEFAULT_ANTHROPIC_FEATURE_BETA_HEADER}")
-            } else {
-                DEFAULT_ANTHROPIC_FEATURE_BETA_HEADER.to_owned()
-            };
-            extra_headers.insert("anthropic-beta".to_owned(), beta);
+            extra_headers.insert(
+                "anthropic-beta".to_owned(),
+                DEFAULT_ANTHROPIC_FEATURE_BETA_HEADER.to_owned(),
+            );
         } else if options.profile == AnthropicProfile::GithubCopilot {
             extra_headers.insert(
                 "anthropic-beta".to_owned(),
@@ -35,11 +32,7 @@ impl AnthropicAdapter {
         }
         extra_headers.insert(
             reqwest::header::USER_AGENT.as_str().to_owned(),
-            if uses_claude_code {
-                options.client_identity.claude_code_api_user_agent()
-            } else {
-                options.client_identity.agena_user_agent()
-            },
+            AGENA_USER_AGENT.to_owned(),
         );
         if options.override_beta_header {
             match options
@@ -61,9 +54,7 @@ impl AnthropicAdapter {
         Self {
             id,
             client,
-            api_key: api_key.with_client_identity(options.client_identity.clone()),
-            client_identity: options.client_identity,
-            client_identity_profile: options.client_identity_profile,
+            api_key,
             base_url,
             default_model: ModelId::new(default_model),
             auth_data: options.auth_data,

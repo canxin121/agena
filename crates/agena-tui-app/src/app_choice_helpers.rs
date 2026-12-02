@@ -375,7 +375,6 @@ pub(crate) fn choice_overlay_clear_detail(i18n: &I18n, action: &ChoiceOverlayAct
             &agena_tui::fl_args!("field" => permission_studio_mode_target_label(i18n, target)),
         ),
         ChoiceOverlayAction::RememberedPermissionRules { .. }
-        | ChoiceOverlayAction::ProviderStudioAdapterIdentity { .. }
         | ChoiceOverlayAction::SessionModelSource { .. }
         | ChoiceOverlayAction::SessionModelModeSource { .. }
         | ChoiceOverlayAction::SettingsFieldSource { .. }

@@ -266,19 +266,14 @@ pub struct ProviderConfiguredEditor {
     pub request_timeout_secs: u64,
     pub connect_timeout_secs: u64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub adapter_identities: BTreeMap<String, ProviderConfiguredAdapterIdentity>,
+    pub adapter_user_agents: BTreeMap<String, ProviderConfiguredAdapterUserAgent>,
 }
 
-/// Saved client identity settings and the profile resolved for one HTTP route.
+/// Saved User-Agent settings for one HTTP route.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProviderConfiguredAdapterIdentity {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub client_identity: Option<ProviderClientIdentityProfile>,
+pub struct ProviderConfiguredAdapterUserAgent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_agent: Option<String>,
-    pub effective_client_identity: ProviderClientIdentityProfile,
-    #[serde(default)]
-    pub supported_client_identities: Vec<ProviderClientIdentityProfile>,
     #[serde(default)]
     pub has_extra_user_agent_header: bool,
 }
@@ -407,7 +402,7 @@ pub struct DraftHttpProviderAdapterModelsRequest {
 pub struct ProviderDraftModelListingRequest {
     pub listing: DraftProviderAdapterModelsRequest,
     pub source_provider_id: Option<String>,
-    pub adapter_identities: BTreeMap<String, crate::draft::ProviderDraftAdapterIdentityEdit>,
+    pub adapter_user_agents: BTreeMap<String, crate::draft::ProviderDraftUserAgentEdit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -503,7 +498,7 @@ pub trait ProviderCatalog: Send + Sync {
         self.list_provider_draft_models(ProviderDraftModelListingRequest {
             listing: request,
             source_provider_id: None,
-            adapter_identities: BTreeMap::new(),
+            adapter_user_agents: BTreeMap::new(),
         })
         .await
     }

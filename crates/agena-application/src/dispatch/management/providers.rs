@@ -76,12 +76,6 @@ impl Application {
         command: ProviderCommand,
     ) -> Result<Value, ApplicationError> {
         match command {
-            ProviderCommand::RefreshClientVersions => {
-                let versions = self.refresh_provider_client_versions().await?;
-                Ok(
-                    serde_json::json!({ "codex": versions.codex, "claude": versions.claude, "gemini": versions.gemini }),
-                )
-            }
             ProviderCommand::SaveDraft {
                 draft,
                 adapter_models,

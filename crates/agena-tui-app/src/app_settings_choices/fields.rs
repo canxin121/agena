@@ -47,11 +47,9 @@ impl App {
                     })
                     .collect(),
             ),
-            "sandbox" | "resource_guard" | "runtime.providers.client_versions.auto_update" => {
-                Some(boolean_choice_items(
-                    crate::settings_field_display_description(&self.i18n, field).as_str(),
-                ))
-            }
+            "sandbox" | "resource_guard" => Some(boolean_choice_items(
+                crate::settings_field_display_description(&self.i18n, field).as_str(),
+            )),
             "session.compaction.auto" => Some(boolean_choice_items(
                 ui_text::t(
                     &self.i18n,
@@ -92,7 +90,6 @@ impl App {
             | "tracing.adapter"
             | "sandbox"
             | "resource_guard"
-            | "runtime.providers.client_versions.auto_update"
             | "session.compaction.auto"
             | "ui.transcript.activity.default_expanded" => {
                 agena_tui::choice::ChoicePresentationStyle::SelectOnly
@@ -250,65 +247,6 @@ impl App {
         }
     }
 
-    pub(crate) fn open_provider_studio_adapter_identity_choice(
-        &mut self,
-        draft: &ProviderConfigDraft,
-        adapter_id: String,
-    ) {
-        let profiles = provider_studio_adapter_identity_profiles(draft, &adapter_id);
-        let Some(default) = profiles.first() else {
-            return;
-        };
-        let configured = draft.configured_adapter_identities.get(&adapter_id);
-        let current = match draft.adapter_identities.get(&adapter_id) {
-            Some(ProviderDraftAdapterIdentityEdit::Default) => "default",
-            Some(ProviderDraftAdapterIdentityEdit::Preset { profile }) => profile.as_str(),
-            Some(ProviderDraftAdapterIdentityEdit::Custom { .. }) => "custom",
-            None => match configured {
-                Some(identity) if identity.user_agent.is_some() => "custom",
-                Some(identity) => identity.client_identity.map_or("default", |p| p.as_str()),
-                None => "default",
-            },
-        };
-        let mut items = vec![choice_item_with_value(
-            self.i18n.text_args(
-                "provider-client-identity-default",
-                &agena_tui::fl_args!("profile" => provider_client_identity_profile_label(&self.i18n, *default)),
-            ),
-            "default",
-            "",
-        )];
-        items.extend(profiles.iter().map(|profile| {
-            choice_item_with_value(
-                provider_client_identity_profile_label(&self.i18n, *profile),
-                profile.as_str(),
-                "",
-            )
-        }));
-        items.push(choice_item_with_value(
-            self.i18n.text("provider-client-identity-custom"),
-            "custom",
-            "",
-        ));
-        let mut prompt = self.i18n.text_args(
-            "provider-client-identity-prompt",
-            &agena_tui::fl_args!("adapter" => adapter_id),
-        );
-        if configured.is_some_and(|identity| identity.has_extra_user_agent_header) {
-            prompt.push('\n');
-            prompt.push_str(&self.i18n.text("provider-client-identity-extra-header"));
-        }
-        self.open_choice_overlay(self.build_choice_overlay(
-            self.i18n.text("provider-field-client-identity"),
-            prompt,
-            Some(current.to_owned()),
-            items,
-            ChoiceOverlayAction::ProviderStudioAdapterIdentity { adapter_id },
-            false,
-            ChoicePresentationStyle::SelectOnly,
-        ));
-    }
-
     pub(crate) fn provider_studio_field_choice_overlay_style(
         field: ProviderStudioField,
     ) -> agena_tui::choice::ChoicePresentationStyle {
@@ -413,14 +351,10 @@ impl App {
         }
     }
 }
-use crate::app_provider_text::provider_client_identity_profile_label;
-use crate::provider_studio::provider_selection::provider_studio_adapter_identity_profiles;
 use crate::{
-    AWS_REGION_CHOICES, App, ChoiceItem, ChoiceOverlayAction, CredentialIssuer,
-    ProviderConfigDraft, ProviderDraftAuthKind, ProviderDraftSecretSourceKind,
-    ProviderModelConfigField, ProviderStudioField, ProviderStudioOverlay, SUPPORTED_LOCALES,
-    SettingsFieldSpec, boolean_choice_items, choice_item, choice_item_with_value,
-    provider_studio_api_key_env_choice_items, provider_studio_profile_choice_items, ui_text,
+    AWS_REGION_CHOICES, App, ChoiceItem, CredentialIssuer, ProviderDraftAuthKind,
+    ProviderDraftSecretSourceKind, ProviderModelConfigField, ProviderStudioField,
+    ProviderStudioOverlay, SUPPORTED_LOCALES, SettingsFieldSpec, boolean_choice_items, choice_item,
+    choice_item_with_value, provider_studio_api_key_env_choice_items,
+    provider_studio_profile_choice_items, ui_text,
 };
-use agena_provider::draft::ProviderDraftAdapterIdentityEdit;
-use agena_tui::choice::ChoicePresentationStyle;

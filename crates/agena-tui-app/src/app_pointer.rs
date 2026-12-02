@@ -157,8 +157,7 @@ impl App {
             } => {
                 if self.overlay.is_none()
                     && self.context_help.is_none()
-                    && let Route::SettingsStudio(dialog) | Route::ClientVersionsStudio(dialog) =
-                        &mut self.current_route
+                    && let Route::SettingsStudio(dialog) = &mut self.current_route
                 {
                     if activate {
                         if dialog.state.select_visible(panel, index) {
@@ -218,8 +217,7 @@ impl App {
                 if activate
                     && self.overlay.is_none()
                     && self.context_help.is_none()
-                    && let Route::SettingsStudio(dialog) | Route::ClientVersionsStudio(dialog) =
-                        &mut self.current_route
+                    && let Route::SettingsStudio(dialog) = &mut self.current_route
                     && dialog.state.select_visible(1, index)
                 {
                     self.handle_key_event(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
@@ -363,7 +361,7 @@ impl App {
             };
         }
         match &mut self.current_route {
-            Route::SettingsStudio(dialog) | Route::ClientVersionsStudio(dialog) => {
+            Route::SettingsStudio(dialog) => {
                 dialog.state.set_focus(if panel == 0 {
                     SettingsStudioFocus::Navigation
                 } else {

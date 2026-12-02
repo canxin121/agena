@@ -65,10 +65,6 @@ pub(super) fn routes() -> Router<AppState> {
         )
         .route("/api/v1/providers", get(rest::list_providers))
         .route(
-            "/api/v1/providers/client-versions/refresh",
-            post(rest::refresh_provider_client_versions),
-        )
-        .route(
             "/api/v1/providers/aws-profiles",
             get(rest::list_aws_profile_names),
         )

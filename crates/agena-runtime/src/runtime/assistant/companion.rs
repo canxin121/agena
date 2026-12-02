@@ -2,6 +2,7 @@ use super::{AssistantRuntime, runtime_error};
 use crate::session::{Session, SessionManager};
 use agena_assistant::bot::BotProfile;
 use agena_assistant::*;
+use agena_domain::text::{truncate_scalars_prefix, truncate_utf8_prefix};
 use agena_plugin_sdk::host_api::{CompanionAction, CompanionRequest};
 use agena_storage::{MemoryStore, NewMemory, normalize_memory_name};
 use chrono::Utc;
@@ -20,17 +21,13 @@ fn active_bot_source(bot: Option<BotProfile>, reserved: bool) -> Result<Option<B
 }
 
 fn memory_view(record: agena_storage::MemoryRecord) -> AssistantMemory {
-    let truncated = record.body.len() > 16 * 1024;
-    let mut end = record.body.len().min(16 * 1024);
-    while !record.body.is_char_boundary(end) {
-        end -= 1;
-    }
+    let preview = truncate_utf8_prefix(&record.body, 16 * 1024);
     AssistantMemory {
         name: record.frontmatter.name,
         description: record.frontmatter.description,
-        body: record.body[..end].into(),
+        body: preview.text.into(),
         sha256: record.sha256,
-        truncated,
+        truncated: preview.truncated,
         metadata: record.metadata,
     }
 }
@@ -368,7 +365,7 @@ impl AssistantRuntime {
                 .filter(|r| r.source_session_id == source)
                 .take(32)
                 .map(|r| {
-                    let text = r.spec.text.chars().take(256).collect::<String>();
+                    let text = truncate_scalars_prefix(&r.spec.text, 256).text;
                     json!({"id":r.id,"text":text,"state":r.state,"revision":r.revision,"next_due_ms":r.next_due_ms,
                         "kind":r.spec.kind,"repeat_seconds":r.spec.repeat_seconds,"occurrences":r.spec.occurrences,"delivered":r.delivered})
                 })

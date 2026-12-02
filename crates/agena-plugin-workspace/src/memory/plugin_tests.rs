@@ -112,6 +112,20 @@ fn budgeted_context_keeps_the_matched_late_passage() {
 }
 
 #[test]
+fn recall_keeps_a_long_callable_record_id_or_omits_the_whole_record() {
+    let id = format!("{}-complete-id", "a".repeat(120));
+    assert_eq!(normalize_memory_name(&id).unwrap(), id);
+    let item = recalled(&id, "recalled marker".into(), "query_match", "marker");
+    let context = render_memory_context(std::slice::from_ref(&item), &Default::default());
+    assert!(context.contains(&format!("- {id} [")), "{context}");
+    assert!(context.contains("recalled marker"), "{context}");
+
+    let mut tight = String::new();
+    assert!(append_memory_section(&mut tight, "Memory", &[&item], 64, 130).is_empty());
+    assert!(tight.is_empty(), "{tight}");
+}
+
+#[test]
 fn more_than_three_concise_core_preferences_fit_and_evidence_keeps_a_budget() {
     let mut items = (0..4)
         .map(|n| {

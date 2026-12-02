@@ -104,7 +104,9 @@ impl ViewResponse {
         match self {
             Self::Frame(McpAppToolReply::Result { result }) => Ok(result),
             Self::Frame(McpAppToolReply::Error { message }) => Err(McpAppViewError::Rejected(
-                message.chars().take(512).collect(),
+                agena_domain::text::truncate_scalars_prefix(&message, 512)
+                    .text
+                    .to_owned(),
             )),
             Self::Frame(McpAppToolReply::Input { .. }) | Self::ServerTask(_) => {
                 Err(McpAppViewError::InvalidResult)

@@ -287,18 +287,17 @@ impl BrowserPage {
         let tree = snapshot["snapshot"]
             .as_str()
             .ok_or_else(|| PluginError::internal("Chrome did not return an accessibility tree"))?;
-        let prefix = browser_text_prefix(tree, 30_000);
-        let truncated = prefix.len() < tree.len();
-        let tree = if truncated {
-            prefix.rsplit_once('\n').map_or("", |(head, _)| head)
+        let prefix = agena_domain::text::truncate_utf8_prefix_line_boundary(tree, 30_000, false);
+        let tree = if prefix.truncated {
+            prefix.text.strip_suffix('\n').unwrap_or(prefix.text)
         } else {
-            prefix
+            prefix.text
         };
         Ok(BrowserSnapshot {
             title: snapshot["title"].as_str().unwrap_or_default().to_owned(),
             url: url.to_owned(),
             tree: tree.to_owned(),
-            truncated,
+            truncated: prefix.truncated,
         })
     }
 
@@ -1135,11 +1134,7 @@ fn browser_title_target(url: &url::Url) -> String {
 }
 
 pub(super) fn browser_text_prefix(text: &str, max_bytes: usize) -> &str {
-    let mut end = text.len().min(max_bytes);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
+    agena_domain::text::truncate_utf8_prefix(text, max_bytes).text
 }
 
 pub(super) const fn default_return_snapshot() -> bool {

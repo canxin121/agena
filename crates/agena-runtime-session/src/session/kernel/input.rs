@@ -5,6 +5,7 @@ use std::{
 
 use agena_domain::{
     ActivityPayload, ComposerNode, ContentId, ContentKind, ModelRef, ResourceDelivery, Role,
+    text::{MarkerPlacement, truncate_utf8_prefix, truncate_utf8_with_marker},
 };
 use agena_provider::{
     CompletionInputPart, CompletionInputProviderState, CompletionInputRun,
@@ -925,22 +926,49 @@ fn encoded_json(value: &impl Serialize, remaining: &mut usize) -> Result<String>
     serde_json::to_string(value).map_err(|e| invalid(e.to_string()))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum TextPreviewContext {
+    ToolOutput,
+    Content,
+}
+
+impl TextPreviewContext {
+    fn markers(self) -> (&'static str, &'static str) {
+        match self {
+            Self::ToolOutput => (
+                "[Earlier tool output is outside the retained range.]\n",
+                "\n[Tool output preview limited.]",
+            ),
+            Self::Content => (
+                "[Earlier content is outside the retained range.]\n",
+                "\n[Content preview limited.]",
+            ),
+        }
+    }
+}
+
 pub(crate) async fn read_text(
     reader: &KernelReader,
     session: SessionId,
     head: &ContentStreamView,
     remaining: &mut usize,
-    preview: Option<usize>,
+    preview: Option<(usize, TextPreviewContext)>,
 ) -> Result<String> {
     if head.kind == ContentKind::Structured {
         let view = reader.event_snapshot_at(session, head).await?;
-        let mut text = view
+        let text = view
             .document
             .as_deref()
             .map_or_else(String::new, |document| document.plain_text());
         charge(remaining, modeled_read_bytes(&*view)?)?;
-        if let Some(limit) = preview {
-            text.truncate(text.floor_char_boundary(limit));
+        if let Some((limit, context)) = preview {
+            return Ok(truncate_utf8_with_marker(
+                &text,
+                limit,
+                context.markers().1,
+                MarkerPlacement::AfterContent,
+            )
+            .text);
         }
         return Ok(text);
     }
@@ -951,7 +979,7 @@ pub(crate) async fn read_text(
     };
     let length = usize::try_from(head.committed.saturating_sub(start))
         .map_err(|e| invalid(e.to_string()))?;
-    let count = length.min(preview.unwrap_or(length));
+    let count = preview.map_or(length, |(limit, _)| length.min(limit));
     charge(remaining, count.saturating_mul(2) + 512)?;
     let mut bytes = Vec::with_capacity(count);
     let mut cursor = TextCursor {
@@ -979,18 +1007,22 @@ pub(crate) async fn read_text(
         bytes.extend_from_slice(&page.bytes);
         cursor = page.next;
     }
-    if count < length {
-        while std::str::from_utf8(&bytes).is_err_and(|e| e.error_len().is_none()) {
-            bytes.pop();
-        }
+    if count < length
+        && let Err(error) = std::str::from_utf8(&bytes)
+        && error.error_len().is_none()
+    {
+        bytes.truncate(error.valid_up_to());
     }
     let mut text = String::from_utf8(bytes)
         .map_err(|e| invalid(format!("source contains invalid UTF-8: {e}")))?;
-    if start > 0 {
-        text.insert_str(0, "[Earlier tool output is outside the retained range.]\n");
-    }
-    if count < length {
-        text.push_str("\n[Tool output preview limited.]");
+    if let Some((_, context)) = preview {
+        let (retained, limited) = context.markers();
+        if start > 0 {
+            text.insert_str(0, retained);
+        }
+        if count < length {
+            text.push_str(limited);
+        }
     }
     Ok(text)
 }
@@ -1003,7 +1035,15 @@ pub(crate) async fn tool_content(
 ) -> Result<Value> {
     let body = match head.kind {
         ContentKind::Text => {
-            json!({"text":read_text(reader,session,head,remaining,Some(TOOL_PREVIEW_BYTES)).await?})
+            let text = read_text(
+                reader,
+                session,
+                head,
+                remaining,
+                Some((TOOL_PREVIEW_BYTES, TextPreviewContext::ToolOutput)),
+            )
+            .await?;
+            json!({"text": text})
         }
         ContentKind::Log => {
             let mut cursor = EventCursor {
@@ -1031,20 +1071,18 @@ pub(crate) async fn tool_content(
                     let EventPayload::Log { channel, text } = &record.payload else {
                         return Err(invalid("log input contains a non-log record"));
                     };
-                    let mut end = text.len().min(preview);
-                    while !text.is_char_boundary(end) {
-                        end -= 1;
-                    }
+                    let prefix = truncate_utf8_prefix(text, preview);
+                    let end = prefix.retained_bytes;
                     charge(remaining, end.saturating_mul(2) + 512)?;
-                    records.push(json!({"sequence":record.sequence,"timestamp_ms":record.timestamp_ms,"channel":channel,"text":&text[..end]}));
+                    records.push(json!({"sequence":record.sequence,"timestamp_ms":record.timestamp_ms,"channel":channel,"text":prefix.text}));
                     preview -= end;
-                    if end == text.len() {
+                    if !prefix.truncated {
                         cursor.sequence = record.sequence;
                     } else {
                         partial = Some(json!({"sequence":record.sequence,"offset_bytes":end}));
                     }
-                    if end < text.len() || preview == 0 || records.len() == 2000 {
-                        limited = end < text.len() || record.sequence < head.committed;
+                    if prefix.truncated || preview == 0 || records.len() == 2000 {
+                        limited = prefix.truncated || record.sequence < head.committed;
                         break;
                     }
                 }
@@ -1060,16 +1098,9 @@ pub(crate) async fn tool_content(
                 let bytes = screen.cells.iter().map(|run| run.text.len()).sum::<usize>()
                     + usize::from(screen.rows) * (usize::from(screen.cols) + 1);
                 charge(remaining, bytes.saturating_mul(2) + 1024)?;
-                let mut text = screen.plain_text();
-                let limited = text.len() > TOOL_PREVIEW_BYTES;
-                if limited {
-                    let mut end = TOOL_PREVIEW_BYTES;
-                    while !text.is_char_boundary(end) {
-                        end -= 1;
-                    }
-                    text.truncate(end);
-                }
-                json!({"terminal":{"rows":screen.rows,"cols":screen.cols,"cursor_row":screen.cursor_row,"cursor_col":screen.cursor_col,"text":text,"preview_limited":limited}})
+                let text = screen.plain_text();
+                let prefix = truncate_utf8_prefix(&text, TOOL_PREVIEW_BYTES);
+                json!({"terminal":{"rows":screen.rows,"cols":screen.cols,"cursor_row":screen.cursor_row,"cursor_col":screen.cursor_col,"text":prefix.text,"preview_limited":prefix.truncated}})
             } else {
                 json!({"terminal":null})
             }
@@ -1101,15 +1132,13 @@ pub(crate) async fn tool_content(
                         match &**input {
                             agena_domain::ContentInput::Text { text }
                             | agena_domain::ContentInput::Log { text, .. } => {
-                                let mut end = text.len().min(available);
-                                while !text.is_char_boundary(end) {
-                                    end -= 1;
-                                }
+                                let prefix = truncate_utf8_prefix(text, available);
+                                let end = prefix.retained_bytes;
                                 let value = match &**input {
                                     agena_domain::ContentInput::Log { stream, .. } => {
-                                        json!({"type":"log","stream":stream,"text":&text[..end]})
+                                        json!({"type":"log","stream":stream,"text":prefix.text})
                                     }
-                                    _ => json!({"type":"text","text":&text[..end]}),
+                                    _ => json!({"type":"text","text":prefix.text}),
                                 };
                                 charge(remaining, end.saturating_mul(2) + 1024)?;
                                 events.push(json!({"sequence":record.sequence,"timestamp_ms":record.timestamp_ms,"input":value,"preview_limited":true}));

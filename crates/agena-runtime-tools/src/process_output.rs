@@ -2,6 +2,7 @@
 
 use crate::MonitorError;
 use agena_domain::ProcessEvent;
+use agena_domain::text::{json_escaped_len, json_escaped_prefix_end, json_escaped_suffix_start};
 
 pub(crate) const DEFAULT_OUTPUT_BYTES: usize = 16 * 1024;
 
@@ -17,30 +18,6 @@ pub(crate) fn text_budget(requested: Option<u32>, screen: bool) -> usize {
     let budget = output_budget(requested);
     let content = budget.saturating_sub((budget / 4).clamp(256, 2048));
     if screen { content / 2 } else { content }
-}
-
-pub(crate) fn escaped_bytes(text: &str) -> usize {
-    text.chars()
-        .map(|ch| match ch {
-            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
-            '\u{0}'..='\u{1f}' => 6,
-            _ => ch.len_utf8(),
-        })
-        .sum()
-}
-
-pub(crate) fn prefix_end(text: &str, budget: usize) -> usize {
-    let mut used = 0;
-    let mut end = 0;
-    for ch in text.chars() {
-        let cost = escaped_bytes(ch.encode_utf8(&mut [0; 4]));
-        if used + cost > budget {
-            break;
-        }
-        used += cost;
-        end += ch.len_utf8();
-    }
-    end
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -72,20 +49,6 @@ pub(crate) fn validate_cursor(since: Option<u64>, offset: u32) -> Result<(), Mon
         ));
     }
     Ok(())
-}
-
-pub(crate) fn suffix_start(text: &str, budget: usize) -> usize {
-    let mut used = 0;
-    let mut start = text.len();
-    for (index, ch) in text.char_indices().rev() {
-        let cost = escaped_bytes(ch.encode_utf8(&mut [0; 4]));
-        if used + cost > budget {
-            break;
-        }
-        used += cost;
-        start = index;
-    }
-    start
 }
 
 pub(crate) struct TailOutputSlice {
@@ -167,7 +130,7 @@ pub(crate) fn select_tail_events<'a>(
         if available == 0 {
             break;
         }
-        let line_bytes = escaped_bytes(&event.line);
+        let line_bytes = json_escaped_len(&event.line);
         let line_newlines = event.line.bytes().filter(|b| *b == b'\n').count();
         if line_bytes <= available && lines + line_newlines <= 1000 {
             used += overhead + line_bytes;
@@ -176,7 +139,7 @@ pub(crate) fn select_tail_events<'a>(
         } else if kept_rev.is_empty() {
             // Keep the UTF-8-safe suffix of the very latest event so callers
             // still see the most recent line/error even for huge chunks.
-            let start = suffix_start(&event.line, available);
+            let start = json_escaped_suffix_start(&event.line, available);
             event.line = event.line[start..].to_owned();
             kept_rev.push(event);
             truncated_first = true;
@@ -225,7 +188,7 @@ pub(crate) fn render_notification_tail<'a>(
     if trimmed.is_empty() {
         return None;
     }
-    let start = suffix_start(trimmed, max_bytes);
+    let start = json_escaped_suffix_start(trimmed, max_bytes);
     let excerpt = trimmed[start..].trim_start();
     (!excerpt.is_empty()).then(|| excerpt.to_owned())
 }
@@ -292,7 +255,7 @@ pub(crate) fn select_events<'a>(
         let fragment = &event.line[start..];
         let length = match selection {
             OutputSelection::Resumable => {
-                let mut length = prefix_end(fragment, available);
+                let mut length = json_escaped_prefix_end(fragment, available);
                 let remaining_lines = 1000_usize.saturating_sub(lines);
                 if let Some((index, _)) =
                     fragment[..length].match_indices('\n').nth(remaining_lines)
@@ -303,7 +266,7 @@ pub(crate) fn select_events<'a>(
             }
             OutputSelection::WholeEvents => {
                 if !selected.is_empty()
-                    && (escaped_bytes(fragment) > available
+                    && (json_escaped_len(fragment) > available
                         || lines + fragment.bytes().filter(|byte| *byte == b'\n').count() > 1000)
                 {
                     break;
@@ -317,7 +280,7 @@ pub(crate) fn select_events<'a>(
         }
         let mut piece = event.clone();
         piece.line = event.line[start..end].to_owned();
-        used += overhead + escaped_bytes(&piece.line);
+        used += overhead + json_escaped_len(&piece.line);
         lines += piece.line.bytes().filter(|byte| *byte == b'\n').count();
         output.push_str(&piece.line);
         selected.push(piece);

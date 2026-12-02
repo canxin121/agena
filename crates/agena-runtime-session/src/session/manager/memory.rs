@@ -4,7 +4,7 @@
 //! files are disposable semantic projections: a session-only checkpoint and a
 //! historical episode. They never become user instructions or permission grants.
 use super::*;
-use agena_domain::{AccessKind, ContentKind, PermissionDecision};
+use agena_domain::{AccessKind, ContentKind, PermissionDecision, text::truncate_utf8_prefix};
 use agena_storage::{
     MemoryKind, MemoryOrigin, MemoryRecord, MemoryScope, MemorySource, MemoryStatus, MemoryStore,
     MemoryWriteOptions, MemoryWriteSnapshot, NewMemory,
@@ -655,7 +655,7 @@ impl SessionManager {
                 "platform": authority.platform, "identity": authority.identity,
                 "actor": authority.actor, "resource": authority.resource,
             })),
-            "previous_episode": previous.as_ref().map(|record| truncate(&record.body, 12 * 1024)),
+            "previous_episode": previous.as_ref().map(|record| truncate_utf8_prefix(&record.body, 12 * 1024).text),
             "evidence": context.evidence,
         })
         .to_string();
@@ -1107,7 +1107,10 @@ impl SessionManager {
                     text.push_str("\nOutput: ");
                     text.push_str(&String::from_utf8_lossy(&range.bytes));
                 }
-                Some((EvidenceKind::ToolResult, truncate(&text, max).to_owned()))
+                Some((
+                    EvidenceKind::ToolResult,
+                    truncate_utf8_prefix(&text, max).text.to_owned(),
+                ))
             }
             EntryPayload::Compaction { summary, .. } if entry.compaction_committed => {
                 let range = self
@@ -1356,13 +1359,6 @@ fn previous_sources(body: &str, session: SessionId) -> Vec<i64> {
     ids
 }
 
-fn truncate(text: &str, bytes: usize) -> &str {
-    let mut end = text.len().min(bytes);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
 fn document_text(document: &ComposerDocument, max: usize) -> String {
     let mut text = String::new();
     for node in &document.0 {
@@ -1373,7 +1369,7 @@ fn document_text(document: &ComposerDocument, max: usize) -> String {
             if !text.is_empty() {
                 text.push('\n');
             }
-            text.push_str(truncate(part, max.saturating_sub(text.len())));
+            text.push_str(truncate_utf8_prefix(part, max.saturating_sub(text.len())).text);
         }
     }
     text

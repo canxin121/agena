@@ -205,15 +205,10 @@ pub fn chunk_markdown(markdown: &str, max_chunk_chars: usize) -> Vec<String> {
 }
 
 pub fn preview_text(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
+    let prefix = agena_domain::text::truncate_scalars_prefix(text, max_chars);
+    if prefix.truncated {
+        format!("{}…", prefix.text.trim_end())
+    } else {
+        prefix.text.to_owned()
     }
-    let mut end = 0usize;
-    for (count, (idx, ch)) in text.char_indices().enumerate() {
-        if count == max_chars {
-            break;
-        }
-        end = idx + ch.len_utf8();
-    }
-    format!("{}…", text[..end].trim_end())
 }

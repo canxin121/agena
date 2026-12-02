@@ -13,9 +13,8 @@ use serde::{Deserialize, Serialize};
 use super::{
     DirectoryQuery, GitBranchProtectionPrompt, GitCommitSummary, git_allow_no_verify_commit,
     git_branch_protection_for_branch, git_command_transport_error_response, git_config_get,
-    git_enforce_branch_protection, git_io_error_response, map_git_failure, redact_git_output,
+    git_enforce_branch_protection, git_io_error_response, map_git_failure, redacted_git_payload,
     require_directory, require_locked_directory, run_git, run_git_checked_with_status,
-    truncate_for_payload,
 };
 
 #[derive(Debug, Deserialize)]
@@ -353,8 +352,8 @@ fn post_commit_git_output(
             tracing::warn!(
                 operation,
                 exit_code,
-                stdout = %redact_git_output(&truncate_for_payload(&output, 4_000)),
-                stderr = %redact_git_output(&truncate_for_payload(&error, 4_000)),
+                stdout = %redacted_git_payload(&output, 4_000),
+                stderr = %redacted_git_payload(&error, 4_000),
                 "post-commit Git metadata command failed"
             );
             None
@@ -520,9 +519,9 @@ pub async fn git_commit<S: crate::GitHttpState + 'static>(
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({
-                    "error": e.trim(),
-                    "stdout": o,
-                    "stderr": e,
+                    "error": redacted_git_payload(&e, 8_000),
+                    "stdout": redacted_git_payload(&o, 16_000),
+                    "stderr": redacted_git_payload(&e, 16_000),
                     "code": "git_add_failed"
                 })),
             )
@@ -549,7 +548,7 @@ pub async fn git_commit<S: crate::GitHttpState + 'static>(
             }
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": e.trim()})),
+                Json(serde_json::json!({"error": redacted_git_payload(&e, 8_000)})),
             )
                 .into_response();
         }
@@ -596,10 +595,10 @@ pub async fn git_commit<S: crate::GitHttpState + 'static>(
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({
-                "error": truncate_for_payload(&redact_git_output(&e), 8_000),
+                "error": redacted_git_payload(&e, 8_000),
                 "code": "git_commit_failed",
-                "stdout": redact_git_output(&truncate_for_payload(&o, 16_000)),
-                "stderr": redact_git_output(&truncate_for_payload(&e, 16_000)),
+                "stdout": redacted_git_payload(&o, 16_000),
+                "stderr": redacted_git_payload(&e, 16_000),
                 "exitCode": c,
             })),
         )

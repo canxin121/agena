@@ -5,7 +5,8 @@ use std::{
 
 use agena_domain::{
     ExternalAgentAuth, ExternalAgentAuthAccount, ExternalAgentAuthAction, ExternalAgentAuthFlow,
-    ExternalAgentAuthMethod, ExternalAgentAuthStatus, validate_external_agent_terminal_launch,
+    ExternalAgentAuthMethod, ExternalAgentAuthStatus, text::truncate_utf8_prefix,
+    validate_external_agent_terminal_launch,
 };
 
 use super::*;
@@ -391,7 +392,8 @@ fn parse_account(entry: &Value) -> Option<ExternalAgentAuthAccount> {
 
 fn text(value: &Value, max: usize) -> Option<String> {
     let value = value.as_str()?.trim();
-    let value: String = value[..value.floor_char_boundary(max)]
+    let value: String = truncate_utf8_prefix(value, max)
+        .text
         .chars()
         .filter(|ch| !ch.is_control())
         .collect();

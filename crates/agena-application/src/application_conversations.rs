@@ -4,7 +4,7 @@ use crate::{Application, ApplicationError};
 use agena_api::resource::{BtwAnswer, BtwRequest};
 use agena_domain::{
     ComposerDocument, ComposerNode, ConversationMode, ExecutionLifecycle, ExecutionOutcome,
-    ExecutionPhase,
+    ExecutionPhase, text::truncate_scalars_prefix,
 };
 use std::{collections::BTreeMap, time::Duration};
 use tokio::sync::mpsc;
@@ -48,7 +48,7 @@ impl Application {
                     at_message_id: None,
                     title: Some(format!(
                         "btw: {}",
-                        request.question.chars().take(60).collect::<String>()
+                        truncate_scalars_prefix(&request.question, 60).text
                     )),
                     conversation_mode: Some(ConversationMode::Btw),
                     expected_version: None,

@@ -1115,25 +1115,20 @@ fn display_name(user: &Value) -> Option<String> {
     if name.is_empty() {
         return None;
     }
-    let mut end = name.len().min(256);
-    while !name.is_char_boundary(end) {
-        end -= 1;
-    }
-    Some(name[..end].to_owned())
+    Some(
+        agena_domain::text::truncate_utf8_prefix(name, 256)
+            .text
+            .to_owned(),
+    )
 }
 
 /// Trim provider text to the host's 24 KiB event body without splitting a
 /// character.
 fn bounded_text(text: &str) -> String {
     const LIMIT: usize = 24 * 1024;
-    if text.len() <= LIMIT {
-        return text.to_owned();
-    }
-    let mut end = LIMIT;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
+    agena_domain::text::truncate_utf8_prefix(text, LIMIT)
+        .text
+        .to_owned()
 }
 
 fn is_env_name(value: &str) -> bool {

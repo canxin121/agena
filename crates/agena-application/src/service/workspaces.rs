@@ -1086,11 +1086,8 @@ fn store_uploaded_file(
             .map(|(_, ext)| format!(".{ext}"))
             .unwrap_or_default();
         let stored_filename = if filename.len() > 150 {
-            let mut end = 150 - extension.len();
-            while !filename.is_char_boundary(end) {
-                end -= 1;
-            }
-            format!("{}{}", &filename[..end], extension)
+            let prefix = agena_domain::text::truncate_utf8_prefix(&filename, 150 - extension.len());
+            format!("{}{extension}", prefix.text)
         } else {
             filename.clone()
         };

@@ -9,14 +9,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
+use agena_domain::text::truncate_utf8_prefix;
 use agena_process::ManagedChild;
+use agena_process::bounded_io::drain_segmented_utf8;
 use agena_process::sandbox::{SandboxPolicy, wrap_tokio_command};
 use agena_stdio_codec::ContentLengthCodec;
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::AsyncRead;
 use tokio::process::Command;
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio_util::codec::{FramedRead, FramedWrite};
@@ -62,13 +64,9 @@ impl StderrTail {
         if trimmed.is_empty() {
             return;
         }
-        let bounded = if trimmed.len() > MAX_STDERR_LINE_BYTES {
-            let end = trimmed.floor_char_boundary(MAX_STDERR_LINE_BYTES);
-            &trimmed[..end]
-        } else {
-            trimmed
-        };
-        let entry = bounded.to_owned();
+        let entry = truncate_utf8_prefix(trimmed, MAX_STDERR_LINE_BYTES)
+            .text
+            .to_owned();
         self.bytes += entry.len();
         self.lines.push_back(entry);
         while self.lines.len() > MAX_STDERR_LINES
@@ -331,18 +329,27 @@ fn spawn_stdout_reader(
 
 fn spawn_stderr_reader(
     name: String,
-    stderr: tokio::process::ChildStderr,
+    stderr: impl AsyncRead + Unpin + Send + 'static,
     stderr_tail: Arc<StdMutex<StderrTail>>,
     stderr_done: watch::Sender<bool>,
 ) {
     tokio::spawn(async move {
-        let mut reader = BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = reader.next_line().await {
-            tokio::task::consume_budget().await;
+        let result = drain_segmented_utf8(stderr, MAX_STDERR_LINE_BYTES, |segment| {
             if let Ok(mut tail) = stderr_tail.lock() {
-                tail.push(&line);
+                tail.push(&segment.text);
             }
-            tracing::debug!(target: "agena_lsp::stderr", server = %name, "{line}");
+            tracing::debug!(
+                target: "agena_lsp::stderr",
+                server = %name,
+                continuation = segment.continuation,
+                continues = segment.continues,
+                "{}",
+                segment.text
+            );
+        })
+        .await;
+        if let Err(error) = result {
+            tracing::debug!(target: "agena_lsp::stderr", server = %name, %error, "stderr read failed");
         }
         let _ = stderr_done.send(true);
     });
@@ -457,6 +464,38 @@ mod tests {
         assert!(tail.bytes <= MAX_STDERR_BYTES);
         assert!(summary.contains("line-31"));
         assert!(!summary.contains("line-00"));
+    }
+
+    #[tokio::test]
+    async fn stderr_drains_long_lines_and_keeps_logging_after_invalid_utf8() {
+        let mut bytes = vec![b'x'; MAX_STDERR_LINE_BYTES * 128];
+        bytes.extend_from_slice(b"\xffafter-invalid\nlast line");
+        let tail = Arc::new(StdMutex::new(StderrTail::default()));
+        let (done_tx, mut done_rx) = watch::channel(false);
+        spawn_stderr_reader(
+            "test".into(),
+            std::io::Cursor::new(bytes),
+            Arc::clone(&tail),
+            done_tx,
+        );
+        tokio::time::timeout(Duration::from_secs(5), done_rx.wait_for(|done| *done))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let tail = tail.lock().unwrap();
+        assert!(tail.bytes <= MAX_STDERR_BYTES);
+        assert!(
+            tail.lines
+                .iter()
+                .any(|line| line.len() == MAX_STDERR_LINE_BYTES)
+        );
+        assert!(
+            tail.lines
+                .iter()
+                .all(|line| line.len() <= MAX_STDERR_LINE_BYTES)
+        );
+        assert!(tail.summary().ends_with("�after-invalid | last line"));
     }
 
     #[cfg(unix)]

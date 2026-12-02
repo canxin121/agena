@@ -1,17 +1,21 @@
+use agena_domain::text::truncate_utf8_prefix_line_boundary;
 use axum::{
     Json,
     extract::{Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+use super::super::exec::{GitCommandCapture, MAX_GIT_STREAM_BYTES, run_git_capture};
 use super::super::{
     DirectoryQuery, abs_path, git_command_transport_error_response, git_strict_patch_validation,
     is_safe_repo_rel_path, map_git_failure, require_locked_directory, run_git, run_git_with_input,
 };
-use super::unified::{parse_unified_diff_meta, patch_paths_are_safe, validate_unified_patch_hunks};
+use super::unified::{
+    UnifiedDiffMeta, parse_unified_diff_meta, patch_paths_are_safe, validate_unified_patch_hunks,
+};
 
 #[derive(Debug, Deserialize)]
 /// Query for a git diff.
@@ -126,7 +130,7 @@ pub async fn git_diff(Query(q): Query<GitDiffQuery>) -> Response {
         args.push(path.to_string());
     }
     let args_ref: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    let (code, out, err) = match run_git(&dir, &args_ref).await {
+    let capture = match run_git_capture(&dir, &args_ref).await {
         Ok(result) => result,
         Err(error) => {
             return git_command_transport_error_response(
@@ -138,18 +142,15 @@ pub async fn git_diff(Query(q): Query<GitDiffQuery>) -> Response {
     };
 
     // `git diff --no-index` returns 1 when differences exist. Treat that as success.
-    let ok = if untracked {
-        code == 0 || code == 1
-    } else {
-        code == 0
-    };
+    let code = capture.code;
+    let ok = code == 0 || (untracked && code == 1);
     if !ok {
-        if let Some(resp) = map_git_failure(code, &out, &err) {
+        if let Some(resp) = map_git_failure(code, &capture.stdout, &capture.stderr) {
             return resp;
         }
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": err.trim(), "code": "git_diff_failed"})),
+            Json(serde_json::json!({"error": capture.stderr.trim(), "code": "git_diff_failed"})),
         )
             .into_response();
     }
@@ -165,36 +166,127 @@ pub async fn git_diff(Query(q): Query<GitDiffQuery>) -> Response {
         })
         .unwrap_or(false);
 
-    if include_meta {
-        let meta = parse_unified_diff_meta(&out);
-        return Json(serde_json::json!({"diff": out, "meta": meta})).into_response();
-    }
-
-    let total_bytes = out.len();
-    let (preview, truncated) = diff_preview(&out, q.max_bytes);
-    Json(serde_json::json!({"diff": preview, "truncated": truncated, "totalBytes": total_bytes}))
-        .into_response()
+    diff_response(&capture, q.max_bytes, include_meta)
 }
 
-fn diff_preview(diff: &str, max_bytes: Option<usize>) -> (&str, bool) {
-    let Some(limit) = max_bytes else {
-        return (diff, false);
-    };
-    let limit = limit.clamp(1024, 16 * 1024 * 1024);
-    if diff.len() <= limit {
-        return (diff, false);
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GitDiffResponse<'a> {
+    diff: &'a str,
+    truncated: bool,
+    total_bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    meta: Option<UnifiedDiffMeta>,
+}
+
+pub(in crate::git) fn preview_git_diff_capture(
+    capture: &GitCommandCapture,
+    max_bytes: Option<usize>,
+) -> (&str, bool) {
+    let mut limit = max_bytes.map_or(usize::MAX, |max| max.clamp(1024, MAX_GIT_STREAM_BYTES));
+    if capture.stdout_truncated
+        && let Some(last_newline) = capture.stdout.rfind('\n')
+    {
+        // The retained stream can end in the middle of a patch line.
+        limit = limit.min(last_newline + 1);
     }
-    let mut end = limit;
-    while !diff.is_char_boundary(end) {
-        end -= 1;
+    let preview = truncate_utf8_prefix_line_boundary(&capture.stdout, limit, true);
+    (preview.text, capture.stdout_truncated || preview.truncated)
+}
+
+pub(in crate::git) fn diff_response(
+    capture: &GitCommandCapture,
+    max_bytes: Option<usize>,
+    include_meta: bool,
+) -> Response {
+    let (diff, truncated) = preview_git_diff_capture(capture, max_bytes);
+    let meta = include_meta.then(|| {
+        let mut parsed = parse_unified_diff_meta(diff);
+        if truncated && let Some(last) = parsed.hunks.last_mut() {
+            // A truncated diff can clip a hunk body or a trailing no-newline marker.
+            last.patch_ready = false;
+            last.patch.clear();
+        }
+        parsed
+    });
+    Json(GitDiffResponse {
+        diff,
+        truncated,
+        total_bytes: capture.stdout_observed_bytes,
+        meta,
+    })
+    .into_response()
+}
+
+#[cfg(test)]
+mod diff_preview_tests {
+    use super::*;
+
+    async fn diff_json(response: Response) -> serde_json::Value {
+        let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
     }
-    let preview = &diff[..end];
-    (
-        preview
-            .rfind('\n')
-            .map_or(preview, |newline| &preview[..newline + 1]),
-        true,
-    )
+
+    #[tokio::test]
+    async fn diff_reports_capture_and_preview_truncation_in_both_response_shapes() {
+        let complete_line = format!("+{}\n", "界".repeat(320));
+        let diff = format!("{complete_line}+{}🙂\n", "x".repeat(59));
+        let mut capture = GitCommandCapture {
+            code: 0,
+            stdout_observed_bytes: diff.len(),
+            stdout: diff,
+            stderr: String::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+            stderr_observed_bytes: 0,
+        };
+        for include_meta in [false, true] {
+            let full = diff_json(diff_response(&capture, None, include_meta)).await;
+            assert_eq!(full["truncated"], false);
+            assert_eq!(full["diff"], capture.stdout);
+            assert_eq!(full.get("meta").is_some(), include_meta);
+
+            let preview = diff_json(diff_response(&capture, Some(1024), include_meta)).await;
+            assert_eq!(preview["truncated"], true);
+            assert_eq!(preview["totalBytes"], capture.stdout_observed_bytes);
+            assert_eq!(preview["diff"], complete_line);
+        }
+
+        capture.stdout_observed_bytes = MAX_GIT_STREAM_BYTES + 57;
+        capture.stdout_truncated = true;
+        capture.stdout.truncate(complete_line.len() + 3);
+        for include_meta in [false, true] {
+            let preview = diff_json(diff_response(&capture, None, include_meta)).await;
+            assert_eq!(preview["truncated"], true);
+            assert_eq!(preview["totalBytes"], MAX_GIT_STREAM_BYTES + 57);
+            assert_eq!(preview["diff"], complete_line);
+        }
+    }
+
+    #[tokio::test]
+    async fn truncated_diff_marks_clipped_hunk_as_not_patch_ready() {
+        let header =
+            "diff --git a/demo.txt b/demo.txt\n--- a/demo.txt\n+++ b/demo.txt\n@@ -1,2 +1,2 @@\n";
+        let first_line = format!("-{}\n", "a".repeat(950));
+        let second_line = format!("+{}\n", "b".repeat(200));
+        let diff = format!("{header}{first_line}{second_line}");
+        let capture = GitCommandCapture {
+            code: 0,
+            stdout_observed_bytes: diff.len(),
+            stdout: diff,
+            stderr: String::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+            stderr_observed_bytes: 0,
+        };
+        let preview = diff_json(diff_response(&capture, Some(1024), true)).await;
+        assert_eq!(preview["truncated"], true);
+        let hunk = &preview["meta"]["hunks"][0];
+        assert_eq!(hunk["patchReady"], false);
+        assert_eq!(hunk["patch"], "");
+    }
 }
 
 #[derive(Debug, Deserialize)]

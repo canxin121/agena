@@ -1,5 +1,6 @@
 use super::*;
-use agena_domain::ContentId;
+use crate::session::kernel::input::{TextPreviewContext, read_text};
+use agena_domain::{ContentId, text::truncate_utf8_prefix};
 
 impl SessionManager {
     pub(super) async fn assistant_text(
@@ -11,12 +12,14 @@ impl SessionManager {
         let reader = &self.kernel().reader;
         let head = match persist(|| reader.text_range(session, content, None, 1)).await {
             Ok(range) => range.stream.clone(),
-            Err(KernelError::Invalid(_)) => (*persist(|| reader.watch_content(session, content))
-                .await
-                .map_err(kernel_error)?
-                .head()
-                .map_err(kernel_error)?)
-            .clone(),
+            Err(KernelError::Invalid(_) | KernelError::ContentGap { .. }) => {
+                (*persist(|| reader.watch_content(session, content))
+                    .await
+                    .map_err(kernel_error)?
+                    .head()
+                    .map_err(kernel_error)?)
+                .clone()
+            }
             Err(error) => return Err(kernel_error(error)),
         };
         persist(|| async {
@@ -25,12 +28,12 @@ impl SessionManager {
             } else {
                 max.saturating_mul(3).saturating_add(4096)
             };
-            super::super::kernel::input::read_text(
+            read_text(
                 &self.kernel().reader,
                 session,
                 &head,
                 &mut remaining,
-                Some(max),
+                Some((max, TextPreviewContext::Content)),
             )
             .await
         })
@@ -102,11 +105,5 @@ impl SessionManager {
     }
 }
 pub(super) fn truncate(text: &mut String, max: usize) {
-    if text.len() > max {
-        let mut end = max;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
-    }
+    text.truncate(truncate_utf8_prefix(text, max).retained_bytes);
 }

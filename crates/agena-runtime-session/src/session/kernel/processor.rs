@@ -10,6 +10,7 @@ use std::{
 
 use agena_domain::{
     AttachmentItem, AttachmentKind, AttachmentSource, ModelRef, RawOutput, ToolInvocation,
+    text::truncate_utf8_prefix,
 };
 use agena_provider::{
     CompletionFinishReason, CompletionRequest, CompletionStreamEvent, CompletionUsage,
@@ -305,12 +306,16 @@ impl SessionProcessor {
         let cancellation = cancel.clone();
         let request_id = round.id().get().to_string();
         let provider = Box::pin(async move {
+            let model_max_output_tokens = providers
+                .model_metadata(&route)
+                .ok()
+                .and_then(|metadata| metadata.limits.max_output_tokens);
             processor
                 .apply_chat_params_hook(
-                    route.provider_id.as_ref(),
-                    route.model_id.as_ref(),
+                    &route,
                     session.get(),
                     &mut completion,
+                    model_max_output_tokens,
                     cancellation.clone(),
                 )
                 .await;
@@ -541,15 +546,12 @@ impl KernelRoundRun {
         };
         let mut start = 0;
         while start < delta.len() {
-            let mut end = (start + 256 * 1024).min(delta.len());
-            while !delta.is_char_boundary(end) {
-                end -= 1;
-            }
+            let chunk = truncate_utf8_prefix(&delta[start..], 256 * 1024).text;
             self.steps.push_back(Step::new(Action::Append {
                 slot,
-                text: delta[start..end].to_owned(),
+                text: chunk.to_owned(),
             }));
-            start = end;
+            start += chunk.len();
         }
         Ok(())
     }

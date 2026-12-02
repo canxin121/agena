@@ -1,45 +1,68 @@
+use std::io;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use agena_domain::text::Utf8StreamDecoder;
+use agena_process::bounded_io::{StreamCapture, read_stream_head};
 use axum::{
     Json,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
 use dashmap::DashMap;
+use tokio::io::{AsyncRead, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
 const DEFAULT_GIT_TIMEOUT: Duration = Duration::from_secs(60);
-const MAX_GIT_STREAM_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_GIT_STREAM_BYTES: usize = 16 * 1024 * 1024;
 
-async fn read_git_stream<R>(mut reader: R) -> std::io::Result<(Vec<u8>, bool)>
-where
-    R: tokio::io::AsyncRead + Unpin,
-{
-    use tokio::io::AsyncReadExt as _;
+#[derive(Debug)]
+pub(crate) struct GitCommandCapture {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
+    pub stdout_observed_bytes: usize,
+    pub stderr_observed_bytes: usize,
+}
 
-    let mut retained = Vec::new();
-    let mut truncated = false;
-    let mut chunk = [0_u8; 16 * 1024];
-    loop {
-        let read = reader.read(&mut chunk).await?;
-        if read == 0 {
-            break;
+impl GitCommandCapture {
+    fn from_streams(code: i32, stdout: StreamCapture, stderr: StreamCapture) -> Self {
+        Self {
+            code,
+            stdout_truncated: stdout.truncated,
+            stderr_truncated: stderr.truncated,
+            stdout_observed_bytes: stdout.observed_bytes,
+            stderr_observed_bytes: stderr.observed_bytes,
+            stdout: git_stream_text(stdout),
+            stderr: git_stream_text(stderr),
         }
-        let remaining = MAX_GIT_STREAM_BYTES.saturating_sub(retained.len());
-        retained.extend_from_slice(&chunk[..read.min(remaining)]);
-        truncated |= read > remaining;
     }
-    Ok((retained, truncated))
+
+    fn into_parts(self) -> (i32, String, String) {
+        (self.code, self.stdout, self.stderr)
+    }
+}
+
+async fn read_git_stream<R: AsyncRead + Unpin>(reader: Option<R>) -> io::Result<StreamCapture> {
+    match reader {
+        Some(reader) => read_stream_head(reader, MAX_GIT_STREAM_BYTES).await,
+        None => Ok(StreamCapture {
+            bytes: Vec::new(),
+            observed_bytes: 0,
+            truncated: false,
+        }),
+    }
 }
 
 async fn join_git_streams(
-    mut stdout_task: tokio::task::JoinHandle<std::io::Result<(Vec<u8>, bool)>>,
-    mut stderr_task: tokio::task::JoinHandle<std::io::Result<(Vec<u8>, bool)>>,
-) -> Result<((Vec<u8>, bool), (Vec<u8>, bool)), String> {
+    mut stdout_task: tokio::task::JoinHandle<io::Result<StreamCapture>>,
+    mut stderr_task: tokio::task::JoinHandle<io::Result<StreamCapture>>,
+) -> Result<(StreamCapture, StreamCapture), String> {
     let stdout_abort = stdout_task.abort_handle();
     let stderr_abort = stderr_task.abort_handle();
     match tokio::time::timeout(Duration::from_secs(2), async {
@@ -102,12 +125,14 @@ async fn join_git_streams(
     }
 }
 
-fn git_stream_text(bytes: Vec<u8>, truncated: bool) -> String {
-    let mut text = String::from_utf8_lossy(&bytes).to_string();
-    if truncated {
-        text.push_str("\n... git output truncated at 16 MiB\n");
-    }
-    text
+fn git_stream_text(capture: StreamCapture) -> String {
+    String::from_utf8(capture.bytes).unwrap_or_else(|error| {
+        if capture.truncated {
+            Utf8StreamDecoder::new().push(error.as_bytes())
+        } else {
+            String::from_utf8_lossy(error.as_bytes()).into_owned()
+        }
+    })
 }
 
 fn parse_git_subcommand<'a>(args: &'a [&'a str]) -> Option<&'a str> {
@@ -331,7 +356,18 @@ pub(crate) async fn run_git_checked_with_status(
     failure_status: StatusCode,
     failure_code: Option<&str>,
 ) -> Result<(String, String), Response> {
-    let (code, out, err) = match run_git(directory, args).await {
+    run_git_capture_checked(directory, args, failure_status, failure_code)
+        .await
+        .map(|capture| (capture.stdout, capture.stderr))
+}
+
+pub(crate) async fn run_git_capture_checked(
+    directory: &Path,
+    args: &[&str],
+    failure_status: StatusCode,
+    failure_code: Option<&str>,
+) -> Result<GitCommandCapture, Response> {
+    let capture = match run_git_capture(directory, args).await {
         Ok(result) => result,
         Err(error) => {
             return Err(git_command_transport_error_response(
@@ -341,15 +377,15 @@ pub(crate) async fn run_git_checked_with_status(
             ));
         }
     };
-    if code == 0 {
-        return Ok((out, err));
+    if capture.code == 0 {
+        return Ok(capture);
     }
-    if let Some(resp) = super::map_git_failure(code, &out, &err) {
+    if let Some(resp) = super::map_git_failure(capture.code, &capture.stdout, &capture.stderr) {
         return Err(resp);
     }
     Err(git_command_error_response_with_status(
         failure_status,
-        &err,
+        &capture.stderr,
         failure_code,
     ))
 }
@@ -459,105 +495,17 @@ pub(crate) async fn run_git_env(
     args: &[&str],
     extra_env: &[(&str, &str)],
 ) -> Result<(i32, String, String), String> {
-    let started_at = Instant::now();
-
-    let mut cmd = Command::new("git");
-    cmd.args(args)
-        .current_dir(directory)
-        // Prevent hanging on interactive credential prompts.
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "Never")
-        // Prevent spawning an interactive editor in server mode.
-        .env("GIT_EDITOR", "true")
-        .env("EDITOR", "true")
-        // Ensure that non-interactive git operations never steal the server's TTY
-        // (e.g. pinentry-tty printing a passphrase prompt in the server console).
-        .env("GPG_TTY", "")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for (k, v) in extra_env {
-        cmd.env(k, v);
-    }
-
-    let mut child = agena_process::spawn(cmd).map_err(|error| {
-        agena_failure::diagnostic::format_error_chain_with_context(
-            "failed to spawn the git process",
-            &error,
-        )
-    })?;
-
-    let mut stdout = child.stdout().take();
-    let mut stderr = child.stderr().take();
-
-    let stdout_task = tokio::spawn(async move {
-        match stdout.take() {
-            Some(stream) => read_git_stream(stream).await,
-            None => Ok((Vec::new(), false)),
-        }
-    });
-    let stderr_task = tokio::spawn(async move {
-        match stderr.take() {
-            Some(stream) => read_git_stream(stream).await,
-            None => Ok((Vec::new(), false)),
-        }
-    });
-
-    let timeout = git_timeout();
-    let mut timed_out = false;
-    let status = tokio::select! {
-        status = child.wait() => status,
-        _ = tokio::time::sleep(timeout) => {
-            timed_out = true;
-            child.terminate(Duration::from_millis(150)).await
-        }
-    };
-
-    let status_result = status.map_err(|error| {
-        agena_failure::diagnostic::format_error_chain_with_context(
-            if timed_out {
-                "failed to terminate and wait for the timed-out git process"
-            } else {
-                "failed to wait for the git process"
-            },
-            &error,
-        )
-    });
-    let streams_result = join_git_streams(stdout_task, stderr_task).await;
-    let (status, ((stdout_bytes, stdout_truncated), (stderr_bytes, stderr_truncated))) =
-        match (status_result, streams_result) {
-            (Ok(status), Ok(streams)) => (status, streams),
-            (Err(error), Ok(_)) | (Ok(_), Err(error)) => return Err(error),
-            (Err(status_error), Err(stream_error)) => {
-                return Err(format!("{status_error}; additionally, {stream_error}"));
-            }
-        };
-    let stdout_text = git_stream_text(stdout_bytes, stdout_truncated);
-    let mut stderr_text = git_stream_text(stderr_bytes, stderr_truncated);
-
-    let mut code = status.code().unwrap_or(1);
-    if timed_out {
-        // Use a conventional timeout exit code so callers can classify.
-        code = 124;
-        let prefix = format!("git command timed out after {}ms\n", timeout.as_millis());
-        if stderr_text.trim().is_empty() {
-            stderr_text = prefix;
-        } else {
-            stderr_text = format!("{}{}", prefix, stderr_text);
-        }
-    }
-
-    emit_git_diagnostics(args, code, &stdout_text, &stderr_text, started_at.elapsed());
-    Ok((code, stdout_text, stderr_text))
+    run_git_command(directory, args, extra_env, None)
+        .await
+        .map(GitCommandCapture::into_parts)
 }
 
-pub(crate) async fn run_git_input(
+async fn run_git_command(
     directory: &Path,
     args: &[&str],
     extra_env: &[(&str, &str)],
-    input: &str,
-) -> Result<(i32, String, String), String> {
-    use tokio::io::AsyncWriteExt;
+    input: Option<&str>,
+) -> Result<GitCommandCapture, String> {
     let started_at = Instant::now();
 
     let mut cmd = Command::new("git");
@@ -572,7 +520,7 @@ pub(crate) async fn run_git_input(
         // Ensure that non-interactive git operations never steal the server's TTY
         // (e.g. pinentry-tty printing a passphrase prompt in the server console).
         .env("GPG_TTY", "")
-        .stdin(Stdio::piped())
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for (k, v) in extra_env {
@@ -581,7 +529,11 @@ pub(crate) async fn run_git_input(
 
     let mut child = agena_process::spawn(cmd).map_err(|error| {
         agena_failure::diagnostic::format_error_chain_with_context(
-            "failed to spawn the git process with stdin",
+            if input.is_some() {
+                "failed to spawn the git process with stdin"
+            } else {
+                "failed to spawn the git process"
+            },
             &error,
         )
     })?;
@@ -589,29 +541,15 @@ pub(crate) async fn run_git_input(
     // Drain both output pipes while stdin is written. Writing first can
     // deadlock when git emits enough diagnostics to fill stdout/stderr before
     // it has consumed the complete patch from stdin.
-    let input = input.as_bytes().to_vec();
-    let stdin_task = child.stdin().take().map(|mut stdin| {
+    let stdin_task = input.zip(child.stdin().take()).map(|(input, mut stdin)| {
+        let input = input.as_bytes().to_vec();
         tokio::spawn(async move {
             stdin.write_all(&input).await?;
             stdin.shutdown().await
         })
     });
-
-    let mut stdout = child.stdout().take();
-    let mut stderr = child.stderr().take();
-
-    let stdout_task = tokio::spawn(async move {
-        match stdout.take() {
-            Some(stream) => read_git_stream(stream).await,
-            None => Ok((Vec::new(), false)),
-        }
-    });
-    let stderr_task = tokio::spawn(async move {
-        match stderr.take() {
-            Some(stream) => read_git_stream(stream).await,
-            None => Ok((Vec::new(), false)),
-        }
-    });
+    let stdout_task = tokio::spawn(read_git_stream(child.stdout().take()));
+    let stderr_task = tokio::spawn(read_git_stream(child.stderr().take()));
 
     let timeout = git_timeout();
     let mut timed_out = false;
@@ -683,8 +621,8 @@ pub(crate) async fn run_git_input(
             None
         }
     };
-    if let Err(error) = &stdin_result {
-        failures.push(error.clone());
+    if let Err(error) = stdin_result {
+        failures.push(error);
     }
     let streams = match streams_result {
         Ok(streams) => Some(streams),
@@ -697,24 +635,47 @@ pub(crate) async fn run_git_input(
         return Err(failures.join("; additionally, "));
     }
     let status = status.expect("git process status is present when no failure was recorded");
-    let ((stdout_bytes, stdout_truncated), (stderr_bytes, stderr_truncated)) =
+    let (stdout, stderr) =
         streams.expect("git stream output is present when no failure was recorded");
-    let stdout_text = git_stream_text(stdout_bytes, stdout_truncated);
-    let mut stderr_text = git_stream_text(stderr_bytes, stderr_truncated);
-
-    let mut code = status.code().unwrap_or(1);
+    // Use a conventional timeout exit code so callers can classify.
+    let code = if timed_out {
+        124
+    } else {
+        status.code().unwrap_or(1)
+    };
+    let mut capture = GitCommandCapture::from_streams(code, stdout, stderr);
     if timed_out {
-        code = 124;
         let prefix = format!("git command timed out after {}ms\n", timeout.as_millis());
-        if stderr_text.trim().is_empty() {
-            stderr_text = prefix;
+        if capture.stderr.trim().is_empty() {
+            capture.stderr = prefix;
         } else {
-            stderr_text = format!("{}{}", prefix, stderr_text);
+            capture.stderr.insert_str(0, &prefix);
         }
     }
+    if capture.stdout_truncated || capture.stderr_truncated {
+        tracing::debug!(
+            stdout_truncated = capture.stdout_truncated,
+            stderr_truncated = capture.stderr_truncated,
+            stdout_observed_bytes = capture.stdout_observed_bytes,
+            stderr_observed_bytes = capture.stderr_observed_bytes,
+            "Git command output exceeded its capture limit"
+        );
+    }
+    emit_git_diagnostics(
+        args,
+        code,
+        &capture.stdout,
+        &capture.stderr,
+        started_at.elapsed(),
+    );
+    Ok(capture)
+}
 
-    emit_git_diagnostics(args, code, &stdout_text, &stderr_text, started_at.elapsed());
-    Ok((code, stdout_text, stderr_text))
+pub(crate) async fn run_git_capture(
+    directory: &Path,
+    args: &[&str],
+) -> Result<GitCommandCapture, String> {
+    run_git_command(directory, args, &[], None).await
 }
 
 pub(crate) async fn run_git_with_input(
@@ -722,12 +683,41 @@ pub(crate) async fn run_git_with_input(
     args: &[&str],
     input: &str,
 ) -> Result<(i32, String, String), String> {
-    run_git_input(directory, args, &[], input).await
+    run_git_command(directory, args, &[], Some(input))
+        .await
+        .map(GitCommandCapture::into_parts)
 }
 
 pub(crate) async fn run_git(
     directory: &Path,
     args: &[&str],
 ) -> Result<(i32, String, String), String> {
-    run_git_env(directory, args, &[]).await
+    run_git_capture(directory, args)
+        .await
+        .map(GitCommandCapture::into_parts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt as _;
+
+    #[tokio::test]
+    async fn capture_drains_through_the_limit_without_marking_or_splitting_text() {
+        let stdout = tokio::io::repeat(b'x')
+            .take((MAX_GIT_STREAM_BYTES - 1) as u64)
+            .chain("🙂\n".as_bytes());
+        let stderr = tokio::io::repeat(b'y').take(MAX_GIT_STREAM_BYTES as u64);
+        let (stdout, stderr) =
+            tokio::join!(read_git_stream(Some(stdout)), read_git_stream(Some(stderr)),);
+        let capture = GitCommandCapture::from_streams(0, stdout.unwrap(), stderr.unwrap());
+
+        assert!(capture.stdout_truncated);
+        assert_eq!(capture.stdout_observed_bytes, MAX_GIT_STREAM_BYTES + 4);
+        assert_eq!(capture.stdout.len(), MAX_GIT_STREAM_BYTES - 1);
+        assert!(capture.stdout.bytes().all(|byte| byte == b'x'));
+        assert!(!capture.stderr_truncated);
+        assert_eq!(capture.stderr_observed_bytes, MAX_GIT_STREAM_BYTES);
+        assert_eq!(capture.stderr.len(), MAX_GIT_STREAM_BYTES);
+    }
 }

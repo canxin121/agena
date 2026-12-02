@@ -1,10 +1,11 @@
+use super::shell::ForegroundShellOutput;
 use super::shell_tools::{
     ExitInterpretation, analyze_command, inherited_environment, prepare_posix_launch,
     resolve_workdir_in_folder, shell_settings, validate_declared_filesystem_effects,
 };
 use agena_tool::{
-    ShellOutput, ShellRequest,
-    shell::{DEFAULT_SHELL_TIMEOUT_MS, shell_command_for_platform, truncate_shell_output_budget},
+    ShellRequest,
+    shell::{DEFAULT_SHELL_TIMEOUT_MS, shell_command_for_platform},
     shell_analysis::{CommandAnalysis, interpret_exit_code},
 };
 
@@ -204,15 +205,16 @@ pub(super) async fn execute_async(
         .unwrap_or_default();
     executor.ensure_not_cancelled()?;
 
+    let run = &execution.output;
     let hook_input = CommandAfterInput {
         session_id: context.session_id,
         command: "sh".to_string(),
         args: vec!["-c".to_string(), final_command.clone()],
         cwd: request.cwd.clone(),
-        exit_code: Some(execution.exit_code),
-        stdout: execution.stdout.clone(),
-        stderr: execution.stderr.clone(),
-        timed_out: execution.timed_out,
+        exit_code: Some(run.exit_code),
+        stdout: run.stdout.clone(),
+        stderr: run.stderr.clone(),
+        timed_out: run.timed_out,
     };
     let aggregated_for_display = match executor
         .plugin_manager()
@@ -227,7 +229,7 @@ pub(super) async fn execute_async(
                 target: "agena_plugin_host::command_after",
                 "shell.after hook failed (continuing): {err}"
             );
-            execution.aggregated_output.clone()
+            run.aggregated_output.clone()
         }
     };
     let output_resource = context
@@ -265,44 +267,42 @@ fn render_execution(
     command_rewritten: bool,
     final_command: String,
     request: &ShellRequest,
-    execution: ShellOutput,
+    execution: ForegroundShellOutput,
     aggregated_for_display: String,
     launch: Option<&agena_tool::shell::ShellLaunchSpec>,
     output_resource: Option<agena_domain::ContentRef>,
 ) -> Result<ToolPayloadExecution, ToolError> {
-    let (mut trimmed_output, truncated) = truncate_shell_output_budget(
-        &aggregated_for_display,
-        crate::process_output::text_budget(input.max_output_bytes, false),
-    );
+    let (mut trimmed_output, truncated) =
+        execution.preview(&aggregated_for_display, input.max_output_bytes);
+    let run = &execution.output;
     if let Some(resource) = &output_resource {
         trimmed_output.push_str(&format!("\n\nOutput resource: {}", resource.resource_id));
     }
-    let exit_interpretation =
-        interpret_exit_code(&analysis, execution.exit_code, execution.timed_out);
+    let exit_interpretation = interpret_exit_code(&analysis, run.exit_code, run.timed_out);
 
-    let status_text = if execution.timed_out {
+    let status_text = if run.timed_out {
         format!(
             "Command timed out after {} ms (exit_code={}).",
             request.timeout_ms.unwrap_or(DEFAULT_SHELL_TIMEOUT_MS),
-            execution.exit_code
+            run.exit_code
         )
     } else if matches!(exit_interpretation, ExitInterpretation::NoMatches) {
         format!(
             "Command completed with no matches (exit_code={}) in {} ms.",
-            execution.exit_code,
-            execution.duration.as_millis()
+            run.exit_code,
+            run.duration.as_millis()
         )
     } else if matches!(exit_interpretation, ExitInterpretation::DifferencesFound) {
         format!(
             "Command completed and found differences (exit_code={}) in {} ms.",
-            execution.exit_code,
-            execution.duration.as_millis()
+            run.exit_code,
+            run.duration.as_millis()
         )
     } else {
         format!(
             "Command exited with code {} in {} ms.",
-            execution.exit_code,
-            execution.duration.as_millis()
+            run.exit_code,
+            run.duration.as_millis()
         )
     };
     let display_output = if trimmed_output.trim().is_empty() {
@@ -320,7 +320,7 @@ fn render_execution(
         background: false,
         ready: false,
         process_id: None,
-        status: Some(if execution.timed_out {
+        status: Some(if run.timed_out {
             ProcessStatus::TimedOut
         } else {
             ProcessStatus::Exited
@@ -333,15 +333,8 @@ fn render_execution(
         next_event_offset: 0,
         has_more: false,
         dropped_lines: 0,
-        exit_code: Some(execution.exit_code),
-        completion_reason: Some(
-            if execution.timed_out {
-                "timeout"
-            } else {
-                "exit"
-            }
-            .to_owned(),
-        ),
+        exit_code: Some(run.exit_code),
+        completion_reason: Some(if run.timed_out { "timeout" } else { "exit" }.to_owned()),
     };
 
     let title = if input.description.trim().is_empty() {
@@ -350,23 +343,20 @@ fn render_execution(
         format!("Bash {}", input.description)
     };
 
-    let run_summary = if execution.timed_out {
-        format!("Timed out · {} ms", execution.duration.as_millis())
+    let run_summary = if run.timed_out {
+        format!("Timed out · {} ms", run.duration.as_millis())
     } else {
-        format!(
-            "Exit {} · {} ms",
-            execution.exit_code,
-            execution.duration.as_millis()
-        )
+        format!("Exit {} · {} ms", run.exit_code, run.duration.as_millis())
     };
     let mut view = ToolExecutionView::simple(title, run_summary, display_output);
+    execution.record_capture_metadata(&mut view);
     if let Some(spec) = launch {
         for (key, value) in spec.metadata() {
             view.metadata.insert(key, value);
         }
     }
     view.metadata
-        .insert("exit_code".to_string(), execution.exit_code.to_string());
+        .insert("exit_code".to_string(), run.exit_code.to_string());
     if let Some(cwd) = request
         .cwd
         .canonicalize()
@@ -377,10 +367,10 @@ fn render_execution(
     }
     view.metadata.insert(
         "duration_ms".to_string(),
-        execution.duration.as_millis().to_string(),
+        run.duration.as_millis().to_string(),
     );
     view.metadata
-        .insert("timed_out".to_string(), execution.timed_out.to_string());
+        .insert("timed_out".to_string(), run.timed_out.to_string());
     view.metadata
         .insert("truncated".to_string(), truncated.to_string());
     view.metadata.insert(
@@ -413,7 +403,7 @@ fn render_execution(
         view.metadata
             .insert("final_command".to_string(), final_command.clone());
     }
-    if execution.timed_out {
+    if run.timed_out {
         view.metadata.insert(
             "timeout_ms".to_string(),
             request

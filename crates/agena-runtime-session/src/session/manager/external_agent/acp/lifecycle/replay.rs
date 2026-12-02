@@ -11,6 +11,7 @@ use agena_domain::{
     ExternalAgentHistoryPreview, ExternalAgentHistoryPreviewTurn, ExternalAgentNotice, RawOutput,
     ResourceActivity, ResourceDelivery, ResourceKind, ResourceReference, StructuredObject,
     ToolInvocation,
+    text::{json_escaped_suffix_start, truncate_utf8_prefix},
 };
 use agena_runtime_contracts::part_content::compaction_notice_text;
 use agena_runtime_tools::media_input;
@@ -983,20 +984,7 @@ fn retain_text_suffix(part: &mut ExternalAgentHistoryPart, budget: usize) -> boo
         reasoning: *reasoning,
     })
     .expect("empty history text size");
-    let mut remaining = budget.saturating_sub(overhead + 1);
-    let mut start = text.len();
-    for (index, character) in text.char_indices().rev() {
-        let bytes = match character {
-            '"' | '\\' | '\n' | '\r' | '\t' | '\u{08}' | '\u{0c}' => 2,
-            '\u{00}'..='\u{1f}' => 6,
-            _ => character.len_utf8(),
-        };
-        let Some(rest) = remaining.checked_sub(bytes) else {
-            break;
-        };
-        remaining = rest;
-        start = index;
-    }
+    let start = json_escaped_suffix_start(text, budget.saturating_sub(overhead + 1));
     if start == text.len() {
         return false;
     }
@@ -1098,11 +1086,9 @@ impl ReplayTool {
                                 text.push('\n');
                             }
                             let room = MAX_TOOL_TEXT_BYTES.saturating_sub(text.len());
-                            let end = value.floor_char_boundary(room);
-                            text.push_str(&value[..end]);
-                            if end < value.len() {
-                                projection.omitted_content = true;
-                            }
+                            let prefix = truncate_utf8_prefix(&value, room);
+                            text.push_str(prefix.text);
+                            projection.omitted_content |= prefix.truncated;
                             adjacent = true;
                             continue;
                         }
@@ -1122,12 +1108,10 @@ impl ReplayTool {
                         let mut clip_field = |val: &Value, budget: &mut usize| -> Value {
                             match val.as_str() {
                                 Some(s) => {
-                                    let end = s.floor_char_boundary(*budget);
-                                    *budget = budget.saturating_sub(end);
-                                    if end < s.len() {
-                                        projection.omitted_content = true;
-                                    }
-                                    json!(&s[..end])
+                                    let prefix = truncate_utf8_prefix(s, *budget);
+                                    *budget -= prefix.retained_bytes;
+                                    projection.omitted_content |= prefix.truncated;
+                                    json!(prefix.text)
                                 }
                                 None => val.clone(),
                             }

@@ -249,7 +249,9 @@ impl RunningCall {
                         .and_then(Value::as_str)
                         .ok_or(McpAppViewError::InvalidResult)?;
                     return Err(McpAppViewError::Rejected(
-                        reason.chars().take(512).collect(),
+                        agena_domain::text::truncate_scalars_prefix(reason, 512)
+                            .text
+                            .to_owned(),
                     ));
                 }
                 TaskPayload::Cancelled => {

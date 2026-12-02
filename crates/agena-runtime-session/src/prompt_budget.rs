@@ -129,24 +129,10 @@ pub fn estimate_prompt_tokens_from_chars(chars: usize) -> u64 {
 /// Prompt estimates use UTF-8 bytes. Keep both edges without exceeding that
 /// byte budget, including the omission marker, even for Chinese or emoji.
 pub(crate) fn truncate_prompt_text(value: &str, max_bytes: usize, marker: &str) -> String {
-    if value.len() <= max_bytes {
-        return value.to_owned();
-    }
     let marker = if marker.len() <= max_bytes {
         marker
     } else {
         ""
     };
-    let remaining = max_bytes.saturating_sub(marker.len());
-    let head_bytes = remaining.saturating_mul(2) / 3;
-    let tail_bytes = remaining.saturating_sub(head_bytes);
-    let mut head_end = head_bytes;
-    while !value.is_char_boundary(head_end) {
-        head_end -= 1;
-    }
-    let mut tail_start = value.len().saturating_sub(tail_bytes);
-    while !value.is_char_boundary(tail_start) {
-        tail_start += 1;
-    }
-    format!("{}{marker}{}", &value[..head_end], &value[tail_start..])
+    agena_domain::text::truncate_head_tail_bytes(value, max_bytes, 2, 3, marker).text
 }

@@ -105,14 +105,8 @@ fn is_html_response(content_type: &str, body: &str) -> bool {
 }
 
 pub fn truncate_utf8(input: &str, max_bytes: usize) -> (String, bool) {
-    if input.len() <= max_bytes {
-        return (input.to_string(), false);
-    }
-    let mut end = max_bytes;
-    while end > 0 && !input.is_char_boundary(end) {
-        end -= 1;
-    }
-    (input[..end].to_string(), true)
+    let prefix = agena_domain::text::truncate_utf8_prefix(input, max_bytes);
+    (prefix.text.to_owned(), prefix.truncated)
 }
 
 pub fn looks_like_html(body: &str) -> bool {

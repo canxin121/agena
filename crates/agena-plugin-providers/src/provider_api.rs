@@ -1196,31 +1196,19 @@ async fn output(
         );
     }
     let mut candidates = Vec::new();
-    collect_binary(&mut response, &mut candidates, 0);
+    collect_binary(&mut response, &mut candidates);
     for (mime, encoded) in candidates {
-        let result = if encoded.len() > MAX_INLINE_BINARY * 4 / 3 + 4 {
-            Err(invalid("inline output exceeds 96 MiB"))
+        let output_path = if attachments.is_empty() {
+            input.output_path.as_deref()
         } else {
-            STANDARD
-                .decode(encoded)
-                .map_err(|_| invalid("provider returned invalid base64"))
+            None
         };
+        let result = persist_binary_field(encoded, async |bytes| {
+            save_binary(service, output_path, &mime, bytes).await
+        })
+        .await;
         match result {
-            Ok(bytes) => match save_binary(
-                service,
-                if attachments.is_empty() {
-                    input.output_path.as_deref()
-                } else {
-                    None
-                },
-                &mime,
-                bytes,
-            )
-            .await
-            {
-                Ok(attachment) => attachments.push(attachment),
-                Err(error) => warnings.push(error.failure.user.fallback),
-            },
+            Ok(attachment) => attachments.push(attachment),
             Err(error) => warnings.push(error.failure.user.fallback),
         }
     }
@@ -1279,13 +1267,38 @@ async fn output(
     ))
 }
 
-// Persist inline images, audio and video, and remove base64 from receipts/model
-// context. Provider file URIs remain references; no authenticated cross-origin
-// fetch or implicit fallback to an official endpoint is performed.
-fn collect_binary(value: &mut Value, output: &mut Vec<(String, String)>, depth: usize) {
-    if depth > 64 {
-        return;
-    }
+async fn persist_binary_field<T>(
+    field: &mut String,
+    persist: impl AsyncFnOnce(Vec<u8>) -> Result<T>,
+) -> Result<T> {
+    let decoded = if field.len() > MAX_INLINE_BINARY.div_ceil(3) * 4 {
+        Err(invalid("inline output exceeds 96 MiB"))
+    } else {
+        STANDARD
+            .decode(&*field)
+            .map_err(|_| invalid("provider returned invalid base64"))
+            .and_then(|bytes| {
+                if bytes.len() > MAX_INLINE_BINARY {
+                    Err(invalid("inline output exceeds 96 MiB"))
+                } else {
+                    Ok(bytes)
+                }
+            })
+    };
+    let result = match decoded {
+        Ok(bytes) => persist(bytes).await,
+        Err(error) => Err(error),
+    };
+    *field = if result.is_ok() {
+        "[saved as attachment]".into()
+    } else {
+        "[binary payload omitted: attachment save failed]".into()
+    };
+    result
+}
+
+// Collect references to inline media fields; URIs remain vendor references.
+fn collect_binary<'a>(value: &'a mut Value, output: &mut Vec<(String, &'a mut String)>) {
     match value {
         Value::Object(object) => {
             let mime = object
@@ -1303,40 +1316,40 @@ fn collect_binary(value: &mut Value, output: &mut Vec<(String, String)>, depth: 
                             "image" => Some("image/png".into()),
                             _ => None,
                         })
+                })
+                .filter(|m| {
+                    m.starts_with("image/") || m.starts_with("audio/") || m.starts_with("video/")
                 });
-            if let Some(Value::String(encoded)) = object.get_mut("b64_json") {
-                output.push((
-                    "image/png".into(),
-                    std::mem::replace(encoded, "[saved as attachment]".into()),
-                ));
-            }
-            if let Some(mime) = mime.filter(|m| {
-                m.starts_with("image/") || m.starts_with("audio/") || m.starts_with("video/")
-            }) {
-                for key in ["data", "result"] {
-                    if let Some(Value::String(encoded)) = object.get_mut(key) {
-                        output.push((
-                            mime.clone(),
-                            std::mem::replace(encoded, "[saved as attachment]".into()),
-                        ));
-                    }
+            let image_call =
+                object.get("type").and_then(Value::as_str) == Some("image_generation_call");
+            // Preserve the preferred attachment order for output_path.
+            let [mut image, mut data, mut result] = [None, None, None];
+            let mut children = Vec::new();
+            for (key, child) in object {
+                match child {
+                    Value::String(encoded) => match key.as_str() {
+                        "b64_json" => image = Some(("image/png".into(), encoded)),
+                        "data" => data = mime.clone().map(|mime| (mime, encoded)),
+                        "result" => {
+                            result = mime
+                                .clone()
+                                .or_else(|| image_call.then(|| "image/png".into()))
+                                .map(|mime| (mime, encoded));
+                        }
+                        _ => {}
+                    },
+                    Value::Object(_) | Value::Array(_) => children.push(child),
+                    _ => {}
                 }
             }
-            if object.get("type").and_then(Value::as_str) == Some("image_generation_call")
-                && let Some(Value::String(encoded)) = object.get_mut("result")
-            {
-                output.push((
-                    "image/png".into(),
-                    std::mem::replace(encoded, "[saved as attachment]".into()),
-                ));
-            }
-            for value in object.values_mut() {
-                collect_binary(value, output, depth + 1);
+            output.extend([image, data, result].into_iter().flatten());
+            for child in children {
+                collect_binary(child, output);
             }
         }
         Value::Array(items) => {
             for item in items {
-                collect_binary(item, output, depth + 1);
+                collect_binary(item, output);
             }
         }
         _ => {}

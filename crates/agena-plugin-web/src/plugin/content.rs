@@ -148,9 +148,15 @@ impl WebPlugin {
             .map_err(|error| PluginError::invalid_params(error.to_string()))?;
         let mut returned = page.clone();
         returned.markdown = slice.markdown.clone();
-        returned.links.truncate(32);
-        for link in &mut returned.links {
-            *link = preview_text(link, 2048);
+        const MAX_LINKS: usize = 32;
+        const MAX_LINK_BYTES: usize = 2048;
+        returned.links.retain(|link| link.len() <= MAX_LINK_BYTES);
+        returned.links.truncate(MAX_LINKS);
+        let omitted_links = page.links.len() - returned.links.len();
+        if omitted_links > 0 {
+            returned.warnings.push(format!(
+                "Omitted {omitted_links} links from this result (limit: {MAX_LINKS} links of up to {MAX_LINK_BYTES} bytes each)."
+            ));
         }
         let mut payload =
             serde_json::to_value(&returned).map_err(|error| PluginError::internal_error(&error))?;
@@ -161,9 +167,9 @@ impl WebPlugin {
         payload["next_offset"] = serde_json::json!(slice.next_offset);
         payload["available_markdown_bytes"] = serde_json::json!(page.markdown.len());
         payload["available_link_count"] = serde_json::json!(page.links.len());
-        payload["output_truncated"] = serde_json::json!(
-            offset > 0 || slice.next_offset.is_some() || returned.links != page.links
-        );
+        payload["omitted_link_count"] = serde_json::json!(omitted_links);
+        payload["output_truncated"] =
+            serde_json::json!(offset > 0 || slice.next_offset.is_some() || omitted_links > 0);
         let mut text = format_fetched_page(&returned, None);
         if let Some(focus) = focus {
             let excerpts = focused_page_excerpts(&page.markdown, focus);
@@ -219,6 +225,42 @@ impl WebPlugin {
 mod tests {
     use super::*;
     use tokio::sync::Notify;
+
+    #[test]
+    fn page_output_retains_exact_urls_and_counts_omissions() {
+        let base = "https://example.test/";
+        let exact = format!("{base}{}", "x".repeat(2048 - base.len()));
+        let overlong = format!("{exact}y");
+        let url = url::Url::parse(base).unwrap();
+        let mut page = agena_web::extract_page_from_body(
+            &url,
+            &url,
+            "text/plain",
+            200,
+            false,
+            false,
+            "body",
+            None,
+            None,
+        );
+        page.links = [overlong, exact.clone()]
+            .into_iter()
+            .chain((0..32).map(|index| format!("{base}{index}")))
+            .collect();
+        let output = WebPlugin::new()
+            .slice_output("page", &page, 0, 4, None)
+            .unwrap();
+        let payload = output.payload.unwrap();
+        let links = payload["links"].as_array().unwrap();
+        assert_eq!(links.len(), 32);
+        assert_eq!(links[0], exact);
+        assert_eq!(links[31], format!("{base}30"));
+        assert_eq!(payload["available_link_count"], 34);
+        assert_eq!(payload["omitted_link_count"], 2);
+        assert_eq!(payload["output_truncated"], true);
+        assert!(payload["next_offset"].is_null());
+        assert!(output.output_text.contains("Omitted 2 links"));
+    }
 
     #[tokio::test]
     async fn batch_refills_a_finished_slot_before_the_first_page_returns() {

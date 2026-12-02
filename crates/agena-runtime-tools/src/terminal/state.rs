@@ -4,6 +4,7 @@ use crate::process_output::{
     OutputCursor, OutputSelection, select_events, select_tail_events, text_budget,
 };
 use agena_domain::ProcessStream;
+use agena_domain::text::json_escaped_prefix_end;
 use chrono::Utc;
 use std::{
     collections::VecDeque,
@@ -556,8 +557,7 @@ impl State {
         } else {
             String::new()
         };
-        let screen_end =
-            crate::process_output::prefix_end(&text, text_budget(max_output_bytes, true));
+        let screen_end = json_escaped_prefix_end(&text, text_budget(max_output_bytes, true));
         let truncated = screen_end < text.len();
         text.truncate(screen_end);
         let dropped_bytes = inner.dropped_bytes;
@@ -784,8 +784,7 @@ impl State {
         } else {
             String::new()
         };
-        let screen_end =
-            crate::process_output::prefix_end(&text, text_budget(max_output_bytes, true));
+        let screen_end = json_escaped_prefix_end(&text, text_budget(max_output_bytes, true));
         let truncated = screen_end < text.len();
         text.truncate(screen_end);
         Ok(TerminalRead {

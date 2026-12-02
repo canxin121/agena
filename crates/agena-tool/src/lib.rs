@@ -3160,20 +3160,6 @@ pub struct PreparedShellCommand {
     pub launch: Option<crate::shell::ShellLaunchSpec>,
 }
 
-/// Maximum-character policy applied by concrete tool-output truncators.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ToolOutputTruncationPolicy {
-    pub max_chars: usize,
-}
-
-impl Default for ToolOutputTruncationPolicy {
-    fn default() -> Self {
-        Self {
-            max_chars: usize::MAX,
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 /// Request to execute a shell command.
 pub struct ShellRequest {

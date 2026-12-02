@@ -1,6 +1,7 @@
 use crate::part::ShellCommandInput;
 use agena_domain::{ProcessShell, ProcessStatus};
 
+use super::shell::ForegroundShellOutput;
 use super::shell_tools::{
     inherited_environment, resolve_workdir_in_folder, validate_declared_filesystem_effects,
 };
@@ -10,9 +11,7 @@ use super::{
 };
 use agena_tool::{
     ShellRequest,
-    shell::{
-        DEFAULT_SHELL_TIMEOUT_MS, powershell_command_for_windows, truncate_shell_output_budget,
-    },
+    shell::{DEFAULT_SHELL_TIMEOUT_MS, powershell_command_for_windows},
 };
 
 pub(super) async fn execute_async(
@@ -98,29 +97,28 @@ pub(super) async fn execute_async(
 
 fn render_execution(
     request: &ShellRequest,
-    execution: agena_tool::ShellOutput,
+    execution: ForegroundShellOutput,
     output_resource: Option<agena_domain::ContentRef>,
     max_output_bytes: Option<u32>,
 ) -> Result<ToolPayloadExecution, ToolError> {
-    let (mut trimmed_output, truncated) = truncate_shell_output_budget(
-        &execution.aggregated_output,
-        crate::process_output::text_budget(max_output_bytes, false),
-    );
+    let run = &execution.output;
+    let (mut trimmed_output, truncated) =
+        execution.preview(&run.aggregated_output, max_output_bytes);
     if let Some(resource) = &output_resource {
         trimmed_output.push_str(&format!("\n\nOutput resource: {}", resource.resource_id));
     }
 
-    let status_text = if execution.timed_out {
+    let status_text = if run.timed_out {
         format!(
             "PowerShell command timed out after {} ms (exit_code={}).",
             request.timeout_ms.unwrap_or(DEFAULT_SHELL_TIMEOUT_MS),
-            execution.exit_code
+            run.exit_code
         )
     } else {
         format!(
             "PowerShell command exited with code {} in {} ms.",
-            execution.exit_code,
-            execution.duration.as_millis()
+            run.exit_code,
+            run.duration.as_millis()
         )
     };
     let display_output = if trimmed_output.trim().is_empty() {
@@ -138,7 +136,7 @@ fn render_execution(
         background: false,
         ready: false,
         process_id: None,
-        status: Some(if execution.timed_out {
+        status: Some(if run.timed_out {
             ProcessStatus::TimedOut
         } else {
             ProcessStatus::Exited
@@ -151,28 +149,18 @@ fn render_execution(
         next_event_offset: 0,
         has_more: false,
         dropped_lines: 0,
-        exit_code: Some(execution.exit_code),
-        completion_reason: Some(
-            if execution.timed_out {
-                "timeout"
-            } else {
-                "exit"
-            }
-            .to_owned(),
-        ),
+        exit_code: Some(run.exit_code),
+        completion_reason: Some(if run.timed_out { "timeout" } else { "exit" }.to_owned()),
     };
-    let run_summary = if execution.timed_out {
-        format!("Timed out · {} ms", execution.duration.as_millis())
+    let run_summary = if run.timed_out {
+        format!("Timed out · {} ms", run.duration.as_millis())
     } else {
-        format!(
-            "Exit {} · {} ms",
-            execution.exit_code,
-            execution.duration.as_millis()
-        )
+        format!("Exit {} · {} ms", run.exit_code, run.duration.as_millis())
     };
     let mut view = ToolExecutionView::simple("PowerShell", run_summary, display_output);
+    execution.record_capture_metadata(&mut view);
     view.metadata
-        .insert("exit_code".to_string(), execution.exit_code.to_string());
+        .insert("exit_code".to_string(), run.exit_code.to_string());
     if let Some(cwd) = request
         .cwd
         .canonicalize()
@@ -182,10 +170,10 @@ fn render_execution(
         view.metadata.insert("workdir".into(), cwd);
     }
     view.metadata
-        .insert("timed_out".to_string(), execution.timed_out.to_string());
+        .insert("timed_out".to_string(), run.timed_out.to_string());
     view.metadata.insert(
         "duration_ms".to_string(),
-        execution.duration.as_millis().to_string(),
+        run.duration.as_millis().to_string(),
     );
     view.metadata
         .insert("truncated".to_string(), truncated.to_string());

@@ -16,11 +16,11 @@
 //!   parts, and pending interactive requests.
 //! - **Providers & catalog** — provider ids, model metadata, and catalog
 //!   values.
-//! - **Utilities** — [`ActivityId`], [`ToolInvocation`], and [`get_json_path`]
-//!   JSON path evaluation.
+//! - **Utilities** — [`ActivityId`], [`ToolInvocation`], [`get_json_path`] JSON
+//!   path evaluation, and shared [`text`] budgets and [`completeness`] metadata.
 //!
-//! Domain types are plain data: they serialize with `serde` and carry no
-//! behavior beyond validation helpers.
+//! Domain values serialize with `serde`. The shared helpers operate on plain
+//! data without I/O.
 
 pub const AGENA_CLIENT_NAME: &str = "agena";
 pub const AGENA_CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -35,6 +35,7 @@ mod attachment;
 mod auto_compaction;
 mod background_activity;
 mod command_events;
+pub mod completeness;
 mod config_setting_source;
 mod content;
 mod context_policy;
@@ -92,6 +93,7 @@ mod session_usage;
 mod session_working_directories;
 mod stream_error;
 mod structured;
+pub mod text;
 mod thinking;
 mod time_range;
 mod tool_api;

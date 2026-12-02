@@ -504,6 +504,80 @@ async fn paused_compaction_keeps_its_purpose_after_restart() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn length_limited_compaction_summary_is_rejected_without_committing_checkpoint() -> TestResult
+{
+    fixture()
+        .case_timeout(Duration::from_secs(90))
+        .run(|case| async move {
+            let model = case.model();
+            let seed = model
+                .expect(RequestMatch::user_text("KEEP_UNCOMPACTED_CONTEXT"))
+                .reply(Reply::text("Seeded response."));
+            let user = case.user().new_session().await?;
+            let sid = user.id();
+            let prompt = format!("KEEP_UNCOMPACTED_CONTEXT {}", "detail ".repeat(120));
+            user.send(&prompt)
+                .await?
+                .wait_settled()
+                .await?
+                .assert_succeeded()?;
+            seed.finished().await?;
+
+            let truncated_summary = model
+                .expect(RequestMatch::new("length-limited compaction", |req| {
+                    req.body.to_string().contains("KEEP_UNCOMPACTED_CONTEXT")
+                }))
+                .reply(
+                    Reply::text("TRUNCATED_SUMMARY_MUST_NOT_COMMIT")
+                        .incomplete("max_output_tokens"),
+                );
+            let http = case.http().await;
+            http.send_json(
+                Method::POST,
+                &format!("/api/v1/sessions/{sid}/compact"),
+                &json!({}),
+            )
+            .await?
+            .require_success()?;
+            truncated_summary.finished().await?;
+            wait_session_idle(&http, sid, Duration::from_secs(20)).await?;
+
+            let parts_after: Value = http
+                .get(&format!("/api/v1/sessions/{sid}/parts?limit=64"))
+                .await?
+                .require_success()?
+                .json()?;
+            ensure!(
+                !parts_after["parts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|p| p["kind"] == "compaction" && p["content"]["outcome"] == "compacted"),
+                "length-limited compaction must not commit a checkpoint: {parts_after}"
+            );
+
+            let followup = model
+                .expect(RequestMatch::new("uncompacted follow-up", |req| {
+                    let body = req.body.to_string();
+                    body.contains("FOLLOW_UP_AFTER_REJECTED_COMPACT")
+                        && body.contains("KEEP_UNCOMPACTED_CONTEXT")
+                        && !body.contains("TRUNCATED_SUMMARY_MUST_NOT_COMMIT")
+                }))
+                .reply(Reply::text("Context preserved."));
+            let settled = user
+                .send("FOLLOW_UP_AFTER_REJECTED_COMPACT")
+                .await?
+                .wait_settled()
+                .await?;
+            settled.assert_succeeded()?;
+            settled.assert_assistant_text("Context preserved.")?;
+            followup.finished().await?;
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nested_forks_continue_compact_use_tools_and_read_owning_workspace_after_restart()
 -> TestResult {
     fixture()

@@ -1,6 +1,9 @@
 use std::{collections::HashMap, path::Path, time::Duration};
 
-use agena_domain::{ContentFormat, ProcessStatus, RawOutput, StructuredObject, ToolInvocation};
+use agena_domain::{
+    ContentFormat, ProcessStatus, RawOutput, StructuredObject, ToolInvocation,
+    text::truncate_utf8_suffix,
+};
 use agena_runtime_contracts::part::ShellSignal;
 use agena_runtime_tools::{TerminalOwner, TerminalRead, TerminalRegistry};
 use tokio::sync::Mutex;
@@ -84,15 +87,12 @@ impl ExternalTurn {
             return Ok((result.phase, None, code));
         }
         let raw: RawOutput = serde_json::from_value(result.value["raw_output"].clone())?;
-        if let Some(payload) = raw.payload {
-            return Ok((result.phase, Some(payload), None));
-        }
         let Some(field) = raw
             .fields
             .iter()
             .find(|field| field.pointer.is_empty() && field.format == ContentFormat::Json)
         else {
-            return Ok((result.phase, Some(Value::Null), None));
+            return Ok((result.phase, Some(raw.payload.unwrap_or(Value::Null)), None));
         };
         let session = self.control.session;
         let reader = &self.manager.kernel().reader;
@@ -352,12 +352,10 @@ fn optional_usize(params: &Value, key: &str) -> Result<Option<usize>, AppError> 
 }
 
 fn terminal_output(read: &TerminalRead, limit: usize) -> (String, bool) {
-    let start = read
-        .output
-        .ceil_char_boundary(read.output.len().saturating_sub(limit));
+    let suffix = truncate_utf8_suffix(&read.output, limit);
     (
-        read.output[start..].to_owned(),
-        start > 0 || read.dropped_bytes > 0 || read.has_more,
+        suffix.text.to_owned(),
+        suffix.truncated || read.dropped_bytes > 0 || read.has_more,
     )
 }
 

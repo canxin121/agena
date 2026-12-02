@@ -14,8 +14,8 @@ use sha2::{Digest as _, Sha256};
 use super::{
     ApiResult, AppError, ContentReplaceBody, ContentReplaceFileResult, ContentReplaceResponse,
     MAX_CONTENT_REPLACE_PATHS, MAX_CONTENT_SEARCH_FILE_BYTES, ProjectDirQuery, build_content_regex,
-    normalize_content_scope_paths, normalize_relative_search_path, resolve_path_within_workspace,
-    resolve_project_directory, to_api_path, walk_workspace_files,
+    discover_content_paths, normalize_relative_search_path, resolve_path_within_workspace,
+    resolve_project_directory, to_api_path,
 };
 use crate::server::fs::{MAX_UPLOAD_BYTES, file_write, normalize_for_workspace_compare};
 
@@ -197,7 +197,7 @@ fn completed_response(
     mut files: Vec<ContentReplaceFileResult>,
     replacement_count: usize,
     skipped: usize,
-    truncated: bool,
+    discovery_truncated: bool,
 ) -> ContentReplaceResponse {
     files.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
     ContentReplaceResponse {
@@ -205,7 +205,8 @@ fn completed_response(
         file_count: files.len(),
         replacement_count,
         skipped,
-        truncated,
+        truncated: discovery_truncated,
+        discovery_truncated,
         files,
     }
 }
@@ -227,9 +228,14 @@ pub async fn fs_content_replace(
             .filter(|path| !path.is_empty())
             .ok_or_else(|| AppError::bad_request("Match path is required"))?;
         let path = resolve_path_within_workspace(&root, path)?;
-        let expected = target
-            .expected
-            .ok_or_else(|| AppError::bad_request("Match expected text is required"))?;
+        let expected = target.expected;
+        let expected_digest = target.expected_digest;
+        if expected.is_none() && expected_digest.is_none() {
+            return Err(AppError::bad_request("Match expected text is required").into());
+        }
+        if let Some(digest) = &expected_digest {
+            validate_revision(digest)?;
+        }
         let start = target
             .start_offset
             .ok_or_else(|| AppError::bad_request("Match startOffset is required"))?;
@@ -253,7 +259,15 @@ pub async fn fs_content_replace(
                 let current = content.get(start..end).ok_or_else(|| {
                     AppError::conflict("Match range is no longer valid; run search again")
                 })?;
-                if current != expected {
+                if let Some(digest) = expected_digest.as_deref() {
+                    if !content_revision(current.as_bytes()).eq_ignore_ascii_case(digest) {
+                        return Err(AppError::conflict(
+                            "Selected match changed; run search again before replacing",
+                        ));
+                    }
+                } else if let Some(expected) = expected.as_deref()
+                    && current != expected
+                {
                     return Err(AppError::conflict(
                         "Selected match changed; run search again before replacing",
                     ));
@@ -295,22 +309,20 @@ pub async fn fs_content_replace(
         .ok_or_else(|| AppError::bad_request("Search query is required"))?;
     let regex = build_content_regex(query, body.is_regex, body.case_sensitive, body.whole_word)?;
     let plan = Arc::new(ReplacementPlan::new(regex, replacement, body.is_regex));
-    let (candidates, truncated) = if body.paths.is_empty() {
-        walk_workspace_files(
-            &root,
-            body.include_hidden,
-            body.respect_gitignore,
-            MAX_CONTENT_REPLACE_PATHS,
+    let (candidates, truncated) = discover_content_paths(
+        &root,
+        &body.paths,
+        body.include_hidden,
+        body.respect_gitignore,
+        MAX_CONTENT_REPLACE_PATHS,
+    )
+    .await?;
+    if truncated && body.allow_truncated == Some(false) {
+        return Err(AppError::conflict(
+            "File discovery was incomplete. Narrow the replacement scope or set allowTruncated to true.",
         )
-    } else {
-        normalize_content_scope_paths(
-            &root,
-            &body.paths,
-            body.include_hidden,
-            body.respect_gitignore,
-        )
-        .await?
-    };
+        .into());
+    }
     let expected_revisions = body
         .expected_revisions
         .map(|revisions| {

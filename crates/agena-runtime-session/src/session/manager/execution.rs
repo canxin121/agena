@@ -1,10 +1,98 @@
 use super::super::kernel::{KernelRoundOutcome, KernelRoundRequest, KernelRoundRun};
 use super::super::processor::completion_terminal_error;
 use super::*;
+use agena_domain::text::truncate_head_tail_bytes;
 use agena_domain::{PermissionAction, PermissionDecision, Role, ToolInvocation};
 use agena_provider::{CompletionFinishReason, CompletionUsage, ResponsesApiRequestMetadata};
 use futures_util::{FutureExt, StreamExt, stream};
 use serde_json::{Value, json};
+
+const CLASSIFIER_HISTORY_BYTES: usize = 16 * 1024;
+const CLASSIFIER_HISTORY_OMISSION: &str = "[Earlier conversation history omitted.]\n";
+const CLASSIFIER_ENTRY_OMISSION: &str = "\n[Conversation entry truncated.]\n";
+
+struct ClassifierHistoryEntry {
+    user: bool,
+    text: String,
+}
+
+fn classifier_transcript(entries: Vec<ClassifierHistoryEntry>, mut omitted: bool) -> String {
+    let needs_omission_space = omitted
+        || entries.iter().map(|entry| entry.text.len()).sum::<usize>() > CLASSIFIER_HISTORY_BYTES;
+    let mut remaining = CLASSIFIER_HISTORY_BYTES
+        - if needs_omission_space {
+            CLASSIFIER_HISTORY_OMISSION.len()
+        } else {
+            0
+        };
+    // Notices and checkpoints can arrive after a user message. Reserve space
+    // for that instruction before admitting any of the newer entries.
+    let newest_user = entries.iter().position(|entry| entry.user);
+    let mut user_reserve = newest_user.map_or(0, |index| entries[index].text.len().min(remaining));
+    let mut selected = Vec::new();
+    for (index, entry) in entries.into_iter().enumerate() {
+        if newest_user == Some(index) {
+            user_reserve = 0;
+        }
+        let available = remaining - user_reserve;
+        let text = if entry.text.len() <= available {
+            entry.text
+        } else if (index == 0 || newest_user == Some(index))
+            && available > CLASSIFIER_ENTRY_OMISSION.len()
+        {
+            truncate_head_tail_bytes(&entry.text, available, 2, 3, CLASSIFIER_ENTRY_OMISSION).text
+        } else {
+            omitted = true;
+            if user_reserve == 0 {
+                break;
+            }
+            continue;
+        };
+        remaining -= text.len();
+        selected.push(text);
+    }
+    let mut transcript = String::new();
+    if omitted && !selected.is_empty() {
+        transcript.push_str(CLASSIFIER_HISTORY_OMISSION);
+    }
+    for text in selected.into_iter().rev() {
+        transcript.push_str(&text);
+    }
+    transcript
+}
+
+fn classifier_user_text(payload: &EntryPayload) -> Option<String> {
+    let EntryPayload::User {
+        document,
+        author,
+        origin,
+        ..
+    } = payload
+    else {
+        return None;
+    };
+    let mut text = String::new();
+    if let Some(line) =
+        crate::session::kernel::input::message_source_line(author.as_ref(), origin.as_ref())
+    {
+        text.push_str(&line);
+        text.push('\n');
+    }
+    let mut has_user_text = false;
+    for node in &document.0 {
+        if let ComposerNode::Text { text: part } = node {
+            has_user_text |= !part.trim().is_empty();
+            text.push_str(part);
+            text.push('\n');
+        }
+    }
+    has_user_text.then_some(text)
+}
+
+fn classifier_checkpoint_text(summary: &str) -> Option<String> {
+    (!summary.trim().is_empty())
+        .then(|| format!("[Conversation checkpoint]\n{summary}\n[/Conversation checkpoint]\n"))
+}
 
 enum DriveExit {
     Settled,
@@ -2037,63 +2125,96 @@ impl SessionManager {
         let minimum = 2;
         let (round, mut prompt, system_text, through, prefix_tokens) = loop {
             let command = RequestId::new();
-            let round = persist(|| attempt.begin_compaction(command, limit))
-                .await
-                .map_err(kernel_error)?
-                .value;
-            let facts = round.prompt().await.map_err(kernel_error)?;
-            let through = facts
-                .entries
-                .iter()
-                .rev()
-                // A cleared-context marker is a boundary, not compactable
-                // content: choosing it would leave the checkpoint where it is.
-                .find(|entry| {
-                    !matches!(
-                        entry.entry.payload,
-                        EntryPayload::Compaction { .. } | EntryPayload::ContextCleared { .. }
-                    )
-                })
-                .map(|entry| entry.entry.id);
-            let Some(through) = through else {
-                if status.checkpoint_entry_id.is_none() {
-                    return Err(AppError::Config("there is no history to compact".into()));
+            let round = match persist(|| attempt.begin_compaction(command, limit)).await {
+                Ok(receipt) => receipt.value,
+                Err(error) if compaction_window_budget_error(&error) => {
+                    if limit > minimum {
+                        limit = (limit / 2).max(minimum);
+                        continue;
+                    }
+                    record_compaction_failure(attempt, &policy).await?;
+                    return Err(kernel_error(error));
                 }
-                // The checkpoint already covers every eligible entry. Retain
-                // a visible unchanged outcome without sending another model
-                // request or installing a second checkpoint.
-                let open = RequestId::new();
-                persist(|| round.begin_text(open, false))
-                    .await
-                    .map_err(kernel_error)?;
-                let finish = RequestId::new();
-                persist(|| round.finish(finish, None, true))
-                    .await
-                    .map_err(kernel_error)?;
-                let command = RequestId::new();
-                persist(|| {
-                    attempt.record_compaction(
-                        command,
-                        policy.clone(),
-                        CompactionPolicyOutcome::Unchanged,
-                    )
-                })
-                .await
-                .map_err(kernel_error)?;
-                return Ok(false);
+                Err(error) => return Err(kernel_error(error)),
             };
-            let mut prompt = self
-                .prompt_hydrator
-                .hydrate_with_executor(
-                    &self.kernel().reader,
-                    facts,
-                    &options.model,
-                    native,
-                    &executor,
-                    context.conversation.as_ref(),
-                )
-                .await
-                .map_err(kernel_error)?;
+            let hydrated = async {
+                let facts = round.prompt().await?;
+                // A cleared-context marker is a boundary, not compactable content.
+                let through = facts
+                    .entries
+                    .iter()
+                    .rev()
+                    .find(|entry| {
+                        !matches!(
+                            entry.entry.payload,
+                            EntryPayload::Compaction { .. } | EntryPayload::ContextCleared { .. }
+                        )
+                    })
+                    .map(|entry| entry.entry.id);
+                let Some(through) = through else {
+                    return Ok(None);
+                };
+                let prompt = self
+                    .prompt_hydrator
+                    .hydrate_with_executor(
+                        &self.kernel().reader,
+                        facts,
+                        &options.model,
+                        native,
+                        &executor,
+                        context.conversation.as_ref(),
+                    )
+                    .await?;
+                Ok(Some((prompt, through)))
+            }
+            .await;
+            let (mut prompt, through) = match hydrated {
+                Ok(Some(window)) => window,
+                Ok(None) => {
+                    let unchanged = status.checkpoint_entry_id.is_some();
+                    if unchanged {
+                        // Publish the already-covered outcome without another model request.
+                        let open = RequestId::new();
+                        persist(|| round.begin_text(open, false))
+                            .await
+                            .map_err(kernel_error)?;
+                    }
+                    let finish = RequestId::new();
+                    persist(|| round.finish(finish, None, unchanged))
+                        .await
+                        .map_err(kernel_error)?;
+                    if !unchanged {
+                        return Err(AppError::Config("there is no history to compact".into()));
+                    }
+                    let command = RequestId::new();
+                    persist(|| {
+                        attempt.record_compaction(
+                            command,
+                            policy.clone(),
+                            CompactionPolicyOutcome::Unchanged,
+                        )
+                    })
+                    .await
+                    .map_err(kernel_error)?;
+                    return Ok(false);
+                }
+                Err(error) => {
+                    let finish = RequestId::new();
+                    persist(|| round.finish(finish, None, false))
+                        .await
+                        .map_err(kernel_error)?;
+                    if compaction_window_budget_error(&error) {
+                        if limit > minimum {
+                            limit = (limit / 2).max(minimum);
+                            continue;
+                        }
+                        if error != KernelError::Busy {
+                            record_compaction_failure(attempt, &policy).await?;
+                        }
+                    }
+                    return Err(kernel_error(error));
+                }
+            };
             let mut system_text = resolution.text.clone();
             state
                 .processor
@@ -2117,16 +2238,7 @@ impl SessionManager {
                 .await
                 .map_err(kernel_error)?;
             if limit == minimum {
-                let command = RequestId::new();
-                persist(|| {
-                    attempt.record_compaction(
-                        command,
-                        policy.clone(),
-                        CompactionPolicyOutcome::Failed,
-                    )
-                })
-                .await
-                .map_err(kernel_error)?;
+                record_compaction_failure(attempt, &policy).await?;
                 return Err(AppError::PromptBudgetExceeded {
                     session_id: control.session.get(),
                     estimated_tokens: estimate,
@@ -2188,7 +2300,10 @@ impl SessionManager {
             // conversation. Append the summarization request as a trailing user
             // message; only fall back to strict disabled-tools summarization if
             // the model returns no summary text (for example, emits only a tool call).
-            let max_output = completion.max_output_tokens.unwrap_or(8192).min(8192);
+            let model_max_output_tokens = metadata.limits.max_output_tokens.filter(|&tokens| tokens > 0);
+            let max_output = completion.max_output_tokens.unwrap_or(8192)
+                .min(8192)
+                .min(model_max_output_tokens.unwrap_or(u32::MAX));
             let mut warm_request = completion.clone();
             warm_request.disable_tools = bindings.is_empty();
             warm_request.turns.push(agena_provider::CompletionInputRun {
@@ -2200,7 +2315,7 @@ impl SessionManager {
             });
             warm_request.max_output_tokens = Some(max_output);
             crate::prompt_budget::align_output_token_overrides(&mut warm_request.request_override, max_output);
-            state.processor.apply_chat_params_hook(options.model.provider_id.as_ref(),options.model.model_id.as_ref(),control.session.get(),&mut warm_request,Some(control.cancel.clone())).await;
+            state.processor.apply_chat_params_hook(&options.model, control.session.get(), &mut warm_request, model_max_output_tokens, Some(control.cancel.clone())).await;
             let future=crate::provider::with_request_cancellation(Some(control.cancel.clone()),state.providers.complete(&options.model,warm_request));
             let mut response=tokio::select!{_ = control.cancel.cancelled()=>return Err(AppError::Cancelled),result=future=>result?};
             record_compaction_summary_usage(&mut usage, response.usage.take());
@@ -2214,7 +2329,7 @@ impl SessionManager {
                 strict_request.system = Some(COMPACTION_PROMPT.into());
                 strict_request.max_output_tokens = Some(max_output);
                 crate::prompt_budget::align_output_token_overrides(&mut strict_request.request_override, max_output);
-                state.processor.apply_chat_params_hook(options.model.provider_id.as_ref(),options.model.model_id.as_ref(),control.session.get(),&mut strict_request,Some(control.cancel.clone())).await;
+                state.processor.apply_chat_params_hook(&options.model, control.session.get(), &mut strict_request, model_max_output_tokens, Some(control.cancel.clone())).await;
                 let retry_future=crate::provider::with_request_cancellation(Some(control.cancel.clone()),state.providers.complete(&options.model,strict_request));
                 response=tokio::select!{_ = control.cancel.cancelled()=>return Err(AppError::Cancelled),result=retry_future=>result?};
                 record_compaction_summary_usage(&mut usage, response.usage.take());
@@ -2225,8 +2340,7 @@ impl SessionManager {
             if response.finish_reason == Some(CompletionFinishReason::PauseTurn) {
                 return Err(AppError::Provider("the provider paused before completing the compaction summary".into()));
             }
-            if response.text.trim().is_empty(){return Err(AppError::EmptyResponse);}
-            if response.text.len()>1024*1024{return Err(AppError::Config("compaction summary exceeds its byte budget".into()));}
+            validate_local_compaction_summary(&response)?;
             Ok(Some((response.text,native_context)))
         }.await;
         if usage.is_some() {
@@ -2268,16 +2382,7 @@ impl SessionManager {
                     .await
                     .map_err(kernel_error)?;
                 if !matches!(error, AppError::Cancelled) {
-                    let command = RequestId::new();
-                    persist(|| {
-                        attempt.record_compaction(
-                            command,
-                            policy.clone(),
-                            CompactionPolicyOutcome::Failed,
-                        )
-                    })
-                    .await
-                    .map_err(kernel_error)?;
+                    record_compaction_failure(attempt, &policy).await?;
                 }
                 return Err(error);
             }
@@ -2365,86 +2470,7 @@ impl SessionManager {
         if action.len() > 64 * 1024 {
             return None;
         }
-        // Context is a bounded recent history page; it never loads a session
-        // aggregate. User instructions remain present through the checkpoint.
-        let history = self.kernel().reader.history(session, None, 64).await.ok()?;
-        let mut transcript = String::new();
-        for entry in history.entries.iter().rev() {
-            match &entry.payload {
-                EntryPayload::User {
-                    document,
-                    author,
-                    origin,
-                    ..
-                } => {
-                    if let Some(line) = crate::session::kernel::input::message_source_line(
-                        author.as_ref(),
-                        origin.as_ref(),
-                    ) {
-                        transcript.push_str(&line);
-                        transcript.push('\n');
-                    }
-                    for node in &document.0 {
-                        if let ComposerNode::Text { text } = node {
-                            transcript.push_str(text);
-                            transcript.push('\n');
-                        }
-                    }
-                }
-                EntryPayload::Notice { text } => {
-                    use agena_runtime_contracts::part_content::DecodedNotice;
-                    let decoded = agena_runtime_contracts::part_content::decode_notice(text);
-                    match &decoded {
-                        DecodedNotice::Hook(Err(error)) => tracing::warn!(
-                            session_id = session.get(),
-                            diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
-                                "decode plugin hook notice for permission context",
-                                error,
-                            ),
-                            "plugin hook notice could not be decoded; omitting it from permission context"
-                        ),
-                        DecodedNotice::SystemNotification(Err(error)) => tracing::warn!(
-                            session_id = session.get(),
-                            diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
-                                "decode background notification for permission context",
-                                error,
-                            ),
-                            "background notification could not be decoded; omitting it from permission context"
-                        ),
-                        DecodedNotice::Compaction(Err(error)) => tracing::warn!(
-                            session_id = session.get(),
-                            diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
-                                "decode compaction notice for permission context",
-                                error,
-                            ),
-                            "compaction notice could not be decoded; omitting it from permission context"
-                        ),
-                        DecodedNotice::Failure(Err(error)) => tracing::warn!(
-                            session_id = session.get(),
-                            diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
-                                "decode execution failure notice for permission context",
-                                error,
-                            ),
-                            "execution failure notice could not be decoded; omitting it from permission context"
-                        ),
-                        _ => {}
-                    }
-                    let Some(message) = decoded.model_text() else {
-                        continue;
-                    };
-                    transcript.push_str(message);
-                    transcript.push('\n');
-                }
-                _ => {}
-            }
-        }
-        if transcript.len() > 16 * 1024 {
-            let mut start = transcript.len() - 16 * 1024;
-            while !transcript.is_char_boundary(start) {
-                start += 1;
-            }
-            transcript = transcript[start..].into();
-        }
+        let transcript = self.classifier_history(session).await.ok()?;
         let context = agena_permission::build_classifier_context_message(Some(&transcript), &[]);
         let action = agena_permission::build_classifier_action_message(&action, reason);
         let mut turns = Vec::new();
@@ -2512,6 +2538,102 @@ impl SessionManager {
             None
         }
     }
+
+    async fn classifier_history(&self, session: SessionId) -> Result<String, AppError> {
+        let reader = &self.kernel().reader;
+        let history = reader
+            .history(session, None, 64)
+            .await
+            .map_err(kernel_error)?;
+        let mut entries = Vec::new();
+        for entry in history.entries.iter().rev() {
+            let text = match &entry.payload {
+                EntryPayload::User { .. } => classifier_user_text(&entry.payload),
+                EntryPayload::Notice { text } => {
+                    use agena_runtime_contracts::part_content::DecodedNotice;
+                    let decoded = agena_runtime_contracts::part_content::decode_notice(text);
+                    match &decoded {
+                        DecodedNotice::Hook(Err(error)) => tracing::warn!(
+                            session_id = session.get(),
+                            diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
+                                "decode plugin hook notice for permission context",
+                                error,
+                            ),
+                            "plugin hook notice could not be decoded; omitting it from permission context"
+                        ),
+                        DecodedNotice::SystemNotification(Err(error)) => tracing::warn!(
+                            session_id = session.get(),
+                            diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
+                                "decode background notification for permission context",
+                                error,
+                            ),
+                            "background notification could not be decoded; omitting it from permission context"
+                        ),
+                        DecodedNotice::Compaction(Err(error)) => tracing::warn!(
+                            session_id = session.get(),
+                            diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
+                                "decode compaction notice for permission context",
+                                error,
+                            ),
+                            "compaction notice could not be decoded; omitting it from permission context"
+                        ),
+                        DecodedNotice::Failure(Err(error)) => tracing::warn!(
+                            session_id = session.get(),
+                            diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
+                                "decode execution failure notice for permission context",
+                                error,
+                            ),
+                            "execution failure notice could not be decoded; omitting it from permission context"
+                        ),
+                        _ => {}
+                    }
+                    decoded.model_text().map(|message| format!("{message}\n"))
+                }
+                EntryPayload::Compaction { summary, .. } => {
+                    // Only the newest projected entry can need both ends of an
+                    // oversized checkpoint. A preview of any older one
+                    // already exceeds the budget and cannot be admitted whole.
+                    let max = if entries.is_empty() {
+                        1024 * 1024
+                    } else {
+                        CLASSIFIER_HISTORY_BYTES
+                    };
+                    classifier_checkpoint_text(&self.assistant_text(session, *summary, max).await?)
+                }
+                _ => None,
+            };
+            if let Some(text) = text {
+                entries.push(ClassifierHistoryEntry {
+                    user: matches!(entry.payload, EntryPayload::User { .. }),
+                    text,
+                });
+            }
+        }
+        let omitted = history.has_more;
+        let mut before = history.next;
+        drop(history);
+        // A long-running turn can generate a whole page of tool records
+        // after its input. Find the latest user text using bounded pages.
+        if !entries.iter().any(|entry| entry.user) {
+            while let Some(cursor) = before {
+                let page = reader
+                    .history(session, Some(cursor), 64)
+                    .await
+                    .map_err(kernel_error)?;
+                if let Some(text) = page
+                    .entries
+                    .iter()
+                    .rev()
+                    .find_map(|entry| classifier_user_text(&entry.payload))
+                {
+                    entries.push(ClassifierHistoryEntry { user: true, text });
+                    break;
+                }
+                before = page.next;
+            }
+        }
+        Ok(classifier_transcript(entries, omitted))
+    }
 }
 
 fn record_compaction_summary_usage(
@@ -2529,6 +2651,57 @@ fn record_compaction_summary_usage(
     } else {
         *total = Some(usage);
     }
+}
+
+fn compaction_window_budget_error(error: &KernelError) -> bool {
+    match error {
+        KernelError::Busy => true,
+        KernelError::Invalid(message) => matches!(
+            message.as_str(),
+            "provider input facts exceed 8 MiB; compact or select a smaller input window"
+                | "provider input identity/source budget exceeded"
+                | "provider input source/byte budget exceeded"
+                | "hydrated provider input exceeds its byte budget; compact a smaller prefix"
+                | "rendered tool inputs exceed the provider input budget"
+                | "provider JSON exceeds byte budget"
+        ),
+        _ => false,
+    }
+}
+
+async fn record_compaction_failure(attempt: &AttemptHandle, policy: &str) -> Result<(), AppError> {
+    let command = RequestId::new();
+    persist(|| {
+        attempt.record_compaction(command, policy.to_owned(), CompactionPolicyOutcome::Failed)
+    })
+    .await
+    .map_err(kernel_error)?;
+    Ok(())
+}
+
+fn validate_local_compaction_summary(
+    response: &agena_provider::CompletionResponse,
+) -> Result<(), AppError> {
+    if matches!(
+        response.finish_reason,
+        Some(
+            agena_provider::CompletionFinishReason::Length
+                | agena_provider::CompletionFinishReason::ContextWindowExceeded
+        )
+    ) {
+        return Err(AppError::Provider(
+            "the provider truncated the compaction summary".into(),
+        ));
+    }
+    if response.text.trim().is_empty() {
+        return Err(AppError::EmptyResponse);
+    }
+    if response.text.len() > 1024 * 1024 {
+        return Err(AppError::Config(
+            "compaction summary exceeds its byte budget".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn native_portable_summary(
@@ -2604,6 +2777,8 @@ fn tool_call_repeats(recent: &std::collections::VecDeque<String>, signature: &st
         >= 4
 }
 
+#[cfg(test)]
+mod classifier_tests;
 #[cfg(test)]
 mod compaction_tests;
 #[cfg(test)]

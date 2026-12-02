@@ -1,5 +1,7 @@
 use std::{collections::BTreeSet, iter::Peekable, ops::Range, str::CharIndices};
 
+use agena_domain::text::{MarkerPlacement, truncate_head_tail_scalars, truncate_scalars_prefix};
+
 use crate::{DEFAULT_EXCERPT_CHARS, MemoryExcerpt, MemorySearchDocument, MemorySearchHit};
 
 const MAX_QUERY_CHARS: usize = 4096;
@@ -209,20 +211,15 @@ impl LiteralQuery {
 /// Keep both ends: context builders often put the newest question after older
 /// context, while direct search callers normally put the important words first.
 fn bounded_query(input: &str) -> String {
-    let Some((head_end, _)) = input.char_indices().nth(MAX_QUERY_CHARS) else {
-        return input.to_owned();
-    };
-    let half = MAX_QUERY_CHARS / 2;
-    let head_end = input[..head_end]
-        .char_indices()
-        .nth(half)
-        .map_or(head_end, |(offset, _)| offset);
-    let tail_start = input
-        .char_indices()
-        .rev()
-        .nth(half - 1)
-        .map_or(head_end, |(offset, _)| offset);
-    format!("{} {}", &input[..head_end], &input[tail_start..])
+    truncate_head_tail_scalars(
+        input,
+        MAX_QUERY_CHARS,
+        1,
+        2,
+        " ",
+        MarkerPlacement::InsideBudget,
+    )
+    .text
 }
 
 // Match Tantivy's LowerCaser, which folds each character independently (in
@@ -417,10 +414,7 @@ fn word_boundary(body: &str, offset: usize) -> bool {
 }
 
 fn char_end(text: &str, start: usize, count: usize) -> usize {
-    text[start..]
-        .char_indices()
-        .nth(count)
-        .map_or(text.len(), |(offset, _)| start + offset)
+    start + truncate_scalars_prefix(&text[start..], count).retained_bytes
 }
 
 pub(crate) fn excerpt(body: &str, query: &LiteralQuery, max_chars: usize) -> MemoryExcerpt {

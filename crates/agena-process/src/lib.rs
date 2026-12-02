@@ -9,6 +9,7 @@ use std::process::{ExitStatus, Output, Stdio};
 use std::time::Duration;
 
 pub mod blocking;
+pub mod bounded_io;
 pub mod pinned_dns;
 pub mod pty;
 pub mod sandbox;
@@ -27,7 +28,7 @@ use process_wrap::tokio::JobObject;
 #[cfg(unix)]
 use process_wrap::tokio::ProcessSession;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWriteExt};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
 
 fn process_tree_is_finished(error: &io::Error, initial_id: Option<u32>) -> bool {
@@ -89,23 +90,12 @@ pub fn spawn(command: Command) -> io::Result<ManagedChild> {
     })
 }
 
-async fn read_bounded<R>(mut reader: R, maximum_bytes: usize) -> io::Result<(Vec<u8>, bool)>
+async fn read_bounded<R>(reader: R, maximum_bytes: usize) -> io::Result<(Vec<u8>, bool)>
 where
     R: AsyncRead + Unpin,
 {
-    let mut retained = Vec::new();
-    let mut exceeded = false;
-    let mut chunk = [0_u8; 16 * 1024];
-    loop {
-        let read = reader.read(&mut chunk).await?;
-        if read == 0 {
-            break;
-        }
-        let remaining = maximum_bytes.saturating_sub(retained.len());
-        retained.extend_from_slice(&chunk[..read.min(remaining)]);
-        exceeded |= read > remaining;
-    }
-    Ok((retained, exceeded))
+    let capture = bounded_io::read_stream_head(reader, maximum_bytes).await?;
+    Ok((capture.bytes, capture.truncated))
 }
 
 /// Run a non-interactive command with bounded stdout/stderr and a process-tree

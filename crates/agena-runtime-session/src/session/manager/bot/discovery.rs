@@ -1,6 +1,7 @@
 //! Read-only operator discovery over native, bounded repository projections.
 use super::*;
 use crate::session::manager::discovery_cursor::{continuation, resume};
+use agena_domain::text::{json_escaped_prefix_end, truncate_utf8_prefix};
 
 const SCAN_LIMIT: usize = 128;
 const PAGE_BYTES: usize = 28 * 1024;
@@ -92,6 +93,7 @@ fn compact_data(value: &Value, budget: &mut usize, depth: usize, truncated: &mut
             )
         }
         Value::Object(values) => {
+            const KEY_BYTES: usize = 128;
             let mut out = serde_json::Map::new();
             *truncated |= values.len() > 12;
             for (key, value) in values.iter().take(12) {
@@ -99,9 +101,24 @@ fn compact_data(value: &Value, budget: &mut usize, depth: usize, truncated: &mut
                     *truncated = true;
                     break;
                 }
-                *budget = budget.saturating_sub(key.len().min(128));
+                let prefix = truncate_utf8_prefix(key, KEY_BYTES);
+                let mut preview_key = prefix.text.to_owned();
+                if prefix.truncated {
+                    *truncated = true;
+                    let mut index = 2;
+                    // Reserve exact keys even when they appear later in this object.
+                    while out.contains_key(&preview_key)
+                        || values.keys().take(12).any(|key| key == &preview_key)
+                    {
+                        let suffix = format!("~{index}");
+                        let stem = truncate_utf8_prefix(prefix.text, KEY_BYTES - suffix.len()).text;
+                        preview_key = format!("{stem}{suffix}");
+                        index += 1;
+                    }
+                }
+                *budget = budget.saturating_sub(preview_key.len());
                 out.insert(
-                    bounded(key, 128),
+                    preview_key,
                     compact_data(value, budget, depth - 1, truncated),
                 );
             }
@@ -127,8 +144,12 @@ fn interaction_value(target: i64, interaction: &InteractionView) -> Value {
                 || request.body_markdown.len() > 600
                 || request.kind.as_str().len() > 128;
             let questions: Vec<_> = request.questions.iter().take(4).map(|q| {
-                truncated |= q.question.len()>400 || q.options.len()>4;
-                json!({"question":bounded(&q.question,400),"multiple":q.multiple,"options":q.options.iter().take(4).map(|o|bounded(&o.label,100)).collect::<Vec<_>>()})
+                truncated |= q.question.len() > 400 || q.options.len() > 4;
+                let options: Vec<_> = q.options.iter().take(4).map(|option| {
+                    truncated |= option.label.len() > 100;
+                    bounded(&option.label, 100)
+                }).collect();
+                json!({"question":bounded(&q.question,400),"multiple":q.multiple,"options":options})
             }).collect();
             json!({"type":"input","kind":bounded(request.kind.as_str(),128),"source":request.source,"title":bounded(&request.title,256),"body":bounded(&request.body_markdown,600),"questions":questions,"truncated":truncated})
         }
@@ -170,21 +191,13 @@ fn inline_chunk(
     if !text.is_char_boundary(start) {
         return Err(invalid("byte_offset must be on a UTF-8 character boundary"));
     }
-    let mut end = start.saturating_add(max).min(text.len());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    if end == start && start < text.len() {
+    let prefix = truncate_utf8_prefix(&text[start..], max).text;
+    if prefix.is_empty() && start < text.len() {
         return Err(invalid(
             "max_bytes is too small for the next UTF-8 character; use at least 4",
         ));
     }
-    while serde_json::to_vec(&text[start..end])?.len() > PAGE_BYTES {
-        end = start + (end - start) * 3 / 4;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-    }
+    let end = start + json_escaped_prefix_end(prefix, PAGE_BYTES - 2);
     let has_more = end < text.len();
     Ok(
         json!({"session_id":session.get(),"entry_id":entry.id.get(),"origin_session_id":entry.origin_session_id.get(),"origin_url":link(entry.origin_session_id.get()),"source":source,
@@ -631,17 +644,11 @@ impl SessionManager {
                 "max_bytes is too small for the next UTF-8 character; use at least 4",
             ));
         }
-        let mut text = std::str::from_utf8(&range.bytes[..valid])
+        let text = std::str::from_utf8(&range.bytes[..valid])
             .map_err(|_| invalid("invalid UTF-8 text"))?;
         // JSON escaping can expand a legal 16 KiB text range sixfold. Keep the
         // exact prefix and its byte continuation within the response budget.
-        while serde_json::to_vec(text)?.len() > PAGE_BYTES {
-            let mut end = text.len() * 3 / 4;
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            text = &text[..end];
-        }
+        let text = &text[..json_escaped_prefix_end(text, PAGE_BYTES - 2)];
         let next = offset + text.len() as u64;
         let has_more = range.has_more || next < range.next.offset;
         Ok(
@@ -1082,5 +1089,79 @@ impl SessionManager {
             2048
         ));
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_data_keeps_exact_keys_and_disambiguates_long_collisions() {
+        let prefix = format!("{}é", "k".repeat(126));
+        let exact_suffix = format!("{}~2", "k".repeat(126));
+        let first = format!("{prefix}-first");
+        let second = format!("{prefix}-second");
+        let value = json!({(prefix.clone()):0, (exact_suffix.clone()):1, (first):2, (second):3});
+        let mut truncated = false;
+        let result = compact_data(&value, &mut 1_000, 2, &mut truncated);
+        let object = result.as_object().unwrap();
+        assert!(truncated);
+        assert_eq!(object.len(), 4);
+        assert_eq!(object[&prefix], 0);
+        assert_eq!(object[&exact_suffix], 1);
+        assert_eq!(object[&format!("{}~3", "k".repeat(126))], 2);
+        assert_eq!(object[&format!("{}~4", "k".repeat(126))], 3);
+        assert!(object.keys().all(|key| key.len() <= 128));
+    }
+
+    #[test]
+    fn interaction_preview_marks_truncated_option_labels() {
+        for (label, expected, truncated) in [
+            ("é".repeat(50), "é".repeat(50), false),
+            (
+                format!("{}é", "x".repeat(99)),
+                format!("{} [preview limited]", "x".repeat(99)),
+                true,
+            ),
+        ] {
+            let interaction = InteractionView {
+                created_at_ms: 0,
+                decided_at_ms: None,
+                id: InteractionId::try_from(1).unwrap(),
+                tool_id: ToolId::try_from(1).unwrap(),
+                request: InteractionRequest::Input {
+                    request: agena_domain::UserInputRequest {
+                        request_id: "1".into(),
+                        session_id: Some(1),
+                        title: "Review".into(),
+                        body_markdown: String::new(),
+                        kind: agena_domain::UserInputKind::AskUser,
+                        source: agena_domain::UserInputSource::Host,
+                        auto_resolution_ms: None,
+                        presented_at: None,
+                        questions: vec![agena_domain::UserInputQuestion {
+                            header: String::new(),
+                            question: "Which option?".into(),
+                            options: vec![agena_domain::UserInputOption {
+                                label,
+                                description: String::new(),
+                                custom: false,
+                            }],
+                            multiple: false,
+                            allow_custom: false,
+                            optional: false,
+                        }],
+                        created_at: chrono::DateTime::UNIX_EPOCH,
+                    },
+                },
+                decision: None,
+                remembered: None,
+                revision: EntryRevision::try_from(1).unwrap(),
+            };
+            let preview = interaction_value(1, &interaction);
+            assert_eq!(preview["detail"]["truncated"], truncated);
+            assert_eq!(preview["detail"]["questions"][0]["options"][0], expected);
+        }
     }
 }

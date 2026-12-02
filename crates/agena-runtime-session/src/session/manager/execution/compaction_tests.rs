@@ -303,6 +303,152 @@ async fn oversized_compaction_prefix_fails_with_budget_error_without_changing_co
         .unwrap();
 }
 
+// Uninjectable low-level seam: crafts a dense JSON array that fits storage
+// while exceeding the prompt hydrator's internal modeled byte budget so
+// prefix halving can be verified deterministically without bypassing live API caps.
+#[tokio::test]
+async fn compaction_shrinks_a_prefix_that_exceeds_the_hydration_budget() {
+    let (manager, session, events) = fixture().await;
+    let execution = manager
+        .kernel()
+        .sessions
+        .send(
+            RequestId::new(),
+            session,
+            ComposerDocument(vec![ComposerNode::Text {
+                text: "Start".into(),
+            }]),
+        )
+        .await
+        .unwrap()
+        .value;
+    let attempt = manager
+        .kernel()
+        .executor
+        .claim_next(RequestId::new(), session, execution.id)
+        .await
+        .unwrap()
+        .value;
+    attempt
+        .notice(RequestId::new(), "Small second entry".into())
+        .await
+        .unwrap();
+    let round = attempt
+        .begin_current_round(RequestId::new())
+        .await
+        .unwrap()
+        .value;
+    let tool = round
+        .begin_tool(
+            RequestId::new(),
+            ToolStart {
+                call_id: "dense-result".into(),
+                name: "test.tool".into(),
+                input: json!({}),
+            },
+        )
+        .await
+        .unwrap()
+        .value;
+    round.finish(RequestId::new(), None, true).await.unwrap();
+    // A compact JSON encoding fits storage, while the modeled allocations for
+    // its individual nodes exceed the prompt hydrator's budget.
+    tool.complete(
+        RequestId::new(),
+        ToolResult {
+            phase: ToolPhase::Succeeded,
+            value: json!({"dense": vec![0_u8; 270_000]}),
+        },
+    )
+    .await
+    .unwrap();
+
+    let model = ModelRef::new("compaction-budget-test", "tiny");
+    let oversized = attempt
+        .begin_compaction(RequestId::new(), 128)
+        .await
+        .unwrap()
+        .value;
+    let facts = oversized.prompt().await.unwrap();
+    let hydration = manager
+        .prompt_hydrator
+        .hydrate(&manager.kernel().reader, facts, &model, false)
+        .await;
+    assert!(matches!(
+        hydration,
+        Err(KernelError::Invalid(ref detail))
+            if detail == "hydrated provider input exceeds its byte budget; compact a smaller prefix"
+    ));
+    oversized
+        .finish(RequestId::new(), None, false)
+        .await
+        .unwrap();
+
+    let state = manager.state.load_full();
+    let options = SessionRunOptions {
+        selection_override: None,
+        model: model.clone(),
+        thinking_mode: None,
+        speed_mode: None,
+        verbosity: None,
+        model_supports_parallel_tool_calls: None,
+        thinking: None,
+        request_override: Default::default(),
+        system: None,
+        temperature: None,
+        max_output_tokens: None,
+    };
+    let control = RunControl {
+        session,
+        execution: execution.id,
+        generation: execution.generation,
+        model,
+        state: state.clone(),
+        cancel: CancellationToken::new(),
+        phase: StdMutex::new(agena_domain::ExecutionPhase::PreparingModel),
+        done: Notify::new(),
+        budget: None,
+        failure: Default::default(),
+        settled: Default::default(),
+    };
+    let result = manager
+        .perform_compaction(&attempt, &control, &options, &state, None, false)
+        .await;
+    assert!(
+        matches!(
+            result,
+            Err(AppError::PromptBudgetExceeded {
+                limit_tokens: 1,
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+    assert_eq!(
+        *events.lock().unwrap(),
+        ["compaction.before", "compaction.after:error"]
+    );
+    let status = manager
+        .kernel()
+        .reader
+        .prompt_window_status(session)
+        .await
+        .unwrap();
+    assert!(status.checkpoint_entry_id.is_none());
+    assert_eq!(status.consecutive_compaction_failures, 1);
+    attempt
+        .finish(RequestId::new(), ExecutionPhase::Failed)
+        .await
+        .unwrap();
+    manager
+        .kernel_runtime
+        .ports
+        .clone()
+        .shutdown()
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn control_anchors_are_local_boundaries_without_ancestor_authority() {
     let (manager, root, _events) = fixture().await;
@@ -476,6 +622,35 @@ async fn continuing_after_compaction_keeps_new_context_and_reports_the_latest_fa
         .finish(RequestId::new(), ExecutionPhase::Succeeded)
         .await
         .unwrap();
+    let classifier_history = manager.classifier_history(session).await.unwrap();
+    assert!(classifier_history.contains(
+        "[Conversation checkpoint]\nRemember the original request.\n[/Conversation checkpoint]"
+    ));
+    assert_eq!(
+        manager
+            .assistant_text(session, summary.id(), 8)
+            .await
+            .unwrap(),
+        "Remember\n[Content preview limited.]"
+    );
+    let reader = &manager.kernel().reader;
+    let head = reader
+        .text_range(session, summary.id(), None, 1)
+        .await
+        .unwrap();
+    let tool_preview = crate::session::kernel::input::read_text(
+        reader,
+        session,
+        &head.stream,
+        &mut 4096,
+        Some((
+            8,
+            crate::session::kernel::input::TextPreviewContext::ToolOutput,
+        )),
+    )
+    .await
+    .unwrap();
+    assert_eq!(tool_preview, "Remember\n[Tool output preview limited.]");
     assert_eq!(
         manager.latest_origin_message(session).await.unwrap(),
         Some(compact.message_id)

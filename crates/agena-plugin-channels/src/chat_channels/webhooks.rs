@@ -415,10 +415,7 @@ pub(super) fn to_event(
     {
         return None;
     }
-    let mut text = message.text.trim();
-    if text.len() > TEXT_LIMIT {
-        text = &text[..text.floor_char_boundary(TEXT_LIMIT)];
-    }
+    let text = agena_domain::text::truncate_utf8_prefix(message.text.trim(), TEXT_LIMIT).text;
     let event = ExternalEvent {
         id: message.id,
         event_type: "message".into(),

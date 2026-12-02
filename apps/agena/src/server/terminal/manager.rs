@@ -10,6 +10,7 @@ use std::{
 use portable_atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
+use agena_domain::text::{Utf8StreamDecoder, truncate_utf8_suffix};
 use axum::{
     Json,
     body::Body,
@@ -38,6 +39,7 @@ const TERMINAL_IDLE_TIMEOUT_ENV: &str = "AGENA_SERVER_TERMINAL_IDLE_TIMEOUT_SECS
 const TERMINAL_CLEANUP_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const TERMINAL_HEARTBEAT: Duration = Duration::from_secs(15);
 const TMUX_SESSION_PREFIX: &str = "agena-";
+const TERMINAL_READ_CHUNK_BYTES: usize = 8 * 1024;
 
 // Keep a bounded recent scrollback for resumable streams.
 const TERMINAL_HISTORY_MAX_BYTES: usize = 512 * 1024;
@@ -917,7 +919,7 @@ pub struct TerminalSession {
 
     // Keep a bounded history of recent output for new subscribers.
     seq: AtomicU64,
-    history: Mutex<TerminalHistory>,
+    history: Arc<Mutex<TerminalHistory>>,
 }
 
 #[derive(Debug, Clone)]
@@ -936,6 +938,39 @@ enum TerminalEvent {
 struct TerminalHistory {
     chunks: VecDeque<(u64, String)>,
     bytes: usize,
+}
+
+impl TerminalHistory {
+    fn push(&mut self, seq: u64, chunk: String) {
+        self.bytes += chunk.len();
+        self.chunks.push_back((seq, chunk));
+        while self.bytes > TERMINAL_HISTORY_MAX_BYTES
+            && let Some((_, old)) = self.chunks.pop_front()
+        {
+            self.bytes -= old.len();
+        }
+    }
+}
+
+fn read_terminal_output(
+    reader: &mut dyn Read,
+    mut on_chunk: impl FnMut(String),
+) -> std::io::Result<()> {
+    let mut decoder = Utf8StreamDecoder::new();
+    let mut buf = [0u8; TERMINAL_READ_CHUNK_BYTES];
+    let result = loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break Ok(()),
+            Ok(n) => on_chunk(decoder.push(&buf[..n])),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => break Err(error),
+        }
+    };
+    let tail = decoder.finish();
+    if !tail.is_empty() {
+        on_chunk(tail);
+    }
+    result
 }
 
 impl TerminalSession {
@@ -1005,7 +1040,7 @@ impl TerminalSession {
             tmux_session_name: tmux_session_name_value,
 
             seq: AtomicU64::new(0),
-            history: Mutex::new(TerminalHistory::default()),
+            history: Arc::new(Mutex::new(TerminalHistory::default())),
         });
 
         if let Err(error) = Self::spawn_reader_task(session.clone(), reader) {
@@ -1046,60 +1081,32 @@ impl TerminalSession {
         // PTY reads last for the lifetime of a session. Dedicated threads keep
         // them out of Tokio's shared blocking pool; session capacity bounds them.
         std::thread::Builder::new().name("agena-ui-pty-read".into()).spawn(move || {
-            let mut buf = [0u8; 8192];
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        let chunk = String::from_utf8_lossy(&buf[..n]).to_string();
-                        *recover_terminal_mutex(&session.last_activity, "session last activity") =
-                            Instant::now();
-
-                        let seq = session.seq.fetch_add(1, Ordering::Relaxed) + 1;
-                        {
-                            let mut hist =
-                                recover_terminal_mutex(&session.history, "session history");
-                            hist.bytes += chunk.len();
-                            hist.chunks.push_back((seq, chunk.clone()));
-                            while hist.bytes > TERMINAL_HISTORY_MAX_BYTES {
-                                if let Some((_s, old)) = hist.chunks.pop_front() {
-                                    hist.bytes = hist.bytes.saturating_sub(old.len());
-                                } else {
-                                    break;
-                                }
-                            }
-                        }
-
-                        if session
-                            .tx
-                            .send(TerminalEvent::Data { seq, data: chunk })
-                            .is_err()
-                        {
-                            tracing::debug!(
-                                terminal_cwd = %session.cwd,
-                                "terminal output had no active event subscribers; it remains available in history"
-                            );
-                        }
-                    }
-                    Err(error) => {
-                        tracing::error!(
-                            terminal_cwd = %session.cwd,
-                            diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
-                                "failed to read from the terminal PTY",
-                                &error,
-                            ),
-                            "terminal PTY reader stopped after an I/O failure"
-                        );
-                        break;
-                    }
+            let result = read_terminal_output(&mut *reader, |chunk| {
+                *recover_terminal_mutex(&session.last_activity, "session last activity") =
+                    Instant::now();
+                if chunk.is_empty() {
+                    return;
                 }
+                let seq = session.seq.fetch_add(1, Ordering::Relaxed) + 1;
+                recover_terminal_mutex(&session.history, "session history").push(seq, chunk.clone());
+                if session.tx.send(TerminalEvent::Data { seq, data: chunk }).is_err() {
+                    tracing::debug!(
+                        terminal_cwd = %session.cwd,
+                        "terminal output had no active event subscribers; it remains available in history"
+                    );
+                }
+            });
+            if let Err(error) = result {
+                tracing::error!(
+                    terminal_cwd = %session.cwd,
+                    diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
+                        "failed to read from the terminal PTY",
+                        &error,
+                    ),
+                    "terminal PTY reader stopped after an I/O failure"
+                );
             }
         }).map(|_| ())
-    }
-
-    fn snapshot_history_chunks(&self) -> Vec<(u64, String)> {
-        let hist = recover_terminal_mutex(&self.history, "session history");
-        hist.chunks.iter().cloned().collect()
     }
 
     fn spawn_wait_task(
@@ -1257,18 +1264,6 @@ fn parse_last_event_id(headers: &HeaderMap) -> Option<u64> {
         .and_then(parse_seq)
 }
 
-fn tail_slice_at_char_boundary(chunk: &str, keep_last_bytes: usize) -> &str {
-    if chunk.len() <= keep_last_bytes {
-        return chunk;
-    }
-
-    let mut start = chunk.len().saturating_sub(keep_last_bytes);
-    while start < chunk.len() && !chunk.is_char_boundary(start) {
-        start += 1;
-    }
-    &chunk[start..]
-}
-
 fn build_initial_tail_snapshot(
     chunks: &[(u64, String)],
     max_bytes: usize,
@@ -1293,7 +1288,7 @@ fn build_initial_tail_snapshot(
             parts.push(chunk.as_str());
             remaining -= chunk.len();
         } else {
-            parts.push(tail_slice_at_char_boundary(chunk, remaining));
+            parts.push(truncate_utf8_suffix(chunk, remaining).text);
             remaining = 0;
         }
     }
@@ -1322,6 +1317,19 @@ fn sse_json(payload: serde_json::Value, id: Option<u64>) -> Bytes {
     out.push_str(&payload.to_string());
     out.push_str("\n\n");
     Bytes::from(out)
+}
+
+fn sse_resync(reason: &str, since: Option<u64>, first_seq: Option<u64>, last_seq: u64) -> Bytes {
+    sse_json(
+        serde_json::json!({
+            "type": "resync",
+            "reason": reason,
+            "since": since,
+            "firstAvailableSeq": first_seq,
+            "lastSeq": last_seq,
+        }),
+        None,
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -1411,16 +1419,43 @@ pub async fn terminal_stream(
         .ok_or_else(|| AppError::not_found("Terminal session not found"))?;
 
     *recover_terminal_mutex(&session.last_activity, "session last activity") = Instant::now();
-    let mut rx = session.subscribe();
-    let snapshot_chunks = session.snapshot_history_chunks();
-    let snapshot_last_seq = snapshot_chunks.last().map(|(seq, _)| *seq).unwrap_or(0);
-    let snapshot_first_seq = snapshot_chunks.first().map(|(seq, _)| *seq);
-
     let resume_since = query
         .since
         .as_deref()
         .and_then(parse_seq)
         .or_else(|| parse_last_event_id(&headers));
+    let body = terminal_stream_body(session.history.clone(), session.subscribe(), resume_since);
+    let mut resp = Response::new(body);
+    *resp.status_mut() = StatusCode::OK;
+    let headers = resp.headers_mut();
+    headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        "text/event-stream".parse().unwrap(),
+    );
+    headers.insert(
+        axum::http::header::CACHE_CONTROL,
+        "no-cache".parse().unwrap(),
+    );
+    headers.insert(
+        axum::http::header::CONNECTION,
+        "keep-alive".parse().unwrap(),
+    );
+    headers.insert("X-Accel-Buffering", "no".parse().unwrap());
+    Ok(resp)
+}
+
+fn terminal_stream_body(
+    history: Arc<Mutex<TerminalHistory>>,
+    mut rx: broadcast::Receiver<TerminalEvent>,
+    resume_since: Option<u64>,
+) -> Body {
+    let snapshot_chunks: Vec<_> = recover_terminal_mutex(&history, "session history")
+        .chunks
+        .iter()
+        .cloned()
+        .collect();
+    let snapshot_last_seq = snapshot_chunks.last().map_or(0, |(seq, _)| *seq);
+    let snapshot_first_seq = snapshot_chunks.first().map(|(seq, _)| *seq);
 
     let initial_tail_snapshot = if resume_since.is_none() {
         build_initial_tail_snapshot(&snapshot_chunks, TERMINAL_INITIAL_SNAPSHOT_MAX_BYTES)
@@ -1471,14 +1506,7 @@ pub async fn terminal_stream(
         yield Ok::<Bytes, std::convert::Infallible>(connected);
 
         if needs_resync_notice {
-            let payload = serde_json::json!({
-                "type": "resync",
-                "reason": "history_miss",
-                "since": resume_since,
-                "firstAvailableSeq": snapshot_first_seq,
-                "lastSeq": snapshot_last_seq,
-            });
-            yield Ok(sse_json(payload, None));
+            yield Ok(sse_resync("history_miss", resume_since, snapshot_first_seq, snapshot_last_seq));
         }
 
         // For a fresh stream, send a compact tail snapshot in one event so the
@@ -1499,6 +1527,8 @@ pub async fn terminal_stream(
             yield Ok(sse_json(payload, Some(*seq)));
         }
 
+        let mut last_sent_seq = snapshot_last_seq;
+        let mut pending_lag = false;
         loop {
             tokio::select! {
                 _ = ticker.tick() => {
@@ -1509,13 +1539,42 @@ pub async fn terminal_stream(
                     match evt {
                         Ok(TerminalEvent::Data { seq, data }) => {
                             // Skip any chunks that were included in the history snapshot.
-                            if seq <= snapshot_last_seq {
+                            if seq <= last_sent_seq {
+                                if seq == last_sent_seq {
+                                    pending_lag = false;
+                                }
                                 continue;
                             }
+                            if pending_lag {
+                                pending_lag = false;
+                                if seq > last_sent_seq.saturating_add(1) {
+                                    let (first_seq, last_seq) = {
+                                        let history = recover_terminal_mutex(&history, "session history");
+                                        (
+                                            history.chunks.front().map(|(seq, _)| *seq),
+                                            history.chunks.back().map_or(0, |(seq, _)| *seq),
+                                        )
+                                    };
+                                    yield Ok(sse_resync("live_lag", Some(last_sent_seq), first_seq, last_seq));
+                                }
+                            }
+                            last_sent_seq = seq;
                             let payload = serde_json::json!({"type": "data", "seq": seq, "data": data});
                             yield Ok(sse_json(payload, Some(seq)));
                         }
                         Ok(TerminalEvent::Exit { exit_code, signal }) => {
+                            if pending_lag {
+                                let (first_seq, last_seq) = {
+                                    let history = recover_terminal_mutex(&history, "session history");
+                                    (
+                                        history.chunks.front().map(|(seq, _)| *seq),
+                                        history.chunks.back().map_or(0, |(seq, _)| *seq),
+                                    )
+                                };
+                                if last_seq > last_sent_seq {
+                                    yield Ok(sse_resync("live_lag", Some(last_sent_seq), first_seq, last_seq));
+                                }
+                            }
                             let payload = serde_json::json!({
                                 "type": "exit",
                                 "exitCode": exit_code,
@@ -1524,31 +1583,148 @@ pub async fn terminal_stream(
                             yield Ok(sse_json(payload, None));
                             break;
                         }
-                        Err(broadcast::error::RecvError::Closed) => break,
-                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => {
+                            if pending_lag {
+                                let (first_seq, last_seq) = {
+                                    let history = recover_terminal_mutex(&history, "session history");
+                                    (
+                                        history.chunks.front().map(|(seq, _)| *seq),
+                                        history.chunks.back().map_or(0, |(seq, _)| *seq),
+                                    )
+                                };
+                                if last_seq > last_sent_seq {
+                                    yield Ok(sse_resync("live_lag", Some(last_sent_seq), first_seq, last_seq));
+                                }
+                            }
+                            break;
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            pending_lag = true;
+                        }
                     }
                 }
             }
         }
     };
 
-    let mut resp = Response::new(Body::from_stream(stream));
-    *resp.status_mut() = StatusCode::OK;
-    let headers = resp.headers_mut();
-    headers.insert(
-        axum::http::header::CONTENT_TYPE,
-        "text/event-stream".parse().unwrap(),
-    );
-    headers.insert(
-        axum::http::header::CACHE_CONTROL,
-        "no-cache".parse().unwrap(),
-    );
-    headers.insert(
-        axum::http::header::CONNECTION,
-        "keep-alive".parse().unwrap(),
-    );
-    headers.insert("X-Accel-Buffering", "no".parse().unwrap());
-    Ok(resp)
+    Body::from_stream(stream)
+}
+
+#[cfg(test)]
+mod terminal_stream_tests {
+    use super::*;
+    use futures_util::StreamExt as _;
+    use serde_json::json;
+
+    #[test]
+    fn pty_reader_decodes_cjk_and_emoji_split_between_reads() {
+        let text = format!(
+            "{}界{}🙂!",
+            "x".repeat(TERMINAL_READ_CHUNK_BYTES - 1),
+            "y".repeat(TERMINAL_READ_CHUNK_BYTES - 4),
+        );
+        let mut bytes = text.as_bytes().to_vec();
+        bytes.extend_from_slice(&"🙂".as_bytes()[..2]);
+
+        let mut chunks = Vec::new();
+        read_terminal_output(&mut std::io::Cursor::new(bytes), |chunk| chunks.push(chunk)).unwrap();
+        assert!(chunks[1].starts_with('界'));
+        assert_eq!(chunks[2], "🙂!");
+        assert_eq!(chunks[3], "�");
+        assert_eq!(chunks.concat(), format!("{text}�"));
+    }
+
+    #[tokio::test]
+    async fn terminal_stream_reports_live_lag_with_the_retained_history_range() {
+        // Hold the subscriber at one event while the broadcast queue overflows.
+        let history = Arc::new(Mutex::new(TerminalHistory::default()));
+        let (tx, rx) = broadcast::channel(2);
+        let mut stream = terminal_stream_body(history.clone(), rx, None).into_data_stream();
+        assert_eq!(
+            stream.next().await.unwrap().unwrap(),
+            sse_json(
+                json!({
+                    "type": "connected", "runtime": "rust",
+                    "ptyBackend": "portable-pty", "lastSeq": 0
+                }),
+                None
+            ),
+        );
+        let publish = |seq| {
+            let data = format!("output {seq}");
+            history.lock().unwrap().push(seq, data.clone());
+            tx.send(TerminalEvent::Data { seq, data }).unwrap();
+        };
+        publish(1);
+        assert_eq!(
+            stream.next().await.unwrap().unwrap(),
+            sse_json(
+                json!({"type": "data", "seq": 1, "data": "output 1"}),
+                Some(1)
+            ),
+        );
+        for seq in 2..=5 {
+            publish(seq);
+        }
+        assert_eq!(
+            stream.next().await.unwrap().unwrap(),
+            sse_json(
+                json!({
+                    "type": "resync", "reason": "live_lag", "since": 1,
+                    "firstAvailableSeq": 1, "lastSeq": 5
+                }),
+                None
+            ),
+        );
+        assert_eq!(
+            stream.next().await.unwrap().unwrap(),
+            sse_json(
+                json!({"type": "data", "seq": 4, "data": "output 4"}),
+                Some(4)
+            ),
+        );
+    }
+
+    #[tokio::test]
+    async fn terminal_stream_ignores_lag_when_dropped_events_were_already_in_snapshot() {
+        let history = Arc::new(Mutex::new(TerminalHistory::default()));
+        let (tx, rx) = broadcast::channel(2);
+        for seq in 1..=4 {
+            let data = format!("output {seq}");
+            history.lock().unwrap().push(seq, data.clone());
+            tx.send(TerminalEvent::Data { seq, data }).unwrap();
+        }
+        // Subscribe happened before snapshot; 1..=4 are already covered by snapshot.
+        let mut stream = terminal_stream_body(history.clone(), rx, None).into_data_stream();
+        assert_eq!(
+            stream.next().await.unwrap().unwrap(),
+            sse_json(
+                json!({
+                    "type": "connected", "runtime": "rust",
+                    "ptyBackend": "portable-pty", "lastSeq": 4
+                }),
+                None
+            ),
+        );
+        // Initial tail snapshot covers seq 4.
+        let initial = stream.next().await.unwrap().unwrap();
+        assert!(String::from_utf8_lossy(&initial).contains("\"seq\":4"));
+
+        let data5 = "output 5".to_string();
+        history.lock().unwrap().push(5, data5.clone());
+        tx.send(TerminalEvent::Data {
+            seq: 5,
+            data: data5,
+        })
+        .unwrap();
+        assert_eq!(
+            stream.next().await.unwrap().unwrap(),
+            sse_json(
+                json!({"type": "data", "seq": 5, "data": "output 5"}),
+                Some(5)
+            ),
+        );
+    }
 }
 
 pub async fn terminal_input(

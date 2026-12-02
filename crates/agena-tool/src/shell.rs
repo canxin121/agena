@@ -1,5 +1,7 @@
 //! Shell command execution contracts (`ShellRequest`, `ShellOutput`).
 
+use agena_domain::text::{json_escaped_len, json_escaped_prefix_end, json_escaped_suffix_start};
+
 /// Default timeout for a shell-tool process invocation.
 pub const DEFAULT_SHELL_TIMEOUT_MS: u64 = 120_000;
 
@@ -14,36 +16,41 @@ pub fn truncate_shell_output(output: &str) -> (String, bool) {
 /// Apply a requested preview budget before formatting, accounting for JSON
 /// escaping and the omission notice. Disk capture is independent of preview.
 pub fn truncate_shell_output_budget(output: &str, budget: usize) -> (String, bool) {
+    truncate_shell_output_with_observed_bytes(output, budget, None)
+}
+
+/// Apply the preview budget to foreground output. When a stream was clipped
+/// during capture, use the original byte count and disclose the earlier gap.
+pub fn truncate_shell_output_with_observed_bytes(
+    output: &str,
+    budget: usize,
+    observed_bytes: Option<usize>,
+) -> (String, bool) {
     let budget = budget.clamp(384, MAX_OUTPUT_BYTES);
     let line_count = output.lines().count();
-    if json_text_bytes(output) <= budget && line_count <= MAX_OUTPUT_LINES {
+    let escaped_bytes = json_escaped_len(output);
+    if observed_bytes.is_none() && escaped_bytes <= budget && line_count <= MAX_OUTPUT_LINES {
         return (output.to_owned(), false);
     }
-    let marker = format!(
-        "\n\n[output truncated: preview keeps beginning and end of {line_count} lines / {} bytes. The output resource retains content independently of this preview.]\n\n",
-        output.len(),
-    );
+    let marker = match observed_bytes {
+        Some(bytes) => format!(
+            "\n\n[output truncated: stream capture kept the beginning and end of oversized streams. Observed {bytes} bytes across stdout and stderr.]\n\n"
+        ),
+        None => format!(
+            "\n\n[output truncated: preview keeps beginning and end of {line_count} lines / {} bytes. The output resource retains content independently of this preview.]\n\n",
+            output.len(),
+        ),
+    };
     // Bound bytes before collecting lines: a multi-megabyte single line or
     // millions of empty lines must not allocate a full line index/copy.
-    let half = budget.saturating_sub(json_text_bytes(&marker)) / 2;
+    let content_budget = budget.saturating_sub(json_escaped_len(&marker));
+    if escaped_bytes <= content_budget && line_count <= MAX_OUTPUT_LINES - 6 {
+        return (format!("{output}{marker}"), true);
+    }
+    let half = content_budget / 2;
     let rows = (MAX_OUTPUT_LINES - 6) / 2;
-    let mut head_end = json_prefix_end(output, half);
-    while !output.is_char_boundary(head_end) {
-        head_end -= 1;
-    }
-    let mut tail_start = output.len();
-    let mut tail_used = 0;
-    for ch in output.chars().rev() {
-        let cost = json_text_bytes(ch.encode_utf8(&mut [0; 4]));
-        if tail_used + cost > half {
-            break;
-        }
-        tail_used += cost;
-        tail_start -= ch.len_utf8();
-    }
-    while !output.is_char_boundary(tail_start) {
-        tail_start += 1;
-    }
+    let head_end = json_escaped_prefix_end(output, half);
+    let tail_start = json_escaped_suffix_start(output, half);
     let head = output[..head_end]
         .lines()
         .take(rows)
@@ -56,29 +63,6 @@ pub fn truncate_shell_output_budget(output: &str, budget: usize) -> (String, boo
         .collect::<Vec<_>>();
     tail.reverse();
     (format!("{head}{marker}{}", tail.join("\n")), true)
-}
-
-fn json_text_bytes(text: &str) -> usize {
-    text.chars()
-        .map(|ch| match ch {
-            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
-            '\u{0}'..='\u{1f}' => 6,
-            _ => ch.len_utf8(),
-        })
-        .sum()
-}
-fn json_prefix_end(text: &str, budget: usize) -> usize {
-    let mut used = 0;
-    let mut end = 0;
-    for ch in text.chars() {
-        let cost = json_text_bytes(ch.encode_utf8(&mut [0; 4]));
-        if used + cost > budget {
-            break;
-        }
-        used += cost;
-        end += ch.len_utf8();
-    }
-    end
 }
 
 /// Build the platform-default shell command for one script expression.

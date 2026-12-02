@@ -9,6 +9,9 @@
 
 use std::collections::BTreeSet;
 
+use agena_domain::text::{
+    MarkerPlacement, truncate_head_tail_scalars, truncate_scalars_with_marker,
+};
 use agena_domain::{
     ArtifactRef, AttachmentSource, RawOutput, ToolOutput, ViewBlock, WebSearchResult,
 };
@@ -284,51 +287,35 @@ impl BuiltinHumanRenderer {
     /// still the last resort for a genuinely opaque value.
     fn fallback(raw: &RawOutput) -> Vec<ViewBlock> {
         let mut blocks = Vec::new();
-        let text_json = Self::json_document(raw.text_content());
-        let text_rendered = !raw.text_content().trim().is_empty() && text_json.is_none();
-        if text_rendered {
+        let text = raw.text_content();
+        let text_json = Self::json_document(text);
+        if let Some(value) = &text_json {
+            blocks.extend(Self::generic_payload_blocks(value, "text-data", false));
+        } else if !text.trim().is_empty() {
             blocks.push(ViewBlock::Markdown {
                 id: Some("text".into()),
-                text: Self::bounded_human_text(raw.text_content()),
+                text: Self::bounded_human_text(text),
             });
         }
 
-        let payload = raw.payload.as_ref().or(text_json.as_ref());
-        let generic = payload
-            .filter(|payload| !payload.is_null())
-            .map(|payload| Self::generic_payload_blocks(payload, "result", text_rendered))
-            .unwrap_or_default();
         // A plugin's text channel is often a deliberately concise list or
-        // document preview. Keep it as the first human-facing block, but do
-        // not let that preview hide facts that exist only in the structured
-        // payload (server identity, cursors, hashes, counts, nested records,
-        // and so on). The generic projection is bounded and gives those
-        // supplemental facts a readable details/table/list representation.
-        if !generic.is_empty() {
-            blocks.extend(generic);
+        // document preview. Project any additional structured facts below it.
+        if let Some(payload) = raw.payload.as_ref().filter(|payload| !payload.is_null()) {
+            blocks.extend(Self::generic_payload_blocks(
+                payload,
+                "result",
+                !text.trim().is_empty(),
+            ));
         }
 
-        if blocks.is_empty() {
-            if let Some(payload) = raw.payload.as_ref() {
-                if !payload.is_null() {
-                    blocks.push(ViewBlock::Json {
-                        id: Some("payload".into()),
-                        value: Self::redacted_setting_value(payload, None),
-                    });
-                }
-            } else if let Some(value) = text_json {
-                blocks.push(ViewBlock::Json {
-                    id: Some("payload".into()),
-                    value: Self::redacted_setting_value(&value, None),
-                });
-            } else if !raw.text_content().trim().is_empty() {
-                // Keep an unusual but readable text result visible even if a
-                // future generic projection decides it cannot classify it.
-                blocks.push(ViewBlock::Markdown {
-                    id: Some("text".into()),
-                    text: Self::bounded_human_text(raw.text_content()),
-                });
-            }
+        if blocks.is_empty()
+            && let Some(payload) = text_json.as_ref().or(raw.payload.as_ref())
+            && !payload.is_null()
+        {
+            blocks.push(ViewBlock::Json {
+                id: Some("payload".into()),
+                value: Self::redacted_setting_value(payload, None),
+            });
         }
 
         Self::raw_media_blocks(&mut blocks, raw);
@@ -399,16 +386,13 @@ impl BuiltinHumanRenderer {
     }
 
     fn bounded_generic_text(value: &str) -> String {
-        let mut characters = value.chars();
-        let bounded = characters
-            .by_ref()
-            .take(Self::GENERIC_MAX_VALUE_CHARS)
-            .collect::<String>();
-        if characters.next().is_some() {
-            format!("{bounded}… [truncated]")
-        } else {
-            bounded
-        }
+        truncate_scalars_with_marker(
+            value,
+            Self::GENERIC_MAX_VALUE_CHARS,
+            "… [truncated]",
+            MarkerPlacement::AfterContent,
+        )
+        .text
     }
 
     /// Keep a long human document useful in a collapsed presentation by
@@ -416,27 +400,21 @@ impl BuiltinHumanRenderer {
     /// output still contains the complete text; this bound only controls the
     /// eagerly rendered view.
     fn bounded_human_text(value: &str) -> String {
-        let character_count = value.chars().count();
-        if character_count <= Self::HUMAN_TEXT_MAX_CHARS {
-            return value.to_owned();
-        }
-        let head_count = Self::HUMAN_TEXT_MAX_CHARS / 2;
-        let tail_count = Self::HUMAN_TEXT_MAX_CHARS - head_count;
-        let head = value.chars().take(head_count).collect::<String>();
-        let tail = value
-            .chars()
-            .rev()
-            .take(tail_count)
-            .collect::<String>()
-            .chars()
-            .rev()
-            .collect::<String>();
-        format!("{head}\n… [middle truncated] …\n{tail}")
+        truncate_head_tail_scalars(
+            value,
+            Self::HUMAN_TEXT_MAX_CHARS,
+            1,
+            2,
+            "\n… [middle truncated in this view] …\n",
+            MarkerPlacement::AfterContent,
+        )
+        .text
     }
 
     fn bounded_generic_value(value: &Value) -> Value {
         match value {
             Value::String(text) => Value::String(Self::bounded_generic_text(text)),
+            Value::Object(_) | Value::Array(_) => Self::redacted_setting_value(value, None),
             _ => value.clone(),
         }
     }
@@ -460,7 +438,7 @@ impl BuiltinHumanRenderer {
     }
 
     fn sensitive_setting_key(key: &str) -> bool {
-        let key = key.to_ascii_lowercase();
+        let key = key.to_ascii_lowercase().replace(['-', ' '], "_");
         [
             "password",
             "passcode",
@@ -469,8 +447,11 @@ impl BuiltinHumanRenderer {
             "apikey",
             "authorization",
             "access_token",
+            "accesstoken",
             "refresh_token",
+            "refreshtoken",
             "private_key",
+            "privatekey",
             "client_secret",
             "credential",
             "cookie",
@@ -492,48 +473,41 @@ impl BuiltinHumanRenderer {
     /// actual field is simply called `value`; nested records are also
     /// redacted when their own `path` identifies a secret setting.
     fn redacted_setting_value(value: &Value, path_hint: Option<&str>) -> Value {
-        fn redact(value: &Value, inherited_sensitive: bool, path_hint: Option<&str>) -> Value {
-            if inherited_sensitive {
-                return Value::String("[redacted]".to_owned());
-            }
-            match value {
-                Value::Object(object) => {
-                    let object_path = object
-                        .get("path")
-                        .or_else(|| object.get("key"))
-                        .or_else(|| object.get("setting"))
-                        .and_then(Value::as_str)
-                        .or(path_hint);
-                    let object_sensitive =
-                        object_path.is_some_and(BuiltinHumanRenderer::setting_path_is_sensitive);
-                    let mut sanitized = serde_json::Map::new();
-                    for (key, child) in object {
-                        if BuiltinHumanRenderer::sensitive_setting_key(key)
-                            || (object_sensitive
-                                && matches!(key.as_str(), "value" | "current" | "previous"))
-                        {
-                            sanitized.insert(key.clone(), Value::String("[redacted]".to_owned()));
-                        } else {
-                            sanitized.insert(key.clone(), redact(child, false, object_path));
-                        }
-                    }
-                    Value::Object(sanitized)
+        if path_hint.is_some_and(Self::setting_path_is_sensitive) {
+            return Value::String("[redacted]".to_owned());
+        }
+        let mut value = value.clone();
+        Self::redact_setting_children(&mut value, false);
+        value
+    }
+
+    fn redact_setting_children(value: &mut Value, sensitive_path: bool) {
+        match value {
+            Value::Object(object) => Self::redact_setting_object(object, sensitive_path),
+            Value::Array(values) => {
+                for child in values {
+                    Self::redact_setting_children(child, sensitive_path);
                 }
-                Value::Array(values) => Value::Array(
-                    values
-                        .iter()
-                        .map(|value| redact(value, false, path_hint))
-                        .collect(),
-                ),
-                value => value.clone(),
+            }
+            _ => {}
+        }
+    }
+
+    fn redact_setting_object(object: &mut serde_json::Map<String, Value>, sensitive_path: bool) {
+        let sensitive_path = sensitive_path
+            || ["path", "key", "setting"]
+                .iter()
+                .filter_map(|key| object.get(*key).and_then(Value::as_str))
+                .any(Self::setting_path_is_sensitive);
+        for (key, child) in object {
+            if Self::sensitive_setting_key(key)
+                || (sensitive_path && matches!(key.as_str(), "value" | "current" | "previous"))
+            {
+                *child = Value::String("[redacted]".to_owned());
+            } else {
+                Self::redact_setting_children(child, sensitive_path);
             }
         }
-
-        redact(
-            value,
-            path_hint.is_some_and(Self::setting_path_is_sensitive),
-            path_hint,
-        )
     }
 
     fn redacted_setting_records(values: &[Value]) -> Vec<Value> {
@@ -605,7 +579,17 @@ impl BuiltinHumanRenderer {
         })
     }
 
-    fn generic_value_blocks(id: &str, title: &str, value: &Value, depth: usize) -> Vec<ViewBlock> {
+    fn generic_value_blocks(id: &str, title: &str, value: &Value) -> Vec<ViewBlock> {
+        let value = Self::redacted_setting_value(value, None);
+        Self::generic_value_blocks_at_depth(id, title, &value, 0)
+    }
+
+    fn generic_value_blocks_at_depth(
+        id: &str,
+        title: &str,
+        value: &Value,
+        depth: usize,
+    ) -> Vec<ViewBlock> {
         match value {
             Value::Object(object) => Self::generic_object_blocks(id, title, object, depth, false),
             Value::Array(values) => {
@@ -706,7 +690,7 @@ impl BuiltinHumanRenderer {
             .flat_map(|(key, (values, truncated))| {
                 let child_id = format!("{id}-{}", key.replace(['.', '_'], "-"));
                 let child_title = Self::humanize_key(key.as_str());
-                let mut blocks = Self::generic_value_blocks(
+                let mut blocks = Self::generic_value_blocks_at_depth(
                     child_id.as_str(),
                     child_title.as_str(),
                     &Value::Array(values),
@@ -769,7 +753,7 @@ impl BuiltinHumanRenderer {
                     format!("### {child_title}\n{}", Self::generic_field_value(value)),
                 ));
             } else {
-                blocks.extend(Self::generic_value_blocks(
+                blocks.extend(Self::generic_value_blocks_at_depth(
                     child_id.as_str(),
                     child_title.as_str(),
                     value,
@@ -784,12 +768,12 @@ impl BuiltinHumanRenderer {
         // RawOutput::text_content reads this exact string or top-level text
         // field. Once it is the body, Details should contain only additional
         // facts. Nested text fields and other descriptions remain untouched.
-        match payload {
+        match Self::redacted_setting_value(payload, None) {
             Value::String(_) if text_rendered => Vec::new(),
             Value::Object(object) if text_rendered => {
-                Self::generic_object_blocks(id, "Details", object, 0, true)
+                Self::generic_object_blocks(id, "Details", &object, 0, true)
             }
-            _ => Self::generic_value_blocks(id, "Details", payload, 0),
+            value => Self::generic_value_blocks_at_depth(id, "Details", &value, 0),
         }
     }
 
@@ -1033,6 +1017,7 @@ impl BuiltinHumanRenderer {
         text: &str,
         language: Option<&str>,
     ) -> ViewBlock {
+        let text = Self::bounded_human_text(text);
         let max_backticks = text
             .split(|character| character != '`')
             .map(str::len)
@@ -1042,10 +1027,7 @@ impl BuiltinHumanRenderer {
         let language = language.unwrap_or_default();
         Self::markdown_block(
             id,
-            format!(
-                "### {heading}\n{fence}{language}\n{}\n{fence}",
-                Self::bounded_human_text(text)
-            ),
+            format!("### {heading}\n{fence}{language}\n{text}\n{fence}"),
         )
     }
 
@@ -1196,7 +1178,8 @@ impl BuiltinHumanRenderer {
         match value {
             Value::Null => String::new(),
             Value::String(value) => value.clone(),
-            _ => serde_json::to_string(value).unwrap_or_default(),
+            _ => serde_json::to_string(&Self::redacted_setting_value(value, None))
+                .unwrap_or_default(),
         }
     }
 
@@ -1436,22 +1419,58 @@ impl BuiltinHumanRenderer {
         if text.is_empty() || Self::json_document(text).is_some() {
             return;
         }
+        if let Some(payload) = raw.payload.as_ref() {
+            let includes = |value: &Value| {
+                value
+                    .as_str()
+                    .is_some_and(|body| !body.trim().is_empty() && text.contains(body.trim()))
+            };
+            if blocks.iter().any(|block| match block.block_id() {
+                Some("web-fetch" | "web-fetch-content") => includes(&payload["markdown"]),
+                Some("memory-body") => includes(&payload["body"]),
+                Some("browser-tree" | "browser-text") => payload
+                    .as_object()
+                    .and_then(Self::browser_snapshot_object)
+                    .is_some_and(|snapshot| {
+                        snapshot
+                            .get("tree")
+                            .or_else(|| snapshot.get("text"))
+                            .is_some_and(includes)
+                    }),
+                Some("web-batch-pages") => payload["results"].as_array().is_some_and(|results| {
+                    results
+                        .iter()
+                        .any(|result| includes(&result["page"]["markdown"]))
+                }),
+                _ => false,
+            }) {
+                return;
+            }
+            // Resource API results already carry the vendor JSON. Their
+            // clipped JSON preview cannot be parsed and redacted as a document.
+            if payload.get("response").is_some()
+                && payload.get("receipt_path").is_some()
+                && text.starts_with(['{', '['])
+                && text.ends_with("\n…[truncated]")
+            {
+                return;
+            }
+        }
+        let preview = Self::bounded_human_text(text);
+        let contains_text = |value: &str| value.contains(text) || value.contains(preview.as_str());
         if blocks.iter().any(|block| match block {
             ViewBlock::Text { text: value, .. }
             | ViewBlock::Markdown { text: value, .. }
             | ViewBlock::Log { text: value, .. }
-            | ViewBlock::Diff { diff: value, .. } => value.contains(text),
+            | ViewBlock::Diff { diff: value, .. } => contains_text(value),
             ViewBlock::Command { stdout, stderr, .. } => {
-                stdout.contains(text) || stderr.contains(text)
+                contains_text(stdout) || contains_text(stderr)
             }
             _ => false,
         }) {
             return;
         }
-        blocks.push(Self::markdown_block(
-            "output-text",
-            Self::bounded_human_text(raw.text_content()),
-        ));
+        blocks.push(Self::markdown_block("output-text", preview));
     }
 
     fn object_text(object: &serde_json::Map<String, Value>, key: &str) -> String {
@@ -1471,11 +1490,38 @@ impl BuiltinHumanRenderer {
             .map(ToOwned::to_owned)
     }
 
+    fn object_count(object: &serde_json::Map<String, Value>, key: &str) -> usize {
+        object
+            .get(key)
+            .and_then(Value::as_u64)
+            .and_then(|count| usize::try_from(count).ok())
+            .unwrap_or_default()
+    }
+
     fn object_array<'a>(
         object: &'a serde_json::Map<String, Value>,
         key: &str,
     ) -> Option<&'a Vec<Value>> {
         object.get(key).and_then(Value::as_array)
+    }
+
+    fn body_range_fields(object: &serde_json::Map<String, Value>) -> [(&'static str, String); 4] {
+        let range = object
+            .get("body_range")
+            .and_then(Value::as_object)
+            .unwrap_or(object);
+        [
+            ("Page offset", Self::object_text(range, "offset")),
+            (
+                "Characters in this page",
+                Self::object_text(range, "returned_chars"),
+            ),
+            (
+                "Available characters",
+                Self::object_text(range, "total_chars"),
+            ),
+            ("Next page offset", Self::object_text(range, "next_offset")),
+        ]
     }
 
     fn scalar_table(
@@ -2156,11 +2202,10 @@ impl BuiltinHumanRenderer {
                 &format!("{id}-data"),
                 "Other content",
                 &Value::Array(structured),
-                0,
             ));
         }
         if blocks.is_empty() {
-            blocks.extend(Self::generic_value_blocks(id, title, value, 0));
+            blocks.extend(Self::generic_value_blocks(id, title, value));
         }
         blocks
     }
@@ -2179,6 +2224,14 @@ impl BuiltinHumanRenderer {
     ) -> Vec<ViewBlock> {
         let mut blocks = Vec::new();
         match key {
+            "chatgpt.realtime" | "gemini.realtime" => {
+                if let Some(transcript) = object.get("transcript").and_then(Value::as_str) {
+                    blocks.push(Self::markdown_block(
+                        "provider-transcript",
+                        Self::bounded_human_text(transcript),
+                    ));
+                }
+            }
             "chatgpt.file_search" | "gemini.file_search" => {
                 let fields = [
                     ("Query", Self::object_text(object, "query")),
@@ -2425,7 +2478,6 @@ impl BuiltinHumanRenderer {
                         "provider-advisor-error",
                         "Advisor error",
                         error,
-                        0,
                     ));
                 } else {
                     blocks.push(Self::markdown_block(
@@ -2628,12 +2680,7 @@ impl BuiltinHumanRenderer {
             }
         }
         if let Some(usage) = object.get("usage") {
-            blocks.extend(Self::generic_value_blocks(
-                "provider-usage",
-                "Usage",
-                usage,
-                0,
-            ));
+            blocks.extend(Self::generic_value_blocks("provider-usage", "Usage", usage));
         }
         if let Some(content) = object.get("assistant_content") {
             blocks.extend(Self::provider_content_blocks(
@@ -2647,7 +2694,6 @@ impl BuiltinHumanRenderer {
                 "provider-error",
                 "Provider error",
                 error,
-                0,
             ));
         }
         blocks
@@ -2673,6 +2719,79 @@ impl BuiltinHumanRenderer {
         let mut lines = vec![format!("### {title}")];
         lines.extend(values.into_iter().map(|value| format!("- `{value}`")));
         Self::markdown_block(id, lines.join("\n"))
+    }
+
+    fn lsp_count_status(
+        id: &str,
+        label: &str,
+        shown: usize,
+        total: usize,
+        truncated: bool,
+    ) -> Option<ViewBlock> {
+        (truncated || shown < total).then(|| {
+            let total = total.max(shown);
+            Self::markdown_block(
+                format!("{id}-status"),
+                format!("{label} truncated. Showing {shown} of {total}."),
+            )
+        })
+    }
+
+    fn lsp_location_blocks(
+        key: &str,
+        locations: Vec<String>,
+        total: usize,
+        truncated: bool,
+    ) -> Vec<ViewBlock> {
+        let (id, title, empty) = match key {
+            "lsp.definition" => ("definitions", "Definitions", "No definitions found."),
+            "lsp.implementation" => (
+                "implementations",
+                "Implementations",
+                "No implementations found.",
+            ),
+            _ => ("references", "References", "No references found."),
+        };
+        let status = Self::lsp_count_status(id, title, locations.len(), total, truncated);
+        let locations = locations
+            .iter()
+            .map(|location| Self::inline_code(location))
+            .collect::<Vec<_>>();
+        let mut blocks = Vec::new();
+        if let Some(block) = Self::list_block(id, title, &locations) {
+            blocks.push(block);
+        } else if status.is_none() {
+            blocks.push(Self::markdown_block(id, empty));
+        }
+        blocks.extend(status);
+        blocks
+    }
+
+    fn lsp_diagnostic_blocks(
+        id: &str,
+        entries: &[Value],
+        state: &str,
+        total: usize,
+        truncated: bool,
+    ) -> Vec<ViewBlock> {
+        let status = Self::lsp_count_status(id, "Diagnostics", entries.len(), total, truncated);
+        let mut blocks = Vec::new();
+        if let Some(table) = Self::table_block(
+            id,
+            vec!["Location", "Severity", "Message"],
+            Self::diagnostic_rows(entries),
+        ) {
+            blocks.push(table);
+        } else if status.is_none() {
+            let text = if state == "current" {
+                "### Diagnostics\nNo diagnostics for the synchronized version."
+            } else {
+                "### Diagnostics\nCurrent-version diagnostics are not confirmed; do not infer clean code."
+            };
+            blocks.push(Self::markdown_block(id, text));
+        }
+        blocks.extend(status);
+        blocks
     }
 
     fn specific_lsp_blocks(key: &str, object: &serde_json::Map<String, Value>) -> Vec<ViewBlock> {
@@ -2723,20 +2842,20 @@ impl BuiltinHumanRenderer {
                 }
             }
             "lsp.definition" | "lsp.references" | "lsp.implementation" => {
-                let (id, title, empty) = match key {
-                    "lsp.definition" => ("lsp-definitions", "Definitions", "No definitions found."),
-                    "lsp.implementation" => (
-                        "lsp-implementations",
-                        "Implementations",
-                        "No implementations found.",
-                    ),
-                    _ => ("lsp-references", "References", "No references found."),
-                };
-                blocks.push(Self::string_list_block(
-                    id,
-                    title,
-                    object.get("locations").and_then(Value::as_array),
-                    empty,
+                let locations = Self::object_array(object, "locations")
+                    .into_iter()
+                    .flatten()
+                    .map(|location| {
+                        location
+                            .as_str()
+                            .map_or_else(|| Self::generic_field_value(location), str::to_owned)
+                    })
+                    .collect();
+                blocks.extend(Self::lsp_location_blocks(
+                    key,
+                    locations,
+                    Self::object_count(object, "total_locations"),
+                    object.get("truncated").and_then(Value::as_bool) == Some(true),
                 ));
             }
             "lsp.symbols" => {
@@ -2767,6 +2886,7 @@ impl BuiltinHumanRenderer {
                             ("file", "File"),
                             ("state", "State"),
                             ("total_diagnostics", "Diagnostics"),
+                            ("truncated", "Truncated"),
                             ("error", "Issue"),
                         ],
                     )
@@ -2779,17 +2899,13 @@ impl BuiltinHumanRenderer {
                     if let Some(text) = contents.as_str().filter(|text| !text.trim().is_empty()) {
                         blocks.push(Self::markdown_block(
                             "lsp-hover",
-                            format!(
-                                "### Hover information\n{}",
-                                Self::bounded_generic_text(text)
-                            ),
+                            format!("### Hover information\n{}", Self::bounded_human_text(text)),
                         ));
                     } else if !contents.is_null() {
                         blocks.extend(Self::generic_value_blocks(
                             "lsp-hover",
                             "Hover information",
                             contents,
-                            0,
                         ));
                     }
                 }
@@ -2799,31 +2915,26 @@ impl BuiltinHumanRenderer {
                         "### Hover information\nNo hover information.",
                     ));
                 }
+                if object.get("truncated").and_then(Value::as_bool) == Some(true) {
+                    blocks.push(Self::markdown_block(
+                        "lsp-hover-status",
+                        "Hover information truncated.",
+                    ));
+                }
             }
             "lsp.diagnostics" => {
                 let state = object
                     .get("state")
                     .and_then(Value::as_str)
                     .unwrap_or("unknown");
-                if let Some(entries) = Self::object_array(object, "entries") {
-                    if let Some(table) = Self::table_block(
-                        "lsp-diagnostics",
-                        vec!["Location", "Severity", "Message"],
-                        Self::diagnostic_rows(entries),
-                    ) {
-                        blocks.push(table);
-                    } else {
-                        blocks.push(Self::markdown_block(
-                            "lsp-diagnostics",
-                            if state=="current" {"### Diagnostics\nNo diagnostics for the synchronized version."} else {"### Diagnostics\nCurrent-version diagnostics are not confirmed; do not infer clean code."},
-                        ));
-                    }
-                } else {
-                    blocks.push(Self::markdown_block(
-                        "lsp-diagnostics",
-                        "### Diagnostics\nNo diagnostics.",
-                    ));
-                }
+                let entries = Self::object_array(object, "entries").map_or(&[][..], Vec::as_slice);
+                blocks.extend(Self::lsp_diagnostic_blocks(
+                    "lsp-diagnostics",
+                    entries,
+                    state,
+                    Self::object_count(object, "total_diagnostics"),
+                    object.get("truncated").and_then(Value::as_bool) == Some(true),
+                ));
             }
             _ => {}
         }
@@ -2966,45 +3077,43 @@ impl BuiltinHumanRenderer {
                 }
             }
             "web.fetch" | "web.read" => {
-                if let Some(block) = Self::details_block_if_nonempty(
-                    "web-fetch-meta",
-                    "Fetched page",
-                    &[
-                        ("Title", Self::object_text(object, "title")),
-                        ("URL", Self::object_text(object, "url")),
-                        ("Final URL", Self::object_text(object, "final_url")),
-                        ("Canonical URL", Self::object_text(object, "canonical_url")),
-                        ("HTTP status", Self::object_text(object, "status")),
-                        ("Content", Self::object_text(object, "content_status")),
-                        (
-                            "Characters shown",
-                            Self::object_text(object, "returned_chars"),
-                        ),
-                        (
-                            "Available characters",
-                            Self::object_text(object, "total_chars"),
-                        ),
-                        ("More content at", Self::object_text(object, "next_offset")),
-                        ("Content type", Self::object_text(object, "content_type")),
-                        ("Rendered", Self::object_text(object, "rendered")),
-                        ("Truncated", Self::object_text(object, "truncated")),
-                    ],
-                ) {
+                let mut fields = vec![
+                    ("Title", Self::object_text(object, "title")),
+                    ("URL", Self::object_text(object, "url")),
+                    ("Final URL", Self::object_text(object, "final_url")),
+                    ("Canonical URL", Self::object_text(object, "canonical_url")),
+                    ("HTTP status", Self::object_text(object, "status")),
+                    ("Content", Self::object_text(object, "content_status")),
+                    ("Page ID", Self::object_text(object, "page_id")),
+                    ("Content type", Self::object_text(object, "content_type")),
+                    ("Rendered", Self::object_text(object, "rendered")),
+                    ("Source truncated", Self::object_text(object, "truncated")),
+                ];
+                fields.extend(Self::body_range_fields(object));
+                if let Some(block) =
+                    Self::details_block_if_nonempty("web-fetch-meta", "Fetched page", &fields)
+                {
                     blocks.push(block);
                 }
-                if let Some(markdown) = Self::object_string(object, "markdown") {
+                if let Some(markdown) = object.get("markdown").and_then(Value::as_str)
+                    && !markdown.trim().is_empty()
+                {
                     blocks.push(Self::markdown_block(
                         "web-fetch-content",
-                        Self::bounded_generic_text(&markdown),
+                        Self::bounded_human_text(markdown),
                     ));
                 }
                 if let Some(links) = object.get("links").and_then(Value::as_array) {
-                    blocks.push(Self::string_list_block(
-                        "web-fetch-links",
-                        "Links",
-                        Some(links),
-                        "No links found.",
-                    ));
+                    let links = links
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(Self::inline_code)
+                        .collect::<Vec<_>>();
+                    blocks.push(
+                        Self::list_block("web-fetch-links", "Links", &links).unwrap_or_else(|| {
+                            Self::markdown_block("web-fetch-links", "### Links\nNo links found.")
+                        }),
+                    );
                 }
                 if let Some(warnings) = object.get("warnings").and_then(Value::as_array) {
                     blocks.push(Self::string_list_block(
@@ -3013,6 +3122,18 @@ impl BuiltinHumanRenderer {
                         Some(warnings),
                         "No page notes.",
                     ));
+                }
+                if let Some(excerpts) = object.get("focus_excerpts").and_then(Value::as_array) {
+                    let excerpts = excerpts
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(Self::bounded_human_text)
+                        .collect::<Vec<_>>();
+                    if let Some(block) =
+                        Self::list_block("web-fetch-excerpts", "Focused excerpts", &excerpts)
+                    {
+                        blocks.push(block);
+                    }
                 }
             }
             "web.fetch_many" => {
@@ -3027,13 +3148,20 @@ impl BuiltinHumanRenderer {
                 ) {
                     blocks.push(block);
                 }
-                let results = Self::object_array(object, "results")
-                    .cloned()
-                    .unwrap_or_default();
-                let rows: Vec<Value> = results.iter().map(|result| serde_json::json!({
-                    "url":result["url"], "title":result["page"]["title"], "status":result["page"]["status"],
-                    "content":result["page"]["content_status"], "usable":result["usable"], "error":result["error"]
-                })).collect();
+                let results = Self::object_array(object, "results").map_or(&[][..], Vec::as_slice);
+                let rows: Vec<Value> = results
+                    .iter()
+                    .map(|result| {
+                        let page = &result["page"];
+                        let range = page.get("body_range").unwrap_or(page);
+                        json!({
+                            "url": result["url"], "title": page["title"], "status": page["status"],
+                            "content": page["content_status"], "usable": result["usable"],
+                            "page_id": page["page_id"], "next_offset": range["next_offset"],
+                            "truncated": page["truncated"], "error": result["error"]
+                        })
+                    })
+                    .collect();
                 if let Some(table) = Self::scalar_table(
                     "web-batch-pages",
                     "Pages",
@@ -3044,16 +3172,21 @@ impl BuiltinHumanRenderer {
                         ("status", "HTTP"),
                         ("content", "Content"),
                         ("usable", "Readable"),
+                        ("page_id", "Page ID"),
+                        ("next_offset", "Next page offset"),
+                        ("truncated", "Source truncated"),
                         ("error", "Error"),
                     ],
                 ) {
                     blocks.push(table);
                 }
                 for (index, result) in results.iter().enumerate() {
-                    if let Some(markdown) = result["page"]["markdown"].as_str() {
+                    if let Some(markdown) = result["page"]["markdown"].as_str()
+                        && !markdown.trim().is_empty()
+                    {
                         blocks.push(Self::markdown_block(
                             format!("web-batch-content-{index}"),
-                            Self::bounded_generic_text(markdown),
+                            Self::bounded_human_text(markdown),
                         ));
                     }
                 }
@@ -3511,7 +3644,6 @@ impl BuiltinHumanRenderer {
                         "mcp-structured-content",
                         "Result details",
                         structured,
-                        0,
                     ));
                 }
             }
@@ -3552,7 +3684,6 @@ impl BuiltinHumanRenderer {
                         "mcp-tools",
                         "Matching MCP tools",
                         &Value::Array(results.clone()),
-                        0,
                     ));
                 } else if object
                     .get("results")
@@ -3608,7 +3739,7 @@ impl BuiltinHumanRenderer {
                     ("capabilities", "Capabilities"),
                 ] {
                     if let Some(value) = object.get(key).filter(|value| !value.is_null()) {
-                        blocks.extend(Self::generic_value_blocks(key, title, value, 0));
+                        blocks.extend(Self::generic_value_blocks(key, title, value));
                     }
                 }
             }
@@ -3695,7 +3826,6 @@ impl BuiltinHumanRenderer {
                         "memory-results",
                         "Matching memories",
                         &Value::Array(results.clone()),
-                        0,
                     ));
                 } else if object
                     .get("results")
@@ -3736,7 +3866,6 @@ impl BuiltinHumanRenderer {
                         "memories",
                         "Memory records",
                         &Value::Array(memories.clone()),
-                        0,
                     ));
                 } else if object
                     .get("memories")
@@ -3750,7 +3879,7 @@ impl BuiltinHumanRenderer {
                 }
             }
             "memory.get" => {
-                let fields = [
+                let mut fields = vec![
                     ("Name", Self::object_text(object, "name")),
                     ("Kind", Self::memory_text(object, "metadata.kind")),
                     ("Scope", Self::memory_text(object, "metadata.scope")),
@@ -3758,6 +3887,7 @@ impl BuiltinHumanRenderer {
                     ("Description", Self::object_text(object, "description")),
                     ("File", Self::object_text(object, "file_name")),
                 ];
+                fields.extend(Self::body_range_fields(object));
                 if let Some(block) =
                     Self::details_block_if_nonempty("memory-meta", "Memory", &fields)
                 {
@@ -4108,7 +4238,6 @@ impl BuiltinHumanRenderer {
                 "finding-counts",
                 "Severity counts",
                 counts,
-                0,
             ));
         }
         blocks
@@ -4328,7 +4457,6 @@ impl BuiltinHumanRenderer {
                         "settings-value",
                         "Value",
                         &value,
-                        0,
                     ));
                 }
             }
@@ -4390,12 +4518,7 @@ impl BuiltinHumanRenderer {
                         let child_id = format!("settings-{child_key}");
                         let path = Self::object_string(object, "path");
                         let value = Self::redacted_setting_value(value, path.as_deref());
-                        blocks.extend(Self::generic_value_blocks(
-                            child_id.as_str(),
-                            title,
-                            &value,
-                            0,
-                        ));
+                        blocks.extend(Self::generic_value_blocks(child_id.as_str(), title, &value));
                     }
                 }
             }
@@ -4435,12 +4558,7 @@ impl BuiltinHumanRenderer {
                         let child_id = format!("settings-{child_key}");
                         let path = Self::object_string(object, "path");
                         let value = Self::redacted_setting_value(value, path.as_deref());
-                        blocks.extend(Self::generic_value_blocks(
-                            child_id.as_str(),
-                            title,
-                            &value,
-                            0,
-                        ));
+                        blocks.extend(Self::generic_value_blocks(child_id.as_str(), title, &value));
                     }
                 }
                 for child_key in ["updated_paths", "changed_paths", "deleted_paths"] {
@@ -4451,7 +4569,6 @@ impl BuiltinHumanRenderer {
                             child_id.as_str(),
                             child_title.as_str(),
                             value,
-                            0,
                         ));
                     }
                 }
@@ -4488,12 +4605,7 @@ impl BuiltinHumanRenderer {
                     }
                 }
                 if let Some(files) = object.get("files") {
-                    blocks.extend(Self::generic_value_blocks(
-                        "settings-files",
-                        "Files",
-                        files,
-                        0,
-                    ));
+                    blocks.extend(Self::generic_value_blocks("settings-files", "Files", files));
                 }
             }
             _ => {}
@@ -4640,10 +4752,11 @@ impl BuiltinHumanRenderer {
                         "browser-action",
                         "Action",
                         action,
-                        0,
                     ));
                 }
                 if let Some(snapshot) = snapshot {
+                    let truncated =
+                        snapshot.get("truncated").and_then(Value::as_bool) == Some(true);
                     if let Some(elements) = Self::object_array(snapshot, "elements")
                         && let Some(table) = Self::scalar_table(
                             "browser-elements",
@@ -4660,22 +4773,28 @@ impl BuiltinHumanRenderer {
                         blocks.push(table);
                     }
                     if let Some(tree) = Self::object_string(snapshot, "tree") {
-                        let heading =
-                            if snapshot.get("truncated").and_then(Value::as_bool) == Some(true) {
-                                "Accessibility tree (truncated)"
-                            } else {
-                                "Accessibility tree"
-                            };
+                        let heading = if truncated {
+                            "Accessibility tree (snapshot truncated)"
+                        } else {
+                            "Accessibility tree"
+                        };
                         blocks.push(Self::markdown_code_block(
                             "browser-tree",
                             heading,
                             &tree,
                             None,
                         ));
-                    } else if let Some(text) = Self::object_string(snapshot, "text") {
+                    } else if let Some(text) = snapshot.get("text").and_then(Value::as_str)
+                        && !text.trim().is_empty()
+                    {
+                        let heading = if truncated {
+                            "Page text (snapshot truncated)"
+                        } else {
+                            "Page text"
+                        };
                         blocks.push(Self::markdown_block(
                             "browser-text",
-                            format!("### Page text\n{}", Self::bounded_generic_text(&text)),
+                            format!("### {heading}\n{}", Self::bounded_human_text(text)),
                         ));
                     }
                 }
@@ -4732,7 +4851,6 @@ impl BuiltinHumanRenderer {
                         "browser-redirects",
                         "Preflight redirects",
                         redirects,
-                        0,
                     ));
                 }
             }
@@ -4902,6 +5020,7 @@ impl BuiltinHumanRenderer {
         {
             merge(&text_object);
         }
+        Self::redact_setting_object(&mut object, false);
         (!object.is_empty()).then_some(object)
     }
 
@@ -5194,7 +5313,7 @@ impl BuiltinHumanRenderer {
         if !has_result_text && blocks.is_empty() && !result["output"].is_null() {
             blocks.push(ViewBlock::Json {
                 id: Some("acp-raw-result".into()),
-                value: result["output"].clone(),
+                value: Self::redacted_setting_value(&result["output"], None),
             });
         }
         Self::raw_media_blocks(&mut blocks, raw);
@@ -5626,6 +5745,32 @@ impl BuiltinHumanRenderer {
                     if dropped_bytes > 0 {
                         fields.push(("Dropped bytes", dropped_bytes.to_string()));
                     }
+                    if let Some(metadata) = raw
+                        .payload
+                        .as_ref()
+                        .and_then(|payload| payload.get("metadata"))
+                    {
+                        for (label, flag, count) in [
+                            (
+                                "Stdout capture",
+                                "stdout_capture_truncated",
+                                "stdout_observed_bytes",
+                            ),
+                            (
+                                "Stderr capture",
+                                "stderr_capture_truncated",
+                                "stderr_observed_bytes",
+                            ),
+                        ] {
+                            if metadata[flag].as_str() == Some("true") {
+                                let description = metadata[count].as_str().map_or_else(
+                                    || "truncated".into(),
+                                    |count| format!("truncated · {count} bytes observed"),
+                                );
+                                fields.push((label, description));
+                            }
+                        }
+                    }
                     if let Some(shell) = shell {
                         fields.push(("Shell", shell.to_string()));
                     }
@@ -5749,7 +5894,18 @@ impl BuiltinHumanRenderer {
                     lines.push(format!("- **HTTP status**: `{status}`"));
                     lines.push(format!("- **Cached**: `{cached}`"));
                     if truncated {
-                        lines.push("- **Content**: _truncated_".into());
+                        lines.push("- **Source**: _truncated_".into());
+                    }
+                    if let Some(object) = raw.payload.as_ref().and_then(Value::as_object) {
+                        let mut fields = vec![("Page ID", Self::object_text(object, "page_id"))];
+                        fields.extend(Self::body_range_fields(object));
+                        if let Some(block) = Self::details_block_if_nonempty(
+                            "web-fetch-range",
+                            "Page range",
+                            &fields,
+                        ) {
+                            blocks.push(block);
+                        }
                     }
                     if let Some(summary) = summary {
                         lines.push(String::new());
@@ -5885,56 +6041,43 @@ impl BuiltinHumanRenderer {
                     }
                 }
                 ToolPayloadOutput::LspDefinition(result)
-                | ToolPayloadOutput::LspImplementation(result) => {
-                    let locations = result.locations;
-                    let values = locations
-                        .iter()
-                        .map(|location| format!("`{location}`"))
-                        .collect::<Vec<_>>();
-                    if let Some(block) = Self::list_block("definitions", "Definitions", &values) {
-                        blocks.push(block);
-                    } else {
-                        blocks.push(Self::markdown_block("definitions", "No definitions found."));
-                    }
-                }
-                ToolPayloadOutput::LspReferences(result) => {
-                    let locations = result.locations;
-                    let values = locations
-                        .iter()
-                        .map(|location| format!("`{location}`"))
-                        .collect::<Vec<_>>();
-                    if let Some(block) = Self::list_block("references", "References", &values) {
-                        blocks.push(block);
-                    } else {
-                        blocks.push(Self::markdown_block("references", "No references found."));
-                    }
+                | ToolPayloadOutput::LspImplementation(result)
+                | ToolPayloadOutput::LspReferences(result) => {
+                    blocks.extend(Self::lsp_location_blocks(
+                        &agena_tool::normalized_tool_identity(tool_name),
+                        result.locations,
+                        result.total_locations,
+                        result.truncated,
+                    ))
                 }
                 ToolPayloadOutput::LspHover(result) => {
-                    let contents = result.contents;
                     blocks.push(Self::markdown_block(
                         "hover",
-                        contents.unwrap_or_else(|| "No hover information.".into()),
+                        result.contents.as_deref().map_or_else(
+                            || "No hover information.".into(),
+                            Self::bounded_human_text,
+                        ),
                     ));
-                }
-                ToolPayloadOutput::LspDiagnostics(result) => {
-                    let (entries, state) = (result.entries, result.state);
-                    let values = entries
-                        .iter()
-                        .cloned()
-                        .map(Value::String)
-                        .collect::<Vec<_>>();
-                    if let Some(table) = Self::table_block(
-                        "diagnostics",
-                        vec!["Location", "Severity", "Message"],
-                        Self::diagnostic_rows(values.as_slice()),
-                    ) {
-                        blocks.push(table);
-                    } else {
+                    if result.truncated {
                         blocks.push(Self::markdown_block(
-                            "diagnostics",
-                            if state=="current" {"### Diagnostics\nNo diagnostics for the synchronized version."} else {"### Diagnostics\nCurrent-version diagnostics are not confirmed; do not infer clean code."},
+                            "lsp-hover-status",
+                            "Hover information truncated.",
                         ));
                     }
+                }
+                ToolPayloadOutput::LspDiagnostics(result) => {
+                    let entries = result
+                        .entries
+                        .into_iter()
+                        .map(Value::String)
+                        .collect::<Vec<_>>();
+                    blocks.extend(Self::lsp_diagnostic_blocks(
+                        "diagnostics",
+                        &entries,
+                        &result.state,
+                        result.total_diagnostics,
+                        result.truncated,
+                    ));
                 }
                 ToolPayloadOutput::LspStart(_)
                 | ToolPayloadOutput::LspStop(_)
@@ -6038,6 +6181,173 @@ impl ToolHumanRenderer for BuiltinHumanRenderer {
             return Ok(Self::compact_blocks(Self::fallback(raw)));
         }
         Ok(Self::compact_blocks(blocks))
+    }
+}
+
+#[cfg(test)]
+mod projection_regression_tests {
+    use super::*;
+
+    fn render(tool: &str, payload: Value) -> Vec<ViewBlock> {
+        let raw = RawOutput {
+            payload: Some(payload.clone()),
+            ..Default::default()
+        };
+        let blocks = BuiltinHumanRenderer::new(tool)
+            .render_human(&RenderContext::default(), &raw)
+            .unwrap();
+        assert_eq!(raw.payload, Some(payload));
+        blocks
+    }
+
+    fn text_for<'a>(blocks: &'a [ViewBlock], id: &str) -> &'a str {
+        blocks
+            .iter()
+            .find(|block| block.block_id() == Some(id))
+            .and_then(ViewBlock::text_value)
+            .unwrap()
+    }
+
+    #[test]
+    fn generic_views_redact_depth_cutoffs_mixed_lists_and_table_cells() {
+        let payload = json!({
+            "details": {"outer": {"inner": {"authorization": "depth-canary", "label": "depth visible"}}},
+            "rows": [
+                {"details": "scalar row"},
+                {"details": {"x-api-key": "table-canary", "label": "cell visible"}},
+            ],
+            "mixed": ["text", {"result": {"accessToken": "list-canary", "label": "list visible"}}],
+            "settings": [{"path": null, "key": "providers.example.api_key", "value": "path-canary"}],
+        });
+        for payload in [payload.clone(), json!({"text": payload.to_string()})] {
+            let encoded = serde_json::to_string(&render("plugin.operation", payload)).unwrap();
+            for canary in ["depth-canary", "table-canary", "list-canary", "path-canary"] {
+                assert!(!encoded.contains(canary), "{encoded}");
+            }
+            for label in [
+                "depth visible",
+                "cell visible",
+                "list visible",
+                "scalar row",
+                "[redacted]",
+            ] {
+                assert!(encoded.contains(label), "{encoded}");
+            }
+        }
+
+        let blocks = render(
+            "web.fetch_many",
+            json!({
+                "results": [{"url": "https://example.test/", "error": {
+                    "message": "fetch failed", "context": {"password": "typed-table-canary"}
+                }}]
+            }),
+        );
+        let encoded = serde_json::to_string(&blocks).unwrap();
+        assert!(encoded.contains("fetch failed") && encoded.contains("[redacted]"));
+        assert!(!encoded.contains("typed-table-canary"));
+    }
+
+    #[test]
+    fn readable_web_and_browser_bodies_use_the_document_budget() {
+        let body = format!("# Start\n{}\n## Last heading", "界".repeat(5_000));
+        let page = json!({"markdown": body, "page_id": "page-1", "next_offset": 5024});
+        let cases = [
+            ("web.fetch", page.clone(), "web-fetch-content"),
+            ("web.read", page.clone(), "web-fetch-content"),
+            (
+                "web.fetch_many",
+                json!({"results": [{"page": page}]}),
+                "web-batch-content-0",
+            ),
+            (
+                "browser.snapshot",
+                json!({"snapshot": {"text": body}}),
+                "browser-text",
+            ),
+        ];
+        for (tool, payload, id) in cases {
+            let blocks = render(tool, payload);
+            assert!(text_for(&blocks, id).ends_with(&body), "{tool}");
+        }
+    }
+
+    #[test]
+    fn page_view_truncation_keeps_the_producers_continuation_offset() {
+        let body = format!("# First\n{}\n## Last", "界".repeat(16_000));
+        let link = format!("https://example.test/{}", "x".repeat(1800));
+        let blocks = render(
+            "web.read",
+            json!({
+                "page_id": "page-1", "returned_chars": body.chars().count(), "next_offset": 17000,
+                "truncated": false, "markdown": body, "links": [link],
+                "text": format!("Page ID: page-1\n{body}"),
+            }),
+        );
+        let preview = text_for(&blocks, "web-fetch-content");
+        assert!(preview.starts_with("# First") && preview.ends_with("## Last"));
+        assert!(preview.contains("middle truncated in this view"));
+        assert!(text_for(&blocks, "web-fetch-meta").contains("**Next page offset**: 17000"));
+        assert!(text_for(&blocks, "web-fetch-links").contains(&link));
+        assert!(
+            !blocks
+                .iter()
+                .any(|block| block.block_id() == Some("output-text"))
+        );
+
+        let blocks = render(
+            "memory.get",
+            json!({
+                "name": "memory-1", "body": body,
+                "body_range": {"returned_chars": 16018, "next_offset": 17000},
+            }),
+        );
+        assert!(text_for(&blocks, "memory-meta").contains("**Next page offset**: 17000"));
+        assert!(text_for(&blocks, "memory-body").contains("middle truncated in this view"));
+    }
+
+    #[test]
+    fn typed_lsp_views_report_hover_and_location_truncation() {
+        let blocks = render(
+            "lsp.hover",
+            json!({"contents":"hover result","truncated":true}),
+        );
+        assert_eq!(text_for(&blocks, "hover"), "hover result");
+        assert_eq!(
+            text_for(&blocks, "lsp-hover-status"),
+            "Hover information truncated."
+        );
+        for (tool, id, label) in [
+            ("lsp.definition", "definitions-status", "Definitions"),
+            (
+                "lsp.implementation",
+                "implementations-status",
+                "Implementations",
+            ),
+            ("lsp.references", "references-status", "References"),
+        ] {
+            let blocks = render(
+                tool,
+                json!({
+                    "locations":["sample.rs:7:1"],"total_locations":3,"truncated":true,
+                }),
+            );
+            assert_eq!(
+                text_for(&blocks, id),
+                format!("{label} truncated. Showing 1 of 3.")
+            );
+        }
+    }
+
+    #[test]
+    fn structured_realtime_transcripts_render_as_a_body() {
+        for tool in ["chatgpt.realtime", "gemini.realtime"] {
+            let blocks = render(
+                tool,
+                json!({"transcript":"Voice transcript","completed":true}),
+            );
+            assert_eq!(text_for(&blocks, "provider-transcript"), "Voice transcript");
+        }
     }
 }
 

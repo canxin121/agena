@@ -4,6 +4,9 @@
 //! visible text participates: attachments, reasoning and tool payloads remain
 //! opaque and are preserved by the caller's original message projection.
 
+use agena_domain::text::{
+    MarkerPlacement, truncate_head_tail_scalars, truncate_scalars_prefix, truncate_utf8_prefix,
+};
 use agena_plugin_host::{ChatMessage, ChatMessagesTransformInput};
 
 const MAX_QUERY_CHARS: usize = 2048;
@@ -41,10 +44,12 @@ pub(super) fn plan_query(
         return None;
     }
     let text = text.trim();
-    let needs_context = text.chars().count() < context_threshold || is_followup(text);
-    let mut parts = vec![bounded_query_text(text, MAX_QUERY_CHARS)];
+    let needs_context =
+        text.chars().take(context_threshold).count() < context_threshold || is_followup(text);
+    let mut query = bounded_query_text(text, MAX_QUERY_CHARS);
+    let mut remaining = MAX_QUERY_CHARS - query.chars().count();
     let mut used_history = false;
-    if needs_context {
+    if needs_context && remaining > 0 {
         let mut users = 0;
         let mut assistants = 0;
         for message in input.messages[..latest].iter().rev() {
@@ -52,13 +57,26 @@ pub(super) fn plan_query(
                 || matches!(message.role.as_str(), "assistant" if assistants < 1);
             if relevant {
                 let prior = visible_text(message);
-                if !prior.trim().is_empty() && !skips_memory(&prior) {
+                let prior = prior.trim();
+                if !prior.is_empty() && !skips_memory(prior) {
+                    let separator = usize::from(!query.is_empty());
+                    let budget = remaining
+                        .saturating_sub(separator)
+                        .min(MAX_HISTORY_PART_CHARS);
+                    if budget == 0 {
+                        break;
+                    }
                     if message.role == "user" {
                         users += 1;
                     } else {
                         assistants += 1;
                     }
-                    parts.push(bounded_query_text(prior.trim(), MAX_HISTORY_PART_CHARS));
+                    let part = bounded_query_text(prior, budget);
+                    if separator != 0 {
+                        query.push('\n');
+                    }
+                    query.push_str(&part);
+                    remaining -= part.chars().count() + separator;
                     used_history = true;
                 }
             }
@@ -68,31 +86,20 @@ pub(super) fn plan_query(
         }
     }
     Some(RetrievalQuery {
-        text: truncate_chars(parts.join("\n").trim(), MAX_QUERY_CHARS),
+        text: query,
         used_history,
     })
 }
 
 fn bounded_query_text(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        return text.to_string();
-    }
     if limit < 6 {
         return truncate_chars(text, limit);
     }
-    let head = (limit - 3) / 3;
-    let tail = limit - 3 - head;
-    let mut suffix = text.chars().rev().take(tail).collect::<Vec<_>>();
-    suffix.reverse();
-    format!(
-        "{}\n…\n{}",
-        truncate_chars(text, head),
-        suffix.into_iter().collect::<String>()
-    )
+    truncate_head_tail_scalars(text, limit, 1, 3, "\n…\n", MarkerPlacement::InsideBudget).text
 }
 
 fn is_followup(text: &str) -> bool {
-    if text.chars().count() > 96 {
+    if truncate_scalars_prefix(text, 96).truncated {
         return false;
     }
     let lowered = text.to_ascii_lowercase();
@@ -138,7 +145,7 @@ pub(super) fn skips_memory(text: &str) -> bool {
 }
 
 pub(super) fn truncate_chars(text: &str, limit: usize) -> String {
-    text.chars().take(limit).collect()
+    truncate_scalars_prefix(text, limit).text.to_owned()
 }
 
 /// A model-independent estimate: ASCII word runs use four bytes per token;
@@ -168,18 +175,14 @@ pub(super) fn fit_to_budget(text: &str, tokens: usize) -> String {
     if tokens == 0 {
         return String::new();
     }
-    let byte_cap = tokens.saturating_mul(4);
-    let mut end = text.len().min(byte_cap);
-    while !text.is_char_boundary(end) {
-        end -= 1;
+    let text = truncate_utf8_prefix(text, tokens.saturating_mul(4)).text;
+    if estimated_tokens(text) <= tokens {
+        return text.to_owned();
     }
-    if estimated_tokens(&text[..end]) <= tokens {
-        return text[..end].to_string();
-    }
-    let boundaries = text[..end]
+    let boundaries = text
         .char_indices()
         .map(|(i, _)| i)
-        .chain(std::iter::once(end))
+        .chain(std::iter::once(text.len()))
         .collect::<Vec<_>>();
     let mut low = 0;
     let mut high = boundaries.len() - 1;
@@ -335,6 +338,22 @@ mod tests {
         let query = plan_query(&input(vec![ChatMessage::user(message)]), 8).unwrap();
         assert!(query.text.starts_with("报错背景开始"));
         assert!(query.text.ends_with("请查找之前 database-decision 的决定"));
+        assert_eq!(query.text.chars().count(), MAX_QUERY_CHARS);
+    }
+
+    #[test]
+    fn full_query_budget_does_not_report_unused_history() {
+        let latest = format!("{} recent-task", "界".repeat(MAX_QUERY_CHARS));
+        let query = plan_query(
+            &input(vec![
+                ChatMessage::user("old-task"),
+                ChatMessage::user(latest),
+            ]),
+            MAX_QUERY_CHARS * 2,
+        )
+        .unwrap();
+        assert!(!query.used_history);
+        assert!(query.text.ends_with("recent-task"));
         assert_eq!(query.text.chars().count(), MAX_QUERY_CHARS);
     }
 

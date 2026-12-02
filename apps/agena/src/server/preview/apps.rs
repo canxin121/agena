@@ -30,6 +30,7 @@ use crate::{ApiResult, AppError, AppState};
 
 const MAX_HTML: usize = 512 * 1024;
 const MAX_STATE: usize = 64 * 1024;
+const SERVICE_LOG_TAIL_BYTES: u64 = 32 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -622,17 +623,25 @@ async fn read_service_logs(session: &PreviewSessionRecord) -> ApiResult<String> 
             "logsPath must point to a regular file",
         ));
     }
-    file.seek(std::io::SeekFrom::Start(
-        metadata.len().saturating_sub(32 * 1024),
-    ))
-    .await
-    .map_err(|err| AppError::internal_error(&err))?;
+    let offset = metadata.len().saturating_sub(SERVICE_LOG_TAIL_BYTES);
+    file.seek(std::io::SeekFrom::Start(offset))
+        .await
+        .map_err(|err| AppError::internal_error(&err))?;
     let mut bytes = Vec::new();
-    file.take(32 * 1024)
+    file.take(SERVICE_LOG_TAIL_BYTES)
         .read_to_end(&mut bytes)
         .await
         .map_err(|err| AppError::internal_error(&err))?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    let start = if offset > 0 {
+        bytes
+            .iter()
+            .take(3)
+            .take_while(|&&byte| byte & 0xc0 == 0x80)
+            .count()
+    } else {
+        0
+    };
+    Ok(String::from_utf8_lossy(&bytes[start..]).into_owned())
 }
 
 #[cfg(test)]
@@ -694,6 +703,20 @@ mod tests {
             read_service_logs(&session).await.unwrap(),
             &content[content.len() - 32 * 1024..]
         );
+        for continuation_bytes in 1..=3 {
+            let expected = format!(
+                "界{}",
+                "x".repeat(SERVICE_LOG_TAIL_BYTES as usize - continuation_bytes - "界".len()),
+            );
+            // The raw tail begins within the four-byte emoji.
+            tokio::fs::write(
+                run_directory.join("logs/preview.log"),
+                format!("earlier diagnostics 🙂{expected}"),
+            )
+            .await
+            .unwrap();
+            assert_eq!(read_service_logs(&session).await.unwrap(), expected);
+        }
         let mut not_file = session;
         not_file.logs_path = run_directory.to_string_lossy().into_owned();
         assert!(read_service_logs(&not_file).await.is_err());

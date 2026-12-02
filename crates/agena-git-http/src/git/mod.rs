@@ -107,7 +107,7 @@ pub(crate) use policy::{
 pub(crate) use utils::{
     abs_path, git_config_get, git_io_error_response, git_task_error_response,
     git2_open_error_response, is_safe_repo_rel_path, map_git_failure, path_slash,
-    redact_git_output, rel_path_slash, truncate_for_payload,
+    redacted_git_payload, rel_path_slash,
 };
 
 // Public HTTP handlers.

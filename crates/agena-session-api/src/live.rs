@@ -77,19 +77,28 @@ pub fn project_tool_call_content(content: &Value, sections: &[ToolDetailSection]
     let has = |section| sections.contains(&section);
     let mut projected = object.clone();
 
-    if has(ToolDetailSection::Input) {
-        if let Some(input) = object.get("input") {
-            projected.insert("input".to_owned(), input.clone());
-        }
-    } else {
+    if !has(ToolDetailSection::Input) {
         projected.remove("input");
+        if let Some(call_value) = projected.get_mut("tool_api_call") {
+            if let Ok(mut call) =
+                serde_json::from_value::<agena_domain::ToolApiCall>(call_value.clone())
+            {
+                // Keep only the scalar routing target so `ToolApiCall` remains valid
+                // and identifiable while deferring the potentially large `input` payload.
+                call.arguments.fields.retain(|field| {
+                    field.name == "tool"
+                        && matches!(field.value, agena_domain::StructuredValue::Text { .. })
+                });
+                if let Ok(serialized) = serde_json::to_value(call) {
+                    *call_value = serialized;
+                }
+            } else if let Some(call) = call_value.as_object_mut() {
+                call.remove("arguments");
+            }
+        }
     }
 
-    if has(ToolDetailSection::Metadata) {
-        if let Some(metadata) = object.get("metadata") {
-            projected.insert("metadata".to_owned(), metadata.clone());
-        }
-    } else {
+    if !has(ToolDetailSection::Metadata) {
         projected.remove("metadata");
     }
 
@@ -118,6 +127,43 @@ pub fn project_tool_call_content(content: &Value, sections: &[ToolDetailSection]
 mod tool_content_projection_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn tool_arguments_follow_the_input_section() {
+        let input = json!({"command": "large input".repeat(4096)});
+        let full_call = agena_domain::ToolApiCall {
+            function: agena_domain::ToolApiFunction::Call,
+            arguments: agena_domain::StructuredObject::try_from(json!({
+                "tool": "shell.exec",
+                "input": input,
+                "extra": "omitted",
+            }))
+            .unwrap(),
+        };
+        let expected_deferred = agena_domain::ToolApiCall {
+            function: agena_domain::ToolApiFunction::Call,
+            arguments: agena_domain::StructuredObject::try_from(json!({
+                "tool": "shell.exec",
+            }))
+            .unwrap(),
+        };
+        let call_json = serde_json::to_value(&full_call).unwrap();
+        let expected_deferred_json = serde_json::to_value(&expected_deferred).unwrap();
+        let content = json!({"call_id": 1, "input": input, "tool_api_call": call_json});
+
+        for sections in [&[][..], &[ToolDetailSection::Presentation][..]] {
+            let deferred = project_tool_call_content(&content, sections);
+            assert!(deferred.get("input").is_none());
+            assert_eq!(deferred["tool_api_call"], expected_deferred_json);
+            let parsed: agena_domain::ToolApiCall =
+                serde_json::from_value(deferred["tool_api_call"].clone()).unwrap();
+            assert_eq!(parsed, expected_deferred);
+        }
+
+        let loaded = project_tool_call_content(&content, &[ToolDetailSection::Input]);
+        assert_eq!(loaded["input"], input);
+        assert_eq!(loaded["tool_api_call"], call_json);
+    }
 
     #[test]
     fn compact_tool_output_preserves_media_but_defers_the_payload() {

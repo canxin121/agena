@@ -207,17 +207,14 @@ fn compatible_channel_recovery(
 
 fn access_reply(text: String) -> String {
     const PREVIEW_BYTES: usize = 16 * 1024;
-    if text.len() <= PREVIEW_BYTES {
-        return text;
-    }
-    let mut end = PREVIEW_BYTES;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!(
-        "{}\n[Member list preview truncated. Inspect the complete policy in Agena /integrations.]",
-        &text[..end]
+    use agena_domain::text::{MarkerPlacement, truncate_utf8_with_marker};
+    truncate_utf8_with_marker(
+        &text,
+        PREVIEW_BYTES,
+        "\n[Member list preview truncated. Inspect the complete policy in Agena /integrations.]",
+        MarkerPlacement::AfterContent,
     )
+    .text
 }
 
 impl AssistantRuntime {

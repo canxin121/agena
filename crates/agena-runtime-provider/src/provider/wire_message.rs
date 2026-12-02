@@ -287,11 +287,11 @@ pub fn project_text_lossy(run: &CompletionInputRun) -> String {
 
 // ─── Classifier transcript projection ─────────────────────────────────────────
 
-/// Per-part character cap for the classifier transcript. One runaway tool
+/// Per-part UTF-8 byte cap for the classifier transcript. One runaway tool
 /// output must not consume the whole budget: the classifier needs breadth
 /// (which actions ran, in what order, with what arguments) far more than it
 /// needs the tail of a 200k-character build log.
-const CLASSIFIER_PART_CHARS: usize = 4_000;
+const CLASSIFIER_PART_BYTES: usize = 4_000;
 
 /// Render an already-resolved semantic run, including checkpoint text and
 /// rendered tool outputs that do not have a standalone stored part.
@@ -397,20 +397,8 @@ fn push_classifier_line(lines: &mut Vec<String>, label: &str, text: &str) {
 }
 
 fn truncate_classifier_part(text: &str) -> String {
-    if text.len() <= CLASSIFIER_PART_CHARS {
-        return text.to_owned();
-    }
-    let marker = "…[truncated]…";
-    let remaining = CLASSIFIER_PART_CHARS.saturating_sub(marker.len());
-    let mut head = remaining * 2 / 3;
-    while !text.is_char_boundary(head) {
-        head -= 1;
-    }
-    let mut tail = text.len() - (remaining - remaining * 2 / 3);
-    while !text.is_char_boundary(tail) {
-        tail += 1;
-    }
-    format!("{}{marker}{}", &text[..head], &text[tail..])
+    agena_domain::text::truncate_head_tail_bytes(text, CLASSIFIER_PART_BYTES, 2, 3, "…[truncated]…")
+        .text
 }
 
 pub fn parts_text_lossy(parts: &[WirePart]) -> String {
@@ -744,6 +732,19 @@ fn parse_data_url(url: &str) -> Option<(&str, &str)> {
 #[cfg(test)]
 mod protocol_history_tests {
     use super::*;
+
+    #[test]
+    fn classifier_projection_caps_parts_in_utf8_bytes_and_keeps_both_ends() {
+        let exact = "é".repeat(CLASSIFIER_PART_BYTES / 2);
+        assert_eq!(truncate_classifier_part(&exact), exact);
+        let text = format!("head {} tail", "界".repeat(CLASSIFIER_PART_BYTES));
+        let bounded = truncate_classifier_part(&text);
+        assert!(bounded.starts_with("head "));
+        assert!(bounded.ends_with(" tail"));
+        let (head, tail) = bounded.split_once("…[truncated]…").unwrap();
+        assert!(head.len() > tail.len());
+        assert!(bounded.len() <= CLASSIFIER_PART_BYTES);
+    }
 
     #[test]
     fn current_input_preserves_order_tool_identity_and_media_delivery_boundaries() {

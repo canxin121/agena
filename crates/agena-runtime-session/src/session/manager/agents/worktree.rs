@@ -683,7 +683,10 @@ fn build_agent_worktree_diff(worktree: &AgentWorktree) -> Result<RawWorktreeDiff
             String::from_utf8_lossy(&tracked_diff.stderr).trim()
         )));
     }
-    let mut combined = String::from_utf8_lossy(&tracked_diff.stdout).into_owned();
+    let tracked_diff = String::from_utf8_lossy(&tracked_diff.stdout);
+    let prefix = agena_domain::text::truncate_utf8_prefix(&tracked_diff, MAX_WORKTREE_DIFF_BYTES);
+    let mut combined = prefix.text.to_owned();
+    let mut truncated = prefix.truncated;
 
     let untracked = collect_untracked_worktree_files(checkout)?;
     for rel in &untracked {
@@ -704,42 +707,44 @@ fn build_agent_worktree_diff(worktree: &AgentWorktree) -> Result<RawWorktreeDiff
         {
             let line_count = text.lines().count();
             insertions += line_count;
-            if combined.len() < MAX_WORKTREE_DIFF_BYTES {
-                if !combined.is_empty() && !combined.ends_with('\n') {
-                    combined.push('\n');
-                }
-                combined.push_str(&format!(
-                    "diff --git a/{rel_display} b/{rel_display}\nnew file mode 100644\n--- /dev/null\n+++ b/{rel_display}\n@@ -0,0 +1,{line_count} @@\n"
-                ));
-                for line in text.lines() {
-                    combined.push('+');
-                    combined.push_str(line);
-                    combined.push('\n');
-                }
+            if !truncated {
+                truncated = !append_untracked_patch(&mut combined, &rel_display, text, line_count);
             }
         }
     }
 
     let files_changed = entries.len();
-    let (diff, truncated) = if combined.len() > MAX_WORKTREE_DIFF_BYTES {
-        let mut end = MAX_WORKTREE_DIFF_BYTES;
-        while end > 0 && !combined.is_char_boundary(end) {
-            end -= 1;
-        }
-        (combined[..end].to_owned(), true)
-    } else {
-        (combined, false)
-    };
-
     Ok(RawWorktreeDiff {
         base_commit: Some(worktree.base_commit.clone()),
         files_changed,
         insertions,
         deletions,
         entries,
-        diff,
+        diff: combined,
         truncated,
     })
+}
+
+fn append_untracked_patch(diff: &mut String, path: &str, text: &str, line_count: usize) -> bool {
+    let separator = if diff.is_empty() || diff.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    let header = format!(
+        "{separator}diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{line_count} @@\n"
+    );
+    let chunks =
+        std::iter::once(header.as_str()).chain(text.lines().flat_map(|line| ["+", line, "\n"]));
+    for chunk in chunks {
+        let prefix =
+            agena_domain::text::truncate_utf8_prefix(chunk, MAX_WORKTREE_DIFF_BYTES - diff.len());
+        diff.push_str(prefix.text);
+        if prefix.truncated {
+            return false;
+        }
+    }
+    true
 }
 
 fn apply_agent_worktree_to_source(
@@ -954,6 +959,32 @@ mod tests {
         authorization::ExecutionPrincipal,
         permission::{PermissionPolicy, ToolPermissionPolicy},
     };
+
+    #[test]
+    fn an_untracked_patch_after_an_exact_fit_is_reported_as_omitted() {
+        let mut first_patch = String::new();
+        assert!(append_untracked_patch(
+            &mut first_patch,
+            "first",
+            "test\n",
+            1
+        ));
+        let mut diff = format!(
+            "{}\n",
+            "x".repeat(MAX_WORKTREE_DIFF_BYTES - first_patch.len() - 1)
+        );
+        assert!(append_untracked_patch(&mut diff, "first", "test\n", 1));
+        assert_eq!(diff.len(), MAX_WORKTREE_DIFF_BYTES);
+        assert!(diff.ends_with(&first_patch));
+        assert!(!append_untracked_patch(
+            &mut diff,
+            "second",
+            "remaining\n",
+            1
+        ));
+        assert_eq!(diff.len(), MAX_WORKTREE_DIFF_BYTES);
+        assert!(diff.ends_with(&first_patch));
+    }
 
     #[test]
     fn worktree_permissions_keep_source_restrictions_at_the_new_root() {

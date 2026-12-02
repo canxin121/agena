@@ -1,6 +1,7 @@
 //! Instance operator identity and cross-project routing. All effects use the
 //! existing workspace repository, session kernel and serialized supervisor.
 use super::*;
+use agena_domain::text::{MarkerPlacement, truncate_utf8_with_marker};
 use agena_plugin_host::sdk::host_api::{BotAction, BotRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -28,14 +29,13 @@ fn invalid(message: &str) -> AppError {
     AppError::Config(message.into())
 }
 fn bounded(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.into();
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{} [preview limited]", &text[..end])
+    truncate_utf8_with_marker(
+        text,
+        max,
+        " [preview limited]",
+        MarkerPlacement::AfterContent,
+    )
+    .text
 }
 fn required_text<'a>(
     value: &'a Option<String>,

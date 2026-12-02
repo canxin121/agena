@@ -9,6 +9,7 @@ description = "Bundled Telegram, Slack, Feishu, Discord, and WhatsApp channel pl
 [dependencies]
 aes = "0.8.4"
 agena-assistant = { workspace = true }
+agena-domain = { workspace = true }
 agena-failure = { workspace = true }
 agena-macros = { workspace = true }
 agena-plugin-host = { workspace = true }

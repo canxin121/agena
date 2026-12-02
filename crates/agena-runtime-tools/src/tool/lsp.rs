@@ -407,8 +407,12 @@ pub(super) async fn diagnostics_for(
     )
     .await?;
     let (report, disconnect_reason) = response.value;
-    let mut result =
-        LspDiagnosticResult::from_report(executor, &response.path, report, response.source, budget);
+    let mut result = LspDiagnosticResult::from_report(
+        executor.display_path(&response.path),
+        report,
+        response.source,
+        budget,
+    );
     if result.state == "disconnected" && result.error.is_none() {
         result.error = disconnect_reason.map(|reason| preview(&reason, 512).to_owned());
     }

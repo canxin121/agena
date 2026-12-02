@@ -1,6 +1,8 @@
 //! Verification uses the actual foreground shell results of one attempt.
 use super::*;
-use agena_domain::ContentRef;
+use crate::session::kernel::input::read_text;
+use crate::session::manager::results::is_shell_exec;
+use agena_domain::{ContentFormat, ContentRef, RawOutput};
 use serde::Serialize;
 use serde_json::Value;
 use std::path::Path;
@@ -114,6 +116,31 @@ impl Check {
     }
 }
 
+async fn legacy_spilled_payload(
+    reader: &KernelReader,
+    session: SessionId,
+    result: &Value,
+) -> Option<Value> {
+    let raw: RawOutput = serde_json::from_value(result.get("raw_output")?.clone()).ok()?;
+    let field = raw
+        .fields
+        .iter()
+        .find(|field| field.pointer.is_empty() && field.format == ContentFormat::Json)?;
+    let range = reader
+        .text_range(session, field.resource.resource_id, None, 1)
+        .await
+        .ok()?;
+    let head = &range.stream;
+    if head.committed > 512 * 1024 {
+        return None;
+    }
+    let mut remaining = 2 * 1024 * 1024;
+    let text = read_text(reader, session, head, &mut remaining, None)
+        .await
+        .ok()?;
+    serde_json::from_str(&text).ok()
+}
+
 pub(super) fn blocked(assignment: &AgentAssignment, reason: &'static str) -> Vec<Check> {
     assignment
         .verification_commands
@@ -167,7 +194,7 @@ impl SessionManager {
                     continue;
                 };
                 let name = result["invocation"]["name"].as_str().unwrap_or_default();
-                if !matches!(name, "agena.shell.exec" | "shell.exec") {
+                if !is_shell_exec(name) {
                     continue;
                 }
                 let Ok(invocation) = serde_json::from_value::<agena_domain::ToolInvocation>(
@@ -175,7 +202,18 @@ impl SessionManager {
                 ) else {
                     continue;
                 };
+                let native_shell = invocation.plugin_name.as_deref() == Some("agena.shell");
                 let payload = &result["raw_output"]["payload"];
+                let legacy;
+                let payload = if payload["status"].is_null()
+                    && native_shell
+                    && tool.phase == ToolPhase::Succeeded
+                {
+                    legacy = legacy_spilled_payload(reader, session, result).await;
+                    legacy.as_ref().unwrap_or(payload)
+                } else {
+                    payload
+                };
                 let command = payload["metadata"]["final_command"].as_str().or_else(|| {
                     invocation
                         .input
@@ -187,9 +225,7 @@ impl SessionManager {
                 }) {
                     // A failed invocation can prove a blocked check. A pass
                     // or fail requires an actual exit from our shell plugin.
-                    if invocation.plugin_name.as_deref() == Some("agena.shell")
-                        || tool.phase != ToolPhase::Succeeded
-                    {
+                    if native_shell || tool.phase != ToolPhase::Succeeded {
                         check.record(&tool, payload, worktree);
                     }
                 }

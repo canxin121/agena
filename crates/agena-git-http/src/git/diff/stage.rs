@@ -8,9 +8,8 @@ use serde::Deserialize;
 
 use super::super::{
     DirectoryQuery, git_command_transport_error_response, git_io_error_response,
-    git_success_response, is_safe_repo_rel_path, map_git_failure, redact_git_output,
+    git_success_response, is_safe_repo_rel_path, map_git_failure, redacted_git_payload,
     require_locked_directory, run_git, run_git_checked, run_git_checked_with_status,
-    truncate_for_payload,
 };
 
 fn invalid_file_path_response() -> Response {
@@ -577,8 +576,8 @@ pub async fn git_rename(
         {
             tracing::warn!(
                 git_exit_code = code,
-                git_stdout = %redact_git_output(&truncate_for_payload(&out, 16_000)),
-                git_stderr = %redact_git_output(&truncate_for_payload(&err, 16_000)),
+                git_stdout = %redacted_git_payload(&out, 16_000),
+                git_stderr = %redacted_git_payload(&err, 16_000),
                 "Git rename failed before the filesystem fallback could create its destination"
             );
             return git_io_error_response(
@@ -590,8 +589,8 @@ pub async fn git_rename(
         if let Err(error) = tokio::fs::rename(&src, &dst).await {
             tracing::warn!(
                 git_exit_code = code,
-                git_stdout = %redact_git_output(&truncate_for_payload(&out, 16_000)),
-                git_stderr = %redact_git_output(&truncate_for_payload(&err, 16_000)),
+                git_stdout = %redacted_git_payload(&out, 16_000),
+                git_stderr = %redacted_git_payload(&err, 16_000),
                 "Git rename failed and the filesystem fallback also failed"
             );
             return git_io_error_response(

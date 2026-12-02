@@ -6,6 +6,8 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::super::diff::preview_git_diff_capture;
+use super::super::exec::run_git_capture_checked;
 use super::super::{
     DirectoryQuery, git_success_response, require_directory, require_directory_raw,
     require_locked_directory, run_git_checked,
@@ -153,6 +155,8 @@ pub struct GitStashShowQuery {
 pub struct GitStashShowResponse {
     pub r#ref: String,
     pub diff: String,
+    pub truncated: bool,
+    pub total_bytes: usize,
 }
 
 pub async fn git_stash_show(Query(q): Query<GitStashShowQuery>) -> Response {
@@ -164,14 +168,24 @@ pub async fn git_stash_show(Query(q): Query<GitStashShowQuery>) -> Response {
         return invalid_stash_ref_response();
     };
 
-    let (out, _err) = match run_git_checked(&dir, &["stash", "show", "-p", &r], None).await {
+    let capture = match run_git_capture_checked(
+        &dir,
+        &["stash", "show", "-p", &r],
+        StatusCode::INTERNAL_SERVER_ERROR,
+        None,
+    )
+    .await
+    {
         Ok(value) => value,
         Err(resp) => return resp,
     };
 
+    let (diff, truncated) = preview_git_diff_capture(&capture, None);
     Json(GitStashShowResponse {
         r#ref: r,
-        diff: out,
+        diff: diff.to_string(),
+        truncated,
+        total_bytes: capture.stdout_observed_bytes,
     })
     .into_response()
 }

@@ -399,18 +399,18 @@ fn plugin_command_result_from_tool(
             sensitive: false,
         }]
     };
+    let summary = tool
+        .output_text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("Completed");
     CommandResult {
         status,
         title: tool.title,
-        summary: tool
-            .output_text
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .unwrap_or("Completed")
-            .chars()
-            .take(160)
-            .collect(),
+        summary: agena_domain::text::truncate_scalars_prefix(summary, 160)
+            .text
+            .to_owned(),
         detail: (!tool.output_text.trim().is_empty()).then_some(tool.output_text),
         output: tool.payload,
         diagnostics,

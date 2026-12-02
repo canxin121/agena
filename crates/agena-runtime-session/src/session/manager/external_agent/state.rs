@@ -4,6 +4,7 @@ use agena_domain::{
     ExternalAgentCommand, ExternalAgentCompaction, ExternalAgentCost, ExternalAgentMessage,
     ExternalAgentNotice, ExternalAgentSubagent, ExternalAgentSuggestion,
     ExternalAgentSuggestionBlock, ExternalAgentTerminal,
+    text::{truncate_utf8_prefix, truncate_utf8_suffix},
 };
 use agena_storage::kernel::{
     ExternalAgentContextUsage, ExternalAgentPlan, ExternalAgentPlanEntry, ExternalAgentPlanStatus,
@@ -315,8 +316,8 @@ fn apply_terminal(state: &mut ExternalAgentState, source: &str, update: &Value) 
             next.rows.unwrap_or(48),
             next.cols.unwrap_or(100),
         );
-        next.output = output
-            [output.ceil_char_boundary(output.len().saturating_sub(MAX_TERMINAL_BYTES))..]
+        next.output = truncate_utf8_suffix(&output, MAX_TERMINAL_BYTES)
+            .text
             .to_owned();
     }
     match current {
@@ -730,7 +731,8 @@ fn context_usage(update: &Value) -> Option<ExternalAgentContextUsage> {
 }
 
 fn bounded(text: &str, max: usize) -> String {
-    text[..text.floor_char_boundary(max)]
+    truncate_utf8_prefix(text, max)
+        .text
         .chars()
         .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
         .collect()

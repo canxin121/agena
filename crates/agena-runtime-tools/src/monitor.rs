@@ -38,6 +38,7 @@ use crate::part::{ShellMonitorPatternKind, ShellWatchNotifications, ShellWatchPo
 use crate::process_output::{
     OutputCursor, render_notification_tail, select_events, select_tail_events, text_budget,
 };
+use agena_domain::text::Utf8StreamDecoder;
 use agena_domain::{ProcessEvent, ProcessStatus, ProcessStream, ProcessSummary};
 use agena_process::ManagedChild;
 #[path = "monitor/watch.rs"]
@@ -1718,7 +1719,7 @@ where
         state: Arc::clone(&state),
     };
     let mut bytes = [0_u8; 8 * 1024];
-    let mut utf8 = Vec::new();
+    let mut utf8 = Utf8StreamDecoder::new();
     let mut matcher = OutputMatcher::default();
     loop {
         tokio::task::consume_budget().await;
@@ -1727,8 +1728,11 @@ where
                 if count != 0 {
                     *state.last_activity.lock().unwrap() = Instant::now();
                 }
-                let text =
-                    crate::tool::shell::decode_output(&mut utf8, &bytes[..count], count == 0);
+                let text = if count == 0 {
+                    utf8.finish()
+                } else {
+                    utf8.push(&bytes[..count])
+                };
                 if !text.is_empty() {
                     if let Some(writer) = &state.launch.output {
                         let channel = match stream {

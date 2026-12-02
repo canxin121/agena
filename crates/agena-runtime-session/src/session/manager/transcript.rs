@@ -59,11 +59,8 @@ fn transcript_error(error: KernelError) -> KernelError {
     }
 }
 
-fn floor_boundary(text: &str, mut position: usize) -> usize {
-    while !text.is_char_boundary(position) {
-        position -= 1;
-    }
-    position
+fn floor_boundary(text: &str, position: usize) -> usize {
+    agena_domain::text::truncate_utf8_prefix(text, position).retained_bytes
 }
 
 fn utf8_prefix(bytes: &[u8]) -> Result<&str, AppError> {

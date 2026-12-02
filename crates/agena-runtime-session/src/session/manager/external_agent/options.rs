@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use agena_domain::{
     ExternalAgentOption, ExternalAgentOptionChange, ExternalAgentOptionKind as Kind,
     ExternalAgentOptionType, ExternalAgentOptionValue, ExternalAgentOptions,
+    text::truncate_utf8_prefix,
 };
 use agena_storage::kernel::ExternalAgentSelectionChange;
 
@@ -535,7 +536,7 @@ fn option_id(value: &Value) -> Option<&str> {
 
 fn display_text(value: &Value, max: usize) -> Option<String> {
     let value = value.as_str()?.trim();
-    (!value.is_empty()).then(|| value[..value.floor_char_boundary(max)].to_owned())
+    (!value.is_empty()).then(|| truncate_utf8_prefix(value, max).text.to_owned())
 }
 
 #[cfg(test)]

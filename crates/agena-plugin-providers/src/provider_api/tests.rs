@@ -166,8 +166,8 @@ fn routes_reject_url_and_path_injection_and_unsupported_actions() {
     );
 }
 
-#[test]
-fn inline_media_is_extracted_and_redacted_without_following_remote_urls() {
+#[tokio::test]
+async fn inline_media_is_extracted_and_redacted_without_following_remote_urls() {
     let mut response = json!({"steps":[{"content":[
         {"type":"audio","mime_type":"audio/wav","data":"YXVkaW8="},
         {"type":"video","mime_type":"video/mp4","data":"dmlkZW8="},
@@ -175,15 +175,50 @@ fn inline_media_is_extracted_and_redacted_without_following_remote_urls() {
         {"type":"video","uri":"https://elsewhere.example/file"}
     ]}]});
     let mut binaries = Vec::new();
-    collect_binary(&mut response, &mut binaries, 0);
+    collect_binary(&mut response, &mut binaries);
     assert_eq!(binaries.len(), 3);
-    assert_eq!(STANDARD.decode(&binaries[0].1).unwrap(), b"audio");
+    assert_eq!(STANDARD.decode(&*binaries[0].1).unwrap(), b"audio");
+    for (_, field) in binaries {
+        persist_binary_field(field, async |_| Ok(())).await.unwrap();
+    }
     assert!(!response.to_string().contains("YXVkaW8="));
+    assert_eq!(
+        response["steps"][0]["content"][0]["data"],
+        "[saved as attachment]"
+    );
     assert!(
         response
             .to_string()
             .contains("https://elsewhere.example/file")
     );
+}
+
+#[tokio::test]
+async fn failed_binary_persistence_leaves_an_honest_omission_marker() {
+    let mut field = "YXVkaW8=".to_owned();
+    let error = persist_binary_field(&mut field, async |bytes| {
+        assert_eq!(bytes, b"audio");
+        Err::<(), _>(invalid("attachment destination is unavailable"))
+    })
+    .await
+    .unwrap_err();
+    assert!(
+        error
+            .failure
+            .user
+            .fallback
+            .contains("destination is unavailable")
+    );
+    assert_eq!(field, "[binary payload omitted: attachment save failed]");
+
+    let mut field = "invalid base64!".to_owned();
+    let error = persist_binary_field(&mut field, async |_| -> Result<()> {
+        panic!("invalid binary must not reach persistence")
+    })
+    .await
+    .unwrap_err();
+    assert!(error.failure.user.fallback.contains("invalid base64"));
+    assert_eq!(field, "[binary payload omitted: attachment save failed]");
 }
 
 #[test]

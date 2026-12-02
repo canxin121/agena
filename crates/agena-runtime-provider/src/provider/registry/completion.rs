@@ -2,6 +2,7 @@ use futures_util::StreamExt;
 use std::collections::{BTreeSet, VecDeque};
 use std::time::Duration;
 
+use agena_domain::text::{MarkerPlacement, truncate_utf8_with_marker};
 use agena_provider::{
     CompletionFinishReason, CompletionToolCall, CompletionUsage, ProviderCompactionOutput,
     ProviderErrorKind, ToolStreamAccumulator, has_anthropic_compaction_checkpoint,
@@ -221,14 +222,13 @@ fn stream_tool_api_calls(calls: &StreamToolApiCalls) -> Vec<RejectedToolApiCall>
 }
 
 fn bounded_arguments(arguments_json: &str) -> String {
-    if arguments_json.len() <= MAX_REJECTED_ARGUMENT_BYTES {
-        return arguments_json.to_owned();
-    }
-    let mut end = MAX_REJECTED_ARGUMENT_BYTES;
-    while !arguments_json.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}...[truncated]", &arguments_json[..end])
+    truncate_utf8_with_marker(
+        arguments_json,
+        MAX_REJECTED_ARGUMENT_BYTES,
+        "...[truncated]",
+        MarkerPlacement::AfterContent,
+    )
+    .text
 }
 
 fn rejected_calls_json(calls: &[RejectedToolApiCall]) -> String {

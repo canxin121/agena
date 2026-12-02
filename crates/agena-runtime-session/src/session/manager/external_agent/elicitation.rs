@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
 
 use agena_domain::{
-    EXTERNAL_AGENT_URL_INPUT_KIND, EXTERNAL_AGENT_URL_OPEN_OPTION, external_agent_authorization_url,
+    EXTERNAL_AGENT_URL_INPUT_KIND, EXTERNAL_AGENT_URL_OPEN_OPTION,
+    external_agent_authorization_url, text::truncate_utf8_prefix,
 };
 use agena_plugin_host::sdk::schema_validation::CompiledSchema;
 use serde_json::{Map, Number};
@@ -262,7 +263,7 @@ pub(super) fn url_input(
 
 fn bounded_message(params: &Value) -> Option<String> {
     let message = params["message"].as_str()?;
-    Some(message[..message.floor_char_boundary(8192)].to_owned())
+    Some(truncate_utf8_prefix(message, 8192).text.to_owned())
 }
 
 impl SessionManager {

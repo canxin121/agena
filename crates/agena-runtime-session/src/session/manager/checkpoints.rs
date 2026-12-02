@@ -14,6 +14,7 @@ use agena_domain::{
         MAX_CHECKPOINT_DIFF_BYTES, MAX_SESSION_CHECKPOINTS, SessionCheckpointDiffResponse,
         SessionCheckpointListResponse, SessionCheckpointSummary,
     },
+    text::truncate_lossy_utf8_prefix,
 };
 use serde::{Deserialize, Serialize};
 
@@ -431,7 +432,7 @@ fn compute_checkpoint_diff(
             String::from_utf8_lossy(&diff_out.stderr).trim()
         ));
     }
-    let (diff, truncated) = truncate_utf8_bytes(&diff_out.stdout, MAX_CHECKPOINT_DIFF_BYTES);
+    let (diff, truncated) = truncate_lossy_utf8_prefix(&diff_out.stdout, MAX_CHECKPOINT_DIFF_BYTES);
     Ok((files_changed, insertions, deletions, diff, truncated))
 }
 
@@ -535,16 +536,4 @@ fn is_safe_relative_repo_path(path: &Path) -> bool {
         }
     }
     non_empty
-}
-
-fn truncate_utf8_bytes(bytes: &[u8], limit: usize) -> (String, bool) {
-    if bytes.len() <= limit {
-        return (String::from_utf8_lossy(bytes).into_owned(), false);
-    }
-    let mut end = limit;
-    while end > 0 && std::str::from_utf8(&bytes[..end]).is_err() {
-        end -= 1;
-    }
-    let text = String::from_utf8_lossy(&bytes[..end]).into_owned();
-    (text, true)
 }

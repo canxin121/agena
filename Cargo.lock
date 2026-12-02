@@ -571,6 +571,7 @@ name = "agena-git-http"
 version = "0.1.0"
 dependencies = [
  "agena-api",
+ "agena-domain",
  "agena-failure",
  "agena-process",
  "async-stream",
@@ -596,6 +597,7 @@ name = "agena-lsp"
 version = "0.1.0"
 dependencies = [
  "agena-async",
+ "agena-domain",
  "agena-failure",
  "agena-process",
  "agena-stdio-codec",
@@ -792,6 +794,7 @@ version = "0.1.0"
 dependencies = [
  "aes 0.8.4",
  "agena-assistant",
+ "agena-domain",
  "agena-failure",
  "agena-macros",
  "agena-plugin-host",
@@ -1059,6 +1062,7 @@ dependencies = [
 name = "agena-plugin-web"
 version = "0.1.0"
 dependencies = [
+ "agena-domain",
  "agena-failure",
  "agena-macros",
  "agena-plugin-browser",
@@ -2042,6 +2046,7 @@ name = "agena-web"
 version = "0.1.0"
 dependencies = [
  "agena-async",
+ "agena-domain",
  "agena-failure",
  "agena-process",
  "base64 0.22.1",

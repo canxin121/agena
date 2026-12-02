@@ -147,12 +147,8 @@ fn bounded_json_preview(value: &serde_json::Value) -> String {
 
 fn bounded_text_preview(text: &str) -> String {
     const MAX: usize = 160;
-    if text.chars().count() <= MAX {
-        text.to_owned()
-    } else {
-        let truncated: String = text.chars().take(MAX).collect();
-        format!("{truncated}...")
-    }
+    use agena_domain::text::{MarkerPlacement, truncate_scalars_with_marker};
+    truncate_scalars_with_marker(text, MAX, "...", MarkerPlacement::AfterContent).text
 }
 
 pub(crate) fn parse_json_body<T>(arguments_json: &str) -> Result<T, AppError>

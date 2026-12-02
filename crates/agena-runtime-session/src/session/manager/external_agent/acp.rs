@@ -1,6 +1,7 @@
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     ffi::{OsStr, OsString},
     path::{Component, Path, PathBuf},
@@ -12,6 +13,7 @@ use std::{
 use agena_domain::{
     ExternalAgent, ExternalAgentAuthStatus, ExternalAgentOption, ExternalAgentOptionKind,
     ResolvedExternalAgent,
+    text::{SanitizeMode, sanitize_text, truncate_utf8_prefix, truncate_utf8_suffix},
 };
 use agena_process::ManagedChild;
 use agena_provider::{CompletionUsage, ProviderErrorKind};
@@ -64,6 +66,7 @@ const MAX_OPENING_MESSAGE_UPDATES: usize = 256;
 const MAX_REPLAYED_USERS: usize = 6_000;
 const MAX_PEER_REQUESTS: usize = 128;
 const MAX_STDERR_TAIL_BYTES: usize = 8 * 1024;
+const MAX_STDERR_DIAGNOSTIC_BYTES: usize = 512;
 pub(super) const MAX_CURSOR_BYTES: usize = 4096;
 
 struct StderrCapture {
@@ -94,7 +97,9 @@ impl StderrCapture {
                                 guard.extend(chunk);
                             }
                         }
-                        let text = sanitize_diagnostic(&String::from_utf8_lossy(chunk), 512);
+                        let raw = String::from_utf8_lossy(chunk);
+                        let cleaned = sanitize_diagnostic(&raw);
+                        let text = truncate_utf8_prefix(&cleaned, MAX_STDERR_DIAGNOSTIC_BYTES).text;
                         if !text.is_empty() {
                             tracing::debug!(agent = agent.id(), stderr = %text, "external agent stderr");
                         }
@@ -107,9 +112,22 @@ impl StderrCapture {
     }
 
     fn summary(&self) -> String {
-        let guard = self.tail.lock().unwrap_or_else(|e| e.into_inner());
-        let bytes: Vec<u8> = guard.iter().copied().collect();
-        sanitize_diagnostic(&String::from_utf8_lossy(&bytes), 512)
+        let bytes: Vec<u8> = self
+            .tail
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .copied()
+            .collect();
+        let raw = String::from_utf8_lossy(&bytes);
+        let cleaned = sanitize_diagnostic(&raw);
+        let newest = truncate_utf8_suffix(&raw, MAX_STDERR_DIAGNOSTIC_BYTES);
+        // Check the full capture for secrets before cutting a diagnostic
+        // that could start inside a sensitive token.
+        if cleaned.is_empty() || !newest.truncated {
+            return cleaned.into_owned();
+        }
+        sanitize_text(newest.text, SanitizeMode::SingleLine).into_owned()
     }
 }
 
@@ -119,13 +137,9 @@ impl Drop for StderrCapture {
     }
 }
 
-fn sanitize_diagnostic(raw: &str, max_bytes: usize) -> String {
-    let cleaned: String = raw
-        .chars()
-        .map(|ch| if ch.is_control() { ' ' } else { ch })
-        .collect();
-    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    let lower = collapsed.to_ascii_lowercase();
+fn sanitize_diagnostic(raw: &str) -> Cow<'_, str> {
+    let cleaned = sanitize_text(raw, SanitizeMode::SingleLine);
+    let lower = cleaned.to_ascii_lowercase();
     if lower.contains("http://")
         || lower.contains("https://")
         || lower.contains("bearer ")
@@ -133,10 +147,9 @@ fn sanitize_diagnostic(raw: &str, max_bytes: usize) -> String {
         || lower.contains("token=")
         || lower.contains("api_key")
     {
-        return String::new();
+        return Cow::Borrowed("");
     }
-    let end = collapsed.floor_char_boundary(max_bytes);
-    collapsed[..end].to_owned()
+    cleaned
 }
 
 type PeerReplies = JoinSet<Result<(Value, Reply), AppError>>;
@@ -2409,7 +2422,8 @@ impl AcpClient {
         let diagnostic = error
             .get("message")
             .and_then(Value::as_str)
-            .map(|msg| sanitize_diagnostic(msg, 256))
+            .map(sanitize_diagnostic)
+            .map(|message| truncate_utf8_prefix(&message, 256).text.to_owned())
             .unwrap_or_default();
         if !diagnostic.is_empty() {
             tracing::warn!(
@@ -3066,6 +3080,32 @@ impl AcpClient {
 #[cfg(test)]
 mod path_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stderr_summary_keeps_the_latest_utf8_diagnostic_and_preserves_redaction() {
+        let tail = format!(
+            "old diagnostic {} {}\nlatest diagnostic\n",
+            "x".repeat(4_000),
+            "界".repeat(300)
+        );
+        let capture = StderrCapture {
+            tail: Arc::new(Mutex::new(tail.bytes().collect())),
+            reader: tokio::spawn(std::future::pending::<()>()).abort_handle(),
+        };
+        let summary = capture.summary();
+        assert!(summary.ends_with(" latest diagnostic"));
+        assert!(!summary.contains("old diagnostic"));
+        assert!(summary.len() <= MAX_STDERR_DIAGNOSTIC_BYTES);
+        let whitespace = " ".repeat(4_000);
+        *capture.tail.lock().unwrap() = format!("obsolete{whitespace}latest diagnostic")
+            .bytes()
+            .collect();
+        assert_eq!(capture.summary(), "latest diagnostic");
+        *capture.tail.lock().unwrap() = format!("token=redacted{whitespace}latest diagnostic")
+            .bytes()
+            .collect();
+        assert_eq!(capture.summary(), "");
+    }
 
     #[test]
     fn augment_agent_path_preserves_precedence_and_adds_user_local_bin() {

@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 
 use crate::ProviderError;
 use crate::provider::{CompletionResponse, ManagedCredential, should_retry_credential};
-use agena_domain::ModelId;
+use agena_domain::{ModelId, text::truncate_scalars_prefix};
 use agena_provider::CompletionStreamEvent;
 use agena_provider::ProviderErrorKind;
 pub use agena_provider::{ChatStreamChunk, ResponsesToolEvent, ResponsesToolEventKind};
@@ -1024,18 +1024,15 @@ fn sanitize_named_string(key_hint: Option<&str>, value: &str) -> String {
 }
 
 fn truncate_for_log(value: &str) -> String {
-    let char_count = value.chars().count();
-    if char_count <= ADAPTER_LOG_STRING_LIMIT {
-        return value.to_owned();
+    let preview = truncate_scalars_prefix(value, ADAPTER_LOG_STRING_LIMIT);
+    if !preview.truncated {
+        return preview.text.to_owned();
     }
 
-    let preview = value
-        .chars()
-        .take(ADAPTER_LOG_STRING_LIMIT)
-        .collect::<String>();
     format!(
-        "{preview}<truncated {} chars>",
-        char_count - ADAPTER_LOG_STRING_LIMIT
+        "{}<truncated {} chars>",
+        preview.text,
+        value[preview.retained_bytes..].chars().count(),
     )
 }
 

@@ -231,14 +231,12 @@ impl ToolExecutor {
         canonicalize_path_for_execution(&resolved)
     }
 
-    /// Execute a foreground command and forward its output while it runs. The
-    /// returned [`ShellOutput`] stays the single source of truth for the
-    /// terminal result, so a live consumer never changes the outcome.
+    /// Execute a foreground command and forward its output while it runs.
     pub(crate) async fn execute_shell_command_with_live(
         &self,
         request: &ShellRequest,
         live: Option<crate::tool::ToolOutputStreams>,
-    ) -> Result<ShellOutput, ToolError> {
+    ) -> Result<shell::ForegroundShellOutput, ToolError> {
         match shell::execute_with_sink(request, self.cancellation_token(), live).await {
             Err(agena_tool::ShellError::Cancelled) => Err(ToolError::Cancelled),
             result => result.map_err(ToolError::from),
@@ -414,10 +412,9 @@ impl ToolExecutor {
     }
 }
 use super::{
-    AccessKind, FilesystemEffects, NetworkTarget, Path, PathBuf, ShellOutput, ShellRequest,
-    ToolError, ToolExecutor, ToolPermissionCheck, access_kind_name,
-    canonicalize_path_for_execution, normalize_path_for_display,
-    resolve_managed_project_path_alias, shell,
+    AccessKind, FilesystemEffects, NetworkTarget, Path, PathBuf, ShellRequest, ToolError,
+    ToolExecutor, ToolPermissionCheck, access_kind_name, canonicalize_path_for_execution,
+    normalize_path_for_display, resolve_managed_project_path_alias, shell,
 };
 use agena_domain::PermissionAction;
 

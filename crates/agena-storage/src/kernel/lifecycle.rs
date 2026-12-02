@@ -2,6 +2,7 @@
 use super::*;
 use agena_domain::{
     AgentStatus, PermissionConfig, SessionConversation, SessionRelationKind, SessionStateKind,
+    text::{truncate_utf8_prefix, truncate_utf8_suffix},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -356,22 +357,21 @@ impl ExternalAgentState {
             return snapshot;
         }
         for terminal in &mut snapshot.details.terminals {
-            let start = terminal
-                .output
-                .ceil_char_boundary(terminal.output.len().saturating_sub(2048));
+            let retained = truncate_utf8_suffix(&terminal.output, 2048).retained_bytes;
+            let start = terminal.output.len() - retained;
             terminal.output.drain(..start);
         }
         for compaction in &mut snapshot.details.compactions {
-            compaction
-                .summary
-                .truncate(compaction.summary.floor_char_boundary(1024));
+            let retained = truncate_utf8_prefix(&compaction.summary, 1024).retained_bytes;
+            compaction.summary.truncate(retained);
         }
         for child in snapshot.details.subagents.values_mut() {
             child
                 .messages
                 .drain(..child.messages.len().saturating_sub(2));
             for message in &mut child.messages {
-                message.text.truncate(message.text.floor_char_boundary(512));
+                let retained = truncate_utf8_prefix(&message.text, 512).retained_bytes;
+                message.text.truncate(retained);
             }
         }
         while !fits(&snapshot) && !snapshot.is_empty() {

@@ -233,14 +233,14 @@ impl<'a> FormInput<'a> {
         if matches!(self, Self::Field { .. } | Self::Object) {
             let preview = schema.to_string();
             prompt.push('\n');
-            prompt.push_str(&preview[..preview.floor_char_boundary(preview.len().min(8192))]);
+            prompt.push_str(agena_domain::text::truncate_utf8_prefix(&preview, 8192).text);
             if preview.len() > 8192 {
                 prompt.push('…');
             }
         }
         if let Some(error) = error {
             prompt.push_str("\n\n");
-            prompt.push_str(&error[..error.floor_char_boundary(error.len().min(500))]);
+            prompt.push_str(agena_domain::text::truncate_utf8_prefix(error, 500).text);
         }
         dialog(server, prompt, options)
     }

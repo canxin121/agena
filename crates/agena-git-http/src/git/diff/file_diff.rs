@@ -12,11 +12,13 @@ use serde::Deserialize;
 
 use crate::git2_utils;
 
+use super::super::exec::run_git_capture;
 use super::super::{
     MAX_BLOB_BYTES, abs_path, git_command_transport_error_response, git_io_error_response,
     git_task_error_response, git2_open_error_response, is_safe_repo_rel_path, map_git_failure,
-    run_git, spawn_libgit2,
+    spawn_libgit2,
 };
+use super::patch::diff_response;
 
 fn is_image_file(path: &str) -> bool {
     let ext = Path::new(path)
@@ -394,7 +396,7 @@ pub async fn git_compare(Query(q): Query<GitCompareQuery>) -> Response {
     }
 
     let args_ref: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    let (code, out, err) = match run_git(&dir, &args_ref).await {
+    let capture = match run_git_capture(&dir, &args_ref).await {
         Ok(result) => result,
         Err(error) => {
             return git_command_transport_error_response(
@@ -404,16 +406,16 @@ pub async fn git_compare(Query(q): Query<GitCompareQuery>) -> Response {
             );
         }
     };
-    if code != 0 {
-        if let Some(resp) = map_git_failure(code, &out, &err) {
+    if capture.code != 0 {
+        if let Some(resp) = map_git_failure(capture.code, &capture.stdout, &capture.stderr) {
             return resp;
         }
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": err.trim(), "code": "git_compare_failed"})),
+            Json(serde_json::json!({"error": capture.stderr.trim(), "code": "git_compare_failed"})),
         )
             .into_response();
     }
 
-    Json(serde_json::json!({"diff": out})).into_response()
+    diff_response(&capture, None, false)
 }

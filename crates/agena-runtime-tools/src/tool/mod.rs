@@ -51,8 +51,7 @@ use agena_plugin_host::{
     sdk::{ShellEnvInput as PluginShellEnvInput, ToolStreamingMode as SdkToolStreamingMode},
 };
 use agena_tool::{
-    PreparedShellCommand, PreparedToolInvocation, ShellError, ShellOutput, ShellRequest,
-    ToolPermissionCheck,
+    PreparedShellCommand, PreparedToolInvocation, ShellError, ShellRequest, ToolPermissionCheck,
 };
 
 // Model-facing tool results are bounded in one place, at the session layer

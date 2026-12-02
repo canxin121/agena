@@ -157,6 +157,26 @@ fn normalize_lines(diff: &str) -> Vec<String> {
     lines
 }
 
+fn hunk_lines_complete(info: HunkHeader, lines: &[String]) -> bool {
+    let mut seen_old = 0usize;
+    let mut seen_new = 0usize;
+    for line in lines {
+        if line.starts_with(' ') {
+            seen_old += 1;
+            seen_new += 1;
+        } else if line.starts_with('+') {
+            seen_new += 1;
+        } else if line.starts_with('-') {
+            seen_old += 1;
+        } else if line.starts_with("\\ No newline at end of file") {
+            continue;
+        } else {
+            return false;
+        }
+    }
+    seen_old == info.old_count && seen_new == info.new_count
+}
+
 fn push_hunk_meta(
     hunks: &mut Vec<UnifiedDiffHunkMeta>,
     file_header: &[String],
@@ -171,7 +191,8 @@ fn push_hunk_meta(
     let has_patch_header = file_header
         .iter()
         .any(|line| line.starts_with("diff --git ") || line.starts_with("--- "));
-    let patch = if has_patch_header {
+    let patch_ready = has_patch_header && hunk_lines_complete(info, lines);
+    let patch = if patch_ready {
         build_hunk_patch(file_header, header_text, lines)
     } else {
         String::new()
@@ -190,7 +211,7 @@ fn push_hunk_meta(
         anchor_line: compute_hunk_anchor_line(info, lines),
         lines: lines.to_vec(),
         patch,
-        patch_ready: has_patch_header,
+        patch_ready,
     });
 }
 

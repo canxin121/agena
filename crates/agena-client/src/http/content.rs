@@ -486,12 +486,12 @@ impl AgenaClient {
                     }
                     for chunk in page.chunks {
                         if let agena_domain::ContentPayload::Text { text } = chunk.payload {
-                            let mut end = text.len().min(limit.saturating_sub(body.len()));
-                            while !text.is_char_boundary(end) {
-                                end -= 1;
-                            }
-                            body.push_str(&text[..end]);
-                            if end < text.len() {
+                            let preview = agena_domain::text::truncate_utf8_prefix(
+                                &text,
+                                limit.saturating_sub(body.len()),
+                            );
+                            body.push_str(preview.text);
+                            if preview.truncated {
                                 body.push_str("\n[Content projection truncated]\n");
                                 return Ok(body);
                             }

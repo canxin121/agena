@@ -911,10 +911,10 @@ impl BrowserDriver {
         if include_body {
             match request.read(&self.0.client).await {
                 Ok(body) => {
-                    let text: String = body.text.chars().take(max_chars).collect();
+                    let prefix = agena_domain::text::truncate_scalars_prefix(&body.text, max_chars);
                     result["body"] = json!({
-                        "status": "captured", "truncated": body.truncated || text.len() < body.text.len(),
-                        "text": text,
+                        "status": "captured", "truncated": body.truncated || prefix.truncated,
+                        "text": prefix.text,
                     });
                 }
                 Err(status) => result["body"] = json!({"status": status}),
@@ -1095,7 +1095,7 @@ fn collect_frames(
 }
 
 fn utf8_prefix(text: &str, max_bytes: usize) -> &str {
-    &text[..text.floor_char_boundary(max_bytes.min(text.len()))]
+    agena_domain::text::truncate_utf8_prefix(text, max_bytes).text
 }
 
 async fn connect(endpoint: &str) -> SdkResult<Arc<CdpClient>> {

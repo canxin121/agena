@@ -162,7 +162,9 @@ pub(crate) async fn read_image_input_bounded(
     Ok(bytes)
 }
 
-fn provider_credentials(headers: &BTreeMap<String, String>) -> Option<Vec<&str>> {
+fn provider_credentials<'a>(
+    headers: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Option<Vec<&'a str>> {
     let mut values = Vec::new();
     for (name, value) in headers {
         let name = name.to_ascii_lowercase();
@@ -235,7 +237,10 @@ fn provider_credentials(headers: &BTreeMap<String, String>) -> Option<Vec<&str>>
 
 /// Bound scanning and allocation while redacting complete known credentials
 /// before truncation, including credentials that cross the display boundary.
-fn provider_error_text(message: &str, headers: &BTreeMap<String, String>) -> String {
+pub(crate) fn provider_error_text<'a>(
+    message: &str,
+    headers: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> String {
     let Some(credentials) = provider_credentials(headers) else {
         return String::new();
     };
@@ -263,7 +268,7 @@ fn provider_error_text(message: &str, headers: &BTreeMap<String, String>) -> Str
 fn public_provider_request_id(value: &str, headers: &BTreeMap<String, String>) -> Option<String> {
     let value = value.trim();
     let lower = value.to_ascii_lowercase();
-    let credentials = provider_credentials(headers)?;
+    let credentials = provider_credentials(headers.iter().map(|(k, v)| (k.as_str(), v.as_str())))?;
     if value.is_empty()
         || value.len() > 96
         || !value
@@ -311,7 +316,12 @@ pub(crate) fn provider_http_error(
         .pointer("/error/message")
         .and_then(serde_json::Value::as_str)
         .or_else(|| value.get("message").and_then(serde_json::Value::as_str))
-        .map(|reason| provider_error_text(reason, headers))
+        .map(|reason| {
+            provider_error_text(
+                reason,
+                headers.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+            )
+        })
         .filter(|reason| !reason.is_empty())
         .unwrap_or_else(|| "The provider did not return a safe error message.".into());
     let budget = 238_usize.saturating_sub(message.chars().count());
@@ -1761,14 +1771,15 @@ fn collect_sources(value: &serde_json::Value, output: &mut Vec<serde_json::Value
 }
 
 pub(crate) fn truncate_text(value: &str, max_bytes: usize) -> String {
-    if value.len() <= max_bytes {
-        return value.to_owned();
-    }
-    let mut end = max_bytes;
-    while !value.is_char_boundary(end) {
-        end = end.saturating_sub(1);
-    }
-    format!("{}\n…[truncated]", &value[..end])
+    use agena_domain::text::{MarkerPlacement, truncate_utf8_with_marker};
+
+    truncate_utf8_with_marker(
+        value,
+        max_bytes,
+        "\n…[truncated]",
+        MarkerPlacement::AfterContent,
+    )
+    .text
 }
 
 pub(crate) fn dedup_strings(values: impl IntoIterator<Item = String>) -> Vec<String> {
@@ -2215,7 +2226,10 @@ mod provider_http_error_tests {
                 .fallback
                 .contains("cannot access this model")
         );
-        let boundary = provider_error_text(&format!("{}{token}", "x".repeat(4090)), &headers);
+        let boundary = provider_error_text(
+            &format!("{}{token}", "x".repeat(4090)),
+            headers.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+        );
         assert!(!boundary.contains("opaque-private"));
         for id in [
             token,

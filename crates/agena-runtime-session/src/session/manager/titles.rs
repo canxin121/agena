@@ -1,5 +1,6 @@
 //! Event-triggered title maintenance. No naming obligations enter the main turn.
 use super::*;
+use agena_domain::text::truncate_utf8_prefix;
 use futures_util::FutureExt;
 use serde::Deserialize;
 
@@ -305,11 +306,7 @@ fn document_text(document: &ComposerDocument, max: usize) -> String {
             if text.len() >= max {
                 break;
             }
-            let mut end = part.len().min(max - text.len());
-            while !part.is_char_boundary(end) {
-                end -= 1;
-            }
-            text.push_str(&part[..end]);
+            text.push_str(truncate_utf8_prefix(part, max - text.len()).text);
             if text.len() < max {
                 text.push('\n');
             }

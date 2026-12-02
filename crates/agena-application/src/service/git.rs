@@ -1,9 +1,7 @@
 use std::{path::PathBuf, process::Stdio, time::Duration};
 
-use tokio::{
-    io::{AsyncRead, AsyncReadExt},
-    process::Command,
-};
+use agena_process::bounded_io::read_stream_head;
+use tokio::process::Command;
 
 const COMMAND_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const GIT_COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
@@ -419,29 +417,6 @@ async fn run_command_output(
     run_command_output_with_limit(command, timeout, description, MAX_COMMAND_OUTPUT_BYTES).await
 }
 
-async fn read_bounded_output<R>(
-    mut reader: R,
-    output_limit: usize,
-) -> std::io::Result<(Vec<u8>, bool)>
-where
-    R: AsyncRead + Unpin,
-{
-    let mut output = Vec::new();
-    let mut exceeded = false;
-    let mut chunk = [0_u8; 8 * 1024];
-    loop {
-        let read = reader.read(&mut chunk).await?;
-        if read == 0 {
-            break;
-        }
-        let remaining = output_limit.saturating_sub(output.len());
-        let captured = remaining.min(read);
-        output.extend_from_slice(&chunk[..captured]);
-        exceeded |= captured < read;
-    }
-    Ok((output, exceeded))
-}
-
 async fn run_command_output_with_limit(
     mut command: Command,
     timeout: Duration,
@@ -465,20 +440,20 @@ async fn run_command_output_with_limit(
     })?;
     tokio::time::timeout(timeout, async move {
         let (stdout_result, stderr_result, status_result) = tokio::join!(
-            read_bounded_output(stdout, output_limit),
-            read_bounded_output(stderr, output_limit),
+            read_stream_head(stdout, output_limit),
+            read_stream_head(stderr, output_limit),
             child.wait(),
         );
-        let (stdout_bytes, stdout_exceeded) = stdout_result.map_err(|error| {
+        let stdout = stdout_result.map_err(|error| {
             ApplicationError::internal(format!("failed to read {description} stdout: {error}"))
         })?;
-        let (stderr_bytes, stderr_exceeded) = stderr_result.map_err(|error| {
+        let stderr = stderr_result.map_err(|error| {
             ApplicationError::internal(format!("failed to read {description} stderr: {error}"))
         })?;
         let status = status_result.map_err(|error| {
             ApplicationError::internal(format!("failed to wait for {description}: {error}"))
         })?;
-        if stdout_exceeded || stderr_exceeded {
+        if stdout.truncated || stderr.truncated {
             return Err(ApplicationError::internal(format!(
                 "{description} exceeded the {} byte output limit",
                 output_limit
@@ -486,8 +461,8 @@ async fn run_command_output_with_limit(
         }
         Ok(std::process::Output {
             status,
-            stdout: stdout_bytes,
-            stderr: stderr_bytes,
+            stdout: stdout.bytes,
+            stderr: stderr.bytes,
         })
     })
     .await

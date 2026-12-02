@@ -210,3 +210,22 @@ impl ToolInvocationExecution {
         summary
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn raw_output_does_not_duplicate_output_text_into_structured_payloads() {
+        let view = ToolExecutionView::simple("Fetch", "Completed", "Human summary");
+        let structured = json!({"results": [{"url": "https://example.test", "body": "content"}]});
+        let output = ToolOutput::from_json_payload(Some(&structured)).unwrap();
+        let raw = view.raw_output(&output);
+        assert_eq!(raw.payload, Some(structured));
+
+        let empty = ToolOutput::default();
+        let plain = view.raw_output(&empty);
+        assert_eq!(plain.text_content(), "Human summary");
+    }
+}

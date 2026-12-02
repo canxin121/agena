@@ -33,10 +33,11 @@ pub(super) fn read_bytes(
     }
     file.seek(SeekFrom::Start(offset))?;
     let mut bytes = Vec::with_capacity(limit + 4);
-    (&mut file)
-        .take((limit as u64 + 4).min(before.len() - offset))
-        .read_to_end(&mut bytes)?;
+    let read_limit = (limit as u64 + 4).min(before.len() - offset);
+    (&mut file).take(read_limit).read_to_end(&mut bytes)?;
     executor.ensure_not_cancelled()?;
+    let bytes_read = bytes.len() as u64;
+    let reached_eof = bytes_read < read_limit || offset + bytes_read >= before.len();
     let skip = if offset > 0 {
         bytes
             .iter()
@@ -46,23 +47,10 @@ pub(super) fn read_bytes(
     } else {
         0
     };
-    let mut end = bytes.len().min(skip + limit);
-    let text = match std::str::from_utf8(&bytes[skip..end]) {
-        Ok(text) => text.to_owned(),
-        Err(error) if error.error_len().is_none() => {
-            end = skip + error.valid_up_to();
-            std::str::from_utf8(&bytes[skip..end])
-                .expect("valid UTF-8 prefix")
-                .to_owned()
-        }
-        Err(_) => {
-            return Err(ToolError::invalid_input(
-                "selected byte range is not UTF-8; use attachment mode for binary content",
-            ));
-        }
-    };
+    let text = decode_byte_page(&bytes[skip..], limit, reached_eof)?;
+    let end = skip + text.len();
     let next_offset = offset + end as u64;
-    let next = (next_offset < before.len()).then_some(next_offset);
+    let next = (end < bytes.len() || !reached_eof).then_some(next_offset);
     let after = file.metadata()?;
     let changed = before.len() != after.len() || before.modified().ok() != after.modified().ok();
     let info = serde_json::json!({
@@ -74,7 +62,7 @@ pub(super) fn read_bytes(
         "source_bytes": before.len(),
         "source_changed": changed,
     });
-    let mut preview = text;
+    let mut preview = text.to_owned();
     if let Some(next) = next {
         preview.push_str(&format!(
             "\n[More bytes: continue fs.read with byte_offset={next}, byte_limit={limit}.]"
@@ -100,6 +88,28 @@ pub(super) fn read_bytes(
         .insert("byte_offset".into(), offset.to_string());
     view.metadata.insert("byte_limit".into(), limit.to_string());
     Ok(ToolPayloadExecution::new(output, view))
+}
+
+fn decode_byte_page(bytes: &[u8], limit: usize, reached_eof: bool) -> Result<&str, ToolError> {
+    match std::str::from_utf8(&bytes[..bytes.len().min(limit)]) {
+        Ok(text) => return Ok(text),
+        Err(error) if error.error_len().is_none() && error.valid_up_to() > 0 => {
+            let (prefix, lookahead) = bytes.split_at(error.valid_up_to());
+            // Read-ahead can reach EOF while the selected page ends inside a
+            // scalar. In that case the next page must start with a full scalar.
+            if !reached_eof
+                || std::str::from_utf8(lookahead)
+                    .err()
+                    .is_none_or(|error| error.valid_up_to() > 0)
+            {
+                return Ok(std::str::from_utf8(prefix).expect("validated UTF-8 prefix"));
+            }
+        }
+        Err(_) => {}
+    }
+    Err(ToolError::invalid_input(
+        "selected byte range is not UTF-8; use attachment mode for binary content",
+    ))
 }
 
 pub(super) struct Page {
@@ -249,4 +259,33 @@ pub(super) fn read_page(
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|duration| duration.as_nanos()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn byte_page_rejects_an_incomplete_utf8_sequence_at_eof() {
+        for bytes in [b"a\xf0\x9f".as_slice(), b"abc\xf0\x9f", b"\xf0\x9f"] {
+            let error = decode_byte_page(bytes, 4, true).unwrap_err();
+            assert!(matches!(error, ToolError::InvalidInput { .. }));
+            assert!(
+                error
+                    .to_string()
+                    .contains("selected byte range is not UTF-8")
+            );
+        }
+    }
+
+    #[test]
+    fn byte_page_can_stop_before_a_complete_scalar_in_the_read_ahead() {
+        let bytes = "abc🙂".as_bytes();
+        let first = decode_byte_page(bytes, 4, true).unwrap();
+        assert_eq!(first, "abc");
+        assert_eq!(
+            decode_byte_page(&bytes[first.len()..], 4, true).unwrap(),
+            "🙂"
+        );
+    }
 }

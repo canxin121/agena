@@ -630,13 +630,11 @@ fn project_facts(
                         .map(|edit| {
                             let mut resource = edit.resource.clone();
                             if let Some((diff, _)) = &edit.diff {
-                                let mut end = budget.min(diff.len());
-                                while !diff.is_char_boundary(end) {
-                                    end -= 1;
-                                }
-                                resource.diff_truncated |= end < diff.len();
-                                resource.diff = Some(diff[..end].to_owned());
-                                budget = budget.saturating_sub(end);
+                                let preview =
+                                    agena_domain::text::truncate_utf8_prefix(diff, budget);
+                                resource.diff_truncated |= preview.truncated;
+                                resource.diff = Some(preview.text.to_owned());
+                                budget -= preview.retained_bytes;
                             }
                             resource
                         })

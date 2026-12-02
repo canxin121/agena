@@ -1,7 +1,9 @@
+use std::borrow::Cow;
 use std::path::Component;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+use agena_domain::text::truncate_utf8_prefix;
 use axum::{
     Json,
     http::StatusCode,
@@ -18,45 +20,49 @@ pub(crate) struct GitFailureDetails {
     pub retryable: bool,
 }
 
-pub(crate) fn truncate_for_payload(s: &str, max: usize) -> String {
-    let t = s.trim();
-    if t.len() <= max {
-        return t.to_string();
+fn truncate_for_payload(s: &str, max: usize) -> String {
+    let prefix = truncate_utf8_prefix(s.trim(), max);
+    if prefix.truncated {
+        format!("{}\n...(truncated)", prefix.text)
+    } else {
+        prefix.text.to_owned()
     }
-    // Git errors can contain UTF-8 paths. Cut only at a character boundary so
-    // the error handler cannot panic when enforcing its public byte budget.
-    let mut boundary = max;
-    while !t.is_char_boundary(boundary) {
-        boundary -= 1;
-    }
-    format!("{}\n...(truncated)", &t[..boundary])
 }
 
-pub(crate) fn redact_git_output(s: &str) -> String {
-    // Best-effort redaction for URLs that embed credentials, e.g.
-    // https://user:token@github.com/org/repo.git
-    let mut out = s.to_string();
-    let mut search_from = 0usize;
-    while let Some(proto_idx) = out[search_from..].find("://") {
-        let proto_idx = search_from + proto_idx;
-        let after = proto_idx + 3;
-        let rest = &out[after..];
-        let at_rel = rest.find('@');
-        let end_rel = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
-        if let Some(at_rel) = at_rel
-            && at_rel < end_rel
-        {
-            let start = after;
-            let end = after + at_rel;
-            out.replace_range(start..end, "***");
-            // After replacement, the old byte offset is no longer valid and
-            // could skip credentials in a following URL.
-            search_from = (after + "***".len() + 1).min(out.len());
-        } else {
-            search_from = (after + end_rel).min(out.len());
+fn redact_git_output(s: &str) -> Cow<'_, str> {
+    let mut redacted = String::new();
+    let mut copied_through = 0;
+    for (scheme_end, _) in s.match_indices("://") {
+        let start = scheme_end + 3;
+        if start < copied_through {
+            continue;
+        }
+        let rest = &s[start..];
+        let authority_end = rest
+            .find(|ch: char| ch.is_whitespace() || matches!(ch, '/' | '?' | '#'))
+            .unwrap_or(rest.len());
+        let authority = &rest[..authority_end];
+        let has_url_suffix = matches!(rest.as_bytes().get(authority_end), Some(b'/' | b'?' | b'#'));
+        let credentials_end = authority.rfind('@').or_else(|| {
+            // A capture can end before the @ in user:password@host.
+            (!has_url_suffix && authority.contains(':')).then_some(authority_end)
+        });
+        if let Some(end) = credentials_end {
+            redacted.push_str(&s[copied_through..start]);
+            redacted.push_str("***");
+            copied_through = start + end;
         }
     }
-    out
+    if redacted.is_empty() {
+        Cow::Borrowed(s)
+    } else {
+        redacted.push_str(&s[copied_through..]);
+        Cow::Owned(redacted)
+    }
+}
+
+pub(crate) fn redacted_git_payload(s: &str, max: usize) -> String {
+    truncate_for_payload(&redact_git_output(s), max)
 }
 
 fn is_not_git_repo(stderr: &str, stdout: &str) -> bool {
@@ -169,8 +175,8 @@ pub(crate) fn map_git_failure(code: i32, stdout: &str, stderr: &str) -> Option<R
         return Some(git_not_repo_response());
     }
 
-    let out = redact_git_output(&truncate_for_payload(stdout, 16_000));
-    let err = redact_git_output(&truncate_for_payload(stderr, 16_000));
+    let out = redacted_git_payload(stdout, 16_000);
+    let err = redacted_git_payload(stderr, 16_000);
     let combined = format!("{}\n{}", out, err).to_ascii_lowercase();
 
     let mut status = StatusCode::INTERNAL_SERVER_ERROR;
@@ -426,7 +432,8 @@ pub(crate) fn map_git_failure(code: i32, stdout: &str, stderr: &str) -> Option<R
         hint = Some(
             "Mark this repository as safe (git config --global --add safe.directory <path>) and retry.",
         );
-        unsafe_path = extract_dubious_repo_path(stderr, stdout);
+        unsafe_path = extract_dubious_repo_path(stderr, stdout)
+            .map(|path| redact_git_output(&path).into_owned());
     }
 
     Some(
@@ -464,8 +471,8 @@ pub(crate) fn classify_git_failure(
         });
     }
 
-    let out = redact_git_output(&truncate_for_payload(stdout, 16_000));
-    let err = redact_git_output(&truncate_for_payload(stderr, 16_000));
+    let out = redacted_git_payload(stdout, 16_000);
+    let err = redacted_git_payload(stderr, 16_000);
     let combined = format!("{}\n{}", out, err).to_ascii_lowercase();
 
     if code == 124 {
@@ -733,5 +740,38 @@ mod safety_tests {
         );
         assert!(redacted.contains("https://***@a.invalid"), "{redacted}");
         assert!(redacted.contains("https://***@b.invalid"), "{redacted}");
+    }
+
+    #[test]
+    fn incomplete_url_credentials_are_redacted_without_changing_a_host_and_port() {
+        for suffix in ["", " next diagnostic"] {
+            let output = format!("clone https://host:8080/path@revision https://user:pass{suffix}");
+            assert_eq!(
+                redact_git_output(&output),
+                format!("clone https://host:8080/path@revision https://***{suffix}")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn failure_payloads_redact_credentials_before_the_16000_byte_cutoff() {
+        let url = "https://account:secret-token@host.invalid/path";
+        let authority_end = url.find('@').unwrap();
+        for cutoff in "https://".len()..=authority_end + 1 {
+            let output = format!("{} {url}", "x".repeat(16_000 - cutoff - 1));
+            let response = map_git_failure(1, &output, &output).unwrap();
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            for key in ["error", "stdout", "stderr"] {
+                let payload = body[key].as_str().unwrap();
+                assert_eq!(payload.as_bytes().get(16_000 - cutoff), Some(&b'h'));
+                assert!(
+                    !payload.contains("account") && !payload.contains("secret"),
+                    "{key} leaked credentials at cutoff {cutoff}"
+                );
+            }
+        }
     }
 }

@@ -1,3 +1,4 @@
+use agena_domain::text::truncate_lossy_utf8_prefix;
 use axum::{
     Json,
     extract::Query,
@@ -8,6 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::git2_utils;
 
+use super::diff::diff_response;
+use super::exec::run_git_capture_checked;
 use super::{
     DirectoryQuery, MAX_BLOB_BYTES, abs_path, git_command_result_or_log, git_success_response,
     git_task_error_response, git2_open_error_response, is_safe_repo_rel_path, run_git,
@@ -318,12 +321,19 @@ pub async fn git_commit_diff(Query(q): Query<GitCommitDiffQuery>) -> Response {
         "--format=",
         commit,
     ];
-    let (out, _) = match run_git_checked(&dir, &args, Some("git_commit_diff_failed")).await {
+    let capture = match run_git_capture_checked(
+        &dir,
+        &args,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Some("git_commit_diff_failed"),
+    )
+    .await
+    {
         Ok(value) => value,
         Err(resp) => return resp,
     };
 
-    Json(serde_json::json!({"diff": out})).into_response()
+    diff_response(&capture, None, false)
 }
 
 #[derive(Debug, Serialize)]
@@ -720,12 +730,19 @@ pub async fn git_commit_file_diff(Query(q): Query<GitCommitFileDiffQuery>) -> Re
         "--",
         path,
     ];
-    let (out, _) = match run_git_checked(&dir, &args, Some("git_commit_file_diff_failed")).await {
+    let capture = match run_git_capture_checked(
+        &dir,
+        &args,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Some("git_commit_file_diff_failed"),
+    )
+    .await
+    {
         Ok(value) => value,
         Err(resp) => return resp,
     };
 
-    Json(serde_json::json!({"diff": out})).into_response()
+    diff_response(&capture, None, false)
 }
 
 #[derive(Debug, Serialize)]
@@ -736,6 +753,47 @@ pub struct GitCommitFileContentResponse {
     pub exists: bool,
     pub binary: bool,
     pub truncated: bool,
+}
+
+fn commit_file_preview(bytes: &[u8], limit: usize) -> GitCommitFileContentResponse {
+    let truncated = bytes.len() > limit;
+    let prefix = &bytes[..bytes.len().min(limit)];
+    let (content, binary) = match str::from_utf8(prefix) {
+        Ok(text) => (text.to_owned(), false),
+        // An incomplete scalar at a synthetic EOF is outside the text preview.
+        Err(error) if truncated && error.error_len().is_none() => (
+            String::from_utf8_lossy(&prefix[..error.valid_up_to()]).into_owned(),
+            false,
+        ),
+        Err(_) => (truncate_lossy_utf8_prefix(bytes, limit).0, true),
+    };
+    GitCommitFileContentResponse {
+        content,
+        exists: true,
+        binary,
+        truncated,
+    }
+}
+
+#[cfg(test)]
+mod commit_file_preview_tests {
+    use super::*;
+
+    #[test]
+    fn a_blob_clipped_inside_utf8_remains_text() {
+        let full = "start🙂end";
+        for limit in "start".len() + 1..="start".len() + 3 {
+            let preview = commit_file_preview(full.as_bytes(), limit);
+            assert_eq!(preview.content, "start");
+            assert!(preview.exists && preview.truncated && !preview.binary);
+
+            let incomplete = commit_file_preview(&full.as_bytes()[..limit], limit);
+            assert_eq!(incomplete.content, "start�");
+            assert!(incomplete.binary && !incomplete.truncated);
+        }
+        let binary = commit_file_preview(b"start\xffend", 8);
+        assert!(binary.truncated && binary.binary);
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -843,20 +901,7 @@ pub async fn git_commit_file_content(Query(q): Query<GitCommitFileContentQuery>)
                 &error,
             ))
         })?;
-        let bytes = blob.content();
-        let truncated = bytes.len() > MAX_BLOB_BYTES;
-        let payload = if truncated {
-            &bytes[..MAX_BLOB_BYTES]
-        } else {
-            bytes
-        };
-
-        Ok(GitCommitFileContentResponse {
-            content: String::from_utf8_lossy(payload).to_string(),
-            exists: true,
-            binary: std::str::from_utf8(payload).is_err(),
-            truncated,
-        })
+        Ok(commit_file_preview(blob.content(), MAX_BLOB_BYTES))
     })
     .await;
 

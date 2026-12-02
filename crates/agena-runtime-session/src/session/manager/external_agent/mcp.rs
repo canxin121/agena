@@ -1,6 +1,8 @@
 use std::net::Ipv4Addr;
 
-use agena_domain::{AttachmentKind, ContentKind, RawOutput, ToolInvocation};
+use agena_domain::{
+    AttachmentKind, ContentKind, RawOutput, ToolInvocation, text::truncate_utf8_prefix,
+};
 use agena_mcp_server::{
     CallToolParams, CallToolResult, ContentBlock, McpServerBackend, McpServerError, ToolApiAction,
     ToolDescriptor, dispatch_tool_api, text_error, text_result, tool_api_descriptors,
@@ -261,11 +263,10 @@ impl AcpEndpoint {
                     .map(|ch| if ch.is_control() { ' ' } else { ch })
                     .collect();
                 let trimmed = cleaned.trim();
-                let end = trimmed.floor_char_boundary(512);
                 let msg = if trimmed.is_empty() {
                     "Invalid MCP tool request"
                 } else {
-                    &trimmed[..end]
+                    truncate_utf8_prefix(trimmed, 512).text
                 };
                 error(-32602, msg)
             }

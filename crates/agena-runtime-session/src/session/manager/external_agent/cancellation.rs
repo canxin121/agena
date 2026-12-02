@@ -4,7 +4,9 @@ use std::{
     time::Duration,
 };
 
-use agena_domain::{ExternalAgentWorkItem, ExternalAgentWorkKind as Kind};
+use agena_domain::{
+    ExternalAgentWorkItem, ExternalAgentWorkKind as Kind, text::truncate_utf8_prefix,
+};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
@@ -124,7 +126,8 @@ impl Item {
                 .filter(|text| !text.is_empty())
                 .map(|text| {
                     // Titles are displayed in the terminal picker as well as Web.
-                    text[..text.floor_char_boundary(256)]
+                    truncate_utf8_prefix(text, 256)
+                        .text
                         .chars()
                         .filter(|ch| !ch.is_control())
                         .collect()

@@ -578,19 +578,17 @@ fn configuration_required_failure() -> agena_failure::Failure {
 }
 
 fn bounded_plugin_diagnostic(message: String) -> String {
-    let mut output = String::with_capacity(message.len().min(16_384));
-    for character in message.chars() {
-        if output.len() >= 16_384 {
-            output.push('…');
-            break;
-        }
-        if character == '\n' || character == '\t' || !character.is_control() {
-            output.push(character);
-        } else {
-            output.push(' ');
-        }
-    }
-    output
+    use agena_domain::text::{
+        MarkerPlacement, SanitizeMode, sanitize_text, truncate_utf8_prefix,
+        truncate_utf8_with_marker,
+    };
+
+    const MAX_BYTES: usize = 16_384;
+    // Sanitation may shrink a scalar to an ASCII space. Retain enough input
+    // to fill the display budget without scanning or copying the whole reply.
+    let message = truncate_utf8_prefix(&message, (MAX_BYTES + 1) * 4).text;
+    let message = sanitize_text(message, SanitizeMode::PreserveNewlines);
+    truncate_utf8_with_marker(&message, MAX_BYTES, "…", MarkerPlacement::AfterContent).text
 }
 
 pub(super) fn tool_summary(registered_tool: &RegisteredTool) -> String {

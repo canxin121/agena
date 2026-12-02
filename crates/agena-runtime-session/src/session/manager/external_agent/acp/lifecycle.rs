@@ -5,7 +5,7 @@ use std::{
 
 use agena_domain::{
     ExternalAgentArchiveFilter, ExternalAgentHistoryPreview, ExternalAgentIndexedSession,
-    ExternalAgentSessionCapabilities, ExternalAgentSessionInfo,
+    ExternalAgentSessionCapabilities, ExternalAgentSessionInfo, text::truncate_utf8_prefix,
 };
 use agena_storage::kernel::ExternalAgentHistoryTurn;
 
@@ -691,7 +691,7 @@ pub(in crate::session::manager::external_agent) fn bounded_title(value: &Value) 
     if title.is_empty() || title.chars().any(char::is_control) {
         return None;
     }
-    Some(title[..title.floor_char_boundary(4096)].to_owned())
+    Some(truncate_utf8_prefix(title, 4096).text.to_owned())
 }
 
 pub(in crate::session::manager::external_agent) fn bounded_string(

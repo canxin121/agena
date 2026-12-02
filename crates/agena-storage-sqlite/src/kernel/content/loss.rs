@@ -38,14 +38,10 @@ pub(in crate::kernel) fn record(
         .checked_add(bytes)
         .filter(|v| *v <= i64::MAX as u64)
         .ok_or_else(|| invalid("capture loss byte counter overflow"))?;
-    let mut end = diagnostic.len().min(256);
-    while !diagnostic.is_char_boundary(end) {
-        end -= 1;
-    }
     let diagnostic = if diagnostic.is_empty() {
         "external capture input was discarded"
     } else {
-        &diagnostic[..end]
+        agena_domain::text::truncate_utf8_prefix(diagnostic, 256).text
     };
     let position = source.head.accepted;
     if let Some(window) = source

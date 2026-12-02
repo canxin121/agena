@@ -8,7 +8,7 @@ use std::{
 
 use agena_domain::{
     AgentStatus, BackgroundActivity, BackgroundActivityKind, BackgroundActivityStatus,
-    ProcessEvent, ProcessStatus, ProcessStream, ProcessSummary,
+    ProcessEvent, ProcessStatus, ProcessStream, ProcessSummary, text::truncate_utf8_suffix,
 };
 use agena_failure::{
     Failure, FailureCategory, FailureCode, FailureImpact, FailureResponsibility, RecoveryDirective,
@@ -384,10 +384,8 @@ impl MonitorEventTail {
             ProcessStream::Stderr => "err",
         };
         // Bound before copying: a single long line cannot balloon the bridge.
-        let mut start = event.line.len().saturating_sub(MAX_BYTES - 256);
-        while !event.line.is_char_boundary(start) {
-            start += 1;
-        }
+        let tail = truncate_utf8_suffix(&event.line, MAX_BYTES - 256);
+        let start = tail.original_bytes - tail.retained_bytes;
         let line = format!(
             "#{:>5} {stream} {}{}",
             event.seq,
@@ -398,7 +396,7 @@ impl MonitorEventTail {
             } else {
                 String::new()
             },
-            &event.line[start..]
+            tail.text
         );
         let delivery_seq = event.notification_seq.unwrap_or(event.seq);
         if event.notification.as_deref() == Some("ready") {

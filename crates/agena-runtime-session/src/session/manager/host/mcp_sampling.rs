@@ -7,7 +7,9 @@ use agena_domain::mcp_sampling::{
     McpSamplingReply, McpSamplingReplyBlock, McpSamplingRequest, McpSamplingTool,
     McpSamplingToolChoice, McpSamplingToolResultBlock,
 };
-use agena_domain::{Role, ToolApiFunction, UserInputOption, UserInputQuestion};
+use agena_domain::{
+    Role, ToolApiFunction, UserInputOption, UserInputQuestion, text::truncate_utf8_prefix,
+};
 use agena_provider::{
     CompletionFinishReason, CompletionInputAttachment, CompletionInputAttachmentKind,
     CompletionInputAttachmentSource, CompletionInputPart, CompletionInputRun,
@@ -156,12 +158,12 @@ impl SessionManager {
                         .unwrap_or("(no summary)");
                     format!(
                         "Tool {tool_name} ({}): {preview}",
-                        truncate_str(&input_str, 512)
+                        truncate_utf8_prefix(&input_str, 512).text
                     )
                 }
                 _ => continue,
             };
-            let bounded = truncate_str(&line, 2048);
+            let bounded = truncate_utf8_prefix(&line, 2048).text;
             if total.saturating_add(bounded.len() + 1) > MAX_INCLUDED_CONTEXT_BYTES {
                 break;
             }
@@ -810,10 +812,6 @@ fn format_release_preview(blocks: &[McpSamplingReplyBlock]) -> String {
         }
     }
     out
-}
-
-fn truncate_str(value: &str, max_bytes: usize) -> &str {
-    &value[..value.floor_char_boundary(max_bytes.min(value.len()))]
 }
 
 fn sampling_dialog(server: &str, action: &str, preview: String) -> AskUserToolInput {

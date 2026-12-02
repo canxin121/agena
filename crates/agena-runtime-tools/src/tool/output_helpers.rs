@@ -67,31 +67,15 @@ pub fn bounded_model_output_preview(
 }
 
 pub(super) fn truncate_to_utf8_bytes(value: &str, max_bytes: usize) -> String {
-    if value.len() <= max_bytes {
-        return value.to_string();
-    }
-    if max_bytes == 0 {
-        return String::new();
-    }
-    let mut end = max_bytes.min(value.len());
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    value[..end].to_string()
+    agena_domain::text::truncate_utf8_prefix(value, max_bytes)
+        .text
+        .to_owned()
 }
 
 pub(super) fn truncate_tail_to_utf8_bytes(value: &str, max_bytes: usize) -> String {
-    if value.len() <= max_bytes {
-        return value.to_string();
-    }
-    if max_bytes == 0 {
-        return String::new();
-    }
-    let mut start = value.len().saturating_sub(max_bytes);
-    while start < value.len() && !value.is_char_boundary(start) {
-        start += 1;
-    }
-    value[start..].to_string()
+    agena_domain::text::truncate_utf8_suffix(value, max_bytes)
+        .text
+        .to_owned()
 }
 
 pub(super) fn access_kind_name(access: AccessKind) -> &'static str {

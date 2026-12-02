@@ -6,7 +6,7 @@ use crate::session::manager::{results::append_text_chunks, results_text::truncat
 use agena_domain::{
     AttachmentItem, AttachmentKind, AttachmentSource, DocumentMutation, ExternalAgentCompaction,
     ExternalAgentNotice, ExternalAgentOption, MAX_DOCUMENT_BYTES, RawOutput, StructuredObject,
-    ToolInvocation, ViewBlock,
+    ToolInvocation, ViewBlock, text::truncate_utf8_prefix,
 };
 use agena_runtime_contracts::{
     NoticePart,
@@ -935,12 +935,12 @@ impl NativeToolBody {
         }
         let separator = !adjacent && !self.text.is_empty();
         let remaining = TOOL_OUTPUT_BYTES.saturating_sub(self.text.len() + usize::from(separator));
-        let end = text.floor_char_boundary(remaining);
+        let prefix = truncate_utf8_prefix(text, remaining);
         if separator && remaining > 0 {
             self.text.push('\n');
         }
-        self.text.push_str(&text[..end]);
-        if end < text.len() {
+        self.text.push_str(prefix.text);
+        if prefix.truncated {
             truncate(&mut self.text, TOOL_OUTPUT_BYTES - MARKER.len());
             self.text.push_str(MARKER);
             self.text_truncated = true;
@@ -1420,7 +1420,8 @@ fn bounded_json_value(value: &Value) -> Value {
 }
 
 fn bounded(text: &str, max: usize) -> String {
-    text[..text.floor_char_boundary(max)]
+    truncate_utf8_prefix(text, max)
+        .text
         .chars()
         .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\r' | '\t'))
         .collect()

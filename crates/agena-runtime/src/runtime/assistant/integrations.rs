@@ -2,6 +2,7 @@
 //! protocol decisions live here; providers implement the v1 service contract.
 use super::{AssistantRuntime, runtime_error};
 use agena_assistant::*;
+use agena_domain::text::{MarkerPlacement, truncate_utf8_prefix, truncate_utf8_with_marker};
 use chrono::Utc;
 use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
@@ -23,15 +24,41 @@ fn digest(value: &impl serde::Serialize) -> Result<String> {
         .map(|b| format!("{b:02x}"))
         .collect())
 }
-fn bounded(text: &str, bytes: usize) -> String {
-    let mut end = text.len().min(bytes);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    if end == text.len() {
-        text.into()
-    } else {
-        format!("{}\n[full result remains in Agena]", &text[..end])
+fn channel_reply_preview(text: &str) -> String {
+    truncate_utf8_with_marker(
+        text,
+        24_000,
+        "\n[full result remains in Agena]",
+        MarkerPlacement::AfterContent,
+    )
+    .text
+}
+
+fn apply_channel_receipt(delivery: &mut IntegrationDelivery, receipt: ChannelReceipt) {
+    delivery.remote_id = receipt
+        .remote_id
+        .map(|id| truncate_utf8_prefix(&id, 256).text.to_owned());
+    match receipt.disposition {
+        SendDisposition::Sent => {
+            delivery.state = "sent".into();
+            delivery.error = None;
+        }
+        SendDisposition::Rejected => {
+            delivery.state = "failed".into();
+            delivery.error = Some("adapter rejected delivery before acceptance".into());
+        }
+        SendDisposition::Retryable if delivery.attempts < 5 => {
+            delivery.state = "queued".into();
+            delivery.next_attempt_ms = Utc::now().timestamp_millis()
+                + i64::from(receipt.retry_after_seconds.unwrap_or(30).clamp(5, 86400)) * 1000;
+        }
+        _ => {
+            delivery.state = "uncertain".into();
+            delivery.error = Some(
+                "delivery outcome is uncertain; no automatic replay without provider idempotency"
+                    .into(),
+            );
+        }
     }
 }
 fn decode<T: serde::de::DeserializeOwned>(v: Value) -> Result<T> {
@@ -1047,7 +1074,7 @@ impl AssistantRuntime {
                     .await
                     .map_err(runtime_error)?;
                 let text = match text {
-                    Some(s) if !s.trim().is_empty() => bounded(&s, 24000),
+                    Some(s) if !s.trim().is_empty() => channel_reply_preview(&s),
                     _ => {
                         if phase == "succeeded" {
                             String::new()
@@ -1192,29 +1219,7 @@ impl AssistantRuntime {
             serde_json::from_value::<ChannelReceipt>(v)
                 .map_err(|e| agena_plugin_sdk::PluginError::internal_error(&e))
         }) {
-            Ok(receipt) => {
-                d.remote_id = receipt.remote_id.map(|s| bounded(&s, 256));
-                match receipt.disposition {
-                    SendDisposition::Sent => {
-                        d.state = "sent".into();
-                        d.error = None;
-                    }
-                    SendDisposition::Rejected => {
-                        d.state = "failed".into();
-                        d.error = Some("adapter rejected delivery before acceptance".into());
-                    }
-                    SendDisposition::Retryable if d.attempts < 5 => {
-                        d.state = "queued".into();
-                        d.next_attempt_ms = Utc::now().timestamp_millis()
-                            + i64::from(receipt.retry_after_seconds.unwrap_or(30).clamp(5, 86400))
-                                * 1000;
-                    }
-                    _ => {
-                        d.state = "uncertain".into();
-                        d.error=Some("delivery outcome is uncertain; no automatic replay without provider idempotency".into());
-                    }
-                }
-            }
+            Ok(receipt) => apply_channel_receipt(&mut d, receipt),
             Err(error) => {
                 tracing::warn!(delivery=%d.id,%error,"channel acknowledgement unavailable");
                 d.state = "uncertain".into();
@@ -1225,5 +1230,55 @@ impl AssistantRuntime {
             }
         }
         self.integrations.finish_delivery(d).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channel_receipt_stores_a_utf8_prefix_of_the_opaque_remote_id() {
+        let mut delivery = IntegrationDelivery {
+            id: "delivery".into(),
+            binding_id: Uuid::nil(),
+            text: "reply".into(),
+            state: "queued".into(),
+            attempts: 1,
+            next_attempt_ms: 0,
+            remote_id: None,
+            created_at_ms: 0,
+            error: None,
+            route: None,
+        };
+        let prefix = "r".repeat(255);
+        let exact = "é".repeat(128);
+        for (remote_id, expected) in [
+            (Some(format!("{prefix}é-remote-id")), Some(prefix.as_str())),
+            (Some(exact.clone()), Some(exact.as_str())),
+            (None, None),
+        ] {
+            apply_channel_receipt(
+                &mut delivery,
+                ChannelReceipt {
+                    disposition: SendDisposition::Sent,
+                    remote_id,
+                    retry_after_seconds: None,
+                },
+            );
+            assert_eq!(delivery.state, "sent");
+            assert_eq!(delivery.remote_id.as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn channel_reply_preview_keeps_the_user_facing_marker() {
+        let prefix = "r".repeat(24_000);
+        assert_eq!(channel_reply_preview(&prefix), prefix);
+        let oversized = format!("{prefix}é");
+        assert_eq!(
+            channel_reply_preview(&oversized),
+            format!("{prefix}\n[full result remains in Agena]")
+        );
     }
 }

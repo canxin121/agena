@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use agena_domain::{BlobId, ContentDocument, MAX_DOCUMENT_BLOCKS};
+use agena_domain::{
+    BlobId, ContentDocument, MAX_DOCUMENT_BLOCKS,
+    text::{json_escaped_len, json_escaped_prefix_end},
+};
 use agena_storage::kernel::{AssistantDocumentUpdate, EventCursor, PreparedBlob};
 use tokio::time::Instant;
 
@@ -387,10 +390,10 @@ fn append_block(
         }
         let overhead = if merges { 0 } else { 64 };
         let budget = available.saturating_sub(overhead);
-        let end = text_prefix(text, budget);
+        let end = json_escaped_prefix_end(text, budget);
         let truncated = end < text.len();
         text.truncate(end);
-        let added = encoded_text_len(text);
+        let added = json_escaped_len(text);
         if text.is_empty() && truncated {
             mark_truncated(document, approx_bytes);
             return (None, 1);
@@ -449,30 +452,4 @@ fn mark_truncated(document: &mut ContentDocument, approx_bytes: &mut usize) {
     };
     *approx_bytes += serde_json::to_vec(&block).map_or(64, |b| b.len() + 1);
     document.blocks.push(block);
-}
-
-fn encoded_text_len(text: &str) -> usize {
-    text.chars()
-        .map(|ch| match ch {
-            '"' | '\\' | '\n' | '\r' | '\t' | '\x08' | '\x0c' => 2,
-            '\0'..='\x1f' => 6,
-            _ => ch.len_utf8(),
-        })
-        .sum()
-}
-
-fn text_prefix(text: &str, bytes: usize) -> usize {
-    let mut remaining = bytes;
-    for (offset, ch) in text.char_indices() {
-        let escaped = match ch {
-            '"' | '\\' | '\n' | '\r' | '\t' | '\x08' | '\x0c' => 2,
-            '\0'..='\x1f' => 6,
-            _ => ch.len_utf8(),
-        };
-        let Some(next) = remaining.checked_sub(escaped) else {
-            return offset;
-        };
-        remaining = next;
-    }
-    text.len()
 }

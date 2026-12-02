@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use agena_domain::text::truncate_utf8_prefix;
 use agena_lsp::DiagnosticReport;
 use agena_lsp::lsp_types::{
     Diagnostic, DiagnosticSeverity, NumberOrString, Position, Range, SymbolKind, Uri,
@@ -116,14 +117,13 @@ pub struct LspDiagnosticResult {
 
 impl LspDiagnosticResult {
     pub(super) fn from_report(
-        executor: &ToolExecutor,
-        path: &Path,
+        file: String,
         report: DiagnosticReport,
         source: LspSource,
         budget: usize,
     ) -> Self {
         let mut result = Self {
-            file: executor.display_path(path),
+            file,
             state: report.state.into(),
             total_diagnostics: report.total,
             truncated: report.truncated,
@@ -134,10 +134,9 @@ impl LspDiagnosticResult {
         let mut remaining = budget;
         for diagnostic in report.diagnostics {
             let mut item = LspDiagnostic::from(diagnostic);
-            let message_limit = budget / 4;
-            if item.message.len() > message_limit {
-                item.message
-                    .truncate(item.message.floor_char_boundary(message_limit));
+            let message = truncate_utf8_prefix(&item.message, budget / 4);
+            if message.truncated {
+                item.message.truncate(message.retained_bytes);
                 result.truncated = true;
             }
             let label = format!(
@@ -196,7 +195,7 @@ pub(super) fn position_label(path: &str, position: Position) -> String {
 }
 
 pub(in crate::tool) fn preview(text: &str, bytes: usize) -> &str {
-    &text[..text.floor_char_boundary(bytes.min(text.len()))]
+    truncate_utf8_prefix(text, bytes).text
 }
 
 pub(super) fn take_budget(remaining: &mut usize, item: &impl Serialize) -> bool {
@@ -208,5 +207,54 @@ pub(super) fn take_budget(remaining: &mut usize, item: &impl Serialize) -> bool 
         true
     } else {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tool::human_view::BuiltinHumanRenderer;
+    use agena_domain::{RawOutput, ViewBlock};
+    use agena_tool::{RenderContext, ToolHumanRenderer};
+
+    #[test]
+    fn current_diagnostics_omitted_by_the_budget_are_not_reported_as_clean() {
+        let diagnostic = Diagnostic {
+            message: "界".repeat(100),
+            code: Some(NumberOrString::String("long-code".repeat(100))),
+            ..Diagnostic::default()
+        };
+        let result = LspDiagnosticResult::from_report(
+            "sample.rs".into(),
+            DiagnosticReport {
+                expected_version: 1,
+                reported_version: Some(1),
+                state: "current",
+                diagnostics: vec![diagnostic],
+                total: 1,
+                truncated: false,
+            },
+            LspSource::default(),
+            128,
+        );
+        assert!(result.entries.is_empty());
+        assert!(result.diagnostics.is_empty());
+        assert_eq!(result.total_diagnostics, 1);
+        assert!(result.truncated);
+
+        let raw = RawOutput {
+            payload: Some(serde_json::to_value(result).unwrap()),
+            ..Default::default()
+        };
+        let blocks = BuiltinHumanRenderer::new("lsp.diagnostics")
+            .render_human(&RenderContext::default(), &raw)
+            .unwrap();
+        let text = blocks
+            .iter()
+            .filter_map(ViewBlock::text_value)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("Diagnostics truncated. Showing 0 of 1."));
+        assert!(!text.contains("No diagnostics"));
     }
 }

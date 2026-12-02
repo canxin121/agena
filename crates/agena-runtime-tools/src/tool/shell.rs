@@ -6,13 +6,17 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::pin::Pin;
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, LazyLock};
+use std::task::{Context, Poll, ready};
 use std::time::{Duration, Instant};
 
+use agena_domain::text::Utf8StreamDecoder;
 use agena_process::ManagedChild;
+use agena_process::bounded_io::read_stream_head_tail;
 use agena_tool::{ShellError, ShellOutput, ShellRequest};
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, ReadBuf};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
@@ -21,41 +25,50 @@ use super::ToolError;
 const MAX_CAPTURE_BYTES_PER_STREAM: usize = 1024 * 1024;
 const MAX_CONCURRENT_SHELL_WORKERS: usize = 16;
 
-/// Decode arbitrary pipe segments without corrupting a character split across
-/// reads. Only an incomplete final code point is retained (at most 3 bytes).
-pub(crate) fn decode_output(pending: &mut Vec<u8>, bytes: &[u8], eof: bool) -> String {
-    pending.extend_from_slice(bytes);
-    let mut text = String::new();
-    let mut consumed = 0;
-    while consumed < pending.len() {
-        match std::str::from_utf8(&pending[consumed..]) {
-            Ok(valid) => {
-                text.push_str(valid);
-                consumed = pending.len();
-            }
-            Err(error) => {
-                let valid = error.valid_up_to();
-                text.push_str(
-                    std::str::from_utf8(&pending[consumed..consumed + valid])
-                        .expect("validated UTF-8 prefix"),
-                );
-                consumed += valid;
-                if let Some(invalid) = error.error_len() {
-                    text.push('\u{fffd}');
-                    consumed += invalid;
-                } else {
-                    if eof {
-                        text.push_str(&String::from_utf8_lossy(&pending[consumed..]));
-                        consumed = pending.len();
-                    }
-                    break;
-                }
-            }
+pub(crate) struct ForegroundShellOutput {
+    pub(crate) output: ShellOutput,
+    stdout: CaptureStats,
+    stderr: CaptureStats,
+}
+
+#[derive(Default)]
+struct CaptureStats {
+    observed_bytes: usize,
+    truncated: bool,
+}
+
+#[derive(Default)]
+struct CapturedStream {
+    text: String,
+    stats: CaptureStats,
+}
+
+impl ForegroundShellOutput {
+    pub(crate) fn preview(&self, text: &str, max_output_bytes: Option<u32>) -> (String, bool) {
+        let observed_bytes = (self.stdout.truncated || self.stderr.truncated).then(|| {
+            self.stdout
+                .observed_bytes
+                .saturating_add(self.stderr.observed_bytes)
+        });
+        agena_tool::shell::truncate_shell_output_with_observed_bytes(
+            text,
+            crate::process_output::text_budget(max_output_bytes, false),
+            observed_bytes,
+        )
+    }
+
+    pub(crate) fn record_capture_metadata(&self, view: &mut super::ToolExecutionView) {
+        for (stream, stats) in [("stdout", &self.stdout), ("stderr", &self.stderr)] {
+            view.metadata.insert(
+                format!("{stream}_observed_bytes"),
+                stats.observed_bytes.to_string(),
+            );
+            view.metadata.insert(
+                format!("{stream}_capture_truncated"),
+                stats.truncated.to_string(),
+            );
         }
     }
-    // Retain only an incomplete trailing code point, shifting the buffer once.
-    pending.drain(..consumed);
-    text
 }
 
 static SHELL_WORKERS: LazyLock<Arc<tokio::sync::Semaphore>> =
@@ -75,13 +88,12 @@ pub(crate) async fn acquire_worker_permit() -> Result<tokio::sync::OwnedSemaphor
 }
 
 /// Run a foreground command and, when `live` is attached, report every chunk it
-/// produces while it is still running. The returned [`ShellOutput`] stays the
-/// single source of truth for the terminal result.
+/// produces while it is still running. Capture facts travel with the result.
 pub(crate) async fn execute_with_sink(
     request: &ShellRequest,
     cancellation: Option<&CancellationToken>,
     live: Option<crate::tool::ToolOutputStreams>,
-) -> Result<ShellOutput, ShellError> {
+) -> Result<ForegroundShellOutput, ShellError> {
     validate(request).await?;
 
     let env = sanitize_env(&request.env);
@@ -196,6 +208,14 @@ pub(crate) async fn execute_with_sink(
         WaitOutcome::Cancelled => unreachable!("cancelled outcome returned above"),
     };
     let exit_code = status_to_code(status);
+    let CapturedStream {
+        text: stdout,
+        stats: stdout_stats,
+    } = stdout;
+    let CapturedStream {
+        text: stderr,
+        stats: stderr_stats,
+    } = stderr;
     let aggregated_output = match (stdout.is_empty(), stderr.is_empty()) {
         (true, true) => String::new(),
         (false, true) => stdout.clone(),
@@ -203,13 +223,17 @@ pub(crate) async fn execute_with_sink(
         (false, false) => format!("{stdout}\n{stderr}"),
     };
 
-    Ok(ShellOutput {
-        exit_code,
-        stdout,
-        stderr,
-        aggregated_output,
-        duration,
-        timed_out,
+    Ok(ForegroundShellOutput {
+        output: ShellOutput {
+            exit_code,
+            stdout,
+            stderr,
+            aggregated_output,
+            duration,
+            timed_out,
+        },
+        stdout: stdout_stats,
+        stderr: stderr_stats,
     })
 }
 
@@ -301,77 +325,83 @@ fn spawn_drain_channel<R>(
     reader: R,
     live: Option<crate::tool::ToolOutputStreams>,
     stream: agena_domain::CommandOutputStream,
-) -> tokio::task::JoinHandle<io::Result<String>>
+) -> tokio::task::JoinHandle<io::Result<CapturedStream>>
 where
     R: AsyncRead + Unpin + Send + 'static,
 {
     tokio::spawn(async move {
-        let mut reader = reader;
-        let half = MAX_CAPTURE_BYTES_PER_STREAM / 2;
-        let mut captured_output = Vec::new();
-        let mut captured_tail = std::collections::VecDeque::<u8>::new();
-        let mut captured_bytes = 0usize;
-        let mut pending_utf8 = Vec::new();
-        let mut chunk = [0_u8; 8 * 1024];
-        loop {
-            let read = match reader.read(&mut chunk).await {
-                Ok(read) => read,
-                Err(error) => {
-                    if let Some(live) = &live {
-                        live.record_loss(
-                            agena_domain::ContentKind::Log,
-                            0,
-                            &format!("output pipe read failed: {error}"),
-                        );
-                    }
-                    return Err(error);
-                }
-            };
-            if read == 0 {
-                break;
+        let capture = match live {
+            Some(live) => {
+                let reader = LiveOutputReader {
+                    reader,
+                    live,
+                    stream,
+                    decoder: Utf8StreamDecoder::new(),
+                };
+                read_stream_head_tail(reader, MAX_CAPTURE_BYTES_PER_STREAM).await?
             }
-            captured_bytes = captured_bytes.saturating_add(read);
-            let head_bytes = half.saturating_sub(captured_output.len()).min(read);
-            captured_output.extend_from_slice(&chunk[..head_bytes]);
-            captured_tail.extend(&chunk[head_bytes..read]);
-            if captured_tail.len() > half {
-                captured_tail.drain(..captured_tail.len() - half);
-            }
-            if let Some(live) = live.as_ref() {
-                // Display keeps advancing even after the stored result hits
-                // its cap; stdout/stderr still drain independently.
-                let text = decode_output(&mut pending_utf8, &chunk[..read], false);
-                let bytes = text.len();
-                if !text.is_empty()
-                    && let Err(error) = live.try_log(stream.clone(), &text)
-                {
-                    live.record_loss(agena_domain::ContentKind::Log, bytes, &error.to_string());
-                }
-            }
-        }
-        if let Some(live) = live.as_ref() {
-            let text = decode_output(&mut pending_utf8, &[], true);
-            let bytes = text.len();
-            if !text.is_empty()
-                && let Err(error) = live.try_log(stream.clone(), &text)
-            {
-                live.record_loss(agena_domain::ContentKind::Log, bytes, &error.to_string());
-            }
-        }
-        if captured_bytes > MAX_CAPTURE_BYTES_PER_STREAM {
-            captured_output.extend_from_slice(
-                b"\n[output truncated: retained beginning and end within 1 MiB]\n",
-            );
-        }
-        captured_output.extend(captured_tail);
-        Ok(String::from_utf8_lossy(&captured_output).into_owned())
+            None => read_stream_head_tail(reader, MAX_CAPTURE_BYTES_PER_STREAM).await?,
+        };
+        let stats = CaptureStats {
+            observed_bytes: capture.observed_bytes,
+            truncated: capture.truncated,
+        };
+        let text = capture.into_utf8_lossy_with_marker(
+            "\n[output truncated: retained beginning and end within 1 MiB]\n",
+        );
+        Ok(CapturedStream { text, stats })
     })
 }
 
+/// Tee new bytes to the live output before the bounded capture discards them.
+struct LiveOutputReader<R> {
+    reader: R,
+    live: crate::tool::ToolOutputStreams,
+    stream: agena_domain::CommandOutputStream,
+    decoder: Utf8StreamDecoder,
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for LiveOutputReader<R> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let start = buffer.filled().len();
+        let has_capacity = buffer.remaining() != 0;
+        let result = ready!(Pin::new(&mut this.reader).poll_read(cx, buffer));
+        if let Err(error) = &result {
+            this.live.record_loss(
+                agena_domain::ContentKind::Log,
+                0,
+                &format!("output pipe read failed: {error}"),
+            );
+        } else if has_capacity {
+            let bytes = &buffer.filled()[start..];
+            let text = if bytes.is_empty() {
+                this.decoder.finish()
+            } else {
+                this.decoder.push(bytes)
+            };
+            if !text.is_empty()
+                && let Err(error) = this.live.try_log(this.stream.clone(), &text)
+            {
+                this.live.record_loss(
+                    agena_domain::ContentKind::Log,
+                    text.len(),
+                    &error.to_string(),
+                );
+            }
+        }
+        Poll::Ready(result)
+    }
+}
+
 async fn collect_drains(
-    mut stdout_handle: Option<tokio::task::JoinHandle<io::Result<String>>>,
-    mut stderr_handle: Option<tokio::task::JoinHandle<io::Result<String>>>,
-) -> Result<(String, String), ShellError> {
+    mut stdout_handle: Option<tokio::task::JoinHandle<io::Result<CapturedStream>>>,
+    mut stderr_handle: Option<tokio::task::JoinHandle<io::Result<CapturedStream>>>,
+) -> Result<(CapturedStream, CapturedStream), ShellError> {
     let stdout_abort = stdout_handle
         .as_ref()
         .map(tokio::task::JoinHandle::abort_handle);
@@ -382,13 +412,13 @@ async fn collect_drains(
         let stdout = async {
             match stdout_handle.as_mut() {
                 Some(handle) => handle.await,
-                None => Ok(Ok(String::new())),
+                None => Ok(Ok(CapturedStream::default())),
             }
         };
         let stderr = async {
             match stderr_handle.as_mut() {
                 Some(handle) => handle.await,
-                None => Ok(Ok(String::new())),
+                None => Ok(Ok(CapturedStream::default())),
             }
         };
         tokio::join!(stdout, stderr)
@@ -474,6 +504,63 @@ async fn collect_drains(
                 io::ErrorKind::TimedOut,
                 diagnostic,
             )))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agena_domain::CommandOutputStream;
+
+    #[tokio::test]
+    async fn capture_and_preview_preserve_utf8_and_the_observed_byte_count() {
+        let half = MAX_CAPTURE_BYTES_PER_STREAM / 2;
+        let input = format!(
+            "{}🙂{}界{}",
+            "a".repeat(half - 1),
+            "b".repeat(20_000),
+            "z".repeat(half - 1)
+        );
+        let expected_bytes = input.len();
+        let captured = spawn_drain_channel(
+            std::io::Cursor::new(input.into_bytes()),
+            None,
+            CommandOutputStream::Stdout,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(captured.stats.observed_bytes, expected_bytes);
+        assert!(captured.stats.truncated);
+        assert!(!captured.text.contains(char::REPLACEMENT_CHARACTER));
+        assert!(captured.text.starts_with('a') && captured.text.ends_with('z'));
+
+        let execution = ForegroundShellOutput {
+            output: ShellOutput {
+                exit_code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+                aggregated_output: captured.text,
+                duration: Duration::ZERO,
+                timed_out: false,
+            },
+            stdout: captured.stats,
+            stderr: CaptureStats {
+                observed_bytes: 12,
+                truncated: false,
+            },
+        };
+        let notice = format!(
+            "Observed {} bytes across stdout and stderr",
+            expected_bytes + 12
+        );
+        for text in [&execution.output.aggregated_output, "Shortened by a hook"] {
+            let (preview, truncated) = execution.preview(text, Some(1024));
+            assert!(truncated);
+            assert!(preview.contains(&notice));
+            assert!(agena_domain::text::json_escaped_len(&preview) <= 768);
+            assert!(!preview.contains(char::REPLACEMENT_CHARACTER));
         }
     }
 }

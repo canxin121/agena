@@ -1,6 +1,7 @@
 //! Bounded voice turns over the vendor WebSocket APIs. Inputs are explicit
 //! files/text; this does not open microphones or execute returned tool calls.
 use super::*;
+use agena_domain::text::{MarkerPlacement, truncate_utf8_with_marker};
 use futures_util::{SinkExt, StreamExt};
 use tokio::time::{Instant, timeout_at};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
@@ -204,6 +205,16 @@ pub async fn invoke(service: Service<'_>, input: RealtimeInput) -> Result<ToolIn
             .await?,
         );
     }
+    let mut payload = json!({
+        "provider": service.provider, "provider_id": service.connection.provider_id,
+        "model": model, "completed": complete, "execution_location": "vendor_cloud",
+        "local_workspace_automatically_available": false, "input_submitted": submitted,
+        "warnings": warnings, "events": events, "local_actions_executed": false,
+        "safe_to_reexecute_automatically": false
+    });
+    if !transcripts.is_empty() {
+        payload["transcript"] = json!(&transcripts);
+    }
     Ok(ToolInvokeOutput::from_parts(
         "Realtime voice",
         if complete {
@@ -212,11 +223,7 @@ pub async fn invoke(service: Service<'_>, input: RealtimeInput) -> Result<ToolIn
             "Voice turn incomplete"
         },
         transcripts,
-        Some(
-            json!({"provider":service.provider,"provider_id":service.connection.provider_id,"model":model,"completed":complete,
-            "execution_location":"vendor_cloud","local_workspace_automatically_available":false,
-            "input_submitted":submitted,"warnings":warnings,"events":events,"local_actions_executed":false,"safe_to_reexecute_automatically":false}),
-        ),
+        Some(payload),
         official_service::resource_usage(
             &service.connection,
             service.provider,
@@ -462,10 +469,10 @@ pub async fn execute_worker(mut value: Value) -> Result<Value> {
         };
         let mut event: Value = serde_json::from_slice(&bytes)
             .map_err(|_| PluginError::internal("invalid voice event JSON"))?;
-        if event.get("error").is_some() {
+        if let Some(error) = event.get("error") {
             return Err(PluginError::internal(format!(
                 "provider voice error: {}",
-                official_service::truncate_text(&event["error"].to_string(), 2048)
+                realtime_error_detail(error, &input.headers)
             )));
         }
         let kind = event["type"].as_str().unwrap_or("").to_owned();
@@ -546,7 +553,7 @@ pub async fn execute_worker(mut value: Value) -> Result<Value> {
             ) && let Some(delta) = event.get("delta").and_then(Value::as_str)
             {
                 append_pcm(&mut pcm, delta)?;
-                event["delta"] = json!("[saved as attachment]");
+                event["delta"] = json!("[binary payload omitted]");
             }
             if matches!(
                 kind.as_str(),
@@ -578,8 +585,11 @@ pub async fn execute_worker(mut value: Value) -> Result<Value> {
             usage_response = event.clone();
         }
         let ended = matches!(kind.as_str(), "response.done" | "response.completed");
-        let mut redacted = Vec::new();
-        collect_binary(&mut event, &mut redacted, 0);
+        let mut binary_fields = Vec::new();
+        collect_binary(&mut event, &mut binary_fields);
+        for (_, field) in binary_fields {
+            *field = "[binary payload omitted]".into();
+        }
         event_bytes = event_bytes.saturating_add(event.to_string().len());
         if events.len() < 256 && event_bytes <= 128 * 1024 {
             events.push(event);
@@ -602,6 +612,29 @@ pub async fn execute_worker(mut value: Value) -> Result<Value> {
         warnings: warnings.into_iter().map(str::to_owned).collect(),
     })
     .map_err(|error| PluginError::internal_error(&error))
+}
+
+fn realtime_error_detail(error: &Value, headers: &[(String, Vec<u8>)]) -> String {
+    let message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .or_else(|| error.as_str());
+    let headers: Option<Vec<_>> = headers
+        .iter()
+        .map(|(key, value)| Some((key.as_str(), std::str::from_utf8(value).ok()?)))
+        .collect();
+    let detail = message
+        .zip(headers)
+        .map(|(message, headers)| official_service::provider_error_text(message, headers))
+        .filter(|message| !message.is_empty())
+        .unwrap_or_else(|| "The provider did not return a safe error message.".into());
+    truncate_utf8_with_marker(
+        &detail,
+        2048,
+        "\n…[truncated]",
+        MarkerPlacement::InsideBudget,
+    )
+    .text
 }
 
 fn append_pcm(output: &mut Vec<u8>, data: &str) -> Result<()> {
@@ -651,6 +684,29 @@ where
 #[cfg(test)]
 mod worker_tests {
     use super::*;
+
+    #[test]
+    fn realtime_error_uses_only_sanitized_message_before_byte_clipping() {
+        let secret = "opaque-private-voice-token";
+        let error = json!({
+            "message": format!("{} {secret} {}", "x".repeat(2022), "界".repeat(100)),
+            "details": {"authorization": "nested-credential-canary"},
+        });
+        let headers = [(
+            "Authorization".into(),
+            format!("Bearer {secret}").into_bytes(),
+        )];
+        let detail = realtime_error_detail(&error, &headers);
+        assert!(detail.len() <= 2048);
+        assert!(detail.ends_with("…[truncated]"));
+        assert!(detail.contains("[redacted]"));
+        assert!(!detail.contains("opaque-private"));
+        assert!(!detail.contains("nested-credential-canary"));
+        assert_eq!(
+            realtime_error_detail(&json!({"details":error}), &headers),
+            "The provider did not return a safe error message."
+        );
+    }
 
     #[tokio::test]
     async fn realtime_worker_rejects_unpinned_target_before_connecting() {

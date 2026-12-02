@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use agena_domain::{UsageStats, format_usage_count};
+use agena_domain::{UsageStats, format_usage_count, text::truncate_scalars_prefix};
 
 use super::{AppError, DateTime, UsageArgs, UsageStatsQuery, Utc};
 
@@ -102,14 +102,13 @@ pub(super) fn render_usage_text(stats: &UsageStats, custom_range: bool) -> Strin
 
 pub(super) fn title_from_prompt(prompt: &str) -> String {
     let title = prompt.trim().replace('\n', " ");
-    let mut chars = title.chars();
-    let truncated = chars.by_ref().take(80).collect::<String>();
-    if truncated.is_empty() {
+    let prefix = truncate_scalars_prefix(&title, 80);
+    if prefix.text.is_empty() {
         "exec".to_owned()
-    } else if chars.next().is_some() {
-        format!("{truncated}…")
+    } else if prefix.truncated {
+        format!("{}…", prefix.text)
     } else {
-        truncated
+        title
     }
 }
 

@@ -1288,11 +1288,23 @@ mod tool_input_projection_tests {
         let details =
             agena_api::live::project_tool_call_content(&part.content, &[ToolDetailSection::Input]);
         assert_eq!(&details["input"], input);
+        assert_eq!(details["tool_api_call"], part.content["tool_api_call"]);
         let presentation = agena_api::live::project_tool_call_content(
             &part.content,
             &[ToolDetailSection::Presentation],
         );
         assert!(presentation.get("input").is_none());
+        let deferred_call: agena_domain::ToolApiCall =
+            serde_json::from_value(presentation["tool_api_call"].clone()).unwrap();
+        assert_eq!(deferred_call.function, agena_domain::ToolApiFunction::Call);
+        assert_eq!(
+            deferred_call
+                .arguments
+                .get("tool")
+                .and_then(|v| v.as_text()),
+            Some("shell.exec")
+        );
+        assert!(deferred_call.arguments.get("input").is_none());
         assert_eq!(presentation["resources"], part.content["resources"]);
         content
     }

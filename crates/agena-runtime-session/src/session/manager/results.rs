@@ -2,7 +2,10 @@
 //! references. Preparing this value never invokes the external effect again.
 use super::*;
 use crate::session::kernel::media::{MediaBinding, uri};
-use agena_domain::{AttachmentSource, ContentField, ContentFormat, ContentKind, ContentRef};
+use agena_domain::{
+    AttachmentSource, ContentField, ContentFormat, ContentKind, ContentRef,
+    text::truncate_utf8_prefix,
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -264,9 +267,7 @@ impl SessionManager {
                     },
                     format: ContentFormat::Json,
                 });
-                raw.payload = payload
-                    .get(crate::tool::POST_EDIT_VALIDATION)
-                    .map(|report| json!({crate::tool::POST_EDIT_VALIDATION: report}));
+                raw.payload = spilled_inline_payload(payload, &invocation.name);
             }
         }
         let value = json!({"raw_output":raw,"title":execution.view.title,"summary":execution.view.summary,"metadata":execution.view.metadata,"invocation":invocation});
@@ -285,6 +286,36 @@ impl SessionManager {
     ) -> Result<PreparedBlob, AppError> {
         prepare_immutable_blob(&self.kernel().sessions, command, session, bytes).await
     }
+}
+
+pub(super) fn is_shell_exec(name: &str) -> bool {
+    matches!(name, "agena.shell.exec" | "shell.exec")
+}
+
+fn spilled_inline_payload(payload: &Value, tool_name: &str) -> Option<Value> {
+    let mut inline = serde_json::Map::new();
+    if let Some(report) = payload.get(crate::tool::POST_EDIT_VALIDATION) {
+        inline.insert(crate::tool::POST_EDIT_VALIDATION.to_owned(), report.clone());
+    }
+    if is_shell_exec(tool_name) {
+        // These facts let verification evaluate the completed command without
+        // reading the full output. Keep their original payload paths.
+        for field in ["exit_code", "status", "output_resource"] {
+            if let Some(value) = payload.get(field) {
+                inline.insert(field.to_owned(), value.clone());
+            }
+        }
+        let mut metadata = serde_json::Map::new();
+        for field in ["workdir", "final_command"] {
+            if let Some(value) = payload["metadata"].get(field) {
+                metadata.insert(field.to_owned(), value.clone());
+            }
+        }
+        if !metadata.is_empty() {
+            inline.insert("metadata".to_owned(), Value::Object(metadata));
+        }
+    }
+    (!inline.is_empty()).then_some(Value::Object(inline))
 }
 
 pub(super) async fn prepare_immutable_blob(
@@ -328,18 +359,15 @@ pub(super) async fn append_text_chunks(
 ) -> agena_storage::kernel::Result<()> {
     let mut start = 0;
     while start < text.len() {
-        let mut end = (start + 64 * 1024).min(text.len());
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
+        let chunk = truncate_utf8_prefix(&text[start..], 64 * 1024).text;
         loop {
-            match source.append(&text[start..end]).await {
+            match source.append(chunk).await {
                 Ok(_) => break,
                 Err(KernelError::Busy) => tokio::time::sleep(Duration::from_millis(10)).await,
                 Err(error) => return Err(error),
             }
         }
-        start = end;
+        start += chunk.len();
     }
     Ok(())
 }
@@ -366,4 +394,41 @@ fn bounded_json(value: &impl serde::Serialize, limit: usize) -> Result<Vec<u8>, 
     };
     serde_json::to_writer(&mut writer, value)?;
     Ok(writer.bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spilled_shell_output_keeps_verification_facts_at_their_original_paths() {
+        let output_resource = ContentRef {
+            resource_id: agena_domain::ContentId::new(),
+            kind: ContentKind::Log,
+        };
+        let payload = json!({
+            "output": "x".repeat(64 * 1024),
+            "exit_code": 23,
+            "status": "exited",
+            "output_resource": output_resource,
+            "metadata": {"workdir":"/workspace/checkout","final_command":"test-command", "shell":"bash"},
+            crate::tool::POST_EDIT_VALIDATION: {"ok":true},
+        });
+        assert!(serde_json::to_vec(&payload).unwrap().len() > 64 * 1024);
+        let inline = spilled_inline_payload(&payload, "agena.shell.exec").unwrap();
+        assert_eq!(
+            inline,
+            json!({
+                "exit_code": 23,
+                "status": "exited",
+                "output_resource": output_resource,
+                "metadata": {"workdir":"/workspace/checkout","final_command":"test-command"},
+                crate::tool::POST_EDIT_VALIDATION: {"ok":true},
+            })
+        );
+        assert_eq!(
+            spilled_inline_payload(&payload, "other.tool"),
+            Some(json!({crate::tool::POST_EDIT_VALIDATION: {"ok":true}}))
+        );
+    }
 }

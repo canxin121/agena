@@ -3206,13 +3206,8 @@ export default {
     },
     tui: {
       interfaceDescription: 'TUI क्लाइंट के लिए भाषा, रंग, ग्राफ़िक्स और प्लगइन थीम की सेटिंग्स।',
-      runtimeDescription: 'तृतीय-पक्ष CLI संगतता और सत्र संक्षेपण की सेटिंग्स, जिन्हें TUI रनटाइम भी इस्तेमाल करता है।',
+      runtimeDescription: 'सत्र संक्षेपण की सेटिंग्स, जिन्हें TUI भी इस्तेमाल करता है।',
       diagnosticsDescription: 'TUI सेटिंग्स स्टूडियो में उपलब्ध ट्रेसिंग और रनटाइम निदान सेटिंग्स।',
-      clientVersionsTitle: 'तृतीय-पक्ष CLI संगतता',
-      clientVersionsDescription:
-        'ये संस्करण केवल ChatGPT Codex में साइन इन करने या संगतता प्रोफ़ाइल वाले एडाप्टर के लिए इस्तेमाल होते हैं।',
-      refreshing: 'रीफ़्रेश हो रहा है…',
-      refreshFromNpm: 'npm से रीफ़्रेश करें',
       compactionTitle: 'सेशन संक्षेपण',
       compactionDescription: 'स्वचालित संदर्भ संक्षेपण और उसके पहले सुरक्षित रखे जाने वाले टोकन नियंत्रित करें।',
       effectiveReadOnly:
@@ -3226,13 +3221,6 @@ export default {
         graphicsDescription: 'टर्मिनल में ग्राफ़िकल रेंडरिंग चालू या बंद करें।',
         theme: 'थीम',
         themeDescription: 'TUI थीम का नाम या पहचानकर्ता।',
-        codexVersion: 'Codex CLI संस्करण',
-        codexVersionDescription:
-          'ChatGPT Codex साइन-इन और Codex CLI संगतता प्रोफ़ाइल के लिए इस्तेमाल होने वाला संस्करण।',
-        claudeVersion: 'Claude Code संस्करण',
-        claudeVersionDescription: 'Claude Code संगतता प्रोफ़ाइल के लिए इस्तेमाल होने वाला संस्करण।',
-        geminiVersion: 'Gemini CLI संस्करण',
-        geminiVersionDescription: 'Gemini CLI संगतता प्रोफ़ाइल के लिए इस्तेमाल होने वाला संस्करण।',
         autoCompaction: 'स्वचालित संक्षेपण',
         autoCompactionDescription: 'संदर्भ बजट की आवश्यकता होने पर सेशन का अपने आप संक्षेपण करें।',
         reservedTokens: 'सुरक्षित टोकन',

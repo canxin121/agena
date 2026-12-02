@@ -52,7 +52,6 @@ const technicalTemplateLiterals = new Set([
   'Top P',
   'agena:tools',
   'git push *',
-  'npm version or semver',
   'openai',
   'shell or agena.web.fetch',
 ])
@@ -71,7 +70,6 @@ const technicalScriptLiterals = new Set([
   'providers',
   'permission',
   'plugins',
-  'runtime.providers.client_versions',
   'session.compaction',
   'ui',
   'tracing',
@@ -328,6 +326,7 @@ const sameAsEnglishAllowlist = new Set([
   'SAP AI Core',
   'Source',
   'Unicode',
+  'User-Agent',
   'WebAssembly',
   'global',
   'owner/repository@v0.1.0',

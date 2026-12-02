@@ -28,7 +28,7 @@ const COMMON_PATHS = computed(() => [
   {
     value: 'providers',
     label: 'providers',
-    description: st('Provider configuration, authentication, model routes, and adapter client identities.'),
+    description: st('Provider configuration, authentication, model routes, and adapter User-Agent settings.'),
   },
   {
     value: 'permission',
@@ -39,11 +39,6 @@ const COMMON_PATHS = computed(() => [
     value: 'plugins',
     label: 'plugins',
     description: st('Plugin host policy and configured plugin records.'),
-  },
-  {
-    value: 'runtime.providers.client_versions',
-    label: 'runtime.providers.client_versions',
-    description: st('Third-party CLI compatibility'),
   },
   {
     value: 'session.compaction',

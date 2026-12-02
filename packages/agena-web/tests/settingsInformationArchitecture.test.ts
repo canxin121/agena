@@ -108,12 +108,6 @@ describe('task-based settings navigation', () => {
     ['auxiliary model', 'models-providers', 'default-models', undefined],
     ['api key', 'models-providers', 'default-models', '#settings-providers'],
     ['User-Agent', 'models-providers', 'default-models', '#settings-providers'],
-    ['client versions', 'models-providers', 'default-models', '#settings-client-versions'],
-    ['compatibility versions', 'models-providers', 'default-models', '#settings-client-versions'],
-    ['client identity', 'models-providers', 'default-models', '#settings-client-versions'],
-    ['客户端身份', 'models-providers', 'default-models', '#settings-client-versions'],
-    ['third-party CLI compatibility', 'models-providers', 'default-models', '#settings-client-versions'],
-    ['第三方 CLI 兼容版本', 'models-providers', 'default-models', '#settings-client-versions'],
     ['pricing', 'model-catalog', 'model-catalog', undefined],
     ['指令', 'agent-profiles', 'agent-profiles', undefined],
     ['compaction', 'session-behavior', 'session-behavior', undefined],
@@ -128,6 +122,23 @@ describe('task-based settings navigation', () => {
     const rows = groups.flatMap((group) => group.items)
     const aiRows = rows.filter((row) => row.key.startsWith('ai-session/') && row.view)
     expect(aiRows.map((row) => [row.key, row.view, row.hash])).toEqual([[`ai-session/${taskId}`, view, hash]])
+  })
+
+  test.each([
+    'client versions',
+    'compatibility versions',
+    'client identity',
+    '客户端身份',
+    'third-party CLI compatibility',
+    '第三方 CLI 兼容版本',
+  ])('searching for %s no longer opens provider settings', (query) => {
+    const groups = buildSettingsSidebarGroups({
+      query,
+      tabs: categories,
+      activeTab: 'interface',
+      activeView: 'web-appearance',
+    })
+    expect(groups.flatMap((group) => group.items).some((row) => row.section === 'models-providers')).toBe(false)
   })
 
   test('Hook searches find the plugin settings workbench', () => {

@@ -12,11 +12,11 @@ const SETTINGS_SUBPAGE_SOURCES: Record<SettingsTab, readonly SettingsSubpageSour
   'models-providers': [
     {
       id: 'default-models',
-      aliases: ['provider-studio', 'model-settings', 'defaults', 'approval-model', 'client-versions'],
+      aliases: ['provider-studio', 'model-settings', 'defaults', 'approval-model'],
       label: () => st('Models & providers'),
       description: () =>
         st(
-          'Choose default, approval, and auxiliary models, configure provider authentication and client identities, and manage third-party CLI compatibility.',
+          'Choose default, approval, and auxiliary models, and configure provider authentication and adapter User-Agents.',
         ),
       keywords: [
         'default model',
@@ -32,17 +32,7 @@ const SETTINGS_SUBPAGE_SOURCES: Record<SettingsTab, readonly SettingsSubpageSour
         'oauth',
         'api key',
         'adapter',
-        'client',
-        'client identity',
         'User-Agent',
-        'compatibility versions',
-        'third-party CLI compatibility',
-        'runtime.providers.client_versions',
-        'version',
-        'codex',
-        'claude',
-        'gemini',
-        'npm',
         '默认模型',
         '审批模型',
         '辅助模型',
@@ -52,10 +42,6 @@ const SETTINGS_SUBPAGE_SOURCES: Record<SettingsTab, readonly SettingsSubpageSour
         '服务商',
         '认证',
         '适配器',
-        '兼容性',
-        '客户端版本',
-        '客户端身份',
-        '第三方 CLI 兼容版本',
       ],
     },
     {

@@ -1430,15 +1430,9 @@ export default {
     },
     tui: {
       interfaceDescription: 'Ajustes de idioma, color, gráficos y temas de complementos para clientes TUI.',
-      runtimeDescription:
-        'Ajustes de compatibilidad con CLI de terceros y de compactación de sesiones que se comparten con el entorno de ejecución de la TUI.',
+      runtimeDescription: 'Ajustes de compactación de sesiones que se comparten con la TUI.',
       diagnosticsDescription:
         'Ajustes de trazas y diagnóstico del runtime disponibles en el estudio de configuración TUI.',
-      clientVersionsTitle: 'Compatibilidad con CLI de terceros',
-      clientVersionsDescription:
-        'Estas versiones solo se usan para iniciar sesión en ChatGPT Codex o en adaptadores configurados con un perfil de compatibilidad.',
-      refreshing: 'Actualizando…',
-      refreshFromNpm: 'Actualizar desde npm',
       compactionTitle: 'Compactación de sesión',
       compactionDescription:
         'Controla la compactación automática del contexto y la reserva de tokens previa a la compactación.',
@@ -1453,13 +1447,6 @@ export default {
         graphicsDescription: 'Activa o desactiva la representación gráfica en el terminal.',
         theme: 'Tema',
         themeDescription: 'Nombre o identificador del tema de la TUI.',
-        codexVersion: 'Versión de Codex CLI',
-        codexVersionDescription:
-          'Versión utilizada al iniciar sesión en ChatGPT Codex y en el perfil de compatibilidad con Codex CLI.',
-        claudeVersion: 'Versión de Claude Code',
-        claudeVersionDescription: 'Versión utilizada en el perfil de compatibilidad con Claude Code.',
-        geminiVersion: 'Versión de Gemini CLI',
-        geminiVersionDescription: 'Versión utilizada en el perfil de compatibilidad con Gemini CLI.',
         autoCompaction: 'Compactación automática',
         autoCompactionDescription: 'Compacta la sesión automáticamente cuando lo requiera el límite de contexto.',
         reservedTokens: 'Tokens reservados',

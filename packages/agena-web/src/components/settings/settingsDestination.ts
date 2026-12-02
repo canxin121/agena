@@ -25,15 +25,12 @@ export function movedSettingsPage(
   if (section === 'runtime-session' && hash === PROMPT_LIBRARY_HASH) {
     return { section: 'runtime-session', view: 'prompt-library' }
   }
-  if (section === 'runtime-session' && id === 'client-versions') {
-    return { section: 'models-providers', view: 'default-models' }
-  }
   if (section === 'runtime-session' && id === 'session-behavior' && isAgentProfileDefaultsHash(hash)) {
     return { section: 'runtime-session', view: 'agent-profiles' }
   }
   if (
     section === 'models-providers' &&
-    ['model-settings', 'defaults', 'approval-model', 'provider-studio', 'client-versions'].includes(id)
+    ['model-settings', 'defaults', 'approval-model', 'provider-studio'].includes(id)
   ) {
     return { section: 'models-providers', view: 'default-models' }
   }

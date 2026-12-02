@@ -110,16 +110,12 @@ test('consolidated pages absorb legacy subpages and redirect cleanly without sec
   const pages = buildSettingsSubpages('models-providers')
   expect(pages.map((page) => page.id)).toEqual(['default-models', 'model-catalog'])
   expect(SETTINGS_DEFAULT_SUBPAGE['models-providers']).toBe('default-models')
-  for (const view of ['model-settings', 'defaults', 'approval-model', 'provider-studio', 'client-versions']) {
+  for (const view of ['model-settings', 'defaults', 'approval-model', 'provider-studio']) {
     expect(movedSettingsPage('models-providers', view)).toEqual({
       section: 'models-providers',
       view: 'default-models',
     })
   }
-  expect(movedSettingsPage('runtime-session', 'client-versions')).toEqual({
-    section: 'models-providers',
-    view: 'default-models',
-  })
   expect(movedSettingsPage('models-providers', 'model-catalog')).toBeUndefined()
   expect(movedSettingsPage('models-providers', 'default-models')).toBeUndefined()
   expect(movedSettingsPage('runtime-session', 'agent-profiles')).toBeUndefined()
@@ -153,6 +149,14 @@ test('consolidated pages absorb legacy subpages and redirect cleanly without sec
     'workspace',
     'session',
   ])
+})
+
+test('retired client version links use ordinary settings page resolution', () => {
+  expect(movedSettingsPage('runtime-session', 'client-versions')).toBeUndefined()
+  expect(movedSettingsPage('models-providers', 'client-versions')).toBeUndefined()
+  expect(buildSettingsScopes('models-providers', 'client-versions')).toEqual([])
+  const pages = buildSettingsSubpages('models-providers')
+  expect(resolveSettingsSubpage('client-versions', 'model-catalog', pages, 'default-models')).toBe('model-catalog')
 })
 
 test('Chat & interaction and Appearance & terminal absorb notification, shortcut, and TUI bookmarks', () => {

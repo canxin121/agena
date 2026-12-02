@@ -134,7 +134,7 @@ function settingsScopeSources(section: SettingsTab | string, page: unknown): rea
     if (isPermissionAccessView(page)) id = PERMISSION_ACCESS_VIEW
   } else if (
     section === 'models-providers' &&
-    ['provider-studio', 'model-settings', 'defaults', 'approval-model', 'client-versions'].includes(id)
+    ['provider-studio', 'model-settings', 'defaults', 'approval-model'].includes(id)
   ) {
     id = 'default-models'
   } else if (section === 'runtime-session' && id === 'compaction') {

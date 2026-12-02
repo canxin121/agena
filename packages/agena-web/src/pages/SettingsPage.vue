@@ -207,7 +207,6 @@ function legacyViewAnchor(): string {
   if (activeSection.value === 'permissions') return permissionAccessHash(requestedView.value)
   if (activeSection.value === 'models-providers' && activeView.value === 'default-models') {
     if (requestedView.value === 'provider-studio') return '#settings-providers'
-    if (requestedView.value === 'client-versions') return '#settings-client-versions'
     if (requestedView.value === 'approval-model' && activeScope.value !== 'session') return APPROVAL_MODEL_HASH
   }
   if (

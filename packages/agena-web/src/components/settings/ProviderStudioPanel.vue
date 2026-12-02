@@ -37,13 +37,12 @@ import {
   type ProviderAdapterModelsRecord,
 } from '@/components/settings/providerStudioModelLists'
 import {
-  adapterClientIdentityView,
-  configuredAdapterIdentityEdit,
-  providerAdapterValidation,
-  type ProviderAdapterValidation,
-  type ProviderConfiguredAdapterIdentity,
-  type ProviderDraftAdapterIdentityEdit,
-} from './providerStudioClientIdentity'
+  adapterUserAgentView,
+  providerDraftValidation,
+  type ProviderConfiguredAdapterUserAgent,
+  type ProviderDraftUserAgentEdit,
+  type ProviderDraftValidation,
+} from './providerStudioUserAgent'
 
 type LooseRecord = Record<string, any>
 
@@ -70,8 +69,8 @@ type ProviderModel = {
 type AdapterModels = ProviderAdapterModelsRecord<ProviderModel>
 
 type AdapterRow = AdapterModels & {
-  identity: ReturnType<typeof adapterClientIdentityView>
-  validation?: ProviderAdapterValidation
+  userAgent: ReturnType<typeof adapterUserAgentView>
+  validation?: ProviderDraftValidation
 }
 
 type AdapterModelsResponse = {
@@ -87,8 +86,8 @@ type ProviderConfigDraft = LooseRecord & {
   credential_drafts: LooseRecord
   request_timeout_secs: number
   connect_timeout_secs: number
-  configured_adapter_identities?: Record<string, ProviderConfiguredAdapterIdentity>
-  adapter_identities?: Record<string, ProviderDraftAdapterIdentityEdit>
+  configured_adapter_user_agents?: Record<string, ProviderConfiguredAdapterUserAgent>
+  adapter_user_agents?: Record<string, ProviderDraftUserAgentEdit>
 }
 
 type DraftField = {
@@ -122,8 +121,8 @@ const visible = usePaneVisibility()
 const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
-const adapterValidation = ref<ProviderAdapterValidation | null>(null)
-const adapterValidationId = useId()
+const adapterValidation = ref<ProviderDraftValidation | null>(null)
+const userAgentId = useId()
 const providers = ref<ProviderSummary[]>([])
 const selectedProviderId = ref('')
 const draft = ref<ProviderConfigDraft | null>(null)
@@ -172,6 +171,7 @@ const editorDirty = ref(false)
 const pendingDeletedAdapterIds = ref<Set<string>>(new Set())
 const pendingDeletedModelKeys = ref<Set<string>>(new Set())
 const NEW_PROVIDER_ROW_KEY = '__new_provider__'
+const defaultUserAgent = 'agena/<version>'
 let authPollTimer: ReturnType<typeof setTimeout> | null = null
 let modelJsonSyncTimer: ReturnType<typeof setTimeout> | null = null
 let draftRequestGeneration = 0
@@ -734,7 +734,7 @@ const providerDirty = computed(() => {
   if (!String(draft.value.source_provider_id || '').trim()) return true
   return Boolean(
     editorDirty.value ||
-    Object.keys(draft.value.adapter_identities ?? {}).length ||
+    Object.keys(draft.value.adapter_user_agents ?? {}).length ||
     modelJsonDirty.value ||
     pendingDeletedAdapterIds.value.size ||
     pendingDeletedModelKeys.value.size,
@@ -747,13 +747,13 @@ function markEditorDirty() {
 
 const adapterRows = computed<AdapterRow[]>(() => {
   const byId = new Map(adapterModels.value.map((adapter) => [adapter.adapter_id, adapter]))
-  const configuredIdentities = draft.value?.configured_adapter_identities
-  const identityEdits = draft.value?.adapter_identities
+  const configuredUserAgents = draft.value?.configured_adapter_user_agents
+  const userAgentEdits = draft.value?.adapter_user_agents
   const ids = new Set([
     ...adapterCandidates.value,
     ...byId.keys(),
-    ...Object.keys(configuredIdentities ?? {}),
-    ...Object.keys(identityEdits ?? {}),
+    ...Object.keys(configuredUserAgents ?? {}),
+    ...Object.keys(userAgentEdits ?? {}),
   ])
   return [...ids].map((adapterId) => {
     const existing = byId.get(adapterId)
@@ -763,41 +763,32 @@ const adapterRows = computed<AdapterRow[]>(() => {
       resolved_base_url: existing?.resolved_base_url,
       failure: existing?.failure,
       models: existing?.models || [],
-      identity: adapterClientIdentityView(
-        adapterId,
-        authSubtype.value,
-        configuredIdentities?.[adapterId],
-        identityEdits?.[adapterId],
-      ),
+      userAgent: adapterUserAgentView(adapterId, configuredUserAgents?.[adapterId], userAgentEdits?.[adapterId]),
       validation: adapterValidation.value?.adapter_id === adapterId ? adapterValidation.value : undefined,
     }
   })
 })
 
-function stageAdapterIdentity(adapterId: string, edit?: ProviderDraftAdapterIdentityEdit) {
+function stageAdapterUserAgent(adapterId: string, value?: string) {
   if (!draft.value) return
   const next = { ...draft.value }
-  const edits = { ...next.adapter_identities }
-  const configured = configuredAdapterIdentityEdit(next.configured_adapter_identities?.[adapterId])
-  if (edit && JSON.stringify(edit) !== JSON.stringify(configured)) edits[adapterId] = edit
-  else delete edits[adapterId]
-  if (Object.keys(edits).length) next.adapter_identities = edits
-  else delete next.adapter_identities
+  const edits = { ...next.adapter_user_agents }
+  const previousEdit = edits[adapterId]
+  const configured = next.configured_adapter_user_agents?.[adapterId]?.user_agent?.trim() ?? ''
+  const trimmed = value?.trim() ?? ''
+  if (value === undefined || trimmed === configured) delete edits[adapterId]
+  else edits[adapterId] = trimmed ? { mode: 'custom', user_agent: value } : { mode: 'default' }
+  if (Object.keys(edits).length) next.adapter_user_agents = edits
+  else delete next.adapter_user_agents
   draft.value = next
+  const nextEdit = edits[adapterId]
+  if (
+    previousEdit?.mode !== nextEdit?.mode ||
+    (previousEdit?.mode === 'custom' && nextEdit?.mode === 'custom' && previousEdit.user_agent !== nextEdit.user_agent)
+  ) {
+    invalidateModelListing()
+  }
   if (adapterValidation.value?.adapter_id === adapterId) adapterValidation.value = null
-}
-
-function chooseAdapterIdentity(adapter: AdapterRow, value: string) {
-  const option = adapter.identity?.options.find((item) => item.value === value && !item.disabled)
-  if (!option) return
-  const adapterId = adapter.adapter_id
-  if (option.value === 'default') stageAdapterIdentity(adapterId, { mode: 'default' })
-  else if (option.value === 'custom') {
-    stageAdapterIdentity(adapterId, {
-      mode: 'custom',
-      user_agent: draft.value?.configured_adapter_identities?.[adapterId]?.user_agent ?? '',
-    })
-  } else stageAdapterIdentity(adapterId, { mode: 'preset', profile: option.value })
 }
 
 function providerRowLabel(row: ProviderRow): string {
@@ -870,17 +861,31 @@ function providerDraftIdentity(value: ProviderConfigDraft | null): string {
   return `${String(value.source_provider_id || '').trim()}\u001f${String(value.provider_id || '').trim()}`
 }
 
-function providerDraftForRequest(value: ProviderConfigDraft, includeIdentityEdits = false): ProviderConfigDraft {
-  const { configured_adapter_identities, adapter_identities, ...requestDraft } = value
-  if (includeIdentityEdits && adapter_identities && Object.keys(adapter_identities).length) {
-    requestDraft.adapter_identities = Object.fromEntries(
-      Object.entries(adapter_identities).map(([id, edit]) => [
+function providerDraftForRequest(value: ProviderConfigDraft, includeUserAgentEdits = false): ProviderConfigDraft {
+  const { configured_adapter_user_agents, adapter_user_agents, ...requestDraft } = value
+  if (includeUserAgentEdits && adapter_user_agents && Object.keys(adapter_user_agents).length) {
+    requestDraft.adapter_user_agents = Object.fromEntries(
+      Object.entries(adapter_user_agents).map(([id, edit]) => [
         id,
         edit.mode === 'custom' ? { ...edit, user_agent: edit.user_agent.trim() } : edit,
       ]),
     )
   }
   return requestDraft
+}
+
+function showDraftValidation(reason: unknown): boolean {
+  const validation = providerDraftValidation(reason)
+  if (validation?.code === 'rename_requires_provider_save' && validation.field === 'provider_id') {
+    error.value = validation.message
+    return true
+  }
+  const adapterId = validation?.adapter_id
+  if (!validation || !adapterId || !adapterRows.value.some((adapter) => adapter.adapter_id === adapterId)) return false
+  adapterValidation.value = validation
+  expandedProviderKey.value = selectedProviderId.value || NEW_PROVIDER_ROW_KEY
+  expandedAdapterIds.value = new Set([...expandedAdapterIds.value, adapterId])
+  return true
 }
 
 function providerEditorStateFingerprint(
@@ -1454,6 +1459,7 @@ async function listDraftModels() {
   listingModels.value = true
   mutationBusy.value = true
   error.value = ''
+  adapterValidation.value = null
   try {
     const adapterIds = [...selectedAdapterIds.value]
     const draftSnapshot = providerDraftForRequest(draft.value, true)
@@ -1504,7 +1510,7 @@ async function listDraftModels() {
     markEditorDirty()
   } catch (reason) {
     if (requestGeneration !== modelListingGeneration) return
-    error.value = reason instanceof Error ? reason.message : String(reason)
+    if (!showDraftValidation(reason)) error.value = reason instanceof Error ? reason.message : String(reason)
   } finally {
     if (requestGeneration === modelListingGeneration) listingModels.value = false
     mutationBusy.value = false
@@ -1557,10 +1563,10 @@ function setAdapterModelSelection(adapter: AdapterModels, selected: boolean) {
 
 function updateDraftAuth(next: ProviderConfigDraft) {
   const supported = adapterIdsForAuthKind(next.auth_kind)
-  if (supported.size && next.adapter_identities) {
-    const edits = Object.entries(next.adapter_identities).filter(([id]) => supported.has(id))
-    if (edits.length) next.adapter_identities = Object.fromEntries(edits)
-    else delete next.adapter_identities
+  if (supported.size && next.adapter_user_agents) {
+    const edits = Object.entries(next.adapter_user_agents).filter(([id]) => supported.has(id))
+    if (edits.length) next.adapter_user_agents = Object.fromEntries(edits)
+    else delete next.adapter_user_agents
   }
   draft.value = normalizeDraftShape(next)
   adapterValidation.value = null
@@ -1672,13 +1678,7 @@ async function saveDraft() {
     }
     await loadDraft(savedId || selectedProviderId.value || undefined)
   } catch (reason) {
-    const validation = providerAdapterValidation(reason)
-    if (validation && adapterRows.value.some((adapter) => adapter.adapter_id === validation.adapter_id)) {
-      adapterValidation.value = validation
-      expandedProviderKey.value = selectedProviderId.value || NEW_PROVIDER_ROW_KEY
-      expandedAdapterIds.value = new Set([...expandedAdapterIds.value, validation.adapter_id])
-      return
-    }
+    if (showDraftValidation(reason)) return
     error.value = reason instanceof Error ? reason.message : String(reason)
     toasts.push('error', error.value)
   } finally {
@@ -1788,9 +1788,9 @@ async function startAuth(action: 'start' | 'continue', silent = false) {
     if (response?.draft && draft.value) {
       draft.value = normalizeDraftShape({
         ...response.draft,
-        configured_adapter_identities:
-          response.draft.configured_adapter_identities ?? draft.value.configured_adapter_identities,
-        adapter_identities: draft.value.adapter_identities,
+        configured_adapter_user_agents:
+          response.draft.configured_adapter_user_agents ?? draft.value.configured_adapter_user_agents,
+        adapter_user_agents: draft.value.adapter_user_agents,
       })
       markEditorDirty()
     }
@@ -2563,7 +2563,7 @@ async function deleteAdapter(adapterId: string) {
     pendingDeletedAdapterIds.value = new Set([...pendingDeletedAdapterIds.value, adapterId])
   }
   if (editingModel.value?.adapterId === adapterId) closeModelEditor(true)
-  stageAdapterIdentity(adapterId)
+  stageAdapterUserAgent(adapterId)
   selectedAdapterIds.value = new Set([...selectedAdapterIds.value].filter((id) => id !== adapterId))
   if (manualModelAdapterId.value === adapterId) syncManualModelAdapter()
   adapterModels.value = adapterModels.value.filter((adapter) => adapter.adapter_id !== adapterId)
@@ -2644,15 +2644,7 @@ useSettingsDraftGuard({
       const raw = String((Array.isArray(value) ? value[0] : value) || '')
         .trim()
         .toLowerCase()
-      return !raw ||
-        [
-          'default-models',
-          'provider-studio',
-          'model-settings',
-          'defaults',
-          'approval-model',
-          'client-versions',
-        ].includes(raw)
+      return !raw || ['default-models', 'provider-studio', 'model-settings', 'defaults', 'approval-model'].includes(raw)
         ? 'default-models'
         : raw
     }
@@ -3070,12 +3062,6 @@ watch(visible, onAuthVisibility, { flush: 'sync' })
                 </template>
                 <template #badges>
                   <span
-                    v-if="adapter.identity"
-                    class="min-w-0 truncate rounded-full bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
-                    :title="adapter.identity.userAgent || adapter.identity.effectiveLabel"
-                    >{{ adapter.identity.effectiveLabel }}</span
-                  >
-                  <span
                     v-if="!supportedAdapterIds.has(adapter.adapter_id)"
                     class="rounded-full bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
                     >{{ $st('unsupported') }}</span
@@ -3114,71 +3100,62 @@ watch(visible, onAuthVisibility, { flush: 'sync' })
                 <div v-if="adapterFailure(adapter)" class="mb-2 text-xs text-destructive">
                   {{ adapterFailure(adapter) }}
                 </div>
-                <div v-if="adapter.identity" class="mb-2 grid gap-2 rounded-md bg-muted/20 p-2">
-                  <div class="settings-control-grid">
-                    <label class="grid min-w-0 gap-1.5">
-                      <span class="text-xs text-muted-foreground">{{ $st('Client identity') }}</span>
-                      <select
-                        :value="adapter.identity.value"
-                        :disabled="
-                          !supportedAdapterIds.has(adapter.adapter_id) ||
-                          pendingDeletedAdapterIds.has(adapter.adapter_id)
-                        "
-                        :aria-invalid="adapter.validation?.field === 'client_identity' || undefined"
-                        :aria-describedby="
-                          adapter.validation?.field === 'client_identity'
-                            ? `${adapterValidationId}-${adapter.adapter_id}`
-                            : undefined
-                        "
-                        class="h-9 w-full min-w-0 rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                        @change="chooseAdapterIdentity(adapter, ($event.target as HTMLSelectElement).value)"
-                      >
-                        <option
-                          v-for="option in adapter.identity.options"
-                          :key="option.value"
-                          :value="option.value"
-                          :disabled="option.disabled"
-                        >
-                          {{ option.label }}
-                        </option>
-                      </select>
-                    </label>
-                    <label v-if="adapter.identity.value === 'custom'" class="grid min-w-0 gap-1.5">
-                      <span class="text-xs text-muted-foreground">{{ $st('Custom User-Agent') }}</span>
-                      <Input
-                        :model-value="adapter.identity.userAgent"
-                        :disabled="
-                          !supportedAdapterIds.has(adapter.adapter_id) ||
-                          pendingDeletedAdapterIds.has(adapter.adapter_id)
-                        "
-                        :aria-invalid="adapter.validation?.field === 'user_agent' || undefined"
-                        :aria-describedby="
-                          adapter.validation?.field === 'user_agent'
-                            ? `${adapterValidationId}-${adapter.adapter_id}`
-                            : undefined
-                        "
-                        class="font-mono"
-                        dir="ltr"
-                        autocomplete="off"
-                        :spellcheck="false"
-                        @update:model-value="
-                          stageAdapterIdentity(adapter.adapter_id, { mode: 'custom', user_agent: String($event) })
-                        "
-                      />
-                    </label>
+                <div v-if="adapter.userAgent" class="mb-2 grid min-w-0 gap-1.5 rounded-md bg-muted/20 p-2">
+                  <label :for="`${userAgentId}-${adapter.adapter_id}`" class="text-xs text-muted-foreground">
+                    {{ $st('User-Agent') }}
+                  </label>
+                  <div class="flex items-center gap-2">
+                    <Input
+                      :id="`${userAgentId}-${adapter.adapter_id}`"
+                      :model-value="adapter.userAgent.value"
+                      :disabled="
+                        !supportedAdapterIds.has(adapter.adapter_id) || pendingDeletedAdapterIds.has(adapter.adapter_id)
+                      "
+                      :aria-invalid="adapter.validation?.field === 'user_agent' || undefined"
+                      :aria-describedby="
+                        [
+                          `${userAgentId}-${adapter.adapter_id}-help`,
+                          adapter.validation?.field === 'user_agent' && `${userAgentId}-${adapter.adapter_id}-error`,
+                        ]
+                          .filter(Boolean)
+                          .join(' ')
+                      "
+                      class="font-mono"
+                      type="text"
+                      :placeholder="defaultUserAgent"
+                      dir="ltr"
+                      autocomplete="off"
+                      :spellcheck="false"
+                      @update:model-value="stageAdapterUserAgent(adapter.adapter_id, String($event))"
+                    />
+                    <Button
+                      v-if="adapter.userAgent.value.trim()"
+                      class="shrink-0"
+                      variant="ghost"
+                      size="sm"
+                      :disabled="
+                        !supportedAdapterIds.has(adapter.adapter_id) || pendingDeletedAdapterIds.has(adapter.adapter_id)
+                      "
+                      :aria-label="$st('Reset User-Agent')"
+                      @click="stageAdapterUserAgent(adapter.adapter_id, '')"
+                    >
+                      {{ $st('Reset') }}
+                    </Button>
                   </div>
-                  <p v-if="adapter.identity.hasExtraUserAgentHeader" class="text-xs text-muted-foreground">
+                  <p :id="`${userAgentId}-${adapter.adapter_id}-help`" class="text-xs text-muted-foreground">
                     {{
-                      $st('{setting} also defines a {header} header.', {
-                        setting: 'extra_headers',
-                        header: 'User-Agent',
-                      })
+                      adapter.userAgent.hasExtraUserAgentHeader
+                        ? $st('Leave blank to use the {header} header from {setting}.', {
+                            header: 'User-Agent',
+                            setting: 'extra_headers',
+                          })
+                        : $st('Leave blank to use the default User-Agent ({userAgent}).', { userAgent: defaultUserAgent })
                     }}
                   </p>
                 </div>
                 <p
                   v-if="adapter.validation"
-                  :id="`${adapterValidationId}-${adapter.adapter_id}`"
+                  :id="`${userAgentId}-${adapter.adapter_id}-error`"
                   class="mb-2 break-words rounded-md border border-destructive/30 bg-destructive/10 p-2 text-xs text-destructive"
                   role="alert"
                 >

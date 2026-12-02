@@ -1102,13 +1102,8 @@ export default {
     },
     tui: {
       interfaceDescription: 'Language, color, graphics, and plugin theme settings for TUI clients.',
-      runtimeDescription: 'Third-party CLI compatibility and session compaction settings shared with the TUI runtime.',
+      runtimeDescription: 'Session compaction settings shared with the TUI.',
       diagnosticsDescription: 'Tracing and runtime diagnostics settings exposed by the TUI Settings Studio.',
-      clientVersionsTitle: 'Third-party CLI compatibility',
-      clientVersionsDescription:
-        'These versions apply only to ChatGPT Codex sign-in or adapters configured with a compatibility profile.',
-      refreshing: 'Refreshing…',
-      refreshFromNpm: 'Refresh from npm',
       compactionTitle: 'Session compaction',
       compactionDescription: 'Control automatic context compaction and the token reserve used before compaction.',
       effectiveReadOnly:
@@ -1122,12 +1117,6 @@ export default {
         graphicsDescription: 'Enable or disable graphical terminal rendering.',
         theme: 'Theme',
         themeDescription: 'TUI theme name or theme identifier.',
-        codexVersion: 'Codex CLI version',
-        codexVersionDescription: 'Version used for ChatGPT Codex sign-in and the Codex CLI compatibility profile.',
-        claudeVersion: 'Claude Code version',
-        claudeVersionDescription: 'Version used for the Claude Code compatibility profile.',
-        geminiVersion: 'Gemini CLI version',
-        geminiVersionDescription: 'Version used for the Gemini CLI compatibility profile.',
         autoCompaction: 'Automatic compaction',
         autoCompactionDescription: 'Compact the session automatically when the context budget requires it.',
         reservedTokens: 'Reserved tokens',

@@ -8,6 +8,32 @@ use agena_runtime_provider::{
     provider::{CompletionResponse, ModelRuntime},
 };
 
+#[test]
+fn compaction_accounts_for_native_and_summary_requests() {
+    let mut usage = Some(CompletionUsage {
+        requests: 1,
+        cost_estimate_incomplete: true,
+        ..Default::default()
+    });
+    for input_tokens in [40, 30] {
+        record_compaction_summary_usage(
+            &mut usage,
+            Some(CompletionUsage {
+                requests: 1,
+                input_tokens,
+                estimated_cost: 0.01,
+                ..Default::default()
+            }),
+        );
+    }
+    let usage = usage.unwrap();
+    assert_eq!(usage.requests, 3);
+    assert_eq!(usage.input_tokens, 70);
+    assert_eq!(usage.request_usage_snapshot().input_tokens, 30);
+    assert!(usage.cost_estimate_incomplete);
+    assert_eq!(usage.effective_cost_usd(), 0.02);
+}
+
 struct BudgetProvider {
     model: ModelId,
 }

@@ -18,6 +18,10 @@ pub enum AppError {
     ConfigErr(Box<agena_runtime_config::ConfigError>),
     #[error("provider error: {0}")]
     Provider(String),
+    #[error("{}", .0.user.fallback)]
+    ProviderRoundFailed(Box<agena_failure::Failure>),
+    #[error("the provider refused or filtered the response")]
+    ProviderRefused,
     #[error("database error: {0}")]
     Database(#[from] sea_orm::DbErr),
     #[error("database capacity is temporarily unavailable")]
@@ -152,13 +156,28 @@ impl AppError {
             Self::ProviderClassified {
                 kind: ProviderErrorKind::ContextOverflow,
                 ..
-            } => {
+            }
+            | Self::HttpStatus {
+                kind: ProviderErrorKind::ContextOverflow,
+                ..
+            }
+            | Self::PromptBudgetExceeded { .. } => {
                 "The conversation is too large for the selected model. Compact the conversation or choose a model with a larger context window."
             }
             Self::ProviderClassified {
                 kind: ProviderErrorKind::Authentication,
                 ..
+            }
+            | Self::HttpStatus {
+                kind: ProviderErrorKind::Authentication,
+                ..
             } => "Provider authentication failed. Sign in again or review the provider settings.",
+            Self::HttpStatus {
+                status: reqwest::StatusCode::PAYLOAD_TOO_LARGE,
+                ..
+            } => {
+                "The request exceeds the provider's payload size limit. Remove or reduce large attachments, or shorten the request."
+            }
             Self::ProviderClassified {
                 kind: ProviderErrorKind::RateLimited,
                 ..
@@ -198,11 +217,13 @@ impl AppError {
                 "The provider is rate-limiting requests. Try again shortly."
             }
             Self::Provider(_)
+            | Self::ProviderRoundFailed(_)
             | Self::ProviderClassified { .. }
             | Self::HttpStatus { .. }
             | Self::Http(_) => {
                 "The provider could not complete the response. Try again or choose another model."
             }
+            Self::ProviderRefused => "The provider refused or filtered the response.",
             Self::Conflict { .. } | Self::PersistenceConflict(_) => {
                 "The session changed while the request was running. Refresh and try again."
             }
@@ -234,9 +255,6 @@ impl AppError {
             }
             Self::ModelTurnBudgetExhausted { .. } => {
                 "The run reached the configured model-turn cap and stopped. Send a new message to continue, or raise the cap via `session.max_turns` in the config (`0` means unlimited)."
-            }
-            Self::PromptBudgetExceeded { .. } => {
-                "The conversation is too large for the selected model. Compact the conversation or choose a model with a larger context window."
             }
             Self::NoActiveExecution(_) => "This session has no active response.",
             Self::BotNotFound(_) => "No active Bot; select a Bot or create one.",
@@ -278,6 +296,9 @@ impl AppError {
             RetryDirective as Retry,
         };
 
+        if let Self::ProviderRoundFailed(failure) = self {
+            return (**failure).clone();
+        }
         // These are expected access/availability outcomes, not internal faults.
         // Preserve SDK failures already rebuilt at the trusted executor boundary.
         if let Self::Tool(error) = self
@@ -393,6 +414,10 @@ impl AppError {
             Self::ProviderClassified {
                 kind: ProviderErrorKind::ContextOverflow,
                 ..
+            }
+            | Self::HttpStatus {
+                kind: ProviderErrorKind::ContextOverflow,
+                ..
             } => (
                 "provider.context_overflow",
                 Category::InvalidInput,
@@ -403,12 +428,26 @@ impl AppError {
             Self::ProviderClassified {
                 kind: ProviderErrorKind::Authentication,
                 ..
+            }
+            | Self::HttpStatus {
+                kind: ProviderErrorKind::Authentication,
+                ..
             } => (
                 "provider.authentication_required",
                 Category::AuthenticationRequired,
                 Responsibility::Caller,
                 Retry::AfterUserAction,
                 Recovery::Reauthenticate,
+            ),
+            Self::HttpStatus {
+                status: reqwest::StatusCode::PAYLOAD_TOO_LARGE,
+                ..
+            } => (
+                "provider.request_too_large",
+                Category::InvalidInput,
+                Responsibility::Caller,
+                Retry::CorrectInput,
+                Recovery::None,
             ),
             Self::ProviderClassified {
                 kind: ProviderErrorKind::RateLimited,
@@ -491,6 +530,7 @@ impl AppError {
                 )
             }
             Self::Provider(_)
+            | Self::ProviderRoundFailed(_)
             | Self::ProviderClassified { .. }
             | Self::HttpStatus { .. }
             | Self::Http(_) => (
@@ -499,6 +539,13 @@ impl AppError {
                 Responsibility::Dependency,
                 Retry::Backoff,
                 Recovery::ChooseAlternative,
+            ),
+            Self::ProviderRefused => (
+                "provider.refused",
+                Category::PermissionDenied,
+                Responsibility::Policy,
+                Retry::Never,
+                Recovery::None,
             ),
             Self::InteractiveRequestNotPending { .. } => (
                 "interaction.request_not_pending",
@@ -677,6 +724,14 @@ impl AppError {
     /// scrubbed root cause so the user sees a real message.
     fn user_presentation(&self, code: &str) -> agena_failure::UserPresentation {
         use agena_failure::UserPresentation;
+        if matches!(
+            code,
+            "provider.authentication_required"
+                | "provider.context_overflow"
+                | "provider.request_too_large"
+        ) {
+            return UserPresentation::new(code, self.public_message());
+        }
         match self {
             Self::Provider(_)
             | Self::Http(_)
@@ -908,6 +963,51 @@ impl From<agena_runtime_provider::ProviderJsonStreamError> for AppError {
 impl From<agena_runtime_config::ConfigError> for AppError {
     fn from(value: agena_runtime_config::ConfigError) -> Self {
         Self::ConfigErr(Box::new(value))
+    }
+}
+
+#[cfg(test)]
+mod provider_failure_tests {
+    use super::*;
+    use agena_failure::RecoveryDirective;
+    use agena_runtime_provider::provider::utils::classify_http_response_error;
+    use reqwest::{StatusCode, header::HeaderMap};
+
+    #[test]
+    fn payload_limit_and_context_limit_have_distinct_recovery_advice() {
+        let failure = |status, body| {
+            AppError::from(classify_http_response_error(
+                "fixture",
+                status,
+                &HeaderMap::new(),
+                body,
+            ))
+            .failure()
+        };
+        let payload = failure(StatusCode::PAYLOAD_TOO_LARGE, "request too large");
+        assert_eq!(payload.code.as_str(), "provider.request_too_large");
+        assert!(payload.user.fallback.contains("attachments"));
+        let context = failure(
+            StatusCode::BAD_REQUEST,
+            r#"{"error":{"code":"context_length_exceeded"}}"#,
+        );
+        assert_eq!(context.code.as_str(), "provider.context_overflow");
+        assert!(context.user.fallback.contains("context window"));
+    }
+
+    #[test]
+    fn typed_refresh_error_keeps_reauthentication_through_round_settlement() {
+        let error = classify_http_response_error(
+            "fixture",
+            StatusCode::BAD_REQUEST,
+            &HeaderMap::new(),
+            r#"{"error":{"code":"refresh_token_reused"}}"#,
+        );
+        let failure = AppError::from(error).failure();
+        let settled = AppError::ProviderRoundFailed(Box::new(failure)).failure();
+        assert_eq!(settled.code.as_str(), "provider.authentication_required");
+        assert_eq!(settled.recovery, RecoveryDirective::Reauthenticate);
+        assert!(settled.user.fallback.contains("Sign in again"));
     }
 }
 

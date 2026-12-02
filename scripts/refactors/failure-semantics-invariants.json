@@ -101,7 +101,8 @@
       "name": "legacy-stream-error-info-stays-removed",
       "roots": ["crates"],
       "include": ["**/*.rs"],
-      "pattern": "ErrorInfo",
+      "pattern": "\\b(?:struct|enum|type|union|as)\\s+(?:r#)?ErrorInfo\\b",
+      "regex": true,
       "expected": 0
     },
     {

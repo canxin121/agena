@@ -158,38 +158,26 @@ impl KernelPromptHydrator {
         executor: &crate::tool::ToolExecutor,
         conversation: Option<&agena_domain::SessionConversation>,
     ) -> Result<KernelPrompt> {
-        let mut prompt = self
+        let (mut prompt, result_entries) = self
             .hydrate_conversation(reader, facts, model, native_compaction, conversation)
             .await?;
-        let tools = prompt
-            .facts
-            .entries
-            .iter()
-            .filter_map(|entry| {
-                entry
-                    .tool
-                    .as_ref()
-                    .map(|tool| (tool.call.call_id.clone(), (tool, entry.entry.id)))
-            })
-            .collect::<BTreeMap<_, _>>();
-
-        for part in prompt
+        let results = prompt
             .turns
             .iter_mut()
             .flat_map(|turn| turn.parts.iter_mut())
-        {
-            let CompletionInputPart::ToolResult {
-                tool_call_id,
-                output_json,
-                attachments,
-                ..
-            } = part
-            else {
-                continue;
-            };
-            let Some((tool, entry_id)) = tools.get(tool_call_id) else {
-                continue;
-            };
+            .filter_map(|part| match part {
+                CompletionInputPart::ToolResult {
+                    output_json,
+                    attachments,
+                    ..
+                } => Some((output_json, attachments)),
+                _ => None,
+            });
+        // Each position addresses the exact entry in the frozen round input.
+        // Several rounds can reuse the same provider call ID.
+        for ((output_json, attachments), entry_index) in results.zip(result_entries) {
+            let entry = &prompt.facts.entries[entry_index];
+            let tool = entry.tool.as_ref().expect("projected tool result");
             if let Some(response) = tool
                 .result
                 .as_ref()
@@ -239,7 +227,7 @@ impl KernelPromptHydrator {
                 if let Some(hydrated) = super::media::hydrate_attachment(
                     reader,
                     prompt.facts.metadata.id,
-                    *entry_id,
+                    entry.entry.id,
                     item,
                     model,
                     &self.budget,
@@ -325,6 +313,7 @@ impl KernelPromptHydrator {
     ) -> Result<KernelPrompt> {
         self.hydrate_conversation(reader, facts, model, native_compaction, None)
             .await
+            .map(|(prompt, _)| prompt)
     }
 
     async fn hydrate_conversation(
@@ -334,7 +323,7 @@ impl KernelPromptHydrator {
         model: &ModelRef,
         native_compaction: bool,
         conversation: Option<&agena_domain::SessionConversation>,
-    ) -> Result<KernelPrompt> {
+    ) -> Result<(KernelPrompt, Vec<usize>)> {
         let _lease = self
             .budget
             .reserve_view(facts.metadata.id, MAX_MODEL_BYTES)?;
@@ -361,14 +350,16 @@ impl KernelPromptHydrator {
             BTreeMap::<RoundId, BTreeMap<ContentId, (ContentStreamView, String)>>::new();
         let mut turns = Vec::<CompletionInputRun>::new();
         let mut run_rounds = Vec::<Option<RoundId>>::new();
+        let mut result_entries = Vec::new();
+        let mut hosted_replay = BTreeMap::<RoundId, Vec<&Value>>::new();
         let mut active_round = None;
         let mut compaction = None;
         let mut boundary = conversation.map(agena_domain::SessionConversation::boundary_notice);
         // Admission can append the next user message before the current reply
         // finishes. Provider turns follow message ownership, with each reply
         // before the next user input, regardless of physical append order.
-        let mut entries = facts.entries.iter().collect::<Vec<_>>();
-        entries.sort_by_key(|item| {
+        let mut entries = facts.entries.iter().enumerate().collect::<Vec<_>>();
+        entries.sort_by_key(|(_, item)| {
             (
                 !matches!(
                     item.entry.payload,
@@ -378,7 +369,7 @@ impl KernelPromptHydrator {
                 item.entry.id,
             )
         });
-        for item in entries.iter().copied() {
+        for (entry_index, item) in entries {
             if item.entry.origin_session_id == facts.metadata.id
                 && matches!(item.entry.payload, EntryPayload::User { .. })
                 && let Some(text) = boundary.take()
@@ -481,7 +472,7 @@ impl KernelPromptHydrator {
                             .or_default()
                             .insert(*content_id, ((*head).clone(), text.clone()));
                         parts.push(CompletionInputPart::Reasoning { text });
-                    } else {
+                    } else if !text.is_empty() {
                         parts.push(CompletionInputPart::Text { text });
                     }
                     Role::Assistant
@@ -497,6 +488,15 @@ impl KernelPromptHydrator {
                     if tool.execution_kind
                         == agena_storage::kernel::ToolExecutionKind::ProviderHosted
                     {
+                        if let Some(round) = item.round_id
+                            && let Some(raw) = tool.result.as_ref().and_then(|result| {
+                                result
+                                    .get("provider_metadata")
+                                    .filter(|raw| raw.is_object())
+                            })
+                        {
+                            hosted_replay.entry(round).or_default().push(raw);
+                        }
                         if item.round_id != active_round || turns.is_empty() {
                             turns.push(CompletionInputRun {
                                 role: Role::Assistant,
@@ -548,6 +548,7 @@ impl KernelPromptHydrator {
                         output_json,
                         attachments: Vec::new(),
                     });
+                    result_entries.push(entry_index);
                     Role::Assistant
                 }
                 EntryPayload::Interaction { .. } => continue,
@@ -660,6 +661,12 @@ impl KernelPromptHydrator {
         }
         let mut restored = BTreeSet::new();
         for (run, round) in turns.iter_mut().zip(run_rounds) {
+            if run.role == Role::Assistant {
+                // Tool results are a separate protocol turn. Keep the relative
+                // order of assistant parts and of the results within each round.
+                run.parts
+                    .sort_by_key(|part| matches!(part, CompletionInputPart::ToolResult { .. }));
+            }
             let Some(round) = round else { continue };
             if !restored.insert(round) {
                 continue;
@@ -697,6 +704,9 @@ impl KernelPromptHydrator {
                     tracing::warn!(%error, "skipping malformed provider replay");
                 }
             }
+            if let Some(items) = hosted_replay.remove(&round) {
+                restore_hosted_replay(&mut run.provider_state, items, &mut remaining)?;
+            }
         }
         turns.retain(|turn| !turn.parts.is_empty() || !turn.provider_state.is_empty());
         if modeled_read_bytes(&turns)?.saturating_add(modeled_read_bytes(&compaction)?)
@@ -706,16 +716,57 @@ impl KernelPromptHydrator {
                 "hydrated provider input exceeds its byte budget; compact a smaller prefix",
             ));
         }
-        Ok(KernelPrompt {
-            facts,
-            turns,
-            compaction,
-            model: model.clone(),
-            _lease,
-            _media_leases: media_leases,
-            media_modeled,
-        })
+        Ok((
+            KernelPrompt {
+                facts,
+                turns,
+                compaction,
+                model: model.clone(),
+                _lease,
+                _media_leases: media_leases,
+                media_modeled,
+            },
+            result_entries,
+        ))
     }
+}
+
+fn restore_hosted_replay(
+    state: &mut CompletionInputProviderState,
+    items: Vec<&Value>,
+    remaining: &mut usize,
+) -> Result<()> {
+    for item in items {
+        let target = match item.get("type").and_then(Value::as_str) {
+            Some(
+                "server_tool_use"
+                | "web_search_tool_result"
+                | "web_fetch_tool_result"
+                | "code_execution_tool_result"
+                | "bash_code_execution_tool_result"
+                | "text_editor_code_execution_tool_result"
+                | "tool_search_tool_result"
+                | "mcp_tool_use"
+                | "mcp_tool_result",
+            ) => &mut state.anthropic_thinking_blocks,
+            Some("compaction") if item.get("content").is_some() => {
+                &mut state.anthropic_thinking_blocks
+            }
+            Some(
+                "code_interpreter_call"
+                | "file_search_call"
+                | "web_search_call"
+                | "image_generation_call"
+                | "compaction",
+            ) => &mut state.openai_reasoning_items,
+            _ => continue,
+        };
+        if !target.contains(item) {
+            charge(remaining, modeled_read_bytes(item)?)?;
+            target.push(item.clone());
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn charge(remaining: &mut usize, bytes: usize) -> Result<()> {
@@ -1099,6 +1150,181 @@ pub(crate) async fn tool_content(
     Ok(
         json!({"content_id":head.id,"epoch":head.epoch,"kind":head.kind,"committed_head":head.committed,"capture_state":head.state,"capture_error":head.capture_error,"capture_loss":head.capture_loss,"body":body}),
     )
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use super::*;
+    use agena_storage::kernel::{RequestId, ToolResult, ToolStart};
+
+    #[tokio::test]
+    async fn parallel_results_keep_their_source_entries_when_call_ids_repeat() {
+        let kernel = agena_storage_sqlite::open_kernel_runtime("sqlite::memory:")
+            .await
+            .unwrap();
+        let session = kernel
+            .ports
+            .sessions
+            .create_global(RequestId::new(), "Replay".into(), Default::default())
+            .await
+            .unwrap()
+            .value
+            .id;
+        let execution = kernel
+            .ports
+            .sessions
+            .send(
+                RequestId::new(),
+                session,
+                agena_domain::ComposerDocument(vec![ComposerNode::Text {
+                    text: "test".into(),
+                }]),
+            )
+            .await
+            .unwrap()
+            .value;
+        let attempt = kernel
+            .ports
+            .executor
+            .claim_next(RequestId::new(), session, execution.id)
+            .await
+            .unwrap()
+            .value;
+        let model = ModelRef::new("provider", "model");
+        let mut expected_entries = Vec::new();
+        let hosted =
+            json!({"type": "code_interpreter_call", "id": "ci_example", "status": "completed"});
+        for calls in [vec!["repeat", "parallel"], vec!["repeat"]] {
+            let round = attempt
+                .begin_current_round(RequestId::new())
+                .await
+                .unwrap()
+                .value;
+            if expected_entries.is_empty() {
+                let tool = round
+                    .begin_provider_tool(
+                        RequestId::new(),
+                        ToolStart {
+                            call_id: "ci_example".into(),
+                            name: "code_execution".into(),
+                            input: json!({}),
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .value;
+                tool.complete(
+                    RequestId::new(),
+                    ToolResult {
+                        phase: ToolPhase::Succeeded,
+                        value: json!({"provider_metadata": hosted}),
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            for id in calls {
+                let tool = round
+                    .begin_tool(
+                        RequestId::new(),
+                        ToolStart {
+                            call_id: id.into(),
+                            name: "tools_list".into(),
+                            input: json!({}),
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .value;
+                let result = json!({"round": round.id().get()});
+                tool.complete(
+                    RequestId::new(),
+                    ToolResult {
+                        phase: ToolPhase::Succeeded,
+                        value: result,
+                    },
+                )
+                .await
+                .unwrap();
+                expected_entries.push((Some(round.id()), tool.id()));
+            }
+            let state = KernelProviderState::new(model.clone(), json!({}));
+            round
+                .finish(
+                    RequestId::new(),
+                    Some(serde_json::to_value(state).unwrap()),
+                    true,
+                )
+                .await
+                .unwrap();
+        }
+
+        let round = attempt
+            .begin_current_round(RequestId::new())
+            .await
+            .unwrap()
+            .value;
+        let hydrator = KernelPromptHydrator::default();
+        let (prompt, result_entries) = hydrator
+            .hydrate_conversation(
+                &kernel.ports.reader,
+                round.prompt().await.unwrap(),
+                &model,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            result_entries
+                .into_iter()
+                .map(|index| {
+                    let entry = &prompt.facts().entries[index];
+                    (entry.round_id, entry.tool.as_ref().unwrap().id)
+                })
+                .collect::<Vec<_>>(),
+            expected_entries
+        );
+        assert_eq!(
+            prompt.turns()[1].provider_state.openai_reasoning_items,
+            [hosted]
+        );
+        let [
+            CompletionInputPart::ToolCall { id: first, .. },
+            CompletionInputPart::ToolCall { id: second, .. },
+            CompletionInputPart::ToolResult {
+                tool_call_id: first_result,
+                ..
+            },
+            CompletionInputPart::ToolResult {
+                tool_call_id: second_result,
+                ..
+            },
+        ] = prompt.turns()[1].parts.as_slice()
+        else {
+            panic!("expected a parallel batch")
+        };
+        assert_eq!([first, second], ["repeat", "parallel"]);
+        assert_eq!([first_result, second_result], [first, second]);
+        drop(prompt);
+
+        let other = ModelRef::new_with_adapter("provider", "other", "model");
+        let prompt = hydrator
+            .hydrate(
+                &kernel.ports.reader,
+                round.prompt().await.unwrap(),
+                &other,
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(
+            prompt
+                .turns()
+                .iter()
+                .all(|turn| turn.provider_state.is_empty())
+        );
+    }
 }
 
 #[cfg(test)]

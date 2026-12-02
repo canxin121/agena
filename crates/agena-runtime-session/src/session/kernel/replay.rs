@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use agena_domain::{ContentEpoch, ContentId, ContentKind, ModelRef};
-use agena_provider::{CompletionUsage, ProviderCompactionContext};
+use agena_provider::{CompletionFinishReason, CompletionUsage, ProviderCompactionContext};
 use agena_storage::kernel::{CaptureState, ContentStreamView, KernelError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -22,6 +22,8 @@ pub struct KernelProviderState {
     pub compaction: Option<ProviderCompactionContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish_reason: Option<agena_domain::FinishReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_finish_reason: Option<CompletionFinishReason>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub follow_up_requested: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -39,6 +41,7 @@ impl KernelProviderState {
             usage: None,
             compaction: None,
             finish_reason: None,
+            provider_finish_reason: None,
             follow_up_requested: false,
             failure: None,
         }

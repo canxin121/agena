@@ -1,6 +1,8 @@
 use super::super::kernel::{KernelRoundOutcome, KernelRoundRequest, KernelRoundRun};
+use super::super::processor::completion_terminal_error;
 use super::*;
 use agena_domain::{PermissionAction, PermissionDecision, Role, ToolInvocation};
+use agena_provider::{CompletionFinishReason, CompletionUsage, ResponsesApiRequestMetadata};
 use futures_util::{FutureExt, StreamExt, stream};
 use serde_json::{Value, json};
 
@@ -569,17 +571,24 @@ impl SessionManager {
             let mut follow_ups=0usize;let mut stop_follow_ups=0usize;let mut compactions=0usize;let mut proactive_suppressed=false;
             let mut stop_hook_active = false;
             let mut verification_reminded = false;
+            let mut resume_paused_turn = false;
             let mut recent_tools=std::collections::VecDeque::<String>::new();
             let max_turns=match self.execution_context_with_state(control.session, &state).await?.max_turns{Some(0)=>usize::MAX,Some(max)=>max,None=>DEFAULT_MAX_MODEL_TURNS};let mut provider_calls=0usize;
             'turns: loop {
             while provider_calls<max_turns {
                 if control.cancel.is_cancelled(){return Err(AppError::Cancelled);}
-                self.flush_hook_runs(&attempt,control.session,&state).await?;
-                self.consume_boundary_deliveries(control.session,control.execution,message).await?;
+                // A server-tool continuation must end at the paused assistant
+                // turn, so defer new deliveries and model changes until it resumes.
+                if !resume_paused_turn {
+                    self.flush_hook_runs(&attempt,control.session,&state).await?;
+                    self.consume_boundary_deliveries(control.session,control.execution,message).await?;
+                }
                 control.phase(agena_domain::ExecutionPhase::PreparingModel);
                 // Configuration changes are read only at a provider boundary;
                 // the request's frozen facts and route then stay fixed.
-                self.prepare_options_with_state(control.session,&mut options,&state).await?;
+                if !resume_paused_turn {
+                    self.prepare_options_with_state(control.session,&mut options,&state).await?;
+                }
                 if let Some(max)=agent_budget.as_ref().and_then(|b|b.max_tokens){
                     let remaining=max.saturating_sub(usage.total_tokens());if remaining==0{return Err(AppError::AgentBudgetExceeded("the delegated run reached its token budget".into()));}
                     let output=options.max_output_tokens.unwrap_or(u32::MAX).min(remaining.min(u32::MAX as u64) as u32);options.max_output_tokens=Some(output);crate::prompt_budget::align_output_token_overrides(&mut options.request_override,output);
@@ -612,7 +621,7 @@ impl SessionManager {
                 let round_id=RequestId::new();
                 let round=match persist(||attempt.begin_current_round(round_id)).await{
                     Ok(receipt)=>receipt.value,
-                    Err(KernelError::Invalid(message)) if effective_compaction.enabled&&compactions<4&&(message.contains("prompt exceeds input identity budget")||message.contains("current prompt scan exceeds"))=>{
+                    Err(KernelError::Invalid(message)) if !resume_paused_turn&&effective_compaction.enabled&&compactions<4&&(message.contains("prompt exceeds input identity budget")||message.contains("current prompt scan exceeds"))=>{
                         compactions+=1;if self.perform_compaction(&attempt,&control,&options,&state,None,true).await?{continue;}return Err(AppError::Config(message));
                     },Err(error)=>return Err(kernel_error(error)),
                 };
@@ -652,13 +661,13 @@ impl SessionManager {
                 let status=read_with_busy_retry(control.session,"prompt_window_status",||self.kernel().reader.prompt_window_status(control.session)).await?;
                 let disabled=status.policy_key.as_deref()==Some(policy.as_str())&&status.auto_compaction_disabled;
                 let hard_exceeded=hard_limit.is_some_and(|limit|token_estimate>limit);
-                let proactive=effective_compaction.enabled&&!disabled&&!proactive_suppressed&&compactions<4&&token_estimate>budget;
+                let proactive=effective_compaction.enabled&&!disabled&&!proactive_suppressed&&!resume_paused_turn&&compactions<4&&token_estimate>budget;
                 if hard_exceeded||proactive{
                     // The captured round has had no provider effect. End it
                     // before a separate compaction so failed summaries cannot
                     // move its input boundary.
                     let finish=RequestId::new();persist(||round.finish(finish,None,false)).await.map_err(kernel_error)?;
-                    if effective_compaction.enabled&&!disabled&&compactions<4 {
+                    if !resume_paused_turn&&effective_compaction.enabled&&!disabled&&compactions<4 {
                         compactions+=1;match self.perform_compaction(&attempt,&control,&options,&state,Some(token_estimate),true).await{
                             Ok(true)=>continue,Ok(false)=>{},Err(AppError::Cancelled)=>return Err(AppError::Cancelled),Err(error)=>tracing::warn!(%error,"automatic compaction did not produce a usable checkpoint"),
                         }
@@ -667,7 +676,7 @@ impl SessionManager {
                     proactive_suppressed=true;continue;
                 }
                 let mut completion=completion_request(&options,system,Vec::new(),bindings);
-                completion.prompt_cache_key=Some(session_prompt_cache_key(control.session));
+                configure_session_completion(&mut completion, &self.kernel_runtime.instance_id, control.session, control.execution, status.generation);
                 let request=KernelRoundRequest::new(round,prompt,completion,Some(control.cancel.clone())).map_err(kernel_error)?;
                 // Managed image artifacts use the owning workspace root: the
                 // session-media download route resolves this same workspace
@@ -704,26 +713,43 @@ impl SessionManager {
                 // prompt/stream allocations before tools can wait on agents.
                 drop(run);
                 if outcome.cancelled || control.cancel.is_cancelled(){return Err(AppError::Cancelled);}
-                if let Some(failure)=outcome.failure {
-                    if retry_is_safe && model_error_retries < 2
-                        && state.processor.recover_model_request(
-                            control.session.get(),
-                            &options.model,
-                            round_id.to_string(),
-                            failure.user.fallback.clone(),
-                            model_error_retries + 1,
-                        ).await
-                    {
-                        model_error_retries += 1;
-                        continue;
-                    }
-                    if self.stop_hook_followup(&attempt,&control,&state,&mut stop_follow_ups,&mut stop_hook_active,Some(failure.user.fallback.clone())).await?{continue;}
-                    structured_round_failure=true;
-                    return Err(AppError::Internal(failure.user.fallback));
-                }
-                model_error_retries = 0;
                 if let Some(observed)=&outcome.usage {usage.add_assign(observed);}
                 self.record_session_tree_usage(control.session, &state.config, outcome.usage.as_ref()).await;
+                if let Some(failure)=outcome.failure {
+                    match failure.code.as_str() {
+                        "provider.context_overflow" => {
+                            if !resume_paused_turn && effective_compaction.enabled && !disabled && compactions < 4 {
+                                compactions += 1;
+                                match self.perform_compaction(&attempt,&control,&options,&state,Some(token_estimate),true).await {
+                                    Ok(true) => continue,
+                                    Ok(false) => {}
+                                    Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+                                    Err(error) => tracing::warn!(%error, "context overflow compaction did not produce a usable checkpoint"),
+                                }
+                            }
+                        }
+                        "provider.refused" | "provider.authentication_required" => {}
+                        _ => {
+                            if retry_is_safe && model_error_retries < 2
+                                && state.processor.recover_model_request(
+                                    control.session.get(),
+                                    &options.model,
+                                    round_id.to_string(),
+                                    failure.user.fallback.clone(),
+                                    model_error_retries + 1,
+                                ).await
+                            {
+                                model_error_retries += 1;
+                                continue;
+                            }
+                            if self.stop_hook_followup(&attempt,&control,&state,&mut stop_follow_ups,&mut stop_hook_active,Some(failure.user.fallback.clone())).await?{continue;}
+                        }
+                    }
+                    structured_round_failure=true;
+                    return Err(AppError::ProviderRoundFailed(Box::new(failure)));
+                }
+                model_error_retries = 0;
+                resume_paused_turn = outcome.provider_finish_reason == Some(CompletionFinishReason::PauseTurn);
                 if let Some(budget)=&agent_budget
                     && (budget.max_tokens.is_some_and(|max|usage.total_tokens()>=max)||budget.max_cost_microusd.is_some_and(|max|usage.effective_cost_usd()*1_000_000.0>=max as f64)){
                         return Err(AppError::AgentBudgetExceeded("the delegated run reached its token or cost budget".into()));
@@ -1638,6 +1664,33 @@ pub(super) fn session_prompt_cache_key(session: SessionId) -> String {
     format!("agena-session-{}", session.get())
 }
 
+fn configure_session_completion(
+    request: &mut agena_provider::CompletionRequest,
+    instance_id: &str,
+    session: SessionId,
+    execution: ExecutionId,
+    window_generation: u64,
+) {
+    request.prompt_cache_key = Some(session_prompt_cache_key(session));
+    request.prompt_window_generation = Some(window_generation);
+    // Session numbers are local to a database. Include its stable identity so
+    // separate installations using the same provider account cannot collide.
+    let session_id = format!("{instance_id}:{}", session.get());
+    request.responses_api_metadata = Some(ResponsesApiRequestMetadata {
+        installation_id: instance_id.to_owned(),
+        thread_id: session_id.clone(),
+        turn_id: execution.to_string(),
+        window_id: format!("{session_id}:{window_generation}"),
+        session_id,
+        parent_thread_id: None,
+        subagent_header: None,
+        subagent_kind: None,
+        request_kind: None,
+        turn_started_at_unix_ms: None,
+        extra: Default::default(),
+    });
+}
+
 pub(super) fn completion_request(
     options: &SessionRunOptions,
     system: Option<String>,
@@ -2084,7 +2137,13 @@ impl SessionManager {
         };
         let mut completion =
             completion_request(options, Some(system_text), Vec::new(), bindings.clone());
-        completion.prompt_cache_key = Some(session_prompt_cache_key(control.session));
+        configure_session_completion(
+            &mut completion,
+            &self.kernel_runtime.instance_id,
+            control.session,
+            control.execution,
+            status.generation,
+        );
         prompt.install(&mut completion);
         // Publish an owned compaction part before awaiting the provider. Its
         // empty text stream carries the running lifecycle, and is reused for
@@ -2094,6 +2153,7 @@ impl SessionManager {
             .await
             .map_err(kernel_error)?
             .value;
+        let mut usage = None;
         let effect=async {
             let mut native_context=None;
             if native&&!native_unavailable {
@@ -2102,13 +2162,20 @@ impl SessionManager {
                 let future=crate::provider::with_request_cancellation(Some(control.cancel.clone()),state.providers.compact_conversation(&options.model,native_request));
                 let output=tokio::select!{_ = control.cancel.cancelled()=>return Err(AppError::Cancelled),result=future=>result};
                 match output {
-                    Ok(Some(output)) if output.has_checkpoint()=>{
+                    Ok(Some(output)) => {
+                        // Native compaction currently exposes only output items.
+                        // Account for the request with unknown token and cost data.
+                        usage = Some(CompletionUsage {
+                            requests: 1,
+                            cost_estimate_incomplete: true,
+                            ..CompletionUsage::default()
+                        });
+                        if !output.has_checkpoint() { return Ok(None); }
                         let summary=native_portable_summary(&output)?;
                         let context=match output{agena_provider::ProviderCompactionOutput::OpenAiResponses{items}=>agena_provider::ProviderCompactionContext::OpenAiResponses{items}};
-                        if let Some(summary)=summary{return Ok(Some((summary,Some(context),None)));}
+                        if let Some(summary)=summary{return Ok(Some((summary,Some(context))));}
                         native_context=Some(context);
                     },
-                    Ok(Some(_))=>return Ok(None),
                     unavailable=>{
                         if let Err(error)=unavailable{tracing::warn!(%error,"native compaction unavailable; using local summarization");}
                         let command=RequestId::new();persist(||attempt.record_compaction(command,policy.clone(),CompactionPolicyOutcome::NativeUnavailable)).await.map_err(kernel_error)?;
@@ -2136,6 +2203,10 @@ impl SessionManager {
             state.processor.apply_chat_params_hook(options.model.provider_id.as_ref(),options.model.model_id.as_ref(),control.session.get(),&mut warm_request,Some(control.cancel.clone())).await;
             let future=crate::provider::with_request_cancellation(Some(control.cancel.clone()),state.providers.complete(&options.model,warm_request));
             let mut response=tokio::select!{_ = control.cancel.cancelled()=>return Err(AppError::Cancelled),result=future=>result?};
+            record_compaction_summary_usage(&mut usage, response.usage.take());
+            if let Some(error) = completion_terminal_error(&response.provider_id, response.finish_reason.as_ref()) {
+                return Err(error);
+            }
             if response.text.trim().is_empty() && !bindings.is_empty() {
                 tracing::debug!("warm-cache compaction returned no summary text; retrying with tools disabled");
                 let mut strict_request = completion;
@@ -2146,16 +2217,35 @@ impl SessionManager {
                 state.processor.apply_chat_params_hook(options.model.provider_id.as_ref(),options.model.model_id.as_ref(),control.session.get(),&mut strict_request,Some(control.cancel.clone())).await;
                 let retry_future=crate::provider::with_request_cancellation(Some(control.cancel.clone()),state.providers.complete(&options.model,strict_request));
                 response=tokio::select!{_ = control.cancel.cancelled()=>return Err(AppError::Cancelled),result=retry_future=>result?};
+                record_compaction_summary_usage(&mut usage, response.usage.take());
+                if let Some(error) = completion_terminal_error(&response.provider_id, response.finish_reason.as_ref()) {
+                    return Err(error);
+                }
+            }
+            if response.finish_reason == Some(CompletionFinishReason::PauseTurn) {
+                return Err(AppError::Provider("the provider paused before completing the compaction summary".into()));
             }
             if response.text.trim().is_empty(){return Err(AppError::EmptyResponse);}
             if response.text.len()>1024*1024{return Err(AppError::Config("compaction summary exceeds its byte budget".into()));}
-            Ok(Some((response.text,native_context,response.usage)))
+            Ok(Some((response.text,native_context)))
         }.await;
-        let (summary, compaction, usage) = match effect {
+        if usage.is_some() {
+            self.record_session_tree_usage(control.session, &state.config, usage.as_ref())
+                .await;
+        }
+        let mut provider =
+            super::super::kernel::KernelProviderState::new(options.model.clone(), Value::Null);
+        provider.usage = usage;
+        let (summary, compaction) = match effect {
             Ok(Some(value)) => value,
             Ok(None) => {
+                let value = provider
+                    .usage
+                    .is_some()
+                    .then(|| serde_json::to_value(&provider))
+                    .transpose()?;
                 let finish = RequestId::new();
-                persist(|| round.finish(finish, None, true))
+                persist(|| round.finish(finish, value.clone(), true))
                     .await
                     .map_err(kernel_error)?;
                 let command = RequestId::new();
@@ -2172,13 +2262,8 @@ impl SessionManager {
             }
             Err(error) => {
                 let finish = RequestId::new();
-                let failure = error.failure();
-                let mut recorded = super::super::kernel::KernelProviderState::new(
-                    options.model.clone(),
-                    Value::Null,
-                );
-                recorded.failure = Some(failure);
-                let value = serde_json::to_value(recorded)?;
+                provider.failure = Some(error.failure());
+                let value = serde_json::to_value(provider)?;
                 persist(|| round.finish(finish, Some(value.clone()), false))
                     .await
                     .map_err(kernel_error)?;
@@ -2217,10 +2302,7 @@ impl SessionManager {
                 .saturating_sub(prefix_tokens)
                 .saturating_add(replacement_tokens)
         });
-        let mut provider =
-            super::super::kernel::KernelProviderState::new(options.model.clone(), Value::Null);
         provider.compaction = compaction;
-        provider.usage = usage;
         let provider = serde_json::to_value(provider)?;
         let commit = RequestId::new();
         persist(|| round.commit_compaction(commit, output.id(), through, Some(provider.clone())))
@@ -2431,6 +2513,24 @@ impl SessionManager {
         }
     }
 }
+
+fn record_compaction_summary_usage(
+    total: &mut Option<CompletionUsage>,
+    usage: Option<CompletionUsage>,
+) {
+    let Some(usage) = usage else {
+        return;
+    };
+    if let Some(total) = total {
+        total.capture_attempt_cost();
+        total.add_assign(&usage);
+        total.request_usage = Some(usage.request_usage_snapshot());
+        total.request_performance = usage.request_performance;
+    } else {
+        *total = Some(usage);
+    }
+}
+
 fn native_portable_summary(
     output: &agena_provider::ProviderCompactionOutput,
 ) -> Result<Option<String>, AppError> {

@@ -516,7 +516,10 @@ impl SessionManager {
             tool_defs,
         );
         completion.disable_tools = !tools_enabled;
-        completion.stop_sequences = request.stop_sequences;
+        let mut stop_sequences = request.stop_sequences;
+        let mut seen = std::collections::BTreeSet::new();
+        stop_sequences.retain(|stop| !stop.is_empty() && seen.insert(stop.clone()));
+        completion.stop_sequences.clone_from(&stop_sequences);
 
         let sample_cancel = cancellation.child_token();
         let _cancel_on_drop = sample_cancel.clone().drop_guard();
@@ -528,7 +531,7 @@ impl SessionManager {
                     .map_err(|_| AppError::Config("auxiliary task capacity exhausted".into()))
             })
             .transpose()?;
-        let response = tokio::select! {
+        let mut response = tokio::select! {
             biased;
             _ = cancellation.cancelled() => return Ok(None),
             _ = owner_cancel.cancelled() => return Ok(None),
@@ -548,6 +551,12 @@ impl SessionManager {
             return Err(AppError::Config("unsupported MCP sampling response".into()));
         }
 
+        // Some protocols have no stop-sequence field. Make the same literal
+        // boundary effective on their returned text before release approval.
+        let stop_index = sampling_stop_index(&response.text, &stop_sequences);
+        if let Some(index) = stop_index {
+            response.text.truncate(index);
+        }
         let mut reply_blocks = Vec::new();
         if !response.text.is_empty() {
             reply_blocks.push(McpSamplingReplyBlock::Text(response.text.clone()));
@@ -581,10 +590,15 @@ impl SessionManager {
         }
         let stop_reason = if tool_use_count > 0 {
             Some("toolUse".into())
+        } else if stop_index.is_some() {
+            Some("stopSequence".into())
         } else {
             match response.finish_reason {
                 Some(CompletionFinishReason::Length) => Some("maxTokens".into()),
                 Some(CompletionFinishReason::Stop) => Some("endTurn".into()),
+                Some(CompletionFinishReason::Other(reason)) if reason == "stop_sequence" => {
+                    Some("stopSequence".into())
+                }
                 _ => None,
             }
         };
@@ -594,6 +608,13 @@ impl SessionManager {
             stop_reason,
         }))
     }
+}
+
+fn sampling_stop_index(text: &str, stop_sequences: &[String]) -> Option<usize> {
+    stop_sequences
+        .iter()
+        .filter_map(|stop| text.find(stop))
+        .min()
 }
 
 struct SamplingToolRegistry {

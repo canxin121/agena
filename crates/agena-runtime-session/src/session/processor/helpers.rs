@@ -2,19 +2,108 @@ use super::{
     AssistantReasoningField, BTreeMap, CompletionFinishReason, FinishReason, PartProviderState,
     ToolInvocation,
 };
-use agena_provider::{CompletionInputProviderState, provider_metadata_value_is_meaningful};
+use agena_provider::{
+    CompletionInputProviderState, ProviderErrorKind, provider_metadata_value_is_meaningful,
+};
+use serde_json::Value;
+
+use crate::AppError;
+
 pub(crate) fn map_finish_reason(reason: &CompletionFinishReason) -> FinishReason {
     match reason {
         CompletionFinishReason::Stop => FinishReason::Stop,
         CompletionFinishReason::ToolCalls => FinishReason::ToolCalls,
-        CompletionFinishReason::Length | CompletionFinishReason::ContextWindowExceeded => {
-            FinishReason::MaxTokens
-        }
+        CompletionFinishReason::Length => FinishReason::MaxTokens,
+        CompletionFinishReason::ContextWindowExceeded => FinishReason::Error,
         CompletionFinishReason::ContentFilter | CompletionFinishReason::Refusal => {
             FinishReason::ContentFilter
         }
         CompletionFinishReason::PauseTurn | CompletionFinishReason::Other(_) => FinishReason::Other,
     }
+}
+
+pub(crate) fn completion_terminal_error(
+    provider: &agena_domain::ProviderId,
+    reason: Option<&CompletionFinishReason>,
+) -> Option<AppError> {
+    match reason {
+        Some(CompletionFinishReason::Refusal | CompletionFinishReason::ContentFilter) => {
+            Some(AppError::ProviderRefused)
+        }
+        Some(CompletionFinishReason::ContextWindowExceeded) => Some(AppError::ProviderClassified {
+            provider: provider.to_string(),
+            message: "Input exceeds the model context window.".into(),
+            kind: ProviderErrorKind::ContextOverflow,
+            retryable: false,
+        }),
+        _ => None,
+    }
+}
+
+pub(crate) fn tool_calls_are_incomplete(
+    calls: &BTreeMap<String, PendingToolCall>,
+    reason: Option<&CompletionFinishReason>,
+    metadata: Option<&Value>,
+) -> bool {
+    if calls.is_empty() {
+        return false;
+    }
+    let truncated = matches!(reason, Some(CompletionFinishReason::Length))
+        || matches!(reason, Some(CompletionFinishReason::Other(raw)) if raw.eq_ignore_ascii_case("incomplete"));
+    let ids = calls
+        .values()
+        .filter_map(|call| call.id.as_deref())
+        .collect::<std::collections::BTreeSet<_>>();
+    let items = metadata.into_iter().flat_map(|metadata| {
+        let field = |name| provider_metadata_string_field(metadata, name);
+        [
+            field("tool_calls"),
+            field("output"),
+            field("response").and_then(|response| response.get("output")),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_array)
+        .flatten()
+    });
+    let mut statuses = BTreeMap::new();
+    for item in items {
+        if item
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| !matches!(kind, "function_call" | "function" | "tool_call"))
+        {
+            continue;
+        }
+        let Some(id) = item
+            .get("call_id")
+            .or_else(|| item.get("id"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let status = item.get("status").and_then(Value::as_str);
+        let incomplete = item.get("incomplete").and_then(Value::as_bool) == Some(true)
+            || matches!(
+                status,
+                Some("incomplete" | "in_progress" | "failed" | "cancelled")
+            );
+        if ids.contains(id) && (incomplete || status == Some("completed")) {
+            // If both the item and the enclosing envelope report a status,
+            // any incomplete observation prevents execution.
+            statuses
+                .entry(id)
+                .and_modify(|previous| *previous |= incomplete)
+                .or_insert(incomplete);
+        }
+    }
+    calls.values().any(|call| {
+        call.id
+            .as_deref()
+            .and_then(|id| statuses.get(id))
+            .copied()
+            .unwrap_or(truncated)
+    })
 }
 
 pub(crate) fn message_provider_state_from_provider_metadata(
@@ -332,4 +421,41 @@ pub(crate) struct PendingProviderNativeToolCall {
     pub(crate) id: Option<String>,
     pub(crate) invocation: Option<ToolInvocation>,
     pub(crate) raw: Option<serde_json::Value>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn incomplete_calls_are_detected_even_when_the_arguments_are_valid_json() {
+        let calls = BTreeMap::from([(
+            "id:call_1".into(),
+            PendingToolCall {
+                id: Some("call_1".into()),
+                arguments_json: "{}".into(),
+                ..Default::default()
+            },
+        )]);
+        let incomplete = json!({"output": [
+            {"type": "function_call", "id": "fc_1", "call_id": "call_1", "status": "incomplete"}
+        ]});
+        assert!(tool_calls_are_incomplete(
+            &calls,
+            Some(&CompletionFinishReason::ToolCalls),
+            Some(&incomplete)
+        ));
+        assert!(tool_calls_are_incomplete(
+            &calls,
+            Some(&CompletionFinishReason::Length),
+            None
+        ));
+        let completed = json!({"tool_calls": [{"id": "call_1", "status": "completed"}]});
+        assert!(!tool_calls_are_incomplete(
+            &calls,
+            Some(&CompletionFinishReason::Length),
+            Some(&completed)
+        ));
+    }
 }

@@ -12,8 +12,9 @@ use agena_domain::{
     AttachmentItem, AttachmentKind, AttachmentSource, ModelRef, RawOutput, ToolInvocation,
 };
 use agena_provider::{
-    CompletionRequest, CompletionStreamEvent, CompletionUsage, ProviderNativeToolOutputBlock,
-    merge_provider_metadata, normalize_optional_text,
+    CompletionFinishReason, CompletionRequest, CompletionStreamEvent, CompletionUsage,
+    ProviderNativeToolOutputBlock, has_anthropic_compaction_checkpoint, merge_provider_metadata,
+    normalize_optional_text,
 };
 use agena_storage::kernel::*;
 use futures_util::{StreamExt, future::BoxFuture};
@@ -22,10 +23,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::{KernelPrompt, KernelProviderState, reference_replay_text};
 use crate::session::processor::{
-    ParsedToolApiCall, PendingProviderNativeToolCall, PendingToolCall,
+    ParsedToolApiCall, PendingProviderNativeToolCall, PendingToolCall, completion_terminal_error,
     merge_provider_native_tool_invocation, message_provider_state_from_provider_metadata,
     parse_tool_api_call_lossy, pending_provider_native_tool_call_stream_key,
-    pending_tool_call_stream_key,
+    pending_tool_call_stream_key, tool_calls_are_incomplete,
 };
 use crate::{AppError, SessionProcessor, provider::ProviderRegistry};
 
@@ -107,6 +108,7 @@ pub struct KernelRoundOutcome {
     pub cancelled: bool,
     pub follow_up_requested: bool,
     pub finish_reason: agena_domain::FinishReason,
+    pub(crate) provider_finish_reason: Option<CompletionFinishReason>,
     pub usage: Option<CompletionUsage>,
     pub tools: Vec<KernelToolApiCall>,
 }
@@ -139,6 +141,37 @@ struct Draft {
     protocol: Option<ParsedToolApiCall>,
     signature: Option<String>,
 }
+enum ToolArguments {
+    Delta(String),
+    Snapshot { json: String, authoritative: bool },
+}
+
+impl ToolArguments {
+    fn apply(self, current: &mut String) -> std::result::Result<(), AppError> {
+        match self {
+            Self::Delta(delta) => {
+                if current.len().saturating_add(delta.len()) > MAX_ARGUMENT_BYTES {
+                    return Err(protocol("tool arguments exceed the round limit"));
+                }
+                current.push_str(&delta);
+            }
+            Self::Snapshot {
+                json,
+                authoritative,
+            } => {
+                let value = json.trim();
+                if !value.is_empty() && (authoritative || value != "{}") {
+                    if json.len() > MAX_ARGUMENT_BYTES {
+                        return Err(protocol("tool arguments exceed the round limit"));
+                    }
+                    *current = json;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 struct Hosted {
     handle: Option<ToolHandle>,
     completed: bool,
@@ -234,8 +267,9 @@ pub struct KernelRoundRun {
     replay_read: Option<BoxFuture<'static, Result<Value>>>,
     provider_metadata: Option<Value>,
     usage: Option<CompletionUsage>,
-    finish_reason: agena_domain::FinishReason,
+    finish_reason: Option<CompletionFinishReason>,
     follow_up_requested: bool,
+    incomplete_tool_batch: bool,
     failure: Option<agena_failure::Failure>,
     cancelled: bool,
     visible_text: bool,
@@ -293,14 +327,16 @@ impl SessionProcessor {
                 cancellation.clone(),
                 providers.complete_stream_with_tool_drafts(&route, completion),
             );
+            crate::record_provider_stream();
             let result = match cancellation.as_ref() {
                 Some(cancel) => {
                     tokio::select! { biased; _ = cancel.cancelled() => return Err(AppError::Cancelled), result = request => result }
                 }
                 None => request.await,
             };
-            crate::record_provider_stream();
-            crate::record_provider_call(result.is_ok());
+            if result.is_err() {
+                crate::record_provider_call(false);
+            }
             result.map_err(AppError::from)
         });
         Ok(KernelRoundRun {
@@ -327,8 +363,9 @@ impl SessionProcessor {
             replay_read: None,
             provider_metadata: None,
             usage: None,
-            finish_reason: agena_domain::FinishReason::Stop,
+            finish_reason: None,
             follow_up_requested: false,
+            incomplete_tool_batch: false,
             failure: None,
             cancelled: false,
             visible_text: false,
@@ -412,13 +449,30 @@ impl KernelRoundRun {
                 }
                 None => next.await,
             };
-            match item {
-                None => self.end(None),
-                Some(Err(error)) => self.end(Some(error.into())),
-                Some(Ok(event)) => {
-                    if let Err(error) = self.queue_event(event) {
-                        self.end(Some(error));
+            let completed = matches!(&item, Some(Ok(CompletionStreamEvent::Completed { .. })));
+            let result = match item {
+                Some(Ok(event)) => self.queue_event(event),
+                Some(Err(error)) => Err(error.into()),
+                None if self
+                    .cancel
+                    .as_ref()
+                    .is_some_and(CancellationToken::is_cancelled) =>
+                {
+                    Err(AppError::Cancelled)
+                }
+                None => Err(protocol("provider stream ended without a completion event")),
+            };
+            match result {
+                Ok(()) if completed => {
+                    crate::record_provider_call(true);
+                    self.end(None);
+                }
+                Ok(()) => {}
+                Err(error) => {
+                    if !matches!(error, AppError::Cancelled) {
+                        crate::record_provider_call(false);
                     }
+                    self.end(Some(error));
                 }
             }
         }
@@ -511,14 +565,23 @@ impl KernelRoundRun {
                 name,
                 arguments_delta,
                 ..
-            } => self.call_update(stream_key, id, name, arguments_delta, false)?,
+            } => self.call_update(stream_key, id, name, ToolArguments::Delta(arguments_delta))?,
             CompletionStreamEvent::ToolCallSnapshot {
                 stream_key,
                 id,
                 name,
                 arguments_json,
+                authoritative,
                 ..
-            } => self.call_update(stream_key, id, name, arguments_json, true)?,
+            } => self.call_update(
+                stream_key,
+                id,
+                name,
+                ToolArguments::Snapshot {
+                    json: arguments_json,
+                    authoritative,
+                },
+            )?,
             CompletionStreamEvent::ProviderNativeToolCallStarted {
                 stream_key,
                 id,
@@ -559,9 +622,7 @@ impl KernelRoundRun {
                 end_turn,
                 ..
             } => {
-                if let Some(reason) = finish_reason {
-                    self.finish_reason = crate::session::processor::map_finish_reason(&reason);
-                }
+                self.finish_reason = finish_reason;
                 if usage
                     .as_ref()
                     .is_some_and(|usage| usage != &CompletionUsage::default())
@@ -606,8 +667,7 @@ impl KernelRoundRun {
         stream_key: String,
         id: Option<String>,
         name: Option<String>,
-        arguments: String,
-        snapshot: bool,
+        arguments: ToolArguments,
     ) -> std::result::Result<(), AppError> {
         self.seal_active();
         if self.aliases.len() >= MAX_ALIASES {
@@ -632,22 +692,7 @@ impl KernelRoundRun {
             }
             call.name = Some(name);
         }
-        let degenerate = arguments.trim().is_empty() || arguments.trim() == "{}";
-        if !snapshot || !degenerate {
-            if arguments.len().saturating_add(if snapshot {
-                0
-            } else {
-                call.arguments_json.len()
-            }) > MAX_ARGUMENT_BYTES
-            {
-                return Err(protocol("tool arguments exceed the round limit"));
-            }
-            if snapshot {
-                call.arguments_json = arguments;
-            } else {
-                call.arguments_json.push_str(&arguments);
-            }
-        }
+        arguments.apply(&mut call.arguments_json)?;
         if call.call_id.is_none()
             && let (Some(id), Some(name)) = (call.id.clone(), call.name.clone())
         {
@@ -771,17 +816,40 @@ impl KernelRoundRun {
     }
 
     fn queue_terminal(&mut self) {
+        let paused = self.finish_reason == Some(CompletionFinishReason::PauseTurn);
+        self.follow_up_requested |= paused;
+        let has_compaction_checkpoint = self
+            .provider_metadata
+            .as_ref()
+            .is_some_and(has_anthropic_compaction_checkpoint);
         if self.failure.is_none() {
-            let validation = self.validate_calls();
-            if let Err(error) = validation {
+            self.failure =
+                completion_terminal_error(&self.model.provider_id, self.finish_reason.as_ref())
+                    .map(|error| error.failure());
+        }
+        if self.failure.is_none() {
+            self.incomplete_tool_batch = tool_calls_are_incomplete(
+                &self.calls,
+                self.finish_reason.as_ref(),
+                self.provider_metadata.as_ref(),
+            );
+            if self.incomplete_tool_batch {
+                // The kernel interrupts unfinalized drafts when the round
+                // fails. Retry the batch together so a follow-up never sees
+                // results for calls from a partially captured assistant turn.
+                self.follow_up_requested = true;
+            } else if let Err(error) = self.validate_calls() {
                 self.failure = Some(error.failure());
             }
         }
-        if self.failure.is_none() && self.hosted.iter().any(|hosted| !hosted.completed) {
+        if self.failure.is_none() && !paused && self.hosted.iter().any(|hosted| !hosted.completed) {
             self.failure =
                 Some(protocol("provider stream ended with unfinished hosted calls").failure());
         }
         if self.failure.is_none()
+            && !self.follow_up_requested
+            && self.finish_reason != Some(CompletionFinishReason::Length)
+            && !has_compaction_checkpoint
             && !self.visible_text
             && !self.substantive_reasoning
             && self.calls.is_empty()
@@ -797,29 +865,54 @@ impl KernelRoundRun {
             self.steps
                 .push_back(Step::new(Action::Seal { slot, diagnostic }));
         }
-        if self.failure.is_some() {
-            for (slot, hosted) in self
-                .hosted
-                .iter()
-                .enumerate()
-                .filter(|(_, hosted)| !hosted.completed)
-            {
-                if hosted.handle.is_some() {
-                    self.steps.push_back(Step::new(Action::CompleteHosted {
-                        slot,
-                        result: ToolResult {
-                            phase: if self.cancelled {
-                                ToolPhase::Cancelled
-                            } else {
-                                ToolPhase::Interrupted
-                            },
-                            value: json!({"failure":self.failure}),
-                        },
-                        blocks: Arc::new(Vec::new()),
-                        _media_lease: None,
-                    }));
-                }
+        for call in self.native.values() {
+            let Some(slot) = call.call_id.map(|slot| slot as usize) else {
+                continue;
+            };
+            let hosted = &self.hosted[slot];
+            if hosted.completed || hosted.handle.is_none() {
+                continue;
             }
+            // A pause closes this capture. The raw server item stays available
+            // to the continuation, which owns the next provider request.
+            let value = if paused && self.failure.is_none() {
+                json!({"paused": true, "invocation": call.invocation, "provider_metadata": call.raw})
+            } else {
+                json!({"failure": self.failure})
+            };
+            self.steps.push_back(Step::new(Action::CompleteHosted {
+                slot,
+                result: ToolResult {
+                    phase: if self.cancelled {
+                        ToolPhase::Cancelled
+                    } else {
+                        ToolPhase::Interrupted
+                    },
+                    value,
+                },
+                blocks: Arc::new(Vec::new()),
+                _media_lease: None,
+            }));
+        }
+        if self.failure.is_none()
+            && (has_compaction_checkpoint || (paused && self.provider_metadata.is_some()))
+            && self.texts.is_empty()
+            && self.hosted.is_empty()
+        {
+            // Prompt hydration associates replay state with assistant entries.
+            self.texts.push(TextStream {
+                reasoning: false,
+                output: None,
+                head: None,
+            });
+            self.steps.push_back(Step::new(Action::OpenText {
+                slot: 0,
+                reasoning: false,
+            }));
+            self.steps.push_back(Step::new(Action::Seal {
+                slot: 0,
+                diagnostic: None,
+            }));
         }
         self.terminal_queued = true;
     }
@@ -850,7 +943,7 @@ impl KernelRoundRun {
             let session = self._prompt.facts().metadata.id;
             let model = self.model.clone();
             let usage = self.usage.clone();
-            let finish_reason = self.finish_reason;
+            let provider_finish_reason = self.finish_reason.clone();
             let follow_up_requested = self.follow_up_requested;
             let failure = self.failure.clone();
             let mut replay = self.provider_metadata.clone().unwrap_or_else(|| json!({}));
@@ -892,7 +985,9 @@ impl KernelRoundRun {
                 };
                 let mut state = KernelProviderState::new(model, replay);
                 state.usage = usage;
-                state.finish_reason = Some(finish_reason);
+                state.finish_reason =
+                    Some(normalized_finish_reason(provider_finish_reason.as_ref()));
+                state.provider_finish_reason = provider_finish_reason;
                 state.follow_up_requested = follow_up_requested;
                 state.failure = failure;
                 serde_json::to_value(state).map_err(|e| KernelError::Invalid(e.to_string()))
@@ -901,7 +996,7 @@ impl KernelRoundRun {
         let state = self.replay_read.as_mut().expect("replay future").await;
         self.replay_read = None;
         let state = state?;
-        if self.failure.is_none() {
+        if self.failure.is_none() && !self.incomplete_tool_batch {
             for call in self.calls.values() {
                 let slot = call.call_id.expect("validated draft") as usize;
                 let input = match serde_json::from_str::<Value>(&call.arguments_json) {
@@ -922,7 +1017,7 @@ impl KernelRoundRun {
         }
         self.steps.push_back(Step::new(Action::Finish {
             state,
-            succeeded: self.failure.is_none(),
+            succeeded: self.failure.is_none() && !self.incomplete_tool_batch,
         }));
         Ok(())
     }
@@ -962,7 +1057,8 @@ impl KernelRoundRun {
                     failure: self.failure.clone(),
                     cancelled: self.cancelled,
                     follow_up_requested: self.follow_up_requested,
-                    finish_reason: self.finish_reason,
+                    finish_reason: normalized_finish_reason(self.finish_reason.as_ref()),
+                    provider_finish_reason: self.finish_reason.clone(),
                     usage: self.usage.clone(),
                     tools,
                 });
@@ -1094,6 +1190,12 @@ impl KernelRoundRun {
         };
         Ok(future)
     }
+}
+
+fn normalized_finish_reason(reason: Option<&CompletionFinishReason>) -> agena_domain::FinishReason {
+    reason
+        .map(crate::session::processor::map_finish_reason)
+        .unwrap_or_default()
 }
 
 fn protocol(message: impl Into<String>) -> AppError {
@@ -1290,6 +1392,30 @@ async fn persist_hosted_media(
     }
     check_envelope(&result).map_err(|e| KernelError::Invalid(e.to_string()))?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tool_argument_tests {
+    use super::*;
+
+    #[test]
+    fn only_an_authoritative_empty_object_replaces_streamed_arguments() {
+        let mut arguments = r#"{"tool":"example"}"#.to_owned();
+        ToolArguments::Snapshot {
+            json: "{}".into(),
+            authoritative: false,
+        }
+        .apply(&mut arguments)
+        .unwrap();
+        assert_eq!(arguments, r#"{"tool":"example"}"#);
+        ToolArguments::Snapshot {
+            json: " {} ".into(),
+            authoritative: true,
+        }
+        .apply(&mut arguments)
+        .unwrap();
+        assert_eq!(arguments, " {} ");
+    }
 }
 
 #[cfg(test)]

@@ -6,6 +6,9 @@ import { transformSync } from 'esbuild'
 import * as vue from 'vue'
 import { hasRuntimeLayerValue, runtimeSettingBaseValue } from '../src/lib/runtimeSettingLayer'
 import { encodeModelSelectionKey, parseModelSlug } from '../src/pages/chat/modelSelectionDefaults'
+import * as settingsNavigation from '../src/components/settings/settingsNavigationCatalog'
+import * as settingsScopes from '../src/components/settings/settingsScopeCatalog'
+import * as sectionNavigation from '../src/components/settings/workbench/settingsSectionNavigation'
 
 const scopes: vue.EffectScope[] = []
 const disposers: Array<() => void> = []
@@ -40,7 +43,9 @@ function templateNodes(name: string, panel: any, props: Record<string, unknown>)
   const visit = (node: any) => {
     if (!node || typeof node !== 'object') return
     nodes.push(node)
-    const children = Array.isArray(node.children) ? node.children : node.children?.default?.() || []
+    const children = Array.isArray(node.children)
+      ? node.children
+      : node.children?.default?.({ activePage: props.activePage }) || []
     for (const child of children) visit(child)
   }
   const setupState = {
@@ -74,7 +79,7 @@ function setup(name: string, props: Record<string, unknown>, modules: Record<str
     '@/lib/permissionConfig': { parsePermissionConfig: (v: unknown) => v, permissionConfigErrorMessage: String },
     ...modules,
   }
-  setupSettingsDraftGuard(dependencies)
+  if (!dependencies['./useSettingsDraftGuard']) setupSettingsDraftGuard(dependencies)
   new Function('require', 'module', 'exports', scripts.get(name)!)(
     (id: string) => {
       if (id.endsWith('.vue')) return {}
@@ -88,6 +93,48 @@ function setup(name: string, props: Record<string, unknown>, modules: Record<str
   scopes.push(scope)
   return scope.run(() => module.exports.default.setup(props, { expose() {} }))
 }
+
+test('refreshing third-party CLI versions reloads only the compatibility fields', async () => {
+  const route = vue.reactive({ hash: '#settings-client-versions', path: '/settings/models-providers', query: {} })
+  const props = { activePage: 'default-models' }
+  const calls: string[] = []
+  const panel = setup('ModelsProvidersPanel', props, {
+    './useSettingsDraftGuard': { useSettingsDraftGuard() {} },
+    'vue-router': { useRoute: () => route, onBeforeRouteUpdate() {}, onBeforeRouteLeave() {} },
+    'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
+    '@/stores/chat': { useChatStoreUnscoped: () => ({}) },
+    '@/lib/lastSession': { lastSessionId: vue.ref('') },
+    '@/lib/api': {
+      async apiJson(path: string, { method }: RequestInit) {
+        calls.push(`${method} ${path}`)
+        return { codex: '0.144.4', claude: '2.0.0', gemini: '0.1.0' }
+      },
+    },
+    '@/components/settings/settingsNavigationCatalog': settingsNavigation,
+    '@/components/settings/settingsScopeCatalog': settingsScopes,
+    '@/components/settings/workbench/settingsSectionNavigation': sectionNavigation,
+    './settingsSessionScope': { resolveSettingsSessionId: () => '' },
+  })
+  const fields = templateNodes('ModelsProvidersPanel', panel, props).filter((node) => node.props?.path)
+  const prefix = 'runtime.providers.client_versions.'
+  expect(fields.map((field) => field.props.path)).toEqual(
+    ['auto_update', 'codex', 'claude', 'gemini'].map((key) => prefix + key),
+  )
+  expect(fields[0].props['default-value']).toBe(false)
+  expect(fields.slice(1).every((field) => field.props.placeholder === '0.144.4')).toBe(true)
+
+  const refresh = (name: string) => ({
+    async refresh() {
+      calls.push(name)
+    },
+  })
+  panel.editor.value = refresh('provider studio')
+  panel.modelSettingsPanel.value = refresh('model settings')
+  panel.autoUpdateField.value = refresh('auto_update')
+  panel.versionFields.value = ['codex', 'claude', 'gemini'].map(refresh)
+  await panel.refreshClientVersions()
+  expect(calls).toEqual(['POST /api/v1/providers/client-versions/refresh', 'auto_update', 'codex', 'claude', 'gemini'])
+})
 
 function sources(
   global: unknown = undefined,

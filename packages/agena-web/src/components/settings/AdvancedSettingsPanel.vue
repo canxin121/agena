@@ -28,7 +28,7 @@ const COMMON_PATHS = computed(() => [
   {
     value: 'providers',
     label: 'providers',
-    description: st('Provider configuration, authentication, and model routes.'),
+    description: st('Provider configuration, authentication, model routes, and adapter client identities.'),
   },
   {
     value: 'permission',
@@ -43,7 +43,7 @@ const COMMON_PATHS = computed(() => [
   {
     value: 'runtime.providers.client_versions',
     label: 'runtime.providers.client_versions',
-    description: st('Provider identity compatibility versions.'),
+    description: st('Third-party CLI compatibility'),
   },
   {
     value: 'session.compaction',

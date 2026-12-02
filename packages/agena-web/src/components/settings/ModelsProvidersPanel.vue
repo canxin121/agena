@@ -84,13 +84,12 @@ useSettingsDraftGuard({
   },
 })
 
+function refreshCompatibilityFields() {
+  return Promise.all([autoUpdateField.value?.refresh(), ...versionFields.value.map((field) => field?.refresh())])
+}
+
 async function refresh() {
-  await Promise.all([
-    editor.value?.refresh(),
-    modelSettingsPanel.value?.refresh(),
-    autoUpdateField.value?.refresh(),
-    ...versionFields.value.map((field) => field?.refresh()),
-  ])
+  await Promise.all([editor.value?.refresh(), modelSettingsPanel.value?.refresh(), refreshCompatibilityFields()])
 }
 
 async function refreshClientVersions() {
@@ -99,7 +98,7 @@ async function refreshClientVersions() {
   refreshError.value = ''
   try {
     await apiJson('/api/v1/providers/client-versions/refresh', { method: 'POST' })
-    await refresh()
+    await refreshCompatibilityFields()
   } catch (reason) {
     refreshError.value = reason instanceof Error ? reason.message : String(reason)
   } finally {
@@ -136,13 +135,17 @@ defineExpose({ refresh })
 
       <SettingsCard
         id="settings-client-versions"
-        :title="$st('Compatibility versions')"
+        :title="$st('Client identity')"
         :description="
-          $st('Pin or refresh the compatibility client versions presented by Codex, Claude, and Gemini adapters.')
+          $st('Agena ({userAgent}) is the default identity for requests.', { userAgent: 'agena/<version>' })
         "
         :icon="RiCpuLine"
       >
-        <template #actions>
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <div class="min-w-0 flex-1 basis-48">
+            <h3 class="text-sm font-medium">{{ t('settings.tui.clientVersionsTitle') }}</h3>
+            <p class="mt-0.5 text-xs text-muted-foreground">{{ t('settings.tui.clientVersionsDescription') }}</p>
+          </div>
           <div class="flex items-center gap-1.5">
             <Button
               v-if="clientVersionsOpen"
@@ -168,9 +171,9 @@ defineExpose({ refresh })
               />
             </Button>
           </div>
-        </template>
+        </div>
 
-        <div v-if="clientVersionsOpen" class="space-y-3">
+        <div v-if="clientVersionsOpen" class="mt-3 space-y-3">
           <p
             v-if="refreshError"
             role="alert"
@@ -181,14 +184,10 @@ defineExpose({ refresh })
           <ServerSettingField
             ref="autoUpdateField"
             path="runtime.providers.client_versions.auto_update"
-            :label="st('Automatically update provider client versions')"
-            :description="
-              st(
-                'When enabled, refresh Codex, Claude, and Gemini client identities from npm on startup and daily. Turn this off to pin the configured versions.',
-              )
-            "
+            :label="st('Automatically update third-party CLI versions')"
+            :description="st('Refresh Codex CLI, Claude Code, and Gemini CLI versions from npm on startup and daily.')"
             kind="boolean"
-            :default-value="true"
+            :default-value="false"
             compact
           />
           <div class="grid gap-3 md:grid-cols-3">
@@ -197,7 +196,7 @@ defineExpose({ refresh })
               :key="version.path"
               ref="versionFields"
               v-bind="version"
-              placeholder="npm version or semver"
+              placeholder="0.144.4"
               monospace
               compact
             />

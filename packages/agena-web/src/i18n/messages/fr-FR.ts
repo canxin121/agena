@@ -2932,12 +2932,12 @@ export default {
       interfaceDescription:
         'Paramètres de langue, de couleurs, d’affichage et de thème des plugins pour les clients TUI.',
       runtimeDescription:
-        'Versions des clients fournisseurs et paramètres de compaction des sessions partagés avec le runtime TUI.',
+        'Paramètres de compatibilité avec les CLI tierces et de compaction des sessions partagés avec l’environnement d’exécution du TUI.',
       diagnosticsDescription:
         'Paramètres de traçage et de diagnostic du runtime proposés par les paramètres TUI de Studio.',
-      clientVersionsTitle: 'Versions des clients fournisseurs',
+      clientVersionsTitle: 'Compatibilité avec les CLI tierces',
       clientVersionsDescription:
-        'Épingler ou actualiser les versions installées utilisées par les intégrations des fournisseurs.',
+        'Ces versions servent uniquement à la connexion à ChatGPT Codex ou aux adaptateurs configurés avec un profil de compatibilité.',
       refreshing: 'Actualisation…',
       refreshFromNpm: 'Actualiser depuis npm',
       compactionTitle: 'Compaction de session',
@@ -2954,12 +2954,13 @@ export default {
         graphicsDescription: 'Activer ou désactiver le rendu graphique du terminal.',
         theme: 'Thème',
         themeDescription: 'Nom ou identifiant du thème TUI.',
-        codexVersion: 'Version du client Codex',
-        codexVersionDescription: 'Contrainte de version ou version publiée choisie pour le client Codex.',
-        claudeVersion: 'Version du client Claude',
-        claudeVersionDescription: 'Contrainte de version ou version publiée choisie pour le client Claude.',
-        geminiVersion: 'Version du client Gemini',
-        geminiVersionDescription: 'Contrainte de version ou version publiée choisie pour le client Gemini.',
+        codexVersion: 'Version de Codex CLI',
+        codexVersionDescription:
+          'Version utilisée pour la connexion à ChatGPT Codex et pour le profil de compatibilité avec Codex CLI.',
+        claudeVersion: 'Version de Claude Code',
+        claudeVersionDescription: 'Version utilisée pour le profil de compatibilité avec Claude Code.',
+        geminiVersion: 'Version de Gemini CLI',
+        geminiVersionDescription: 'Version utilisée pour le profil de compatibilité avec Gemini CLI.',
         autoCompaction: 'Compaction automatique',
         autoCompactionDescription: 'Compacter automatiquement la session lorsque le budget de contexte l’exige.',
         reservedTokens: 'Jetons réservés',

@@ -101,8 +101,15 @@ const INLINE_DECODE_BYTES: usize = 64 * 1024;
 static STREAM_DECODERS: agena_async::BlockingPool = agena_async::BlockingPool::new(2);
 
 #[derive(Clone, Copy)]
+pub enum SseFraming {
+    Standard,
+    /// Accept adjacent complete JSON events without a blank line between them.
+    ImplicitJsonBoundaries,
+}
+
+#[derive(Clone, Copy)]
 enum Framing {
-    Sse { implicit_boundaries: bool },
+    Sse(SseFraming),
     Ndjson,
 }
 
@@ -164,10 +171,7 @@ impl FrameDecoder {
         if std::mem::take(&mut self.first_line) {
             line = line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(line);
         }
-        let Framing::Sse {
-            implicit_boundaries,
-        } = self.framing
-        else {
+        let Framing::Sse(framing) = self.framing else {
             let line = line.trim_ascii();
             return Ok((!line.is_empty()).then(|| SseEnvelope {
                 event: None,
@@ -188,9 +192,8 @@ impl FrameDecoder {
         match field {
             b"data" => {
                 // Some compatible endpoints omit blank delimiters between
-                // complete JSON messages. Preserve that behavior on the
-                // legacy readers, while typed/raw readers use SSE boundaries.
-                let flushed = (implicit_boundaries
+                // complete JSON messages.
+                let flushed = (matches!(framing, SseFraming::ImplicitJsonBoundaries)
                     && self.data_lines == 1
                     && matches!(value.trim_ascii_start().first(), Some(b'{' | b'['))
                     && (self.data.trim_ascii() == b"[DONE]"
@@ -281,7 +284,7 @@ impl FrameDecoder {
                 if !tail.is_empty() {
                     emit(self.line(tail)?)?;
                 }
-                if !self.done && matches!(self.framing, Framing::Sse { .. }) {
+                if !self.done && matches!(self.framing, Framing::Sse(_)) {
                     emit(self.flush())?;
                 }
                 self.done = true;
@@ -343,13 +346,9 @@ fn framed_stream<T: Send + 'static>(
 
 /// Read SSE fields and joined data verbatim, including empty data fields.
 pub fn sse_frames(response: reqwest::Response) -> ProviderStream<SseEnvelope<Vec<u8>>> {
-    framed_stream(
-        response,
-        Framing::Sse {
-            implicit_boundaries: false,
-        },
-        |frame| Ok(Some(frame)),
-    )
+    framed_stream(response, Framing::Sse(SseFraming::Standard), |frame| {
+        Ok(Some(frame))
+    })
 }
 
 /// Optional context for TRACE logs produced by typed stream decoders.
@@ -367,11 +366,12 @@ pub enum NdjsonUtf8 {
     Strict,
 }
 
-fn typed_json<T: DeserializeOwned>(
+fn typed_json<T>(
     data: &[u8],
     format: &'static str,
     utf8: Option<NdjsonUtf8>,
     trace: Option<&StreamTrace>,
+    deserialize: impl FnOnce(&[u8]) -> Result<T, serde_json::Error>,
 ) -> Result<T, ProviderJsonStreamError> {
     let data = match utf8 {
         Some(NdjsonUtf8::Strict) => {
@@ -396,14 +396,14 @@ fn typed_json<T: DeserializeOwned>(
             &value,
         );
     }
-    serde_json::from_slice::<T>(&data)
-        .map_err(|source| ProviderJsonStreamError::InvalidJson { format, source })
+    deserialize(&data).map_err(|source| ProviderJsonStreamError::InvalidJson { format, source })
 }
 
-fn decode_sse<T: DeserializeOwned>(
+fn decode_sse<T>(
     frame: RawFrame,
     utf8: Option<NdjsonUtf8>,
     trace: Option<&StreamTrace>,
+    deserialize: impl FnOnce(Option<&str>, &[u8]) -> Result<T, serde_json::Error>,
 ) -> Result<Option<SseEnvelope<JsonEventPayload<T>>>, ProviderJsonStreamError> {
     let data = frame.data.trim_ascii();
     let data = if data == b"[DONE]" {
@@ -411,7 +411,9 @@ fn decode_sse<T: DeserializeOwned>(
     } else if data.is_empty() {
         return Ok(None);
     } else {
-        JsonEventPayload::Event(typed_json(data, "SSE JSON", utf8, trace)?)
+        JsonEventPayload::Event(typed_json(data, "SSE JSON", utf8, trace, |data| {
+            deserialize(frame.event.as_deref(), data)
+        })?)
     };
     Ok(Some(SseEnvelope {
         event: frame.event,
@@ -427,22 +429,34 @@ pub fn typed_json_events<T: DeserializeOwned + Send + 'static>(
     response: reqwest::Response,
     trace: Option<StreamTrace>,
 ) -> ProviderStream<SseEnvelope<JsonEventPayload<T>>> {
-    framed_stream(
-        response,
-        Framing::Sse {
-            implicit_boundaries: false,
-        },
-        move |frame| decode_sse(frame, None, trace.as_ref()),
-    )
+    typed_json_events_with(response, trace, SseFraming::Standard, |_, data| {
+        serde_json::from_slice(data)
+    })
+}
+
+/// Decode SSE JSON with the selected framing and access to the event name
+/// before choosing how to deserialize the data.
+pub fn typed_json_events_with<T: Send + 'static>(
+    response: reqwest::Response,
+    trace: Option<StreamTrace>,
+    framing: SseFraming,
+    deserialize: impl Fn(Option<&str>, &[u8]) -> Result<T, serde_json::Error> + Send + Sync + 'static,
+) -> ProviderStream<SseEnvelope<JsonEventPayload<T>>> {
+    framed_stream(response, Framing::Sse(framing), move |frame| {
+        decode_sse(frame, None, trace.as_ref(), &deserialize)
+    })
 }
 
 pub fn json_events_with_done(response: reqwest::Response) -> ProviderStream<JsonEventPayload> {
     framed_stream(
         response,
-        Framing::Sse {
-            implicit_boundaries: true,
+        Framing::Sse(SseFraming::ImplicitJsonBoundaries),
+        |frame| {
+            Ok(decode_sse(frame, Some(NdjsonUtf8::Lossy), None, |_, data| {
+                serde_json::from_slice(data)
+            })?
+            .map(|frame| frame.data))
         },
-        |frame| Ok(decode_sse(frame, Some(NdjsonUtf8::Lossy), None)?.map(|frame| frame.data)),
     )
 }
 
@@ -464,7 +478,14 @@ pub fn typed_json_lines<T: DeserializeOwned + Send + 'static>(
     trace: Option<StreamTrace>,
 ) -> ProviderStream<T> {
     framed_stream(response, Framing::Ndjson, move |frame| {
-        typed_json(&frame.data, "JSON line", Some(utf8), trace.as_ref()).map(Some)
+        typed_json(
+            &frame.data,
+            "JSON line",
+            Some(utf8),
+            trace.as_ref(),
+            |data| serde_json::from_slice(data),
+        )
+        .map(Some)
     })
 }
 
@@ -478,9 +499,7 @@ mod tests {
 
     #[test]
     fn fragmented_sse_frames_preserve_fields_and_flush_at_eof() {
-        let mut decoder = FrameDecoder::new(Framing::Sse {
-            implicit_boundaries: false,
-        });
+        let mut decoder = FrameDecoder::new(Framing::Sse(SseFraming::Standard));
         let mut frames = Vec::new();
         for byte in
             b"\xEF\xBB\xBFid: one\r\nevent: update\rretry: 20\rdata: first\r\ndata\n\n\ndata: last"
@@ -497,15 +516,75 @@ mod tests {
         assert_eq!(frames[1].data, b"last");
     }
 
+    #[tokio::test]
+    async fn typed_sse_only_splits_implicit_boundaries_in_compatibility_mode() {
+        use futures_util::TryStreamExt;
+
+        #[derive(Debug, PartialEq, serde::Deserialize)]
+        struct Chunk {
+            value: u8,
+        }
+
+        let adjacent = "data: {\"value\":1}\r\ndata: {\"value\":2}\r\ndata: [DONE]\r\n\r\n";
+        let response = || oauth2::http::Response::new(adjacent).into();
+        let frames = typed_json_events_with(
+            response(),
+            None,
+            SseFraming::ImplicitJsonBoundaries,
+            |_, data| serde_json::from_slice::<Chunk>(data),
+        )
+        .map_ok(|frame| frame.data)
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap();
+        assert_eq!(
+            frames,
+            [
+                JsonEventPayload::Event(Chunk { value: 1 }),
+                JsonEventPayload::Event(Chunk { value: 2 }),
+                JsonEventPayload::Done,
+            ]
+        );
+        let error = typed_json_events::<Chunk>(response(), None)
+            .next()
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(error, ProviderJsonStreamError::InvalidJson { .. }));
+
+        let multiline = oauth2::http::Response::new(
+            "event: update\nid: item-1\ndata: {\ndata: \"value\": 3\ndata: }\n\n",
+        )
+        .into();
+        let frames = typed_json_events::<Chunk>(multiline, None)
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        assert_eq!(
+            frames,
+            [SseEnvelope {
+                event: Some("update".to_owned()),
+                id: Some("item-1".to_owned()),
+                retry: None,
+                data: JsonEventPayload::Event(Chunk { value: 3 }),
+            }]
+        );
+    }
+
     #[test]
     fn strict_ndjson_rejects_invalid_utf8_even_in_unused_fields() {
         let bytes = b"{\"unused\":\"\xFF\"}";
         assert!(matches!(
-            typed_json::<IgnoredAny>(bytes, "JSON line", Some(NdjsonUtf8::Strict), None),
+            typed_json::<IgnoredAny>(bytes, "JSON line", Some(NdjsonUtf8::Strict), None, |data| {
+                serde_json::from_slice(data)
+            }),
             Err(ProviderJsonStreamError::InvalidUtf8 { .. })
         ));
         assert!(
-            typed_json::<IgnoredAny>(bytes, "JSON line", Some(NdjsonUtf8::Lossy), None).is_ok()
+            typed_json::<IgnoredAny>(bytes, "JSON line", Some(NdjsonUtf8::Lossy), None, |data| {
+                serde_json::from_slice(data)
+            })
+            .is_ok()
         );
     }
 }

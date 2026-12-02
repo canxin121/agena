@@ -1,7 +1,7 @@
 use super::{
     BTreeSet, CapabilitySupport, ChatCompletionResponse, CopilotModelExtension, Deserialize,
     ModelCapabilities, ModelInputModality, ModelMetadata, ModelThinkingMode, ModelTokenLimits,
-    clamp_u64_to_u32, model_supports_input_modality, utils,
+    ProviderError, clamp_u64_to_u32, malformed_response, model_supports_input_modality, utils,
 };
 use agena_domain::{ReasoningEffort, ThinkingRequest};
 
@@ -12,23 +12,64 @@ pub(super) enum DashscopeReasoningProfile {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(untagged)]
-pub(super) enum OpenAiModelListResponse {
-    CodexWrapped {
-        models: Vec<OpenAiCodexModel>,
-    },
-    Wrapped {
-        data: Vec<OpenAiCompatibleModel>,
-    },
-    ClineRecommended {
-        #[serde(default)]
-        recommended: Vec<OpenAiRecommendedModel>,
-        #[serde(default)]
-        free: Vec<OpenAiRecommendedModel>,
-        #[serde(rename = "clinePass", default)]
-        cline_pass: Vec<OpenAiRecommendedModel>,
-    },
-    Bare(Vec<OpenAiCompatibleModel>),
+struct ClineRecommendedModels {
+    #[serde(default)]
+    recommended: Vec<OpenAiRecommendedModel>,
+    #[serde(default)]
+    free: Vec<OpenAiRecommendedModel>,
+    #[serde(rename = "clinePass", default)]
+    cline_pass: Vec<OpenAiRecommendedModel>,
+}
+
+pub(super) fn parse_model_page(
+    provider_id: &str,
+    models_url: Option<&str>,
+    mut page: serde_json::Value,
+) -> Result<Vec<OpenAiListedModel>, ProviderError> {
+    use serde_json::from_value;
+
+    let models = if let Some(fields) = page.as_object_mut() {
+        if let Some(data) = fields.remove("data") {
+            from_value::<Vec<OpenAiCompatibleModel>>(data).map(|models| {
+                models
+                    .into_iter()
+                    .map(OpenAiListedModel::Compatible)
+                    .collect()
+            })
+        } else if let Some(models) = fields.remove("models") {
+            from_value::<Vec<OpenAiCodexModel>>(models)
+                .map(|models| models.into_iter().map(OpenAiListedModel::Codex).collect())
+        } else if ["recommended", "free", "clinePass"]
+            .iter()
+            .any(|key| fields.contains_key(*key))
+        {
+            from_value::<ClineRecommendedModels>(page).map(|models| {
+                cline_recommended_models_for_provider(
+                    provider_id,
+                    models_url,
+                    models.recommended,
+                    models.free,
+                    models.cline_pass,
+                )
+                .into_iter()
+                .map(OpenAiListedModel::Recommended)
+                .collect()
+            })
+        } else {
+            return Err(malformed_response(
+                provider_id,
+                "unrecognized OpenAI model list envelope",
+            ));
+        }
+    } else {
+        from_value::<Vec<OpenAiCompatibleModel>>(page).map(|models| {
+            models
+                .into_iter()
+                .map(OpenAiListedModel::Compatible)
+                .collect()
+        })
+    };
+    models.map_err(|_| malformed_response(provider_id, "invalid OpenAI model list payload"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -40,42 +81,6 @@ pub(super) enum OpenAiChatCompletionResponse {
         _success: Option<bool>,
     },
     Bare(ChatCompletionResponse),
-}
-
-impl OpenAiModelListResponse {
-    pub(super) fn into_items(
-        self,
-        provider_id: &str,
-        models_url: Option<&str>,
-    ) -> Vec<OpenAiListedModel> {
-        match self {
-            Self::CodexWrapped { models } => {
-                models.into_iter().map(OpenAiListedModel::Codex).collect()
-            }
-            Self::Wrapped { data } => data
-                .into_iter()
-                .map(OpenAiListedModel::Compatible)
-                .collect(),
-            Self::ClineRecommended {
-                recommended,
-                free,
-                cline_pass,
-            } => cline_recommended_models_for_provider(
-                provider_id,
-                models_url,
-                recommended,
-                free,
-                cline_pass,
-            )
-            .into_iter()
-            .map(OpenAiListedModel::Recommended)
-            .collect(),
-            Self::Bare(data) => data
-                .into_iter()
-                .map(OpenAiListedModel::Compatible)
-                .collect(),
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -212,6 +217,13 @@ pub(super) fn cline_recommended_models_for_provider(
     selected
 }
 
+/// Provider-specific catalog fields that have no equivalent on the shared model contract.
+#[derive(Debug, Clone, Deserialize, serde::Serialize, PartialEq, Eq, Default)]
+pub struct OpenAiCodexCatalogMetadata {
+    pub visibility: Option<String>,
+    pub effective_context_window_percent: Option<u64>,
+}
+
 #[derive(Debug, Deserialize)]
 pub(super) struct OpenAiCodexModel {
     #[serde(default)]
@@ -238,6 +250,8 @@ pub(super) struct OpenAiCodexModel {
     pub(super) max_context_window: Option<u64>,
     #[serde(default)]
     pub(super) input_modalities: Vec<String>,
+    #[serde(flatten)]
+    pub(super) catalog: OpenAiCodexCatalogMetadata,
 }
 
 impl OpenAiCodexModel {
@@ -307,7 +321,14 @@ impl OpenAiCodexModel {
                     .context_window
                     .or(self.max_context_window)
                     .map(clamp_u64_to_u32),
-                max_input_tokens: None,
+                max_input_tokens: self
+                    .catalog
+                    .effective_context_window_percent
+                    .filter(|percent| (1..=100).contains(percent))
+                    .zip(self.context_window.or(self.max_context_window))
+                    .map(|(percent, window)| {
+                        clamp_u64_to_u32((u128::from(window) * u128::from(percent) / 100) as u64)
+                    }),
                 max_output_tokens: None,
             },
             description,
@@ -424,4 +445,37 @@ pub(super) struct OpenAiCodexReasoningLevel {
     effort: String,
     #[serde(default)]
     description: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn malformed_data_takes_precedence_over_cline_keys() {
+        let page = json!({"data": {"id":"wrong-shape"}, "free": [{"id": "free-model"}]});
+        assert!(parse_model_page("fixture", None, page).is_err());
+
+        let page = json!({"free":[{"id":"free-model"}]});
+        assert!(matches!(
+            parse_model_page("fixture", None, page).unwrap().as_slice(),
+            [OpenAiListedModel::Recommended(model)] if model.id == "free-model",
+        ));
+    }
+
+    #[test]
+    fn codex_catalog_keeps_visibility_and_effective_context_budget() {
+        let page = json!({"models":[{
+            "slug":"gpt-fixture", "visibility":"hide", "context_window": 1000,
+            "effective_context_window_percent": 95,
+        }]});
+        let models = parse_model_page("fixture", None, page).unwrap();
+        let [OpenAiListedModel::Codex(codex)] = models.as_slice() else {
+            panic!("expected the Codex catalog");
+        };
+        assert_eq!(codex.catalog.visibility.as_deref(), Some("hide"));
+        assert_eq!(codex.catalog.effective_context_window_percent, Some(95));
+        assert_eq!(codex.metadata().limits.max_input_tokens, Some(950));
+    }
 }

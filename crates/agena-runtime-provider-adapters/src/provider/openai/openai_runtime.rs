@@ -2,22 +2,22 @@ use agena_domain::Model;
 use agena_provider::{CapabilityFamily, ProviderCompactionOutput, StreamResumePolicy};
 use futures_util::StreamExt;
 
+use super::openai_requests::image_output_format;
+use super::openai_setup::OpenAiEndpoint;
+use super::openai_stream::{ResponsesStreamEvent, ResponsesStreamReducer};
 use super::{
     CHAT_COMPLETIONS_ADAPTER_KIND, CapabilitySupport, CompletionFinishReason, CompletionRequest,
-    CompletionResponse, CompletionStreamEvent, CompletionUsage, ModelCapabilities, ModelId,
-    ModelRuntime, OpenAiChatCompletionsAdapter, OpenAiInputContent, OpenAiInputMessage,
-    OpenAiModelListResponse, OpenAiProfile, OpenAiResponsesAdapter, OpenAiResponsesBackend,
-    OpenAiResponsesCompactRequest, OpenAiResponsesCompactResponse, OpenAiResponsesInputItem,
-    OpenAiResponsesRequest, OpenAiResponsesResponse, OpenAiTransport, OpenAiUsage, ProviderError,
-    ProviderId, ProviderImageCapabilities, ProviderImageOperation, ProviderImageRequest,
-    ProviderImageResponse, ProviderNativeToolArtifact, RESPONSES_ADAPTER_KIND,
-    RequestHeaderContext, ResponsesItemProgress, Stream, ToolStreamAccumulator, async_trait,
-    completion_event_from_tool_stream_update, ensure_streaming_reasoning_item,
-    merge_openai_reasoning_item, openai_reasoning_item_from_event,
-    openai_reasoning_items_from_output, openai_responses_metadata,
-    responses_provider_native_tool_event, responses_reasoning_delta, responses_tool_stream_input,
-    sse, utils,
+    CompletionResponse, CompletionStreamEvent, ModelCapabilities, ModelId, ModelRuntime,
+    OpenAiChatCompletionsAdapter, OpenAiCodexCatalogMetadata, OpenAiInputContent,
+    OpenAiInputMessage, OpenAiListedModel, OpenAiProfile, OpenAiResponsesAdapter,
+    OpenAiResponsesBackend, OpenAiResponsesCompactRequest, OpenAiResponsesCompactResponse,
+    OpenAiResponsesInputItem, OpenAiResponsesRequest, OpenAiResponsesResponse, OpenAiTransport,
+    ProviderError, ProviderId, ProviderImageCapabilities, ProviderImageOperation,
+    ProviderImageRequest, ProviderImageResponse, RESPONSES_ADAPTER_KIND, RequestHeaderContext,
+    Stream, async_trait, openai_image_artifact, parse_model_page, sse, utils,
 };
+use agena_provider::CompletionToolCall;
+
 impl OpenAiTransport {
     pub(super) fn runtime_model_capabilities(&self, model: &ModelId) -> ModelCapabilities {
         let mut capabilities = agena_provider::default_capability_registry()
@@ -32,7 +32,7 @@ impl OpenAiTransport {
         let mut fields = vec![
             ("auth_scope", self.api_key.prompt_cache_scope()),
             ("backend", self.backend_key().to_owned()),
-            ("base_url", self.prompt_cache_base_url().to_owned()),
+            ("base_url", self.base_url.clone()),
             ("protocol", protocol.to_owned()),
             ("auth_header", self.auth_header.clone()),
             (
@@ -72,60 +72,123 @@ impl OpenAiTransport {
         if let Some(auth_scheme) = self.auth_scheme.as_deref() {
             fields.push(("auth_scheme", auth_scheme.to_owned()));
         }
-        if let Some(auth_account_id) = self.chatgpt_account_id() {
-            fields.push(("auth_account_id", auth_account_id));
-        }
         fields
+    }
+
+    async fn fetch_model_catalog(
+        &self,
+        adapter_kind: &'static str,
+    ) -> Result<Vec<OpenAiListedModel>, ProviderError> {
+        let mut pagination = None;
+        let mut next = None;
+        let mut models = Vec::new();
+        loop {
+            let (response, endpoint) = self
+                .send_openai_request(
+                    adapter_kind,
+                    "list_models",
+                    OpenAiEndpoint::Models(next.as_deref()),
+                    None,
+                    RequestHeaderContext::none(),
+                    false,
+                )
+                .await?;
+            let pagination = match &mut pagination {
+                Some(pagination) => pagination,
+                entry => entry.insert(crate::provider::model_pagination::ModelPagination::new(
+                    &endpoint,
+                )?),
+            };
+            let mut page: serde_json::Value =
+                utils::parse_json_response_logged(&self.id, adapter_kind, "list_models", response)
+                    .await?;
+            // The shared cursor helper keys catalog entries by id. Codex
+            // exposes that identity as slug, and display names can repeat.
+            if page.get("data").is_none()
+                && let Some(codex_models) = page
+                    .get_mut("models")
+                    .and_then(serde_json::Value::as_array_mut)
+            {
+                for model in codex_models
+                    .iter_mut()
+                    .filter_map(serde_json::Value::as_object_mut)
+                {
+                    if let Some(slug) = model.get("slug").cloned() {
+                        model.insert("id".to_owned(), slug);
+                    }
+                }
+            }
+            next = pagination.next_page(&mut page)?;
+            models.extend(parse_model_page(
+                &self.id,
+                self.models_url.as_deref(),
+                page,
+            )?);
+            if next.is_none() {
+                return Ok(models);
+            }
+        }
     }
 
     async fn list_models_for_protocol(
         &self,
         adapter_kind: &'static str,
     ) -> Result<Vec<Model>, ProviderError> {
-        let mut endpoint = self.list_models_endpoint()?;
-        let mut pagination = crate::provider::model_pagination::ModelPagination::new(&endpoint)?;
-        let mut models = Vec::new();
-        loop {
-            let response =
-                utils::send_with_credential_refresh(self.id.as_str(), &self.api_key, |api_key| {
-                    let headers = self.auth_headers(RequestHeaderContext::none(), api_key);
-                    utils::adapter_log_http_request_prepared(
-                        self.id.as_str(),
-                        adapter_kind,
-                        "list_models",
-                        "GET",
-                        endpoint.as_str(),
-                        headers.iter().map(|(k, v)| (k.as_str(), v.as_str())),
-                        None,
-                    );
-                    utils::apply_resolved_request_headers(
-                        self.client.get(endpoint.as_str()),
-                        &headers,
-                    )
-                })
-                .await?;
+        Ok(self
+            .fetch_model_catalog(adapter_kind)
+            .await?
+            .into_iter()
+            .filter_map(|model| self.provider_model_from_listed_model(model))
+            .collect())
+    }
+}
 
-            let page: serde_json::Value = utils::parse_json_response_logged(
-                self.id.as_str(),
-                adapter_kind,
-                "list_models",
-                response,
-            )
-            .await?;
-            let next = pagination.next(&page)?;
-            let payload: OpenAiModelListResponse = serde_json::from_value(page)
-                .map_err(|_| ProviderError::Provider("invalid model list response".into()))?;
-            models.extend(
-                payload
-                    .into_items(self.id.as_str(), self.models_url.as_deref())
-                    .into_iter()
-                    .filter_map(|model| self.provider_model_from_listed_model(model))
-                    .collect::<Vec<_>>(),
-            );
-            let Some(next) = next else { break };
-            endpoint = next;
+impl OpenAiResponsesAdapter {
+    async fn complete_by_aggregating_stream(
+        &self,
+        request: CompletionRequest,
+    ) -> Result<CompletionResponse, ProviderError> {
+        let fallback_model = request.model.clone();
+        let mut hosted_tools = Vec::new();
+        let stream = self.complete_stream(request).await?.map(|event| {
+            let event = event?;
+            if matches!(
+                event,
+                CompletionStreamEvent::ProviderNativeToolCallCompleted { .. }
+            ) {
+                hosted_tools.push(serde_json::to_value(&event)?);
+            }
+            Ok(event)
+        });
+        let mut completion =
+            utils::aggregate_stream(self.id.as_str(), fallback_model, stream).await?;
+        completion.provider_metadata =
+            metadata_with_hosted_tools(completion.provider_metadata.take(), hosted_tools);
+        Ok(completion)
+    }
+
+    /// List ChatGPT Codex models with the original catalog visibility and context budget.
+    pub async fn list_codex_models(
+        &self,
+    ) -> Result<Vec<(Model, OpenAiCodexCatalogMetadata)>, ProviderError> {
+        if self.backend != OpenAiResponsesBackend::ChatgptCodex {
+            return Err(ProviderError::Config(
+                "Codex model discovery requires the ChatGPT Codex backend".into(),
+            ));
         }
-        Ok(models)
+        Ok(self
+            .fetch_model_catalog(RESPONSES_ADAPTER_KIND)
+            .await?
+            .into_iter()
+            .filter_map(|model| {
+                let OpenAiListedModel::Codex(codex) = &model else {
+                    return None;
+                };
+                let catalog = codex.catalog.clone();
+                self.provider_model_from_listed_model(model)
+                    .map(|model| (model, catalog))
+            })
+            .collect())
     }
 }
 
@@ -158,7 +221,7 @@ impl ModelRuntime for OpenAiResponsesAdapter {
         _adapter_id: Option<&agena_domain::AdapterId>,
         request: &CompletionRequest,
     ) -> Result<(), ProviderError> {
-        self.responses_tool_plan_for_request(request).map(|_| ())
+        self.validate_responses_native_tools(request)
     }
 
     fn image_capabilities(&self, _model: &ModelId) -> Option<ProviderImageCapabilities> {
@@ -239,7 +302,7 @@ impl ModelRuntime for OpenAiResponsesAdapter {
             ))
         })?;
         let wire_model = model.clone();
-        let body_json = utils::prepare_request_with(move || {
+        let (body_json, image_format) = utils::prepare_request_with(move || {
             let prompt = request.prompt.trim();
             if prompt.is_empty() {
                 return Err(ProviderError::Config(
@@ -303,17 +366,16 @@ impl ModelRuntime for OpenAiResponsesAdapter {
                 });
             }
 
+            let tool = OpenAiTransport::image_generation_tool_definition(&request.options)?;
+            let image_format = image_output_format(&tool).map(ToOwned::to_owned);
             let body = OpenAiResponsesRequest {
                 model: wire_model.to_string(),
                 instructions: None,
                 input: vec![OpenAiResponsesInputItem::Message(OpenAiInputMessage {
                     role: "user".to_owned(),
                     content,
-                    copilot_cache_control: None,
                 })],
-                tools: vec![OpenAiTransport::image_generation_tool_definition(
-                    &request.options,
-                )?],
+                tools: vec![tool],
                 // This is the key direct-execution invariant: the adapter forces
                 // the only declared hosted tool in this request and returns its
                 // terminal artifact from the same API call.
@@ -333,74 +395,40 @@ impl ModelRuntime for OpenAiResponsesAdapter {
                 client_metadata: None,
             };
             let body_json = utils::prepare_request_body_sync(&body, &Default::default())?;
-            Ok(body_json)
+            Ok((body_json, image_format))
         })
         .await?;
         let response: OpenAiResponsesResponse = self
             .send_json(
                 "image.execute.responses",
-                self.responses_endpoint()?,
-                Some(&body_json),
+                OpenAiEndpoint::Responses,
+                &body_json,
                 RequestHeaderContext::none(),
             )
             .await?;
         let adapter = self.clone();
         let wire_model = model.clone();
         utils::project_response_with(move || {
-            if let Some(event) = response.failure_event() {
-                return Err(utils::responses_stream_error(adapter.id.as_str(), &event)?
-                    .unwrap_or_else(|| {
-                        ProviderError::Provider(format!("{} image response failed", adapter.id))
-                    }));
-            }
-            if let Some(status) = response.unexpected_nonstream_status() {
-                return Err(ProviderError::Provider(format!(
-                    "{} returned non-terminal image response status `{status}`",
-                    adapter.id
-                )));
-            }
-
+            response.validate_unary_status(&adapter.id)?;
             let mut artifacts = Vec::new();
             let mut revised_prompt = None;
-            for item in response.output.as_deref().into_iter().flatten() {
-                if item.kind.as_deref() != Some("image_generation_call") {
+            for item in response.output.into_iter().flatten() {
+                if item.kind != "image_generation_call"
+                    || !matches!(item.status.as_deref(), None | Some("completed"))
+                {
                     continue;
                 }
-                if revised_prompt.is_none() {
-                    revised_prompt = item
-                        .revised_prompt
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                        .map(ToOwned::to_owned);
+                let item = item.into_hosted_payload();
+                if let Some(artifact) = openai_image_artifact(&item, image_format.as_deref()) {
+                    if revised_prompt.is_none() {
+                        revised_prompt = utils::normalize_optional_text(
+                            item.get("revised_prompt")
+                                .and_then(serde_json::Value::as_str)
+                                .map(ToOwned::to_owned),
+                        );
+                    }
+                    artifacts.push(artifact);
                 }
-                let Some(result) = item
-                    .result
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                else {
-                    continue;
-                };
-                let mime = item
-                    .mime_type
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| value.starts_with("image/"))
-                    .unwrap_or("image/png")
-                    .to_owned();
-                let extension = mime
-                    .strip_prefix("image/")
-                    .filter(|value| !value.is_empty())
-                    .unwrap_or("png")
-                    .to_owned();
-                artifacts.push(ProviderNativeToolArtifact {
-                    uri: format!("data:{mime};base64,{result}"),
-                    mime,
-                    name: Some(format!("generated-image.{extension}")),
-                    size_bytes: None,
-                    sha256: None,
-                });
             }
             if artifacts.is_empty() {
                 return Err(ProviderError::Provider(format!(
@@ -408,12 +436,10 @@ impl ModelRuntime for OpenAiResponsesAdapter {
                     adapter.id
                 )));
             }
-            let response_model = ModelId::new(
-                response
-                    .model
-                    .clone()
-                    .unwrap_or_else(|| wire_model.to_string()),
-            );
+            let response_model = response
+                .model
+                .and_then(|model| ModelId::try_new(model).ok())
+                .unwrap_or(wire_model);
             Ok(ProviderImageResponse {
                 provider_id: ProviderId::new(adapter.id.as_str()),
                 model: response_model,
@@ -434,120 +460,39 @@ impl ModelRuntime for OpenAiResponsesAdapter {
         request: CompletionRequest,
     ) -> Result<CompletionResponse, ProviderError> {
         tracing::Span::current().record("provider", tracing::field::display(self.id.as_str()));
+        if self.backend == OpenAiResponsesBackend::ChatgptCodex {
+            return self.complete_by_aggregating_stream(request).await;
+        }
         let adapter = self.clone();
-        let (request, model, body_json) = utils::prepare_request_with(move || {
-            let model = request.model.clone();
-
-            let input = adapter.responses_input_for_request(&request)?;
-            let tool_plan = adapter.responses_tool_plan_for_request(&request)?;
-            let reasoning = OpenAiTransport::responses_reasoning_config(&request, model.as_ref());
-
-            let body = OpenAiResponsesRequest {
-                model: model.to_string(),
-                instructions: OpenAiTransport::responses_instructions(&request),
-                input,
-                tools: tool_plan.tools,
-                tool_choice: Some("auto".to_owned()),
-                parallel_tool_calls: OpenAiTransport::responses_parallel_tool_calls(&request),
-                include: OpenAiTransport::responses_include(
-                    tool_plan.include,
-                    reasoning.as_ref(),
-                    adapter.supports_encrypted_reasoning_include(),
-                ),
-                max_output_tokens: adapter.responses_request_max_output_tokens(&request),
-                temperature: (!matches!(adapter.backend, OpenAiResponsesBackend::ChatgptCodex))
-                    .then_some(request.temperature)
-                    .flatten(),
-                prompt_cache_key: request.prompt_cache_key.clone(),
-                previous_response_id: (!matches!(
-                    adapter.backend,
-                    OpenAiResponsesBackend::ChatgptCodex
-                ))
-                .then(|| request.previous_response_id.clone())
-                .flatten(),
-                store: Some(false),
-                stream: Some(false),
-                top_p: (!matches!(adapter.backend, OpenAiResponsesBackend::ChatgptCodex))
-                    .then_some(request.top_p)
-                    .flatten(),
-                reasoning,
-                service_tier: OpenAiTransport::responses_service_tier(&request),
-                text: OpenAiTransport::responses_text_config(&request),
-                client_metadata: None,
-            };
-            let body_json =
-                utils::prepare_request_body_sync(&body, &request.request_override.body_patch)?;
-            Ok((request, model, body_json))
+        let (request, body, image_format) = utils::prepare_request_with(move || {
+            let (body, image_format) = adapter.prepare_responses_request(&request, false, false)?;
+            Ok((request, body, image_format))
+        })
+        .await?;
+        let response = self
+            .send_json(
+                "complete.responses",
+                OpenAiEndpoint::Responses,
+                &body,
+                RequestHeaderContext::from_request(&request, self.profile),
+            )
+            .await?;
+        let provider_id = ProviderId::new(&self.id);
+        let model = request.model.clone();
+        let (completion, terminal_output) = utils::project_response_with(move || {
+            project_unary_response(provider_id, model, response, image_format)
         })
         .await?;
 
-        let response: OpenAiResponsesResponse = self
-            .send_json(
-                "complete.responses",
-                self.responses_endpoint()?,
-                Some(&body_json),
-                RequestHeaderContext::from_request(&request),
-            )
-            .await?;
-
-        if let Some(event) = response.failure_event() {
-            return Err(
-                utils::responses_stream_error(self.id.as_str(), &event)?.unwrap_or_else(|| {
-                    ProviderError::Provider(format!("{} response failed", self.id))
-                }),
-            );
-        }
-        if let Some(status) = response.unexpected_nonstream_status() {
-            return Err(ProviderError::Provider(format!(
-                "{} returned non-terminal Responses status `{status}` to a non-streaming request",
-                self.id
-            )));
-        }
-
-        let response_model =
-            ModelId::new(response.model.clone().unwrap_or_else(|| model.to_string()));
-        let reasoning_text = OpenAiTransport::extract_reasoning_text(&response);
-        let raw_finish_reason = response.terminal_reason();
-        let finish_reason = CompletionFinishReason::from_provider(raw_finish_reason);
-        let text = OpenAiTransport::extract_text(&response);
-        let tool_calls = OpenAiTransport::parse_responses_tool_calls(response.output.as_ref())?;
-        let finish_reason = CompletionFinishReason::normalize_with_tool_calls(
-            finish_reason,
-            !tool_calls.is_empty(),
-        );
-
-        // Compatible gateways can return a `completed` envelope without any
-        // output or usage for stream=false. A status alone is not a usable
-        // completion; recover through the same stream used by agent turns.
-        // Keep explicit truncation/refusal and reasoning-only results intact.
-        if text.trim().is_empty()
-            && tool_calls.is_empty()
-            && (finish_reason.is_none()
-                || (finish_reason == Some(CompletionFinishReason::Stop)
-                    && reasoning_text.is_none()))
+        // Some compatible gateways return a successful envelope with no
+        // usable result for stream=false. Retry through the streaming route.
+        if !terminal_output
+            && (completion.finish_reason.is_none()
+                || completion.finish_reason == Some(CompletionFinishReason::Stop))
         {
             return self.complete_by_aggregating_stream(request).await;
         }
-
-        let usage = OpenAiTransport::map_usage(response.usage);
-        let provider_metadata = openai_responses_metadata(
-            response.id,
-            OpenAiTransport::responses_reasoning_items_for_replay(
-                &request,
-                openai_reasoning_items_from_output(response.output.as_deref()),
-            ),
-        );
-
-        Ok(CompletionResponse {
-            provider_id: ProviderId::new(self.id.as_str()),
-            model: response_model,
-            text,
-            reasoning_text,
-            finish_reason,
-            tool_calls,
-            usage,
-            provider_metadata,
-        })
+        Ok(completion)
     }
 
     async fn compact_conversation(
@@ -564,10 +509,11 @@ impl ModelRuntime for OpenAiResponsesAdapter {
 
         let adapter = self.clone();
         let (request, body_json) = utils::prepare_request_with(move || {
-            let input = adapter.responses_input_for_request(&request)?;
+            let (instructions, input) =
+                adapter.responses_instructions_and_input(&request, false)?;
             let body = OpenAiResponsesCompactRequest {
                 model: model.to_string(),
-                instructions: OpenAiTransport::responses_instructions(&request),
+                instructions,
                 input,
                 prompt_cache_key: request.prompt_cache_key.clone(),
             };
@@ -596,27 +542,12 @@ impl ModelRuntime for OpenAiResponsesAdapter {
         let response: OpenAiResponsesCompactResponse = self
             .send_json(
                 "compact.responses",
-                self.responses_compact_endpoint()?,
-                Some(&body_json),
-                RequestHeaderContext::from_request(&request),
+                OpenAiEndpoint::Compact,
+                &body_json,
+                RequestHeaderContext::from_request(&request, self.profile),
             )
             .await?;
-        let output = ProviderCompactionOutput::OpenAiResponses {
-            items: response.output,
-        };
-        if !output.has_checkpoint() {
-            return Err(ProviderError::ProviderClassified {
-                provider: self.id.clone(),
-                message:
-                    "compact response did not contain a usable encrypted compaction checkpoint"
-                        .to_owned(),
-                kind: agena_provider::ProviderErrorKind::MalformedResponse,
-                retryable: false,
-                retry_after: None,
-                should_retry: None,
-            });
-        }
-        Ok(Some(output))
+        response.into_compaction_output(&self.id).map(Some)
     }
 
     #[tracing::instrument(
@@ -631,362 +562,172 @@ impl ModelRuntime for OpenAiResponsesAdapter {
         ProviderError,
     > {
         tracing::Span::current().record("provider", tracing::field::display(self.id.as_str()));
-        let adapter = self.clone();
-        let (mut request, model, mut input, mut tool_plan, mut reasoning, mut include) =
-            utils::prepare_request_with(move || {
-                let model = request.model.clone();
-
-                let input = adapter.responses_input_for_request(&request)?;
-                let mut tool_plan = adapter.responses_tool_plan_for_request(&request)?;
-                let reasoning =
-                    OpenAiTransport::responses_reasoning_config(&request, model.as_ref());
-                let include = OpenAiTransport::responses_include(
-                    std::mem::take(&mut tool_plan.include),
-                    reasoning.as_ref(),
-                    adapter.supports_encrypted_reasoning_include(),
-                );
-
-                Ok((request, model, input, tool_plan, reasoning, include))
+        let mut request = request;
+        let mut strip_reasoning_content = false;
+        let operation = "complete_stream.responses";
+        let (response, image_format) = loop {
+            let adapter = self.clone();
+            let (next_request, body, image_format) = utils::prepare_request_with(move || {
+                let (body, image_format) =
+                    adapter.prepare_responses_request(&request, true, strip_reasoning_content)?;
+                Ok((request, body, image_format))
             })
             .await?;
-
-        // Some Responses-compatible gateways reject reasoning items that carry
-        // both opaque `encrypted_content` and a plaintext `content` array
-        // (`array_above_max_length` on `input[N].content`).
-        // `responses_input_for_request` already strips the content array from
-        // those items; as a last resort, retry once with the content array
-        // removed from every reasoning item so a single provider quirk cannot
-        // kill the whole turn.
-        let mut retry_without_reasoning_content = false;
-        let response = loop {
-            let adapter = self.clone();
-            let worker_model = model.clone();
-            let (next_request, next_input, next_tool_plan, next_reasoning, next_include, body_json) =
-                utils::prepare_request_with(move || {
-                    let attempt_input = if retry_without_reasoning_content {
-                        let mut cleaned = adapter.responses_input_for_request(&request)?;
-                        OpenAiTransport::strip_responses_reasoning_content(cleaned.as_mut_slice());
-                        cleaned
-                    } else {
-                        std::mem::take(&mut input)
-                    };
-                    let body = OpenAiResponsesRequest {
-                        model: worker_model.to_string(),
-                        instructions: OpenAiTransport::responses_instructions(&request),
-                        input: attempt_input,
-                        tools: tool_plan.tools.clone(),
-                        tool_choice: Some("auto".to_owned()),
-                        parallel_tool_calls: OpenAiTransport::responses_parallel_tool_calls(
-                            &request,
-                        ),
-                        include: include.clone(),
-                        max_output_tokens: adapter.responses_request_max_output_tokens(&request),
-                        temperature: (!matches!(
-                            adapter.backend,
-                            OpenAiResponsesBackend::ChatgptCodex
-                        ))
-                        .then_some(request.temperature)
-                        .flatten(),
-                        prompt_cache_key: request.prompt_cache_key.clone(),
-                        previous_response_id: (!matches!(
-                            adapter.backend,
-                            OpenAiResponsesBackend::ChatgptCodex
-                        ))
-                        .then(|| request.previous_response_id.clone())
-                        .flatten(),
-                        store: Some(false),
-                        stream: Some(true),
-                        top_p: (!matches!(adapter.backend, OpenAiResponsesBackend::ChatgptCodex))
-                            .then_some(request.top_p)
-                            .flatten(),
-                        reasoning: reasoning.clone(),
-                        service_tier: OpenAiTransport::responses_service_tier(&request),
-                        text: OpenAiTransport::responses_text_config(&request),
-                        client_metadata: None,
-                    };
-                    let body_json = utils::prepare_request_body_sync(
-                        &body,
-                        &request.request_override.body_patch,
-                    )?;
-                    Ok((request, input, tool_plan, reasoning, include, body_json))
-                })
-                .await?;
             request = next_request;
-            input = next_input;
-            tool_plan = next_tool_plan;
-            reasoning = next_reasoning;
-            include = next_include;
-
-            let response =
-                utils::send_with_credential_refresh(self.id.as_str(), &self.api_key, |api_key| {
-                    let endpoint = self
-                        .responses_endpoint()
-                        .expect("responses endpoint should resolve");
-                    let mut headers =
-                        self.auth_headers(RequestHeaderContext::from_request(&request), api_key);
-                    headers.insert(
-                        reqwest::header::ACCEPT.as_str().to_owned(),
-                        "text/event-stream".to_owned(),
-                    );
-                    headers.insert(
-                        reqwest::header::CONTENT_TYPE.as_str().to_owned(),
-                        "application/json".to_owned(),
-                    );
-                    utils::adapter_log_http_request_prepared(
-                        self.id.as_str(),
-                        RESPONSES_ADAPTER_KIND,
-                        "complete_stream.responses",
-                        "POST",
-                        endpoint.as_str(),
-                        headers.iter().map(|(k, v)| (k.as_str(), v.as_str())),
-                        Some(&body_json),
-                    );
-                    utils::apply_resolved_request_headers(self.client.post(endpoint), &headers)
-                        .body(body_json.bytes())
-                })
+            let (response, _) = self
+                .send_openai_request(
+                    RESPONSES_ADAPTER_KIND,
+                    operation,
+                    OpenAiEndpoint::Responses,
+                    Some(&body),
+                    RequestHeaderContext::from_request(&request, self.profile),
+                    true,
+                )
                 .await?;
-
             if response.status().is_success() {
-                break response;
+                break (response, image_format);
             }
-
             let error = utils::http_status_error_from_response_logged(
-                self.id.as_str(),
+                &self.id,
                 RESPONSES_ADAPTER_KIND,
-                "complete_stream.responses",
+                operation,
                 response,
             )
             .await;
-            if !retry_without_reasoning_content
-                && OpenAiTransport::is_reasoning_content_array_error(&error)
+            if !strip_reasoning_content && OpenAiTransport::is_reasoning_content_array_error(&error)
             {
-                retry_without_reasoning_content = true;
+                strip_reasoning_content = true;
                 continue;
             }
             return Err(error);
         };
 
         if self.should_require_sse_content_type() {
-            utils::ensure_response_content_type(self.id.as_str(), &response, "text/event-stream")?;
+            utils::ensure_response_content_type(&self.id, &response, "text/event-stream")?;
         }
         utils::adapter_log_http_response_open(
-            self.id.as_str(),
+            &self.id,
             RESPONSES_ADAPTER_KIND,
-            "complete_stream.responses",
+            operation,
             response.status(),
             response.headers(),
         );
         let provider_name = self.id.clone();
-        let mut events = sse::json_events(response);
-        let provider_id = ProviderId::new(provider_name.as_str());
-        let model_name = model;
-
+        let mut frames = sse::typed_json_events::<ResponsesStreamEvent>(
+            response,
+            Some(sse::StreamTrace {
+                provider_id: provider_name.clone(),
+                adapter_kind: RESPONSES_ADAPTER_KIND.to_owned(),
+                operation: operation.to_owned(),
+            }),
+        );
+        let provider_id = ProviderId::new(&provider_name);
+        let model = request.model;
         let stream = async_stream::try_stream! {
-            let mut tool_stream = ToolStreamAccumulator::new();
-            let mut stream_usage: Option<CompletionUsage> = None;
-            let mut stream_finish_reason: Option<String> = None;
-            let mut stream_tool_call_seen = false;
-            let mut completed_emitted = false;
-            let mut response_id: Option<String> = None;
-            // Keep response-item order stable. A later event for the same item
-            // replaces its snapshot in place instead of reordering it by ID.
-            let mut reasoning_items = Vec::<(String, serde_json::Value)>::new();
-            // Chat-style `reasoning_content` models stream reasoning as
-            // `reasoning_summary_text.delta` / `reasoning_text.delta` events,
-            // not as a `reasoning` output item. Accumulate that text so it can
-            // be replayed as a reasoning item for the next request.
-            let mut streaming_reasoning_text = String::new();
-            // Responses gateways that terminate the turn with a corrupt
-            // terminal frame still deliver every output item first. Track the
-            // item lifecycles so a damaged `response.completed` after the last
-            // `output_item.done` cannot discard an answer the user already
-            // received in full.
-            let mut output_items = ResponsesItemProgress::default();
-
-            while let Some(event) = events.next().await {
-                let event = match event {
-                    Ok(event) => event,
-                    Err(error) => {
-                        let error = utils::json_stream_error(provider_name.as_str(), error);
-                        match output_items.recovered_finish_reason(
-                            provider_name.as_str(),
-                            &error,
-                            stream_finish_reason.as_deref(),
-                            stream_tool_call_seen,
-                        ) {
-                            None => Err(error)?,
-                            Some(finish_reason) => {
-                                ensure_streaming_reasoning_item(
-                                    &mut reasoning_items,
-                                    streaming_reasoning_text.as_str(),
-                                );
-                                yield CompletionStreamEvent::Completed {
-                                    provider_id: provider_id.clone(),
-                                    model: model_name.clone(),
-                                    finish_reason: Some(finish_reason),
-                                    usage: stream_usage.clone(),
-                                    provider_metadata: openai_responses_metadata(
-                                        response_id.clone(),
-                                        OpenAiTransport::responses_reasoning_items_for_replay(
-                                            &request,
-                                            reasoning_items.iter().map(|(_, item)| item.clone()),
-                                        ),
-                                    ),
-                                    end_turn: None,
-                                };
-                                completed_emitted = true;
-                            }
-                        }
-                        break;
-                    }
-                };
-                output_items.observe(&event);
-                utils::adapter_log_stream_event(
-                    provider_name.as_str(),
-                    RESPONSES_ADAPTER_KIND,
-                    "complete_stream.responses",
-                    &event,
-                );
-
-                if let Some(err) = utils::responses_stream_error(provider_name.as_str(), &event)? {
-                    Err(err)?;
+            let mut reducer = ResponsesStreamReducer::new(provider_id, model, image_format);
+            let mut events = Vec::new();
+            while let Some(frame) = frames.next().await {
+                let frame = frame.map_err(|error| utils::json_stream_error(&provider_name, error))?;
+                let sse::JsonEventPayload::Event(event) = frame.data else { break };
+                let terminal = reducer.apply(event, frame.event, &mut events)?;
+                for event in events.drain(..) {
+                    yield event;
                 }
-
-                if let Some((item_id, item)) = openai_reasoning_item_from_event(&event) {
-                    if let Some((_, current)) = reasoning_items
-                        .iter_mut()
-                        .find(|(current_id, _)| current_id == &item_id)
-                    {
-                        merge_openai_reasoning_item(current, item);
-                    } else {
-                        reasoning_items.push((item_id, item));
-                    }
-                }
-
-                if let Some(delta) = utils::responses_text_delta(&event) {
-                    yield CompletionStreamEvent::TextDelta {
-                        provider_id: provider_id.clone(),
-                        model: model_name.clone(),
-                        delta,
-                    };
-                }
-
-                if let Some(delta) = responses_reasoning_delta(&event) {
-                    streaming_reasoning_text.push_str(delta.as_str());
-                    yield CompletionStreamEvent::ThinkingDelta {
-                        provider_id: provider_id.clone(),
-                        model: model_name.clone(),
-                        delta,
-                    };
-                }
-
-                if let Some(provider_native_tool_event) =
-                    responses_provider_native_tool_event(&provider_id, &model_name, &event)?
-                {
-                    yield provider_native_tool_event;
-                }
-
-                if let Some(tool_event) = utils::responses_tool_event(provider_name.as_str(), &event)? {
-                    stream_tool_call_seen = true;
-                    let input = responses_tool_stream_input(provider_name.as_str(), tool_event)?;
-                    for update in tool_stream.ingest(provider_name.as_str(), input)? {
-                        yield completion_event_from_tool_stream_update(
-                            &provider_id,
-                            &model_name,
-                            update,
-                        );
-                    }
-                }
-
-                if let Some(raw_usage) = utils::responses_usage_value(&event) {
-                    let usage = utils::parse_json_value::<OpenAiUsage>(
-                        provider_name.as_str(),
-                        "responses stream usage",
-                        raw_usage,
-                    )?;
-                    stream_usage = OpenAiTransport::map_usage(Some(usage));
-                }
-
-                if stream_finish_reason.is_none() {
-                    stream_finish_reason = utils::responses_finish_reason(&event);
-                }
-
-                if let Some(next_response_id) = utils::responses_response_id(&event) {
-                    response_id = Some(next_response_id);
-                }
-
-                if utils::responses_is_completed(&event) {
-                    let finish_reason = CompletionFinishReason::normalize_with_tool_calls(
-                        CompletionFinishReason::from_provider(stream_finish_reason.as_deref()),
-                        stream_tool_call_seen,
-                    );
-                    ensure_streaming_reasoning_item(
-                        &mut reasoning_items,
-                        streaming_reasoning_text.as_str(),
-                    );
-                    yield CompletionStreamEvent::Completed {
-                        provider_id: provider_id.clone(),
-                        model: model_name.clone(),
-                        finish_reason,
-                        usage: stream_usage.clone(),
-                        provider_metadata: openai_responses_metadata(
-                            response_id.clone(),
-                            OpenAiTransport::responses_reasoning_items_for_replay(
-                                &request,
-                                reasoning_items
-                                    .iter()
-                                    .map(|(_, item)| item.clone()),
-                            ),
-                        ),
-                        end_turn: utils::responses_end_turn(&event),
-                    };
-                    completed_emitted = true;
-                    break;
+                if terminal {
+                    return;
                 }
             }
-
-            // A clean EOF without a terminal event is only recoverable when
-            // every output item already closed: the answer is complete and
-            // only the terminal frame is missing. Anything else stays a
-            // truncated stream.
-            if let Err(error) = utils::require_terminal_stream_event(
-                provider_name.as_str(),
-                "responses",
-                completed_emitted,
-            ) {
-                match output_items.recovered_finish_reason(
-                    provider_name.as_str(),
-                    &error,
-                    stream_finish_reason.as_deref(),
-                    stream_tool_call_seen,
-                ) {
-                    None => Err(error)?,
-                    Some(finish_reason) => {
-                        ensure_streaming_reasoning_item(
-                            &mut reasoning_items,
-                            streaming_reasoning_text.as_str(),
-                        );
-                        yield CompletionStreamEvent::Completed {
-                            provider_id: provider_id.clone(),
-                            model: model_name.clone(),
-                            finish_reason: Some(finish_reason),
-                            usage: stream_usage.clone(),
-                            provider_metadata: openai_responses_metadata(
-                                response_id.clone(),
-                                OpenAiTransport::responses_reasoning_items_for_replay(
-                                    &request,
-                                    reasoning_items.iter().map(|(_, item)| item.clone()),
-                                ),
-                            ),
-                            end_turn: None,
-                        };
-                    }
-                }
-            }
+            utils::require_terminal_stream_event(&provider_name, "responses", false)?;
         };
-
         Ok(Box::pin(stream))
     }
+}
+
+fn project_unary_response(
+    provider_id: ProviderId,
+    model: ModelId,
+    response: OpenAiResponsesResponse,
+    image_format: Option<String>,
+) -> Result<(CompletionResponse, bool), ProviderError> {
+    let mut reducer = ResponsesStreamReducer::new(provider_id, model, image_format);
+    let mut events = Vec::new();
+    reducer.project_unary(response, &mut events)?;
+    let Some(CompletionStreamEvent::Completed {
+        provider_id,
+        model,
+        finish_reason,
+        usage,
+        provider_metadata,
+        ..
+    }) = events.pop()
+    else {
+        return Err(ProviderError::Internal(
+            "OpenAI unary projection did not finish".into(),
+        ));
+    };
+
+    let mut text = String::new();
+    let mut reasoning = String::new();
+    let mut tool_calls = Vec::new();
+    let mut hosted_tools = Vec::new();
+    for event in events {
+        match event {
+            CompletionStreamEvent::TextDelta { delta, .. } => text.push_str(&delta),
+            CompletionStreamEvent::ThinkingDelta { delta, .. } => reasoning.push_str(&delta),
+            CompletionStreamEvent::ToolCallSnapshot {
+                id: Some(id),
+                name: Some(name),
+                arguments_json,
+                ..
+            } => {
+                tool_calls.push(CompletionToolCall::Function {
+                    id,
+                    name,
+                    arguments_json,
+                });
+            }
+            CompletionStreamEvent::ProviderNativeToolCallCompleted { .. } => {
+                hosted_tools.push(serde_json::to_value(event)?);
+            }
+            _ => {}
+        }
+    }
+    let terminal_output = !text.trim().is_empty()
+        || !reasoning.is_empty()
+        || !tool_calls.is_empty()
+        || !hosted_tools.is_empty()
+        || provider_metadata
+            .as_ref()
+            .is_some_and(|metadata| metadata.get("openai_reasoning_items").is_some());
+    Ok((
+        CompletionResponse {
+            provider_id,
+            model,
+            text,
+            reasoning_text: (!reasoning.is_empty()).then_some(reasoning),
+            finish_reason,
+            tool_calls,
+            usage,
+            provider_metadata: metadata_with_hosted_tools(provider_metadata, hosted_tools),
+        },
+        terminal_output,
+    ))
+}
+
+fn metadata_with_hosted_tools(
+    metadata: Option<serde_json::Value>,
+    hosted_tools: Vec<serde_json::Value>,
+) -> Option<serde_json::Value> {
+    if hosted_tools.is_empty() {
+        return metadata;
+    }
+    utils::merge_provider_metadata(
+        metadata,
+        Some(serde_json::Value::Object(serde_json::Map::from_iter([(
+            "openai_hosted_tool_results".to_owned(),
+            serde_json::Value::Array(hosted_tools),
+        )]))),
+    )
 }
 
 #[async_trait]
@@ -1018,14 +759,7 @@ impl ModelRuntime for OpenAiChatCompletionsAdapter {
         _adapter_id: Option<&agena_domain::AdapterId>,
         request: &CompletionRequest,
     ) -> Result<(), ProviderError> {
-        if request.provider_native_tools.bindings().is_empty() {
-            Ok(())
-        } else {
-            Err(ProviderError::Config(format!(
-                "provider `{}` model `{}` configures OpenAI-hosted tools, but the Chat Completions protocol does not support them; select the `openai_responses` adapter",
-                self.id, request.model
-            )))
-        }
+        self.validate_chat_native_tools(request)
     }
 
     fn model_capabilities_for_adapter(
@@ -1067,9 +801,7 @@ impl ModelRuntime for OpenAiChatCompletionsAdapter {
         &self,
         request: CompletionRequest,
     ) -> Result<CompletionResponse, ProviderError> {
-        let request = std::sync::Arc::new(request);
-        self.complete_with_chat_api(&request, request.model.to_string())
-            .await
+        self.complete_with_chat_api(request).await
     }
 
     async fn complete_stream(
@@ -1079,8 +811,36 @@ impl ModelRuntime for OpenAiChatCompletionsAdapter {
         std::pin::Pin<Box<dyn Stream<Item = Result<CompletionStreamEvent, ProviderError>> + Send>>,
         ProviderError,
     > {
-        let request = std::sync::Arc::new(request);
-        self.complete_stream_with_chat_api(&request, request.model.to_string())
-            .await
+        self.complete_stream_with_chat_api(request).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn unary_hosted_output_counts_as_terminal_and_retains_result() {
+        let response = serde_json::from_value(json!({
+            "model":"   ",
+            "status":"completed",
+            "output":[{"type":"image_generation_call","id":"ig_fixture","status":"completed","result":"AAAA"}],
+        })).unwrap();
+        let (response, terminal_output) = project_unary_response(
+            ProviderId::new("fixture"),
+            ModelId::new("requested-model"),
+            response,
+            Some("jpeg".into()),
+        )
+        .unwrap();
+        assert!(terminal_output);
+        assert_eq!(response.model.as_ref(), "requested-model");
+        assert_eq!(response.finish_reason, Some(CompletionFinishReason::Stop));
+        let metadata = response.provider_metadata.unwrap();
+        assert_eq!(
+            metadata["openai_hosted_tool_results"][0]["blocks"][0]["artifact"]["mime"],
+            "image/jpeg"
+        );
     }
 }

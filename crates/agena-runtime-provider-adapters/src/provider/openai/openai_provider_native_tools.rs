@@ -31,30 +31,25 @@ pub(super) enum OpenAiProviderNativeToolEvent {
 pub(super) fn responses_provider_native_tool_event(
     provider_id: &ProviderId,
     model: &ModelId,
-    event: &serde_json::Value,
+    stream_key: String,
+    started: bool,
+    item: &serde_json::Value,
+    image_format: Option<&str>,
 ) -> Result<Option<CompletionStreamEvent>, ProviderError> {
-    let Some(event_type) = event.get("type").and_then(serde_json::Value::as_str) else {
-        return Ok(None);
-    };
-    if !matches!(
-        event_type,
-        "response.output_item.added" | "response.output_item.done"
-    ) {
-        return Ok(None);
-    }
-
-    let Some(item) = event.get("item") else {
-        return Ok(None);
-    };
-    let Some(item_kind) = item.get("type").and_then(serde_json::Value::as_str) else {
-        return Ok(None);
-    };
-
-    let provider_native_tool_event = match item_kind {
-        "web_search_call" => openai_web_search_tool_event(event_type, event, item)?,
-        "file_search_call" => openai_file_search_tool_event(event_type, event, item)?,
-        "code_interpreter_call" => openai_code_interpreter_tool_event(event_type, event, item)?,
-        "image_generation_call" => openai_image_generation_tool_event(event_type, event, item)?,
+    let id = utils::normalize_optional_text(
+        item.get("id")
+            .and_then(serde_json::Value::as_str)
+            .map(ToOwned::to_owned),
+    );
+    let provider_native_tool_event = match item.get("type").and_then(serde_json::Value::as_str) {
+        Some("web_search_call") => openai_web_search_tool_event(stream_key, id, started, item)?,
+        Some("file_search_call") => openai_file_search_tool_event(stream_key, id, started, item)?,
+        Some("code_interpreter_call") => {
+            openai_code_interpreter_tool_event(stream_key, id, started, item)?
+        }
+        Some("image_generation_call") => {
+            openai_image_generation_tool_event(stream_key, id, started, item, image_format)?
+        }
         _ => None,
     };
 
@@ -134,34 +129,18 @@ fn hosted_tool_failure(item: &serde_json::Value) -> Option<agena_failure::Failur
     ))
 }
 
-pub(super) fn openai_web_search_tool_event(
-    event_type: &str,
-    event: &serde_json::Value,
+fn openai_web_search_tool_event(
+    stream_key: String,
+    id: Option<String>,
+    started: bool,
     item: &serde_json::Value,
 ) -> Result<Option<OpenAiProviderNativeToolEvent>, ProviderError> {
-    let id = utils::normalize_optional_text(
-        item.get("id")
-            .and_then(serde_json::Value::as_str)
-            .map(ToOwned::to_owned),
-    );
-    let output_index = event
-        .get("output_index")
-        .and_then(serde_json::Value::as_u64)
-        .map(|value| value as usize);
-    let stream_key = responses_provider_native_tool_stream_key(id.as_deref(), output_index)
-        .ok_or_else(|| {
-            ProviderError::Provider(
-                "openai responses web_search_call event was missing both item id and output index"
-                    .to_owned(),
-            )
-        })?;
-
     let action = item.get("action");
     let invocation = openai_web_search_invocation(action)?;
     let details = ToolOutput::from_json_payload(Some(item)).map_err(ProviderError::Provider)?;
     let raw = Some(item.clone());
 
-    Ok(Some(if event_type == "response.output_item.added" {
+    Ok(Some(if started {
         OpenAiProviderNativeToolEvent::Started {
             stream_key,
             id,
@@ -192,35 +171,19 @@ pub(super) fn openai_web_search_tool_event(
     }))
 }
 
-pub(super) fn openai_file_search_tool_event(
-    event_type: &str,
-    event: &serde_json::Value,
+fn openai_file_search_tool_event(
+    stream_key: String,
+    id: Option<String>,
+    started: bool,
     item: &serde_json::Value,
 ) -> Result<Option<OpenAiProviderNativeToolEvent>, ProviderError> {
-    let id = utils::normalize_optional_text(
-        item.get("id")
-            .and_then(serde_json::Value::as_str)
-            .map(ToOwned::to_owned),
-    );
-    let output_index = event
-        .get("output_index")
-        .and_then(serde_json::Value::as_u64)
-        .map(|value| value as usize);
-    let stream_key = responses_provider_native_tool_stream_key(id.as_deref(), output_index)
-        .ok_or_else(|| {
-            ProviderError::Provider(
-                "openai responses file_search_call event was missing both item id and output index"
-                    .to_owned(),
-            )
-        })?;
-
     let queries = openai_file_search_queries(item);
     let invocation = openai_file_search_invocation(queries.as_slice())?;
     let title = openai_file_search_title(queries.as_slice());
     let details = ToolOutput::from_json_payload(Some(item)).map_err(ProviderError::Provider)?;
     let raw = Some(item.clone());
 
-    Ok(Some(if event_type == "response.output_item.added" {
+    Ok(Some(if started {
         OpenAiProviderNativeToolEvent::Started {
             stream_key,
             id,
@@ -251,28 +214,12 @@ pub(super) fn openai_file_search_tool_event(
     }))
 }
 
-pub(super) fn openai_code_interpreter_tool_event(
-    event_type: &str,
-    event: &serde_json::Value,
+fn openai_code_interpreter_tool_event(
+    stream_key: String,
+    id: Option<String>,
+    started: bool,
     item: &serde_json::Value,
 ) -> Result<Option<OpenAiProviderNativeToolEvent>, ProviderError> {
-    let id = utils::normalize_optional_text(
-        item.get("id")
-            .and_then(serde_json::Value::as_str)
-            .map(ToOwned::to_owned),
-    );
-    let output_index = event
-        .get("output_index")
-        .and_then(serde_json::Value::as_u64)
-        .map(|value| value as usize);
-    let stream_key =
-        responses_provider_native_tool_stream_key(id.as_deref(), output_index).ok_or_else(|| {
-            ProviderError::Provider(
-                "openai responses code_interpreter_call event was missing both item id and output index"
-                    .to_owned(),
-            )
-        })?;
-
     let code = item
         .get("code")
         .and_then(serde_json::Value::as_str)
@@ -287,7 +234,7 @@ pub(super) fn openai_code_interpreter_tool_event(
     let details = ToolOutput::from_json_payload(Some(item)).map_err(ProviderError::Provider)?;
     let raw = Some(item.clone());
 
-    Ok(Some(if event_type == "response.output_item.added" {
+    Ok(Some(if started {
         OpenAiProviderNativeToolEvent::Started {
             stream_key,
             id,
@@ -311,28 +258,13 @@ pub(super) fn openai_code_interpreter_tool_event(
     }))
 }
 
-pub(super) fn openai_image_generation_tool_event(
-    event_type: &str,
-    event: &serde_json::Value,
+fn openai_image_generation_tool_event(
+    stream_key: String,
+    id: Option<String>,
+    started: bool,
     item: &serde_json::Value,
+    image_format: Option<&str>,
 ) -> Result<Option<OpenAiProviderNativeToolEvent>, ProviderError> {
-    let id = utils::normalize_optional_text(
-        item.get("id")
-            .and_then(serde_json::Value::as_str)
-            .map(ToOwned::to_owned),
-    );
-    let output_index = event
-        .get("output_index")
-        .and_then(serde_json::Value::as_u64)
-        .map(|value| value as usize);
-    let stream_key =
-        responses_provider_native_tool_stream_key(id.as_deref(), output_index).ok_or_else(|| {
-            ProviderError::Provider(
-                "openai responses image_generation_call event was missing both item id and output index"
-                    .to_owned(),
-            )
-        })?;
-
     let revised_prompt = item
         .get("revised_prompt")
         .and_then(serde_json::Value::as_str)
@@ -342,7 +274,13 @@ pub(super) fn openai_image_generation_tool_event(
     let title = revised_prompt
         .map(|prompt| format!("image generation {prompt}"))
         .unwrap_or_else(|| "image generation".to_owned());
-    let blocks = openai_image_generation_blocks(item);
+    let blocks = openai_image_artifact(item, image_format)
+        .into_iter()
+        .map(|artifact| ProviderNativeToolOutputBlock::Media {
+            mime_type: artifact.mime.clone(),
+            artifact,
+        })
+        .collect::<Vec<_>>();
     let image_count = blocks
         .iter()
         .filter(|block| matches!(block, ProviderNativeToolOutputBlock::Media { .. }))
@@ -351,44 +289,43 @@ pub(super) fn openai_image_generation_tool_event(
     // the envelope as well turns it into a large text resource and a second
     // binary copy in the diagnostic trace, including gateways that send
     // the image in the initial event.
-    let mut metadata = item.clone();
-    if image_count > 0 {
-        metadata
-            .as_object_mut()
-            .expect("image item object")
-            .remove("result");
-    }
+    let metadata = serde_json::Value::Object(
+        item.as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| image_count == 0 || key.as_str() != "result")
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+    );
 
     // Some compatible gateways emit a completed image in the initial item
     // event and never repeat it in output_item.done. Preserve that terminal
     // payload instead of discarding its only copy as start-event metadata.
     let terminal_initial_image = image_count > 0
         && item.get("status").and_then(serde_json::Value::as_str) == Some("completed");
-    Ok(Some(
-        if event_type == "response.output_item.added" && !terminal_initial_image {
-            OpenAiProviderNativeToolEvent::Started {
-                stream_key,
-                id,
-                invocation,
-                title,
-                raw: Some(metadata),
-            }
-        } else {
-            let details =
-                ToolOutput::from_json_payload(Some(&metadata)).map_err(ProviderError::Provider)?;
-            OpenAiProviderNativeToolEvent::Completed {
-                stream_key,
-                id,
-                invocation,
-                title,
-                summary: format!("{image_count} images"),
-                output_text: revised_prompt.unwrap_or_default().to_owned(),
-                blocks,
-                details,
-                raw: Some(metadata),
-            }
-        },
-    ))
+    Ok(Some(if started && !terminal_initial_image {
+        OpenAiProviderNativeToolEvent::Started {
+            stream_key,
+            id,
+            invocation,
+            title,
+            raw: Some(metadata),
+        }
+    } else {
+        let details =
+            ToolOutput::from_json_payload(Some(&metadata)).map_err(ProviderError::Provider)?;
+        OpenAiProviderNativeToolEvent::Completed {
+            stream_key,
+            id,
+            invocation,
+            title,
+            summary: format!("{image_count} images"),
+            output_text: revised_prompt.unwrap_or_default().to_owned(),
+            blocks,
+            details,
+            raw: Some(metadata),
+        }
+    }))
 }
 
 pub(super) fn responses_provider_native_tool_stream_key(
@@ -717,51 +654,43 @@ pub(super) fn openai_image_generation_invocation(
     Ok(ToolInvocation::new("image_generation", input))
 }
 
-pub(super) fn openai_image_generation_blocks(
+pub(super) fn openai_image_artifact(
     item: &serde_json::Value,
-) -> Vec<ProviderNativeToolOutputBlock> {
-    let Some(result) = item
-        .get("result")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return Vec::new();
+    requested_format: Option<&str>,
+) -> Option<ProviderNativeToolArtifact> {
+    let result = item.get("result")?.as_str()?.trim();
+    if result.is_empty() {
+        return None;
+    }
+    let mime_for_format = |format: &str| match format {
+        "jpeg" | "jpg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "png" => Some("image/png"),
+        _ => None,
     };
-
-    let mime_type = item
+    let mime = item
         .get("mime_type")
         .and_then(serde_json::Value::as_str)
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| {
-            match item
-                .get("output_format")
-                .and_then(serde_json::Value::as_str)
-            {
-                Some("jpeg" | "jpg") => "image/jpeg",
-                Some("webp") => "image/webp",
-                _ => "image/png",
-            }
+        .filter(|mime| {
+            mime.strip_prefix("image/")
+                .is_some_and(|extension| !extension.is_empty())
         })
-        .to_owned();
-    let extension = mime_type
-        .strip_prefix("image/")
-        .filter(|value| !value.is_empty())
-        .unwrap_or("png");
-    let extension = extension.to_owned();
-    let data_url = format!("data:{mime_type};base64,{result}");
-
-    vec![ProviderNativeToolOutputBlock::Media {
-        mime_type: mime_type.clone(),
-        artifact: ProviderNativeToolArtifact {
-            uri: data_url,
-            mime: mime_type,
-            name: Some(format!("generated-image.{extension}")),
-            size_bytes: None,
-            sha256: None,
-        },
-    }]
+        .or_else(|| {
+            item.get("output_format")
+                .and_then(serde_json::Value::as_str)
+                .and_then(mime_for_format)
+        })
+        .or_else(|| requested_format.and_then(mime_for_format))
+        .unwrap_or("image/png");
+    let extension = mime.strip_prefix("image/").unwrap_or("png");
+    Some(ProviderNativeToolArtifact {
+        uri: format!("data:{mime};base64,{result}"),
+        mime: mime.to_owned(),
+        name: Some(format!("generated-image.{extension}")),
+        size_bytes: None,
+        sha256: None,
+    })
 }
 
 pub(super) fn openai_web_search_result(
@@ -883,12 +812,16 @@ mod hosted_image_event_tests {
     use super::*;
     #[test]
     fn terminal_initial_image_is_not_lost_or_duplicated_in_metadata() {
-        let event = serde_json::json!({"type":"response.output_item.added","output_index":0});
         let item = serde_json::json!({"type":"image_generation_call","id":"ig_test","status":"completed","result":"AAAA","output_format":"png"});
-        let result =
-            openai_image_generation_tool_event("response.output_item.added", &event, &item)
-                .unwrap()
-                .unwrap();
+        let result = openai_image_generation_tool_event(
+            "idx:0".to_owned(),
+            Some("ig_test".to_owned()),
+            true,
+            &item,
+            None,
+        )
+        .unwrap()
+        .unwrap();
         let OpenAiProviderNativeToolEvent::Completed {
             blocks,
             raw,
@@ -904,11 +837,16 @@ mod hosted_image_event_tests {
     }
     #[test]
     fn ordinary_started_image_stays_pending_until_terminal_event() {
-        let event = serde_json::json!({"output_index":0});
         let item = serde_json::json!({"type":"image_generation_call","id":"ig_test","status":"in_progress"});
         assert!(matches!(
-            openai_image_generation_tool_event("response.output_item.added", &event, &item)
-                .unwrap(),
+            openai_image_generation_tool_event(
+                "idx:0".to_owned(),
+                Some("ig_test".to_owned()),
+                true,
+                &item,
+                None
+            )
+            .unwrap(),
             Some(OpenAiProviderNativeToolEvent::Started { .. })
         ));
     }

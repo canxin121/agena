@@ -5,12 +5,12 @@ use agena_runtime_provider::config_support::{
 };
 
 use super::{
-    AdapterBuildContext, CatalogedModelsProvider, ConfigEnvironment, ConfigError, CredentialLookup,
-    GitlabRoutedBackend, HttpAdapterKind, LIST_MODELS_DEFAULT_MODEL_ID, ManagedCredentialLookup,
-    ModelCatalogSnapshot, ProviderAdapterDefinition, ProviderAdapterModelsResult,
-    ProviderAuthConfig, ResolvedProviderConfig, build_adapter_provider,
-    gitlab_credential_proxy_base_url, gitlab_direct_endpoints, gitlab_proxy_base_url,
-    load_managed_auth, parse_adapter_model_ref, provider_endpoint_root,
+    AdapterBuildContext, AmazonBedrockAdapter, CatalogedModelsProvider, ConfigEnvironment,
+    ConfigError, CredentialLookup, GitlabBackend, HttpAdapterKind, LIST_MODELS_DEFAULT_MODEL_ID,
+    ManagedCredentialLookup, ModelCatalogSnapshot, ProviderAdapterDefinition,
+    ProviderAdapterModelsResult, ProviderApiAuthConfig, ProviderAuthConfig, ResolvedProviderConfig,
+    build_adapter_provider, gitlab_credential_proxy_base_url, gitlab_direct_endpoints,
+    gitlab_proxy_base_url, load_managed_auth, parse_adapter_model_ref, provider_endpoint_root,
     resolve_http_adapter_base_url,
 };
 
@@ -55,7 +55,21 @@ pub fn provider_model_discovery_targets(
             &adapter.definition,
             stored_copilot.as_ref().and_then(Option::as_ref),
         )? {
-            targets.insert(base);
+            if let ProviderAdapterDefinition::AmazonBedrock(_) = &adapter.definition
+                && let ProviderAuthConfig::Api(ProviderApiAuthConfig::BedrockSigv4 {
+                    region, ..
+                }) = &auth
+            {
+                let (endpoint, _) = AmazonBedrockAdapter::resolve_discovery_endpoint(&base, region)
+                    .map_err(|error| ConfigError::Validation(error.to_string()))?;
+                let origin = endpoint.origin();
+                if !url::Url::parse(&base).is_ok_and(|base| base.origin() == origin) {
+                    targets.insert(origin.ascii_serialization());
+                }
+            }
+            if !base.trim().is_empty() {
+                targets.insert(base);
+            }
         }
         if let Some(gitlab) = &gitlab
             && (matches!(adapter.definition, ProviderAdapterDefinition::Gitlab(_))
@@ -409,11 +423,11 @@ pub(crate) fn resolved_adapter_models_base_url(
             ProviderAuthConfig::Api(api) if api.gitlab().is_some() => {
                 Ok(Some(gitlab_proxy_base_url(
                     &api.gitlab().expect("guard ensures gitlab api auth"),
-                    GitlabRoutedBackend::OpenAiResponses,
+                    GitlabBackend::OpenAiResponses,
                 )?))
             }
             ProviderAuthConfig::Credential(config) if config.gitlab().is_some() => Ok(Some(
-                gitlab_credential_proxy_base_url(config, GitlabRoutedBackend::OpenAiResponses)?,
+                gitlab_credential_proxy_base_url(config, GitlabBackend::OpenAiResponses)?,
             )),
             _ => Ok(Some(resolve_http_adapter_base_url(
                 provider_id,
@@ -425,15 +439,12 @@ pub(crate) fn resolved_adapter_models_base_url(
             ProviderAuthConfig::Api(api) if api.gitlab().is_some() => {
                 Ok(Some(gitlab_proxy_base_url(
                     &api.gitlab().expect("guard ensures gitlab api auth"),
-                    GitlabRoutedBackend::OpenAiChatCompletions,
+                    GitlabBackend::OpenAiChatCompletions,
                 )?))
             }
-            ProviderAuthConfig::Credential(config) if config.gitlab().is_some() => {
-                Ok(Some(gitlab_credential_proxy_base_url(
-                    config,
-                    GitlabRoutedBackend::OpenAiChatCompletions,
-                )?))
-            }
+            ProviderAuthConfig::Credential(config) if config.gitlab().is_some() => Ok(Some(
+                gitlab_credential_proxy_base_url(config, GitlabBackend::OpenAiChatCompletions)?,
+            )),
             _ => Ok(Some(resolve_http_adapter_base_url(
                 provider_id,
                 auth,
@@ -444,11 +455,11 @@ pub(crate) fn resolved_adapter_models_base_url(
             ProviderAuthConfig::Api(api) if api.gitlab().is_some() => {
                 Ok(Some(gitlab_proxy_base_url(
                     &api.gitlab().expect("guard ensures gitlab api auth"),
-                    GitlabRoutedBackend::Anthropic,
+                    GitlabBackend::Anthropic,
                 )?))
             }
             ProviderAuthConfig::Credential(config) if config.gitlab().is_some() => Ok(Some(
-                gitlab_credential_proxy_base_url(config, GitlabRoutedBackend::Anthropic)?,
+                gitlab_credential_proxy_base_url(config, GitlabBackend::Anthropic)?,
             )),
             _ => Ok(Some(resolve_http_adapter_base_url(
                 provider_id,
@@ -508,5 +519,65 @@ mod tests {
             agena_failure::RecoveryDirective::OpenSettings
         );
         assert!(failure.user.fallback.contains("rejected authentication"));
+    }
+
+    #[test]
+    fn bedrock_preflight_covers_the_resolved_control_plane_in_each_partition() {
+        use agena_runtime_config::{AmazonBedrockProviderOptions, ResolvedProviderAdapterConfig};
+
+        for (base_url, region, control_plane) in [
+            (
+                "https://bedrock-runtime-fips.us-west-2.api.aws",
+                "us-west-2",
+                Some("https://bedrock.us-west-2.amazonaws.com"),
+            ),
+            (
+                "https://bedrock-runtime.cn-north-1.amazonaws.com.cn",
+                "cn-north-1",
+                Some("https://bedrock.cn-north-1.amazonaws.com.cn"),
+            ),
+            (
+                "https://bedrock-gateway.example.test/openai/v1",
+                "us-west-2",
+                None,
+            ),
+        ] {
+            let config = ResolvedProviderConfig {
+                enabled: true,
+                auth: ProviderAuthConfig::Api(ProviderApiAuthConfig::BedrockSigv4 {
+                    base_url: base_url.to_owned(),
+                    region: region.to_owned(),
+                    profile: None,
+                    access_key_id: None,
+                    secret_access_key: None,
+                    session_token: None,
+                }),
+                network: Default::default(),
+                models: Default::default(),
+                adapters: [(
+                    "bedrock".to_owned(),
+                    ResolvedProviderAdapterConfig {
+                        enabled: true,
+                        model_discovery: Default::default(),
+                        definition: ProviderAdapterDefinition::AmazonBedrock(
+                            AmazonBedrockProviderOptions,
+                        ),
+                    },
+                )]
+                .into(),
+            };
+            let targets = provider_model_discovery_targets("bedrock", &config).unwrap();
+            let expected = [Some(base_url), control_plane]
+                .into_iter()
+                .flatten()
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(
+                targets
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<std::collections::BTreeSet<_>>(),
+                expected
+            );
+        }
     }
 }

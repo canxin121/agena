@@ -3,8 +3,7 @@ use agena_provider::ResponseFormat;
 
 use super::{
     BTreeSet, CompletionStreamEvent, Deserialize, HashMap, ModelId, ProviderError, ProviderId,
-    Serialize, ToolStreamInput, ToolStreamInputKind, ToolStreamUpdate, prompt_cache, protocol_ids,
-    utils,
+    Serialize, ToolStreamInput, ToolStreamInputKind, ToolStreamUpdate, protocol_ids, utils,
 };
 
 #[derive(Debug, Serialize)]
@@ -55,6 +54,34 @@ pub(super) struct OpenAiResponsesReasoningConfig {
 #[derive(Debug, Deserialize)]
 pub(super) struct OpenAiResponsesCompactResponse {
     pub(super) output: Vec<serde_json::Value>,
+    pub(super) usage: Option<serde_json::Value>,
+}
+
+impl OpenAiResponsesCompactResponse {
+    pub(super) fn into_compaction_output(
+        self,
+        provider_id: &str,
+    ) -> Result<agena_provider::ProviderCompactionOutput, ProviderError> {
+        use super::openai_response_builders::COMPACTION_USAGE_ITEM;
+        use agena_provider::ProviderCompactionOutput;
+        let mut output = ProviderCompactionOutput::OpenAiResponses { items: self.output };
+        if !output.has_checkpoint() {
+            return Err(super::malformed_response(
+                provider_id,
+                "compact response did not contain a usable encrypted compaction checkpoint",
+            ));
+        }
+        // The compaction contract persists opaque items. The adapter strips
+        // this usage record from input before replaying the provider's items.
+        let ProviderCompactionOutput::OpenAiResponses { items } = &mut output;
+        if let Some(usage) = self.usage {
+            let mut record = serde_json::Map::new();
+            record.insert("type".to_owned(), COMPACTION_USAGE_ITEM.into());
+            record.insert("usage".to_owned(), usage);
+            items.push(serde_json::Value::Object(record));
+        }
+        Ok(output)
+    }
 }
 
 /// The standalone compact endpoint has its own schema. Generation controls,
@@ -84,6 +111,8 @@ pub(super) enum OpenAiResponsesTextFormat {
     JsonSchema {
         name: String,
         schema: serde_json::Value,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        strict: Option<bool>,
     },
 }
 
@@ -92,9 +121,14 @@ impl OpenAiResponsesTextFormat {
         match format? {
             ResponseFormat::Text => None,
             ResponseFormat::JsonObject => Some(Self::JsonObject),
-            ResponseFormat::JsonSchema { name, schema, .. } => Some(Self::JsonSchema {
+            ResponseFormat::JsonSchema {
+                name,
+                schema,
+                strict,
+            } => Some(Self::JsonSchema {
                 name: name.clone(),
                 schema: schema.clone(),
+                strict: *strict,
             }),
         }
     }
@@ -104,8 +138,6 @@ impl OpenAiResponsesTextFormat {
 pub(super) struct OpenAiInputMessage {
     pub(super) role: String,
     pub(super) content: Vec<OpenAiInputContent>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) copilot_cache_control: Option<prompt_cache::PromptCacheControl>,
 }
 
 #[derive(Debug, Serialize)]
@@ -275,8 +307,6 @@ pub(super) struct OpenAiFunctionCallItem {
     pub(super) namespace: Option<String>,
     pub(super) name: String,
     pub(super) arguments: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) copilot_cache_control: Option<prompt_cache::PromptCacheControl>,
 }
 
 #[derive(Debug, Serialize)]
@@ -285,8 +315,6 @@ pub(super) struct OpenAiFunctionCallOutputItem {
     pub(super) kind: &'static str,
     pub(super) call_id: String,
     pub(super) output: serde_json::Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) copilot_cache_control: Option<prompt_cache::PromptCacheControl>,
 }
 
 pub(super) fn responses_wire_tool_name(name: &str) -> Result<String, ProviderError> {
@@ -369,50 +397,6 @@ pub(super) fn responses_simple_tool_identifier(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
-}
-
-pub(super) fn responses_tool_stream_input(
-    provider_id: &str,
-    event: utils::ResponsesToolEvent,
-) -> Result<ToolStreamInput, ProviderError> {
-    let stream_key_candidates = event
-        .stream_key_candidates()
-        .map_err(|message| ProviderError::Provider(format!("{provider_id} {message}")))?
-        .into_iter()
-        .filter_map(|value| value.parse().ok())
-        .collect::<Vec<_>>();
-    if stream_key_candidates.is_empty() {
-        return Err(ProviderError::Provider(format!(
-            "{provider_id} returned tool event without usable stream key candidates"
-        )));
-    }
-
-    // Responses item ids (`fc_*`) identify output items, while `call_id`
-    // identifies the model tool call and pairs it with function_call_output.
-    // Argument delta events commonly carry only item_id, so promoting that
-    // field to ModelToolCallId splits one call into two protocol identities.
-    let model_call_id = event
-        .call_id
-        .as_deref()
-        .and_then(protocol_ids::openai_responses_call_id);
-
-    let name = event
-        .name
-        .as_deref()
-        .map(|name| responses_model_tool_name(event.namespace.as_deref(), name));
-
-    Ok(ToolStreamInput {
-        kind: match event.kind {
-            utils::ResponsesToolEventKind::Added => ToolStreamInputKind::Start,
-            utils::ResponsesToolEventKind::Delta => ToolStreamInputKind::Delta,
-            utils::ResponsesToolEventKind::Done => ToolStreamInputKind::Finish,
-        },
-        stream_key_candidates,
-        provider_item_id: event.item_id.and_then(|value| value.parse().ok()),
-        model_call_id,
-        name,
-        arguments: event.arguments,
-    })
 }
 
 pub(crate) fn completion_event_from_tool_stream_update(

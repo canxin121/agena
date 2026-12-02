@@ -21,7 +21,7 @@ use crate::{
     },
 };
 use agena_provider::{AuthData, AuthRefreshStrategy, AuthSecretSelector, SapAiCoreServiceKey};
-use agena_provider_google_auth::{GoogleAdcError, access_token as google_adc_access_token};
+use agena_provider_google_auth::{GoogleAdcErrorKind, GoogleAdcResolvedError};
 
 const EAGER_REFRESH_BUFFER_MS: i64 = 5 * 60 * 1_000;
 static CREDENTIAL_IDENTITY_FAILURE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
@@ -423,17 +423,13 @@ impl CredentialSource {
                 Ok(resolved)
             }
             Self::GoogleAdc { provider_id } => {
-                let secret = google_adc_access_token()
+                let token = agena_provider_google_auth::resolve_token(force_refresh)
                     .await
-                    .map_err(|error| match error {
-                        GoogleAdcError::Provider(error) => ProviderError::Config(format!(
-                            "{provider_id} requires Google ADC credentials: {error}"
-                        )),
-                        GoogleAdcError::Token(error) => ProviderError::Provider(format!(
-                            "{provider_id} failed to obtain Google ADC access token: {error}"
-                        )),
-                    })?;
-                Ok(CachedCredential::new(secret, None))
+                    .map_err(|error| google_adc_error(provider_id, error))?;
+                let expires_at_ms = token
+                    .expires_at
+                    .map(|expiry| chrono::DateTime::<chrono::Utc>::from(expiry).timestamp_millis());
+                Ok(CachedCredential::new(token.access_token, expires_at_ms))
             }
             Self::SapAiCore {
                 client,
@@ -449,6 +445,29 @@ impl CredentialSource {
         }
 
         matches!(self, Self::Static(_) | Self::SapAiCore { .. })
+    }
+}
+
+fn google_adc_error(provider_id: &str, error: GoogleAdcResolvedError) -> ProviderError {
+    use agena_provider::ProviderErrorKind;
+
+    match error.kind {
+        GoogleAdcErrorKind::Configuration => ProviderError::Config(format!(
+            "{provider_id} requires Google ADC credentials: {error}"
+        )),
+        GoogleAdcErrorKind::Authentication => ProviderError::classified(
+            provider_id,
+            ProviderErrorKind::Authentication,
+            error.to_string(),
+            false,
+        ),
+        GoogleAdcErrorKind::Transient => ProviderError::classified(
+            provider_id,
+            ProviderErrorKind::Unavailable,
+            error.to_string(),
+            true,
+        ),
+        GoogleAdcErrorKind::Other => ProviderError::Provider(format!("{provider_id}: {error}")),
     }
 }
 
@@ -791,25 +810,27 @@ async fn resolve_auth_credential(
     cached: Option<&CachedCredential>,
 ) -> Result<CachedCredential, ProviderError> {
     let initial = auth.lock().await.clone();
-    let mut current = initial.clone();
-    if let Some(store) = store {
+    let current = if let Some(store) = store {
         let store = Arc::clone(store);
         let id = provider_id.to_owned();
-        current = run_auth_store_operation(move || store.get(&id))
+        run_auth_store_operation(move || store.get(&id))
             .await?
             .ok_or_else(|| {
                 ProviderError::Config(format!(
                     "managed credential is missing for provider {provider_id}"
                 ))
-            })?;
+            })?
+    } else {
+        initial.clone()
+    };
+    if matches!(current, AuthData::OAuth { .. }) {
+        validate_oauth_refresh_target(provider_id, &current, refresh)?;
+    }
+    if store.is_some() {
         validate_loaded_auth(provider_id, &initial, &current)?;
         if current != initial {
             *auth.lock().await = current.clone();
         }
-    }
-
-    if matches!(current, AuthData::OAuth { .. }) {
-        validate_oauth_refresh_target(provider_id, &current, refresh)?;
     }
     let mut selected = select_auth_secret(&current, selector, provider_id)?;
     selected.reuse_freshness(cached);
@@ -998,4 +1019,84 @@ fn normalize_optional_text(value: String) -> Option<String> {
 
 fn normalize_expires_at_ms(value: i64) -> Option<i64> {
     (value > 0).then_some(value)
+}
+
+#[cfg(test)]
+mod gitlab_credential_tests {
+    use super::*;
+    use agena_provider::{CredentialIssuer, ProviderErrorKind};
+
+    #[tokio::test]
+    async fn gitlab_access_requires_a_verified_origin_on_each_store_read() {
+        let auth = |enterprise_url: Option<&str>| AuthData::OAuth {
+            issuer: Some(CredentialIssuer::Gitlab),
+            access: "access-token".to_owned(),
+            refresh: String::new(),
+            expires_at_ms: 0,
+            id_token: None,
+            account_id: None,
+            chatgpt_account_is_fedramp: false,
+            enterprise_url: enterprise_url.map(str::to_owned),
+            user: None,
+        };
+        let verified = auth(Some("https://gitlab.example.test:443/oauth/authorize"));
+        let current = Arc::new(Mutex::new(verified.clone()));
+        let managed = ManagedCredential::auth_data_shared_with_store(
+            "GitLab access",
+            "gitlab",
+            Arc::new(Mutex::new(verified)),
+            AuthSecretSelector::AccessOrApiKey,
+            AuthRefreshStrategy::GitlabOAuth {
+                instance_url: "https://gitlab.example.test".to_owned(),
+            },
+            InlineAuthStore(current.clone()),
+        );
+        assert_eq!(managed.resolve().await.unwrap(), "access-token");
+
+        *current.lock().await = auth(None);
+        let error = managed.resolve().await.unwrap_err();
+        assert_eq!(
+            error.provider_error_kind(),
+            Some(ProviderErrorKind::Authentication)
+        );
+        assert!(error.to_string().contains("Sign in again"));
+        assert!(!error.retryable());
+    }
+}
+
+#[cfg(test)]
+mod google_adc_credential_tests {
+    use super::*;
+    use agena_provider::ProviderErrorKind;
+    use agena_provider_google_auth::GoogleAdcError;
+
+    #[test]
+    fn adc_resolution_preserves_failure_kinds_and_retryability() {
+        let error = |kind| {
+            google_adc_error(
+                "google",
+                GoogleAdcResolvedError {
+                    kind,
+                    error: GoogleAdcError::Token("fixture diagnostic".to_owned()),
+                },
+            )
+        };
+        let config = error(GoogleAdcErrorKind::Configuration);
+        assert!(matches!(config, ProviderError::Config(_)));
+        assert!(config.to_string().contains("fixture diagnostic"));
+
+        let auth = error(GoogleAdcErrorKind::Authentication);
+        assert_eq!(
+            auth.provider_error_kind(),
+            Some(ProviderErrorKind::Authentication)
+        );
+        assert!(!auth.retryable());
+
+        let transient = error(GoogleAdcErrorKind::Transient);
+        assert_eq!(
+            transient.provider_error_kind(),
+            Some(ProviderErrorKind::Unavailable)
+        );
+        assert!(transient.retryable());
+    }
 }

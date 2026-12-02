@@ -1,446 +1,412 @@
-use super::{
-    AnthropicAdapter, AnthropicBinarySource, AnthropicMessage, AnthropicProfile,
-    AnthropicTextBlock, AnthropicUsage, AttachmentItem, AttachmentKind, CompletionRequest,
-    CompletionResponse, CompletionUsage, FIRST_PARTY_ANTHROPIC_HOSTS, ModelRuntime, ProviderError,
-    Role, Value, anthropic_wire_tool_name, map_anthropic_usage, prompt_cache, utils, wire_message,
+use agena_domain::{AttachmentItem, AttachmentKind, AttachmentSource, Role};
+use agena_provider::{
+    AnthropicMessagesRequest, AnthropicOutputFormat, AnthropicTextBlock, CompletionInputRun,
+    CompletionInputToolResultStatus, CompletionRequest, ProviderHostedWebSearchConfig,
+    ProviderNativeToolKind, ProviderNativeToolRoute, ResponseFormat,
+    anthropic_model_rejects_sampling, anthropic_thinking_parts, anthropic_wire_tool_name,
+    normalize_anthropic_model_id,
 };
-use agena_provider::CompletionInputRun;
-use agena_provider::ProviderNativeToolKind;
-use agena_provider::ProviderNativeToolRoute;
+use agena_runtime_provider::provider::media_input::{self, MediaProtocol};
+use serde_json::{Value, json};
+
+use super::{
+    AnthropicAdapter, AnthropicProfile, BTreeMap, COMPACTION_BETA, COMPACTION_EDIT,
+    FIRST_PARTY_ANTHROPIC_HOSTS, ModelId, ProviderError,
+    anthropic_cache::apply_cache_breakpoints,
+    anthropic_response::{ResponseOptions, replayable_block},
+    anthropic_setup::{add_beta_tokens, has_beta},
+    utils,
+    wire_message::{self, WirePart},
+};
+
+pub(super) struct PreparedMessages {
+    pub model: ModelId,
+    pub headers: BTreeMap<String, String>,
+    pub body: utils::PreparedJsonBody,
+    pub response: ResponseOptions,
+}
+
+struct Message {
+    role: &'static str,
+    content: Vec<Value>,
+}
 
 impl AnthropicAdapter {
-    pub(crate) fn thinking_blocks_from_message(
-        run: &CompletionInputRun,
-    ) -> Vec<AnthropicTextBlock> {
-        run.provider_state
-            .anthropic_thinking_blocks
-            .iter()
-            .filter_map(|block| {
-                let block = match serde_json::from_value::<AnthropicTextBlock>(block.clone()) {
-                    Ok(block) => block,
-                    Err(error) => {
-                        tracing::warn!(
-                            diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
-                                "decode a persisted Anthropic thinking block",
-                                &error,
-                            ),
-                            "malformed Anthropic thinking block was not replayed"
-                        );
-                        return None;
-                    }
-                };
-                match block.kind.as_str() {
-                    "thinking"
-                        if block
-                            .signature
-                            .as_deref()
-                            .is_some_and(|value| !value.trim().is_empty()) =>
-                    {
-                        Some(block)
-                    }
-                    "redacted_thinking"
-                        if block
-                            .data
-                            .as_deref()
-                            .is_some_and(|value| !value.trim().is_empty()) =>
-                    {
-                        Some(block)
-                    }
-                    _ => None,
-                }
-            })
-            .collect()
-    }
-
-    pub(crate) fn map_usage(usage: Option<AnthropicUsage>) -> Option<CompletionUsage> {
-        usage.map(map_anthropic_usage)
-    }
-
-    pub(crate) async fn complete_by_aggregating_stream(
+    pub(super) fn build_messages_request(
         &self,
-        request: CompletionRequest,
-    ) -> Result<CompletionResponse, ProviderError> {
-        let fallback_model = request.model.clone();
-        let stream = ModelRuntime::complete_stream(self, request).await?;
-        utils::aggregate_stream(self.id.as_ref(), fallback_model, stream).await
-    }
+        mut request: CompletionRequest,
+        stream: bool,
+    ) -> Result<PreparedMessages, ProviderError> {
+        let model = ModelId::try_new(normalize_anthropic_model_id(request.model.as_ref()))
+            .map_err(|_| ProviderError::Config("invalid Anthropic request model".to_owned()))?;
+        let mut headers = self.request_headers(&mut request);
+        let max_tokens = request.max_output_tokens.unwrap_or(4096);
+        let thinking =
+            anthropic_thinking_parts(model.as_ref(), request.thinking.as_ref(), max_tokens);
+        let mut system = request.system.take().into_iter().collect::<Vec<_>>();
+        system.extend(
+            request
+                .turns
+                .iter()
+                .filter(|run| run.role == Role::System)
+                .map(CompletionInputRun::as_text_lossy),
+        );
+        let system = system
+            .into_iter()
+            .filter(|text| !text.trim().is_empty())
+            .map(AnthropicTextBlock::text)
+            .collect::<Vec<_>>();
 
-    pub(crate) fn content_to_blocks(run: &CompletionInputRun) -> Vec<AnthropicTextBlock> {
-        let projected = wire_message::project(run);
-        Self::blocks_from_projected_parts(run, projected.as_slice())
-    }
-
-    pub(crate) fn blocks_from_projected_parts(
-        run: &CompletionInputRun,
-        projected: &[wire_message::WirePart],
-    ) -> Vec<AnthropicTextBlock> {
-        if projected.is_empty() {
-            let text = run.as_text_lossy();
-            if text.is_empty() {
-                return Vec::new();
-            }
-
-            return vec![AnthropicTextBlock::text(text)];
-        }
-
-        let mut blocks = Vec::new();
-        for part in projected {
-            match part {
-                wire_message::WirePart::Text { text } => {
-                    blocks.push(AnthropicTextBlock::text(text.clone()));
-                }
-                wire_message::WirePart::Reasoning { text } => {
-                    blocks.push(AnthropicTextBlock::text(text.clone()));
-                }
-                // A system notice (background-operation notification) rides the
-                // assistant message as a text block: Anthropic has no
-                // mid-conversation system message, so this is its only
-                // in-conversation carrier. It stays out of the `system` hoist
-                // (which is prompt-level only), preserving the launch order.
-                wire_message::WirePart::SystemMessage { text } => {
-                    blocks.push(AnthropicTextBlock::text(text.clone()));
-                }
-                wire_message::WirePart::Attachment { item } => {
-                    blocks.extend(Self::attachment_blocks(item));
-                }
-                wire_message::WirePart::ToolCall {
-                    id,
-                    function,
-                    arguments_json,
-                } => blocks.push(AnthropicTextBlock::tool_use(
-                    id.clone(),
-                    anthropic_wire_tool_name(function.function_name()),
-                    arguments_json.clone(),
-                )),
-                wire_message::WirePart::ToolResult {
-                    tool_call_id,
-                    output_json,
-                    attachments,
-                    ..
-                } => blocks.push(Self::media_tool_result(
-                    tool_call_id.clone(),
-                    output_json.clone(),
-                    attachments,
-                )),
+        let tools = self.tools(&request)?;
+        let mut body = utils::serialize_request_body_with_patch(
+            &AnthropicMessagesRequest {
+                model: model.to_string(),
+                max_tokens,
+                system: (!system.is_empty()).then_some(system),
+                // Install the projected messages below. Their native references
+                // and opaque replay blocks carry provider-specific fields.
+                messages: Vec::new(),
+                tools: (!tools.is_empty()).then_some(tools),
+                tool_choice: None,
+                temperature: request.temperature,
+                stream: stream.then_some(true),
+                thinking: thinking.thinking,
+                output_config: thinking.output_config,
+                stop_sequences: request.stop_sequences,
+                top_p: request.top_p,
+                top_k: request.top_k,
+                context_management: has_beta(&headers, COMPACTION_BETA)
+                    .then(|| json!({"edits":[{"type": COMPACTION_EDIT}]})),
+            },
+            &request.request_override.body_patch,
+        )?;
+        let effective_thinking = body.get("thinking");
+        let thinking_type = effective_thinking.and_then(|thinking| thinking["type"].as_str());
+        let thinking_enabled = matches!(thinking_type, Some("adaptive" | "enabled"));
+        let show_thinking = thinking_type != Some("disabled")
+            && effective_thinking.and_then(|thinking| thinking["display"].as_str())
+                != Some("omitted");
+        let object = body.as_object_mut().ok_or_else(|| {
+            ProviderError::Internal("Anthropic Messages request must be an object".to_owned())
+        })?;
+        if thinking_enabled || anthropic_model_rejects_sampling(model.as_ref()) {
+            for parameter in ["temperature", "top_p", "top_k"] {
+                object.remove(parameter);
             }
         }
 
-        blocks
-    }
-
-    pub(crate) fn assistant_messages_from_parts(run: &CompletionInputRun) -> Vec<AnthropicMessage> {
-        let projected = wire_message::project(run);
-        if !projected
-            .iter()
-            .any(|part| matches!(part, wire_message::WirePart::ToolResult { .. }))
-        {
-            let mut content = Self::thinking_blocks_from_message(run);
-            content.extend(Self::blocks_from_projected_parts(run, projected.as_slice()));
-            return vec![AnthropicMessage {
-                role: "assistant".to_owned(),
-                content,
-            }];
-        }
-
-        let mut messages = Vec::new();
-        let mut buffered = Vec::<wire_message::WirePart>::new();
-        for part in &projected {
-            match part {
-                wire_message::WirePart::ToolResult {
-                    tool_call_id,
-                    output_json,
-                    attachments,
-                    ..
-                } if !tool_call_id.trim().is_empty() => {
-                    Self::flush_assistant_blocks(run, &mut messages, &mut buffered);
-                    Self::push_request_message(
-                        &mut messages,
-                        AnthropicMessage {
-                            role: "user".to_owned(),
-                            content: vec![Self::media_tool_result(
-                                tool_call_id.clone(),
-                                output_json.clone(),
-                                attachments,
-                            )],
-                        },
+        let synthetic_tool = match request.response_format {
+            Some(ResponseFormat::JsonSchema { name, schema, .. }) => {
+                if self
+                    .effective_capabilities(&model)
+                    .structured_output
+                    .is_supported()
+                {
+                    let output_config = object.entry("output_config").or_insert_with(|| json!({}));
+                    let output_config = output_config.as_object_mut().ok_or_else(|| {
+                        ProviderError::Config(
+                            "Anthropic output_config must be an object".to_owned(),
+                        )
+                    })?;
+                    output_config.insert(
+                        "format".to_owned(),
+                        serde_json::to_value(AnthropicOutputFormat {
+                            kind: "json_schema",
+                            schema,
+                        })?,
                     );
+                    None
+                } else if !thinking_enabled && self.supports_schema_tool(&model) {
+                    add_structured_output_tool(object, &name, schema)?;
+                    Some(name)
+                } else {
+                    return Err(ProviderError::Config(format!(
+                        "Anthropic model `{model}` does not support JSON schema output with this route and thinking configuration"
+                    )));
                 }
-                wire_message::WirePart::ToolResult { output_json, .. } => {
-                    buffered.push(wire_message::WirePart::Text {
-                        text: output_json.clone(),
-                    });
-                }
-                other => buffered.push(other.clone()),
+            }
+            _ => None,
+        };
+
+        let compaction = body
+            .pointer("/context_management/edits")
+            .and_then(Value::as_array)
+            .is_some_and(|edits| edits.iter().any(|edit| edit["type"] == COMPACTION_EDIT));
+        if compaction {
+            add_beta_tokens(&mut headers, COMPACTION_BETA);
+        }
+        let messages = self.project_messages(&request.turns, compaction);
+        body["messages"] = Value::Array(
+            messages
+                .into_iter()
+                .map(|message| {
+                    Value::Object(serde_json::Map::from_iter([
+                        ("role".to_owned(), Value::String(message.role.to_owned())),
+                        ("content".to_owned(), Value::Array(message.content)),
+                    ]))
+                })
+                .collect(),
+        );
+        if self.profile == AnthropicProfile::GithubCopilot {
+            headers.remove("copilot-vision-request");
+            if has_image(&body["messages"]) {
+                headers.insert("copilot-vision-request".to_owned(), "true".to_owned());
             }
         }
-        Self::flush_assistant_blocks(run, &mut messages, &mut buffered);
 
+        apply_cache_breakpoints(&mut body);
+        Ok(PreparedMessages {
+            model,
+            headers,
+            body: utils::prepare_request_body_sync(&body, &BTreeMap::new())?,
+            response: ResponseOptions {
+                show_thinking,
+                synthetic_tool,
+            },
+        })
+    }
+
+    fn project_messages(&self, turns: &[CompletionInputRun], compaction: bool) -> Vec<Message> {
+        let mut messages = Vec::new();
+        for run in turns {
+            match run.role {
+                Role::System => {}
+                Role::Assistant => {
+                    let mut assistant = Vec::new();
+                    let mut results = Vec::new();
+                    // The session supplies provider state only for this route.
+                    // Legacy rounds stored just thinking blocks in this field.
+                    let saved = &run.provider_state.anthropic_thinking_blocks;
+                    let ordered_text = saved
+                        .iter()
+                        .any(|block| block["type"] == "text" && replayable_block(block));
+                    let mut saved_calls = std::collections::HashSet::new();
+                    for block in saved {
+                        if replayable_block(block) && (block["type"] != "compaction" || compaction)
+                        {
+                            if block["type"] == "tool_use"
+                                && let Some(id) = block["id"].as_str()
+                            {
+                                saved_calls.insert(id);
+                            }
+                            assistant.push(block.clone());
+                        }
+                    }
+
+                    for part in wire_message::project(run) {
+                        match part {
+                            WirePart::ToolResult {
+                                tool_call_id,
+                                output_json,
+                                status,
+                                attachments,
+                                ..
+                            } if !tool_call_id.trim().is_empty() => {
+                                results.push(self.tool_result(
+                                    tool_call_id,
+                                    output_json,
+                                    status,
+                                    attachments,
+                                ));
+                            }
+                            WirePart::ToolResult { output_json, .. } => {
+                                if !output_json.trim().is_empty() {
+                                    assistant.push(text_block(output_json));
+                                }
+                            }
+                            WirePart::Text { .. } if ordered_text => {}
+                            WirePart::ToolCall { ref id, .. }
+                                if saved_calls.contains(id.as_str()) => {}
+                            part => assistant.extend(self.project_part(part)),
+                        }
+                    }
+                    push_message(&mut messages, "assistant", assistant);
+                    push_message(&mut messages, "user", results);
+                }
+                Role::User | Role::Tool => {
+                    let content = wire_message::project(run)
+                        .into_iter()
+                        .filter_map(|part| self.project_part(part))
+                        .collect();
+                    push_message(&mut messages, "user", content);
+                }
+            }
+        }
+
+        for message in messages.iter_mut().filter(|message| message.role == "user") {
+            if message
+                .content
+                .iter()
+                .any(|block| block["type"] == "tool_result")
+            {
+                let (mut results, mut rest): (Vec<Value>, Vec<Value>) =
+                    std::mem::take(&mut message.content)
+                        .into_iter()
+                        .partition(|block| block["type"] == "tool_result");
+                results.append(&mut rest);
+                message.content = results;
+            }
+        }
         messages
     }
 
-    pub(crate) fn tool_messages_from_parts(run: &CompletionInputRun) -> Vec<AnthropicMessage> {
-        let content = wire_message::project(run)
-            .into_iter()
-            .filter_map(|part| match part {
-                wire_message::WirePart::ToolResult {
-                    tool_call_id,
-                    output_json,
-                    attachments,
-                    ..
-                } if !tool_call_id.trim().is_empty() => Some(Self::media_tool_result(
-                    tool_call_id,
-                    output_json,
-                    &attachments,
-                )),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        (!content.is_empty())
-            .then(|| AnthropicMessage {
-                role: "user".to_owned(),
-                content,
-            })
-            .into_iter()
-            .collect()
-    }
-
-    pub(crate) fn push_request_message(
-        messages: &mut Vec<AnthropicMessage>,
-        mut message: AnthropicMessage,
-    ) {
-        if message.content.is_empty() {
-            return;
-        }
-        if message.role == "user"
-            && let Some(previous) = messages.last_mut()
-            && previous.role == "user"
-        {
-            previous.content.append(&mut message.content);
-            return;
-        }
-        // A continuation can leave two assistant runs adjacent (an in-place
-        // continuation extended the reply, then the next model turn opens a
-        // fresh assistant run). Anthropic requires strictly alternating roles,
-        // so fold consecutive assistant messages — same coalescing Gemini
-        // applies to same-role contents.
-        if message.role == "assistant"
-            && let Some(previous) = messages.last_mut()
-            && previous.role == "assistant"
-        {
-            previous.content.append(&mut message.content);
-            return;
-        }
-        messages.push(message);
-    }
-
-    pub(crate) fn extend_request_messages(
-        messages: &mut Vec<AnthropicMessage>,
-        extension: impl IntoIterator<Item = AnthropicMessage>,
-    ) {
-        for message in extension {
-            Self::push_request_message(messages, message);
-        }
-    }
-
-    pub(crate) fn flush_assistant_blocks(
-        run: &CompletionInputRun,
-        messages: &mut Vec<AnthropicMessage>,
-        buffered: &mut Vec<wire_message::WirePart>,
-    ) {
-        if buffered.is_empty() {
-            return;
-        }
-        let content = Self::blocks_from_projected_parts(run, buffered.as_slice());
-        buffered.clear();
-        if content.is_empty() {
-            return;
-        }
-        let mut content = content;
-        if !messages.iter().any(|run| run.role == "assistant") {
-            let mut thinking = Self::thinking_blocks_from_message(run);
-            thinking.append(&mut content);
-            content = thinking;
-        }
-        Self::push_request_message(
-            messages,
-            AnthropicMessage {
-                role: "assistant".to_owned(),
-                content,
-            },
-        );
-    }
-
-    pub(crate) fn attachment_blocks(item: &AttachmentItem) -> Vec<AnthropicTextBlock> {
-        match item.kind {
-            AttachmentKind::Image => Self::binary_source(item)
-                .map(AnthropicTextBlock::image)
-                .into_iter()
-                .collect(),
-            AttachmentKind::Pdf => Self::binary_source(item)
-                .map(AnthropicTextBlock::document)
-                .into_iter()
-                .collect(),
-            AttachmentKind::File => wire_message::attachment_text(item)
-                .map(AnthropicTextBlock::text)
-                .into_iter()
-                .collect(),
-            AttachmentKind::Audio | AttachmentKind::Video => Vec::new(),
-        }
-        .into_iter()
-        .chain(match item.kind {
-            AttachmentKind::Audio | AttachmentKind::Video => {
-                Some(AnthropicTextBlock::text(wire_message::hint_text(item)))
+    fn project_part(&self, part: WirePart) -> Option<Value> {
+        match part {
+            WirePart::Text { text } | WirePart::SystemMessage { text } => {
+                (!text.trim().is_empty()).then(|| text_block(text))
             }
-            AttachmentKind::Image | AttachmentKind::Pdf if Self::binary_source(item).is_none() => {
-                Some(AnthropicTextBlock::text(wire_message::hint_text(item)))
+            WirePart::Reasoning { .. } => None,
+            WirePart::Attachment { item } => Some(self.attachment_block(item)),
+            WirePart::ToolCall {
+                id,
+                function,
+                arguments_json,
+            } => {
+                let input: Value = serde_json::from_str::<Value>(&arguments_json)
+                    .ok()
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({}));
+                Some(
+                    json!({"type":"tool_use","id":id,"name":anthropic_wire_tool_name(function.function_name()),"input":input}),
+                )
             }
-            AttachmentKind::File if wire_message::attachment_text(item).is_none() => {
-                Some(AnthropicTextBlock::text(wire_message::hint_text(item)))
-            }
-            _ => None,
-        })
-        .collect()
+            WirePart::ToolResult {
+                tool_call_id,
+                output_json,
+                status,
+                attachments,
+                ..
+            } => (!tool_call_id.trim().is_empty())
+                .then(|| self.tool_result(tool_call_id, output_json, status, attachments)),
+        }
     }
 
-    fn media_tool_result(
-        call_id: String,
+    fn tool_result(
+        &self,
+        id: String,
         output: String,
-        attachments: &[AttachmentItem],
-    ) -> AnthropicTextBlock {
-        let mut result = AnthropicTextBlock::tool_result(call_id, output.clone());
-        if !attachments.is_empty() {
-            let content = std::iter::once(AnthropicTextBlock::text(output))
-                .chain(attachments.iter().flat_map(Self::attachment_blocks))
-                .collect::<Vec<_>>();
-            result.content = Some(
-                serde_json::to_value(content)
-                    .expect("Anthropic tool-result content blocks serialize"),
-            );
+        status: CompletionInputToolResultStatus,
+        attachments: Vec<AttachmentItem>,
+    ) -> Value {
+        let content = if attachments.is_empty() {
+            Value::String(output)
+        } else {
+            Value::Array(
+                (!output.trim().is_empty())
+                    .then(|| text_block(output))
+                    .into_iter()
+                    .chain(
+                        attachments
+                            .into_iter()
+                            .map(|item| self.attachment_block(item)),
+                    )
+                    .collect(),
+            )
+        };
+        let mut result = wire_block(
+            "tool_result",
+            [("tool_use_id", Value::String(id)), ("content", content)],
+        );
+        if matches!(
+            status,
+            CompletionInputToolResultStatus::Failed | CompletionInputToolResultStatus::Cancelled
+        ) {
+            result["is_error"] = Value::Bool(true);
         }
         result
     }
 
-    pub(crate) fn binary_source(item: &AttachmentItem) -> Option<AnthropicBinarySource> {
-        wire_message::base64_with_mime(item)
-            .map(|(media_type, data)| AnthropicBinarySource::base64(media_type, data))
+    fn attachment_block(&self, mut item: AttachmentItem) -> Value {
+        if let Some(kind) = native_media_block(item.kind) {
+            let source = match &mut item.source {
+                AttachmentSource::Base64 { data } | AttachmentSource::ProviderData { data, .. }
+                    if !data.trim().is_empty() =>
+                {
+                    let media_type = wire_message::normalized_mime(&item.mime).into_owned();
+                    let data = std::mem::take(data);
+                    let data = if data.len() == data.trim().len() { data } else { data.trim().to_owned() };
+                    Some(wire_block("base64", [("media_type", Value::String(media_type)), ("data", Value::String(data))]))
+                }
+                AttachmentSource::DataUrl { .. } => wire_message::base64_with_mime_ref(&item)
+                    .map(|(media_type, data)| json!({"type":"base64","media_type":media_type,"data":data})),
+                _ if self.profile == AnthropicProfile::Standard => match media_reference(&item) {
+                    Some(MediaReference::Url(url)) => Some(json!({"type":"url","url":url})),
+                    Some(MediaReference::FileId(id)) => Some(json!({"type":"file","file_id":id})),
+                    None => None,
+                },
+                _ => None,
+            };
+            if let Some(source) = source {
+                return wire_block(kind, [("source", source)]);
+            }
+        }
+        text_block(
+            wire_message::attachment_text(&item).unwrap_or_else(|| wire_message::hint_text(&item)),
+        )
     }
 
-    pub(crate) fn is_vision_request(request: &CompletionRequest) -> bool {
-        request.turns.iter().any(|message| {
-            wire_message::project(message).iter().any(|part| {
+    pub(super) fn validate_media(&self, items: &[AttachmentItem]) -> Result<(), ProviderError> {
+        let protocol = MediaProtocol::Anthropic;
+        if self.profile == AnthropicProfile::GithubCopilot
+            || !items.iter().any(|item| {
                 matches!(
-                    part,
-                    wire_message::WirePart::Attachment { item }
-                        if item.kind == AttachmentKind::Image
+                    item.source,
+                    AttachmentSource::Url { .. } | AttachmentSource::FileId { .. }
                 )
             })
-        })
-    }
-
-    pub(crate) fn initiator(request: &CompletionRequest) -> &'static str {
-        match request.turns.last().map(|m| m.role) {
-            Some(Role::User) => "user",
-            _ => "agent",
-        }
-    }
-
-    pub(crate) fn is_bundled_base_url(base_url: &str) -> bool {
-        url::Url::parse(base_url)
-            .ok()
-            .and_then(|url| url.host_str().map(|host| host.to_owned()))
-            .map(|host| {
-                FIRST_PARTY_ANTHROPIC_HOSTS
-                    .iter()
-                    .any(|candidate| host.eq_ignore_ascii_case(candidate))
-            })
-            .unwrap_or(false)
-    }
-
-    pub(crate) fn supports_eager_input_streaming(&self) -> bool {
-        if let Some(enabled) = self.eager_input_streaming_override {
-            return enabled;
+        {
+            return media_input::validate(protocol, items);
         }
 
-        match self.profile {
-            AnthropicProfile::Standard => Self::is_bundled_base_url(self.base_url.as_str()),
-            AnthropicProfile::GithubCopilot => false,
+        // Native references have zero inline cost. Validate the other items
+        // through the shared port and retain its aggregate Anthropic budget.
+        const INLINE_LIMIT: usize = 31_000_000;
+        let mut inline_bytes = 0usize;
+        for item in items {
+            if media_reference(item).is_some() {
+                continue;
+            }
+            media_input::validate(protocol, std::slice::from_ref(item))?;
+            let bytes = match &item.source {
+                AttachmentSource::Base64 { data } | AttachmentSource::ProviderData { data, .. } => {
+                    data.trim().len()
+                }
+                AttachmentSource::DataUrl { url } => url.trim().len(),
+                _ => 0,
+            };
+            inline_bytes = inline_bytes.saturating_add(bytes);
         }
-    }
-
-    pub(crate) fn merge_tool_provider_options(
-        map: &mut serde_json::Map<String, Value>,
-        extra: Option<&Value>,
-        tool_label: &str,
-    ) -> Result<(), ProviderError> {
-        let Some(extra) = extra else {
-            return Ok(());
-        };
-        let extra = extra.as_object().ok_or_else(|| {
-            ProviderError::Config(format!(
-                "anthropic provider-native tool `{tool_label}` provider_options must be a JSON object"
-            ))
-        })?;
-        for (key, value) in extra {
-            map.insert(key.clone(), value.clone());
+        if inline_bytes > INLINE_LIMIT {
+            return Err(ProviderError::MediaBudgetExceeded {
+                protocol: "Anthropic",
+                limit: INLINE_LIMIT,
+            });
         }
         Ok(())
     }
 
-    pub(crate) fn tools(&self, request: &CompletionRequest) -> Result<Vec<Value>, ProviderError> {
-        let mut tools = self.tool_api_function_tools(request);
-        tools.extend(self.provider_native_tools(request)?);
-        Ok(tools)
+    pub(super) fn is_bundled_base_url(base_url: &str) -> bool {
+        url::Url::parse(base_url).ok().is_some_and(|url| {
+            url.host_str()
+                .is_some_and(|host| FIRST_PARTY_ANTHROPIC_HOSTS.contains(&host))
+        })
     }
 
-    /// Build the synthetic tool and forced `tool_choice` that enforce a JSON
-    /// schema response on Anthropic's Messages API. Anthropic has no native
-    /// structured-output field, so the portable contract is a forced tool whose
-    /// `input_schema` is the requested schema; the model's tool input is then
-    /// surfaced as the completion text by the caller. Returns `None` unless the
-    /// request asks for a JSON-schema response.
-    pub(crate) fn structured_output_tool_and_choice(
+    pub(super) fn supports_eager_input_streaming(&self) -> bool {
+        self.eager_input_streaming_override.unwrap_or_else(|| {
+            self.profile == AnthropicProfile::Standard
+                && Self::is_bundled_base_url(self.messages_url.as_deref().unwrap_or(&self.base_url))
+        })
+    }
+
+    pub(super) fn validate_native_tools(request: &CompletionRequest) -> Result<(), ProviderError> {
+        Self::web_search_config(request).map(|_| ())
+    }
+
+    fn web_search_config(
         request: &CompletionRequest,
-    ) -> Option<(Value, Value)> {
-        let agena_provider::ResponseFormat::JsonSchema { name, schema, .. } =
-            request.response_format.as_ref()?
-        else {
-            return None;
-        };
-        let tool = serde_json::json!({
-            "name": name,
-            "description": "Return the requested JSON object. Do not call any other tool.",
-            "input_schema": schema,
-        });
-        let choice = serde_json::json!({ "type": "tool", "name": name });
-        Some((tool, choice))
-    }
-
-    pub(crate) fn tool_api_function_tools(&self, request: &CompletionRequest) -> Vec<Value> {
-        let mut tools = Vec::new();
-        for tool in &request.tool_api_functions {
-            let mut map = serde_json::Map::new();
-            map.insert(
-                "name".to_owned(),
-                Value::String(anthropic_wire_tool_name(tool.name.as_str())),
-            );
-            map.insert(
-                "description".to_owned(),
-                Value::String(tool.description.clone()),
-            );
-            map.insert("input_schema".to_owned(), tool.input_schema.clone());
-            if self.supports_eager_input_streaming() {
-                map.insert("eager_input_streaming".to_owned(), Value::Bool(true));
-            }
-            tools.push(Value::Object(map));
-        }
-        tools
-    }
-
-    pub(crate) fn provider_native_tools(
-        &self,
-        request: &CompletionRequest,
-    ) -> Result<Vec<Value>, ProviderError> {
-        let mut tools = Vec::new();
+    ) -> Result<Option<&ProviderHostedWebSearchConfig>, ProviderError> {
+        let mut web_search = None;
         for binding in request.provider_native_tools.bindings() {
             if binding.route != ProviderNativeToolRoute::ProviderHosted {
                 return Err(ProviderError::Config(format!(
@@ -448,127 +414,209 @@ impl AnthropicAdapter {
                     binding.tool.config_key()
                 )));
             }
-            match binding.tool {
-                ProviderNativeToolKind::WebSearch => {
-                    let config = &request.provider_native_tools.hosted.web_search;
-                    if config.freshness.is_some()
-                        || config.max_results.is_some()
-                        || config.search_context_size.is_some()
-                    {
-                        return Err(ProviderError::Config(
-                            "anthropic provider-native tool `web_search` only supports domain filters, user_location, and provider_options in the current runtime".to_owned(),
-                        ));
-                    }
-                    if !config.allowed_domains.is_empty() && !config.blocked_domains.is_empty() {
-                        return Err(ProviderError::Config(
-                            "anthropic provider-native tool `web_search` cannot set both `allowed_domains` and `blocked_domains` in the same request".to_owned(),
-                        ));
-                    }
-                    let mut map = serde_json::Map::new();
-                    map.insert(
-                        "type".to_owned(),
-                        Value::String("web_search_20250305".to_owned()),
-                    );
-                    map.insert("name".to_owned(), Value::String("web_search".to_owned()));
-                    if !config.allowed_domains.is_empty() {
-                        map.insert(
-                            "allowed_domains".to_owned(),
-                            Value::Array(
-                                config
-                                    .allowed_domains
-                                    .iter()
-                                    .cloned()
-                                    .map(Value::String)
-                                    .collect(),
-                            ),
-                        );
-                    }
-                    if !config.blocked_domains.is_empty() {
-                        map.insert(
-                            "blocked_domains".to_owned(),
-                            Value::Array(
-                                config
-                                    .blocked_domains
-                                    .iter()
-                                    .cloned()
-                                    .map(Value::String)
-                                    .collect(),
-                            ),
-                        );
-                    }
-                    if !config.user_location.is_empty() {
-                        let mut location = serde_json::Map::new();
-                        location.insert("type".to_owned(), Value::String("approximate".to_owned()));
-                        if let Some(country) = config.user_location.country.as_ref() {
-                            location.insert("country".to_owned(), Value::String(country.clone()));
-                        }
-                        if let Some(region) = config.user_location.region.as_ref() {
-                            location.insert("region".to_owned(), Value::String(region.clone()));
-                        }
-                        if let Some(city) = config.user_location.city.as_ref() {
-                            location.insert("city".to_owned(), Value::String(city.clone()));
-                        }
-                        if let Some(timezone) = config.user_location.timezone.as_ref() {
-                            location.insert("timezone".to_owned(), Value::String(timezone.clone()));
-                        }
-                        map.insert("user_location".to_owned(), Value::Object(location));
-                    }
-                    Self::merge_tool_provider_options(
-                        &mut map,
-                        config.provider_options.as_ref(),
-                        "web_search",
-                    )?;
-                    tools.push(Value::Object(map));
+            if binding.tool != ProviderNativeToolKind::WebSearch {
+                return Err(ProviderError::Config(format!(
+                    "anthropic provider-native tool `{}` is not supported by the current runtime",
+                    binding.tool.config_key()
+                )));
+            }
+            let config = &request.provider_native_tools.hosted.web_search;
+            if config.freshness.is_some()
+                || config.max_results.is_some()
+                || config.search_context_size.is_some()
+            {
+                return Err(ProviderError::Config(
+                    "anthropic provider-native tool `web_search` only supports domain filters, user_location, and provider_options in the current runtime".to_owned(),
+                ));
+            }
+            if !config.allowed_domains.is_empty() && !config.blocked_domains.is_empty() {
+                return Err(ProviderError::Config(
+                    "anthropic provider-native tool `web_search` cannot set both `allowed_domains` and `blocked_domains` in the same request".to_owned(),
+                ));
+            }
+            if config
+                .provider_options
+                .as_ref()
+                .is_some_and(|options| !options.is_object())
+            {
+                return Err(ProviderError::Config(
+                    "anthropic provider-native tool `web_search` provider_options must be a JSON object".to_owned(),
+                ));
+            }
+            web_search = Some(config);
+        }
+        Ok(web_search)
+    }
+
+    fn tools(&self, request: &CompletionRequest) -> Result<Vec<Value>, ProviderError> {
+        let web_search = Self::web_search_config(request)?;
+        let eager = self.supports_eager_input_streaming();
+        let mut tools = request
+            .tool_api_functions
+            .iter()
+            .map(|tool| {
+                let mut wire = json!({
+                    "name": anthropic_wire_tool_name(&tool.name),
+                    "description": tool.description,
+                    "input_schema": tool.input_schema,
+                });
+                if eager {
+                    wire["eager_input_streaming"] = Value::Bool(true);
                 }
-                other => {
-                    return Err(ProviderError::Config(format!(
-                        "anthropic provider-native tool `{}` is not supported by the current runtime",
-                        other.config_key()
-                    )));
+                wire
+            })
+            .collect::<Vec<_>>();
+
+        if let Some(config) = web_search {
+            let mut tool = serde_json::Map::from_iter([
+                ("type".to_owned(), json!("web_search_20250305")),
+                ("name".to_owned(), json!("web_search")),
+            ]);
+            for (key, domains) in [
+                ("allowed_domains", &config.allowed_domains),
+                ("blocked_domains", &config.blocked_domains),
+            ] {
+                if !domains.is_empty() {
+                    tool.insert(key.to_owned(), json!(domains));
                 }
             }
+            if !config.user_location.is_empty() {
+                let mut location =
+                    serde_json::Map::from_iter([("type".to_owned(), json!("approximate"))]);
+                for (key, field) in [
+                    ("country", &config.user_location.country),
+                    ("region", &config.user_location.region),
+                    ("city", &config.user_location.city),
+                    ("timezone", &config.user_location.timezone),
+                ] {
+                    if let Some(value) = field {
+                        location.insert(key.to_owned(), json!(value));
+                    }
+                }
+                tool.insert("user_location".to_owned(), Value::Object(location));
+            }
+            if let Some(extra) = config.provider_options.as_ref().and_then(Value::as_object) {
+                tool.extend(extra.clone());
+            }
+            tools.push(Value::Object(tool));
         }
 
         Ok(tools)
     }
+}
 
-    pub(crate) fn apply_prompt_cache_hints(
-        system: &mut [AnthropicTextBlock],
-        tools: &mut [Value],
-        messages: &mut [AnthropicMessage],
-    ) {
-        // Keep cache markers stable across tool-use loops: tool definitions
-        // and system text sit above the conversation, while the latest real
-        // user message stays fixed as assistant/tool-result messages append.
-        if let Some(block) = system.last_mut() {
-            block.cache_control = Some(prompt_cache::PromptCacheControl::ephemeral());
-        }
-
-        if let Some(tool) = tools.last_mut().and_then(Value::as_object_mut) {
-            tool.insert(
-                "cache_control".to_owned(),
-                serde_json::to_value(prompt_cache::PromptCacheControl::ephemeral())
-                    .expect("anthropic prompt cache control should serialize"),
-            );
-        }
-
-        if let Some(block) = Self::latest_user_cache_block(messages) {
-            block.cache_control = Some(prompt_cache::PromptCacheControl::ephemeral());
-        }
+fn add_structured_output_tool(
+    body: &mut serde_json::Map<String, Value>,
+    name: &str,
+    schema: Value,
+) -> Result<(), ProviderError> {
+    if name.is_empty()
+        || name.len() > 64
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    {
+        return Err(ProviderError::Config(
+            "invalid Anthropic JSON schema tool name".to_owned(),
+        ));
     }
+    let tools = body.entry("tools").or_insert_with(|| json!([]));
+    let tools = tools
+        .as_array_mut()
+        .ok_or_else(|| ProviderError::Config("Anthropic tools must be an array".to_owned()))?;
+    if tools.iter().any(|tool| tool["name"] == name) {
+        return Err(ProviderError::Config(
+            "Anthropic JSON schema name conflicts with a tool name".to_owned(),
+        ));
+    }
+    tools.push(json!({
+        "name": name,
+        "description": "Return the requested JSON object.",
+        "input_schema": schema,
+    }));
+    body.insert("tool_choice".to_owned(), json!({"type":"tool","name":name}));
+    Ok(())
+}
 
-    pub(crate) fn latest_user_cache_block(
-        messages: &mut [AnthropicMessage],
-    ) -> Option<&mut AnthropicTextBlock> {
-        messages.iter_mut().rev().find_map(|message| {
-            if message.role != "user" || message.content.is_empty() {
-                return None;
-            }
-            let index = message
-                .content
-                .iter()
-                .rposition(|block| block.kind != "tool_result")?;
-            message.content.get_mut(index)
+fn push_message(messages: &mut Vec<Message>, role: &'static str, mut content: Vec<Value>) {
+    if content.is_empty() {
+        return;
+    }
+    if let Some(message) = messages.last_mut().filter(|message| message.role == role) {
+        message.content.append(&mut content);
+    } else {
+        messages.push(Message { role, content });
+    }
+}
+
+fn text_block(text: String) -> Value {
+    wire_block("text", [("text", Value::String(text))])
+}
+
+fn wire_block(kind: &str, fields: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
+    Value::Object(
+        fields
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .chain([("type".to_owned(), Value::String(kind.to_owned()))])
+            .collect(),
+    )
+}
+
+fn has_image(messages: &Value) -> bool {
+    messages
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|message| message["content"].as_array().into_iter().flatten())
+        .any(|block| {
+            block["type"] == "image"
+                || (block["type"] == "tool_result"
+                    && block["content"]
+                        .as_array()
+                        .is_some_and(|items| items.iter().any(|item| item["type"] == "image")))
         })
+}
+
+enum MediaReference<'a> {
+    Url(&'a str),
+    FileId(&'a str),
+}
+
+fn native_media_block(kind: AttachmentKind) -> Option<&'static str> {
+    match kind {
+        AttachmentKind::Image => Some("image"),
+        AttachmentKind::Pdf => Some("document"),
+        _ => None,
+    }
+}
+
+fn media_reference(item: &AttachmentItem) -> Option<MediaReference<'_>> {
+    let mime = wire_message::normalized_mime(&item.mime);
+    match item.kind {
+        AttachmentKind::Image
+            if matches!(
+                mime.as_ref(),
+                "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+            ) && item.width.is_none_or(|width| width <= 8000)
+                && item.height.is_none_or(|height| height <= 8000) => {}
+        AttachmentKind::Pdf if mime == "application/pdf" => {}
+        _ => return None,
+    }
+    match &item.source {
+        AttachmentSource::Url { url } => {
+            let value = url.trim();
+            let parsed = url::Url::parse(value).ok()?;
+            (matches!(parsed.scheme(), "http" | "https")
+                && parsed.host().is_some()
+                && parsed.username().is_empty()
+                && parsed.password().is_none())
+            .then_some(MediaReference::Url(value))
+        }
+        AttachmentSource::FileId { file_id } => {
+            let id = file_id.trim();
+            (!id.is_empty()).then_some(MediaReference::FileId(id))
+        }
+        _ => None,
     }
 }

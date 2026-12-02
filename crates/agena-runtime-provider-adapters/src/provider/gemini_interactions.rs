@@ -1,35 +1,52 @@
 //! Adapter for Google's Gemini Interactions API (`POST <base_url>/interactions`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    ops::Range,
+    pin::Pin,
+};
 
 use agena_domain::{
-    AGENA_USER_AGENT, AttachmentItem, AttachmentKind, Model, ModelId, ProviderId, Role,
+    AGENA_USER_AGENT, AttachmentItem, AttachmentKind, AttachmentSource, Model, ModelId, ProviderId,
+    Role, ThinkingDisplay, ThinkingRequest,
 };
 use agena_provider::{
     CapabilityFamily, CompletionFinishReason, CompletionInputRun, CompletionInputToolResultStatus,
-    CompletionRequest, CompletionStreamEvent, CompletionUsage, GEMINI_SKIP_THOUGHT_SIGNATURE,
-    GeminiInteractionsContent, GeminiInteractionsFunctionResultPayload,
-    GeminiInteractionsGenerationConfig, GeminiInteractionsRequest, GeminiInteractionsStep,
-    GeminiInteractionsTool, GeminiInteractionsUsage, GeminiModelListResponse, PromptCacheShape,
-    classify_google_interactions_error, gemini_interactions_finish_reason,
-    gemini_interactions_thinking_level, gemini_interactions_usage_to_completion,
+    CompletionRequest, CompletionStreamEvent, GEMINI_SKIP_THOUGHT_SIGNATURE,
+    GeminiInteractionsGenerationConfig, GeminiInteractionsTool, GeminiInteractionsUsage,
+    GeminiModelListResponse, PromptCacheShape, ProviderErrorKind, ResponseFormat,
+    gemini_interactions_finish_reason, gemini_interactions_thinking_level,
+    gemini_interactions_usage_to_completion,
+};
+use agena_runtime_provider::{
+    StreamAccumulatorBudget,
+    provider::media_input::{self, MediaProtocol},
 };
 use async_trait::async_trait;
 use futures_core::Stream;
 use futures_util::StreamExt;
-use serde::Deserialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::{
     ProviderError,
     provider::{
-        CompletionResponse, ManagedCredential, ModelRuntime, should_retry_credential, sse, utils,
-        wire_message,
+        CompletionResponse, ManagedCredential, ModelRuntime,
+        gemini::{
+            GeminiAuthMode,
+            protocol::{
+                GoogleHttpRequest, GoogleRpcCode, GoogleRpcError, media_markdown_label,
+                normalize_google_base_url, supports_model_method, synthetic_call_id,
+                valid_file_uri, valid_inline_media_data, valid_media_mime,
+            },
+        },
+        sse, utils, wire_message,
     },
 };
 
 const ADAPTER_KIND: &str = "gemini_interactions";
 const GEMINI_FINAL_PART_SIGNATURE_KEY: &str = "$final_part";
+const REPLAY_STEPS_KEY: &str = "$interactions_steps";
 
 #[derive(Clone, Default)]
 /// Options for [`GeminiInteractionsAdapter`].
@@ -46,7 +63,7 @@ pub struct GeminiInteractionsAdapter {
     api_key: ManagedCredential,
     base_url: String,
     default_model: ModelId,
-    auth_header: (String, Option<String>),
+    auth: GeminiAuthMode,
     extra_headers: HashMap<String, String>,
 }
 
@@ -65,8 +82,7 @@ impl GeminiInteractionsAdapter {
             reqwest::header::USER_AGENT.as_str(),
             || AGENA_USER_AGENT.to_owned(),
         );
-
-        let auth_header = options
+        let (name, scheme) = options
             .auth_header
             .unwrap_or_else(|| ("x-goog-api-key".to_owned(), None));
 
@@ -74,61 +90,22 @@ impl GeminiInteractionsAdapter {
             provider_id: provider_id.into(),
             client,
             api_key,
-            base_url: utils::normalize_base_url(base_url.into().as_str()),
+            base_url: normalize_google_base_url(base_url.into()),
             default_model: ModelId::new(default_model.into()),
-            auth_header,
+            auth: GeminiAuthMode::Header { name, scheme },
             extra_headers,
-        }
-    }
-
-    fn interactions_endpoint(&self) -> String {
-        format!("{}/interactions", self.base_url)
-    }
-
-    fn list_models_endpoint(&self) -> String {
-        format!("{}/models", self.base_url)
-    }
-
-    async fn send_request<F>(&self, mut build: F) -> Result<reqwest::Response, ProviderError>
-    where
-        F: FnMut(&str) -> reqwest::RequestBuilder,
-    {
-        let mut force_refresh = false;
-
-        loop {
-            let secret = if force_refresh {
-                self.api_key.force_refresh().await?
-            } else {
-                self.api_key.resolve().await?
-            };
-
-            let response =
-                utils::send_request_builder(self.provider_id.as_str(), build(secret.as_str()))
-                    .await?;
-            if !force_refresh && should_retry_credential(response.status()) {
-                force_refresh = true;
-                continue;
-            }
-
-            return Ok(response);
         }
     }
 
     fn build_interactions_request(
         request: &CompletionRequest,
-    ) -> Result<GeminiInteractionsRequest, ProviderError> {
-        if !request.provider_native_tools.bindings().is_empty() {
-            return Err(ProviderError::Config(
-                "gemini_interactions adapter does not currently support provider-hosted native tools; disable provider-hosted tools for this model".to_owned(),
-            ));
-        }
-
+    ) -> Result<InteractionsRequest, ProviderError> {
+        validate_native_tools(request)?;
         let model = request
             .model
             .as_ref()
             .trim_start_matches("models/")
             .to_owned();
-
         let mut system_chunks = Vec::new();
         if let Some(system) = request.system.as_ref().filter(|s| !s.trim().is_empty()) {
             system_chunks.push(system.clone());
@@ -143,9 +120,9 @@ impl GeminiInteractionsAdapter {
                         system_chunks.push(text);
                     }
                 }
-                Role::User => push_user_steps(run, &mut input),
-                Role::Assistant => push_assistant_steps(run, &mut input),
-                Role::Tool => push_tool_steps(run, &mut input),
+                Role::User => push_user_steps(run, &mut input)?,
+                Role::Assistant => push_assistant_steps(run, &mut input)?,
+                Role::Tool => push_tool_steps(wire_message::project(run), &mut input)?,
             }
         }
 
@@ -159,72 +136,60 @@ impl GeminiInteractionsAdapter {
                     .then(|| tool.description.clone()),
                 parameters: Some(tool.input_schema.clone()),
             })
-            .collect::<Vec<_>>();
+            .collect();
 
-        let thinking_level =
-            gemini_interactions_thinking_level(model.as_str(), request.thinking.as_ref())
-                .map(str::to_owned);
-        let thinking_summaries = thinking_level.as_ref().map(|_| "auto".to_owned());
+        let thinking_level = gemini_interactions_thinking_level(&model, request.thinking.as_ref())
+            .map(str::to_owned);
+        let thinking_summaries = if omit_thinking_summaries(request) {
+            Some("none".to_owned())
+        } else {
+            thinking_level.as_ref().map(|_| "auto".to_owned())
+        };
         let gen_config = GeminiInteractionsGenerationConfig {
             thinking_level,
             thinking_summaries,
             max_output_tokens: request.max_output_tokens,
             tool_choice: None,
         };
-        let generation_config = (!gen_config.is_empty()).then_some(gen_config);
-
-        Ok(GeminiInteractionsRequest {
+        Ok(InteractionsRequest {
             model,
             store: false,
             stream: true,
             system_instruction: (!system_chunks.is_empty()).then(|| system_chunks.join("\n\n")),
             tools,
-            generation_config,
+            generation_config: (!gen_config.is_empty()).then_some(gen_config),
+            response_format: request
+                .response_format
+                .as_ref()
+                .map(InteractionsResponseFormat::from),
             input,
         })
     }
+}
 
-    async fn http_error_from_response(
-        &self,
-        response: reqwest::Response,
-        model_id: &str,
-    ) -> ProviderError {
-        let status = response.status();
-        let headers = response.headers().clone();
-        let retry_after = headers
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|value| value.to_str().ok());
-        let body = utils::response_text_bounded(
-            response,
-            utils::MAX_PROVIDER_ERROR_RESPONSE_BYTES,
-            "Google Interactions error response",
-        )
-        .await
-        .unwrap_or_default();
-        let classified = classify_google_interactions_error(
-            status.as_u16(),
-            retry_after,
-            body.as_str(),
-            model_id,
-        );
-        let retry_hints =
-            utils::classify_http_response_error(&self.provider_id, status, &headers, &body);
-        ProviderError::HttpStatus {
-            provider: self.provider_id.clone(),
-            status,
-            body: classified.message,
-            kind: classified.kind,
-            retryable: classified.retryable,
-            retry_after: retry_hints.retry_after(),
-            should_retry: retry_hints.should_retry(),
-        }
+fn validate_native_tools(request: &CompletionRequest) -> Result<(), ProviderError> {
+    if !request.provider_native_tools.bindings().is_empty() {
+        return Err(ProviderError::Config(
+            "gemini_interactions adapter does not currently support provider-hosted native tools; disable provider-hosted tools for this model".to_owned(),
+        ));
     }
+    Ok(())
+}
+
+fn omit_thinking_summaries(request: &CompletionRequest) -> bool {
+    matches!(
+        request.thinking,
+        Some(ThinkingRequest::Adaptive {
+            display: Some(ThinkingDisplay::Omitted),
+            ..
+        })
+    )
 }
 
 #[async_trait]
 impl ModelRuntime for GeminiInteractionsAdapter {
     fn id(&self) -> &str {
-        self.provider_id.as_str()
+        &self.provider_id
     }
 
     fn default_model(&self) -> &ModelId {
@@ -241,8 +206,13 @@ impl ModelRuntime for GeminiInteractionsAdapter {
         _model: &ModelId,
         attachments: &[AttachmentItem],
     ) -> Result<(), ProviderError> {
-        use agena_runtime_provider::provider::media_input::{self, MediaProtocol};
-        media_input::validate(MediaProtocol::Gemini, attachments)
+        media_input::validate(MediaProtocol::Gemini, attachments)?;
+        for item in attachments {
+            if needs_text_projection(item) {
+                validate_text_attachment(item)?;
+            }
+        }
+        Ok(())
     }
 
     fn validate_provider_native_tools_request(
@@ -250,12 +220,7 @@ impl ModelRuntime for GeminiInteractionsAdapter {
         _adapter_id: Option<&agena_domain::AdapterId>,
         request: &CompletionRequest,
     ) -> Result<(), ProviderError> {
-        if !request.provider_native_tools.bindings().is_empty() {
-            return Err(ProviderError::Config(
-                "gemini_interactions adapter does not currently support provider-hosted native tools; disable provider-hosted tools for this model".to_owned(),
-            ));
-        }
-        Ok(())
+        validate_native_tools(request)
     }
 
     fn prompt_cache_shape(&self, _model: &ModelId) -> Option<PromptCacheShape> {
@@ -263,7 +228,6 @@ impl ModelRuntime for GeminiInteractionsAdapter {
             ("auth_scope", self.api_key.prompt_cache_scope()),
             ("base_url", self.base_url.clone()),
             ("default_model", self.default_model.to_string()),
-            ("auth_header", self.auth_header.0.clone()),
             (
                 "extra_headers",
                 PromptCacheShape::json_field_value(&utils::prompt_cache_header_entries(
@@ -271,67 +235,65 @@ impl ModelRuntime for GeminiInteractionsAdapter {
                 )),
             ),
         ];
-        if let Some(scheme) = self.auth_header.1.as_deref() {
-            fields.push(("auth_scheme", scheme.to_owned()));
+        if let GeminiAuthMode::Header { name, scheme } = &self.auth {
+            fields.push(("auth_header", name.clone()));
+            if let Some(scheme) = scheme {
+                fields.push(("auth_scheme", scheme.clone()));
+            }
         }
-        Some(PromptCacheShape::from_fields(
-            self.provider_id.as_str(),
-            fields,
-        ))
+        Some(PromptCacheShape::from_fields(&self.provider_id, fields))
     }
 
     async fn list_models(&self) -> Result<Vec<Model>, ProviderError> {
-        let mut endpoint = self.list_models_endpoint();
-        let mut pagination = crate::provider::model_pagination::ModelPagination::new(&endpoint)?;
+        let mut endpoint = utils::append_provider_url_path(&self.base_url, "models")?;
+        let mut pagination = super::model_pagination::ModelPagination::new(&endpoint)?;
+        let headers = utils::configured_request_headers(&self.extra_headers);
         let mut models = Vec::new();
         loop {
-            let response = self
-                .send_request(|secret| {
-                    let mut headers = utils::configured_request_headers(&self.extra_headers);
-                    headers.insert(
-                        self.auth_header.0.clone(),
-                        utils::auth_header_value(self.auth_header.1.as_deref(), secret),
-                    );
-                    utils::adapter_log_http_request_prepared(
-                        self.provider_id.as_str(),
-                        ADAPTER_KIND,
-                        "list_models",
-                        "GET",
-                        endpoint.as_str(),
-                        headers.iter().map(|(k, v)| (k.as_str(), v.as_str())),
-                        None,
-                    );
-                    utils::apply_resolved_request_headers(self.client.get(&endpoint), &headers)
-                })
-                .await?;
-
-            let page: Value = utils::parse_json_response_logged(
-                self.provider_id.as_str(),
+            let response = GoogleHttpRequest {
+                provider: &self.provider_id,
+                adapter: ADAPTER_KIND,
+                operation: "list_models",
+                model: self.default_model.as_ref(),
+                endpoint: &endpoint,
+                headers: &headers,
+                body: None,
+                sse: false,
+            }
+            .send(&self.client, &self.api_key, &self.auth)
+            .await?;
+            let mut page: Value = utils::parse_json_response_logged(
+                &self.provider_id,
                 ADAPTER_KIND,
                 "list_models",
                 response,
             )
             .await?;
-            let next = pagination.next(&page)?;
-            let payload: GeminiModelListResponse = serde_json::from_value(page)
-                .map_err(|_| ProviderError::Provider("invalid model list response".into()))?;
-            models.extend(payload.models.into_iter().map(|m| {
-                let metadata = m.metadata();
-                let id = m.name.trim_start_matches("models/").to_owned();
-                let model_id = ModelId::new(id);
-                let capabilities = self.model_capabilities(&model_id);
-                Model {
+            let next = pagination.next_page(&mut page)?;
+            let payload: GeminiModelListResponse =
+                utils::parse_json_value(&self.provider_id, "model list response", page)?;
+            models.extend(payload.models.into_iter().filter_map(|model| {
+                if !supports_model_method(
+                    &model,
+                    &["generateContent", "createInteraction", "interactions"],
+                ) {
+                    return None;
+                }
+                let metadata = model.metadata();
+                let id = ModelId::new(model.name.trim_start_matches("models/"));
+                let capabilities = self.model_capabilities(&id);
+                Some(Model {
                     provider_id: ProviderId::new(self.provider_id.clone()),
                     adapter_id: None,
-                    id: model_id,
+                    id,
                     catalog_model_id: None,
-                    display_name: m.display_name,
+                    display_name: model.display_name,
                     native_compaction: true,
                     capabilities,
                     metadata,
                     thinking_modes: Vec::new(),
                     speed_modes: BTreeMap::new(),
-                }
+                })
             }));
             let Some(next) = next else { break };
             endpoint = next;
@@ -344,422 +306,684 @@ impl ModelRuntime for GeminiInteractionsAdapter {
         &self,
         request: CompletionRequest,
     ) -> Result<CompletionResponse, ProviderError> {
-        let fallback_model = request.model.clone();
+        let model = request.model.clone();
         let stream = self.complete_stream(request).await?;
-        utils::aggregate_stream(self.provider_id.as_str(), fallback_model, stream).await
+        utils::aggregate_stream(&self.provider_id, model, stream).await
     }
 
     #[tracing::instrument(skip_all, fields(provider = %self.provider_id, model = %request.model))]
     async fn complete_stream(
         &self,
         request: CompletionRequest,
-    ) -> Result<
-        std::pin::Pin<Box<dyn Stream<Item = Result<CompletionStreamEvent, ProviderError>> + Send>>,
-        ProviderError,
-    > {
+    ) -> Result<InteractionsCompletionStream, ProviderError> {
         let model = request.model.clone();
-        let adapter = self.clone();
-        let (body_json, request_headers) = utils::prepare_request_with(move || {
+        let omit_summaries = omit_thinking_summaries(&request);
+        let extra_headers = self.extra_headers.clone();
+        let (body, headers) = utils::prepare_request_with(move || {
             let body = Self::build_interactions_request(&request)?;
-            let body_json =
+            let body =
                 utils::prepare_request_body_sync(&body, &request.request_override.body_patch)?;
-            let request_headers = utils::merged_request_headers(
-                &adapter.extra_headers,
+            let headers = utils::configured_request_headers(&utils::merged_request_headers(
+                &extra_headers,
                 &request.request_override.headers,
-            );
-            Ok((body_json, request_headers))
+            ));
+            Ok((body, headers))
         })
         .await?;
-
-        let endpoint = self.interactions_endpoint();
-        let response = self
-            .send_request(|secret| {
-                let mut headers = utils::configured_request_headers(&request_headers);
-                headers.insert(
-                    self.auth_header.0.clone(),
-                    utils::auth_header_value(self.auth_header.1.as_deref(), secret),
-                );
-                headers.insert(
-                    reqwest::header::CONTENT_TYPE.as_str().to_owned(),
-                    "application/json".to_owned(),
-                );
-                headers.insert(
-                    reqwest::header::ACCEPT.as_str().to_owned(),
-                    "text/event-stream".to_owned(),
-                );
-                utils::adapter_log_http_request_prepared(
-                    self.provider_id.as_str(),
-                    ADAPTER_KIND,
-                    "complete_stream.interactions",
-                    "POST",
-                    endpoint.as_str(),
-                    headers.iter().map(|(k, v)| (k.as_str(), v.as_str())),
-                    Some(&body_json),
-                );
-                utils::apply_resolved_request_headers(self.client.post(&endpoint), &headers)
-                    .body(body_json.bytes())
-            })
-            .await?;
-
-        if !response.status().is_success() {
-            return Err(self
-                .http_error_from_response(response, model.as_ref())
-                .await);
+        let endpoint = utils::append_provider_url_path(&self.base_url, "interactions")?;
+        const OPERATION: &str = "complete_stream.interactions";
+        let response = GoogleHttpRequest {
+            provider: &self.provider_id,
+            adapter: ADAPTER_KIND,
+            operation: OPERATION,
+            model: model.as_ref(),
+            endpoint: &endpoint,
+            headers: &headers,
+            body: Some(&body),
+            sse: true,
         }
+        .send(&self.client, &self.api_key, &self.auth)
+        .await?;
 
         utils::adapter_log_http_response_open(
-            self.provider_id.as_str(),
+            &self.provider_id,
             ADAPTER_KIND,
-            "complete_stream.interactions",
+            OPERATION,
             response.status(),
             response.headers(),
         );
+        let events = sse::typed_json_events::<InteractionsSseEvent>(
+            response,
+            Some(sse::StreamTrace {
+                provider_id: self.provider_id.clone(),
+                adapter_kind: ADAPTER_KIND.to_owned(),
+                operation: OPERATION.to_owned(),
+            }),
+        );
+        Ok(project_interactions_stream(
+            events,
+            ProviderId::new(self.provider_id.clone()),
+            model,
+            omit_summaries,
+        ))
+    }
+}
 
-        let mut events = sse::json_events(response);
-        let provider_id = ProviderId::new(self.provider_id.clone());
-        let provider_id_str = self.provider_id.clone();
-        let model_name = model;
+type InteractionsCompletionStream =
+    Pin<Box<dyn Stream<Item = Result<CompletionStreamEvent, ProviderError>> + Send>>;
 
-        let stream = async_stream::try_stream! {
-            let mut active_steps: HashMap<usize, ActiveStep> = HashMap::new();
-            let mut thought_signatures = serde_json::Map::new();
-            let mut latest_thought_signature: Option<String> = None;
-            let mut response_id: Option<String> = None;
-            let mut usage: Option<CompletionUsage> = None;
-            let mut final_status: Option<String> = None;
-            let mut tool_call_seen = false;
-            let mut saw_content = false;
+fn project_interactions_stream(
+    mut events: impl Stream<
+        Item = Result<
+            sse::SseEnvelope<sse::JsonEventPayload<InteractionsSseEvent>>,
+            sse::ProviderJsonStreamError,
+        >,
+    > + Send
+    + Unpin
+    + 'static,
+    provider_id: ProviderId,
+    model: ModelId,
+    omit_summaries: bool,
+) -> InteractionsCompletionStream {
+    Box::pin(async_stream::try_stream! {
+        let mut state = InteractionsStreamState::new(&provider_id, &model, omit_summaries);
+        let mut terminal_status = None;
+        while let Some(frame) = events.next().await {
+            let frame = frame.map_err(|error| utils::json_stream_error(provider_id.as_ref(), error))?;
+            let sse::JsonEventPayload::Event(mut event) = frame.data else { break };
+            let event_type = event.event_type.take().or(frame.event).unwrap_or_default();
+            if let Some(error) = event.take_error(&event_type) {
+                Err(error.stream_error(provider_id.as_ref(), model.as_ref()))?;
+            }
 
-            while let Some(event) = events.next().await {
-                let event = event.map_err(|err| utils::json_stream_error(provider_id_str.as_str(), err))?;
-                utils::adapter_log_stream_event(
-                    provider_id_str.as_str(),
-                    ADAPTER_KIND,
-                    "complete_stream.interactions",
-                    &event,
-                );
-
-                let parsed: InteractionsSseEvent =
-                    utils::parse_json_value(provider_id_str.as_str(), "interactions sse event", event)?;
-
-                match parsed.event_type.as_str() {
-                    "interaction.start" => {
-                        if let Some(id) = parsed.interaction.and_then(|item| item.id)
-                            && !id.trim().is_empty()
-                        {
-                            response_id = Some(id);
-                        }
-                    }
-                    "step.start" | "content.start" => {
-                        let Some(index) = parsed.index else {
-                            continue;
-                        };
-                        let Some(step) = parsed.step else {
-                            continue;
-                        };
-                        match step.step_type.as_str() {
-                            "thought" => {
-                                let signature = step.signature.unwrap_or_default();
-                                if !signature.trim().is_empty() {
-                                    latest_thought_signature = Some(signature.clone());
-                                }
-                                active_steps.insert(index, ActiveStep::Thought { signature });
-                            }
-                            "model_output" | "text" => {
-                                active_steps.insert(index, ActiveStep::ModelOutput);
-                            }
-                            "function_call" => {
-                                let call_id = utils::normalize_optional_text(step.id)
-                                    .unwrap_or_else(|| format!("call-{index}"));
-                                let call_name = step.name.unwrap_or_default();
-                                if call_name.trim().is_empty() {
-                                    Err(ProviderError::Provider(
-                                        "Google Interactions function_call step is missing `name`".to_owned(),
-                                    ))?;
-                                }
-                                if let Some(sig) = latest_thought_signature
-                                    .as_deref()
-                                    .filter(|sig| !sig.trim().is_empty())
-                                {
-                                    thought_signatures.insert(
-                                        call_id.clone(),
-                                        Value::String(sig.to_owned()),
-                                    );
-                                }
-                                let initial_arguments = step
-                                    .arguments
-                                    .and_then(|args| serde_json::to_string(&args).ok());
-                                tool_call_seen = true;
-                                saw_content = true;
-                                active_steps.insert(
-                                    index,
-                                    ActiveStep::FunctionCall {
-                                        id: call_id.clone(),
-                                        emitted_any_delta: false,
-                                        initial_arguments,
-                                    },
-                                );
-                                yield CompletionStreamEvent::ToolCallDelta {
-                                    provider_id: provider_id.clone(),
-                                    model: model_name.clone(),
-                                    stream_key: call_id.clone(),
-                                    id: Some(call_id),
-                                    name: Some(call_name),
-                                    arguments_delta: String::new(),
-                                };
-                            }
-                            _ => {}
-                        }
-                    }
-                    "step.delta" | "content.delta" => {
-                        let Some(index) = parsed.index else {
-                            continue;
-                        };
-                        let Some(delta) = parsed.delta else {
-                            continue;
-                        };
-                        let Some(active) = active_steps.get_mut(&index) else {
-                            continue;
-                        };
-                        match (delta.delta_type.as_str(), active) {
-                            ("text", ActiveStep::ModelOutput) => {
-                                if let Some(text) = delta.text
-                                    && !text.is_empty()
-                                {
-                                    saw_content = true;
-                                    yield CompletionStreamEvent::TextDelta {
-                                        provider_id: provider_id.clone(),
-                                        model: model_name.clone(),
-                                        delta: text,
-                                    };
-                                }
-                            }
-                            ("thought_summary", ActiveStep::Thought { .. }) => {
-                                let text = delta
-                                    .content
-                                    .filter(|c| c.content_type.as_deref().is_none_or(|t| t == "text"))
-                                    .and_then(|c| c.text)
-                                    .or(delta.text)
-                                    .unwrap_or_default();
-                                if !text.is_empty() {
-                                    saw_content = true;
-                                    yield CompletionStreamEvent::ThinkingDelta {
-                                        provider_id: provider_id.clone(),
-                                        model: model_name.clone(),
-                                        delta: text,
-                                    };
-                                }
-                            }
-                            ("thought_signature", ActiveStep::Thought { signature }) => {
-                                if let Some(chunk) = delta.signature
-                                    && !chunk.is_empty()
-                                {
-                                    signature.push_str(chunk.as_str());
-                                    if !signature.trim().is_empty() {
-                                        latest_thought_signature = Some(signature.clone());
-                                    }
-                                }
-                            }
-                            (
-                                "arguments_delta",
-                                ActiveStep::FunctionCall {
-                                    id,
-                                    emitted_any_delta,
-                                    ..
-                                },
-                            ) => {
-                                let fragment = delta
-                                    .arguments
-                                    .and_then(|v| match v {
-                                        Value::String(s) => Some(s),
-                                        other if !other.is_null() => serde_json::to_string(&other).ok(),
-                                        _ => None,
-                                    })
-                                    .or(delta.arguments_delta);
-                                if let Some(fragment) = fragment
-                                    && !fragment.is_empty()
-                                {
-                                    *emitted_any_delta = true;
-                                    saw_content = true;
-                                    yield CompletionStreamEvent::ToolCallDelta {
-                                        provider_id: provider_id.clone(),
-                                        model: model_name.clone(),
-                                        stream_key: id.clone(),
-                                        id: None,
-                                        name: None,
-                                        arguments_delta: fragment,
-                                    };
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    "step.stop" | "content.stop" => {
-                        let Some(index) = parsed.index else {
-                            continue;
-                        };
-                        if let Some(step) = active_steps.remove(&index) {
-                            match step {
-                                ActiveStep::Thought { signature } => {
-                                    if !signature.trim().is_empty() {
-                                        latest_thought_signature = Some(signature);
-                                    }
-                                }
-                                ActiveStep::FunctionCall {
-                                    id,
-                                    emitted_any_delta,
-                                    initial_arguments,
-                                } => {
-                                    if !emitted_any_delta {
-                                        let fallback_args = initial_arguments
-                                            .filter(|s| !s.trim().is_empty())
-                                            .unwrap_or_else(|| "{}".to_owned());
-                                        yield CompletionStreamEvent::ToolCallDelta {
-                                            provider_id: provider_id.clone(),
-                                            model: model_name.clone(),
-                                            stream_key: id,
-                                            id: None,
-                                            name: None,
-                                            arguments_delta: fallback_args,
-                                        };
-                                    }
-                                }
-                                ActiveStep::ModelOutput => {}
-                            }
-                        }
-                    }
-                    "interaction.completed" | "interaction.complete" => {
-                        if let Some(interaction) = parsed.interaction {
-                            if response_id.is_none()
-                                && let Some(id) = interaction.id
-                                && !id.trim().is_empty()
-                            {
-                                response_id = Some(id);
-                            }
-                            if let Some(wire_usage) = interaction.usage {
-                                usage = Some(gemini_interactions_usage_to_completion(wire_usage));
-                            }
-                            if let Some(status) = interaction.status {
-                                final_status = Some(status);
-                            }
-                        } else {
-                            if let Some(wire_usage) = parsed.usage {
-                                usage = Some(gemini_interactions_usage_to_completion(wire_usage));
-                            }
-                            if let Some(status) = parsed.status {
-                                final_status = Some(status);
-                            }
-                        }
+            match event_type.as_str() {
+                "interaction.start" | "interaction.created" | "interaction.status_update"
+                | "interaction.completed" | "interaction.complete" => {
+                    let is_complete = matches!(event_type.as_str(), "interaction.completed" | "interaction.complete");
+                    let status = state.observe_interaction(event, is_complete)?;
+                    if is_complete {
+                        terminal_status = status;
+                        utils::require_terminal_stream_event(
+                            provider_id.as_ref(), "Google Interactions interaction.completed status", terminal_status.is_some(),
+                        )?;
                         break;
                     }
-                    "error" => {
-                        let message = parsed
-                            .error
-                            .and_then(|err| err.message)
-                            .or(parsed.message)
-                            .filter(|msg| !msg.trim().is_empty())
-                            .unwrap_or_else(|| "Google stream error".to_owned());
-                        Err(ProviderError::Provider(message))?;
-                    }
-                    _ => {}
                 }
+                "step.start" | "content.start" => {
+                    let Some(step) = event.step else { continue };
+                    if let Some(output) = state.start_step(event.index, step)? {
+                        yield output;
+                    }
+                }
+                "step.delta" | "content.delta" => {
+                    let Some(delta) = event.delta else { continue };
+                    if let Some(output) = state.step_delta(event.index, delta)? {
+                        yield output;
+                    }
+                }
+                "step.stop" | "content.stop" => {
+                    state.update_usage(event.usage);
+                    let Some(index) = event.index else { continue };
+                    if let Some(output) = state.stop_step(index)? {
+                        yield output;
+                    }
+                }
+                _ => {}
             }
+        }
 
-            let Some(status) = final_status else {
-                Err(ProviderError::Provider(format!(
-                    "Google stream ended before interaction.completed (received_content={saw_content}); partial output is not a completed reply"
-                )))?;
-                unreachable!();
-            };
+        utils::require_terminal_stream_event(
+            provider_id.as_ref(), "Google Interactions", terminal_status.is_some(),
+        )?;
+        yield state.finish(terminal_status.as_deref().expect("terminal status validated"))?;
+    })
+}
 
-            let Some(mapped_finish_reason) = gemini_interactions_finish_reason(status.as_str()) else {
-                Err(ProviderError::Provider(format!(
-                    "Google interaction ended with status `{status}`"
-                )))?;
-                unreachable!();
-            };
+struct InteractionsStreamState<'a> {
+    provider_id: &'a ProviderId,
+    model: &'a ModelId,
+    omit_summaries: bool,
+    active_steps: HashMap<usize, ActiveStep>,
+    replay_steps: BTreeMap<usize, ReplayStep>,
+    call_ids: HashSet<String>,
+    latest_thought_signature: Option<String>,
+    thought_signatures: Map<String, Value>,
+    budget: StreamAccumulatorBudget,
+    text_offset: usize,
+    thought_offset: usize,
+    response_id: Option<String>,
+    usage: Option<GeminiInteractionsUsage>,
+}
 
-            if let Some(sig) = latest_thought_signature.filter(|s| !s.trim().is_empty()) {
-                thought_signatures.insert(
-                    GEMINI_FINAL_PART_SIGNATURE_KEY.to_owned(),
-                    Value::String(sig),
+impl<'a> InteractionsStreamState<'a> {
+    fn new(provider_id: &'a ProviderId, model: &'a ModelId, omit_summaries: bool) -> Self {
+        Self {
+            provider_id,
+            model,
+            omit_summaries,
+            active_steps: HashMap::new(),
+            replay_steps: BTreeMap::new(),
+            call_ids: HashSet::new(),
+            latest_thought_signature: None,
+            thought_signatures: Map::new(),
+            budget: StreamAccumulatorBudget::new(8 * 1024 * 1024, 4096),
+            text_offset: 0,
+            thought_offset: 0,
+            response_id: None,
+            usage: None,
+        }
+    }
+
+    fn start_step(
+        &mut self,
+        index: Option<usize>,
+        step: InteractionsWireStepStart,
+    ) -> Result<Option<CompletionStreamEvent>, ProviderError> {
+        let Some(index) = index else {
+            if step.step_type == "function_call" {
+                return Err(
+                    self.tool_error("Google Interactions function_call step is missing an index")
                 );
             }
-
-            let mut metadata = serde_json::Map::new();
-            if !thought_signatures.is_empty() {
-                metadata.insert(
-                    "gemini_thought_signatures".to_owned(),
-                    Value::Object(thought_signatures),
-                );
-            }
-            if let Some(id) = response_id {
-                metadata.insert("interaction_id".to_owned(), Value::String(id));
-            }
-            let provider_metadata = (!metadata.is_empty()).then_some(Value::Object(metadata));
-
-            yield CompletionStreamEvent::Completed {
-                provider_id,
-                model: model_name,
-                finish_reason: CompletionFinishReason::normalize_with_tool_calls(
-                    Some(mapped_finish_reason),
-                    tool_call_seen,
-                ),
-                usage,
-                provider_metadata,
-                end_turn: None,
-            };
+            return Ok(None);
         };
+        if self.active_steps.contains_key(&index) || self.replay_steps.contains_key(&index) {
+            return Err(self.tool_error(format!(
+                "Google Interactions started step {index} more than once"
+            )));
+        }
 
-        Ok(Box::pin(stream))
+        let (active, output) = match step.step_type.as_str() {
+            "thought" => {
+                let signature = step.signature.unwrap_or_default();
+                self.charge(signature.len(), 1)?;
+                (
+                    ActiveStep::Thought {
+                        signature,
+                        spans: TranscriptSpans::default(),
+                    },
+                    None,
+                )
+            }
+            "model_output" | "text" | "image" | "audio" => {
+                self.charge(0, 1)?;
+                (
+                    ActiveStep::ModelOutput {
+                        spans: TranscriptSpans::default(),
+                    },
+                    None,
+                )
+            }
+            "function_call" => {
+                let id = utils::normalize_optional_text(step.id).unwrap_or_else(synthetic_call_id);
+                let name = utils::normalize_optional_text(step.name).ok_or_else(|| {
+                    self.tool_error("Google Interactions function_call step is missing a name")
+                })?;
+                let initial_arguments = argument_text(step.arguments).unwrap_or_default();
+                self.charge(
+                    id.len()
+                        .saturating_add(name.len())
+                        .saturating_add(initial_arguments.len()),
+                    1,
+                )?;
+                if !self.call_ids.insert(id.clone()) {
+                    return Err(self.tool_error("Google Interactions reused a function call ID"));
+                }
+                if let Some(signature) = self.latest_thought_signature.take() {
+                    self.thought_signatures
+                        .insert(id.clone(), Value::String(signature));
+                }
+                let output = self.tool_delta(id.clone(), Some(name), String::new());
+                (
+                    ActiveStep::FunctionCall {
+                        id,
+                        initial_arguments,
+                        arguments: String::new(),
+                    },
+                    Some(output),
+                )
+            }
+            _ => return Ok(None),
+        };
+        self.active_steps.insert(index, active);
+        Ok(output)
+    }
+
+    fn step_delta(
+        &mut self,
+        index: Option<usize>,
+        delta: InteractionsWireDelta,
+    ) -> Result<Option<CompletionStreamEvent>, ProviderError> {
+        let Some(active) = index.and_then(|index| self.active_steps.get_mut(&index)) else {
+            if delta.delta_type == "arguments_delta" {
+                return Err(self.tool_error(
+                    "Google Interactions sent arguments for a function step that was not open",
+                ));
+            }
+            return Ok(None);
+        };
+        let provider_id = self.provider_id;
+        let model = self.model;
+        let output = match (delta.delta_type.as_str(), active) {
+            (kind @ ("text" | "image" | "audio"), ActiveStep::ModelOutput { spans }) => {
+                let text = if kind == "text" {
+                    delta.text
+                } else {
+                    let content = delta.content.unwrap_or_default();
+                    media_delta(
+                        kind,
+                        delta.mime_type.or(content.mime_type),
+                        delta.data.or(content.data),
+                        delta.uri.or(content.uri),
+                        provider_id.as_ref(),
+                    )?
+                };
+                let Some(delta) = text.filter(|text| !text.is_empty()) else {
+                    return Ok(None);
+                };
+                spans.record(
+                    &mut self.text_offset,
+                    delta.len(),
+                    &mut self.budget,
+                    provider_id.as_ref(),
+                )?;
+                Some(CompletionStreamEvent::TextDelta {
+                    provider_id: provider_id.clone(),
+                    model: model.clone(),
+                    delta,
+                })
+            }
+            ("thought_summary", ActiveStep::Thought { spans, .. }) if !self.omit_summaries => {
+                let text = delta
+                    .content
+                    .filter(|content| {
+                        content
+                            .content_type
+                            .as_deref()
+                            .is_none_or(|kind| kind == "text")
+                    })
+                    .and_then(|content| content.text)
+                    .or(delta.text);
+                let Some(delta) = text.filter(|text| !text.is_empty()) else {
+                    return Ok(None);
+                };
+                spans.record(
+                    &mut self.thought_offset,
+                    delta.len(),
+                    &mut self.budget,
+                    provider_id.as_ref(),
+                )?;
+                Some(CompletionStreamEvent::ThinkingDelta {
+                    provider_id: provider_id.clone(),
+                    model: model.clone(),
+                    delta,
+                })
+            }
+            ("thought_signature", ActiveStep::Thought { signature, .. }) => {
+                if let Some(chunk) = delta.signature {
+                    self.budget
+                        .charge(chunk.len(), 0)
+                        .map_err(|error| utils::json_stream_error(provider_id.as_ref(), error))?;
+                    signature.push_str(&chunk);
+                }
+                None
+            }
+            (
+                "arguments_delta",
+                ActiveStep::FunctionCall {
+                    id,
+                    initial_arguments,
+                    arguments,
+                },
+            ) => {
+                let Some(mut fragment) = argument_text(delta.arguments)
+                    .or(delta.arguments_delta)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return Ok(None);
+                };
+                self.budget
+                    .charge(fragment.len(), 0)
+                    .map_err(|error| utils::json_stream_error(provider_id.as_ref(), error))?;
+                // A partial textual start value can precede the argument deltas.
+                if arguments.is_empty()
+                    && !initial_arguments.is_empty()
+                    && serde_json::from_str::<Map<String, Value>>(initial_arguments).is_err()
+                {
+                    let mut prefix = std::mem::take(initial_arguments);
+                    prefix.push_str(&fragment);
+                    fragment = prefix;
+                }
+                arguments.push_str(&fragment);
+                Some(CompletionStreamEvent::ToolCallDelta {
+                    provider_id: provider_id.clone(),
+                    model: model.clone(),
+                    stream_key: id.clone(),
+                    id: None,
+                    name: None,
+                    arguments_delta: fragment,
+                })
+            }
+            ("arguments_delta", _) => {
+                return Err(
+                    self.tool_error("Google Interactions sent arguments for a non-function step")
+                );
+            }
+            _ => None,
+        };
+        Ok(output)
+    }
+
+    fn stop_step(&mut self, index: usize) -> Result<Option<CompletionStreamEvent>, ProviderError> {
+        let Some(step) = self.active_steps.remove(&index) else {
+            return Ok(None);
+        };
+        let (replay, output) = match step {
+            ActiveStep::Thought { signature, spans } => {
+                let signature = (!signature.trim().is_empty()).then_some(signature);
+                if signature.is_some() {
+                    self.latest_thought_signature.clone_from(&signature);
+                }
+                (ReplayStep::Thought { signature, spans }, None)
+            }
+            ActiveStep::ModelOutput { spans } => (ReplayStep::ModelOutput { spans }, None),
+            ActiveStep::FunctionCall {
+                id,
+                initial_arguments,
+                arguments,
+            } => {
+                let streamed = !arguments.is_empty();
+                let arguments = if streamed {
+                    arguments
+                } else if !initial_arguments.trim().is_empty() {
+                    initial_arguments
+                } else {
+                    "{}".to_owned()
+                };
+                serde_json::from_str::<Map<String, Value>>(&arguments).map_err(|error| {
+                    self.tool_error(format!("Google Interactions function step {index} has invalid JSON arguments: {error}"))
+                })?;
+                let output = (!streamed).then(|| self.tool_delta(id.clone(), None, arguments));
+                (ReplayStep::FunctionCall { id }, output)
+            }
+        };
+        self.replay_steps.insert(index, replay);
+        Ok(output)
+    }
+
+    fn observe_interaction(
+        &mut self,
+        event: InteractionsSseEvent,
+        is_complete: bool,
+    ) -> Result<Option<String>, ProviderError> {
+        let interaction = event.interaction.unwrap_or_default();
+        if let Some(id) = utils::normalize_optional_text(interaction.id.or(event.interaction_id)) {
+            self.response_id = Some(id);
+        }
+        self.update_usage(event.usage);
+        self.update_usage(interaction.usage);
+        let status = utils::normalize_optional_text(interaction.status.or(event.status))
+            .map(|status| status.to_ascii_lowercase());
+        let continuation_token = interaction.continuation_token.or(event.continuation_token);
+        if status.as_deref() == Some("requires_continuation")
+            || (is_complete
+                && status.as_deref() == Some("incomplete")
+                && continuation_token.is_some_and(|token| !token.trim().is_empty()))
+        {
+            return Err(ProviderError::classified(
+                self.provider_id.as_ref(),
+                ProviderErrorKind::Unavailable,
+                "Google Interactions requires continuation to finish this long decode. This stateless route cannot resume it.",
+                false,
+            ));
+        }
+        Ok(status)
+    }
+
+    fn update_usage(&mut self, update: Option<GeminiInteractionsUsage>) {
+        let Some(mut update) = update else { return };
+        if let Some(prior) = self.usage.take() {
+            update.total_input_tokens = update.total_input_tokens.or(prior.total_input_tokens);
+            update.total_cached_tokens = update.total_cached_tokens.or(prior.total_cached_tokens);
+            update.total_output_tokens = update.total_output_tokens.or(prior.total_output_tokens);
+            update.total_thought_tokens =
+                update.total_thought_tokens.or(prior.total_thought_tokens);
+            update.total_tokens = update.total_tokens.or(prior.total_tokens);
+            update.total_tool_use_tokens =
+                update.total_tool_use_tokens.or(prior.total_tool_use_tokens);
+        }
+        self.usage = Some(update);
+    }
+
+    fn finish(mut self, status: &str) -> Result<CompletionStreamEvent, ProviderError> {
+        if let Some(index) = self
+            .active_steps
+            .iter()
+            .filter_map(|(index, step)| {
+                matches!(step, ActiveStep::FunctionCall { .. }).then_some(index)
+            })
+            .min()
+        {
+            return Err(self.tool_error(format!(
+                "Google Interactions ended with unclosed function step {index}"
+            )));
+        }
+        let finish_reason = gemini_interactions_finish_reason(status).ok_or_else(|| {
+            ProviderError::classified(
+                self.provider_id.as_ref(),
+                ProviderErrorKind::MalformedResponse,
+                format!("Google interaction ended with status `{status}`"),
+                false,
+            )
+        })?;
+        if finish_reason == CompletionFinishReason::ToolCalls && self.call_ids.is_empty() {
+            return Err(self.tool_error(
+                "Google Interactions requires action without a completed function step",
+            ));
+        }
+
+        for (index, active) in std::mem::take(&mut self.active_steps) {
+            let step = match active {
+                ActiveStep::Thought { signature, spans } => ReplayStep::Thought {
+                    signature: (!signature.trim().is_empty()).then_some(signature),
+                    spans,
+                },
+                ActiveStep::ModelOutput { spans } => ReplayStep::ModelOutput { spans },
+                ActiveStep::FunctionCall { .. } => unreachable!("checked for open function steps"),
+            };
+            self.replay_steps.insert(index, step);
+        }
+        if self.replay_steps.values().any(|step| {
+            matches!(
+                step,
+                ReplayStep::Thought {
+                    signature: Some(_),
+                    ..
+                }
+            )
+        }) {
+            let replay = self.replay_steps.into_values().collect::<Vec<_>>();
+            self.thought_signatures.insert(
+                REPLAY_STEPS_KEY.into(),
+                Value::String(serde_json::to_string(&replay)?),
+            );
+        }
+        let mut metadata = Map::new();
+        if !self.thought_signatures.is_empty() {
+            metadata.insert(
+                "gemini_thought_signatures".to_owned(),
+                Value::Object(self.thought_signatures),
+            );
+        }
+        if let Some(id) = self.response_id {
+            metadata.insert("interaction_id".to_owned(), Value::String(id));
+        }
+        Ok(CompletionStreamEvent::Completed {
+            provider_id: self.provider_id.clone(),
+            model: self.model.clone(),
+            finish_reason: CompletionFinishReason::normalize_with_tool_calls(
+                Some(finish_reason),
+                !self.call_ids.is_empty(),
+            ),
+            usage: self.usage.map(gemini_interactions_usage_to_completion),
+            provider_metadata: (!metadata.is_empty()).then_some(Value::Object(metadata)),
+            end_turn: None,
+        })
+    }
+
+    fn tool_delta(
+        &self,
+        id: String,
+        name: Option<String>,
+        arguments_delta: String,
+    ) -> CompletionStreamEvent {
+        CompletionStreamEvent::ToolCallDelta {
+            provider_id: self.provider_id.clone(),
+            model: self.model.clone(),
+            id: name.as_ref().map(|_| id.clone()),
+            stream_key: id,
+            name,
+            arguments_delta,
+        }
+    }
+
+    fn tool_error(&self, message: impl Into<String>) -> ProviderError {
+        ProviderError::classified(
+            self.provider_id.as_ref(),
+            ProviderErrorKind::ToolProtocolViolation,
+            message,
+            false,
+        )
+    }
+
+    fn charge(&mut self, bytes: usize, items: usize) -> Result<(), ProviderError> {
+        self.budget
+            .charge(bytes, items)
+            .map_err(|error| utils::json_stream_error(self.provider_id.as_ref(), error))
     }
 }
 
 enum ActiveStep {
     Thought {
         signature: String,
+        spans: TranscriptSpans,
     },
-    ModelOutput,
+    ModelOutput {
+        spans: TranscriptSpans,
+    },
     FunctionCall {
         id: String,
-        emitted_any_delta: bool,
-        initial_arguments: Option<String>,
+        initial_arguments: String,
+        arguments: String,
     },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ReplayStep {
+    Thought {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
+        spans: TranscriptSpans,
+    },
+    ModelOutput {
+        spans: TranscriptSpans,
+    },
+    FunctionCall {
+        id: String,
+    },
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(transparent)]
+struct TranscriptSpans(Vec<Range<usize>>);
+
+impl TranscriptSpans {
+    fn record(
+        &mut self,
+        offset: &mut usize,
+        len: usize,
+        budget: &mut StreamAccumulatorBudget,
+        provider: &str,
+    ) -> Result<(), ProviderError> {
+        let end = offset.saturating_add(len);
+        if let Some(last) = self.0.last_mut()
+            && last.end == *offset
+        {
+            last.end = end;
+        } else {
+            budget
+                .charge(size_of::<Range<usize>>(), 0)
+                .map_err(|error| utils::json_stream_error(provider, error))?;
+            self.0.push(*offset..end);
+        }
+        *offset = end;
+        Ok(())
+    }
+
+    fn replay(self, transcript: &str, used: &mut usize) -> Option<String> {
+        let mut text = String::new();
+        for span in self.0 {
+            let delta = transcript.get(span)?;
+            *used = used.checked_add(delta.len())?;
+            text.push_str(delta);
+        }
+        Some(text)
+    }
 }
 
 #[derive(Debug, Deserialize)]
 struct InteractionsSseEvent {
-    #[serde(default)]
-    event_type: String,
-    #[serde(default, alias = "step_index")]
+    #[serde(alias = "type")]
+    event_type: Option<String>,
+    #[serde(alias = "step_index")]
     index: Option<usize>,
-    #[serde(default, alias = "content")]
+    #[serde(alias = "content")]
     step: Option<InteractionsWireStepStart>,
-    #[serde(default)]
     delta: Option<InteractionsWireDelta>,
-    #[serde(default)]
     interaction: Option<InteractionsWireInteraction>,
-    #[serde(default)]
+    interaction_id: Option<String>,
     status: Option<String>,
-    #[serde(default)]
     usage: Option<GeminiInteractionsUsage>,
-    #[serde(default)]
-    error: Option<InteractionsWireError>,
-    #[serde(default)]
+    continuation_token: Option<String>,
+    error: Option<GoogleRpcError>,
+    #[serde(alias = "error_code")]
+    code: Option<GoogleRpcCode>,
     message: Option<String>,
+}
+
+impl InteractionsSseEvent {
+    fn take_error(&mut self, event_type: &str) -> Option<GoogleRpcError> {
+        let error = self.error.take().or_else(|| {
+            let interaction = self.interaction.as_mut()?;
+            interaction.error.take().or_else(|| {
+                let status = interaction.status.as_deref()?;
+                if !status.eq_ignore_ascii_case("failed") {
+                    return None;
+                }
+                interaction.errors.take()?.into_iter().next()
+            })
+        });
+        if error.is_none()
+            && self.code.is_none()
+            && !matches!(event_type, "error" | "interaction.failed")
+        {
+            return None;
+        }
+        let mut error = error.unwrap_or_default();
+        error.code = error.code.or_else(|| self.code.take());
+        error.message = error.message.or_else(|| self.message.take());
+        Some(error)
+    }
 }
 
 #[derive(Debug, Deserialize)]
 struct InteractionsWireStepStart {
     #[serde(rename = "type", default)]
     step_type: String,
-    #[serde(default)]
     id: Option<String>,
-    #[serde(default)]
     name: Option<String>,
-    #[serde(default)]
     arguments: Option<Value>,
-    #[serde(default)]
     signature: Option<String>,
 }
 
@@ -767,54 +991,187 @@ struct InteractionsWireStepStart {
 struct InteractionsWireDelta {
     #[serde(rename = "type", default)]
     delta_type: String,
-    #[serde(default)]
     text: Option<String>,
-    #[serde(default)]
     content: Option<InteractionsWireDeltaContent>,
-    #[serde(default)]
     signature: Option<String>,
-    #[serde(default)]
     arguments: Option<Value>,
-    #[serde(default)]
     arguments_delta: Option<String>,
+    data: Option<String>,
+    mime_type: Option<String>,
+    uri: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct InteractionsWireDeltaContent {
-    #[serde(rename = "type", default)]
+    #[serde(rename = "type")]
     content_type: Option<String>,
-    #[serde(default)]
     text: Option<String>,
+    data: Option<String>,
+    mime_type: Option<String>,
+    uri: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct InteractionsWireInteraction {
-    #[serde(default)]
     id: Option<String>,
-    #[serde(default)]
     status: Option<String>,
-    #[serde(default)]
     usage: Option<GeminiInteractionsUsage>,
+    continuation_token: Option<String>,
+    error: Option<GoogleRpcError>,
+    errors: Option<Vec<GoogleRpcError>>,
 }
 
-#[derive(Debug, Deserialize)]
-struct InteractionsWireError {
-    #[serde(default)]
-    message: Option<String>,
+fn argument_text(arguments: Option<Value>) -> Option<String> {
+    arguments.and_then(|value| match value {
+        Value::Null => None,
+        Value::String(text) => Some(text),
+        other => Some(other.to_string()),
+    })
 }
 
-fn push_user_steps(run: &CompletionInputRun, steps: &mut Vec<GeminiInteractionsStep>) {
-    let projected = wire_message::project(run);
+fn media_delta(
+    kind: &str,
+    mime_type: Option<String>,
+    data: Option<String>,
+    uri: Option<String>,
+    provider: &str,
+) -> Result<Option<String>, ProviderError> {
+    let mime = mime_type.as_deref().unwrap_or(if kind == "image" {
+        "image/png"
+    } else {
+        "audio/wav"
+    });
+    let label = media_markdown_label(mime);
+    if let Some(data) = data.filter(|data| !data.is_empty()) {
+        if !valid_media_mime(mime) || !valid_inline_media_data(&data) {
+            return Err(ProviderError::classified(
+                provider,
+                ProviderErrorKind::MalformedResponse,
+                "Google Interactions sent an invalid media delta",
+                false,
+            ));
+        }
+        return Ok(Some(format!("\n{label}(data:{mime};base64,{data})\n")));
+    }
+    if let Some(uri) = uri {
+        if !valid_file_uri(&uri) {
+            return Err(ProviderError::classified(
+                provider,
+                ProviderErrorKind::MalformedResponse,
+                "Google Interactions sent an invalid output media URI",
+                false,
+            ));
+        }
+        return Ok(Some(format!("\n{label}(<{uri}>)\n")));
+    }
+    Ok(None)
+}
+
+#[derive(Debug, Serialize)]
+struct InteractionsRequest {
+    model: String,
+    store: bool,
+    stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system_instruction: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<GeminiInteractionsTool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    generation_config: Option<GeminiInteractionsGenerationConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_format: Option<InteractionsResponseFormat>,
+    input: Vec<InteractionsStep>,
+}
+
+#[derive(Debug, Serialize)]
+struct InteractionsResponseFormat {
+    #[serde(rename = "type")]
+    format_type: &'static str,
+    mime_type: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    schema: Option<Value>,
+}
+
+impl From<&ResponseFormat> for InteractionsResponseFormat {
+    fn from(format: &ResponseFormat) -> Self {
+        let (mime_type, schema) = match format {
+            ResponseFormat::Text => ("text/plain", None),
+            ResponseFormat::JsonObject => (
+                "application/json",
+                Some(serde_json::json!({ "type": "object" })),
+            ),
+            ResponseFormat::JsonSchema { schema, .. } => ("application/json", Some(schema.clone())),
+        };
+        Self {
+            format_type: "text",
+            mime_type,
+            schema,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum InteractionsStep {
+    UserInput {
+        content: Vec<InteractionsContent>,
+    },
+    Thought {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        summary: Option<Vec<InteractionsContent>>,
+    },
+    ModelOutput {
+        content: Vec<InteractionsContent>,
+    },
+    FunctionCall {
+        id: String,
+        name: String,
+        arguments: Value,
+    },
+    FunctionResult {
+        call_id: String,
+        name: String,
+        result: InteractionsFunctionResult,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        is_error: bool,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum InteractionsFunctionResult {
+    Text(String),
+    Parts(Vec<InteractionsContent>),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum InteractionsContent {
+    Text { text: String },
+    Image { mime_type: String, data: String },
+    Audio { mime_type: String, data: String },
+    Video { mime_type: String, data: String },
+    Document { mime_type: String, data: String },
+}
+
+fn push_user_steps(
+    run: &CompletionInputRun,
+    steps: &mut Vec<InteractionsStep>,
+) -> Result<(), ProviderError> {
     let mut content = Vec::new();
-    for part in &projected {
+    for part in wire_message::project(run) {
         match part {
             wire_message::WirePart::Text { text }
             | wire_message::WirePart::SystemMessage { text }
             | wire_message::WirePart::Reasoning { text } => {
-                push_text_content(&mut content, text);
+                if !text.is_empty() {
+                    content.push(InteractionsContent::Text { text });
+                }
             }
             wire_message::WirePart::Attachment { item } => {
-                content.push(attachment_to_interactions_content(item));
+                content.push(attachment_content(&item)?);
             }
             wire_message::WirePart::ToolResult {
                 tool_call_id,
@@ -828,178 +1185,166 @@ fn push_user_steps(run: &CompletionInputRun, steps: &mut Vec<GeminiInteractionsS
                 steps.push(build_function_result_step(
                     tool_call_id,
                     function.function_name(),
-                    *status,
+                    status,
                     output_json,
-                    attachments,
-                ));
+                    &attachments,
+                )?);
             }
             wire_message::WirePart::ToolCall { .. } => {}
         }
     }
-    if content.is_empty() && projected.is_empty() {
-        let fallback = run.as_text_lossy();
-        push_text_content(&mut content, fallback.as_str());
-    }
     flush_user_content(steps, &mut content);
+    Ok(())
 }
 
-fn push_assistant_steps(run: &CompletionInputRun, steps: &mut Vec<GeminiInteractionsStep>) {
-    let projected = wire_message::project(run);
-    if projected.is_empty() {
-        let fallback = run.as_text_lossy();
-        if !fallback.trim().is_empty() {
-            push_model_output(steps, fallback);
-        }
-        return;
-    }
-
-    let mut segment = Vec::new();
-    for part in &projected {
-        match part {
-            wire_message::WirePart::ToolResult {
-                tool_call_id,
-                function,
-                status,
-                output_json,
-                attachments,
-                ..
-            } => {
-                flush_assistant_segment(run, &segment, steps);
-                segment.clear();
-                steps.push(build_function_result_step(
-                    tool_call_id,
-                    function.function_name(),
-                    *status,
-                    output_json,
-                    attachments,
-                ));
-            }
-            other => segment.push(other),
-        }
-    }
-    flush_assistant_segment(run, &segment, steps);
-}
-
-fn flush_assistant_segment(
+fn push_assistant_steps(
     run: &CompletionInputRun,
-    parts: &[&wire_message::WirePart],
-    steps: &mut Vec<GeminiInteractionsStep>,
-) {
-    if parts.is_empty() {
-        return;
-    }
+    steps: &mut Vec<InteractionsStep>,
+) -> Result<(), ProviderError> {
+    let projected = wire_message::project(run);
     let signatures = &run.provider_state.gemini_thought_signatures;
-    let has_tool_calls = parts
+    if let Some(replayed) = replay_assistant_steps(signatures, &projected) {
+        steps.extend(replayed);
+    } else {
+        push_legacy_assistant_steps(signatures, &projected, steps)?;
+    }
+    push_tool_steps(projected, steps)
+}
+
+fn replay_assistant_steps(
+    signatures: &BTreeMap<String, String>,
+    projected: &[wire_message::WirePart],
+) -> Option<Vec<InteractionsStep>> {
+    let layout: Vec<ReplayStep> = serde_json::from_str(signatures.get(REPLAY_STEPS_KEY)?).ok()?;
+    let mut text = String::new();
+    let mut thoughts = String::new();
+    let mut calls = HashMap::new();
+    for part in projected {
+        match part {
+            wire_message::WirePart::Text { text: delta } => text.push_str(delta),
+            wire_message::WirePart::Reasoning { text } => thoughts.push_str(text),
+            wire_message::WirePart::ToolCall {
+                id,
+                function,
+                arguments_json,
+            } => {
+                calls.insert(id.as_str(), (function.function_name(), arguments_json));
+            }
+            wire_message::WirePart::ToolResult { .. } => {}
+            _ => return None,
+        }
+    }
+    let (mut used_text, mut used_thoughts) = (0, 0);
+    let mut steps = Vec::new();
+    for part in layout {
+        match part {
+            ReplayStep::Thought { signature, spans } => {
+                let text = spans.replay(&thoughts, &mut used_thoughts)?;
+                if signature.is_some() || !text.is_empty() {
+                    steps.push(InteractionsStep::Thought {
+                        signature,
+                        summary: summary_content(text),
+                    });
+                }
+            }
+            ReplayStep::ModelOutput { spans } => {
+                let delta = spans.replay(&text, &mut used_text)?;
+                if !delta.is_empty() {
+                    steps.push(InteractionsStep::ModelOutput {
+                        content: vec![InteractionsContent::Text { text: delta }],
+                    });
+                }
+            }
+            ReplayStep::FunctionCall { id } => {
+                let (name, args) = calls.remove(id.as_str())?;
+                steps.push(InteractionsStep::FunctionCall {
+                    id,
+                    name: name.to_owned(),
+                    arguments: parse_json_or_object(args),
+                });
+            }
+        }
+    }
+    (used_text == text.len() && used_thoughts == thoughts.len() && calls.is_empty())
+        .then_some(steps)
+}
+
+fn push_legacy_assistant_steps(
+    signatures: &BTreeMap<String, String>,
+    projected: &[wire_message::WirePart],
+    steps: &mut Vec<InteractionsStep>,
+) -> Result<(), ProviderError> {
+    let final_signature = signatures
+        .get(GEMINI_FINAL_PART_SIGNATURE_KEY)
+        .filter(|value| !value.trim().is_empty());
+    let has_tool_calls = projected
         .iter()
         .any(|part| matches!(part, wire_message::WirePart::ToolCall { .. }));
-    let final_sig = signatures
-        .get(GEMINI_FINAL_PART_SIGNATURE_KEY)
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
-
-    let mut pending_reasoning = String::new();
-    let mut emitted_signed_thought = false;
-    let mut last_emitted_signature: Option<String> = None;
-
-    for part in parts {
+    let mut reasoning = String::new();
+    let mut emitted_signature = None;
+    for part in projected {
         match part {
             wire_message::WirePart::Reasoning { text } => {
-                if !text.is_empty() {
-                    if !pending_reasoning.is_empty() {
-                        pending_reasoning.push('\n');
-                    }
-                    pending_reasoning.push_str(text);
-                }
+                reasoning.push_str(text);
             }
             wire_message::WirePart::Text { text }
             | wire_message::WirePart::SystemMessage { text } => {
-                if !has_tool_calls && (!pending_reasoning.is_empty() || final_sig.is_some()) {
-                    let sig = if !emitted_signed_thought {
-                        final_sig.clone()
-                    } else {
-                        None
-                    };
-                    let summary = take_reasoning_summary(&mut pending_reasoning);
-                    if sig.is_some() || summary.is_some() {
-                        if let Some(s) = sig.as_ref() {
-                            emitted_signed_thought = true;
-                            last_emitted_signature = Some(s.clone());
-                        }
-                        steps.push(GeminiInteractionsStep::Thought {
-                            signature: sig,
-                            summary,
-                        });
+                if !has_tool_calls {
+                    let signature = final_signature
+                        .filter(|_| emitted_signature.is_none())
+                        .map(String::as_str);
+                    if signature.is_some() {
+                        emitted_signature = signature;
                     }
+                    push_thought(steps, signature, std::mem::take(&mut reasoning));
                 }
                 if !text.is_empty() {
-                    push_model_output(steps, text.clone());
+                    push_model_output(steps, InteractionsContent::Text { text: text.clone() });
                 }
             }
             wire_message::WirePart::Attachment { item } => {
-                push_model_output(steps, wire_message::hint_text(item));
+                push_model_output(steps, attachment_content(item)?);
             }
             wire_message::WirePart::ToolCall {
                 id,
                 function,
                 arguments_json,
             } => {
-                let call_sig = signatures
+                let signature = signatures
                     .get(id)
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
-                    .map(ToOwned::to_owned)
-                    .or_else(|| final_sig.clone());
-
-                match call_sig {
-                    Some(sig) if last_emitted_signature.as_deref() != Some(sig.as_str()) => {
-                        let summary = take_reasoning_summary(&mut pending_reasoning);
-                        steps.push(GeminiInteractionsStep::Thought {
-                            signature: Some(sig.clone()),
-                            summary,
-                        });
-                        emitted_signed_thought = true;
-                        last_emitted_signature = Some(sig);
-                    }
-                    None if !emitted_signed_thought => {
-                        let summary = take_reasoning_summary(&mut pending_reasoning);
-                        steps.push(GeminiInteractionsStep::Thought {
-                            signature: Some(GEMINI_SKIP_THOUGHT_SIGNATURE.to_owned()),
-                            summary,
-                        });
-                        emitted_signed_thought = true;
-                    }
-                    _ => {}
+                    .filter(|value| !value.trim().is_empty())
+                    .or(final_signature)
+                    .map(String::as_str)
+                    .or_else(|| {
+                        emitted_signature
+                            .is_none()
+                            .then_some(GEMINI_SKIP_THOUGHT_SIGNATURE)
+                    });
+                if signature.is_some() && signature != emitted_signature {
+                    push_thought(steps, signature, std::mem::take(&mut reasoning));
+                    emitted_signature = signature;
                 }
-
-                steps.push(GeminiInteractionsStep::FunctionCall {
+                steps.push(InteractionsStep::FunctionCall {
                     id: id.clone(),
                     name: function.function_name().to_owned(),
-                    arguments: parse_json_or_object(arguments_json.as_str()),
+                    arguments: parse_json_or_object(arguments_json),
                 });
             }
             wire_message::WirePart::ToolResult { .. } => {}
         }
     }
-
-    if !pending_reasoning.is_empty() || (!emitted_signed_thought && final_sig.is_some()) {
-        let sig = if !emitted_signed_thought {
-            final_sig
-        } else {
-            None
-        };
-        let summary = take_reasoning_summary(&mut pending_reasoning);
-        if sig.is_some() || summary.is_some() {
-            steps.push(GeminiInteractionsStep::Thought {
-                signature: sig,
-                summary,
-            });
-        }
-    }
+    let signature = final_signature
+        .filter(|_| emitted_signature.is_none())
+        .map(String::as_str);
+    push_thought(steps, signature, reasoning);
+    Ok(())
 }
 
-fn push_tool_steps(run: &CompletionInputRun, steps: &mut Vec<GeminiInteractionsStep>) {
-    for part in wire_message::project(run) {
+fn push_tool_steps(
+    projected: Vec<wire_message::WirePart>,
+    steps: &mut Vec<InteractionsStep>,
+) -> Result<(), ProviderError> {
+    for part in projected {
         if let wire_message::WirePart::ToolResult {
             tool_call_id,
             function,
@@ -1010,207 +1355,170 @@ fn push_tool_steps(run: &CompletionInputRun, steps: &mut Vec<GeminiInteractionsS
         } = part
         {
             steps.push(build_function_result_step(
-                tool_call_id.as_str(),
+                tool_call_id,
                 function.function_name(),
                 status,
-                output_json.as_str(),
-                attachments.as_slice(),
-            ));
+                output_json,
+                &attachments,
+            )?);
         }
     }
+    Ok(())
 }
 
 fn build_function_result_step(
-    call_id: &str,
+    call_id: String,
     function_name: &str,
     status: CompletionInputToolResultStatus,
-    output_json: &str,
+    output_json: String,
     attachments: &[AttachmentItem],
-) -> GeminiInteractionsStep {
-    let name = {
-        let trimmed = function_name.trim();
-        if trimmed.is_empty() {
-            "tool_result".to_owned()
-        } else {
-            trimmed.to_owned()
-        }
+) -> Result<InteractionsStep, ProviderError> {
+    let name = if function_name.trim().is_empty() {
+        "tool_result"
+    } else {
+        function_name.trim()
     };
-    let is_error = status != CompletionInputToolResultStatus::Completed;
-
-    let mut images = Vec::new();
-    let mut text_parts = Vec::new();
+    let mut content = Vec::new();
     if !output_json.is_empty() {
-        text_parts.push(output_json.to_owned());
+        content.push(InteractionsContent::Text { text: output_json });
     }
     for item in attachments {
-        if let Some(text) = wire_message::attachment_text(item) {
-            text_parts.push(text);
-        } else if item.kind == AttachmentKind::Image
-            && let Some((mime_type, data)) = wire_message::base64_with_mime(item)
-        {
-            images.push(GeminiInteractionsContent::Image { mime_type, data });
-        } else {
-            text_parts.push(wire_message::hint_text(item));
+        let part = attachment_content(item)?;
+        match (content.last_mut(), part) {
+            (
+                Some(InteractionsContent::Text { text }),
+                InteractionsContent::Text { text: next },
+            ) => {
+                text.push('\n');
+                text.push_str(&next);
+            }
+            (_, part) => content.push(part),
         }
     }
-
-    let combined_text = text_parts.join("\n");
-    let result = if images.is_empty() {
-        GeminiInteractionsFunctionResultPayload::Text(combined_text)
-    } else {
-        let mut items = Vec::with_capacity(images.len() + 1);
-        if !combined_text.is_empty() {
-            items.push(GeminiInteractionsContent::Text {
-                text: combined_text,
-            });
+    let result = match content.as_mut_slice() {
+        [] => InteractionsFunctionResult::Text(String::new()),
+        [InteractionsContent::Text { text }] => {
+            InteractionsFunctionResult::Text(std::mem::take(text))
         }
-        items.extend(images);
-        GeminiInteractionsFunctionResultPayload::Parts(items)
+        _ => InteractionsFunctionResult::Parts(content),
     };
-
-    GeminiInteractionsStep::FunctionResult {
-        call_id: call_id.to_owned(),
-        name,
+    Ok(InteractionsStep::FunctionResult {
+        call_id,
+        name: name.to_owned(),
         result,
-        is_error,
-    }
+        is_error: status != CompletionInputToolResultStatus::Completed,
+    })
 }
 
-fn attachment_to_interactions_content(item: &AttachmentItem) -> GeminiInteractionsContent {
-    if let Some(text) = wire_message::attachment_text(item) {
-        return GeminiInteractionsContent::Text { text };
-    }
-    if item.kind == AttachmentKind::Image
-        && let Some((mime_type, data)) = wire_message::base64_with_mime(item)
-    {
-        return GeminiInteractionsContent::Image { mime_type, data };
-    }
-    GeminiInteractionsContent::Text {
-        text: wire_message::hint_text(item),
-    }
+fn needs_text_projection(item: &AttachmentItem) -> bool {
+    item.kind == AttachmentKind::File
+        && wire_message::normalized_mime(&item.mime) != "text/csv"
+        && !matches!(
+            item.source,
+            AttachmentSource::LocalPath { .. } | AttachmentSource::Unavailable { .. }
+        )
 }
 
-fn push_text_content(content: &mut Vec<GeminiInteractionsContent>, text: &str) {
-    if text.is_empty() {
-        return;
-    }
-    content.push(GeminiInteractionsContent::Text {
-        text: text.to_owned(),
-    });
+fn validate_text_attachment(item: &AttachmentItem) -> Result<String, ProviderError> {
+    wire_message::attachment_text(item).ok_or_else(|| {
+        ProviderError::Config(
+            "Google Interactions text attachments require valid UTF-8 content".to_owned(),
+        )
+    })
 }
 
-fn flush_user_content(
-    steps: &mut Vec<GeminiInteractionsStep>,
-    content: &mut Vec<GeminiInteractionsContent>,
-) {
+fn attachment_content(item: &AttachmentItem) -> Result<InteractionsContent, ProviderError> {
+    media_input::validate(MediaProtocol::Gemini, std::slice::from_ref(item))?;
+    if matches!(
+        item.source,
+        AttachmentSource::LocalPath { .. } | AttachmentSource::Unavailable { .. }
+    ) {
+        return Ok(InteractionsContent::Text {
+            text: wire_message::hint_text(item),
+        });
+    }
+    if needs_text_projection(item) {
+        return Ok(InteractionsContent::Text {
+            text: validate_text_attachment(item)?,
+        });
+    }
+    let (mime_type, data) = wire_message::base64_with_mime(item).ok_or_else(|| {
+        ProviderError::Config("Google Interactions media requires inline data".to_owned())
+    })?;
+    Ok(match item.kind {
+        AttachmentKind::Image => InteractionsContent::Image { mime_type, data },
+        AttachmentKind::Audio => {
+            let mime_type = match mime_type.as_str() {
+                "audio/x-wav" => "audio/wav".to_owned(),
+                "audio/x-flac" => "audio/flac".to_owned(),
+                "audio/mp4" => "audio/m4a".to_owned(),
+                _ => mime_type,
+            };
+            InteractionsContent::Audio { mime_type, data }
+        }
+        AttachmentKind::Video => InteractionsContent::Video { mime_type, data },
+        AttachmentKind::Pdf | AttachmentKind::File => {
+            InteractionsContent::Document { mime_type, data }
+        }
+    })
+}
+
+fn flush_user_content(steps: &mut Vec<InteractionsStep>, content: &mut Vec<InteractionsContent>) {
     if content.is_empty() {
         return;
     }
-    if let Some(GeminiInteractionsStep::UserInput {
-        content: previous_content,
-    }) = steps.last_mut()
-    {
-        previous_content.append(content);
-        return;
+    if let Some(InteractionsStep::UserInput { content: previous }) = steps.last_mut() {
+        previous.append(content);
+    } else {
+        steps.push(InteractionsStep::UserInput {
+            content: std::mem::take(content),
+        });
     }
-    steps.push(GeminiInteractionsStep::UserInput {
-        content: std::mem::take(content),
-    });
 }
 
-fn push_model_output(steps: &mut Vec<GeminiInteractionsStep>, text: String) {
-    if text.is_empty() {
-        return;
-    }
-    if let Some(GeminiInteractionsStep::ModelOutput { content }) = steps.last_mut() {
-        if let Some(GeminiInteractionsContent::Text { text: prev }) = content.last_mut() {
-            prev.push_str(text.as_str());
-        } else {
-            content.push(GeminiInteractionsContent::Text { text });
+fn push_model_output(steps: &mut Vec<InteractionsStep>, next: InteractionsContent) {
+    if let Some(InteractionsStep::ModelOutput { content }) = steps.last_mut() {
+        match (content.last_mut(), next) {
+            (
+                Some(InteractionsContent::Text { text }),
+                InteractionsContent::Text { text: next },
+            ) => text.push_str(&next),
+            (_, next) => content.push(next),
         }
-        return;
+    } else {
+        steps.push(InteractionsStep::ModelOutput {
+            content: vec![next],
+        });
     }
-    steps.push(GeminiInteractionsStep::ModelOutput {
-        content: vec![GeminiInteractionsContent::Text { text }],
-    });
 }
 
-fn take_reasoning_summary(pending: &mut String) -> Option<Vec<GeminiInteractionsContent>> {
-    let text = std::mem::take(pending);
-    (!text.trim().is_empty()).then(|| vec![GeminiInteractionsContent::Text { text }])
+fn push_thought(steps: &mut Vec<InteractionsStep>, signature: Option<&str>, reasoning: String) {
+    let summary = summary_content(reasoning);
+    if signature.is_some() || summary.is_some() {
+        steps.push(InteractionsStep::Thought {
+            signature: signature.map(str::to_owned),
+            summary,
+        });
+    }
+}
+
+fn summary_content(text: String) -> Option<Vec<InteractionsContent>> {
+    (!text.is_empty()).then(|| vec![InteractionsContent::Text { text }])
 }
 
 fn parse_json_or_object(raw: &str) -> Value {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Value::Object(Default::default());
-    }
-    match serde_json::from_str::<Value>(trimmed) {
-        Ok(value @ Value::Object(_)) => value,
-        _ => Value::Object(Default::default()),
-    }
+    Value::Object(serde_json::from_str::<Map<String, Value>>(raw).unwrap_or_default())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::gemini::protocol::spawn_mock_server;
     use agena_domain::{CapabilitySupport, ReasoningEffort, ThinkingRequest, ToolApiFunction};
     use agena_provider::{
         CompletionInputPart, CompletionInputProviderState, CompletionToolCall, ModelToolFunction,
         ProviderErrorKind,
     };
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-
-    async fn spawn_mock_server(
-        status_line: &'static str,
-        headers: &'static str,
-        body: &'static str,
-    ) -> (String, tokio::task::JoinHandle<String>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let handle = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut buf = Vec::new();
-            let mut tmp = [0u8; 4096];
-            let header_end = loop {
-                let n = socket.read(&mut tmp).await.unwrap();
-                if n == 0 {
-                    break buf.len();
-                }
-                buf.extend_from_slice(&tmp[..n]);
-                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                    break pos;
-                }
-            };
-            let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-            let content_length = head
-                .lines()
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    name.eq_ignore_ascii_case("content-length")
-                        .then(|| value.trim().parse::<usize>().ok())
-                        .flatten()
-                })
-                .unwrap_or(0);
-            let body_start = (header_end + 4).min(buf.len());
-            while buf.len() < body_start + content_length {
-                let n = socket.read(&mut tmp).await.unwrap();
-                if n == 0 {
-                    break;
-                }
-                buf.extend_from_slice(&tmp[..n]);
-            }
-            let captured = String::from_utf8_lossy(&buf).into_owned();
-            let response = format!(
-                "{status_line}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            socket.write_all(response.as_bytes()).await.unwrap();
-            captured
-        });
-        (format!("http://{addr}"), handle)
-    }
 
     fn base_request(model: &str) -> CompletionRequest {
         CompletionRequest {
@@ -1446,25 +1754,25 @@ mod tests {
         let wire = GeminiInteractionsAdapter::build_interactions_request(&request).unwrap();
         assert!(matches!(
             &wire.input[1],
-            GeminiInteractionsStep::Thought {
+            InteractionsStep::Thought {
                 signature: Some(sig),
                 summary: Some(_),
             } if sig == "sig-xyz"
         ));
         assert!(matches!(
             &wire.input[2],
-            GeminiInteractionsStep::FunctionCall { id, .. } if id == "call_signed"
+            InteractionsStep::FunctionCall { id, .. } if id == "call_signed"
         ));
         assert!(matches!(
             &wire.input[3],
-            GeminiInteractionsStep::Thought {
+            InteractionsStep::Thought {
                 signature: Some(sig),
                 summary: None,
             } if sig == GEMINI_SKIP_THOUGHT_SIGNATURE
         ));
         assert!(matches!(
             &wire.input[4],
-            GeminiInteractionsStep::FunctionCall { id, .. } if id == "call_cross_model"
+            InteractionsStep::FunctionCall { id, .. } if id == "call_cross_model"
         ));
     }
 
@@ -1527,7 +1835,206 @@ mod tests {
             .unwrap_err();
         assert!(
             err.to_string()
-                .contains("ended before interaction.completed")
+                .contains("closed before a terminal response event")
         );
+    }
+
+    #[test]
+    fn request_encodes_structured_format_and_media_in_user_and_tool_steps() {
+        let mut request = base_request("gemini-3.8-flash");
+        request.thinking = Some(ThinkingRequest::Adaptive {
+            effort: Some(ReasoningEffort::Medium),
+            display: Some(ThinkingDisplay::Omitted),
+        });
+        let schema = serde_json::json!({"type":"object","properties":{"answer":{"type":"string"}}});
+        request.response_format = Some(ResponseFormat::JsonSchema {
+            name: "output".into(),
+            schema: schema.clone(),
+            strict: Some(true),
+        });
+        let mut attachments = Vec::new();
+        for (kind, mime) in [
+            ("audio", "audio/wav"),
+            ("video", "video/mp4"),
+            ("pdf", "application/pdf"),
+        ] {
+            let attachment = serde_json::json!({
+                "kind":kind,"mime":mime,"source":{"type":"base64","data":"YWJj"}
+            });
+            request.turns[0].parts.push(
+                serde_json::from_value(serde_json::json!({
+                    "type":"attachment", "attachment":attachment
+                }))
+                .unwrap(),
+            );
+            attachments.push(attachment);
+        }
+        request.turns.push(
+            serde_json::from_value(serde_json::json!({
+                "role":"tool","parts":[{
+                    "type":"tool_result","tool_call_id":"media-call","function":"tools_call",
+                    "output_json":"{}","attachments":attachments
+                }]
+            }))
+            .unwrap(),
+        );
+        let adapter = GeminiInteractionsAdapter::new_managed_with_options(
+            "gemini",
+            reqwest::Client::new(),
+            ManagedCredential::static_value("test", "managed-key"),
+            "https://example.test/v1beta",
+            "gemini-3.8-flash",
+            Default::default(),
+        );
+        let items = wire_message::project(&request.turns[0])
+            .into_iter()
+            .filter_map(|part| match part {
+                wire_message::WirePart::Attachment { item } => Some(item),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        adapter
+            .validate_media_inputs_for_adapter(None, &request.model, &items)
+            .unwrap();
+        let body = serde_json::to_value(
+            GeminiInteractionsAdapter::build_interactions_request(&request).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            body["response_format"],
+            serde_json::json!({
+                "type":"text","mime_type":"application/json","schema":schema
+            })
+        );
+        assert_eq!(body["generation_config"]["thinking_level"], "medium");
+        assert_eq!(body["generation_config"]["thinking_summaries"], "none");
+        let user = body["input"][0]["content"].as_array().unwrap();
+        let result = body["input"][1]["result"].as_array().unwrap();
+        for (index, (kind, mime)) in [
+            ("audio", "audio/wav"),
+            ("video", "video/mp4"),
+            ("document", "application/pdf"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let expected = serde_json::json!({"type":kind,"mime_type":mime,"data":"YWJj"});
+            assert_eq!(user[index + 1], expected);
+            assert_eq!(result[index + 1], expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn interactions_stream_rejects_unclosed_and_invalid_function_arguments() {
+        let start = serde_json::json!({"event_type":"step.start","index":0,"step":{
+            "type":"function_call","id":"call_fixture","name":"tools_call"
+        }});
+        let terminal =
+            serde_json::json!({"event_type":"interaction.completed","status":"requires_action"});
+        for (events, detail) in [
+            (
+                vec![start.clone(), terminal.clone()],
+                "unclosed function step",
+            ),
+            (
+                vec![
+                    start,
+                    serde_json::json!({"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","arguments":"{\"tool\":"}}),
+                    serde_json::json!({"event_type":"step.stop","index":0}),
+                    terminal,
+                ],
+                "invalid JSON arguments",
+            ),
+        ] {
+            let error = interactions_fixture_stream(events)
+                .collect::<Vec<_>>()
+                .await
+                .into_iter()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap_err();
+            assert_eq!(
+                error.provider_error_kind(),
+                Some(ProviderErrorKind::ToolProtocolViolation)
+            );
+            assert!(!error.retryable());
+            assert!(error.to_string().contains(detail));
+        }
+    }
+
+    #[tokio::test]
+    async fn interactions_stream_reads_created_media_and_step_usage() {
+        let events = vec![
+            serde_json::json!({"event_type":"interaction.created","interaction":{"id":"int_media","status":"in_progress"}}),
+            serde_json::json!({"event_type":"step.start","index":1,"step":{"type":"model_output"}}),
+            serde_json::json!({"event_type":"step.delta","index":1,"delta":{"type":"image","data":"YWJj","mime_type":"image/png"}}),
+            serde_json::json!({"event_type":"step.delta","index":1,"delta":{"type":"audio","data":"ZGVm","mime_type":"audio/wav"}}),
+            serde_json::json!({"event_type":"step.stop","index":1,"usage":{"total_tool_use_tokens":13,"total_output_tokens":5}}),
+            serde_json::json!({"event_type":"interaction.completed","status":"completed","usage":{"total_input_tokens":40}}),
+        ];
+        let result = utils::aggregate_stream(
+            "gemini",
+            ModelId::new("gemini-3.8-flash"),
+            interactions_fixture_stream(events),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            result.provider_metadata.unwrap()["interaction_id"],
+            "int_media"
+        );
+        assert_eq!(
+            result.text,
+            "\n![Generated image](data:image/png;base64,YWJj)\n\n[Generated audio](data:audio/wav;base64,ZGVm)\n"
+        );
+        let usage = result.usage.unwrap();
+        assert_eq!(
+            (
+                usage.input_tokens,
+                usage.output_tokens,
+                usage.tool_use_tokens
+            ),
+            (40, 5, 13)
+        );
+    }
+
+    #[tokio::test]
+    async fn interactions_stream_preserves_rpc_code_and_reports_long_decode() {
+        let mut events = interactions_fixture_stream(vec![
+            serde_json::json!({"event_type":"error","error":{"code":"gateway_timeout","message":"gateway timed out"}}),
+        ]);
+        let error = events.next().await.unwrap().unwrap_err();
+        assert_eq!(
+            error.provider_error_kind(),
+            Some(ProviderErrorKind::Timeout)
+        );
+        assert!(error.retryable());
+        assert!(error.to_string().contains("gateway_timeout"));
+        let mut events = interactions_fixture_stream(vec![
+            serde_json::json!({"event_type":"interaction.status_update", "status":"requires_continuation","continuation_token":"opaque-token"}),
+        ]);
+        let error = events.next().await.unwrap().unwrap_err();
+        assert_eq!(
+            error.provider_error_kind(),
+            Some(ProviderErrorKind::Unavailable)
+        );
+        assert!(!error.retryable());
+        assert!(error.to_string().contains("requires continuation"));
+        assert!(!error.to_string().contains("opaque-token"));
+    }
+
+    fn interactions_fixture_stream(events: Vec<Value>) -> InteractionsCompletionStream {
+        project_interactions_stream(
+            futures_util::stream::iter(events.into_iter().map(|event| {
+                Ok(sse::SseEnvelope {
+                    event: None,
+                    id: None,
+                    retry: None,
+                    data: sse::JsonEventPayload::Event(serde_json::from_value(event).unwrap()),
+                })
+            })),
+            ProviderId::new("gemini"),
+            ModelId::new("gemini-3.8-flash"),
+            false,
+        )
     }
 }

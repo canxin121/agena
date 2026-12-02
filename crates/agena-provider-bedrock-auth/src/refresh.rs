@@ -2,20 +2,35 @@ use std::{
     future::poll_fn,
     sync::{Arc, Mutex},
     task::{Poll, Waker},
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 use crate::{AwsCredentials, BedrockCredentialProviderError};
 
 type CredentialResult = Result<AwsCredentials, BedrockCredentialProviderError>;
+const EXPIRYLESS_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Default)]
 pub(super) struct CredentialCache(Mutex<CacheState>);
 
 #[derive(Default)]
 struct CacheState {
-    credentials: Option<AwsCredentials>,
+    credentials: Option<CachedCredentials>,
     refresh: Option<Arc<Refresh>>,
+}
+
+struct CachedCredentials {
+    credentials: AwsCredentials,
+    cache_expires_at: Instant,
+}
+
+impl CachedCredentials {
+    fn is_fresh(&self) -> bool {
+        self.credentials.expiry().map_or_else(
+            || self.cache_expires_at > Instant::now(),
+            |expiry| expiry > SystemTime::now(),
+        )
+    }
 }
 
 impl CredentialCache {
@@ -31,10 +46,11 @@ impl CredentialCache {
             } else {
                 if !force_refresh
                     && let Some(credentials) = &state.credentials
-                    && is_valid(credentials)
+                    && credentials.is_fresh()
                 {
-                    return Ok(credentials.clone());
+                    return Ok(credentials.credentials.clone());
                 }
+                state.credentials = None;
                 state.refresh = Some(Arc::new(Refresh(Mutex::new(RefreshState::Pending(
                     Vec::new(),
                 )))));
@@ -121,7 +137,10 @@ impl RefreshLeader<'_> {
                 .0
                 .lock()
                 .expect("Bedrock credential cache poisoned");
-            state.credentials = result.as_ref().ok().cloned();
+            state.credentials = result.as_ref().ok().map(|credentials| CachedCredentials {
+                credentials: credentials.clone(),
+                cache_expires_at: Instant::now() + EXPIRYLESS_CACHE_TTL,
+            });
             state.refresh.take().expect("the leader owns this refresh")
         };
         self.finished = true;
@@ -145,7 +164,7 @@ mod tests {
         pin::pin,
         sync::atomic::{AtomicBool, Ordering},
         task::{Context, Wake},
-        time::{Duration, UNIX_EPOCH},
+        time::UNIX_EPOCH,
     };
 
     use super::*;
@@ -184,10 +203,46 @@ mod tests {
     }
 
     #[test]
+    fn credentials_without_expiry_refresh_after_the_cache_ttl() {
+        let cache = CredentialCache::default();
+        let resolve_profile = |key| async move {
+            Ok(AwsCredentials::new(
+                key,
+                "profile-secret",
+                None,
+                None,
+                "test",
+            ))
+        };
+        let original = resolve_ready(cache.resolve(false, resolve_profile("old-key"))).unwrap();
+        assert_eq!(original.expiry(), None);
+        let cached = resolve_ready(cache.resolve(false, async {
+            panic!("recently resolved profile credentials should be cached");
+        }))
+        .unwrap();
+        assert_eq!(cached.access_key_id(), "old-key");
+
+        cache
+            .0
+            .lock()
+            .unwrap()
+            .credentials
+            .as_mut()
+            .unwrap()
+            .cache_expires_at = Instant::now();
+        let rotated = resolve_ready(cache.resolve(false, resolve_profile("new-key"))).unwrap();
+        assert_eq!(rotated.access_key_id(), "new-key");
+        assert_eq!(rotated.expiry(), None);
+    }
+
+    #[test]
     fn expired_credentials_refresh_and_expired_results_fail() {
         let cache = CredentialCache::default();
         let expired = temporary_credentials("expired", UNIX_EPOCH);
-        cache.0.lock().unwrap().credentials = Some(expired.clone());
+        cache.0.lock().unwrap().credentials = Some(CachedCredentials {
+            credentials: expired.clone(),
+            cache_expires_at: Instant::now(),
+        });
         let result = resolve_ready(cache.resolve(false, async { Ok(expired) }));
         assert!(matches!(
             result,

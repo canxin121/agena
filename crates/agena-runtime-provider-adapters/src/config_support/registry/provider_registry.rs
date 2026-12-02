@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use crate::provider::utils;
 use agena_provider::{
@@ -14,19 +14,19 @@ use super::{
     AdapterBuildContext, AmazonBedrockAdapter, AnthropicAdapter, AnthropicAdapterOptions, Arc,
     AuthData, CatalogedModelsProvider, ConfigEnvironment, ConfigError, CredentialLookup,
     GeminiAdapter, GeminiAdapterOptions, GeminiInteractionsAdapter,
-    GeminiInteractionsAdapterOptions, GitlabProvider, GitlabRoutedAdapter, GitlabRoutedBackend,
-    HttpAdapterKind, ManagedCredential, ManagedCredentialLookup, ModelCatalogSnapshot, ModelId,
-    ModelRuntime, MultiAdapterProvider, OllamaAdapter, OpenAiChatCompletionsAdapter,
+    GeminiInteractionsAdapterOptions, GitlabBackend, GitlabProvider, HttpAdapterKind,
+    ManagedCredential, ManagedCredentialLookup, ModelCatalogSnapshot, ModelRuntime,
+    MultiAdapterProvider, OllamaAdapter, OpenAiChatCompletionsAdapter,
     OpenAiChatCompletionsAdapterOptions, OpenAiResponsesAdapter, OpenAiResponsesAdapterOptions,
     Path, ProviderAdapterDefinition, ProviderApiAuthConfig, ProviderAuthConfig, ProviderModelRoute,
     ProviderRegistry, ResolvedProviderAdapterConfig, ResolvedProviderConfig,
     api_auth_managed_credential, configured_http_adapter_headers, copilot_base_url,
-    gitlab_auth_managed_credential, gitlab_credential_instance_url,
-    gitlab_credential_runtime_config, gitlab_direct_endpoints, gitlab_runtime_config,
-    http_adapter_headers_without_auth, normalized_http_headers, openai_adapter_api_credential,
-    openai_adapter_capability_family, parse_adapter_model_ref, require_provider_auth_credential,
-    required_api_auth_credential, resolve_adapter_default_models, resolve_http_adapter_base_url,
-    runtime_adapter_provider_id, static_bedrock_credentials, to_hash_map,
+    gitlab_auth_managed_credential, gitlab_credential_runtime_config, gitlab_direct_endpoints,
+    gitlab_runtime_config, http_adapter_headers_without_auth, normalized_http_headers,
+    openai_adapter_api_credential, openai_adapter_capability_family, parse_adapter_model_ref,
+    require_provider_auth_credential, required_api_auth_credential, resolve_adapter_default_models,
+    resolve_http_adapter_base_url, runtime_adapter_provider_id, static_bedrock_credentials,
+    to_hash_map,
 };
 
 fn configured_models_url(
@@ -61,12 +61,11 @@ pub fn build_provider_registry_from_configs(
             continue;
         }
 
+        let request_timeout = Duration::from_secs(resolved.network.request_timeout_secs);
         let client =
             ProviderRegistry::build_http_client(agena_provider::ProviderHttpClientConfig {
-                timeout: std::time::Duration::from_secs(resolved.network.request_timeout_secs),
-                connect_timeout: std::time::Duration::from_secs(
-                    resolved.network.connect_timeout_secs,
-                ),
+                timeout: request_timeout,
+                connect_timeout: Duration::from_secs(resolved.network.connect_timeout_secs),
             })
             .map_err(config_adapter_error)?;
         let provider = build_provider(
@@ -77,7 +76,7 @@ pub fn build_provider_registry_from_configs(
             catalog,
             config_path,
         )?;
-        registry.register_arc(provider);
+        registry.register_arc_with_timeout(provider, request_timeout);
     }
 
     Ok(registry)
@@ -314,37 +313,38 @@ fn build_gitlab_routed_adapter(
     auth: &ProviderAuthConfig,
     context: AdapterBuildContext<'_>,
     adapter_default_model: &str,
-    backend: GitlabRoutedBackend,
+    backend: GitlabBackend,
     extra_headers: HashMap<String, String>,
 ) -> Result<Arc<dyn ModelRuntime>, ConfigError> {
     let (credential, mut runtime_config) = match auth {
-        ProviderAuthConfig::Credential(credential_auth) if credential_auth.gitlab().is_some() => (
-            require_provider_auth_credential(
+        ProviderAuthConfig::Credential(credential_auth) if credential_auth.gitlab().is_some() => {
+            let runtime_config =
+                gitlab_credential_runtime_config(credential_auth, adapter_default_model);
+            let credential = require_provider_auth_credential(
                 provider_id,
                 "api_key",
                 auth,
                 AuthSecretSelector::AccessOrApiKey,
                 AuthRefreshStrategy::GitlabOAuth {
-                    instance_url: gitlab_credential_instance_url(credential_auth),
+                    instance_url: runtime_config.instance_url.clone(),
                 },
                 context.credentials,
                 context.config_path,
             )?
-            .credential,
-            gitlab_credential_runtime_config(credential_auth, adapter_default_model),
-        ),
+            .credential;
+            (credential, runtime_config)
+        }
         ProviderAuthConfig::Api(api) if api.gitlab().is_some() => {
             let gitlab = api.gitlab().expect("guard ensures gitlab api auth");
-            (
-                gitlab_auth_managed_credential(
-                    provider_id,
-                    auth,
-                    context.credentials,
-                    context.config_path,
-                )?
-                .credential,
-                gitlab_runtime_config(&gitlab, adapter_default_model),
-            )
+            let runtime_config = gitlab_runtime_config(&gitlab, adapter_default_model);
+            let credential = gitlab_auth_managed_credential(
+                provider_id,
+                auth,
+                context.credentials,
+                &runtime_config.instance_url,
+            )?
+            .credential;
+            (credential, runtime_config)
         }
         _ => {
             return Err(ConfigError::InvalidProviderConfig {
@@ -357,14 +357,10 @@ fn build_gitlab_routed_adapter(
     for (name, value) in extra_headers {
         utils::insert_header_case_insensitive(&mut runtime_config.ai_gateway_headers, name, value);
     }
-    let inner =
+    let provider =
         GitlabProvider::from_managed_token_with_config(context.client, credential, runtime_config)
             .map_err(config_adapter_error)?;
-    Ok(Arc::new(GitlabRoutedAdapter {
-        inner: Arc::new(inner),
-        backend,
-        default_model: ModelId::new(adapter_default_model),
-    }))
+    Ok(Arc::new(provider.with_backend(backend)))
 }
 
 pub(crate) fn build_adapter_provider(
@@ -382,11 +378,11 @@ pub(crate) fn build_adapter_provider(
     ) {
         let route = match &config.definition {
             ProviderAdapterDefinition::OpenAiResponses(adapter) => Some((
-                GitlabRoutedBackend::OpenAiResponses,
+                GitlabBackend::OpenAiResponses,
                 configured_http_adapter_headers(adapter),
             )),
             ProviderAdapterDefinition::OpenAiChatCompletions(adapter) => Some((
-                GitlabRoutedBackend::OpenAiChatCompletions,
+                GitlabBackend::OpenAiChatCompletions,
                 configured_http_adapter_headers(adapter),
             )),
             ProviderAdapterDefinition::Anthropic(adapter) => {
@@ -396,7 +392,7 @@ pub(crate) fn build_adapter_provider(
                         beta.clone()
                     });
                 }
-                Some((GitlabRoutedBackend::Anthropic, headers))
+                Some((GitlabBackend::Anthropic, headers))
             }
             _ => None,
         };
@@ -659,8 +655,13 @@ pub(crate) fn build_adapter_provider(
             let credential = match auth {
                 ProviderAuthConfig::Api(api) => {
                     if api.gitlab().is_some() {
-                        gitlab_auth_managed_credential(provider_id, auth, credentials, config_path)?
-                            .credential
+                        gitlab_auth_managed_credential(
+                            provider_id,
+                            auth,
+                            credentials,
+                            &endpoints.instance_url,
+                        )?
+                        .credential
                     } else {
                         required_api_auth_credential(provider_id, "api_key", api, credentials)?
                     }

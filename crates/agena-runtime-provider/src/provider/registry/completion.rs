@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use agena_provider::{
     CompletionFinishReason, CompletionToolCall, CompletionUsage, ProviderCompactionOutput,
-    ProviderErrorKind, ToolStreamAccumulator,
+    ProviderErrorKind, ToolStreamAccumulator, has_anthropic_compaction_checkpoint,
 };
 use agena_tool_api::normalize_tool_call_input;
 
@@ -880,12 +880,12 @@ impl ProviderRegistry {
         request.model = model.model_id.clone();
         apply_request_backfill(model, provider.as_ref(), &mut request);
         let key = Self::route_breaker_key(model, provider.as_ref(), Dependency::Generation)?;
-        let deadline = request_deadline();
+        let default_deadline = request_deadline();
         let mut repair_count = 0_usize;
         let mut discarded_usage = None;
         loop {
             let response = self
-                .call_with_retry(&key, "complete", deadline, || {
+                .call_with_retry(&key, "complete", default_deadline, || {
                     let request = request.clone();
                     let provider = &provider;
                     let adapter_id = key.adapter_id.as_ref();
@@ -1011,7 +1011,7 @@ impl ProviderRegistry {
         let model = model.clone();
         let key = Self::route_breaker_key(&model, provider.as_ref(), Dependency::Generation)?;
         let permit = BreakerPermit::acquire(&self.breaker, &key)?;
-        let deadline = request_deadline();
+        let deadline = self.configured_request_deadline(&key.provider_id, request_deadline());
         let retry_policy = self.retry_policy;
         let replay_policy = self.stream_replay_policy;
         let provider_resume_policy =
@@ -1110,7 +1110,7 @@ impl ProviderRegistry {
                         {
                             tool_error.get_or_insert(error);
                         }
-                        if let CompletionStreamEvent::Completed { finish_reason, usage, .. } = &mut event {
+                        if let CompletionStreamEvent::Completed { finish_reason, usage, provider_metadata, .. } = &mut event {
                             performance.finish(usage, Instant::now());
                             hydrate_usage_cost_from_provider_metadata(provider.as_ref(), &model, usage);
 
@@ -1142,7 +1142,8 @@ impl ProviderRegistry {
                             }
 
                             let empty = !content_this_attempt && prefix.matched_events == 0
-                                && !tool_buffer.iter().any(completion_stream_event_is_content);
+                                && !tool_buffer.iter().any(completion_stream_event_is_content)
+                                && !provider_metadata.as_ref().is_some_and(has_anthropic_compaction_checkpoint);
                             let resample = empty && matches!(finish_reason, None | Some(CompletionFinishReason::Stop))
                                 && !had_visible_output && permit.allows_retry() && retry_index < retry_policy.max_retries;
                             if resample {

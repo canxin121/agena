@@ -11,12 +11,14 @@ use agena_provider::{
 };
 
 use super::{
-    AuthData, CLINE_API_PROTOCOL_PATHS, ConfigEnvironment, ConfigError, GitlabRoutedBackend,
+    AuthData, CLINE_API_PROTOCOL_PATHS, ConfigEnvironment, ConfigError, GitlabBackend,
     HttpProviderAdapterConfig, ProviderApiAuthConfig, ProviderAuthConfig,
     parse_sap_ai_core_service_key,
 };
 
-use agena_runtime_provider::config_support::ProviderSecretCredentialStore;
+use agena_runtime_provider::config_support::{
+    GITLAB_DEFAULT_GATEWAY, GITLAB_DEFAULT_INSTANCE, GitlabEndpoints, ProviderSecretCredentialStore,
+};
 use agena_runtime_provider::provider::auth::AuthStore as _;
 
 #[derive(Clone, Copy)]
@@ -346,10 +348,7 @@ pub(crate) struct ResolvedManagedCredential {
 pub(crate) fn gitlab_direct_endpoints(
     auth: &ProviderAuthConfig,
     adapter: &agena_runtime_config::GitlabProviderOptions,
-) -> agena_runtime_provider::config_support::GitlabEndpoints {
-    use agena_runtime_provider::config_support::{
-        GITLAB_DEFAULT_GATEWAY, GITLAB_DEFAULT_INSTANCE, GitlabEndpoints,
-    };
+) -> GitlabEndpoints {
     let (instance, gateway) = match auth {
         ProviderAuthConfig::Api(api) => api
             .gitlab()
@@ -371,42 +370,22 @@ pub(crate) fn gitlab_direct_endpoints(
     }
 }
 
-pub(crate) fn gitlab_instance_url(
-    config: &agena_runtime_config::ProviderGitlabAuthConfig,
-) -> String {
-    config
-        .instance_url
-        .clone()
-        .unwrap_or_else(|| "https://gitlab.com".to_owned())
-}
-
-pub(crate) fn gitlab_ai_gateway_url(
-    config: &agena_runtime_config::ProviderGitlabAuthConfig,
-) -> String {
+fn gitlab_ai_gateway_url(config: &agena_runtime_config::ProviderGitlabAuthConfig) -> String {
     config
         .ai_gateway_url
         .clone()
-        .unwrap_or_else(|| "https://cloud.gitlab.com".to_owned())
+        .unwrap_or_else(|| GITLAB_DEFAULT_GATEWAY.to_owned())
 }
 
 pub(crate) fn gitlab_proxy_base_url(
     config: &agena_runtime_config::ProviderGitlabAuthConfig,
-    backend: GitlabRoutedBackend,
+    backend: GitlabBackend,
 ) -> Result<String, ConfigError> {
     gitlab_proxy_endpoint(&gitlab_ai_gateway_url(config), backend)
 }
 
-fn gitlab_proxy_endpoint(
-    gateway: &str,
-    backend: GitlabRoutedBackend,
-) -> Result<String, ConfigError> {
-    let path = match backend {
-        GitlabRoutedBackend::OpenAiResponses | GitlabRoutedBackend::OpenAiChatCompletions => {
-            "ai/v1/proxy/openai/v1"
-        }
-        GitlabRoutedBackend::Anthropic => "ai/v1/proxy/anthropic/v1",
-    };
-    utils::append_provider_url_path(gateway, path)
+fn gitlab_proxy_endpoint(gateway: &str, backend: GitlabBackend) -> Result<String, ConfigError> {
+    utils::append_provider_url_path(gateway, backend.proxy_path())
         .map_err(|error| ConfigError::Validation(error.to_string()))
 }
 
@@ -415,7 +394,10 @@ pub(crate) fn gitlab_runtime_config(
     default_model: &str,
 ) -> GitlabProviderConfig {
     GitlabProviderConfig {
-        instance_url: gitlab_instance_url(config),
+        instance_url: config
+            .instance_url
+            .clone()
+            .unwrap_or_else(|| GITLAB_DEFAULT_INSTANCE.to_owned()),
         ai_gateway_url: gitlab_ai_gateway_url(config),
         default_model: default_model.to_owned(),
         ai_gateway_headers: normalized_http_headers(&config.ai_gateway_headers),
@@ -431,7 +413,7 @@ pub(crate) fn gitlab_auth_managed_credential(
     provider_id: &str,
     auth: &ProviderAuthConfig,
     lookup: CredentialLookup<'_>,
-    _config_path: Option<&Path>,
+    instance_url: &str,
 ) -> Result<ResolvedManagedCredential, ConfigError> {
     let config = match auth {
         ProviderAuthConfig::Api(api) => api.gitlab(),
@@ -456,7 +438,7 @@ pub(crate) fn gitlab_auth_managed_credential(
             auth_data,
             AuthSecretSelector::AccessOrApiKey,
             AuthRefreshStrategy::GitlabOAuth {
-                instance_url: gitlab_instance_url(&config),
+                instance_url: instance_url.to_owned(),
             },
         );
     }
@@ -515,7 +497,7 @@ pub(crate) fn gitlab_auth_managed_credential(
             auth_data.clone(),
             AuthSecretSelector::AccessOrApiKey,
             AuthRefreshStrategy::GitlabOAuth {
-                instance_url: gitlab_instance_url(&config),
+                instance_url: instance_url.to_owned(),
             },
         );
         return Ok(ResolvedManagedCredential {
@@ -530,23 +512,16 @@ pub(crate) fn gitlab_auth_managed_credential(
     })
 }
 
-pub(crate) fn gitlab_credential_instance_url(config: &ProviderCredentialAuthConfig) -> String {
-    config
-        .gitlab()
-        .and_then(|gitlab| gitlab.instance_url.clone())
-        .unwrap_or_else(|| "https://gitlab.com".to_owned())
-}
-
-pub(crate) fn gitlab_credential_ai_gateway_url(config: &ProviderCredentialAuthConfig) -> String {
+fn gitlab_credential_ai_gateway_url(config: &ProviderCredentialAuthConfig) -> String {
     config
         .gitlab()
         .and_then(|gitlab| gitlab.ai_gateway_url.clone())
-        .unwrap_or_else(|| "https://cloud.gitlab.com".to_owned())
+        .unwrap_or_else(|| GITLAB_DEFAULT_GATEWAY.to_owned())
 }
 
 pub(crate) fn gitlab_credential_proxy_base_url(
     config: &ProviderCredentialAuthConfig,
-    backend: GitlabRoutedBackend,
+    backend: GitlabBackend,
 ) -> Result<String, ConfigError> {
     gitlab_proxy_endpoint(&gitlab_credential_ai_gateway_url(config), backend)
 }
@@ -559,7 +534,10 @@ pub(crate) fn gitlab_credential_runtime_config(
         .gitlab()
         .expect("gitlab credential runtime config requires gitlab credential auth");
     GitlabProviderConfig {
-        instance_url: gitlab_credential_instance_url(config),
+        instance_url: gitlab
+            .instance_url
+            .clone()
+            .unwrap_or_else(|| GITLAB_DEFAULT_INSTANCE.to_owned()),
         ai_gateway_url: gitlab_credential_ai_gateway_url(config),
         default_model: default_model.to_owned(),
         ai_gateway_headers: normalized_http_headers(&gitlab.ai_gateway_headers),

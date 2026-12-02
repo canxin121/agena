@@ -3,10 +3,18 @@ use super::{
     DashscopeReasoningProfile, ManagedCredential, ModelId, OpenAiChatCompletionResponse,
     OpenAiChatCompletionsAdapter, OpenAiChatCompletionsAdapterOptions, OpenAiProfile,
     OpenAiResponsesAdapter, OpenAiResponsesAdapterOptions, OpenAiResponsesBackend, OpenAiTransport,
-    OpenAiTransportOptions, ProviderError, normalize_domain, utils,
+    OpenAiTransportOptions, ProviderError, RequestHeaderContext, utils,
 };
 use crate::provider::chat_wire::ChatCompletionResponse;
 use agena_domain::{AGENA_CLIENT_NAME, AGENA_USER_AGENT};
+
+#[derive(Clone, Copy)]
+pub(super) enum OpenAiEndpoint<'a> {
+    Models(Option<&'a str>),
+    Responses,
+    Compact,
+    Chat,
+}
 
 impl From<OpenAiResponsesAdapterOptions> for OpenAiTransportOptions {
     fn from(options: OpenAiResponsesAdapterOptions) -> Self {
@@ -127,63 +135,62 @@ impl OpenAiTransport {
         transport
     }
 
-    pub(super) fn configured_public_copilot_base_url(&self) -> bool {
-        self.base_url.trim_end_matches('/') == DEFAULT_COPILOT_BASE_URL
+    fn uses_credential_routing(&self) -> bool {
+        matches!(self.backend, OpenAiResponsesBackend::ChatgptCodex)
+            || self.uses_enterprise_copilot_url()
     }
 
-    pub(super) fn resolved_base_url(&self) -> Result<String, ProviderError> {
-        if self.profile != OpenAiProfile::GithubCopilot
-            || !self.configured_public_copilot_base_url()
+    fn uses_enterprise_copilot_url(&self) -> bool {
+        self.profile == OpenAiProfile::GithubCopilot && self.base_url == DEFAULT_COPILOT_BASE_URL
+    }
+
+    fn resolved_base_url<'a>(
+        &'a self,
+        auth: Option<&AuthData>,
+    ) -> Result<std::borrow::Cow<'a, str>, ProviderError> {
+        let enterprise = auth
+            .and_then(AuthData::enterprise_url)
+            .map(str::trim)
+            .filter(|domain| !domain.is_empty());
+        if self.uses_enterprise_copilot_url()
+            && let Some(domain) = enterprise
         {
-            return Ok(self.base_url.clone());
-        }
-
-        let Some(auth_data) = self.auth_data.as_ref() else {
-            return Ok(self.base_url.clone());
-        };
-
-        let auth = auth_data.try_lock().map_err(|error| {
-            ProviderError::Internal(format!(
-                "cannot resolve GitHub Copilot base URL while authentication data is locked: {error}"
+            let domain = domain
+                .strip_prefix("https://")
+                .or_else(|| domain.strip_prefix("http://"))
+                .unwrap_or(domain);
+            let url = url::Url::parse(&format!(
+                "https://copilot-api.{}",
+                domain.trim_end_matches('/')
             ))
-        })?;
-        let Some(domain) = auth.enterprise_url().map(ToOwned::to_owned) else {
-            return Ok(self.base_url.clone());
-        };
-
-        Ok(format!("https://copilot-api.{}", normalize_domain(&domain)))
-    }
-
-    pub(super) fn prompt_cache_base_url(&self) -> String {
-        self.resolved_base_url().unwrap_or_else(|error| {
-            tracing::warn!(
-                diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
-                    "resolve OpenAI prompt-cache base URL",
-                    &error,
-                ),
-                "prompt-cache shape is using the configured OpenAI base URL"
-            );
-            self.base_url.clone()
-        })
-    }
-
-    pub(super) fn model_endpoint(&self) -> Result<String, ProviderError> {
-        if let Some(models_url) = &self.models_url {
-            return Ok(models_url.clone());
+            .ok()
+            .filter(|url| {
+                url.host().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.path() == "/"
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+            })
+            .ok_or_else(|| ProviderError::Config("invalid GitHub Copilot enterprise URL".into()))?;
+            return Ok(std::borrow::Cow::Owned(url.into()));
         }
-        Ok(format!(
-            "{}/models",
-            self.resolved_base_url()?.trim_end_matches('/')
-        ))
+        Ok(std::borrow::Cow::Borrowed(&self.base_url))
     }
 
-    pub(super) fn list_models_endpoint(&self) -> Result<String, ProviderError> {
-        let endpoint = self.model_endpoint()?;
+    fn list_models_endpoint(&self, base_url: &str) -> Result<String, ProviderError> {
+        let endpoint = match &self.models_url {
+            Some(endpoint) => endpoint.clone(),
+            None => utils::append_provider_url_path(base_url, "models")?,
+        };
+        let mut endpoint = url::Url::parse(&endpoint)
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https") && url.host().is_some())
+            .ok_or_else(|| ProviderError::Config("invalid model discovery endpoint".into()))?;
+        endpoint.set_fragment(None);
         if matches!(self.backend, OpenAiResponsesBackend::ChatgptCodex) {
-            // ChatGPT filters the catalog by minimal_client_version. Agena's own version
-            // would omit newer models, so request the full catalog with a fixed high version.
-            let mut endpoint = url::Url::parse(&endpoint)
-                .map_err(|_| ProviderError::Config("invalid model discovery endpoint".into()))?;
+            // ChatGPT filters the catalog by minimal_client_version. Agena's
+            // own version would omit newer models.
             let query = endpoint
                 .query_pairs()
                 .into_owned()
@@ -194,31 +201,163 @@ impl OpenAiTransport {
                 .clear()
                 .extend_pairs(query)
                 .append_pair("client_version", CHATGPT_CODEX_MODELS_CLIENT_VERSION);
-            Ok(endpoint.into())
-        } else {
-            Ok(endpoint)
+        }
+        Ok(endpoint.into())
+    }
+
+    pub(super) fn endpoint(
+        &self,
+        target: OpenAiEndpoint<'_>,
+        auth: Option<&AuthData>,
+    ) -> Result<String, ProviderError> {
+        let base_url = self.resolved_base_url(auth)?;
+        match target {
+            OpenAiEndpoint::Models(page) => {
+                let initial = self.list_models_endpoint(&base_url)?;
+                if let Some(page) = page {
+                    let initial = url::Url::parse(&initial).map_err(|_| {
+                        ProviderError::Config("invalid model discovery endpoint".into())
+                    })?;
+                    let page = url::Url::parse(page).map_err(|_| {
+                        ProviderError::Config("invalid model discovery continuation".into())
+                    })?;
+                    if !utils::same_provider_origin(&initial, &page)
+                        || initial.path() != page.path()
+                    {
+                        return Err(ProviderError::Config(
+                            "OpenAI model discovery endpoint changed during pagination".into(),
+                        ));
+                    }
+                    return Ok(page.into());
+                }
+                Ok(initial)
+            }
+            OpenAiEndpoint::Responses => utils::append_provider_url_path(&base_url, "responses"),
+            OpenAiEndpoint::Compact => {
+                utils::append_provider_url_path(&base_url, "responses/compact")
+            }
+            OpenAiEndpoint::Chat => utils::append_provider_url_path(&base_url, "chat/completions"),
         }
     }
 
-    pub(super) fn responses_endpoint(&self) -> Result<String, ProviderError> {
-        Ok(format!(
-            "{}/responses",
-            self.resolved_base_url()?.trim_end_matches('/')
-        ))
+    fn routed_secret<'a>(&self, auth: &'a AuthData) -> Option<&'a str> {
+        let AuthData::OAuth {
+            refresh, access, ..
+        } = auth
+        else {
+            return None;
+        };
+        Some(match self.profile {
+            OpenAiProfile::GithubCopilot if !refresh.trim().is_empty() => refresh.trim(),
+            OpenAiProfile::GithubCopilot => access.trim(),
+            OpenAiProfile::Standard => access,
+        })
     }
 
-    pub(super) fn responses_compact_endpoint(&self) -> Result<String, ProviderError> {
-        Ok(format!(
-            "{}/responses/compact",
-            self.resolved_base_url()?.trim_end_matches('/')
-        ))
+    pub(super) async fn send_openai_request(
+        &self,
+        adapter_kind: &'static str,
+        operation: &str,
+        target: OpenAiEndpoint<'_>,
+        body: Option<&utils::PreparedJsonBody>,
+        context: RequestHeaderContext<'_>,
+        stream: bool,
+    ) -> Result<(reqwest::Response, String), ProviderError> {
+        let protected_headers = [
+            self.auth_header.as_str(),
+            "chatgpt-account-id",
+            "x-openai-fedramp",
+        ];
+        let protected = if self.backend == OpenAiResponsesBackend::ChatgptCodex {
+            &protected_headers[..]
+        } else {
+            &protected_headers[..1]
+        };
+        let send = async |credential: &ManagedCredential,
+                          endpoint: &str,
+                          auth: Option<&AuthData>| {
+            utils::send_with_credential_refresh_protected(
+                self.id.as_str(),
+                credential,
+                protected,
+                |token| {
+                    let mut headers = self.auth_headers(context, auth, token);
+                    let (method, request) = if let Some(body) = body {
+                        utils::insert_header_case_insensitive(
+                            &mut headers,
+                            "content-type",
+                            "application/json",
+                        );
+                        ("POST", self.client.post(endpoint).body(body.bytes()))
+                    } else {
+                        ("GET", self.client.get(endpoint))
+                    };
+                    if stream {
+                        utils::insert_header_case_insensitive(
+                            &mut headers,
+                            "accept",
+                            "text/event-stream",
+                        );
+                    }
+                    utils::adapter_log_http_request_prepared_with_protected(
+                        &self.id,
+                        adapter_kind,
+                        operation,
+                        method,
+                        endpoint,
+                        &headers,
+                        body,
+                        protected,
+                    );
+                    utils::apply_resolved_request_headers(request, &headers.into_iter().collect())
+                },
+            )
+            .await
+        };
+
+        if self.uses_credential_routing()
+            && let Some(auth) = self.auth_data.as_ref()
+        {
+            // Managed resolution can refresh or reload the shared OAuth state.
+            // Copy routing and the token from the same lock acquisition, including on 401.
+            let mut token = self.api_key.resolve().await?;
+            for retry in [false, true] {
+                let snapshot = auth.lock().await.clone();
+                if let Some(routed_secret) = self.routed_secret(&snapshot) {
+                    if routed_secret.trim().is_empty() {
+                        return Err(ProviderError::Config(
+                            "OpenAI OAuth credential has no usable token".into(),
+                        ));
+                    }
+                    token = routed_secret.to_owned();
+                }
+                let endpoint = self.endpoint(target, Some(&snapshot))?;
+                // The shared sender handles protected-header hooks. Refresh the
+                // underlying credential here so each attempt can resolve its own route.
+                let attempt =
+                    ManagedCredential::static_value("OpenAI request credential", token.as_str());
+                let response = send(&attempt, &endpoint, Some(&snapshot)).await?;
+                if !retry
+                    && crate::provider::should_retry_credential(response.status())
+                    && let Some(replacement) = self.api_key.refresh_rejected(&token).await?
+                {
+                    token = replacement;
+                    continue;
+                }
+                return Ok((response, endpoint));
+            }
+        }
+
+        let endpoint = self.endpoint(target, None)?;
+        let response = send(&self.api_key, &endpoint, None).await?;
+        Ok((response, endpoint))
     }
 
-    pub(super) fn chat_endpoint(&self) -> Result<String, ProviderError> {
-        Ok(format!(
-            "{}/chat/completions",
-            self.resolved_base_url()?.trim_end_matches('/')
-        ))
+    fn canonical_provider_id(&self) -> String {
+        self.id
+            .split_once("::")
+            .map_or(self.id.as_str(), |(provider, _)| provider)
+            .to_ascii_lowercase()
     }
 
     pub(super) fn is_openai_compatible_family(&self) -> bool {
@@ -245,7 +384,7 @@ impl OpenAiTransport {
             "api.kilo.ai",
             "opencode.ai",
         ]) || matches!(
-            self.id.to_ascii_lowercase().as_str(),
+            self.canonical_provider_id().as_str(),
             "openrouter" | "zenmux" | "kilo" | "opencode"
         )
     }
@@ -254,7 +393,7 @@ impl OpenAiTransport {
     /// Responses-only `prompt_cache_key` request field.
     pub(super) fn is_xai_endpoint(&self) -> bool {
         self.matches_known_chat_extension_provider(&["api.x.ai"])
-            || matches!(self.id.to_ascii_lowercase().as_str(), "xai" | "grok")
+            || matches!(self.canonical_provider_id().as_str(), "xai" | "grok")
     }
 
     /// Some compatible servers reject the optional `stream_options` object.
@@ -272,7 +411,7 @@ impl OpenAiTransport {
             "opencode.ai",
             "dashscope.aliyuncs.com",
         ]) || matches!(
-            self.id.to_ascii_lowercase().as_str(),
+            self.canonical_provider_id().as_str(),
             "xai" | "grok" | "openrouter" | "zenmux" | "kilo" | "opencode" | "alibaba-cn"
         )
     }
@@ -293,12 +432,16 @@ impl OpenAiTransport {
             return enabled;
         }
         self.uses_chat_compatible_request_fields()
-            && matches!(self.id.as_str(), "openrouter" | "zenmux" | "kilo")
+            && matches!(
+                self.canonical_provider_id().as_str(),
+                "openrouter" | "zenmux" | "kilo"
+            )
     }
 
     pub(super) fn is_dashscope_compatible(&self) -> bool {
-        self.id.eq_ignore_ascii_case("alibaba-cn")
-            || self.id.to_ascii_lowercase().contains("dashscope")
+        let provider_id = self.canonical_provider_id();
+        provider_id == "alibaba-cn"
+            || provider_id.contains("dashscope")
             || url::Url::parse(self.base_url.as_str())
                 .ok()
                 .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
@@ -405,44 +548,6 @@ impl OpenAiTransport {
         }
     }
 
-    pub(super) fn chatgpt_account_id(&self) -> Option<String> {
-        self.auth_data
-            .as_ref()
-            .and_then(|auth| match auth.try_lock() {
-                Ok(auth) => Some(auth),
-                Err(error) => {
-                    tracing::warn!(
-                        operation = "read ChatGPT account id",
-                        error = %error,
-                        "ChatGPT account metadata is temporarily locked"
-                    );
-                    None
-                }
-            })
-            .as_deref()
-            .and_then(AuthData::account_id)
-            .map(ToOwned::to_owned)
-            .and_then(|value| utils::normalize_optional_text(Some(value)))
-    }
-
-    pub(super) fn chatgpt_account_is_fedramp(&self) -> bool {
-        self.auth_data
-            .as_ref()
-            .and_then(|auth| match auth.try_lock() {
-                Ok(auth) => Some(auth),
-                Err(error) => {
-                    tracing::warn!(
-                        operation = "read ChatGPT FedRAMP account flag",
-                        error = %error,
-                        "ChatGPT account metadata is temporarily locked"
-                    );
-                    None
-                }
-            })
-            .as_deref()
-            .is_some_and(AuthData::chatgpt_account_is_fedramp)
-    }
-
     pub(super) fn supports_encrypted_reasoning_include(&self) -> bool {
         matches!(self.backend, OpenAiResponsesBackend::ChatgptCodex)
             || (matches!(self.profile, OpenAiProfile::Standard)
@@ -465,6 +570,46 @@ impl OpenAiTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn copilot_endpoint_resolution_waits_for_credential_routing_data() {
+        let auth_data = std::sync::Arc::new(tokio::sync::Mutex::new(
+            serde_json::from_value(serde_json::json!({
+                "type": "oauth", "refresh": "fixture-token", "access": "unused-access",
+                "expires_at_ms": 0, "enterprise_url": "https://github.example.test/unexpected-path",
+            }))
+            .unwrap(),
+        ));
+        let adapter = OpenAiChatCompletionsAdapter::new_managed_with_options(
+            "fixture",
+            reqwest::Client::new(),
+            ManagedCredential::static_value("fixture", "fixture-token"),
+            DEFAULT_COPILOT_BASE_URL,
+            "gpt-5",
+            OpenAiChatCompletionsAdapterOptions {
+                profile: OpenAiProfile::GithubCopilot,
+                auth_data: Some(auth_data.clone()),
+                ..Default::default()
+            },
+        );
+        // An in-flight credential update makes request construction wait for
+        // that snapshot. An invalid route still fails before a network send.
+        let guard = auth_data.lock().await;
+        let send = adapter.send_openai_request(
+            super::super::CHAT_COMPLETIONS_ADAPTER_KIND,
+            "fixture",
+            OpenAiEndpoint::Chat,
+            None,
+            RequestHeaderContext::none(),
+            false,
+        );
+        tokio::pin!(send);
+        assert!(futures_util::poll!(&mut send).is_pending());
+        drop(guard);
+        let error = send.await.unwrap_err();
+        assert!(matches!(error, ProviderError::Config(message)
+            if message == "invalid GitHub Copilot enterprise URL"));
+    }
 
     #[test]
     fn codex_model_listing_sets_a_single_client_version() {
@@ -494,7 +639,9 @@ mod tests {
                 .into(),
             );
             assert_eq!(
-                transport.list_models_endpoint().unwrap(),
+                transport
+                    .endpoint(OpenAiEndpoint::Models(None), None)
+                    .unwrap(),
                 format!("{base}/models?{expected}")
             );
         }

@@ -99,8 +99,8 @@ pub use anthropic_thinking::{
     anthropic_model_supports_adaptive_thinking, anthropic_model_supports_effort,
     anthropic_model_supports_max_effort, anthropic_model_supports_xhigh_effort,
     anthropic_thinking_budget, anthropic_thinking_metadata, anthropic_thinking_parts,
-    anthropic_wire_tool_name, json_value_to_string, map_anthropic_usage,
-    merge_anthropic_cache_creation_usage, merge_anthropic_usage,
+    anthropic_wire_tool_name, has_anthropic_compaction_checkpoint, json_value_to_string,
+    map_anthropic_usage, merge_anthropic_cache_creation_usage, merge_anthropic_usage,
 };
 mod gemini_thinking;
 pub use gemini_thinking::{

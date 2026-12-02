@@ -1,31 +1,31 @@
-use agena_domain::*;
-use agena_provider::{
-    CompletionFinishReason, CompletionToolCall, CompletionUsage, GeminiCandidate, GeminiContent,
-    GeminiFunctionCall, GeminiFunctionDeclaration, GeminiGenerateRequest, GeminiGenerateResponse,
-    GeminiGenerationConfig, GeminiInstruction, GeminiLiveClientContent,
-    GeminiLiveConversationRequest, GeminiLiveServerContent, GeminiLiveServerMessage,
-    GeminiLiveSetup, GeminiModelListResponse, GeminiPart, GeminiStreamMode, ProviderNativeToolKind,
-    ProviderNativeToolRoute, ResponseFormat, gemini_thinking_config, gemini_usage_to_completion,
+use std::{
+    collections::{BTreeMap, HashMap},
+    pin::Pin,
 };
 
-use agena_domain::Role;
+use agena_domain::*;
+use agena_provider::{
+    CompletionFinishReason, CompletionRequest, CompletionStreamEvent, GeminiFunctionCall,
+    GeminiFunctionDeclaration, GeminiModelListResponse, GeminiStreamMode, ProviderHttpClientConfig,
+    ProviderNativeToolKind, ProviderNativeToolRoute,
+};
+use agena_runtime_contracts::part::AttachmentItem;
 use async_trait::async_trait;
 use futures_core::Stream;
 use futures_util::StreamExt;
-use std::collections::{HashMap, HashSet};
+use serde_json::Value;
 
 use crate::{
     ProviderError,
-    provider::{
-        CompletionResponse, ManagedCredential, ModelRuntime, should_retry_credential, sse, utils,
-        wire_message,
-    },
+    provider::{CompletionResponse, ManagedCredential, ModelRuntime, sse, utils, wire_message},
 };
-use agena_provider::CompletionRequest;
-use agena_provider::CompletionStreamEvent;
-use agena_runtime_contracts::part::AttachmentItem;
 
 mod gemini_adapter;
+mod generate_response;
+pub(super) mod protocol;
+
+use generate_response::{GenerateProjection, GenerateResponse, OutputPart};
+use protocol::GoogleHttpRequest;
 
 const PROVIDER_ID: &str = "google";
 const ADAPTER_KIND: &str = "gemini";
@@ -42,10 +42,11 @@ pub struct GeminiAdapter {
     extra_headers: HashMap<String, String>,
     stream_mode: GeminiStreamMode,
     realtime_ws_url: Option<String>,
+    live_timeouts: ProviderHttpClientConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum GeminiAuthMode {
+pub(super) enum GeminiAuthMode {
     QueryParameter {
         name: String,
     },
@@ -97,8 +98,7 @@ impl ModelRuntime for GeminiAdapter {
         _model: &ModelId,
         attachments: &[agena_domain::AttachmentItem],
     ) -> Result<(), ProviderError> {
-        use agena_runtime_provider::provider::media_input::{self, MediaProtocol};
-        media_input::validate(MediaProtocol::Gemini, attachments)
+        Self::validate_attachments(attachments)
     }
 
     fn validate_provider_native_tools_request(
@@ -106,7 +106,8 @@ impl ModelRuntime for GeminiAdapter {
         _adapter_id: Option<&agena_domain::AdapterId>,
         request: &CompletionRequest,
     ) -> Result<(), ProviderError> {
-        build_gemini_tools(request).map(|_| ())
+        self.validate_live_tools(request)?;
+        validate_gemini_tools(request)
     }
 
     fn prompt_cache_shape(&self, _model: &ModelId) -> Option<agena_provider::PromptCacheShape> {
@@ -144,67 +145,57 @@ impl ModelRuntime for GeminiAdapter {
     }
 
     async fn list_models(&self) -> Result<Vec<Model>, ProviderError> {
-        let mut endpoint = self.list_models_endpoint();
-        let mut pagination = crate::provider::model_pagination::ModelPagination::new(&endpoint)?;
+        let mut endpoint = self.list_models_endpoint()?;
+        let mut pagination = super::model_pagination::ModelPagination::new(&endpoint)?;
+        let headers = utils::configured_request_headers(&self.extra_headers);
+        let method = match self.stream_mode {
+            GeminiStreamMode::Sse => "generateContent",
+            GeminiStreamMode::RealtimeWebSocket => "bidiGenerateContent",
+        };
         let mut models = Vec::new();
         loop {
-            let response = self
-                .send_request(|api_key| {
-                    let endpoint = self.endpoint_with_auth(endpoint.clone(), api_key);
-                    let mut headers = utils::configured_request_headers(&self.extra_headers);
-                    if let GeminiAuthMode::Header { name, scheme } = &self.auth_mode {
-                        headers.insert(
-                            name.clone(),
-                            utils::auth_header_value(scheme.as_deref(), api_key),
-                        );
-                    }
-                    utils::adapter_log_http_request_prepared(
-                        PROVIDER_ID,
-                        ADAPTER_KIND,
-                        "list_models",
-                        "GET",
-                        endpoint.as_str(),
-                        headers.iter().map(|(k, v)| (k.as_str(), v.as_str())),
-                        None,
-                    );
-                    utils::apply_resolved_request_headers(self.client.get(endpoint), &headers)
-                })
-                .await?;
-
-            let page: serde_json::Value = utils::parse_json_response_logged(
+            let response = GoogleHttpRequest {
+                provider: PROVIDER_ID,
+                adapter: ADAPTER_KIND,
+                operation: "list_models",
+                model: self.default_model.as_ref(),
+                endpoint: &endpoint,
+                headers: &headers,
+                body: None,
+                sse: false,
+            }
+            .send(&self.client, &self.api_key, &self.auth_mode)
+            .await?;
+            let mut page: Value = utils::parse_json_response_logged(
                 PROVIDER_ID,
                 ADAPTER_KIND,
                 "list_models",
                 response,
             )
             .await?;
-            let next = pagination.next(&page)?;
-            let payload: GeminiModelListResponse = serde_json::from_value(page)
-                .map_err(|_| ProviderError::Provider("invalid model list response".into()))?;
-            models.extend(
-                payload
-                    .models
-                    .into_iter()
-                    .map(|m| {
-                        let metadata = m.metadata();
-                        let id = m.name.trim_start_matches("models/").to_owned();
-                        let model_id = ModelId::new(id);
-                        let capabilities = self.model_capabilities(&model_id);
-                        Model {
-                            provider_id: ProviderId::new(PROVIDER_ID),
-                            adapter_id: None,
-                            id: model_id,
-                            catalog_model_id: None,
-                            display_name: m.display_name,
-                            native_compaction: true,
-                            capabilities,
-                            metadata,
-                            thinking_modes: Vec::new(),
-                            speed_modes: std::collections::BTreeMap::new(),
-                        }
-                    })
-                    .collect::<Vec<_>>(),
-            );
+            let next = pagination.next_page(&mut page)?;
+            let payload: GeminiModelListResponse =
+                utils::parse_json_value(PROVIDER_ID, "model list response", page)?;
+            models.extend(payload.models.into_iter().filter_map(|model| {
+                if !protocol::supports_model_method(&model, &[method]) {
+                    return None;
+                }
+                let metadata = model.metadata();
+                let id = ModelId::new(model.name.trim_start_matches("models/"));
+                let capabilities = self.model_capabilities(&id);
+                Some(Model {
+                    provider_id: ProviderId::new(PROVIDER_ID),
+                    adapter_id: None,
+                    id,
+                    catalog_model_id: None,
+                    display_name: model.display_name,
+                    native_compaction: true,
+                    capabilities,
+                    metadata,
+                    thinking_modes: Vec::new(),
+                    speed_modes: BTreeMap::new(),
+                })
+            }));
             let Some(next) = next else { break };
             endpoint = next;
         }
@@ -216,88 +207,65 @@ impl ModelRuntime for GeminiAdapter {
         &self,
         request: CompletionRequest,
     ) -> Result<CompletionResponse, ProviderError> {
-        let adapter = self.clone();
-        let (model, stream_fallback_request, body_json, request_headers) =
-            utils::prepare_request_with(move || {
-                let model = request.model.clone();
-                let stream_fallback_request = request.clone();
-                let body = adapter.generate_request(&request)?;
-                let body_json =
-                    utils::prepare_request_body_sync(&body, &request.request_override.body_patch)?;
-                let request_headers = adapter.completion_request_headers(&request);
-                Ok((model, stream_fallback_request, body_json, request_headers))
-            })
-            .await?;
+        let model = request.model.clone();
+        if self.uses_live(&request) {
+            let stream = self
+                .complete_stream_with_realtime_ws(request, model.clone())
+                .await?;
+            return utils::aggregate_stream(PROVIDER_ID, model, stream).await;
+        }
 
+        let (body, headers) = self.prepare_generate_request(request).await?;
         let response = self
-            .send_request(|api_key| {
-                let endpoint =
-                    self.endpoint_with_auth(self.generate_endpoint(model.as_ref()), api_key);
-                let mut headers = utils::configured_request_headers(&request_headers);
-                if let GeminiAuthMode::Header { name, scheme } = &self.auth_mode {
-                    headers.insert(
-                        name.clone(),
-                        utils::auth_header_value(scheme.as_deref(), api_key),
-                    );
-                }
-                headers.insert(
-                    reqwest::header::CONTENT_TYPE.as_str().to_owned(),
-                    "application/json".to_owned(),
-                );
-                utils::adapter_log_http_request_prepared(
-                    PROVIDER_ID,
-                    ADAPTER_KIND,
-                    "complete.generate_content",
-                    "POST",
-                    endpoint.as_str(),
-                    headers.iter().map(|(k, v)| (k.as_str(), v.as_str())),
-                    Some(&body_json),
-                );
-                utils::apply_resolved_request_headers(self.client.post(endpoint), &headers)
-                    .body(body_json.bytes())
-            })
+            .send_generate_request(&model, &body, &headers, false)
             .await?;
-
-        let payload: GeminiGenerateResponse = utils::parse_json_response_logged(
+        let response: GenerateResponse = utils::parse_json_response_logged(
             PROVIDER_ID,
             ADAPTER_KIND,
             "complete.generate_content",
             response,
         )
         .await?;
-        let candidate = payload.candidates.first();
-        let text = candidate.map(gemini_candidate_text).unwrap_or_default();
-        let reasoning_text = candidate.and_then(gemini_candidate_reasoning_text);
-        let tool_calls = candidate
-            .map(gemini_candidate_function_calls)
-            .transpose()?
-            .unwrap_or_default();
+
+        let mut projection = GenerateProjection::default();
+        let mut text = String::new();
+        let mut reasoning = String::new();
+        let mut tool_calls = Vec::new();
+        for part in projection.project(response, model.as_ref())? {
+            match part {
+                OutputPart::Text(delta) => text.push_str(&delta),
+                OutputPart::Thought(delta) => reasoning.push_str(&delta),
+                OutputPart::Call(call) => tool_calls.push(call),
+            }
+        }
+        if !projection.blocked
+            && matches!(
+                projection.finish_reason,
+                None | Some(CompletionFinishReason::Stop)
+            )
+            && text.is_empty()
+            && reasoning.is_empty()
+            && tool_calls.is_empty()
+        {
+            let stream = self
+                .stream_generate_request(model.clone(), &body, &headers)
+                .await?;
+            return utils::aggregate_stream(PROVIDER_ID, model, stream).await;
+        }
         let finish_reason = CompletionFinishReason::normalize_with_tool_calls(
-            CompletionFinishReason::from_provider(
-                candidate.and_then(|c| c.finish_reason.as_deref()),
-            ),
+            projection.finish_reason,
             !tool_calls.is_empty(),
         );
-        let usage = payload.usage_metadata.map(gemini_usage_to_completion);
-
-        if text.is_empty() && tool_calls.is_empty() && reasoning_text.is_none() {
-            return self
-                .complete_by_aggregating_stream(stream_fallback_request)
-                .await;
-        }
-
+        let (usage, provider_metadata) = projection.output.finish()?;
         Ok(CompletionResponse {
             provider_id: ProviderId::new(PROVIDER_ID),
             model,
             text,
-            reasoning_text,
+            reasoning_text: (!reasoning.is_empty()).then_some(reasoning),
             finish_reason,
             tool_calls,
             usage,
-            provider_metadata: payload
-                .candidates
-                .first()
-                .and_then(gemini_candidate_provider_metadata),
+            provider_metadata,
         })
     }
 
@@ -305,201 +273,97 @@ impl ModelRuntime for GeminiAdapter {
     async fn complete_stream(
         &self,
         request: CompletionRequest,
-    ) -> Result<
-        std::pin::Pin<Box<dyn Stream<Item = Result<CompletionStreamEvent, ProviderError>> + Send>>,
-        ProviderError,
-    > {
+    ) -> Result<GeminiCompletionStream, ProviderError> {
         let model = request.model.clone();
-
-        if matches!(self.stream_mode, GeminiStreamMode::RealtimeWebSocket)
-            && !Self::request_contains_tool_results(&request)
-        {
-            return self
-                .complete_stream_with_realtime_ws(request, model.clone())
-                .await;
+        if self.uses_live(&request) {
+            return self.complete_stream_with_realtime_ws(request, model).await;
         }
+        let (body, headers) = self.prepare_generate_request(request).await?;
+        self.stream_generate_request(model, &body, &headers).await
+    }
+}
 
-        let adapter = self.clone();
-        let (body_json, request_headers) = utils::prepare_request_with(move || {
-            let body = adapter.generate_request(&request)?;
-            let body_json =
-                utils::prepare_request_body_sync(&body, &request.request_override.body_patch)?;
-            let request_headers = adapter.completion_request_headers(&request);
-            Ok((body_json, request_headers))
-        })
-        .await?;
+type GeminiCompletionStream =
+    Pin<Box<dyn Stream<Item = Result<CompletionStreamEvent, ProviderError>> + Send>>;
 
+impl GeminiAdapter {
+    async fn send_generate_request(
+        &self,
+        model: &ModelId,
+        body: &utils::PreparedJsonBody,
+        headers: &BTreeMap<String, String>,
+        sse: bool,
+    ) -> Result<reqwest::Response, ProviderError> {
+        let endpoint = self.generate_endpoint(model.as_ref(), sse)?;
+        GoogleHttpRequest {
+            provider: PROVIDER_ID,
+            adapter: ADAPTER_KIND,
+            operation: if sse {
+                "complete_stream.generate_content"
+            } else {
+                "complete.generate_content"
+            },
+            model: model.as_ref(),
+            endpoint: &endpoint,
+            headers,
+            body: Some(body),
+            sse,
+        }
+        .send(&self.client, &self.api_key, &self.auth_mode)
+        .await
+    }
+
+    async fn stream_generate_request(
+        &self,
+        model: ModelId,
+        body: &utils::PreparedJsonBody,
+        headers: &BTreeMap<String, String>,
+    ) -> Result<GeminiCompletionStream, ProviderError> {
         let response = self
-            .send_request(|api_key| {
-                let endpoint =
-                    self.endpoint_with_auth(self.stream_generate_endpoint(model.as_ref()), api_key);
-                let mut headers = utils::configured_request_headers(&request_headers);
-                if let GeminiAuthMode::Header { name, scheme } = &self.auth_mode {
-                    headers.insert(
-                        name.clone(),
-                        utils::auth_header_value(scheme.as_deref(), api_key),
-                    );
-                }
-                headers.insert(
-                    reqwest::header::CONTENT_TYPE.as_str().to_owned(),
-                    "application/json".to_owned(),
-                );
-                utils::adapter_log_http_request_prepared(
-                    PROVIDER_ID,
-                    ADAPTER_KIND,
-                    "complete_stream.generate_content",
-                    "POST",
-                    endpoint.as_str(),
-                    headers.iter().map(|(k, v)| (k.as_str(), v.as_str())),
-                    Some(&body_json),
-                );
-                utils::apply_resolved_request_headers(self.client.post(endpoint), &headers)
-                    .body(body_json.bytes())
-            })
+            .send_generate_request(&model, body, headers, true)
             .await?;
-
-        if !response.status().is_success() {
-            return Err(utils::http_status_error_from_response_logged(
-                PROVIDER_ID,
-                ADAPTER_KIND,
-                "complete_stream.generate_content",
-                response,
-            )
-            .await);
-        }
-
+        const OPERATION: &str = "complete_stream.generate_content";
         utils::adapter_log_http_response_open(
             PROVIDER_ID,
             ADAPTER_KIND,
-            "complete_stream.generate_content",
+            OPERATION,
             response.status(),
             response.headers(),
         );
-        let mut events = sse::json_events(response);
-        let provider_id = ProviderId::new(PROVIDER_ID);
-        let model_name = model;
-
-        let stream = async_stream::try_stream! {
-            let mut emitted_tool_calls = HashSet::new();
-            let mut next_tool_call_index = 0usize;
-            let mut saw_content = false;
-            let mut fallback_usage: Option<CompletionUsage> = None;
-            let mut fallback_provider_metadata: Option<serde_json::Value> = None;
-            let mut completed_emitted = false;
-            let mut tool_call_seen = false;
-
-            while let Some(event) = events.next().await {
-                let event =
-                    event.map_err(|err| utils::json_stream_error(PROVIDER_ID, err))?;
-                utils::adapter_log_stream_event(
-                    provider_id.as_ref(),
-                    ADAPTER_KIND,
-                    "complete_stream.generate_content",
-                    &event,
-                );
-
-                let mut chunk: GeminiGenerateResponse =
-                    utils::parse_json_value(provider_id.as_ref(), "stream chunk", event)?;
-                ensure_gemini_stream_function_call_ids(
-                    &mut chunk,
-                    &mut next_tool_call_index,
-                );
-                if let Some(usage) = chunk
-                    .usage_metadata
-                    .as_ref()
-                    .cloned()
-                    .map(gemini_usage_to_completion)
-                {
-                    fallback_usage = Some(usage);
-                }
-                if let Some(metadata) = chunk
-                    .candidates
-                    .first()
-                    .and_then(gemini_candidate_provider_metadata)
-                {
-                    fallback_provider_metadata = merge_gemini_provider_metadata(
-                        fallback_provider_metadata.take(),
-                        Some(metadata),
-                    );
-                }
-                let mut done = false;
-
-                for stream_event in GeminiStreamEvent::from_chunk(
-                    chunk,
-                    &mut emitted_tool_calls,
-                )? {
-                    match stream_event {
-                        GeminiStreamEvent::TextDelta(delta) => {
-                            saw_content = true;
-                            yield CompletionStreamEvent::TextDelta {
-                                provider_id: provider_id.clone(),
-                                model: model_name.clone(),
-                                delta,
-                            };
-                        }
-                        GeminiStreamEvent::ThinkingDelta(delta) => {
-                            saw_content = true;
-                            yield CompletionStreamEvent::ThinkingDelta {
-                                provider_id: provider_id.clone(),
-                                model: model_name.clone(),
-                                delta,
-                            };
-                        }
-                        GeminiStreamEvent::ToolCall(call) => {
-                            saw_content = true;
-                            tool_call_seen = true;
-                            let CompletionToolCall::Function {
-                                id, name, arguments_json,
-                            } = call;
-                            yield CompletionStreamEvent::ToolCallDelta {
-                                provider_id: provider_id.clone(),
-                                model: model_name.clone(),
-                                stream_key: id.clone(),
-                                id: Some(id),
-                                name: Some(name),
-                                arguments_delta: arguments_json,
-                            };
-                        }
-                        GeminiStreamEvent::Completed {
-                            finish_reason,
-                            usage,
-                            provider_metadata,
-                        } => {
-                            completed_emitted = true;
-                            let resolved_finish_reason = CompletionFinishReason::normalize_with_tool_calls(
-                                CompletionFinishReason::from_provider(Some(finish_reason.as_str())),
-                                tool_call_seen,
-                            );
-                            yield CompletionStreamEvent::Completed {
-                                provider_id: provider_id.clone(),
-                                model: model_name.clone(),
-                                finish_reason: resolved_finish_reason,
-                                usage: usage.or_else(|| fallback_usage.clone()),
-                                provider_metadata: merge_gemini_provider_metadata(
-                                    fallback_provider_metadata.clone(),
-                                    provider_metadata,
-                                ),
-                                end_turn: None,
-                            };
-                            done = true;
-                            break;
-                        }
-                    }
-                }
-
-                if done {
-                    break;
+        let mut events = sse::typed_json_events::<GenerateResponse>(
+            response,
+            Some(sse::StreamTrace {
+                provider_id: PROVIDER_ID.to_owned(),
+                adapter_kind: ADAPTER_KIND.to_owned(),
+                operation: OPERATION.to_owned(),
+            }),
+        );
+        Ok(Box::pin(async_stream::try_stream! {
+            let provider_id = ProviderId::new(PROVIDER_ID);
+            let mut projection = GenerateProjection::default();
+            while let Some(frame) = events.next().await {
+                let frame = frame.map_err(|error| utils::json_stream_error(PROVIDER_ID, error))?;
+                let sse::JsonEventPayload::Event(response) = frame.data else { break };
+                for part in projection.project(response, model.as_ref())? {
+                    yield part.stream_event(&provider_id, &model);
                 }
             }
-
-            if !completed_emitted {
-                Err::<(), ProviderError>(ProviderError::Provider(format!(
-                    "Gemini stream ended before a candidate finishReason (received_content={saw_content}); partial output is not a completed reply"
-                )))?;
-            }
-        };
-
-        Ok(Box::pin(stream))
+            utils::require_terminal_stream_event(
+                PROVIDER_ID, "Gemini generateContent", projection.finish_reason.is_some(),
+            )?;
+            let finish_reason = CompletionFinishReason::normalize_with_tool_calls(
+                projection.finish_reason, projection.output.saw_tool_calls(),
+            );
+            let (usage, provider_metadata) = projection.output.finish()?;
+            yield CompletionStreamEvent::Completed {
+                provider_id,
+                model,
+                finish_reason,
+                usage,
+                provider_metadata,
+                end_turn: None,
+            };
+        }))
     }
 }
 
@@ -508,93 +372,8 @@ fn gemini_tool_response_name(tool_name: &str) -> String {
     if trimmed.is_empty() {
         "tool_result".to_owned()
     } else {
-        gemini_wire_tool_name(trimmed)
+        trimmed.to_owned()
     }
-}
-
-fn gemini_wire_tool_name(tool_name: &str) -> String {
-    tool_name.to_owned()
-}
-
-fn gemini_candidate_text(candidate: &GeminiCandidate) -> String {
-    candidate
-        .content
-        .as_ref()
-        .map(gemini_text_from_content)
-        .unwrap_or_default()
-}
-
-fn gemini_candidate_reasoning_text(candidate: &GeminiCandidate) -> Option<String> {
-    candidate
-        .content
-        .as_ref()
-        .and_then(gemini_reasoning_text_from_content)
-}
-
-fn gemini_candidate_function_calls(
-    candidate: &GeminiCandidate,
-) -> Result<Vec<CompletionToolCall>, ProviderError> {
-    candidate
-        .content
-        .as_ref()
-        .map(gemini_function_calls_from_content)
-        .unwrap_or_else(|| Ok(Vec::new()))
-}
-
-fn gemini_candidate_provider_metadata(candidate: &GeminiCandidate) -> Option<serde_json::Value> {
-    let mut map = serde_json::Map::new();
-    if let Some(s) = candidate.safety_ratings.clone() {
-        map.insert("safety_ratings".to_owned(), s);
-    }
-    if let Some(g) = candidate.grounding_metadata.clone() {
-        map.insert("grounding_metadata".to_owned(), g);
-    }
-    if let Some(content) = candidate.content.as_ref()
-        && let Some(signatures) = gemini_thought_signatures_from_content(content)
-    {
-        map.insert("gemini_thought_signatures".to_owned(), signatures);
-    }
-    (!map.is_empty()).then_some(serde_json::Value::Object(map))
-}
-
-fn gemini_text_from_content(content: &GeminiContent) -> String {
-    content
-        .parts
-        .iter()
-        .filter(|part| !part.thought.unwrap_or(false))
-        .filter_map(|part| part.text.clone())
-        .collect::<Vec<_>>()
-        .join("")
-}
-
-fn gemini_reasoning_text_from_content(content: &GeminiContent) -> Option<String> {
-    let text = content
-        .parts
-        .iter()
-        .filter(|part| part.thought.unwrap_or(false))
-        .filter_map(|part| part.text.clone())
-        .collect::<Vec<_>>()
-        .join("");
-    (!text.is_empty()).then_some(text)
-}
-
-fn gemini_function_calls_from_content(
-    content: &GeminiContent,
-) -> Result<Vec<CompletionToolCall>, ProviderError> {
-    let mut calls = Vec::new();
-    for (idx, part) in content.parts.iter().enumerate() {
-        let Some(call) = part.function_call.as_ref() else {
-            continue;
-        };
-        let arguments_json = gemini_tool_call_arguments_json(call, "generateContent")?;
-        calls.push(CompletionToolCall::Function {
-            id: utils::normalize_optional_text(call.id.clone())
-                .unwrap_or_else(|| format!("{}-{idx}", call.name.trim())),
-            name: call.name.clone(),
-            arguments_json,
-        });
-    }
-    Ok(calls)
 }
 
 fn gemini_tool_call_arguments_json(
@@ -686,343 +465,121 @@ fn parse_json_or_string_object(raw: &str) -> serde_json::Value {
     }
 }
 
-fn merge_gemini_tool_provider_options(
-    map: &mut serde_json::Map<String, serde_json::Value>,
-    extra: Option<&serde_json::Value>,
-    tool_label: &str,
-) -> Result<(), ProviderError> {
-    let Some(extra) = extra else {
-        return Ok(());
-    };
-    let extra = extra.as_object().ok_or_else(|| {
-        ProviderError::Config(format!(
-            "gemini provider-native tool `{tool_label}` provider_options must be a JSON object"
-        ))
-    })?;
-    for (key, value) in extra {
-        map.insert(key.clone(), value.clone());
+fn gemini_hosted_tool(
+    request: &CompletionRequest,
+    tool: ProviderNativeToolKind,
+    route: ProviderNativeToolRoute,
+) -> Result<
+    (
+        &'static str,
+        Option<u32>,
+        Option<&serde_json::Map<String, Value>>,
+    ),
+    ProviderError,
+> {
+    if route != ProviderNativeToolRoute::ProviderHosted {
+        return Err(ProviderError::Config(format!(
+            "gemini provider-native tool `{}` only supports `provider_hosted` routes in the current runtime",
+            tool.config_key()
+        )));
     }
-    Ok(())
+    let hosted = &request.provider_native_tools.hosted;
+    let (key, max_urls, options) = match tool {
+        ProviderNativeToolKind::WebSearch => {
+            let config = &hosted.web_search;
+            if !config.allowed_domains.is_empty()
+                || !config.blocked_domains.is_empty()
+                || config.freshness.is_some()
+                || !config.user_location.is_empty()
+                || config.max_results.is_some()
+                || config.search_context_size.is_some()
+            {
+                return Err(ProviderError::Config(
+                    "gemini provider-native tool `web_search` currently only supports `provider_options`; other hosted web_search fields are not implemented for Gemini".to_owned(),
+                ));
+            }
+            ("googleSearch", None, config.provider_options.as_ref())
+        }
+        ProviderNativeToolKind::UrlContext => (
+            "urlContext",
+            hosted.url_context.max_urls,
+            hosted.url_context.provider_options.as_ref(),
+        ),
+        ProviderNativeToolKind::CodeExecution => {
+            let config = &hosted.code_execution;
+            if !config.container.is_empty() {
+                return Err(ProviderError::Config(
+                    "gemini provider-native tool `code_execution` does not support `hosted.code_execution.container`; use `provider_options` for Gemini-specific overrides instead".to_owned(),
+                ));
+            }
+            ("codeExecution", None, config.provider_options.as_ref())
+        }
+        other => {
+            return Err(ProviderError::Config(format!(
+                "gemini provider-native tool `{}` is not supported by the current runtime",
+                other.config_key()
+            )));
+        }
+    };
+    let options = options
+        .map(|options| {
+            options.as_object().ok_or_else(|| {
+                ProviderError::Config(format!(
+                    "gemini provider-native tool `{}` provider_options must be a JSON object",
+                    tool.config_key(),
+                ))
+            })
+        })
+        .transpose()?;
+    Ok((key, max_urls, options))
 }
 
-fn build_gemini_tools(
-    request: &CompletionRequest,
-) -> Result<Option<Vec<serde_json::Value>>, ProviderError> {
-    let provider_native_tool_bindings = request.provider_native_tools.bindings();
-    if provider_native_tool_bindings.is_empty() && request.tool_api_functions.is_empty() {
-        return Ok(None);
-    }
-    if !provider_native_tool_bindings.is_empty() && !request.tool_api_functions.is_empty() {
+fn validate_gemini_tools(request: &CompletionRequest) -> Result<(), ProviderError> {
+    let bindings = request.provider_native_tools.bindings();
+    if !bindings.is_empty() && !request.tool_api_functions.is_empty() {
         return Err(ProviderError::Config(
             "Gemini provider-hosted tools cannot be combined with function tools in the current API; remove plugin tools or disable provider-hosted tools for this model".to_owned(),
         ));
     }
+    for binding in bindings {
+        gemini_hosted_tool(request, binding.tool, binding.route)?;
+    }
+    Ok(())
+}
 
-    let mut tools = Vec::new();
+fn build_gemini_tools(request: &CompletionRequest) -> Result<Option<Vec<Value>>, ProviderError> {
+    validate_gemini_tools(request)?;
     if !request.tool_api_functions.is_empty() {
-        let function_declarations = request
+        let declarations = request
             .tool_api_functions
             .iter()
             .cloned()
-            .map(|tool| {
-                Ok(GeminiFunctionDeclaration {
-                    name: gemini_wire_tool_name(tool.name.as_str()),
-                    description: tool.description,
-                    parameters_json_schema: Some(tool.input_schema),
-                })
+            .map(|tool| GeminiFunctionDeclaration {
+                name: tool.name,
+                description: tool.description,
+                parameters_json_schema: Some(tool.input_schema),
             })
-            .collect::<Result<Vec<_>, ProviderError>>()?;
-        let mut map = serde_json::Map::new();
-        map.insert(
-            "functionDeclarations".to_owned(),
-            serde_json::to_value(function_declarations)
-                .expect("gemini function declarations should serialize"),
+            .collect::<Vec<_>>();
+        return Ok(Some(vec![
+            serde_json::json!({ "functionDeclarations": declarations }),
+        ]));
+    }
+
+    let mut tools = Vec::new();
+    for binding in request.provider_native_tools.bindings() {
+        let (key, max_urls, options) = gemini_hosted_tool(request, binding.tool, binding.route)?;
+        let inner = max_urls.map_or_else(
+            || serde_json::json!({}),
+            |max| serde_json::json!({ "maxUrls": max }),
         );
-        tools.push(serde_json::Value::Object(map));
-    }
-
-    for binding in provider_native_tool_bindings {
-        if binding.route != ProviderNativeToolRoute::ProviderHosted {
-            return Err(ProviderError::Config(format!(
-                "gemini provider-native tool `{}` only supports `provider_hosted` routes in the current runtime",
-                binding.tool.config_key()
-            )));
+        let mut tool = serde_json::Map::from_iter([(key.to_owned(), inner)]);
+        if let Some(options) = options {
+            tool.extend(options.clone());
         }
-        match binding.tool {
-            ProviderNativeToolKind::WebSearch => {
-                let config = &request.provider_native_tools.hosted.web_search;
-                if !config.allowed_domains.is_empty()
-                    || !config.blocked_domains.is_empty()
-                    || config.freshness.is_some()
-                    || !config.user_location.is_empty()
-                    || config.max_results.is_some()
-                    || config.search_context_size.is_some()
-                {
-                    return Err(ProviderError::Config(
-                        "gemini provider-native tool `web_search` currently only supports `provider_options`; other hosted web_search fields are not implemented for Gemini".to_owned(),
-                    ));
-                }
-                let mut map = serde_json::Map::new();
-                map.insert(
-                    "googleSearch".to_owned(),
-                    serde_json::Value::Object(Default::default()),
-                );
-                merge_gemini_tool_provider_options(
-                    &mut map,
-                    config.provider_options.as_ref(),
-                    "web_search",
-                )?;
-                tools.push(serde_json::Value::Object(map));
-            }
-            ProviderNativeToolKind::UrlContext => {
-                let config = &request.provider_native_tools.hosted.url_context;
-                let mut inner = serde_json::Map::new();
-                if let Some(max_urls) = config.max_urls {
-                    inner.insert(
-                        "maxUrls".to_owned(),
-                        serde_json::Value::Number(max_urls.into()),
-                    );
-                }
-                let mut map = serde_json::Map::new();
-                map.insert("urlContext".to_owned(), serde_json::Value::Object(inner));
-                merge_gemini_tool_provider_options(
-                    &mut map,
-                    config.provider_options.as_ref(),
-                    "url_context",
-                )?;
-                tools.push(serde_json::Value::Object(map));
-            }
-            ProviderNativeToolKind::CodeExecution => {
-                let config = &request.provider_native_tools.hosted.code_execution;
-                if !config.container.is_empty() {
-                    return Err(ProviderError::Config(
-                        "gemini provider-native tool `code_execution` does not support `hosted.code_execution.container`; use `provider_options` for Gemini-specific overrides instead".to_owned(),
-                    ));
-                }
-                let mut map = serde_json::Map::new();
-                map.insert(
-                    "codeExecution".to_owned(),
-                    serde_json::Value::Object(Default::default()),
-                );
-                merge_gemini_tool_provider_options(
-                    &mut map,
-                    config.provider_options.as_ref(),
-                    "code_execution",
-                )?;
-                tools.push(serde_json::Value::Object(map));
-            }
-            other => {
-                return Err(ProviderError::Config(format!(
-                    "gemini provider-native tool `{}` is not supported by the current runtime",
-                    other.config_key()
-                )));
-            }
-        }
+        tools.push(Value::Object(tool));
     }
-
-    Ok(Some(tools))
-}
-
-#[derive(Debug)]
-#[allow(clippy::large_enum_variant)]
-enum GeminiStreamEvent {
-    TextDelta(String),
-    ThinkingDelta(String),
-    ToolCall(CompletionToolCall),
-    Completed {
-        finish_reason: String,
-        usage: Option<CompletionUsage>,
-        provider_metadata: Option<serde_json::Value>,
-    },
-}
-
-impl GeminiStreamEvent {
-    fn from_chunk(
-        chunk: GeminiGenerateResponse,
-        emitted_tool_calls: &mut HashSet<String>,
-    ) -> Result<Vec<Self>, ProviderError> {
-        let mut events = Vec::new();
-        let candidate = chunk.candidates.first();
-
-        if let Some(candidate) = candidate {
-            let reasoning_delta = gemini_candidate_reasoning_text(candidate).unwrap_or_default();
-            if !reasoning_delta.is_empty() {
-                events.push(Self::ThinkingDelta(reasoning_delta));
-            }
-
-            let text_delta = gemini_candidate_text(candidate);
-            if !text_delta.is_empty() {
-                events.push(Self::TextDelta(text_delta));
-            }
-
-            // Gemini chunks contain complete functionCall parts, but separate
-            // calls can arrive in separate chunks. Deduplicate only by the
-            // stable call ID instead of treating each chunk as a cumulative
-            // snapshot whose length can only grow.
-            for call in gemini_candidate_function_calls(candidate)? {
-                let CompletionToolCall::Function { id, .. } = &call;
-                if emitted_tool_calls.insert(id.clone()) {
-                    events.push(Self::ToolCall(call));
-                }
-            }
-
-            if let Some(finish_reason) = candidate.finish_reason.clone() {
-                events.push(Self::Completed {
-                    finish_reason,
-                    usage: chunk.usage_metadata.map(gemini_usage_to_completion),
-                    provider_metadata: gemini_candidate_provider_metadata(candidate),
-                });
-            }
-        }
-
-        Ok(events)
-    }
-}
-
-fn ensure_gemini_stream_function_call_ids(
-    chunk: &mut GeminiGenerateResponse,
-    next_tool_call_index: &mut usize,
-) {
-    for candidate in &mut chunk.candidates {
-        let Some(content) = candidate.content.as_mut() else {
-            continue;
-        };
-        for part in &mut content.parts {
-            let Some(call) = part.function_call.as_mut() else {
-                continue;
-            };
-            let call_index = *next_tool_call_index;
-            *next_tool_call_index += 1;
-            if let Some(id) = utils::normalize_optional_text(call.id.take()) {
-                call.id = Some(id);
-            } else {
-                let name = call.name.trim();
-                call.id = Some(if name.is_empty() {
-                    format!("function-{call_index}")
-                } else {
-                    format!("{name}-{call_index}")
-                });
-            }
-        }
-    }
-}
-
-fn gemini_live_server_content_provider_metadata(
-    content: &GeminiLiveServerContent,
-) -> Option<serde_json::Value> {
-    let grounding = content
-        .grounding_metadata
-        .clone()
-        .map(|metadata| serde_json::json!({ "grounding_metadata": metadata }));
-    let signatures = content.model_turn.as_ref().and_then(|content| {
-        gemini_thought_signatures_from_content(content)
-            .map(|signatures| serde_json::json!({ "gemini_thought_signatures": signatures }))
-    });
-    merge_gemini_provider_metadata(grounding, signatures)
-}
-
-fn gemini_thought_signatures_from_content(content: &GeminiContent) -> Option<serde_json::Value> {
-    let mut signatures = serde_json::Map::new();
-    let mut final_part_signature: Option<String> = None;
-    for (index, part) in content.parts.iter().enumerate() {
-        let signature = part
-            .thought_signature
-            .as_deref()
-            .filter(|signature| !signature.trim().is_empty());
-        let Some(call) = part.function_call.as_ref() else {
-            if let Some(signature) = signature {
-                final_part_signature = Some(signature.to_owned());
-            }
-            continue;
-        };
-        let Some(signature) = signature else {
-            continue;
-        };
-        let call_id = utils::normalize_optional_text(call.id.clone())
-            .unwrap_or_else(|| format!("{}-{index}", call.name.trim()));
-        signatures.insert(call_id, serde_json::Value::String(signature.to_owned()));
-    }
-    if let Some(signature) = final_part_signature {
-        signatures.insert(
-            GEMINI_FINAL_PART_SIGNATURE_KEY.to_owned(),
-            serde_json::Value::String(signature),
-        );
-    }
-    (!signatures.is_empty()).then_some(serde_json::Value::Object(signatures))
-}
-
-fn merge_gemini_provider_metadata(
-    current: Option<serde_json::Value>,
-    update: Option<serde_json::Value>,
-) -> Option<serde_json::Value> {
-    let mut merged = current
-        .and_then(|value| value.as_object().cloned())
-        .unwrap_or_default();
-    let update = update.and_then(|value| value.as_object().cloned());
-    for (key, value) in update.unwrap_or_default() {
-        if key == "gemini_thought_signatures" {
-            let mut signatures = merged
-                .remove(key.as_str())
-                .and_then(|value| value.as_object().cloned())
-                .unwrap_or_default();
-            if let Some(next) = value.as_object() {
-                signatures.extend(next.clone());
-            }
-            if !signatures.is_empty() {
-                merged.insert(key, serde_json::Value::Object(signatures));
-            }
-        } else {
-            merged.insert(key, value);
-        }
-    }
-    (!merged.is_empty()).then_some(serde_json::Value::Object(merged))
+    Ok((!tools.is_empty()).then_some(tools))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn gemini_user_agent_is_stable_with_adapter_and_request_overrides() {
-        let mut request: CompletionRequest = serde_json::from_value(json!({
-            "model": "gemini-request",
-            "messages": []
-        }))
-        .unwrap();
-        let build = |extra_headers| {
-            GeminiAdapter::new_managed_with_options(
-                reqwest::Client::new(),
-                ManagedCredential::static_value("test key", "key"),
-                "https://gemini.example.test/v1beta",
-                "gemini-default",
-                GeminiAdapterOptions {
-                    extra_headers,
-                    ..Default::default()
-                },
-            )
-        };
-        let standard = build(HashMap::new());
-        assert_eq!(
-            standard.completion_request_headers(&request)["user-agent"],
-            AGENA_USER_AGENT
-        );
-
-        let explicit = build(HashMap::from([(
-            "User-Agent".into(),
-            "adapter-agent/1".into(),
-        )]));
-        assert_eq!(
-            explicit.completion_request_headers(&request)["User-Agent"],
-            "adapter-agent/1"
-        );
-
-        request
-            .request_override
-            .headers
-            .insert("USER-AGENT".into(), "request-agent/2".into());
-        let headers = explicit.completion_request_headers(&request);
-        assert_eq!(headers["USER-AGENT"], "request-agent/2");
-        assert!(!headers.contains_key("user-agent"));
-    }
-}
+mod tests;

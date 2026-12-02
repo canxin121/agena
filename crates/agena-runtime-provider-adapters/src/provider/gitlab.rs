@@ -1,15 +1,26 @@
-use agena_domain::*;
-use async_trait::async_trait;
-use futures_core::Stream;
-use futures_util::StreamExt;
-use serde::Deserialize;
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::Mutex,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    time::Duration,
 };
 
-use super::core::remap_stream_event_provider_id;
+use agena_domain::*;
+use agena_provider::{
+    AdapterDiscoveryStatus, AdapterModelDiscovery, CapabilityFamily, CompletionRequest,
+    CompletionStreamEvent, GitlabProviderConfig, PromptCacheShape, ProviderErrorKind,
+    ProviderModelDiscovery,
+};
+use agena_runtime_provider::provider::media_input::{MediaProtocol, validate};
+use async_trait::async_trait;
+use futures_core::Stream;
+use futures_util::{StreamExt, future::join_all};
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::{core::remap_stream_event_provider_id, model_pagination::ModelPagination};
 use crate::{
     ProviderError,
     provider::{
@@ -18,13 +29,27 @@ use crate::{
         OpenAiResponsesAdapter, OpenAiResponsesAdapterOptions, should_retry_credential, utils,
     },
 };
-use agena_provider::{
-    CapabilityFamily, CompletionRequest, CompletionStreamEvent, GitlabProviderConfig,
-};
 
 const PROVIDER_ID: &str = "gitlab";
 const ADAPTER_KIND: &str = "gitlab";
 const DIRECT_ACCESS_CACHE_TTL: Duration = Duration::from_secs(25 * 60);
+const DIRECT_ACCESS_EXPIRY_MARGIN: Duration = Duration::from_secs(60);
+const ANTHROPIC_BETA: &str = "context-1m-2025-08-07";
+const DUO_WIRE_MODELS: &[(&str, &str)] = &[
+    ("duo-chat-opus-4-6", "claude-opus-4-6"),
+    ("duo-chat-sonnet-4-6", "claude-sonnet-4-6"),
+    ("duo-chat-opus-4-5", "claude-opus-4-5-20251101"),
+    ("duo-chat-sonnet-4-5", "claude-sonnet-4-5-20250929"),
+    ("duo-chat-haiku-4-5", "claude-haiku-4-5-20251001"),
+    ("duo-chat-gpt-5-1", "gpt-5.1-2025-11-13"),
+    ("duo-chat-gpt-5-2", "gpt-5.2-2025-12-11"),
+    ("duo-chat-gpt-5-mini", "gpt-5-mini-2025-08-07"),
+    ("duo-chat-gpt-5-codex", "gpt-5-codex"),
+    ("duo-chat-gpt-5-2-codex", "gpt-5.2-codex"),
+];
+
+type CompletionStream =
+    Pin<Box<dyn Stream<Item = Result<CompletionStreamEvent, ProviderError>> + Send>>;
 
 pub fn default_ai_gateway_headers() -> HashMap<String, String> {
     HashMap::from([(
@@ -40,6 +65,88 @@ pub fn default_feature_flags() -> HashMap<String, bool> {
     ])
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum GitlabBackend {
+    OpenAiResponses,
+    OpenAiChatCompletions,
+    Anthropic,
+}
+
+impl GitlabBackend {
+    fn for_model(model: &str) -> Option<Self> {
+        let model = agena_provider::normalized_catalog_model_id(model);
+        let duo = model.strip_prefix("duo-chat-");
+        let short = duo.unwrap_or(&model);
+        if model.contains("claude")
+            || duo.is_some_and(|alias| {
+                ["opus-", "sonnet-", "haiku-"]
+                    .iter()
+                    .any(|prefix| alias.starts_with(prefix))
+            })
+        {
+            Some(Self::Anthropic)
+        } else if model.contains("codex") {
+            Some(Self::OpenAiResponses)
+        } else if short.starts_with("gpt-")
+            || short.starts_with("chatgpt-")
+            || matches!(short.split('-').next(), Some("o1" | "o3" | "o4"))
+        {
+            Some(Self::OpenAiChatCompletions)
+        } else {
+            None
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::OpenAiResponses => "openai_responses",
+            Self::OpenAiChatCompletions => "openai_chat_completions",
+            Self::Anthropic => "anthropic",
+        }
+    }
+
+    fn gateway(self) -> Gateway {
+        match self {
+            Self::OpenAiResponses | Self::OpenAiChatCompletions => Gateway::OpenAi,
+            Self::Anthropic => Gateway::Anthropic,
+        }
+    }
+
+    pub(crate) fn proxy_path(self) -> &'static str {
+        self.gateway().proxy_path()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gateway {
+    OpenAi,
+    Anthropic,
+}
+
+impl Gateway {
+    fn proxy_path(self) -> &'static str {
+        match self {
+            Self::OpenAi => "ai/v1/proxy/openai/v1",
+            Self::Anthropic => "ai/v1/proxy/anthropic/v1",
+        }
+    }
+
+    fn discovery_operation(self) -> &'static str {
+        match self {
+            Self::OpenAi => "list_models.openai_proxy",
+            Self::Anthropic => "list_models.anthropic_proxy",
+        }
+    }
+
+    fn add_default_headers(self, headers: &mut HashMap<String, String>) {
+        if matches!(self, Self::Anthropic) {
+            utils::ensure_header_case_insensitive(headers, "anthropic-beta", || {
+                ANTHROPIC_BETA.to_owned()
+            });
+        }
+    }
+}
+
 /// Provider for GitLab.
 pub struct GitlabProvider {
     client: reqwest::Client,
@@ -47,9 +154,11 @@ pub struct GitlabProvider {
     instance_url: String,
     ai_gateway_url: String,
     default_model: ModelId,
+    backend: Option<GitlabBackend>,
     ai_gateway_headers: HashMap<String, String>,
-    feature_flags: HashMap<String, bool>,
-    direct_access_cache: Mutex<Option<DirectAccessToken>>,
+    feature_flags: BTreeMap<String, bool>,
+    direct_access_cache: Mutex<Option<Arc<CachedDirectAccessToken>>>,
+    direct_access_refresh: tokio::sync::Mutex<()>,
 }
 
 impl GitlabProvider {
@@ -58,329 +167,439 @@ impl GitlabProvider {
         token: ManagedCredential,
         config: GitlabProviderConfig,
     ) -> Result<Self, ProviderError> {
+        let mut ai_gateway_headers = config.ai_gateway_headers;
+        ai_gateway_headers.retain(|name, _| !is_authorization(name));
+
         Ok(Self {
             client,
             api_key: token,
-            instance_url: normalize_url(config.instance_url),
-            ai_gateway_url: normalize_url(config.ai_gateway_url),
-            default_model: ModelId::new(config.default_model),
-            ai_gateway_headers: config.ai_gateway_headers,
-            feature_flags: config.feature_flags,
+            instance_url: gitlab_url(&config.instance_url, "instance")?,
+            ai_gateway_url: gitlab_url(&config.ai_gateway_url, "AI gateway")?,
+            default_model: ModelId::try_new(config.default_model)
+                .map_err(|error| ProviderError::Config(error.to_string()))?,
+            backend: None,
+            ai_gateway_headers,
+            feature_flags: config.feature_flags.into_iter().collect(),
             direct_access_cache: Mutex::new(None),
+            direct_access_refresh: tokio::sync::Mutex::new(()),
         })
     }
 
-    fn direct_access_endpoint(&self) -> String {
-        format!(
-            "{}/api/v4/ai/third_party_agents/direct_access",
-            self.instance_url
-        )
+    pub(crate) fn with_backend(mut self, backend: GitlabBackend) -> Self {
+        self.backend = Some(backend);
+        self
     }
 
-    fn openai_proxy_base_url(&self) -> String {
-        format!("{}/ai/v1/proxy/openai/v1", self.ai_gateway_url)
+    fn mapped_model(model: &str) -> String {
+        let model = match model {
+            "claude-sonnet-4-5" => "duo-chat-sonnet-4-5",
+            model => model,
+        };
+        DUO_WIRE_MODELS
+            .iter()
+            .find_map(|(alias, wire)| (*alias == model).then_some(*wire))
+            .unwrap_or(model)
+            .to_owned()
     }
 
-    fn anthropic_proxy_base_url(&self) -> String {
-        format!("{}/ai/v1/proxy/anthropic/v1", self.ai_gateway_url)
-    }
-
-    pub(crate) fn mapped_model(model: &str) -> String {
-        match model {
-            "duo-chat-opus-4-6" => "claude-opus-4-6".to_owned(),
-            "duo-chat-sonnet-4-6" => "claude-sonnet-4-6".to_owned(),
-            "duo-chat-opus-4-5" => "claude-opus-4-5-20251101".to_owned(),
-            "duo-chat-sonnet-4-5" | "claude-sonnet-4-5" => "claude-sonnet-4-5-20250929".to_owned(),
-            "duo-chat-haiku-4-5" => "claude-haiku-4-5-20251001".to_owned(),
-            "duo-chat-gpt-5-1" => "gpt-5.1-2025-11-13".to_owned(),
-            "duo-chat-gpt-5-2" => "gpt-5.2-2025-12-11".to_owned(),
-            "duo-chat-gpt-5-mini" => "gpt-5-mini-2025-08-07".to_owned(),
-            "duo-chat-gpt-5-codex" => "gpt-5-codex".to_owned(),
-            "duo-chat-gpt-5-2-codex" => "gpt-5.2-codex".to_owned(),
-            _ => model.to_owned(),
+    fn backend(&self, model: &str) -> Result<GitlabBackend, ProviderError> {
+        let inferred = GitlabBackend::for_model(model);
+        if let Some(backend) = self.backend {
+            if inferred.is_some_and(|model_backend| model_backend.gateway() != backend.gateway()) {
+                return Err(ProviderError::classified(
+                    PROVIDER_ID,
+                    ProviderErrorKind::InvalidRequest,
+                    format!(
+                        "GitLab model `{model}` is incompatible with the `{}` adapter",
+                        backend.label()
+                    ),
+                    false,
+                ));
+            }
+            return Ok(backend);
         }
+        Ok(inferred.unwrap_or(GitlabBackend::OpenAiChatCompletions))
     }
 
-    pub(crate) fn use_openai_backend(model: &str) -> bool {
-        let model = model.to_ascii_lowercase();
-        !model.contains("claude")
-    }
-
-    pub(crate) fn use_responses_api(model: &str) -> bool {
-        model.to_ascii_lowercase().contains("codex")
-    }
-
-    fn listed_model_id(model_id: &str) -> String {
-        agena_provider::normalized_catalog_model_id(model_id.trim().trim_start_matches("gitlab/"))
-    }
-
-    fn upsert_listed_model(
-        &self,
-        models: &mut BTreeMap<String, Model>,
-        raw_model_id: &str,
-        display_name: Option<String>,
-    ) {
-        let model_id = Self::listed_model_id(raw_model_id);
-        if model_id.trim().is_empty() {
-            return;
-        }
-        let model_id = ModelId::new(model_id);
-        let capabilities = self.model_capabilities(&model_id);
-        let metadata = self.model_metadata(&model_id);
-        let display_name = display_name.filter(|value| !value.trim().is_empty());
-        let model = Model {
+    fn listed_model(&self, raw_model_id: String, display_name: Option<String>) -> Option<Model> {
+        let id = ModelId::try_new(raw_model_id).ok()?;
+        let catalog_source = DUO_WIRE_MODELS
+            .iter()
+            .find_map(|(alias, wire)| (*wire == id.as_ref()).then_some(*alias))
+            .unwrap_or(id.as_ref());
+        let catalog_model_id = agena_provider::catalog_model_id_for_raw(catalog_source)
+            .and_then(|id| ModelId::try_new(id).ok());
+        let capability_model = catalog_model_id.as_ref().unwrap_or(&id);
+        Some(Model {
             provider_id: ProviderId::new(PROVIDER_ID),
             adapter_id: None,
-            id: model_id.clone(),
-            catalog_model_id: None,
-            display_name,
+            capabilities: self.model_capabilities(capability_model),
+            metadata: self.model_metadata(capability_model),
+            id,
+            catalog_model_id,
+            display_name: utils::normalize_optional_text(display_name),
             native_compaction: true,
-            capabilities,
-            metadata,
             thinking_modes: Vec::new(),
-            speed_modes: std::collections::BTreeMap::new(),
-        };
-        models.entry(model_id.to_string()).or_insert(model);
+            speed_modes: BTreeMap::new(),
+        })
     }
 
-    fn proxy_model_headers(
-        token: &str,
-        mut headers: HashMap<String, String>,
-    ) -> BTreeMap<String, String> {
-        utils::ensure_header_case_insensitive(
-            &mut headers,
-            reqwest::header::AUTHORIZATION.as_str(),
-            || format!("Bearer {token}"),
-        );
-        utils::configured_request_headers(&headers)
-    }
-
-    fn anthropic_proxy_headers(mut headers: HashMap<String, String>) -> HashMap<String, String> {
-        utils::ensure_header_case_insensitive(&mut headers, "anthropic-beta", || {
-            "context-1m-2025-08-07".to_owned()
-        });
-        headers
-    }
-
-    async fn fetch_openai_proxy_models(
-        &self,
-        token: &DirectAccessToken,
-    ) -> Result<Vec<Model>, ProviderError> {
-        let endpoint = format!("{}/models", self.openai_proxy_base_url());
-        let headers = Self::proxy_model_headers(&token.token, token.headers.clone());
-        utils::adapter_log_http_request_json(
-            PROVIDER_ID,
-            ADAPTER_KIND,
-            "list_models.openai_proxy",
-            "GET",
-            endpoint.as_str(),
-            headers.iter().map(|(k, v)| (k.as_str(), v.as_str())),
-            None,
-        );
-        let response =
-            utils::apply_resolved_request_headers(self.client.get(endpoint.as_str()), &headers)
-                .send()
-                .await?;
-        let payload: OpenAiModelListResponse = utils::parse_json_response_logged(
-            PROVIDER_ID,
-            ADAPTER_KIND,
-            "list_models.openai_proxy",
-            response,
-        )
-        .await?;
-        let mut models = BTreeMap::new();
-        for item in payload.into_items() {
-            self.upsert_listed_model(&mut models, item.id.as_str(), item.name);
-        }
-        Ok(models.into_values().collect())
-    }
-
-    async fn fetch_anthropic_proxy_models(
-        &self,
-        token: &DirectAccessToken,
-    ) -> Result<Vec<Model>, ProviderError> {
-        let endpoint = format!("{}/models", self.anthropic_proxy_base_url());
-        let headers = Self::proxy_model_headers(
-            &token.token,
-            Self::anthropic_proxy_headers(token.headers.clone()),
-        );
-        utils::adapter_log_http_request_json(
-            PROVIDER_ID,
-            ADAPTER_KIND,
-            "list_models.anthropic_proxy",
-            "GET",
-            endpoint.as_str(),
-            headers.iter().map(|(k, v)| (k.as_str(), v.as_str())),
-            None,
-        );
-        let response =
-            utils::apply_resolved_request_headers(self.client.get(endpoint.as_str()), &headers)
-                .send()
-                .await?;
-        let payload: AnthropicModelListResponse = utils::parse_json_response_logged(
-            PROVIDER_ID,
-            ADAPTER_KIND,
-            "list_models.anthropic_proxy",
-            response,
-        )
-        .await?;
-        let mut models = BTreeMap::new();
-        for item in payload.into_items() {
-            let display_name = item.display_name.or(item.name);
-            self.upsert_listed_model(&mut models, item.id.as_str(), display_name);
-        }
-        Ok(models.into_values().collect())
-    }
-
-    async fn fetch_proxy_models(&self) -> Result<Vec<Model>, ProviderError> {
-        let token = self.get_direct_access_token(false).await?;
-        let mut models = BTreeMap::new();
-        let mut errors = Vec::new();
-
-        match self.fetch_openai_proxy_models(&token).await {
-            Ok(openai_models) => {
-                for model in openai_models {
-                    models.entry(model.id.to_string()).or_insert(model);
-                }
+    async fn discover_duo_models(&self) -> Result<ProviderModelDiscovery, ProviderError> {
+        const OPERATION: &str = "list_models.duo";
+        const QUERY: &str = "query AgenaDuoModels {
+            aiChatAvailableModels {
+                selectableModels { ref name }
+                defaultModel { ref name }
+                pinnedModel { ref name }
             }
-            Err(error) => errors.push(format!("openai proxy: {error}")),
-        }
+        }";
 
-        match self.fetch_anthropic_proxy_models(&token).await {
-            Ok(anthropic_models) => {
-                for model in anthropic_models {
-                    models.entry(model.id.to_string()).or_insert(model);
-                }
-            }
-            Err(error) => errors.push(format!("anthropic proxy: {error}")),
-        }
-
-        if models.is_empty() {
-            let detail = if errors.is_empty() {
-                "GitLab AI Gateway returned no model lists".to_owned()
-            } else {
-                errors.join("; ")
-            };
-            return Err(ProviderError::Provider(format!(
-                "gitlab model discovery failed: {detail}"
-            )));
-        }
-
-        Ok(models.into_values().collect())
+        let endpoint = utils::append_provider_url_path(&self.instance_url, "api/graphql")?;
+        let api_key = self.api_key.resolve().await?;
+        let body = serde_json::json!({ "query": QUERY });
+        let request = self.instance_json_request(&endpoint, OPERATION, &api_key, &body);
+        let response = utils::send_request_builder(PROVIDER_ID, request).await?;
+        let payload: DuoModelsResponse =
+            utils::parse_json_response_logged(PROVIDER_ID, ADAPTER_KIND, OPERATION, response)
+                .await?;
+        self.duo_model_discovery(payload)
     }
 
-    pub(crate) async fn list_models_on_proxy(
+    fn duo_model_discovery(
         &self,
-        anthropic: bool,
-    ) -> Result<Vec<Model>, ProviderError> {
-        let token = self.get_direct_access_token(false).await?;
-        if anthropic {
-            self.fetch_anthropic_proxy_models(&token).await
-        } else {
-            self.fetch_openai_proxy_models(&token).await
-        }
-    }
-
-    async fn get_direct_access_token(
-        &self,
-        force_refresh: bool,
-    ) -> Result<DirectAccessToken, ProviderError> {
-        if !force_refresh {
-            let cached = self
-                .direct_access_cache
-                .lock()
-                .map_err(|_| {
-                    ProviderError::Internal("gitlab direct access cache lock poisoned".to_owned())
-                })?
-                .clone();
-            if let Some(cached) = cached
-                && cached.expires_at_ms > now_ms()
+        payload: DuoModelsResponse,
+    ) -> Result<ProviderModelDiscovery, ProviderError> {
+        let mut models = BTreeMap::new();
+        if let Some(catalog) = payload.data.and_then(|data| data.available_models) {
+            for entry in catalog
+                .selectable_models
+                .into_iter()
+                .flatten()
+                .chain(catalog.default_model)
+                .chain(catalog.pinned_model)
             {
-                return Ok(cached);
+                if let Some(model) = self.listed_model(entry.reference, entry.name) {
+                    models.entry(model.id.clone()).or_insert(model);
+                }
+            }
+        }
+        if models.is_empty() {
+            return Err(ProviderError::classified(
+                PROVIDER_ID,
+                ProviderErrorKind::Unavailable,
+                "GitLab Duo GraphQL did not return any available models",
+                false,
+            ));
+        }
+        let models = models.into_values().filter(|model| {
+            self.backend.is_none_or(|backend| {
+                GitlabBackend::for_model(model.id.as_ref())
+                    .is_some_and(|model_backend| model_backend.gateway() == backend.gateway())
+            })
+        });
+        let mut discovery = ProviderModelDiscovery::from_models(models.collect());
+        if !payload.errors.is_empty() {
+            report_partial_discovery(
+                &mut discovery,
+                "GitLab Duo GraphQL returned errors with its model list".into(),
+            );
+        }
+        Ok(discovery)
+    }
+
+    async fn fetch_gateway_models(
+        &self,
+        probe: &mut GatewayProbe,
+        token: &CachedDirectAccessToken,
+    ) -> Result<(), ProviderError> {
+        let operation = probe.gateway.discovery_operation();
+        let headers = Self::gateway_discovery_headers(probe.gateway, token)?;
+        loop {
+            let endpoint = &probe.endpoint;
+            utils::adapter_log_http_request_prepared(
+                PROVIDER_ID,
+                ADAPTER_KIND,
+                operation,
+                "GET",
+                endpoint,
+                headers.iter().filter_map(|(name, value)| {
+                    value.to_str().ok().map(|value| (name.as_str(), value))
+                }),
+                None,
+            );
+            let response = utils::send_request_builder(
+                PROVIDER_ID,
+                self.client.get(endpoint).headers(headers.clone()),
+            )
+            .await?;
+            let mut page: Value =
+                utils::parse_json_response_logged(PROVIDER_ID, ADAPTER_KIND, operation, response)
+                    .await?;
+            let next = probe
+                .pagination
+                .next_page(&mut page)
+                .map_err(remap_delegate_error);
+            let page: GatewayModelList =
+                utils::parse_json_value(PROVIDER_ID, "GitLab gateway model list", page)?;
+            for entry in page.into_items() {
+                if let Some(model) = self.listed_model(entry.id, entry.display_name.or(entry.name))
+                {
+                    probe.models.entry(model.id.clone()).or_insert(model);
+                }
+            }
+            let Some(next) = next? else { return Ok(()) };
+            probe.endpoint = next;
+        }
+    }
+
+    fn gateway_discovery_headers(
+        gateway: Gateway,
+        token: &CachedDirectAccessToken,
+    ) -> Result<HeaderMap, ProviderError> {
+        let mut configured = token.headers.clone();
+        gateway.add_default_headers(&mut configured);
+        if matches!(gateway, Gateway::Anthropic) {
+            utils::ensure_header_case_insensitive(&mut configured, "anthropic-version", || {
+                "2023-06-01".to_owned()
+            });
+        }
+        let mut headers = HeaderMap::new();
+        for (name, value) in configured {
+            let name = HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| ProviderError::Config("invalid GitLab gateway header name".into()))?;
+            let value = HeaderValue::from_str(&value).map_err(|_| {
+                ProviderError::Config(format!("invalid value for GitLab gateway header {name}"))
+            })?;
+            headers.insert(name, value);
+        }
+        let mut bearer = HeaderValue::from_str(&format!("Bearer {}", token.token))
+            .map_err(|_| malformed_token())?;
+        bearer.set_sensitive(true);
+        headers.insert(AUTHORIZATION, bearer);
+        Ok(headers)
+    }
+
+    async fn discover_gateway_models(
+        &self,
+        gateways: &[Gateway],
+    ) -> Result<ProviderModelDiscovery, ProviderError> {
+        let mut probes = gateways
+            .iter()
+            .copied()
+            .map(|gateway| GatewayProbe::new(gateway, &self.ai_gateway_url))
+            .collect::<Result<Vec<_>, _>>()?;
+        let token = self.get_direct_access_token().await?;
+        join_all(
+            probes
+                .iter_mut()
+                .map(|probe| self.run_gateway_probe(probe, &token)),
+        )
+        .await;
+
+        if probes.iter().any(GatewayProbe::rejected_token) {
+            match self.renew_rejected_token(&token).await {
+                Ok(Some(replacement)) => {
+                    join_all(
+                        probes
+                            .iter_mut()
+                            .filter(|probe| probe.rejected_token())
+                            .map(|probe| self.run_gateway_probe(probe, &replacement)),
+                    )
+                    .await;
+                    if probes.iter().any(GatewayProbe::rejected_token) {
+                        self.invalidate_direct_access_cache(&replacement);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    if let Some(probe) = probes.iter_mut().find(|probe| probe.rejected_token()) {
+                        probe.error = Some(error);
+                    }
+                }
             }
         }
 
+        let mut models = BTreeMap::new();
+        let mut failures = Vec::new();
+        for probe in probes {
+            for (id, model) in probe.models {
+                models.entry(id).or_insert(model);
+            }
+            if let Some(error) = probe.error {
+                failures.push((probe.gateway.discovery_operation(), error));
+            }
+        }
+        if models.is_empty() && !failures.is_empty() {
+            let (_, error) = failures
+                .into_iter()
+                .max_by_key(|(_, error)| discovery_error_priority(error))
+                .expect("checked for at least one failed discovery");
+            return Err(error);
+        }
+
+        let mut discovery = ProviderModelDiscovery::from_models(models.into_values().collect());
+        for (operation, error) in failures {
+            report_partial_discovery(
+                &mut discovery,
+                format!(
+                    "GitLab {operation} failed ({:?})",
+                    error.provider_error_kind()
+                ),
+            );
+        }
+        Ok(discovery)
+    }
+
+    async fn run_gateway_probe(&self, probe: &mut GatewayProbe, token: &CachedDirectAccessToken) {
+        probe.error = self.fetch_gateway_models(probe, token).await.err();
+    }
+
+    async fn discover_models_with_fallback(
+        &self,
+        gateways: &[Gateway],
+    ) -> Result<ProviderModelDiscovery, ProviderError> {
+        match self.discover_duo_models().await {
+            Ok(discovery) => Ok(discovery),
+            Err(error) => {
+                tracing::debug!(
+                    kind = ?error.provider_error_kind(),
+                    "GitLab Duo GraphQL discovery is unavailable; probing AI Gateway model lists"
+                );
+                match self.discover_gateway_models(gateways).await {
+                    Err(gateway_error)
+                        if discovery_error_priority(&error)
+                            > discovery_error_priority(&gateway_error) =>
+                    {
+                        Err(error)
+                    }
+                    gateway => gateway,
+                }
+            }
+        }
+    }
+
+    fn cached_direct_access_token(&self) -> Option<Arc<CachedDirectAccessToken>> {
+        self.direct_access_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|cached| cached.refresh_at_ms > now_ms())
+            .cloned()
+    }
+
+    async fn get_direct_access_token(&self) -> Result<Arc<CachedDirectAccessToken>, ProviderError> {
+        if let Some(token) = self.cached_direct_access_token() {
+            return Ok(token);
+        }
+        let _refresh = self.direct_access_refresh.lock().await;
+        if let Some(token) = self.cached_direct_access_token() {
+            return Ok(token);
+        }
+        let token = Arc::new(self.negotiate_direct_access().await?);
+        *self
+            .direct_access_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(token.clone());
+        Ok(token)
+    }
+
+    fn invalidate_direct_access_cache(&self, rejected: &Arc<CachedDirectAccessToken>) {
+        let mut cache = self
+            .direct_access_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The Arc identifies the exact token generation used by the failed request.
+        if cache
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, rejected))
+        {
+            *cache = None;
+        }
+    }
+
+    async fn renew_rejected_token(
+        &self,
+        rejected: &Arc<CachedDirectAccessToken>,
+    ) -> Result<Option<Arc<CachedDirectAccessToken>>, ProviderError> {
+        self.invalidate_direct_access_cache(rejected);
+        let replacement = self.get_direct_access_token().await?;
+        Ok((replacement.token != rejected.token).then_some(replacement))
+    }
+
+    async fn negotiate_direct_access(&self) -> Result<CachedDirectAccessToken, ProviderError> {
+        const OPERATION: &str = "direct_access.token";
+
+        let endpoint = utils::append_provider_url_path(
+            &self.instance_url,
+            "api/v4/ai/third_party_agents/direct_access",
+        )?;
         let body = if self.feature_flags.is_empty() {
             serde_json::json!({})
         } else {
             serde_json::json!({ "feature_flags": self.feature_flags })
         };
-
-        let mut force_credential_refresh = force_refresh;
-        let response = loop {
-            let api_key = if force_credential_refresh {
-                self.api_key.force_refresh().await?
-            } else {
-                self.api_key.resolve().await?
-            };
-
-            let endpoint = self.direct_access_endpoint();
-            let headers = [
-                (
-                    reqwest::header::AUTHORIZATION.as_str(),
-                    format!("Bearer {api_key}"),
-                ),
-                (
-                    reqwest::header::CONTENT_TYPE.as_str(),
-                    "application/json".to_owned(),
-                ),
-                (
-                    reqwest::header::USER_AGENT.as_str(),
-                    AGENA_USER_AGENT.to_owned(),
-                ),
-            ];
-            utils::adapter_log_http_request_json(
-                PROVIDER_ID,
-                ADAPTER_KIND,
-                "direct_access.token",
-                "POST",
-                endpoint.as_str(),
-                headers.iter().map(|(k, v)| (*k, v.as_str())),
-                Some(&body),
-            );
-            let mut request = self.client.post(endpoint);
-            for (name, value) in headers {
-                request = request.header(name, value);
-            }
-            let response = request.json(&body).send().await?;
-
-            if !force_credential_refresh && should_retry_credential(response.status()) {
-                force_credential_refresh = true;
-                continue;
-            }
-
-            break response;
-        };
-
-        let parsed: DirectAccessResponse = utils::parse_json_response_logged(
-            PROVIDER_ID,
-            ADAPTER_KIND,
-            "direct_access.token",
-            response,
-        )
+        // A gateway rejection only invalidates Direct Access. Only this POST
+        // can establish that the underlying GitLab credential was rejected.
+        let response = utils::send_with_credential_refresh(PROVIDER_ID, &self.api_key, |api_key| {
+            self.instance_json_request(&endpoint, OPERATION, api_key, &body)
+        })
         .await?;
-        let expires_at_ms = direct_access_expires_at_ms(&parsed)
-            .unwrap_or_else(|| now_ms() + DIRECT_ACCESS_CACHE_TTL.as_millis() as i64);
-
-        let cached = DirectAccessToken {
+        let parsed: DirectAccessResponse =
+            utils::parse_json_response_logged(PROVIDER_ID, ADAPTER_KIND, OPERATION, response)
+                .await?;
+        let now = now_ms();
+        let expires_at_ms = direct_access_expires_at_ms(&parsed, now)
+            .unwrap_or(now + DIRECT_ACCESS_CACHE_TTL.as_millis() as i64);
+        let remaining_ms = expires_at_ms.saturating_sub(now);
+        if remaining_ms <= 0
+            || parsed.token.trim().is_empty()
+            || HeaderValue::from_str(&parsed.token).is_err()
+        {
+            return Err(malformed_token());
+        }
+        let margin_ms = (remaining_ms / 10).min(DIRECT_ACCESS_EXPIRY_MARGIN.as_millis() as i64);
+        Ok(CachedDirectAccessToken {
             token: parsed.token,
             headers: self.proxy_headers(parsed.headers),
-            expires_at_ms,
-        };
+            refresh_at_ms: expires_at_ms - margin_ms,
+        })
+    }
 
-        *self.direct_access_cache.lock().map_err(|_| {
-            ProviderError::Internal("gitlab direct access cache lock poisoned".to_owned())
-        })? = Some(cached.clone());
-
-        Ok(cached)
+    fn instance_json_request(
+        &self,
+        endpoint: &str,
+        operation: &str,
+        token: &str,
+        body: &Value,
+    ) -> reqwest::RequestBuilder {
+        let bearer = format!("Bearer {token}");
+        utils::adapter_log_http_request_json(
+            PROVIDER_ID,
+            ADAPTER_KIND,
+            operation,
+            "POST",
+            endpoint,
+            [
+                (AUTHORIZATION.as_str(), bearer.as_str()),
+                (reqwest::header::CONTENT_TYPE.as_str(), "application/json"),
+                (reqwest::header::USER_AGENT.as_str(), AGENA_USER_AGENT),
+            ],
+            Some(body),
+        );
+        self.client
+            .post(endpoint)
+            .bearer_auth(token)
+            .header(reqwest::header::USER_AGENT, AGENA_USER_AGENT)
+            .json(body)
     }
 
     fn proxy_headers(&self, gateway_headers: HashMap<String, String>) -> HashMap<String, String> {
         let mut headers = default_ai_gateway_headers();
         for (name, value) in gateway_headers {
-            if !["x-api-key", "user-agent", "originator"]
-                .iter()
-                .any(|protected| name.eq_ignore_ascii_case(protected))
+            if !is_authorization(&name)
+                && !["x-api-key", "user-agent", "originator"]
+                    .iter()
+                    .any(|protected| name.eq_ignore_ascii_case(protected))
             {
                 utils::insert_header_case_insensitive(&mut headers, name, value);
             }
@@ -391,209 +610,98 @@ impl GitlabProvider {
         headers
     }
 
-    async fn complete_via_backend(
+    fn delegate(
         &self,
-        request: CompletionRequest,
-    ) -> Result<CompletionResponse, ProviderError> {
-        match self.complete_via_backend_once(request.clone(), false).await {
-            Ok(result) => Ok(result),
-            Err(err) if should_retry_backend_auth(&err) => {
-                self.invalidate_direct_access_cache()?;
-                self.complete_via_backend_once(request, true).await
-            }
-            Err(err) => Err(err),
-        }
-    }
-
-    async fn complete_via_backend_once(
-        &self,
-        request: CompletionRequest,
-        force_refresh: bool,
-    ) -> Result<CompletionResponse, ProviderError> {
-        let model = Self::mapped_model(request.model.as_ref());
-        let token = self.get_direct_access_token(force_refresh).await?;
-
-        if Self::use_openai_backend(model.as_str()) {
-            if Self::use_responses_api(model.as_str()) {
-                let provider = OpenAiResponsesAdapter::new_managed_with_options(
+        backend: GitlabBackend,
+        model: &ModelId,
+        token: &CachedDirectAccessToken,
+    ) -> Result<Box<dyn ModelRuntime>, ProviderError> {
+        let gateway = backend.gateway();
+        let proxy_url =
+            utils::append_provider_url_path(&self.ai_gateway_url, backend.proxy_path())?;
+        // The shared credential transport replays a 401 only if it can obtain
+        // a different secret. The outer GitLab transport owns token renewal.
+        let credential =
+            ManagedCredential::static_value("GitLab Direct Access", token.token.clone());
+        let mut headers = token.headers.clone();
+        gateway.add_default_headers(&mut headers);
+        let client = self.client.clone();
+        let model = model.as_ref();
+        Ok(match backend {
+            GitlabBackend::OpenAiResponses => {
+                Box::new(OpenAiResponsesAdapter::new_managed_with_options(
                     "openai",
-                    self.client.clone(),
-                    ManagedCredential::static_value("openai api key", token.token),
-                    self.openai_proxy_base_url(),
+                    client,
+                    credential,
+                    proxy_url,
                     model,
                     OpenAiResponsesAdapterOptions {
-                        extra_headers: token.headers,
+                        extra_headers: headers,
                         ..OpenAiResponsesAdapterOptions::default()
                     },
-                );
-                let mut result = provider.complete(request).await?;
-                result.provider_id = ProviderId::new(PROVIDER_ID);
-                return Ok(result);
+                ))
             }
-
-            let provider = OpenAiChatCompletionsAdapter::new_managed_with_options(
-                PROVIDER_ID,
-                self.client.clone(),
-                ManagedCredential::static_value("openai api key", token.token),
-                self.openai_proxy_base_url(),
-                model,
-                OpenAiChatCompletionsAdapterOptions {
-                    capability_family: CapabilityFamily::OpenAiCompatible,
-                    auth_header: "authorization".to_owned(),
-                    auth_scheme: Some("Bearer".to_owned()),
-                    extra_headers: token.headers,
-                    ..OpenAiChatCompletionsAdapterOptions::default()
-                },
-            );
-            return provider.complete(request).await;
-        }
-
-        let provider = AnthropicAdapter::new_managed_with_options(
-            "anthropic",
-            self.client.clone(),
-            ManagedCredential::static_value("anthropic api key", token.token),
-            self.anthropic_proxy_base_url(),
-            model,
-            AnthropicAdapterOptions {
-                auth_header: "authorization".to_owned(),
-                auth_scheme: Some("Bearer".to_owned()),
-                extra_headers: Self::anthropic_proxy_headers(token.headers),
-                ..AnthropicAdapterOptions::default()
-            },
-        );
-
-        let mut result = provider.complete(request).await?;
-        result.provider_id = ProviderId::new(PROVIDER_ID);
-        Ok(result)
-    }
-
-    async fn complete_stream_via_backend(
-        &self,
-        request: CompletionRequest,
-    ) -> Result<
-        std::pin::Pin<Box<dyn Stream<Item = Result<CompletionStreamEvent, ProviderError>> + Send>>,
-        ProviderError,
-    > {
-        match self
-            .complete_stream_via_backend_once(request.clone(), false)
-            .await
-        {
-            Ok(stream) => Ok(stream),
-            Err(err) if should_retry_backend_auth(&err) => {
-                self.invalidate_direct_access_cache()?;
-                self.complete_stream_via_backend_once(request, true).await
-            }
-            Err(err) => Err(err),
-        }
-    }
-
-    async fn complete_stream_via_backend_once(
-        &self,
-        request: CompletionRequest,
-        force_refresh: bool,
-    ) -> Result<
-        std::pin::Pin<Box<dyn Stream<Item = Result<CompletionStreamEvent, ProviderError>> + Send>>,
-        ProviderError,
-    > {
-        let model = Self::mapped_model(request.model.as_ref());
-        let token = self.get_direct_access_token(force_refresh).await?;
-
-        if Self::use_openai_backend(model.as_str()) {
-            if Self::use_responses_api(model.as_str()) {
-                let provider = OpenAiResponsesAdapter::new_managed_with_options(
+            GitlabBackend::OpenAiChatCompletions => {
+                Box::new(OpenAiChatCompletionsAdapter::new_managed_with_options(
                     "openai",
-                    self.client.clone(),
-                    ManagedCredential::static_value("openai api key", token.token),
-                    self.openai_proxy_base_url(),
+                    client,
+                    credential,
+                    proxy_url,
                     model,
-                    OpenAiResponsesAdapterOptions {
-                        extra_headers: token.headers,
-                        ..OpenAiResponsesAdapterOptions::default()
+                    OpenAiChatCompletionsAdapterOptions {
+                        capability_family: CapabilityFamily::OpenAiCompatible,
+                        extra_headers: headers,
+                        ..OpenAiChatCompletionsAdapterOptions::default()
                     },
-                );
-                let stream = provider.complete_stream(request).await?;
-                let provider_id = ProviderId::new(PROVIDER_ID);
-                let mapped = stream.map(move |item| {
-                    let provider_id = provider_id.clone();
-                    item.map(|event| remap_stream_event_provider_id(&provider_id, event))
-                });
-                return Ok(Box::pin(mapped));
+                ))
             }
-
-            let provider = OpenAiChatCompletionsAdapter::new_managed_with_options(
-                PROVIDER_ID,
-                self.client.clone(),
-                ManagedCredential::static_value("openai api key", token.token),
-                self.openai_proxy_base_url(),
+            GitlabBackend::Anthropic => Box::new(AnthropicAdapter::new_managed_with_options(
+                "anthropic",
+                client,
+                credential,
+                proxy_url,
                 model,
-                OpenAiChatCompletionsAdapterOptions {
-                    capability_family: CapabilityFamily::OpenAiCompatible,
-                    auth_header: "authorization".to_owned(),
+                AnthropicAdapterOptions {
+                    auth_header: AUTHORIZATION.as_str().to_owned(),
                     auth_scheme: Some("Bearer".to_owned()),
-                    extra_headers: token.headers,
-                    ..OpenAiChatCompletionsAdapterOptions::default()
+                    extra_headers: headers,
+                    ..AnthropicAdapterOptions::default()
                 },
-            );
-            return provider.complete_stream(request).await;
-        }
-
-        let provider = AnthropicAdapter::new_managed_with_options(
-            "anthropic",
-            self.client.clone(),
-            ManagedCredential::static_value("anthropic api key", token.token),
-            self.anthropic_proxy_base_url(),
-            model,
-            AnthropicAdapterOptions {
-                auth_header: "authorization".to_owned(),
-                auth_scheme: Some("Bearer".to_owned()),
-                extra_headers: Self::anthropic_proxy_headers(token.headers),
-                ..AnthropicAdapterOptions::default()
-            },
-        );
-
-        let stream = provider.complete_stream(request).await?;
-        let provider_id = ProviderId::new(PROVIDER_ID);
-        let mapped = stream.map(move |item| {
-            let provider_id = provider_id.clone();
-            item.map(|event| remap_stream_event_provider_id(&provider_id, event))
-        });
-        Ok(Box::pin(mapped))
+            )),
+        })
     }
 
-    fn invalidate_direct_access_cache(&self) -> Result<(), ProviderError> {
-        *self.direct_access_cache.lock().map_err(|_| {
-            ProviderError::Internal("gitlab direct access cache lock poisoned".to_owned())
-        })? = None;
-        Ok(())
-    }
-
-    fn prompt_cache_direct_access_shape(&self) -> Option<agena_provider::PromptCacheShape> {
-        let cached = match self.direct_access_cache.lock() {
-            Ok(cache) => cache.clone(),
-            Err(error) => {
-                tracing::error!(
-                    operation = "read GitLab direct-access prompt-cache shape",
-                    error = %error,
-                    "recovering poisoned GitLab direct-access cache lock"
-                );
-                error.into_inner().clone()
+    async fn complete_with_delegate<T, Fut>(
+        &self,
+        mut request: CompletionRequest,
+        send: impl Fn(Box<dyn ModelRuntime>, CompletionRequest) -> Fut + Send,
+    ) -> Result<T, ProviderError>
+    where
+        Fut: Future<Output = Result<T, ProviderError>> + Send,
+    {
+        request.model = ModelId::try_new(Self::mapped_model(request.model.as_ref()))
+            .map_err(|error| ProviderError::Config(error.to_string()))?;
+        request
+            .request_override
+            .headers
+            .retain(|name, _| !is_authorization(name));
+        let backend = self.backend(request.model.as_ref())?;
+        let token = self.get_direct_access_token().await?;
+        let delegate = self.delegate(backend, &request.model, &token)?;
+        match send(delegate, request.clone()).await {
+            Err(error) if is_unauthorized(&error) => {
+                let Some(replacement) = self.renew_rejected_token(&token).await? else {
+                    return Err(remap_delegate_error(error));
+                };
+                let delegate = self.delegate(backend, &request.model, &replacement)?;
+                let result = send(delegate, request).await;
+                if result.as_ref().is_err_and(is_unauthorized) {
+                    self.invalidate_direct_access_cache(&replacement);
+                }
+                result.map_err(remap_delegate_error)
             }
-        }?;
-        if cached.expires_at_ms <= now_ms() {
-            return None;
+            result => result.map_err(remap_delegate_error),
         }
-
-        let route_headers = utils::prompt_cache_header_entries(&cached.headers);
-        let fields = (!route_headers.is_empty()).then(|| {
-            (
-                "direct_access_route_headers",
-                agena_provider::PromptCacheShape::json_field_value(&route_headers),
-            )
-        });
-        Some(agena_provider::PromptCacheShape::from_fields(
-            PROVIDER_ID,
-            fields,
-        ))
     }
 }
 
@@ -607,44 +715,34 @@ impl ModelRuntime for GitlabProvider {
         &self.default_model
     }
 
-    fn capability_family(&self) -> Option<agena_provider::CapabilityFamily> {
-        Some(agena_provider::CapabilityFamily::Gitlab)
+    fn capability_family(&self) -> Option<CapabilityFamily> {
+        Some(CapabilityFamily::Gitlab)
     }
 
     fn validate_media_inputs_for_adapter(
         &self,
-        _: Option<&agena_domain::AdapterId>,
+        _: Option<&AdapterId>,
         model: &ModelId,
-        attachments: &[agena_domain::AttachmentItem],
+        attachments: &[AttachmentItem],
     ) -> Result<(), ProviderError> {
-        use agena_runtime_provider::provider::media_input::{MediaProtocol, validate};
-        let model = Self::mapped_model(model.as_ref());
-        let protocol = if !Self::use_openai_backend(&model) {
-            MediaProtocol::Anthropic
-        } else if Self::use_responses_api(&model) {
-            MediaProtocol::OpenAiResponses
-        } else {
-            MediaProtocol::OpenAiChat
+        let protocol = match self.backend(&Self::mapped_model(model.as_ref()))? {
+            GitlabBackend::OpenAiResponses => MediaProtocol::OpenAiResponses,
+            GitlabBackend::OpenAiChatCompletions => MediaProtocol::OpenAiChat,
+            GitlabBackend::Anthropic => MediaProtocol::Anthropic,
         };
         validate(protocol, attachments)
     }
 
-    fn supports_prompt_continuation(&self, model: &ModelId) -> bool {
-        let _ = model;
-        false
-    }
-
-    fn prompt_cache_shape(&self, model: &ModelId) -> Option<agena_provider::PromptCacheShape> {
+    fn prompt_cache_shape(&self, model: &ModelId) -> Option<PromptCacheShape> {
         let mapped_model = Self::mapped_model(model.as_ref());
-        let mut feature_flags = self
-            .feature_flags
-            .iter()
-            .map(|(key, value)| (key.clone(), *value))
-            .collect::<Vec<_>>();
-        feature_flags.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        let backend = self.backend(&mapped_model).ok()?;
+        let mut route_headers = self.cached_direct_access_token().map_or_else(
+            || self.proxy_headers(HashMap::new()),
+            |cached| cached.headers.clone(),
+        );
+        backend.gateway().add_default_headers(&mut route_headers);
 
-        let runtime_shape = self.prompt_cache_direct_access_shape();
-        let mut shape = agena_provider::PromptCacheShape::from_fields(
+        let mut shape = PromptCacheShape::from_fields(
             PROVIDER_ID,
             [
                 ("auth_scope", self.api_key.prompt_cache_scope()),
@@ -652,140 +750,260 @@ impl ModelRuntime for GitlabProvider {
                 ("ai_gateway_url", self.ai_gateway_url.clone()),
                 (
                     "ai_gateway_headers",
-                    agena_provider::PromptCacheShape::json_field_value(
-                        &utils::prompt_cache_header_entries(&self.ai_gateway_headers),
-                    ),
+                    PromptCacheShape::json_field_value(&utils::prompt_cache_header_entries(
+                        &route_headers,
+                    )),
                 ),
-                (
-                    "feature_flags",
-                    agena_provider::PromptCacheShape::json_field_value(&feature_flags),
-                ),
-                ("mapped_model", mapped_model.as_str().to_owned()),
-                (
-                    "openai_backend",
-                    Self::use_openai_backend(mapped_model.as_str()).to_string(),
-                ),
-                (
-                    "responses_api",
-                    Self::use_responses_api(mapped_model.as_str()).to_string(),
-                ),
-                ("direct_access_cached", runtime_shape.is_some().to_string()),
+                ("mapped_model", mapped_model),
+                ("backend", backend.label().to_owned()),
             ],
         );
-        if let Some(runtime_shape) = runtime_shape {
-            shape.extend_prefixed("runtime", &runtime_shape);
+        if !self.feature_flags.is_empty() {
+            shape.extend_prefixed(
+                "direct_access",
+                &PromptCacheShape::from_fields(
+                    PROVIDER_ID,
+                    [(
+                        "feature_flags",
+                        PromptCacheShape::json_field_value(&self.feature_flags),
+                    )],
+                ),
+            );
         }
-
         Some(shape)
     }
 
     async fn list_models(&self) -> Result<Vec<Model>, ProviderError> {
-        self.fetch_proxy_models().await
+        Ok(self
+            .discover_models()
+            .await?
+            .models
+            .into_iter()
+            .map(|entry| entry.model)
+            .collect())
+    }
+
+    async fn discover_models(&self) -> Result<ProviderModelDiscovery, ProviderError> {
+        match self.backend {
+            Some(backend) => {
+                self.discover_models_with_fallback(&[backend.gateway()])
+                    .await
+            }
+            None => {
+                self.discover_models_with_fallback(&[Gateway::OpenAi, Gateway::Anthropic])
+                    .await
+            }
+        }
     }
 
     async fn complete(
         &self,
         request: CompletionRequest,
     ) -> Result<CompletionResponse, ProviderError> {
-        self.complete_via_backend(request).await
+        let mut response = self
+            .complete_with_delegate(request, |delegate, request| async move {
+                delegate.complete(request).await
+            })
+            .await?;
+        response.provider_id = ProviderId::new(PROVIDER_ID);
+        Ok(response)
     }
 
     async fn complete_stream(
         &self,
         request: CompletionRequest,
-    ) -> Result<
-        std::pin::Pin<Box<dyn Stream<Item = Result<CompletionStreamEvent, ProviderError>> + Send>>,
-        ProviderError,
-    > {
-        self.complete_stream_via_backend(request).await
+    ) -> Result<CompletionStream, ProviderError> {
+        let stream = self
+            .complete_with_delegate(request, |delegate, request| async move {
+                delegate.complete_stream(request).await
+            })
+            .await?;
+        let provider_id = ProviderId::new(PROVIDER_ID);
+        Ok(Box::pin(stream.map(move |item| {
+            item.map(|event| remap_stream_event_provider_id(&provider_id, event))
+                .map_err(remap_delegate_error)
+        })))
     }
 }
 
-#[derive(Debug, Clone)]
-struct DirectAccessToken {
+struct CachedDirectAccessToken {
     token: String,
     headers: HashMap<String, String>,
-    expires_at_ms: i64,
+    refresh_at_ms: i64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct DirectAccessResponse {
     token: String,
+    #[serde(default)]
     headers: HashMap<String, String>,
-    #[serde(default)]
     expires_in: Option<u64>,
-    #[serde(default)]
-    expires_at: Option<serde_json::Value>,
-    #[serde(default)]
+    expires_at: Option<Value>,
     expires_at_ms: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum OpenAiModelListResponse {
-    Wrapped { data: Vec<OpenAiModel> },
-    Bare(Vec<OpenAiModel>),
-}
-
-impl OpenAiModelListResponse {
-    fn into_items(self) -> Vec<OpenAiModel> {
-        match self {
-            Self::Wrapped { data } => data,
-            Self::Bare(data) => data,
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct OpenAiModel {
-    id: String,
+#[derive(Deserialize)]
+struct DuoModelsResponse {
+    data: Option<DuoModelsData>,
     #[serde(default)]
+    errors: Vec<serde::de::IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct DuoModelsData {
+    #[serde(rename = "aiChatAvailableModels")]
+    available_models: Option<DuoModels>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DuoModels {
+    selectable_models: Option<Vec<DuoModel>>,
+    default_model: Option<DuoModel>,
+    pinned_model: Option<DuoModel>,
+}
+
+#[derive(Deserialize)]
+struct DuoModel {
+    #[serde(rename = "ref")]
+    reference: String,
     name: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(untagged)]
-enum AnthropicModelListResponse {
-    Wrapped { data: Vec<AnthropicModel> },
-    Bare(Vec<AnthropicModel>),
+enum GatewayModelList {
+    Wrapped {
+        #[serde(alias = "models")]
+        data: Vec<GatewayModel>,
+    },
+    Bare(Vec<GatewayModel>),
 }
 
-impl AnthropicModelListResponse {
-    fn into_items(self) -> Vec<AnthropicModel> {
+impl GatewayModelList {
+    fn into_items(self) -> Vec<GatewayModel> {
         match self {
-            Self::Wrapped { data } => data,
-            Self::Bare(data) => data,
+            Self::Wrapped { data } | Self::Bare(data) => data,
         }
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct AnthropicModel {
+#[derive(Deserialize)]
+struct GatewayModel {
     id: String,
-    #[serde(default)]
     display_name: Option<String>,
-    #[serde(default)]
     name: Option<String>,
 }
 
-fn should_retry_backend_auth(err: &ProviderError) -> bool {
-    match err {
-        ProviderError::HttpStatus { status, .. } => should_retry_credential(*status),
-        _ => false,
+struct GatewayProbe {
+    gateway: Gateway,
+    endpoint: String,
+    pagination: ModelPagination,
+    models: BTreeMap<ModelId, Model>,
+    error: Option<ProviderError>,
+}
+
+impl GatewayProbe {
+    fn new(gateway: Gateway, base_url: &str) -> Result<Self, ProviderError> {
+        let endpoint =
+            utils::append_provider_url_path(base_url, &format!("{}/models", gateway.proxy_path()))?;
+        Ok(Self {
+            gateway,
+            pagination: ModelPagination::new(&endpoint)?,
+            endpoint,
+            models: BTreeMap::new(),
+            error: None,
+        })
+    }
+
+    fn rejected_token(&self) -> bool {
+        self.error.as_ref().is_some_and(is_unauthorized)
     }
 }
 
-fn normalize_url(value: String) -> String {
-    value.trim().trim_end_matches('/').to_owned()
+fn report_partial_discovery(discovery: &mut ProviderModelDiscovery, warning: String) {
+    tracing::warn!(provider = PROVIDER_ID, %warning, "GitLab model discovery returned a partial catalog");
+    discovery.complete = false;
+    discovery.adapters.push(AdapterModelDiscovery {
+        adapter_id: None,
+        status: AdapterDiscoveryStatus::Discovered,
+        warning: Some(warning),
+    });
 }
 
-fn direct_access_expires_at_ms(value: &DirectAccessResponse) -> Option<i64> {
+fn is_unauthorized(error: &ProviderError) -> bool {
+    matches!(error, ProviderError::HttpStatus { status, .. } if should_retry_credential(*status))
+}
+
+fn discovery_error_priority(error: &ProviderError) -> u8 {
+    use reqwest::StatusCode;
+    match error {
+        _ if error.provider_error_kind() == Some(ProviderErrorKind::Authentication) => 2,
+        ProviderError::HttpStatus {
+            status:
+                StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED,
+            ..
+        }
+        | ProviderError::ProviderClassified {
+            kind: ProviderErrorKind::Unavailable,
+            retryable: false,
+            ..
+        } => 0,
+        _ => 1,
+    }
+}
+
+fn remap_delegate_error(mut error: ProviderError) -> ProviderError {
+    match &mut error {
+        ProviderError::HttpStatus { provider, body, .. }
+        | ProviderError::ProviderClassified {
+            provider,
+            message: body,
+            ..
+        } if provider != PROVIDER_ID => {
+            *body = format!("upstream {provider}: {body}");
+            *provider = PROVIDER_ID.to_owned();
+        }
+        _ => {}
+    }
+    error
+}
+
+fn is_authorization(name: &str) -> bool {
+    name.trim().eq_ignore_ascii_case(AUTHORIZATION.as_str())
+}
+
+fn gitlab_url(value: &str, name: &str) -> Result<String, ProviderError> {
+    let mut url = url::Url::parse(value.trim())
+        .map_err(|_| ProviderError::Config(format!("invalid GitLab {name} URL")))?;
+    utils::append_url_path_segments(&mut url, "")?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(ProviderError::Config(format!(
+            "GitLab {name} URL contains credentials"
+        )));
+    }
+    Ok(utils::normalize_base_url(url.as_str()))
+}
+
+fn malformed_token() -> ProviderError {
+    ProviderError::classified(
+        PROVIDER_ID,
+        ProviderErrorKind::MalformedResponse,
+        "GitLab returned an unusable Direct Access token",
+        false,
+    )
+}
+
+fn direct_access_expires_at_ms(value: &DirectAccessResponse, now: i64) -> Option<i64> {
     if let Some(ms) = value.expires_at_ms.and_then(normalize_unix_timestamp_ms) {
         return Some(ms);
     }
-
-    if let Some(seconds) = value.expires_in.filter(|seconds| *seconds > 0) {
-        return Some(now_ms() + seconds as i64 * 1_000);
+    if let Some(seconds) = value
+        .expires_in
+        .filter(|seconds| *seconds > 0)
+        .and_then(|seconds| i64::try_from(seconds).ok())
+    {
+        return Some(now.saturating_add(seconds.saturating_mul(1_000)));
     }
 
     value
@@ -794,15 +1012,11 @@ fn direct_access_expires_at_ms(value: &DirectAccessResponse) -> Option<i64> {
         .and_then(direct_access_expires_at_from_value)
 }
 
-fn direct_access_expires_at_from_value(value: &serde_json::Value) -> Option<i64> {
+fn direct_access_expires_at_from_value(value: &Value) -> Option<i64> {
     match value {
-        serde_json::Value::Number(number) => number.as_i64().and_then(normalize_unix_timestamp_ms),
-        serde_json::Value::String(raw) => {
+        Value::Number(number) => number.as_i64().and_then(normalize_unix_timestamp_ms),
+        Value::String(raw) => {
             let raw = raw.trim();
-            if raw.is_empty() {
-                return None;
-            }
-
             if let Ok(parsed) = raw.parse::<i64>() {
                 return normalize_unix_timestamp_ms(parsed);
             }
@@ -816,51 +1030,46 @@ fn direct_access_expires_at_from_value(value: &serde_json::Value) -> Option<i64>
 }
 
 fn normalize_unix_timestamp_ms(value: i64) -> Option<i64> {
-    if value <= 0 {
-        return None;
-    }
-
-    if value > 10_000_000_000 {
-        Some(value)
-    } else {
-        Some(value * 1_000)
+    match value {
+        ..=0 => None,
+        1..=10_000_000_000 => Some(value * 1_000),
+        _ => Some(value),
     }
 }
 
 fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_else(|_| Duration::from_secs(0))
-        .as_millis() as i64
+    chrono::Utc::now().timestamp_millis()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn provider_with_headers(ai_gateway_headers: HashMap<String, String>) -> GitlabProvider {
+        GitlabProvider::from_managed_token_with_config(
+            reqwest::Client::new(),
+            ManagedCredential::static_value("test key", "key"),
+            GitlabProviderConfig {
+                instance_url: "https://gitlab.example.test".into(),
+                ai_gateway_url: "https://gateway.example.test".into(),
+                default_model: "test-model".into(),
+                ai_gateway_headers,
+                feature_flags: HashMap::new(),
+            },
+        )
+        .unwrap()
+    }
+
     #[test]
     fn gitlab_direct_access_filters_protected_headers_and_prefers_configured_headers() {
-        let provider = |ai_gateway_headers| {
-            GitlabProvider::from_managed_token_with_config(
-                reqwest::Client::new(),
-                ManagedCredential::static_value("test key", "key"),
-                GitlabProviderConfig {
-                    instance_url: "https://gitlab.example.test".into(),
-                    ai_gateway_url: "https://gateway.example.test".into(),
-                    default_model: "test-model".into(),
-                    ai_gateway_headers,
-                    feature_flags: HashMap::new(),
-                },
-            )
-            .unwrap()
-        };
         let negotiated = HashMap::from([
             ("User-AGENT".into(), "gateway-agent/1".into()),
             ("ORIGINATOR".into(), "gateway-origin".into()),
             ("X-API-Key".into(), "gateway-key".into()),
+            ("AuthORIzation".into(), "gateway-bearer".into()),
             ("X-Route".into(), "gateway-route".into()),
         ]);
-        let headers = provider(HashMap::new()).proxy_headers(negotiated.clone());
+        let headers = provider_with_headers(HashMap::new()).proxy_headers(negotiated.clone());
         assert_eq!(
             headers,
             HashMap::from([
@@ -872,7 +1081,9 @@ mod tests {
             ("User-Agent".into(), "configured-agent/2".into()),
             ("Originator".into(), "configured-origin".into()),
         ]);
-        let provider = provider(configured.clone());
+        let mut headers = configured.clone();
+        headers.insert("AUTHORIZATION".into(), "configured-bearer".into());
+        let provider = provider_with_headers(headers);
         let headers = provider.proxy_headers(negotiated);
         assert_eq!(
             headers,
@@ -881,25 +1092,25 @@ mod tests {
                 .chain([("X-Route".into(), "gateway-route".into())])
                 .collect()
         );
+
+        let token = CachedDirectAccessToken {
+            token: "minted-token".into(),
+            headers,
+            refresh_at_ms: i64::MAX,
+        };
+        let headers = GitlabProvider::gateway_discovery_headers(Gateway::OpenAi, &token).unwrap();
+        assert_eq!(
+            headers.get_all(AUTHORIZATION).iter().collect::<Vec<_>>(),
+            [&HeaderValue::from_static("Bearer minted-token")]
+        );
     }
 
     #[test]
     fn gitlab_headers_merge_case_insensitively_and_default_beta_only_for_anthropic() {
-        let provider = GitlabProvider::from_managed_token_with_config(
-            reqwest::Client::new(),
-            ManagedCredential::static_value("test key", "key"),
-            GitlabProviderConfig {
-                instance_url: "https://gitlab.example.test".into(),
-                ai_gateway_url: "https://gateway.example.test".into(),
-                default_model: "test-model".into(),
-                ai_gateway_headers: HashMap::from([(
-                    "X-Gateway-Route".into(),
-                    "configured".into(),
-                )]),
-                feature_flags: HashMap::new(),
-            },
-        )
-        .unwrap();
+        let provider = provider_with_headers(HashMap::from([(
+            "X-Gateway-Route".into(),
+            "configured".into(),
+        )]));
         let openai = provider.proxy_headers(HashMap::from([
             ("x-gateway-route".into(), "negotiated".into()),
             ("X-API-Key".into(), "unused".into()),
@@ -911,16 +1122,113 @@ mod tests {
                 ("X-Gateway-Route".into(), "configured".into()),
             ])
         );
-        let anthropic = GitlabProvider::anthropic_proxy_headers(openai);
-        assert_eq!(anthropic["anthropic-beta"], "context-1m-2025-08-07");
+        let mut anthropic = openai;
+        Gateway::Anthropic.add_default_headers(&mut anthropic);
+        assert_eq!(anthropic["anthropic-beta"], ANTHROPIC_BETA);
 
         let negotiated = provider.proxy_headers(HashMap::from([(
             "Anthropic-Beta".into(),
             "gateway-beta".into(),
         )]));
+        let mut headers = negotiated.clone();
+        Gateway::Anthropic.add_default_headers(&mut headers);
+        assert_eq!(headers, negotiated);
+    }
+
+    #[test]
+    fn gitlab_discovery_preserves_wire_id_and_separates_catalog_identity() {
+        let provider = provider_with_headers(HashMap::new());
+        let model = provider
+            .listed_model("gpt-5.2-2025-12-11".into(), None)
+            .unwrap();
+        assert_eq!(model.id.as_ref(), "gpt-5.2-2025-12-11");
+        assert_eq!(model.catalog_model_id.unwrap().as_ref(), "gpt-5.2");
+    }
+
+    #[test]
+    fn gitlab_explicit_routes_filter_duo_discovery_and_reject_cross_family_execution() {
+        let discovery = || {
+            serde_json::from_value(serde_json::json!({"data":{"aiChatAvailableModels":{
+                "selectableModels":[{"ref":"duo-chat-opus-4-6"},{"ref":"duo-chat-gpt-5-2"}],
+                "defaultModel":{"ref":"duo-chat-gpt-5-2-codex"},
+                "pinnedModel":{"ref":"claude-sonnet-4-6"},
+            }}}))
+            .unwrap()
+        };
+        for (backend, expected, incompatible) in [
+            (
+                GitlabBackend::Anthropic,
+                ["claude-sonnet-4-6", "duo-chat-opus-4-6"],
+                "duo-chat-gpt-5-2",
+            ),
+            (
+                GitlabBackend::OpenAiResponses,
+                ["duo-chat-gpt-5-2", "duo-chat-gpt-5-2-codex"],
+                "duo-chat-opus-4-6",
+            ),
+            (
+                GitlabBackend::OpenAiChatCompletions,
+                ["duo-chat-gpt-5-2", "duo-chat-gpt-5-2-codex"],
+                "duo-chat-opus-4-6",
+            ),
+        ] {
+            let provider = provider_with_headers(HashMap::new()).with_backend(backend);
+            let result = provider.duo_model_discovery(discovery()).unwrap();
+            assert_eq!(
+                result
+                    .models
+                    .iter()
+                    .map(|entry| entry.model.id.as_ref())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            for model in expected {
+                let selected = provider
+                    .backend(&GitlabProvider::mapped_model(model))
+                    .unwrap();
+                assert_eq!(selected.label(), backend.label());
+            }
+            let error = provider
+                .backend(&GitlabProvider::mapped_model(incompatible))
+                .err()
+                .unwrap();
+            assert_eq!(
+                error.provider_error_kind(),
+                Some(ProviderErrorKind::InvalidRequest)
+            );
+            assert!(!error.retryable());
+        }
         assert_eq!(
-            GitlabProvider::anthropic_proxy_headers(negotiated.clone()),
-            negotiated
+            provider_with_headers(HashMap::new())
+                .duo_model_discovery(discovery())
+                .unwrap()
+                .models
+                .len(),
+            4
         );
+    }
+
+    #[test]
+    fn gitlab_late_rejection_preserves_the_current_token_generation() {
+        // A delayed rejection must leave a newer generation cached even if
+        // the issuer returned the same token string.
+        let provider = provider_with_headers(HashMap::new());
+        let token = || {
+            Arc::new(CachedDirectAccessToken {
+                token: "reused-value".into(),
+                headers: HashMap::new(),
+                refresh_at_ms: i64::MAX,
+            })
+        };
+        let rejected = token();
+        let replacement = token();
+        *provider.direct_access_cache.lock().unwrap() = Some(replacement.clone());
+        provider.invalidate_direct_access_cache(&rejected);
+        assert!(Arc::ptr_eq(
+            &provider.cached_direct_access_token().unwrap(),
+            &replacement
+        ));
+        provider.invalidate_direct_access_cache(&replacement);
+        assert!(provider.cached_direct_access_token().is_none());
     }
 }

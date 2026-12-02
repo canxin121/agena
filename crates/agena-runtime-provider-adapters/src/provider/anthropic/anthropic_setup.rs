@@ -1,10 +1,10 @@
 use agena_domain::AGENA_USER_AGENT;
 
 use super::{
-    AnthropicAdapter, AnthropicAdapterOptions, AnthropicProfile, AuthData,
-    DEFAULT_ANTHROPIC_FEATURE_BETA_HEADER, DEFAULT_COPILOT_ANTHROPIC_BETA_HEADER,
-    DEFAULT_COPILOT_BASE_URL, HashMap, ManagedCredential, ModelId, ProviderError, normalize_domain,
-    utils,
+    ANTHROPIC_VERSION, AnthropicAdapter, AnthropicAdapterOptions, AnthropicProfile, Arc,
+    BETA_HEADER, BTreeMap, DEFAULT_ANTHROPIC_FEATURE_BETA_HEADER,
+    DEFAULT_COPILOT_ANTHROPIC_BETA_HEADER, DEFAULT_COPILOT_BASE_URL, ManagedCredential, ModelId,
+    ProviderError, utils,
 };
 
 impl AnthropicAdapter {
@@ -16,123 +16,125 @@ impl AnthropicAdapter {
         default_model: impl Into<String>,
         options: AnthropicAdapterOptions,
     ) -> Self {
-        let id = id.into();
         let base_url = utils::normalize_base_url(base_url.into().as_str());
-        let mut extra_headers = HashMap::new();
-        if Self::is_bundled_base_url(base_url.as_str()) {
-            extra_headers.insert(
-                "anthropic-beta".to_owned(),
-                DEFAULT_ANTHROPIC_FEATURE_BETA_HEADER.to_owned(),
-            );
-        } else if options.profile == AnthropicProfile::GithubCopilot {
-            extra_headers.insert(
-                "anthropic-beta".to_owned(),
-                DEFAULT_COPILOT_ANTHROPIC_BETA_HEADER.to_owned(),
-            );
+        let (auth_header, auth_scheme) = match options.profile {
+            AnthropicProfile::Standard => (
+                options.auth_header.to_ascii_lowercase(),
+                options.auth_scheme,
+            ),
+            AnthropicProfile::GithubCopilot => {
+                ("authorization".to_owned(), Some("Bearer".to_owned()))
+            }
+        };
+        let mut extra_headers = BTreeMap::from([
+            ("anthropic-version".to_owned(), ANTHROPIC_VERSION.to_owned()),
+            ("user-agent".to_owned(), AGENA_USER_AGENT.to_owned()),
+        ]);
+        if options.profile == AnthropicProfile::GithubCopilot {
+            extra_headers.insert("openai-intent".to_owned(), "conversation-edits".to_owned());
         }
-        extra_headers.insert(
-            reqwest::header::USER_AGENT.as_str().to_owned(),
-            AGENA_USER_AGENT.to_owned(),
-        );
-        if options.override_beta_header {
-            match options
-                .extra_beta_header
-                .and_then(|header| utils::normalize_optional_text(Some(header)))
-            {
-                Some(value) => {
-                    extra_headers.insert("anthropic-beta".to_owned(), value);
-                }
-                None => {
-                    extra_headers.remove("anthropic-beta");
-                }
+        let extra_beta = utils::normalize_optional_text(options.extra_beta_header);
+        if !options.override_beta_header || extra_beta.is_some() {
+            if options.profile == AnthropicProfile::GithubCopilot {
+                add_beta_tokens(&mut extra_headers, DEFAULT_COPILOT_ANTHROPIC_BETA_HEADER);
+            } else if Self::is_bundled_base_url(&base_url) {
+                add_beta_tokens(&mut extra_headers, DEFAULT_ANTHROPIC_FEATURE_BETA_HEADER);
             }
         }
-        for (key, value) in options.extra_headers {
-            utils::insert_header_case_insensitive(&mut extra_headers, key, value);
+        if let Some(beta) = extra_beta {
+            add_beta_tokens(&mut extra_headers, &beta);
         }
+        merge_headers(
+            &mut extra_headers,
+            options.extra_headers.into_iter().collect(),
+            &auth_header,
+        );
 
         Self {
-            id,
+            id: id.into(),
             client,
             api_key,
             base_url,
             default_model: ModelId::new(default_model),
             auth_data: options.auth_data,
-            auth_header: if options.profile == AnthropicProfile::GithubCopilot {
-                "authorization".to_owned()
-            } else {
-                options.auth_header
-            },
-            auth_scheme: if options.profile == AnthropicProfile::GithubCopilot {
-                Some("Bearer".to_owned())
-            } else {
-                options.auth_scheme
-            },
-            models_url: options
-                .models_url
-                .and_then(|value| utils::normalize_optional_text(Some(value))),
-            messages_url: options
-                .messages_url
-                .and_then(|value| utils::normalize_optional_text(Some(value))),
+            auth_header,
+            auth_scheme,
+            models_url: utils::normalize_optional_text(options.models_url),
+            messages_url: utils::normalize_optional_text(options.messages_url),
             profile: options.profile,
             extra_headers,
             eager_input_streaming_override: options.eager_input_streaming_override,
+            discovered_capabilities: Arc::default(),
         }
     }
 
-    pub(crate) fn configured_public_copilot_base_url(&self) -> bool {
-        self.base_url.trim_end_matches('/') == DEFAULT_COPILOT_BASE_URL
+    pub(super) fn uses_credential_endpoint(&self, override_url: Option<&str>) -> bool {
+        override_url.is_none()
+            && self.profile == AnthropicProfile::GithubCopilot
+            && self.auth_data.is_some()
+            && url::Url::parse(&self.base_url).is_ok_and(|url| {
+                &url[..url::Position::BeforePath] == DEFAULT_COPILOT_BASE_URL && url.path() == "/"
+            })
     }
 
-    pub(crate) fn resolved_base_url(&self) -> Result<String, ProviderError> {
-        if self.profile != AnthropicProfile::GithubCopilot
-            || !self.configured_public_copilot_base_url()
-        {
-            return Ok(self.base_url.clone());
+    pub(super) fn models_endpoint(&self) -> Result<String, ProviderError> {
+        match &self.models_url {
+            Some(endpoint) => Ok(endpoint.clone()),
+            None => utils::append_provider_url_path(&self.base_url, "models"),
+        }
+    }
+
+    pub(super) fn messages_endpoint(&self) -> Result<String, ProviderError> {
+        if let Some(endpoint) = &self.messages_url {
+            return Ok(endpoint.clone());
         }
 
-        let Some(auth_data) = self.auth_data.as_ref() else {
-            return Ok(self.base_url.clone());
+        let path = match self.profile {
+            AnthropicProfile::Standard => "messages",
+            AnthropicProfile::GithubCopilot => "v1/messages",
         };
-
-        let Some(domain) = auth_data
-            .try_lock()
-            .ok()
-            .as_deref()
-            .and_then(AuthData::enterprise_url)
-            .map(ToOwned::to_owned)
-        else {
-            return Ok(self.base_url.clone());
-        };
-
-        Ok(format!("https://copilot-api.{}", normalize_domain(&domain)))
+        utils::append_provider_url_path(&self.base_url, path)
     }
+}
 
-    pub(crate) fn prompt_cache_base_url(&self) -> String {
-        self.resolved_base_url()
-            .unwrap_or_else(|_| self.base_url.clone())
-    }
-
-    pub(crate) fn models_endpoint(&self) -> Result<String, ProviderError> {
-        Ok(self.models_url.clone().unwrap_or_else(|| {
-            format!(
-                "{}/models",
-                self.prompt_cache_base_url().trim_end_matches('/')
-            )
-        }))
-    }
-
-    pub(crate) fn messages_endpoint(&self) -> Result<String, ProviderError> {
-        if let Some(endpoint) = self.messages_url.clone() {
-            return Ok(endpoint);
-        }
-
-        let base = self.resolved_base_url()?;
-        Ok(match self.profile {
-            AnthropicProfile::Standard => format!("{}/messages", base.trim_end_matches('/')),
-            AnthropicProfile::GithubCopilot => {
-                format!("{}/v1/messages", base.trim_end_matches('/'))
+pub(super) fn merge_headers(
+    headers: &mut BTreeMap<String, String>,
+    extra: BTreeMap<String, String>,
+    credential_header: &str,
+) {
+    for (name, value) in extra {
+        let name = name.to_ascii_lowercase();
+        match name.as_str() {
+            name if name == credential_header || name == "anthropic-version" => {}
+            BETA_HEADER => add_beta_tokens(headers, &value),
+            _ => {
+                headers.insert(name, value);
             }
-        })
+        }
     }
+}
+
+pub(super) fn add_beta_tokens(headers: &mut BTreeMap<String, String>, additional: &str) {
+    let mut tokens = Vec::<&str>::new();
+    let existing = headers.get(BETA_HEADER).map_or("", String::as_str);
+    for token in existing
+        .split(',')
+        .chain(additional.split(','))
+        .map(str::trim)
+    {
+        if !token.is_empty() && !tokens.iter().any(|known| known.eq_ignore_ascii_case(token)) {
+            tokens.push(token);
+        }
+    }
+    if !tokens.is_empty() {
+        headers.insert(BETA_HEADER.to_owned(), tokens.join(","));
+    }
+}
+
+pub(super) fn has_beta(headers: &BTreeMap<String, String>, beta: &str) -> bool {
+    headers.get(BETA_HEADER).is_some_and(|tokens| {
+        tokens
+            .split(',')
+            .any(|token| token.trim().eq_ignore_ascii_case(beta))
+    })
 }

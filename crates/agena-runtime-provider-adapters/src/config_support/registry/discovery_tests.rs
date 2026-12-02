@@ -52,15 +52,18 @@ async fn discovery_follows_vendor_pages_and_preserves_all_routes_and_failures() 
                     )
                 }
             } else if path.starts_with("/messages/models") {
-                if path.contains("after=") {
+                if path.contains("after_id=") {
                     (
                         "200 OK",
-                        json!({"data":[{"id":"claude-extra"}],"has_more":false}),
+                        json!({"data":[{"id":"shared-model"},{"id":"claude-extra"},{"id":"  "}],"has_more":false}),
                     )
                 } else {
                     (
                         "200 OK",
-                        json!({"data":[{"id":"shared-model"}],"has_more":true,"last_id":"shared-model"}),
+                        json!({"data":[{"id":"shared-model", "max_input_tokens": 200000, "max_tokens": 16384, "capabilities": {
+                            "image_input":{"supported":true}, "pdf_input":{"supported":false},
+                            "thinking":{"supported":true}, "structured_outputs":{"supported":true}
+                        }}],"has_more":true,"last_id":"shared-model"}),
                     )
                 }
             } else if path.starts_with("/v1beta/models") {
@@ -228,6 +231,29 @@ async fn discovery_follows_vendor_pages_and_preserves_all_routes_and_failures() 
             .iter()
             .any(|entry| entry.model.id.as_ref() == "voice-model")
     );
+    let anthropic = &report
+        .models
+        .iter()
+        .find(|entry| {
+            entry.model.id.as_ref() == "shared-model"
+                && entry
+                    .model
+                    .adapter_id
+                    .as_ref()
+                    .is_some_and(|id| id.as_ref() == "anthropic")
+        })
+        .unwrap()
+        .model;
+    assert_eq!(
+        anthropic.metadata.limits.context_window_tokens,
+        Some(200000)
+    );
+    assert_eq!(anthropic.metadata.limits.max_input_tokens, Some(200000));
+    assert_eq!(anthropic.metadata.limits.max_output_tokens, Some(16384));
+    assert!(anthropic.capabilities.image_input.is_supported());
+    assert!(anthropic.capabilities.document_input.is_unsupported());
+    assert!(anthropic.capabilities.reasoning.is_supported());
+    assert!(anthropic.capabilities.structured_output.is_supported());
     assert_eq!(
         report
             .models
@@ -279,7 +305,7 @@ async fn discovery_follows_vendor_pages_and_preserves_all_routes_and_failures() 
             .iter()
             .any(|path| path.starts_with("/messages/models?")
                 && path.contains("tenant=a")
-                && path.contains("after=shared-model"))
+                && path.contains("after_id=shared-model"))
     );
     assert!(
         paths

@@ -1,30 +1,46 @@
 use super::RESPONSES_ADAPTER_KIND;
 use super::openai_response_types::apply_chat_prompt_cache_hints;
+use super::openai_setup::OpenAiEndpoint;
 use super::openai_wire::openai_chat_tool_name;
 use super::{
-    AttachmentItem, AttachmentKind, AttachmentSource, BTreeMap, CompletionRequest,
-    CompletionToolCall, Deserialize, ModelId, OpenAiFunctionCallItem, OpenAiFunctionCallOutputItem,
-    OpenAiInputContent, OpenAiInputMessage, OpenAiListedModel, OpenAiOutputItem, OpenAiProfile,
+    AttachmentItem, AttachmentKind, AttachmentSource, AuthData, BTreeMap, CompletionRequest,
+    Deserialize, HashMap, ModelId, OpenAiFunctionCallItem, OpenAiFunctionCallOutputItem,
+    OpenAiInputContent, OpenAiInputMessage, OpenAiListedModel, OpenAiProfile,
     OpenAiResponsesBackend, OpenAiResponsesInputItem, OpenAiResponsesReasoningConfig,
-    OpenAiResponsesTextConfig, OpenAiResponsesTextFormat, OpenAiResponsesToolPlan, OpenAiTransport,
-    ProviderError, ProviderId, RequestHeaderContext, Role, chat_wire,
-    clear_responses_prompt_cache_hints, responses_input_call_id, responses_model_tool_name,
-    responses_output_call_id, session_text_lossy, utils, validate_responses_input, wire_message,
+    OpenAiResponsesRequest, OpenAiResponsesTextConfig, OpenAiResponsesTextFormat, OpenAiTransport,
+    ProviderError, ProviderId, RequestHeaderContext, Role, chat_wire, responses_input_call_id,
+    session_text_lossy, utils, validate_responses_input, wire_message,
 };
 use agena_domain::Model;
-use agena_provider::{CompletionInputRun, ProviderCompactionContext};
+use agena_provider::{
+    CompletionInputAttachment, CompletionInputAttachmentKind, CompletionInputAttachmentSource,
+    CompletionInputPart, CompletionInputRun, ProviderCompactionContext,
+};
+use std::collections::HashSet;
+
+pub(super) const COMPACTION_USAGE_ITEM: &str = "agena.openai_responses_compaction_usage";
 
 impl OpenAiTransport {
     pub(super) fn is_vision_request(request: &CompletionRequest) -> bool {
-        request.turns.iter().any(|message| {
-            wire_message::project(message).iter().any(|part| {
-                matches!(
-                    part,
-                    wire_message::WirePart::Attachment { item }
-                        if item.kind == AttachmentKind::Image
+        let is_image = |attachment: &CompletionInputAttachment| {
+            attachment.kind == CompletionInputAttachmentKind::Image
+                && !matches!(
+                    attachment.source,
+                    CompletionInputAttachmentSource::Unavailable { .. }
+                        | CompletionInputAttachmentSource::LocalPath { .. }
                 )
+        };
+        request
+            .turns
+            .iter()
+            .flat_map(|run| &run.parts)
+            .any(|part| match part {
+                CompletionInputPart::Attachment { attachment } => is_image(attachment),
+                CompletionInputPart::ToolResult { attachments, .. } => {
+                    attachments.iter().any(is_image)
+                }
+                _ => false,
             })
-        })
     }
 
     pub(super) fn initiator(request: &CompletionRequest) -> &'static str {
@@ -78,75 +94,84 @@ impl OpenAiTransport {
         })
     }
 
-    /// Decide which `reasoning` items the follow-up request must replay, given
-    /// what this model response just produced.
-    ///
-    /// Reasoning gateways (e.g. DeepSeek thinking mode) reject any tool-result
-    /// follow-up whose preceding assistant function calls do not carry the
-    /// matching reasoning item. A tool-calling turn may legitimately stream no
-    /// new reasoning (an empty `fresh_items`), and if so the follow-up still
-    /// needs the reasoning that was replayed into *this* request — the gateway
-    /// requires reasoning before every assistant tool call, including turns
-    /// where the model chose not to reason out loud. Carry the previously
-    /// replayed items forward verbatim so persistence does not drop them
-    /// between turns.
-    pub(super) fn responses_reasoning_items_for_replay(
+    pub(super) fn prepare_responses_request(
+        &self,
         request: &CompletionRequest,
-        fresh_items: impl IntoIterator<Item = serde_json::Value>,
-    ) -> Vec<serde_json::Value> {
-        let fresh = fresh_items.into_iter().collect::<Vec<_>>();
-        if !fresh.is_empty() {
-            return fresh;
+        stream: bool,
+        strip_reasoning_content: bool,
+    ) -> Result<(utils::PreparedJsonBody, Option<String>), ProviderError> {
+        if super::openai_requests::requests_stop_sequences(request) {
+            return Err(ProviderError::Config(
+                "OpenAI Responses does not support stop sequences".into(),
+            ));
         }
-        request
-            .turns
-            .iter()
-            .rev()
-            .find(|turn| matches!(turn.role, agena_domain::Role::Assistant))
-            .map(|turn| {
-                turn.provider_state
-                    .openai_reasoning_items
-                    .iter()
-                    .filter(|item| {
-                        item.get("type").and_then(serde_json::Value::as_str) == Some("reasoning")
-                    })
-                    .cloned()
-                    .collect()
+
+        let (instructions, mut input) = self.responses_instructions_and_input(request, true)?;
+        if strip_reasoning_content {
+            Self::strip_responses_reasoning_content(&mut input);
+        }
+        let tool_plan = self.responses_tool_plan(request)?;
+        let reasoning = Self::responses_reasoning_config(request, request.model.as_ref());
+        let codex = self.backend == OpenAiResponsesBackend::ChatgptCodex;
+        if codex
+            && request
+                .request_override
+                .body_patch
+                .get("instructions")
+                .is_some_and(|value| !value.is_string())
+        {
+            return Err(ProviderError::Config(
+                "ChatGPT Codex requires string instructions".into(),
+            ));
+        }
+        let body = OpenAiResponsesRequest {
+            model: request.model.to_string(),
+            instructions,
+            input,
+            tools: tool_plan.tools,
+            tool_choice: Some("auto".to_owned()),
+            parallel_tool_calls: request.model_supports_parallel_tool_calls.unwrap_or(false),
+            include: Self::responses_include(
+                tool_plan.include,
+                reasoning.as_ref(),
+                self.supports_encrypted_reasoning_include(),
+            ),
+            max_output_tokens: if codex {
+                None
+            } else {
+                request.max_output_tokens
+            },
+            temperature: if codex { None } else { request.temperature },
+            prompt_cache_key: request.prompt_cache_key.clone(),
+            previous_response_id: if codex {
+                None
+            } else {
+                request.previous_response_id.clone()
+            },
+            store: Some(false),
+            stream: Some(codex || stream),
+            top_p: if codex { None } else { request.top_p },
+            reasoning,
+            service_tier: Self::responses_service_tier(request),
+            text: Self::responses_text_config(request),
+            client_metadata: None,
+        };
+        let patch = &request.request_override.body_patch;
+        let tools = patch
+            .get("tools")
+            .map_or(Some(body.tools.as_slice()), |tools| {
+                tools.as_array().map(Vec::as_slice)
+            });
+        let image_format = tools
+            .into_iter()
+            .flatten()
+            .find(|tool| {
+                tool.get("type").and_then(serde_json::Value::as_str) == Some("image_generation")
             })
-            .unwrap_or_default()
-    }
-
-    pub(super) fn responses_input_for_request(
-        &self,
-        request: &CompletionRequest,
-    ) -> Result<Vec<OpenAiResponsesInputItem>, ProviderError> {
-        let mut input = Self::to_responses_input_with_system(request, false)?;
-        clear_responses_prompt_cache_hints(input.as_mut_slice());
-        Ok(input)
-    }
-
-    pub(super) fn responses_instructions(request: &CompletionRequest) -> Option<String> {
-        request
-            .system
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(ToOwned::to_owned)
-    }
-
-    pub(super) fn responses_parallel_tool_calls(request: &CompletionRequest) -> bool {
-        request.model_supports_parallel_tool_calls.unwrap_or(false)
-    }
-
-    pub(super) fn responses_request_max_output_tokens(
-        &self,
-        request: &CompletionRequest,
-    ) -> Option<u32> {
-        if matches!(self.backend, OpenAiResponsesBackend::ChatgptCodex) {
-            None
-        } else {
-            request.max_output_tokens
-        }
+            .and_then(super::openai_requests::image_output_format)
+            .map(ToOwned::to_owned);
+        let body = utils::prepare_request_body_sync(&body, patch)?;
+        Ok((body, image_format))
     }
 
     pub(super) fn responses_service_tier(request: &CompletionRequest) -> Option<String> {
@@ -203,39 +228,61 @@ impl OpenAiTransport {
             .then_some(OpenAiResponsesTextConfig { verbosity, format })
     }
 
-    pub(super) fn responses_tool_plan_for_request(
+    pub(super) fn responses_instructions_and_input(
         &self,
         request: &CompletionRequest,
-    ) -> Result<OpenAiResponsesToolPlan, ProviderError> {
-        self.responses_tool_plan(request)
-    }
-
-    pub(super) fn to_responses_input_with_system(
-        request: &CompletionRequest,
-        include_system: bool,
-    ) -> Result<Vec<OpenAiResponsesInputItem>, ProviderError> {
+        cacheable_instructions: bool,
+    ) -> Result<(Option<String>, Vec<OpenAiResponsesInputItem>), ProviderError> {
+        let mut instructions = request
+            .system
+            .as_deref()
+            .map(str::trim)
+            .filter(|system| !system.is_empty())
+            .map(ToOwned::to_owned);
         let mut input = Vec::new();
+        if self.backend == OpenAiResponsesBackend::ChatgptCodex {
+            instructions.get_or_insert_with(String::new);
+        } else if cacheable_instructions
+            && self.profile == OpenAiProfile::Standard
+            && (self.capability_family == super::CapabilityFamily::OpenAi
+                || self.is_official_openai_endpoint())
+            && super::openai_requests::is_model_or_variant(request.model.as_ref(), "gpt-6.2")
+            && let Some(system) = instructions.take()
+        {
+            Self::push_responses_text_message(&mut input, "developer", system);
+        }
 
-        // Validate the full window together. A newly completed tool result can
-        // reference a call retained verbatim in the native compacted prefix.
+        // A newly completed tool result can reference a call in the compacted prefix.
         if let Some(ProviderCompactionContext::OpenAiResponses { items }) =
             request.provider_compaction.as_ref()
         {
-            input.extend(items.iter().cloned().map(OpenAiResponsesInputItem::Raw));
+            input.extend(
+                items
+                    .iter()
+                    .filter(|item| {
+                        item.get("type").and_then(serde_json::Value::as_str)
+                            != Some(COMPACTION_USAGE_ITEM)
+                    })
+                    .cloned()
+                    .map(OpenAiResponsesInputItem::Raw),
+            );
         }
 
-        if include_system
-            && let Some(system) = request.system.as_ref().filter(|s| !s.trim().is_empty())
-        {
-            Self::push_responses_text_message(&mut input, "system", system.clone());
-        }
-
+        let mut replayed_encrypted_content = HashSet::new();
+        let allow_plaintext_replay =
+            self.backend == OpenAiResponsesBackend::Api && !self.is_official_openai_endpoint();
+        let mut prior_plaintext = Vec::new();
         for run in &request.turns {
-            Self::append_responses_items_for_message(&mut input, run);
+            Self::append_responses_items_for_message(
+                &mut input,
+                run,
+                &mut replayed_encrypted_content,
+                allow_plaintext_replay.then_some(&mut prior_plaintext),
+            );
         }
 
-        validate_responses_input(input.as_slice())?;
-        Ok(input)
+        validate_responses_input(&input)?;
+        Ok((instructions, input))
     }
 
     pub(super) fn attachment_upload_name(item: &AttachmentItem) -> String {
@@ -326,7 +373,6 @@ impl OpenAiTransport {
         input.push(OpenAiResponsesInputItem::Message(OpenAiInputMessage {
             role: role.to_owned(),
             content: vec![OpenAiInputContent::text_for_role(role, text)],
-            copilot_cache_control: None,
         }));
     }
 
@@ -356,7 +402,6 @@ impl OpenAiTransport {
         input.push(OpenAiResponsesInputItem::Message(OpenAiInputMessage {
             role: role.to_owned(),
             content,
-            copilot_cache_control: None,
         }));
     }
 
@@ -411,9 +456,11 @@ impl OpenAiTransport {
             && message.contains(".content")
     }
 
-    pub(super) fn append_responses_items_for_message(
+    fn append_responses_items_for_message<'a>(
         input: &mut Vec<OpenAiResponsesInputItem>,
-        run: &CompletionInputRun,
+        run: &'a CompletionInputRun,
+        replayed_encrypted_content: &mut HashSet<&'a str>,
+        prior_plaintext: Option<&mut Vec<&'a serde_json::Value>>,
     ) {
         let projected_parts = wire_message::project(run);
         match run.role {
@@ -423,6 +470,9 @@ impl OpenAiTransport {
                 session_text_lossy(run, projected_parts.as_slice()),
             ),
             Role::User => {
+                if let Some(prior) = prior_plaintext {
+                    prior.clear();
+                }
                 if projected_parts.is_empty() {
                     Self::push_responses_text_message(input, "user", run.as_text_lossy());
                 } else {
@@ -434,40 +484,58 @@ impl OpenAiTransport {
                 }
             }
             Role::Assistant => {
-                {
-                    // Models that declare `assistant_reasoning_field =
-                    // "reasoning_content"` must replay their prior reasoning to
-                    // the API. Their reasoning items carry plain-text `content`
-                    // (chat-style) instead of OpenAI's `encrypted_content`, so
-                    // replay either carrier for those models. Other models keep
-                    // the encrypted-content-only replay.
-                    let replay_content_reasoning = run.provider_state.assistant_reasoning_field
+                let replay_plaintext = prior_plaintext.is_some()
+                    && run.provider_state.assistant_reasoning_field
                         == Some(agena_domain::AssistantReasoningField::ReasoningContent);
-                    input.extend(
-                        run.provider_state
-                            .openai_reasoning_items
+                let mut fresh_plaintext = Vec::new();
+                let mut has_encrypted_reasoning = false;
+                for item in &run.provider_state.openai_reasoning_items {
+                    if item.get("type").and_then(serde_json::Value::as_str) != Some("reasoning") {
+                        continue;
+                    }
+                    if let Some(encrypted) = item
+                        .get("encrypted_content")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|content| !content.trim().is_empty())
+                    {
+                        has_encrypted_reasoning = true;
+                        // Earlier versions copied the same encrypted item onto later turns.
+                        if !replayed_encrypted_content.insert(encrypted) {
+                            continue;
+                        }
+                    } else if replay_plaintext
+                        && item
+                            .get("content")
+                            .and_then(serde_json::Value::as_array)
+                            .is_some_and(|content| !content.is_empty())
+                    {
+                        fresh_plaintext.push(item);
+                    } else {
+                        continue;
+                    }
+                    input.push(OpenAiResponsesInputItem::Reasoning(
+                        Self::sanitize_responses_reasoning_item(item.clone()),
+                    ));
+                }
+                if let Some(prior) = prior_plaintext {
+                    if fresh_plaintext.is_empty()
+                        && !has_encrypted_reasoning
+                        && projected_parts
                             .iter()
-                            .filter(|item| {
-                                item.get("type").and_then(serde_json::Value::as_str)
-                                    == Some("reasoning")
-                                    && if replay_content_reasoning {
-                                        item.get("encrypted_content")
-                                            .and_then(serde_json::Value::as_str)
-                                            .is_some_and(|content| !content.trim().is_empty())
-                                            || item
-                                                .get("content")
-                                                .and_then(serde_json::Value::as_array)
-                                                .is_some_and(|content| !content.is_empty())
-                                    } else {
-                                        item.get("encrypted_content")
-                                            .and_then(serde_json::Value::as_str)
-                                            .is_some_and(|content| !content.trim().is_empty())
-                                    }
-                            })
-                            .cloned()
-                            .map(Self::sanitize_responses_reasoning_item)
-                            .map(OpenAiResponsesInputItem::Reasoning),
-                    );
+                            .any(|part| matches!(part, wire_message::WirePart::ToolCall { .. }))
+                    {
+                        // Gateways that translate to Chat require reasoning on each
+                        // assistant tool turn, even when it returned no new reasoning.
+                        input.extend(
+                            prior
+                                .iter()
+                                .copied()
+                                .cloned()
+                                .map(OpenAiResponsesInputItem::Reasoning),
+                        );
+                    } else {
+                        *prior = fresh_plaintext;
+                    }
                 }
                 if projected_parts.is_empty() {
                     Self::push_responses_text_message(input, "assistant", run.as_text_lossy());
@@ -537,7 +605,6 @@ impl OpenAiTransport {
                                             namespace: None,
                                             name: function.function_name().to_owned(),
                                             arguments: arguments_json,
-                                            copilot_cache_control: None,
                                         },
                                     ));
                                 }
@@ -609,7 +676,6 @@ impl OpenAiTransport {
                                         .map(|item| wire_message::WirePart::Attachment { item })
                                         .collect::<Vec<_>>(),
                                 ),
-                                copilot_cache_control: None,
                             },
                         ));
                     }
@@ -683,79 +749,29 @@ impl OpenAiTransport {
                     output_json.as_str(),
                     extra_parts.as_slice(),
                 ),
-                copilot_cache_control: None,
             },
         ));
-    }
-
-    pub(super) fn parse_responses_tool_calls(
-        items: Option<&Vec<OpenAiOutputItem>>,
-    ) -> Result<Vec<CompletionToolCall>, ProviderError> {
-        items
-            .into_iter()
-            .flatten()
-            .filter(|item| item.kind.as_deref() == Some("function_call"))
-            .map(|item| {
-                let id = responses_output_call_id(item.call_id.as_deref()).ok_or_else(|| {
-                    ProviderError::Provider(
-                        "openai responses payload returned function_call without call_id"
-                            .to_owned(),
-                    )
-                })?;
-
-                let name = utils::optional_non_empty(item.name.clone()).ok_or_else(|| {
-                    ProviderError::Provider(
-                        "openai responses payload returned function_call without name".to_owned(),
-                    )
-                })?;
-                let name = responses_model_tool_name(item.namespace.as_deref(), name.as_str());
-
-                Ok(CompletionToolCall::Function {
-                    id,
-                    name,
-                    arguments_json: item.arguments.clone().unwrap_or_default(),
-                })
-            })
-            .collect()
     }
 
     pub(super) async fn send_json<R>(
         &self,
         operation: &str,
-        endpoint: String,
-        body: Option<&utils::PreparedJsonBody>,
+        target: OpenAiEndpoint<'_>,
+        body: &utils::PreparedJsonBody,
         context: RequestHeaderContext<'_>,
     ) -> Result<R, ProviderError>
     where
         R: for<'de> Deserialize<'de> + Send + 'static,
     {
-        let response =
-            utils::send_with_credential_refresh(self.id.as_str(), &self.api_key, |api_key| {
-                let mut headers = self.auth_headers(context, api_key);
-                headers.insert(
-                    reqwest::header::CONTENT_TYPE.as_str().to_owned(),
-                    "application/json".to_owned(),
-                );
-                utils::adapter_log_http_request_prepared(
-                    self.id.as_str(),
-                    RESPONSES_ADAPTER_KIND,
-                    operation,
-                    "POST",
-                    endpoint.as_str(),
-                    headers.iter().map(|(k, v)| (k.as_str(), v.as_str())),
-                    body,
-                );
-                let mut request = utils::apply_resolved_request_headers(
-                    self.client.post(endpoint.clone()),
-                    &headers,
-                );
-
-                if let Some(body) = body {
-                    request = request.body(body.bytes());
-                }
-
-                request
-            })
+        let (response, _) = self
+            .send_openai_request(
+                RESPONSES_ADAPTER_KIND,
+                operation,
+                target,
+                Some(body),
+                context,
+                false,
+            )
             .await?;
         utils::parse_json_response_logged(
             self.id.as_str(),
@@ -769,23 +785,36 @@ impl OpenAiTransport {
     pub(super) fn resolved_headers(
         &self,
         context: RequestHeaderContext<'_>,
-    ) -> BTreeMap<String, String> {
-        let mut headers = self.extra_headers.clone();
+        auth: Option<&AuthData>,
+    ) -> HashMap<String, String> {
+        let mut headers = if let Some(request_headers) = context.request_headers {
+            utils::merged_request_headers(&self.extra_headers, request_headers)
+        } else {
+            self.extra_headers.clone()
+        };
         if matches!(self.backend, OpenAiResponsesBackend::ChatgptCodex) {
             if let Some(metadata) = context.responses_api_metadata {
                 for (key, value) in metadata.session_headers() {
                     utils::insert_header_case_insensitive(&mut headers, key, value);
                 }
             }
-            if let Some(account_id) = self.chatgpt_account_id() {
+            if let Some(account_id) = auth
+                .and_then(AuthData::account_id)
+                .map(str::trim)
+                .filter(|account_id| !account_id.is_empty())
+            {
                 utils::insert_header_case_insensitive(
                     &mut headers,
                     "ChatGPT-Account-ID",
                     account_id,
                 );
             }
-            if self.chatgpt_account_is_fedramp() {
-                utils::insert_header_case_insensitive(&mut headers, "X-OpenAI-Fedramp", "true");
+            if let Some(auth @ AuthData::OAuth { .. }) = auth {
+                if auth.chatgpt_account_is_fedramp() {
+                    utils::insert_header_case_insensitive(&mut headers, "X-OpenAI-Fedramp", "true");
+                } else {
+                    headers.retain(|name, _| !name.eq_ignore_ascii_case("X-OpenAI-Fedramp"));
+                }
             }
         }
 
@@ -818,21 +847,19 @@ impl OpenAiTransport {
             utils::insert_header_case_insensitive(&mut headers, header, session_affinity);
         }
 
-        if let Some(request_headers) = context.request_headers {
-            headers = utils::merged_request_headers(&headers, request_headers);
-        }
-
-        utils::configured_request_headers(&headers)
+        headers
     }
 
     pub(super) fn auth_headers(
         &self,
         context: RequestHeaderContext<'_>,
+        auth: Option<&AuthData>,
         api_key: &str,
-    ) -> BTreeMap<String, String> {
-        let mut headers = self.resolved_headers(context);
-        headers.insert(
-            self.auth_header.clone(),
+    ) -> HashMap<String, String> {
+        let mut headers = self.resolved_headers(context, auth);
+        utils::insert_header_case_insensitive(
+            &mut headers,
+            self.auth_header.as_str(),
             utils::auth_header_value(self.auth_scheme.as_deref(), api_key),
         );
         headers
@@ -851,7 +878,7 @@ impl OpenAiTransport {
                 }
 
                 let metadata = model.metadata();
-                let model_id = ModelId::new(model.id);
+                let model_id = ModelId::try_new(model.id).ok()?;
                 let mut capabilities = self.runtime_model_capabilities(&model_id);
                 if self.profile == OpenAiProfile::GithubCopilot {
                     capabilities = model
@@ -883,8 +910,7 @@ impl OpenAiTransport {
                     .display_name
                     .or(model.name)
                     .and_then(|value| utils::normalize_optional_text(Some(value)));
-                let model_id = utils::normalize_optional_text(Some(model.id))?;
-                let model_id = ModelId::new(model_id);
+                let model_id = ModelId::try_new(model.id).ok()?;
                 let capabilities = self.runtime_model_capabilities(&model_id);
                 Some(Model {
                     provider_id: ProviderId::new(self.id.as_str()),
@@ -905,8 +931,7 @@ impl OpenAiTransport {
                 let capabilities = model.capabilities();
                 let display_name =
                     utils::normalize_optional_text(model.display_name.or(model.name));
-                let slug = utils::normalize_optional_text(Some(model.slug))?;
-                let model_id = ModelId::new(slug);
+                let model_id = ModelId::try_new(model.slug).ok()?;
                 let capabilities = capabilities
                     .merged_with_fallbacks_from(&self.runtime_model_capabilities(&model_id));
                 Some(Model {

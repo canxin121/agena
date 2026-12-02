@@ -33,7 +33,7 @@ use agena_provider::{CompletionInputAttachment, CompletionInputPart};
 const REQUEST_MAX_RETRIES: u32 = 10;
 const RETRY_BASE_DELAY_MS: u64 = 250;
 const RETRY_MAX_DELAY_MS: u64 = 2_000;
-const LOGICAL_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+const DEFAULT_LOGICAL_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 type RequestDeadline = tokio::time::Instant;
 const STREAM_REPLAY_MAX_RETRIES_AFTER_OUTPUT: u32 = 5;
 const STREAM_REPLAY_MAX_TRACKED_EVENTS: usize = 2048;
@@ -85,7 +85,7 @@ impl RequestRetryPolicy {
         &self,
         retry_index: u32,
         error: &ProviderError,
-        deadline: RequestDeadline,
+        deadline: Option<RequestDeadline>,
     ) -> Option<Duration> {
         if retry_index >= self.max_retries || !error.retryable() {
             return None;
@@ -98,18 +98,22 @@ impl RequestRetryPolicy {
 }
 
 fn request_deadline() -> RequestDeadline {
-    RequestDeadline::now() + LOGICAL_REQUEST_TIMEOUT
+    RequestDeadline::now() + DEFAULT_LOGICAL_REQUEST_TIMEOUT
 }
 
-fn fits_deadline(delay: Duration, deadline: RequestDeadline) -> bool {
-    delay < deadline.saturating_duration_since(RequestDeadline::now())
+fn fits_deadline(delay: Duration, deadline: Option<RequestDeadline>) -> bool {
+    deadline
+        .is_none_or(|deadline| delay < deadline.saturating_duration_since(RequestDeadline::now()))
 }
 
 async fn within_request_deadline<T>(
     provider_id: &str,
-    deadline: RequestDeadline,
+    deadline: Option<RequestDeadline>,
     operation: impl Future<Output = Result<T, ProviderError>>,
 ) -> Result<T, ProviderError> {
+    let Some(deadline) = deadline else {
+        return operation.await;
+    };
     let expired = || {
         ProviderError::classified(
             provider_id,
@@ -373,6 +377,7 @@ impl StreamReplayPolicy {
 /// Registry of model providers.
 pub struct ProviderRegistry {
     providers: HashMap<String, Arc<dyn ModelRuntime>>,
+    request_timeouts: HashMap<String, Duration>,
     inventory: Mutex<HashMap<String, HashMap<Option<AdapterId>, Arc<[Model]>>>>,
     retry_policy: RequestRetryPolicy,
     stream_replay_policy: StreamReplayPolicy,
@@ -610,6 +615,7 @@ impl ProviderRegistry {
     pub fn new() -> Self {
         Self {
             providers: HashMap::new(),
+            request_timeouts: HashMap::new(),
             inventory: Mutex::new(HashMap::new()),
             retry_policy: RequestRetryPolicy::default(),
             stream_replay_policy: StreamReplayPolicy::default(),
@@ -647,11 +653,24 @@ impl ProviderRegistry {
     }
 
     pub fn register_arc(&mut self, provider: Arc<dyn ModelRuntime>) {
+        self.register_arc_with_timeout(provider, DEFAULT_LOGICAL_REQUEST_TIMEOUT);
+    }
+
+    /// Register a provider and retain the configured transport timeout as a floor
+    /// for the deadline shared by requests and their retries.
+    pub fn register_arc_with_timeout(
+        &mut self,
+        provider: Arc<dyn ModelRuntime>,
+        request_timeout: Duration,
+    ) {
+        let provider_id = provider.id().to_owned();
         self.inventory
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .remove(provider.id());
-        self.providers.insert(provider.id().to_owned(), provider);
+            .remove(&provider_id);
+        self.request_timeouts
+            .insert(provider_id.clone(), request_timeout);
+        self.providers.insert(provider_id, provider);
     }
 
     pub fn remove(&mut self, provider_id: &str) {
@@ -660,6 +679,7 @@ impl ProviderRegistry {
             .unwrap_or_else(|p| p.into_inner())
             .remove(provider_id);
         self.providers.remove(provider_id);
+        self.request_timeouts.remove(provider_id);
     }
 
     pub fn register_plugin_provider(
@@ -725,11 +745,26 @@ impl ProviderRegistry {
         ))
     }
 
+    fn configured_request_deadline(
+        &self,
+        provider_id: &str,
+        default_deadline: RequestDeadline,
+    ) -> Option<RequestDeadline> {
+        let extension = self
+            .request_timeouts
+            .get(provider_id)
+            .copied()
+            .unwrap_or_default()
+            .saturating_sub(DEFAULT_LOGICAL_REQUEST_TIMEOUT);
+        // Extend the deadline from the original request start across retries and repairs.
+        default_deadline.checked_add(extension)
+    }
+
     async fn call_with_retry<T, F, Fut>(
         &self,
         key: &BreakerKey,
         operation: &str,
-        deadline: RequestDeadline,
+        default_deadline: RequestDeadline,
         mut op: F,
     ) -> Result<T, ProviderError>
     where
@@ -738,6 +773,7 @@ impl ProviderRegistry {
     {
         let permit = BreakerPermit::acquire(&self.breaker, key)?;
         let provider_id = key.provider_id.as_str();
+        let deadline = self.configured_request_deadline(provider_id, default_deadline);
         let request_span = tracing::info_span!("provider.request", provider_id, operation);
         let mut retry_index = 0_u32;
         loop {
@@ -1169,6 +1205,37 @@ fn provider_error_kind_label(kind: ProviderErrorKind) -> &'static str {
 #[cfg(test)]
 mod circuit_breaker_tests {
     use super::*;
+
+    #[test]
+    fn logical_deadline_respects_the_selected_providers_configured_timeout() {
+        let provider = |id: &str| {
+            Arc::new(PluginRegisteredProvider {
+                id: id.to_owned(),
+                display_name: id.to_owned(),
+                default_model: ModelId::new("test-model"),
+                models: Vec::new(),
+            })
+        };
+        let mut registry = ProviderRegistry::new();
+        registry.register_arc_with_timeout(provider("slow"), Duration::from_secs(600));
+        registry.register_arc_with_timeout(provider("fast"), Duration::from_secs(120));
+        let started = RequestDeadline::now();
+        let base = started + Duration::from_secs(300);
+        assert_eq!(
+            registry.configured_request_deadline("slow", base),
+            Some(started + Duration::from_secs(600))
+        );
+        assert_eq!(
+            registry.configured_request_deadline("fast", base),
+            Some(base)
+        );
+
+        registry.register_arc(provider("slow"));
+        assert_eq!(
+            registry.configured_request_deadline("slow", base),
+            Some(base)
+        );
+    }
 
     #[test]
     fn dependency_breaker_is_route_local_and_has_one_half_open_probe() {

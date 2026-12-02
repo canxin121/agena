@@ -94,6 +94,26 @@ pub fn anthropic_thinking_metadata(blocks: &[AnthropicTextBlock]) -> Option<Valu
         .then(|| serde_json::json!({ "anthropic_thinking_blocks": thinking_blocks }))
 }
 
+/// A completed Anthropic round can carry its result entirely in a replayable checkpoint.
+pub fn has_anthropic_compaction_checkpoint(metadata: &Value) -> bool {
+    let replay_field = "anthropic_thinking_blocks";
+    metadata
+        .get(replay_field)
+        .filter(|value| crate::provider_metadata_value_is_meaningful(value))
+        .or_else(|| metadata.get("provider_metadata")?.get(replay_field))
+        .and_then(Value::as_array)
+        .is_some_and(|blocks| {
+            blocks.iter().any(|block| {
+                block["type"].as_str() == Some("compaction")
+                    && ["content", "encrypted_content"].into_iter().any(|key| {
+                        block[key]
+                            .as_str()
+                            .is_some_and(|text| !text.trim().is_empty())
+                    })
+            })
+        })
+}
+
 pub fn map_anthropic_usage(u: AnthropicUsage) -> CompletionUsage {
     let cache_write_tokens = u.cache_creation_input_tokens.unwrap_or_else(|| {
         u.cache_creation

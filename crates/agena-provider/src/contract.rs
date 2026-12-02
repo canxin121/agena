@@ -1541,7 +1541,8 @@ impl CompletionUsage {
             attempt.estimated_cost_usd = self.estimated_cost.max(0.0);
         }
         if self.cost_estimate_incomplete
-            || (!self.recorded_cost_available && !(self.estimated_cost > 0.0))
+            || (!self.recorded_cost_available
+                && self.estimated_cost.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater))
         {
             attempt.unpriced_requests = self.requests.max(1);
         }
@@ -2624,6 +2625,10 @@ impl ProviderNativeToolKind {
     }
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[cfg(test)]
 mod model_function_boundary_tests {
     use super::*;
@@ -2644,8 +2649,4 @@ mod model_function_boundary_tests {
             );
         }
     }
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
 }

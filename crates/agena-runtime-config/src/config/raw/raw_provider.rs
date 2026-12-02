@@ -544,13 +544,19 @@ fn resolve_api_auth(
                     message: "api subtype `bedrock_sigv4` does not accept `protocol_paths`, `api_key`, `access`, `service_key_env`, `credential`, `instance_url`, `ai_gateway_url`, `ai_gateway_headers`, or `feature_flags`".to_owned(),
                 });
             }
+            let region = normalize_optional(raw_auth.region).unwrap_or_else(|| "us-east-1".into());
+            let base_url = normalize_optional(raw_auth.base_url).unwrap_or_else(|| {
+                let suffix = if region.starts_with("cn-") {
+                    "amazonaws.com.cn"
+                } else {
+                    "amazonaws.com"
+                };
+                format!("https://bedrock-runtime.{region}.{suffix}")
+            });
             Ok(ProviderAuthConfig::Api(
                 ProviderApiAuthConfig::BedrockSigv4 {
-                    base_url: normalize_optional(raw_auth.base_url).unwrap_or_else(|| {
-                        "https://bedrock-runtime.us-east-1.amazonaws.com".to_owned()
-                    }),
-                    region: normalize_optional(raw_auth.region)
-                        .unwrap_or_else(|| "us-east-1".to_owned()),
+                    base_url,
+                    region,
                     profile: normalize_optional(raw_auth.profile),
                     access_key_id,
                     secret_access_key,
@@ -1055,6 +1061,55 @@ mod tests {
             message.contains(kind) && message.contains(field),
             "{message}"
         );
+    }
+
+    #[test]
+    fn bedrock_runtime_endpoint_defaults_to_the_signing_region() {
+        for (region, base_url, expected_region, expected_url) in [
+            (
+                None,
+                None,
+                "us-east-1",
+                "https://bedrock-runtime.us-east-1.amazonaws.com",
+            ),
+            (
+                Some(" eu-west-3 "),
+                None,
+                "eu-west-3",
+                "https://bedrock-runtime.eu-west-3.amazonaws.com",
+            ),
+            (
+                Some("us-gov-west-1"),
+                Some(" "),
+                "us-gov-west-1",
+                "https://bedrock-runtime.us-gov-west-1.amazonaws.com",
+            ),
+            (
+                Some("cn-north-1"),
+                None,
+                "cn-north-1",
+                "https://bedrock-runtime.cn-north-1.amazonaws.com.cn",
+            ),
+            (
+                Some("us-west-2"),
+                Some(" https://gateway.example.test/v1 "),
+                "us-west-2",
+                "https://gateway.example.test/v1",
+            ),
+        ] {
+            let provider: ProviderOverlay = serde_json::from_value(json!({
+                "auth": {"mode": "api", "subtype": "bedrock_sigv4", "region": region, "base_url": base_url},
+                "adapters": {"amazon_bedrock": {"enabled": true}},
+            }))
+            .unwrap();
+            let (_, resolved) = provider.resolve("bedrock".into()).unwrap();
+            let ProviderAuthConfig::Api(auth) = resolved.auth else {
+                panic!("expected Bedrock API auth");
+            };
+            let config = auth.bedrock_sigv4().unwrap();
+            assert_eq!(config.region, expected_region);
+            assert_eq!(config.base_url, expected_url);
+        }
     }
 
     #[test]

@@ -234,30 +234,31 @@ pub(crate) fn validate_oauth_refresh_target(
         return Ok(());
     };
     let AuthData::OAuth {
-        issuer: Some(issuer),
+        issuer,
         enterprise_url,
         ..
     } = auth
     else {
         return Err(missing_credential(provider_id));
     };
-    if *issuer != expected_issuer {
+    if let AuthRefreshStrategy::GitlabOAuth { instance_url } = strategy {
+        let verified_origin = enterprise_url
+            .as_deref()
+            .and_then(|issued_by| url::Url::parse(issued_by).ok())
+            .zip(url::Url::parse(instance_url).ok())
+            .is_some_and(|(saved, target)| same_provider_origin(&target, &saved));
+        if *issuer != Some(expected_issuer) || !verified_origin {
+            return Err(ProviderError::classified(
+                provider_id,
+                ProviderErrorKind::Authentication,
+                "GitLab OAuth credential origin could not be verified for this instance. Sign in again.",
+                false,
+            ));
+        }
+    } else if *issuer != Some(expected_issuer) {
         return Err(ProviderError::Config(format!(
             "{provider_id} OAuth credential does not match the requested refresh issuer"
         )));
-    }
-    if let AuthRefreshStrategy::GitlabOAuth { instance_url } = strategy
-        && let Some(issued_by) = enterprise_url
-    {
-        let same_origin = url::Url::parse(instance_url)
-            .ok()
-            .zip(url::Url::parse(issued_by).ok())
-            .is_some_and(|(target, saved)| same_provider_origin(&target, &saved));
-        if !same_origin {
-            return Err(ProviderError::Config(format!(
-                "{provider_id} GitLab OAuth credential was issued by a different instance"
-            )));
-        }
     }
     Ok(())
 }
@@ -294,6 +295,41 @@ mod tests {
             chatgpt_account_is_fedramp: false,
             enterprise_url: None,
             user: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn gitlab_refresh_rejects_credentials_without_a_matching_issuing_origin() {
+        for issued_by in [None, Some("https://gitlab.example.test:8443")] {
+            let mut auth = credential("old-access", "old-refresh");
+            if let AuthData::OAuth {
+                issuer,
+                enterprise_url,
+                ..
+            } = &mut auth
+            {
+                *issuer = Some(CredentialIssuer::Gitlab);
+                *enterprise_url = issued_by.map(str::to_owned);
+            }
+            let store = Arc::new(Store(Mutex::new(Some(auth.clone()))));
+            let error = refresh_with(
+                store.clone(),
+                "gitlab".to_owned(),
+                auth.clone(),
+                AuthRefreshStrategy::GitlabOAuth {
+                    instance_url: "https://gitlab.example.test".to_owned(),
+                },
+                |_, _| async { panic!("unverified credentials must never reach the exchange") },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                error.provider_error_kind(),
+                Some(ProviderErrorKind::Authentication)
+            );
+            assert!(error.to_string().contains("Sign in again"));
+            assert!(!error.retryable());
+            assert_eq!(store.get("gitlab").unwrap(), Some(auth));
         }
     }
 

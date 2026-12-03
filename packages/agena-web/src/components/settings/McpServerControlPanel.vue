@@ -1,35 +1,27 @@
 <script setup lang="ts">
 import { useSettingsDraftGuard } from './useSettingsDraftGuard'
 import { computed, onMounted, ref } from 'vue'
-import { RiRefreshLine } from '@remixicon/vue'
+import {
+  RiCheckLine,
+  RiFileCopyLine,
+  RiPlugLine,
+  RiRefreshLine,
+  RiServerLine,
+  RiShieldKeyholeLine,
+} from '@remixicon/vue'
 
 import SettingsSaveBar from '@/components/settings/SettingsSaveBar.vue'
 import PermissionStudioPanel from './PermissionStudioPanel.vue'
 import SettingsCard from './SettingsCard.vue'
+import SettingsToggle from './SettingsToggle.vue'
 import Button from '@/components/ui/Button.vue'
 import IconButton from '@/components/ui/IconButton.vue'
 import Input from '@/components/ui/Input.vue'
 import { apiJson } from '@/lib/api'
 import type { PermissionConfig } from '@/lib/permissionConfig'
-import { settingsText as st } from '@/i18n/settingsText'
 
 type McpOAuthStatus = {
-  configured: boolean
-  passwordConfigured: boolean
-  ready: boolean
-  authorizationServerKind: string
-  registrationMethods: string[]
-  tokenEndpointAuthMethods: string[]
-  pkceMethods: string[]
-  oidcSupported: boolean
   warnings: string[]
-  scope: string
-  issuer: string
-  authorizationEndpoint: string
-  tokenEndpoint: string
-  revocationEndpoint: string
-  protectedResourceMetadata: string
-  authorizationServerMetadata: string
 }
 
 type McpServerPluginControl = {
@@ -71,8 +63,17 @@ const sandboxEnabled = ref(false)
 const permissionDraft = ref<PermissionConfig>({})
 const copiedEndpoint = ref('')
 
-const oauth = computed(() => control.value?.oauth || null)
 const plugins = computed(() => control.value?.plugins || [])
+const allWarnings = computed(() => {
+  const seen = new Set<string>()
+  const merged: string[] = []
+  for (const warning of [...(control.value?.warnings || []), ...(control.value?.oauth?.warnings || [])]) {
+    if (!warning || seen.has(warning)) continue
+    seen.add(warning)
+    merged.push(warning)
+  }
+  return merged
+})
 const pluginsDirty = computed(() =>
   plugins.value.some((plugin) => Boolean(pluginDraft.value[plugin.pluginId]) !== plugin.enabled),
 )
@@ -95,16 +96,9 @@ const controlDirty = computed(() => {
     permissionsDirty.value
   )
 })
-const mcpSurfaceSummary = computed(() => {
-  const value = control.value
-  if (!value) return ''
-  if (!value.enabled) {
-    return st('The /mcp endpoint is disabled. The management API remains available so it can be enabled again.')
-  }
-  return st(
-    'The /mcp endpoint is available. Discovery is public and every tool call requires an OAuth access token unless the tool itself is marked safe for anonymous use.',
-  )
-})
+const enabledPluginCount = computed(
+  () => plugins.value.filter((plugin) => Boolean(pluginDraft.value[plugin.pluginId])).length,
+)
 
 function errorMessage(value: unknown): string {
   return value instanceof Error ? value.message : String(value)
@@ -180,23 +174,11 @@ async function updateControl(body: {
   }
 }
 
-function toggleEnabled() {
-  enabled.value = !enabled.value
-}
-
-function togglePlugin(pluginId: string) {
+function setPluginEnabled(pluginId: string, next: boolean) {
   pluginDraft.value = {
     ...pluginDraft.value,
-    [pluginId]: !pluginDraft.value[pluginId],
+    [pluginId]: next,
   }
-}
-
-function toggleUnrestricted() {
-  unrestricted.value = !unrestricted.value
-}
-
-function toggleSandbox() {
-  sandboxEnabled.value = !sandboxEnabled.value
 }
 
 async function saveControlDraft() {
@@ -260,82 +242,87 @@ onMounted(() => {
       }}<Button variant="outline" size="sm" @click="refresh()">{{ $st('Refresh') }}</Button>
     </div>
 
-    <fieldset v-else :disabled="loading || saving" class="settings-columns">
-      <SettingsCard
-        :title="$st('MCP surface')"
-      >
-        <template #actions
-          ><IconButton
-            variant="outline"
+    <fieldset v-else :disabled="loading || saving" class="settings-stack">
+      <SettingsCard :title="$st('MCP service')" :icon="RiServerLine">
+        <template #actions>
+          <span
+            class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium"
+            :class="
+              !enabled
+                ? 'border-border/70 bg-muted/50 text-muted-foreground'
+                : control.ready
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+            "
+          >
+            <span
+              class="h-1.5 w-1.5 rounded-full"
+              :class="!enabled ? 'bg-muted-foreground/60' : control.ready ? 'bg-emerald-500' : 'bg-amber-500'"
+            />
+            {{ !enabled ? $st('Disabled') : control.ready ? $st('Ready') : $st('Needs attention') }}
+          </span>
+          <SettingsToggle
+            :model-value="enabled"
+            :label="$st('Enable MCP')"
+            :disabled="saving"
+            @update:model-value="enabled = $event"
+          />
+          <IconButton
+            variant="ghost"
             size="sm"
             :tooltip="$st('Refresh MCP server status')"
             :aria-label="$st('Refresh MCP server status')"
             :disabled="loading || saving"
             @click="refresh()"
-            ><RiRefreshLine class="h-4 w-4" :class="loading ? 'animate-spin' : ''" /></IconButton
-        ></template>
-        <div class="settings-toolbar mb-2.5 justify-between">
-          <div>
-            <div class="mt-1 text-xs text-muted-foreground">
-              {{ mcpSurfaceSummary }}
+          >
+            <RiRefreshLine class="h-4 w-4" :class="loading ? 'animate-spin' : ''" />
+          </IconButton>
+        </template>
+
+        <div class="grid gap-4 sm:grid-cols-2">
+          <div class="min-w-0 space-y-1.5">
+            <div class="text-xs font-medium text-muted-foreground">{{ $st('MCP endpoint') }}</div>
+            <div class="flex h-9 items-center gap-1.5 rounded-md border border-border/60 bg-background/50 px-2.5">
+              <code class="min-w-0 flex-1 truncate font-mono text-xs text-foreground" :title="control.resourceUrl">
+                {{ control.resourceUrl }}
+              </code>
+              <IconButton
+                variant="ghost"
+                size="xs"
+                class="shrink-0"
+                :tooltip="copiedEndpoint === 'mcp' ? $st('Copied') : $st('Copy')"
+                :aria-label="copiedEndpoint === 'mcp' ? $st('Copied') : $st('Copy')"
+                @click="copyEndpoint('mcp', control.resourceUrl)"
+              >
+                <RiCheckLine v-if="copiedEndpoint === 'mcp'" class="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                <RiFileCopyLine v-else class="h-3.5 w-3.5" />
+              </IconButton>
             </div>
           </div>
-          <Button :variant="enabled ? 'outline' : 'default'" :disabled="saving" @click="toggleEnabled">
-            {{ enabled ? $st('Disable MCP') : $st('Enable MCP') }}
-          </Button>
+
+          <div class="min-w-0 space-y-1.5">
+            <label for="mcp-server-url" class="block text-xs font-medium text-muted-foreground">
+              {{ $st('Access URL') }}
+            </label>
+            <Input
+              id="mcp-server-url"
+              v-model="serverUrl"
+              class="h-9 font-mono text-xs"
+              placeholder="https://agena.example.com"
+              :disabled="saving"
+            />
+          </div>
         </div>
 
-        <div
-          class="rounded-md border px-3 py-3 text-xs"
-          :class="control.ready ? 'border-emerald-500/30 bg-emerald-500/5' : 'border-amber-500/30 bg-amber-500/5'"
+        <ul
+          v-if="allWarnings.length"
+          class="mt-3 list-disc space-y-1 rounded-md border border-amber-500/30 bg-amber-500/5 py-2 pl-7 pr-3 text-xs text-amber-800 dark:text-amber-300"
         >
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="font-medium">
-              {{ control.ready ? $st('MCP connection ready') : $st('MCP connection needs attention') }}
-            </div>
-            <div class="flex min-w-0 items-start gap-2">
-              <code class="break-all">{{ control.resourceUrl }}</code>
-              <Button size="sm" variant="ghost" @click="copyEndpoint('mcp', control.resourceUrl)">
-                {{ copiedEndpoint === 'mcp' ? $st('Copied') : $st('Copy') }}
-              </Button>
-            </div>
-          </div>
-          <ul v-if="control.warnings.length" class="mt-2 list-disc space-y-1 pl-4 text-muted-foreground">
-            <li v-for="warning in control.warnings" :key="warning">{{ warning }}</li>
-          </ul>
-        </div>
+          <li v-for="warning in allWarnings" :key="warning">{{ warning }}</li>
+        </ul>
       </SettingsCard>
-      <SettingsCard :title="$st('Connection addresses')">
-        <div class="min-w-0 space-y-2">
-          <label for="mcp-server-url" class="text-sm font-medium">{{ $st('Agena access URL') }}</label>
-          <Input
-            id="mcp-server-url"
-            v-model="serverUrl"
-            class="font-mono text-xs"
-            placeholder="https://agena.example.com / 127.0.0.1:3210"
-            :disabled="saving"
-          />
-          <p class="text-xs leading-relaxed text-muted-foreground">
-            {{
-              $st(
-                'Enter the address used to access Agena. MCP and OAuth addresses are configured automatically. Leave empty to use the local listener address.',
-              )
-            }}
-          </p>
-          <p class="text-xs leading-relaxed text-muted-foreground">
-            {{ $st('Remote connections require HTTPS. Localhost and loopback IP addresses also support HTTP.') }}
-          </p>
-        </div>
-      </SettingsCard>
-      <SettingsCard
-        class="settings-columns-wide"
-        :title="$st('Exposed plugins')"
-        :description="
-          $st(
-            'Choose which MCP-capable plugins are exposed on the MCP surface. Changes apply to both HTTP /mcp and CLI stdio connections.',
-          )
-        "
-      >
+
+      <SettingsCard :title="$st('Exposed plugins')" :icon="RiPlugLine" :count="enabledPluginCount">
         <div v-if="!plugins.length" class="text-xs text-muted-foreground">
           {{ $st('No MCP-capable plugins are available.') }}
         </div>
@@ -343,199 +330,77 @@ onMounted(() => {
           <div
             v-for="plugin in plugins"
             :key="plugin.pluginId"
-            class="flex items-start justify-between gap-3 rounded-md border border-border/60 bg-card/30 px-3 py-2.5 text-xs"
+            :title="plugin.summary || undefined"
+            class="flex items-center justify-between gap-3 rounded-lg border border-border/60 bg-background/40 px-3 py-2.5 transition-colors hover:bg-muted/30"
           >
-            <div class="min-w-0 flex-1 space-y-1">
-              <div class="flex flex-wrap items-center gap-1.5">
-                <span class="font-medium text-foreground">{{ plugin.displayName || plugin.pluginId }}</span>
-                <code class="text-[11px] text-muted-foreground">{{ plugin.pluginId }}</code>
-                <span
-                  class="rounded border border-border/60 px-1.5 py-0.5 text-[10px] text-muted-foreground"
-                >
-                  {{ plugin.defaultEnabled ? $st('Default') : $st('Opt-in') }}
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-1.5">
+                <span class="truncate text-sm font-medium text-foreground">
+                  {{ plugin.displayName || plugin.pluginId }}
                 </span>
-                <span class="text-[11px] text-muted-foreground">
+                <span
+                  class="shrink-0 rounded-full bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground"
+                >
                   {{ plugin.toolCount }}
                 </span>
               </div>
-              <p v-if="plugin.summary" class="leading-relaxed text-muted-foreground">
-                {{ plugin.summary }}
-              </p>
+              <code class="mt-0.5 block truncate font-mono text-[11px] text-muted-foreground">
+                {{ plugin.pluginId }}
+              </code>
             </div>
-            <Button
-              size="sm"
-              :variant="pluginDraft[plugin.pluginId] ? 'default' : 'outline'"
-              :aria-pressed="Boolean(pluginDraft[plugin.pluginId])"
+            <SettingsToggle
+              :model-value="Boolean(pluginDraft[plugin.pluginId])"
+              :label="plugin.displayName || plugin.pluginId"
               :disabled="saving"
               class="shrink-0"
-              @click="togglePlugin(plugin.pluginId)"
-            >
-              {{ pluginDraft[plugin.pluginId] ? $st('Enabled') : $st('Disabled') }}
-            </Button>
-          </div>
-        </div>
-      </SettingsCard>
-      <SettingsCard
-        class="settings-columns-wide"
-        :title="$st('MCP permissions')"
-        :description="
-          $st(
-            'Configure unified permissions and sandbox isolation for all MCP tool calls. MCP has no interactive approval prompt, so ask is unavailable; use allow, auto (AI approval model), or deny.',
-          )
-        "
-      >
-        <div class="space-y-3">
-          <div
-            class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border/60 bg-card/30 px-3 py-2.5 text-xs"
-          >
-            <div class="min-w-0 flex-1 space-y-1">
-              <div class="font-medium text-foreground">{{ $st('Unrestricted execution') }}</div>
-              <p class="leading-relaxed text-muted-foreground">
-                {{
-                  unrestricted
-                    ? $st(
-                        'All MCP tool calls bypass permission checks and OS sandbox isolation. Disable this to enforce the MCP permission policy below.',
-                      )
-                    : $st(
-                        'MCP tool calls are evaluated against the MCP permission policy below (allow, auto, or deny).',
-                      )
-                }}
-              </p>
-            </div>
-            <Button
-              size="sm"
-              :variant="unrestricted ? 'outline' : 'default'"
-              :aria-pressed="unrestricted"
-              :disabled="saving"
-              class="shrink-0"
-              @click="toggleUnrestricted"
-            >
-              {{ unrestricted ? $st('Unrestricted') : $st('Policy enforced') }}
-            </Button>
-          </div>
-
-          <div
-            v-if="!unrestricted"
-            class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border/60 bg-card/30 px-3 py-2.5 text-xs"
-          >
-            <div class="min-w-0 flex-1 space-y-1">
-              <div class="font-medium text-foreground">{{ $st('OS sandbox isolation') }}</div>
-              <p class="leading-relaxed text-muted-foreground">
-                {{
-                  $st(
-                    'Run MCP tool executions inside the OS sandbox according to the file and network rules below.',
-                  )
-                }}
-              </p>
-            </div>
-            <Button
-              size="sm"
-              :variant="sandboxEnabled ? 'default' : 'outline'"
-              :aria-pressed="sandboxEnabled"
-              :disabled="saving"
-              class="shrink-0"
-              @click="toggleSandbox"
-            >
-              {{ sandboxEnabled ? $st('Enabled') : $st('Disabled') }}
-            </Button>
-          </div>
-
-          <div v-if="!unrestricted" class="pt-1">
-            <PermissionStudioPanel
-              :draft-permission="permissionDraft"
-              :standalone-draft="true"
-              :allow-ask="false"
-              :hide-plugins="true"
-              :draft-disabled="saving"
-              @update:draft-permission="permissionDraft = $event"
+              @update:model-value="setPluginEnabled(plugin.pluginId, $event)"
             />
           </div>
         </div>
       </SettingsCard>
-      <SettingsCard
-        class="settings-columns-wide"
-        :title="$st('OAuth authorization')"
-        :description="
-          $st(
-            'ChatGPT discovers these endpoints from the MCP server. Do not paste ChatGPT client secrets here. Client metadata documents (CIMD) and dynamic client registration are both supported.',
-          )
-        "
-      >
-        <div class="settings-control-grid">
-          <div class="rounded-md border border-border/60 p-3 text-xs">
-            <div class="text-muted-foreground">{{ $st('Password status') }}</div>
-            <div class="mt-1 font-medium">
-              {{ oauth?.passwordConfigured ? $st('Using server password') : $st('Not configured') }}
+
+      <SettingsCard :title="$st('MCP permissions')" :icon="RiShieldKeyholeLine">
+        <div class="divide-y divide-border/50 rounded-lg border border-border/60 bg-background/40">
+          <div class="flex items-center justify-between gap-4 px-3.5 py-2.5">
+            <div class="min-w-0">
+              <div class="text-sm font-medium text-foreground">{{ $st('Unrestricted execution') }}</div>
+              <div class="text-xs text-muted-foreground">{{ $st('Bypass permission rules and sandbox') }}</div>
             </div>
+            <SettingsToggle
+              :model-value="unrestricted"
+              :label="$st('Unrestricted execution')"
+              :disabled="saving"
+              class="shrink-0"
+              @update:model-value="unrestricted = $event"
+            />
           </div>
-          <div class="rounded-md border border-border/60 p-3 text-xs">
-            <div class="text-muted-foreground">{{ $st('Scope') }}</div>
-            <code class="mt-1 block">{{ oauth?.scope || 'agena:tools' }}</code>
-          </div>
-          <div class="rounded-md border border-border/60 p-3 text-xs">
-            <div class="text-muted-foreground">{{ $st('OAuth readiness') }}</div>
-            <div class="mt-1 font-medium">
-              {{ oauth?.ready ? $st('ready') : $st('not ready') }} · {{ oauth?.authorizationServerKind || '—' }}
+
+          <div v-if="!unrestricted" class="flex items-center justify-between gap-4 px-3.5 py-2.5">
+            <div class="min-w-0">
+              <div class="text-sm font-medium text-foreground">{{ $st('OS sandbox') }}</div>
+              <div class="text-xs text-muted-foreground">{{ $st('Apply file and network isolation') }}</div>
             </div>
-          </div>
-          <div class="rounded-md border border-border/60 p-3 text-xs">
-            <div class="text-muted-foreground">{{ $st('Client registration') }}</div>
-            <div class="mt-1 font-medium">{{ oauth?.registrationMethods.join(' / ') || '—' }}</div>
-          </div>
-          <div class="rounded-md border border-border/60 p-3 text-xs">
-            <div class="text-muted-foreground">{{ $st('Token client auth / PKCE') }}</div>
-            <div class="mt-1 font-medium">
-              {{ oauth?.tokenEndpointAuthMethods.join(' / ') || '—' }} ·
-              {{ oauth?.pkceMethods.join(' / ') || '—' }}
-            </div>
-          </div>
-          <div class="rounded-md border border-border/60 p-3 text-xs">
-            <div class="text-muted-foreground">OIDC</div>
-            <div class="mt-1 font-medium">{{ oauth?.oidcSupported ? $st('supported') : $st('not advertised') }}</div>
+            <SettingsToggle
+              :model-value="sandboxEnabled"
+              :label="$st('OS sandbox')"
+              :disabled="saving"
+              class="shrink-0"
+              @update:model-value="sandboxEnabled = $event"
+            />
           </div>
         </div>
-        <ul v-if="oauth?.warnings.length" class="list-disc space-y-1 pl-4 text-xs text-amber-700 dark:text-amber-300">
-          <li v-for="warning in oauth.warnings" :key="warning">{{ warning }}</li>
-        </ul>
-        <p class="mt-4 text-xs leading-relaxed text-muted-foreground">
-          {{
-            $st(
-              'Web, TUI, and MCP OAuth use the same server password, configured with AGENA_SERVER_PASSWORD or --password.',
-            )
-          }}
-        </p>
-      </SettingsCard>
 
-      <details v-if="oauth" class="settings-columns-wide min-w-0 rounded-lg border border-border/60 bg-card/30 p-3">
-        <summary class="cursor-pointer text-sm font-medium">{{ $st('OAuth discovery endpoints') }}</summary>
-        <dl class="mt-3 grid gap-2 text-xs">
-          <div
-            v-for="entry in [
-              ['Protected resource metadata', oauth?.protectedResourceMetadata],
-              ['Authorization server metadata', oauth?.authorizationServerMetadata],
-              ['Authorization endpoint', oauth?.authorizationEndpoint],
-              ['Token endpoint', oauth?.tokenEndpoint],
-              ['Revocation endpoint', oauth?.revocationEndpoint],
-            ]"
-            :key="entry[0]"
-            class="settings-toolbar"
-          >
-            <dt class="flex-[0_1_12rem] text-muted-foreground">{{ entry[0] }}</dt>
-            <dd class="flex min-w-0 flex-[1_1_16rem] items-center gap-2">
-              <code class="min-w-0 flex-1 break-all">{{ entry[1] || '—' }}</code>
-              <Button
-                v-if="entry[1]"
-                class="shrink-0"
-                size="sm"
-                variant="ghost"
-                @click="copyEndpoint(entry[0], entry[1])"
-              >
-                {{ copiedEndpoint === entry[0] ? $st('Copied') : $st('Copy') }}
-              </Button>
-            </dd>
-          </div>
-        </dl>
-      </details>
+        <div v-if="!unrestricted" class="mt-3">
+          <PermissionStudioPanel
+            :draft-permission="permissionDraft"
+            :standalone-draft="true"
+            :allow-ask="false"
+            :hide-plugins="true"
+            :draft-disabled="saving"
+            @update:draft-permission="permissionDraft = $event"
+          />
+        </div>
+      </SettingsCard>
     </fieldset>
     <SettingsSaveBar
       v-if="controlDirty || saving"

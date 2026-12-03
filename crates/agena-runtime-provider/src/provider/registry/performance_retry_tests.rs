@@ -7,6 +7,7 @@ use std::time::Duration;
 use super::*;
 use crate::provider::core::CompletionEventStream;
 use agena_domain::{Model, ModelId, ProviderId};
+use agena_plugin_host::ProviderDescriptor;
 
 struct EmptyThenText {
     model: ModelId,
@@ -61,6 +62,31 @@ impl ModelRuntime for EmptyThenText {
         }));
         Ok(Box::pin(futures_util::stream::iter(events)))
     }
+}
+
+#[test]
+fn plugin_provider_listing_preserves_an_existing_executable() {
+    let mut registry = ProviderRegistry::new();
+    let runtime: Arc<dyn ModelRuntime> = Arc::new(EmptyThenText {
+        model: ModelId::new("executable-model"),
+        calls: Arc::new(AtomicUsize::new(0)),
+        always_empty: false,
+    });
+    registry.register_arc_with_timeout(runtime.clone(), Duration::from_secs(600));
+    registry
+        .register_plugin_provider(ProviderDescriptor {
+            id: runtime.id().to_owned(),
+            display_name: "Plugin catalog entry".into(),
+            models: vec!["stub-model".into()],
+            endpoint: None,
+            kind: Default::default(),
+        })
+        .unwrap();
+    assert!(Arc::ptr_eq(&registry.get(runtime.id()).unwrap(), &runtime));
+    assert_eq!(
+        registry.request_timeouts[runtime.id()],
+        Duration::from_secs(600)
+    );
 }
 
 async fn empty_retry_events(always_empty: bool) -> (usize, Vec<CompletionStreamEvent>) {

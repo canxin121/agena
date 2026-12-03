@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fmt,
     path::{Path, PathBuf},
     sync::Arc,
@@ -11,20 +12,24 @@ mod builders;
 use builders::*;
 
 use crate::{
-    AppError,
+    AppError, ProviderAvailabilityStatus,
     authorization::ExecutionPrincipal,
     config::{ConfigLoader, LoadConfigRequest, ProcessEnvironment},
     provider::{ProviderRegistry, catalog_decoration_source},
+    provider_composition::{compose_auth_methods, compose_provider_registry, studio_auth_methods},
     session::{ContextGovernor, SessionManager, SessionProcessor},
     tool::ToolExecutor,
 };
 use agena_bundled_plugins::tool::{BrowserSessionPool, DesktopWindowPool, browser_plugin_id};
 use agena_domain::ModelRef;
 use agena_plugin_host::PluginHost;
-use agena_provider::{ModelCatalogResponse, decorate_provider_models};
+use agena_provider::{ModelCatalogResponse, ProviderHttpClientConfig, decorate_provider_models};
 use agena_runtime::{
     ConfigResolutionMeta, ModelCatalogService, ResolvedConfig, ResolvedProviderConfig,
 };
+use agena_runtime_config::ConfigEnvironment;
+use agena_runtime_provider::{AuthMethodRegistry, CredentialVault, ProviderError};
+use agena_runtime_provider_adapters::config_support::registry::ProviderRegistryBuildReport;
 
 pub(super) type RuntimeServices = agena_runtime::RuntimeServiceBundle<
     Arc<ProviderRegistry>,
@@ -134,7 +139,15 @@ pub(crate) struct SnapshotDatabases {
 }
 
 pub(crate) struct RuntimeSnapshot {
-    global_provider_configs: std::collections::BTreeMap<String, ResolvedProviderConfig>,
+    global_provider_configs: BTreeMap<String, ResolvedProviderConfig>,
+    global_provider_registry: Arc<ProviderRegistry>,
+    auth_methods: AuthMethodRegistry,
+    global_auth_methods: AuthMethodRegistry,
+    studio_auth_methods: AuthMethodRegistry,
+    credential_vault: Arc<CredentialVault>,
+    provider_config_env: Arc<dyn ConfigEnvironment>,
+    degraded_providers: BTreeMap<String, ProviderError>,
+    global_degraded_providers: BTreeMap<String, ProviderError>,
     plugin_shutdown: agena_runtime::PluginShutdownCoordinator,
     global_plugins: Arc<PluginHost>,
     global_plugin_config: agena_plugin_host::PluginsConfig,
@@ -151,10 +164,25 @@ pub(crate) struct RuntimeSnapshot {
     pending_session_reconfiguration: parking_lot::Mutex<Option<PendingSessionReconfiguration>>,
 }
 
+pub(super) struct ProviderScope<'a> {
+    pub(super) configs: &'a BTreeMap<String, ResolvedProviderConfig>,
+    pub(super) registry: &'a ProviderRegistry,
+    pub(super) auth_methods: &'a AuthMethodRegistry,
+    degraded: &'a BTreeMap<String, ProviderError>,
+}
+
 const _: fn(&RuntimeSnapshot) = |snapshot| {
     fn assert_send_sync<T: Send + Sync>(_: &T) {}
     let RuntimeSnapshot {
         global_provider_configs,
+        global_provider_registry,
+        auth_methods,
+        global_auth_methods,
+        studio_auth_methods,
+        credential_vault,
+        provider_config_env,
+        degraded_providers,
+        global_degraded_providers,
         plugin_shutdown,
         global_plugins,
         global_plugin_config,
@@ -171,6 +199,14 @@ const _: fn(&RuntimeSnapshot) = |snapshot| {
         pending_session_reconfiguration,
     } = snapshot;
     assert_send_sync(global_provider_configs);
+    assert_send_sync(global_provider_registry);
+    assert_send_sync(auth_methods);
+    assert_send_sync(global_auth_methods);
+    assert_send_sync(studio_auth_methods);
+    assert_send_sync(credential_vault);
+    assert_send_sync(provider_config_env);
+    assert_send_sync(degraded_providers);
+    assert_send_sync(global_degraded_providers);
     assert_send_sync(plugin_shutdown);
     assert_send_sync(global_plugins);
     assert_send_sync(global_plugin_config);
@@ -308,17 +344,10 @@ impl RuntimeSnapshot {
         use_instance_chrome_settings(&mut resolution.config, &global_resolution.config);
         // Only process initialization uses this instance location. Per-session
         // executors clear it when binding a global session.
-        let global_internal_root = global_resolution
-            .meta
-            .config_path
+        let global_config_path = std::path::absolute(&global_resolution.meta.config_path)?;
+        let global_internal_root = global_config_path
             .parent()
-            .filter(|path| path.is_absolute())
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| {
-                agena_storage_layout::StorageLayout::current()
-                    .root()
-                    .to_path_buf()
-            });
+            .ok_or_else(|| AppError::Config("global config path has no parent directory".into()))?;
         let mcp_state = session_kernel
             .as_ref()
             .map(|kernel| kernel.instance_state.clone());
@@ -335,7 +364,7 @@ impl RuntimeSnapshot {
             &global_resolution.config.plugins,
             agena_domain::AGENA_CLIENT_NAME,
             agena_domain::AGENA_CLIENT_VERSION,
-            &global_internal_root,
+            global_internal_root,
             mcp_state,
         )
         .await
@@ -353,14 +382,10 @@ impl RuntimeSnapshot {
             Some(previous) => previous.callback_server.clone(),
             None => super::callback_server::PluginCallbackServer::start().await?,
         };
-        let host_client = super::host_client::RuntimeHostClient::candidate(
-            generation,
-            agena_runtime::config_resolution_json_value(&resolution)?,
-        );
-        let global_host_client = super::host_client::RuntimeHostClient::candidate(
-            generation,
-            agena_runtime::config_resolution_json_value(&global_resolution)?,
-        );
+        let host_client =
+            super::host_client::RuntimeHostClient::candidate(generation, &resolution)?;
+        let global_host_client =
+            super::host_client::RuntimeHostClient::candidate(generation, &global_resolution)?;
         let browser_sessions = previous.as_ref().map_or_else(
             || BrowserSessionPool::new(host_client.clone()),
             |previous| previous.browser_sessions.clone(),
@@ -414,7 +439,7 @@ impl RuntimeSnapshot {
             agena_runtime::PluginCompositionInputs {
                 sandbox_enabled: global_resolution.config.sandbox,
                 plugin_config: global_resolution.config.plugins.clone(),
-                workspace_root: &global_internal_root,
+                workspace_root: global_internal_root,
                 previous_host: previous
                     .as_ref()
                     .map(|prev| Arc::clone(&prev.global_plugins)),
@@ -446,43 +471,85 @@ impl RuntimeSnapshot {
                     return Err(AppError::Internal(report.to_string()));
                 }
             };
-        let (catalog_source_providers, model_catalog) =
-            build_model_catalog_services(agena_runtime::ModelCatalogCompositionInputs {
-                providers: &resolution.config.providers,
-                config_path: resolution.meta.config_path.as_path(),
-                plugins: plugins.as_ref(),
-                store: session_kernel
-                    .as_ref()
-                    .map(|kernel| kernel.model_catalog.clone()),
-            })
-            .await?;
-        let catalog_snapshot = model_catalog.snapshot();
-        let providers = build_runtime_provider_registry(
+        // Bind the vault to the resolved instance root and keep its refresh locks across reloads.
+        let layout = agena_storage_layout::StorageLayout::new(global_internal_root);
+        let credential_vault = previous
+            .as_ref()
+            .filter(|previous| previous.provider_config_env.storage_layout() == layout)
+            .map_or_else(
+                || Arc::new(CredentialVault::at_secrets_dir(layout.secrets_dir())),
+                |previous| previous.credential_vault(),
+            );
+        let provider_config_env: Arc<dyn ConfigEnvironment> =
+            Arc::new(ProviderConfigEnvironment(layout));
+        let http = ProviderRegistry::build_http_client(ProviderHttpClientConfig::default())?;
+        let auth_methods = compose_auth_methods(
+            &plugins,
+            http.clone(),
+            provider_config_env.clone(),
+            "workspace",
+        )
+        .await?;
+        let global_auth_methods =
+            compose_auth_methods(&global_plugins, http, provider_config_env.clone(), "global")
+                .await?;
+        let studio_auth_methods = studio_auth_methods(&global_auth_methods, &auth_methods)?;
+        let catalog_source_providers = compose_provider_registry(
             &resolution.config.providers,
-            resolution.meta.config_path.as_path(),
-            plugins.as_ref(),
-            &catalog_snapshot,
+            None,
+            &plugins,
+            &auth_methods,
+            credential_vault.clone(),
+            provider_config_env.clone(),
         )
         .await?;
-        let global_providers = build_runtime_provider_registry(
+        let model_catalog = ModelCatalogService::compose_repository(
+            session_kernel
+                .as_ref()
+                .map(|kernel| kernel.model_catalog.clone()),
+        )
+        .await
+        .map_err(|error| AppError::config_error(&error))?;
+        let catalog_snapshot = model_catalog.snapshot();
+        let ProviderRegistryBuildReport {
+            registry: providers,
+            degraded: degraded_providers,
+        } = compose_provider_registry(
+            &resolution.config.providers,
+            Some(&catalog_snapshot),
+            &plugins,
+            &auth_methods,
+            credential_vault.clone(),
+            provider_config_env.clone(),
+        )
+        .await?;
+        let ProviderRegistryBuildReport {
+            registry: global_providers,
+            degraded: global_degraded_providers,
+        } = compose_provider_registry(
             &global_resolution.config.providers,
-            global_resolution.meta.config_path.as_path(),
-            global_plugins.as_ref(),
-            &catalog_snapshot,
+            Some(&catalog_snapshot),
+            &global_plugins,
+            &global_auth_methods,
+            credential_vault.clone(),
+            provider_config_env.clone(),
         )
         .await?;
+        let providers = Arc::new(providers);
+        let global_providers = Arc::new(global_providers);
         let global_session_config =
             agena_runtime::session_build_config_from_resolved(&global_resolution.config);
         // Notify plugins of the resolved config (best-effort).
-        if let Ok(value) = agena_runtime::config_resolution_json_value(&resolution) {
-            agena_runtime::dispatch_config_if_nonempty(Arc::clone(&plugins), value).await;
-        }
-        if let Ok(value) = agena_runtime::config_resolution_json_value(&global_resolution) {
-            agena_runtime::dispatch_config_if_nonempty(Arc::clone(&global_plugins), value).await;
-        }
+        agena_runtime::dispatch_config_if_nonempty(plugins.clone(), host_client.config_value())
+            .await;
+        agena_runtime::dispatch_config_if_nonempty(
+            global_plugins.clone(),
+            global_host_client.config_value(),
+        )
+        .await;
         let (global_lsp_registry, global_lsp_maintenance) = agena_runtime::compose_lsp_services(
             &global_resolution.config.plugins,
-            &global_internal_root,
+            global_internal_root,
             agena_domain::AGENA_CLIENT_NAME,
             agena_domain::AGENA_CLIENT_VERSION,
         )
@@ -515,7 +582,7 @@ impl RuntimeSnapshot {
                     Arc::clone(&global_plugins),
                     global_mcp_manager.clone(),
                     global_lsp_registry,
-                    &global_internal_root,
+                    global_internal_root,
                     &global_session_config,
                 );
                 (Some(manager), pending)
@@ -527,7 +594,7 @@ impl RuntimeSnapshot {
         // (17.4), so there is nothing to do here.
         let services = agena_runtime::RuntimeServiceBundle::new(
             providers,
-            catalog_source_providers,
+            Arc::new(catalog_source_providers.registry),
             model_catalog,
             plugins,
             session_manager,
@@ -564,6 +631,14 @@ impl RuntimeSnapshot {
             ),
             resolution_meta: meta,
             global_provider_configs: global_resolution.config.providers,
+            global_provider_registry: global_providers,
+            auth_methods,
+            global_auth_methods,
+            studio_auth_methods,
+            credential_vault,
+            provider_config_env,
+            degraded_providers,
+            global_degraded_providers,
             host_client,
             global_host_client,
             callback_server,
@@ -595,16 +670,68 @@ impl RuntimeSnapshot {
         self.state.metadata().loaded_at()
     }
 
-    pub(crate) fn provider_configs(
-        &self,
-    ) -> &std::collections::BTreeMap<String, ResolvedProviderConfig> {
+    pub(crate) fn provider_configs(&self) -> &BTreeMap<String, ResolvedProviderConfig> {
         &self.state.resolution().providers
     }
 
-    pub(super) fn global_provider_configs(
-        &self,
-    ) -> &std::collections::BTreeMap<String, ResolvedProviderConfig> {
+    pub(super) fn global_provider_configs(&self) -> &BTreeMap<String, ResolvedProviderConfig> {
         &self.global_provider_configs
+    }
+
+    pub(super) fn workspace_providers(&self) -> ProviderScope<'_> {
+        ProviderScope {
+            configs: self.provider_configs(),
+            registry: &self.state.services().providers,
+            auth_methods: &self.auth_methods,
+            degraded: &self.degraded_providers,
+        }
+    }
+
+    pub(super) fn global_providers(&self) -> ProviderScope<'_> {
+        ProviderScope {
+            configs: self.global_provider_configs(),
+            registry: &self.global_provider_registry,
+            auth_methods: &self.global_auth_methods,
+            degraded: &self.global_degraded_providers,
+        }
+    }
+
+    pub(super) fn providers_for_workspace(&self, workspace_id: Option<i64>) -> ProviderScope<'_> {
+        if workspace_id.is_some() {
+            self.workspace_providers()
+        } else {
+            self.global_providers()
+        }
+    }
+
+    pub(super) fn studio_auth_methods(&self) -> &AuthMethodRegistry {
+        &self.studio_auth_methods
+    }
+
+    pub(super) fn credential_vault(&self) -> Arc<CredentialVault> {
+        Arc::clone(&self.credential_vault)
+    }
+
+    pub(super) fn provider_config_env(&self) -> Arc<dyn ConfigEnvironment> {
+        Arc::clone(&self.provider_config_env)
+    }
+
+    pub(super) fn provider_availability(&self) -> BTreeMap<String, ProviderAvailabilityStatus> {
+        let scope = self.workspace_providers();
+        scope
+            .registry
+            .provider_ids()
+            .into_iter()
+            .map(|id| (id, ProviderAvailabilityStatus::Available))
+            .chain(scope.degraded.iter().map(|(id, error)| {
+                (
+                    id.clone(),
+                    ProviderAvailabilityStatus::Unavailable {
+                        reason: error.to_string(),
+                    },
+                )
+            }))
+            .collect()
     }
 
     pub(crate) fn plugin_storage(&self) -> Arc<dyn crate::plugins::storage::PluginStorage> {
@@ -700,16 +827,19 @@ impl RuntimeSnapshot {
     /// never sees the fields the user saved on the route. Re-applying the saved
     /// definition here makes the route's own values win over both, which is the
     /// same precedence the editor and the configured projections use.
-    fn apply_saved_route_definitions(&self, provider_id: &str, models: &mut [agena_domain::Model]) {
-        let Some(configured) = self.provider_configs().get(provider_id) else {
+    fn apply_saved_route_definitions(
+        configured: Option<&ResolvedProviderConfig>,
+        models: &mut [agena_domain::Model],
+    ) {
+        let Some(configured) = configured else {
             return;
         };
         for model in models {
             let Some(adapter_id) = model.adapter_id.as_ref() else {
                 continue;
             };
-            let route = format!("{}/{}", adapter_id.as_ref(), model.id.as_ref());
-            let Some(saved) = configured.models.get(route.as_str()) else {
+            let route = (adapter_id.to_string(), model.id.to_string());
+            let Some(saved) = configured.models.get(&route) else {
                 continue;
             };
             let capabilities = model.capabilities.clone();
@@ -756,7 +886,7 @@ impl RuntimeSnapshot {
             &local_provider_record,
             models,
         );
-        self.apply_saved_route_definitions(provider_id, &mut models);
+        Self::apply_saved_route_definitions(Some(configured), &mut models);
         Ok(models)
     }
 
@@ -764,15 +894,21 @@ impl RuntimeSnapshot {
         &self,
         provider_id: &str,
     ) -> Result<agena_provider::ProviderModelDiscovery, AppError> {
-        let mut discovery = self
-            .state
-            .services()
-            .providers
-            .discover_models(provider_id)
-            .await?;
-        let adapter_ids = self
-            .provider_configs()
-            .get(provider_id)
+        self.discover_provider_models_in_scope(provider_id, &self.workspace_providers())
+            .await
+    }
+
+    pub(super) async fn discover_provider_models_in_scope(
+        &self,
+        provider_id: &str,
+        scope: &ProviderScope<'_>,
+    ) -> Result<agena_provider::ProviderModelDiscovery, AppError> {
+        if let Some(error) = scope.degraded.get(provider_id) {
+            return Err(AppError::config_error(error));
+        }
+        let mut discovery = scope.registry.discover_models(provider_id).await?;
+        let configured = scope.configs.get(provider_id);
+        let adapter_ids = configured
             .map(agena_runtime::configured_enabled_adapter_ids)
             .unwrap_or_default();
         if let Some(mut record) = self
@@ -784,10 +920,8 @@ impl RuntimeSnapshot {
             // Catalog data enriches discovered/configured routes; it cannot
             // assert that this account exposes an otherwise unlisted model.
             record.appendable_model_ids.clear();
-            let provider = self
-                .state
-                .services()
-                .providers
+            let provider = scope
+                .registry
                 .get(provider_id)
                 .ok_or_else(|| AppError::Config(format!("provider not found: {provider_id}")))?;
             let source = catalog_decoration_source(provider.as_ref());
@@ -801,7 +935,7 @@ impl RuntimeSnapshot {
                 .iter()
                 .map(|entry| entry.model.clone())
                 .collect::<Vec<_>>();
-            self.apply_saved_route_definitions(provider_id, &mut discovered);
+            Self::apply_saved_route_definitions(configured, &mut discovered);
             for (entry, model) in discovery.models.iter_mut().zip(discovered) {
                 entry.model = model;
             }
@@ -843,7 +977,7 @@ impl RuntimeSnapshot {
             &provider_record,
             models,
         );
-        self.apply_saved_route_definitions(provider_id, &mut models);
+        Self::apply_saved_route_definitions(self.provider_configs().get(provider_id), &mut models);
         Ok(models)
     }
 
@@ -994,6 +1128,10 @@ mod global_plugin_tests {
         std::fs::create_dir_all(project.join(".agena")).unwrap();
         let config_path = root.join("agena.json");
         std::fs::write(&config_path, serde_json::to_vec(&serde_json::json!({
+            "providers": {"relay": {
+                "auth": {"method": "core.api_key"},
+                "adapters": {"openai_responses": {"enabled": true}}
+            }},
             "plugins": {"list": {
                 "agena.plan": {"enabled": false, "package": {"kind": "static"}},
                 "agena.mcp": {"package": {"kind": "static"}, "settings": {"servers": {
@@ -1013,7 +1151,11 @@ mod global_plugin_tests {
         let request = LoadConfigRequest {
             config_path: Some(config_path),
             workspace_root: Some(project.clone()),
-            ..Default::default()
+            overrides: vec![
+                "providers.relay.auth.config.inline_api_key=private-relay-key"
+                    .parse()
+                    .unwrap(),
+            ],
         };
         let mut global = loader.load_global(&request).unwrap();
         let mut merged = loader.load(&request).unwrap();
@@ -1028,14 +1170,25 @@ mod global_plugin_tests {
         assert!(global_mcp.servers.contains_key("global-marker"));
         assert!(!global_mcp.servers.contains_key("project-marker"));
         assert!(project_mcp.servers.contains_key("project-marker"));
-        let global_client = super::super::host_client::RuntimeHostClient::candidate(
-            1,
-            agena_runtime::config_resolution_json_value(&global).unwrap(),
-        );
-        let project_client = super::super::host_client::RuntimeHostClient::candidate(
-            1,
-            agena_runtime::config_resolution_json_value(&merged).unwrap(),
-        );
+        let global_client =
+            super::super::host_client::RuntimeHostClient::candidate(1, &global).unwrap();
+        let project_client =
+            super::super::host_client::RuntimeHostClient::candidate(1, &merged).unwrap();
+        let secret_path = "config.providers.relay.auth.config.inline_api_key".to_owned();
+        for client in [&global_client, &project_client] {
+            assert_eq!(
+                client.read_config(Some(secret_path.clone())).await.unwrap(),
+                agena_provider::REDACTED_CONFIG_VALUE
+            );
+            assert_eq!(
+                client
+                    .config_value()
+                    .pointer("/config/providers/relay/auth/config/inline_api_key"),
+                Some(&serde_json::Value::String(
+                    agena_provider::REDACTED_CONFIG_VALUE.into()
+                ))
+            );
+        }
         let global_config = global_client.read_config(None).await.unwrap().to_string();
         let project_config = project_client.read_config(None).await.unwrap().to_string();
         assert!(global_config.contains("global-marker"));

@@ -1,8 +1,17 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use agena_notification::model::NotificationScope;
-use agena_provider::ProviderCatalog;
+use agena_provider::{AuthMethodDescriptor, AuthMethodId, CredentialId, ProviderCatalog};
+use agena_runtime::{
+    RuntimeAuthFlowContinue, RuntimeAuthFlowResult, RuntimeAuthFlowStart, RuntimeCredentialRecord,
+    RuntimeProviderAuthError, RuntimeProviderAuthService,
+};
 
 use crate::ApplicationError;
 use crate::dto::{
@@ -12,8 +21,9 @@ use crate::dto::{
 };
 use crate::service::ApplicationService;
 use agena_api::resource::{
-    AuthBrowserStartResource, AuthCredentialIssuerResource, AuthCredentialType,
-    AuthDeviceStartResource, AuthLoginKindResource, AuthLoginResultResource, AuthProviderResource,
+    ProviderAuthCredentialResource, ProviderAuthCredentialsResponse,
+    ProviderAuthFlowContinueRequest, ProviderAuthFlowResponse, ProviderAuthFlowStartRequest,
+    ProviderAuthMethodsResponse, PublicAuthFlowStep,
 };
 
 static APPLICATION_FILE_WORKERS: agena_async::BlockingPool = agena_async::BlockingPool::new(8);
@@ -39,8 +49,9 @@ pub struct Application {
     runtime_configuration: Arc<dyn agena_runtime::RuntimeConfigurationService>,
     runtime_config_settings: Arc<dyn agena_runtime::RuntimeConfigSettingsService>,
     runtime_control: Arc<dyn agena_runtime::RuntimeControlService>,
-    runtime_authentication: Arc<dyn agena_runtime::RuntimeAuthenticationService>,
-    runtime_draft_authentication: Arc<dyn agena_runtime::RuntimeDraftAuthenticationService>,
+    provider_auth: Arc<dyn RuntimeProviderAuthService>,
+    provider_auth_targets: Arc<Mutex<ProviderAuthTargets>>,
+    pub(crate) provider_config_edits: Arc<tokio::sync::Mutex<()>>,
     runtime_status: Arc<dyn agena_runtime::RuntimeStatusService>,
     runtime_tools: Arc<dyn agena_runtime::RuntimeToolExecutionService>,
     assistant_service: Option<Arc<dyn agena_assistant::AssistantService>>,
@@ -76,8 +87,9 @@ const _: fn(&Application) = |app| {
         runtime_configuration,
         runtime_config_settings,
         runtime_control,
-        runtime_authentication,
-        runtime_draft_authentication,
+        provider_auth,
+        provider_auth_targets,
+        provider_config_edits,
         runtime_status,
         runtime_tools,
         assistant_service,
@@ -107,8 +119,9 @@ const _: fn(&Application) = |app| {
     assert_send_sync(runtime_configuration);
     assert_send_sync(runtime_config_settings);
     assert_send_sync(runtime_control);
-    assert_send_sync(runtime_authentication);
-    assert_send_sync(runtime_draft_authentication);
+    assert_send_sync(provider_auth);
+    assert_send_sync(provider_auth_targets);
+    assert_send_sync(provider_config_edits);
     assert_send_sync(runtime_status);
     assert_send_sync(runtime_tools);
     assert_send_sync(assistant_service);
@@ -163,17 +176,13 @@ pub struct ApplicationSessionServices {
     pub plugin_commands: Arc<dyn agena_runtime::SessionPluginCommandService>,
 }
 
-/// Authentication flow selected by a transport or terminal command.
-///
-/// This is an Application input, deliberately distinct from Runtime's
-/// provider-specific execution enum.  The conversion happens exactly once at
-/// the Application boundary, so transports do not import Runtime auth types.
-#[derive(Debug, Clone, Copy)]
-pub enum AuthLoginKind {
-    OpenaiChatgpt,
-    GithubCopilot,
-    Gitlab,
-}
+// Runtime owns the short-lived flow state. Application only keeps the
+// global provider to bind when a non-staged flow spans multiple requests.
+type ProviderAuthTargets = HashMap<String, (String, Instant)>;
+const AUTH_FLOW_TARGET_TTL: Duration = Duration::from_secs(15 * 60);
+const AUTH_FLOW_NOT_FOUND: &str =
+    "The provider auth flow was not found, expired, or was cancelled.";
+const CREDENTIAL_NOT_FOUND: &str = "The provider credential was not found.";
 
 impl Application {
     /// Execute a synchronous application projection or persisted edit outside
@@ -215,8 +224,7 @@ impl Application {
             configuration,
             config_settings,
             control,
-            authentication,
-            draft_authentication,
+            provider_auth,
             status,
             tools,
             live_signals,
@@ -247,8 +255,9 @@ impl Application {
             runtime_configuration: configuration,
             runtime_config_settings: config_settings,
             runtime_control: control,
-            runtime_authentication: authentication,
-            runtime_draft_authentication: draft_authentication,
+            provider_auth,
+            provider_auth_targets: Arc::new(Mutex::default()),
+            provider_config_edits: Arc::new(tokio::sync::Mutex::default()),
             runtime_status: status,
             runtime_tools: tools,
             assistant_service,
@@ -344,209 +353,236 @@ impl Application {
         &self.provider_catalog
     }
 
-    /// Projects Runtime credential state into Application resources so
-    /// transports never receive the Runtime authentication port for reads.
-    pub fn auth_providers(&self) -> Result<Vec<AuthProviderResource>, ApplicationError> {
-        self.runtime_authentication
-            .auth_providers()
-            .map(|providers| providers.into_iter().map(auth_provider_resource).collect())
-            .map_err(application_error_from_runtime_authentication)
+    pub(crate) fn provider_auth(&self) -> &dyn RuntimeProviderAuthService {
+        self.provider_auth.as_ref()
     }
 
-    pub fn auth_provider(
+    pub(crate) fn provider_auth_method(
         &self,
-        provider_id: &str,
-    ) -> Result<AuthProviderResource, ApplicationError> {
-        self.runtime_authentication
-            .auth_provider(provider_id)
-            .map(auth_provider_resource)
-            .map_err(application_error_from_runtime_authentication)
+        method_id: &AuthMethodId,
+    ) -> Option<AuthMethodDescriptor> {
+        self.provider_auth
+            .list_auth_methods()
+            .into_iter()
+            .find(|descriptor| &descriptor.id == method_id)
     }
 
-    pub async fn set_auth_api_key(
-        &self,
-        provider_id: &str,
-        api_key: String,
-    ) -> Result<AuthProviderResource, ApplicationError> {
-        let stored_provider_id = provider_id.to_owned();
-        self.run_blocking(move |app| {
-            app.runtime_authentication
-                .set_auth_api_key(&stored_provider_id, api_key)
-        })
-        .await?
-        .map_err(application_error_from_runtime_authentication)?;
-        self.reload_after_authentication_change().await?;
-        self.auth_provider(provider_id)
-    }
-
-    pub async fn remove_auth_provider(
-        &self,
-        provider_id: &str,
-    ) -> Result<AuthProviderResource, ApplicationError> {
-        let stored_provider_id = provider_id.to_owned();
-        self.run_blocking(move |app| {
-            app.runtime_authentication
-                .remove_auth_provider(&stored_provider_id)
-        })
-        .await?
-        .map_err(application_error_from_runtime_authentication)?;
-        self.reload_after_authentication_change().await?;
-        self.auth_provider(provider_id)
-    }
-
-    pub async fn refresh_auth_provider(
-        &self,
-        provider_id: &str,
-    ) -> Result<AuthProviderResource, ApplicationError> {
-        self.runtime_authentication
-            .refresh_auth_provider(provider_id)
-            .await
-            .map_err(application_error_from_runtime_authentication)?;
-        self.reload_after_authentication_change().await?;
-        self.auth_provider(provider_id)
-    }
-
-    pub async fn start_auth_browser(
-        &self,
-        provider_id: String,
-        kind: AuthLoginKind,
-        redirect_uri: String,
-    ) -> Result<AuthBrowserStartResource, ApplicationError> {
-        let start = self
-            .runtime_authentication
-            .start_auth_browser(
-                provider_id.as_str(),
-                runtime_auth_login_kind(kind),
-                redirect_uri,
-            )
-            .await
-            .map_err(application_error_from_runtime_authentication)?;
-        Ok(AuthBrowserStartResource {
-            provider_id,
-            instance_url: start.instance_url,
-            authorize_url: start.authorize_url,
-            state: start.state,
-            pkce_verifier: start.pkce_verifier,
-        })
-    }
-
-    pub async fn finish_auth_browser(
-        &self,
-        provider_id: &str,
-        kind: AuthLoginKind,
-        code: String,
-        pkce_verifier: String,
-        redirect_uri: String,
-    ) -> Result<AuthLoginResultResource, ApplicationError> {
-        self.runtime_authentication
-            .finish_auth_browser(
-                provider_id,
-                runtime_auth_login_kind(kind),
-                code,
-                pkce_verifier,
-                redirect_uri,
-            )
-            .await
-            .map_err(application_error_from_runtime_authentication)?;
-        self.reload_after_authentication_change().await?;
-        Ok(AuthLoginResultResource {
-            completed: true,
-            provider: Some(self.auth_provider(provider_id)?),
-        })
-    }
-
-    /// Wait for the Runtime-owned local callback and complete the browser
-    /// login as one Application lifecycle.  Terminal code retains prompting
-    /// and timeout selection, but cannot receive Runtime callback values or
-    /// invoke the authentication port directly.
-    pub async fn complete_auth_browser_callback(
-        &self,
-        provider_id: &str,
-        kind: AuthLoginKind,
-        port: u16,
-        expected_state: &str,
-        timeout: std::time::Duration,
-        pkce_verifier: String,
-        redirect_uri: String,
-    ) -> Result<AuthLoginResultResource, ApplicationError> {
-        // The runtime owns an async listener; waiting for a browser redirect
-        // consumes neither a blocking-pool slot nor an additional runtime.
-        let callback = self
-            .runtime_authentication
-            .wait_auth_browser_callback(port, expected_state, timeout)
-            .await
-            .map_err(application_error_from_runtime_authentication)?;
-        self.finish_auth_browser(
-            provider_id,
-            kind,
-            callback.code,
-            pkce_verifier,
-            redirect_uri,
-        )
-        .await
-    }
-
-    pub async fn start_auth_device(
-        &self,
-        provider_id: String,
-        kind: AuthLoginKind,
-        enterprise_domain: Option<String>,
-    ) -> Result<AuthDeviceStartResource, ApplicationError> {
-        let start = self
-            .runtime_authentication
-            .start_auth_device(
-                provider_id.as_str(),
-                runtime_auth_login_kind(kind),
-                enterprise_domain.clone(),
-            )
-            .await
-            .map_err(application_error_from_runtime_authentication)?;
-        Ok(AuthDeviceStartResource {
-            provider_id,
-            enterprise_domain,
-            verification_url: start.verification_url,
-            user_code: start.user_code,
-            device_code: start.device_code,
-            interval_seconds: start.interval_seconds,
-        })
-    }
-
-    pub async fn poll_auth_device(
-        &self,
-        provider_id: &str,
-        kind: AuthLoginKind,
-        device_code: String,
-        user_code: Option<String>,
-        enterprise_domain: Option<String>,
-    ) -> Result<AuthLoginResultResource, ApplicationError> {
-        let completed = self
-            .runtime_authentication
-            .poll_auth_device(
-                provider_id,
-                runtime_auth_login_kind(kind),
-                device_code,
-                user_code,
-                enterprise_domain,
-            )
-            .await
-            .map_err(application_error_from_runtime_authentication)?;
-        if completed {
-            self.reload_after_authentication_change().await?;
+    pub fn list_provider_auth_methods(&self) -> ProviderAuthMethodsResponse {
+        ProviderAuthMethodsResponse {
+            methods: self.provider_auth.list_auth_methods(),
         }
-        Ok(AuthLoginResultResource {
-            completed,
-            provider: completed
-                .then(|| self.auth_provider(provider_id))
-                .transpose()?,
+    }
+
+    pub async fn list_provider_auth_credentials(
+        &self,
+    ) -> Result<ProviderAuthCredentialsResponse, ApplicationError> {
+        let credentials = self
+            .provider_auth
+            .list_credentials()
+            .await
+            .map_err(|error| {
+                provider_auth_credential_error(error, "failed to list provider credentials")
+            })?;
+        Ok(ProviderAuthCredentialsResponse {
+            credentials: credentials
+                .into_iter()
+                .map(provider_auth_credential_resource)
+                .collect(),
         })
     }
 
-    /// Returns the Application-owned catalog projection used by terminal
-    /// presentation. Runtime still owns refresh, curation, and storage; App
-    /// must not duplicate the Runtime response-to-display projection.
-    ///
-    /// Lists with an optional origin filter. Transport adapters receive only
-    /// this resource, never the Runtime catalog snapshot service.
+    pub async fn get_provider_auth_credential(
+        &self,
+        credential_id: &CredentialId,
+    ) -> Result<ProviderAuthCredentialResource, ApplicationError> {
+        self.provider_auth
+            .get_credential(credential_id)
+            .await
+            .map_err(|error| {
+                provider_auth_credential_error(error, "failed to read provider credential")
+            })?
+            .map(provider_auth_credential_resource)
+            .ok_or_else(|| ApplicationError::not_found(CREDENTIAL_NOT_FOUND))
+    }
+
+    pub async fn delete_provider_auth_credential(
+        &self,
+        credential_id: &CredentialId,
+    ) -> Result<bool, ApplicationError> {
+        let _edit = self.provider_config_edits.lock().await;
+        // Runtime revokes the credential and reloads any bound providers as
+        // part of the deletion, including when the caller disconnects.
+        self.provider_auth
+            .delete_credential(credential_id)
+            .await
+            .map_err(|error| {
+                provider_auth_credential_error(error, "failed to delete provider credential")
+            })
+    }
+
+    pub async fn refresh_provider_auth_credential(
+        &self,
+        credential_id: &CredentialId,
+    ) -> Result<ProviderAuthCredentialResource, ApplicationError> {
+        let _edit = self.provider_config_edits.lock().await;
+        let credential = self
+            .provider_auth
+            .refresh_credential(credential_id)
+            .await
+            .map_err(|error| {
+                provider_auth_credential_error(error, "failed to refresh provider credential")
+            })?;
+        if !credential.bound_providers.is_empty() {
+            self.runtime_control().reload().await.map_err(|error| {
+                ApplicationError::runtime_control_error_with_context(
+                    "failed to reload runtime after credential refresh",
+                    &error,
+                )
+            })?;
+        }
+        Ok(provider_auth_credential_resource(credential))
+    }
+
+    pub async fn start_provider_auth_flow(
+        &self,
+        req: ProviderAuthFlowStartRequest,
+    ) -> Result<ProviderAuthFlowResponse, ApplicationError> {
+        let target_provider_id = req
+            .target_provider_id
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty());
+        let result = self
+            .provider_auth
+            .start_auth_flow(RuntimeAuthFlowStart {
+                method_id: req.method_id,
+                flow_id: req.flow_id,
+                config: req.config,
+                form_values: req.form_values,
+                redirect_uri: req.redirect_uri,
+                target_provider_id: target_provider_id.clone(),
+                staged: req.staged,
+            })
+            .await
+            .map_err(|error| {
+                provider_auth_error(
+                    error,
+                    "failed to start provider auth flow",
+                    AUTH_FLOW_NOT_FOUND,
+                )
+            })?;
+        let Some(provider_id) = target_provider_id.filter(|_| !req.staged) else {
+            return Ok(provider_auth_flow_response(result));
+        };
+        match &result.step {
+            PublicAuthFlowStep::Completed { .. } => {
+                self.complete_provider_auth_binding(result, &provider_id)
+                    .await
+            }
+            PublicAuthFlowStep::Failed { .. } => Ok(provider_auth_flow_response(result)),
+            _ => {
+                let now = Instant::now();
+                let mut targets = self
+                    .provider_auth_targets
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                targets.retain(|_, (_, expires_at)| *expires_at > now);
+                targets.insert(
+                    result.flow_id.clone(),
+                    (provider_id, now + AUTH_FLOW_TARGET_TTL),
+                );
+                Ok(provider_auth_flow_response(result))
+            }
+        }
+    }
+
+    pub async fn continue_provider_auth_flow(
+        &self,
+        flow_id: &str,
+        req: ProviderAuthFlowContinueRequest,
+    ) -> Result<ProviderAuthFlowResponse, ApplicationError> {
+        let provider_id = self
+            .provider_auth_targets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(flow_id)
+            .map(|(provider_id, _)| provider_id.clone());
+        let result = self
+            .provider_auth
+            .continue_auth_flow(
+                flow_id,
+                RuntimeAuthFlowContinue {
+                    form_values: req.form_values,
+                    callback_url: req.callback_url,
+                    code: req.code,
+                    state: req.state,
+                    poll: req.poll,
+                },
+            )
+            .await
+            .map_err(|error| {
+                provider_auth_error(
+                    error,
+                    "failed to continue provider auth flow",
+                    AUTH_FLOW_NOT_FOUND,
+                )
+            })?;
+
+        match &result.step {
+            PublicAuthFlowStep::Completed { .. } => {
+                self.forget_provider_auth_target(flow_id);
+                if let Some(provider_id) = provider_id {
+                    return self
+                        .complete_provider_auth_binding(result, &provider_id)
+                        .await;
+                }
+            }
+            PublicAuthFlowStep::Failed {
+                retryable: false, ..
+            } => {
+                self.forget_provider_auth_target(flow_id);
+            }
+            _ => {}
+        }
+        Ok(provider_auth_flow_response(result))
+    }
+
+    pub async fn cancel_provider_auth_flow(&self, flow_id: &str) -> Result<bool, ApplicationError> {
+        let cancelled = self.provider_auth.cancel_auth_flow(flow_id).await;
+        if cancelled {
+            self.forget_provider_auth_target(flow_id);
+        }
+        Ok(cancelled)
+    }
+
+    fn forget_provider_auth_target(&self, flow_id: &str) {
+        self.provider_auth_targets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(flow_id);
+    }
+
+    async fn complete_provider_auth_binding(
+        &self,
+        result: RuntimeAuthFlowResult,
+        provider_id: &str,
+    ) -> Result<ProviderAuthFlowResponse, ApplicationError> {
+        let mut response = provider_auth_flow_response(result);
+        if let PublicAuthFlowStep::Completed { credential_id, .. } = &response.step {
+            let _edit = self.provider_config_edits.lock().await;
+            if crate::provider_studio::save::bind_provider_credential(
+                self,
+                provider_id,
+                &response.method_id,
+                credential_id,
+            )
+            .await?
+            {
+                response.credential = Some(self.get_provider_auth_credential(credential_id).await?);
+            }
+        }
+        Ok(response)
+    }
+
     pub fn list_model_catalog_with_origin(
         &self,
         query: &str,
@@ -850,14 +886,6 @@ impl Application {
             .push(task);
     }
 
-    pub fn runtime_draft_authentication(
-        &self,
-    ) -> &Arc<dyn agena_runtime::RuntimeDraftAuthenticationService> {
-        &self.runtime_draft_authentication
-    }
-
-    /// Internal dispatch access for the existing full Runtime wire-status
-    /// query. Application consumers use dedicated projections instead.
     pub(crate) fn runtime_status(&self) -> &Arc<dyn agena_runtime::RuntimeStatusService> {
         &self.runtime_status
     }
@@ -1219,16 +1247,6 @@ impl Application {
     }
 }
 
-impl Application {
-    async fn reload_after_authentication_change(&self) -> Result<(), ApplicationError> {
-        self.runtime_control
-            .reload()
-            .await
-            .map(|_| ())
-            .map_err(ApplicationError::from)
-    }
-}
-
 fn model_catalog_summary(
     runtime: &dyn agena_runtime::ModelCatalogRuntimeService,
     catalog: &agena_provider::ModelCatalogResponse,
@@ -1244,104 +1262,71 @@ fn model_catalog_summary(
     }
 }
 
-fn application_error_from_runtime_authentication(
-    error: agena_runtime::RuntimeAuthenticationError,
+pub(crate) fn provider_auth_credential_error(
+    error: RuntimeProviderAuthError,
+    context: &'static str,
 ) -> ApplicationError {
-    match error.kind {
-        agena_runtime::RuntimeAuthenticationErrorKind::BadRequest => {
-            ApplicationError::bad_request_with_diagnostic(
-                "The authentication request is invalid.",
-                error.message,
-            )
+    provider_auth_error(error, context, CREDENTIAL_NOT_FOUND)
+}
+
+fn provider_auth_error(
+    error: RuntimeProviderAuthError,
+    context: &'static str,
+    not_found_message: &'static str,
+) -> ApplicationError {
+    match error {
+        RuntimeProviderAuthError::NotFound(message) => {
+            ApplicationError::not_found_with_diagnostic(not_found_message, message)
         }
-        agena_runtime::RuntimeAuthenticationErrorKind::NotFound => {
-            ApplicationError::not_found_with_diagnostic(
-                "The authentication method was not found.",
-                error.message,
-            )
+        RuntimeProviderAuthError::InvalidInput(_) => ApplicationError::bad_request_error(&error),
+        RuntimeProviderAuthError::Unavailable(message) => {
+            ApplicationError::service_unavailable(message)
         }
-        agena_runtime::RuntimeAuthenticationErrorKind::Internal => {
-            ApplicationError::internal(error.message)
+        RuntimeProviderAuthError::Internal(error) => {
+            ApplicationError::internal_error_with_context(context, error.as_ref())
         }
     }
 }
 
-fn runtime_auth_login_kind(kind: AuthLoginKind) -> agena_runtime::RuntimeAuthLoginKind {
-    match kind {
-        AuthLoginKind::OpenaiChatgpt => agena_runtime::RuntimeAuthLoginKind::OpenaiChatgpt,
-        AuthLoginKind::GithubCopilot => agena_runtime::RuntimeAuthLoginKind::GithubCopilot,
-        AuthLoginKind::Gitlab => agena_runtime::RuntimeAuthLoginKind::Gitlab,
+fn provider_auth_credential_resource(
+    record: RuntimeCredentialRecord,
+) -> ProviderAuthCredentialResource {
+    let RuntimeCredentialRecord {
+        credential_id,
+        method_id,
+        owner_plugin,
+        state,
+        summary,
+        bound_providers,
+        refresh_supported,
+        created_at_ms,
+        updated_at_ms,
+    } = record;
+    ProviderAuthCredentialResource {
+        credential_id,
+        method_id,
+        owner_plugin,
+        state,
+        summary,
+        bound_providers,
+        refresh_supported,
+        created_at_ms,
+        updated_at_ms,
     }
 }
 
-impl From<AuthLoginKindResource> for AuthLoginKind {
-    fn from(kind: AuthLoginKindResource) -> Self {
-        match kind {
-            AuthLoginKindResource::OpenaiChatgpt => Self::OpenaiChatgpt,
-            AuthLoginKindResource::GithubCopilot => Self::GithubCopilot,
-            AuthLoginKindResource::Gitlab => Self::Gitlab,
-        }
-    }
-}
-
-fn auth_provider_resource(provider: agena_runtime::RuntimeAuthProvider) -> AuthProviderResource {
-    let expires_at = provider.expires_at;
-    AuthProviderResource {
-        provider_id: provider.provider_id,
-        configured: true,
-        credential_present: provider.credential_present,
-        credential_type: provider.credential_type.map(|value| match value {
-            agena_runtime::RuntimeAuthCredentialType::Api => AuthCredentialType::Api,
-            agena_runtime::RuntimeAuthCredentialType::Oauth => AuthCredentialType::Oauth,
-            agena_runtime::RuntimeAuthCredentialType::WellKnown => AuthCredentialType::WellKnown,
-        }),
-        credential_issuer: provider.credential_issuer.map(|value| match value {
-            agena_runtime::RuntimeAuthCredentialIssuer::OpenaiChatgpt => {
-                AuthCredentialIssuerResource::OpenaiChatgpt
-            }
-            agena_runtime::RuntimeAuthCredentialIssuer::GithubCopilot => {
-                AuthCredentialIssuerResource::GithubCopilot
-            }
-            agena_runtime::RuntimeAuthCredentialIssuer::Gitlab => {
-                AuthCredentialIssuerResource::Gitlab
-            }
-            agena_runtime::RuntimeAuthCredentialIssuer::GoogleAdc => {
-                AuthCredentialIssuerResource::GoogleAdc
-            }
-            agena_runtime::RuntimeAuthCredentialIssuer::SapAiCore => {
-                AuthCredentialIssuerResource::SapAiCore
-            }
-        }),
-        key_preview: provider.key_preview,
-        expires_at,
-        expired: expires_at.is_some_and(|value| value <= chrono::Utc::now()),
-        account_id: provider.account_id,
-        enterprise_url: provider.enterprise_url,
-        username: provider.username,
-        display_name: provider.display_name,
-        email: provider.email,
-        avatar_url: provider.avatar_url,
-        api_key_write_supported: provider.api_key_write_supported,
-        refresh_supported: provider.browser_login_kind.is_some(),
-        browser_login_kind: provider.browser_login_kind.map(|value| match value {
-            agena_runtime::RuntimeAuthLoginKind::OpenaiChatgpt => {
-                AuthLoginKindResource::OpenaiChatgpt
-            }
-            agena_runtime::RuntimeAuthLoginKind::GithubCopilot => {
-                AuthLoginKindResource::GithubCopilot
-            }
-            agena_runtime::RuntimeAuthLoginKind::Gitlab => AuthLoginKindResource::Gitlab,
-        }),
-        browser_login_instance_url: provider.browser_login_instance_url,
-        device_login_kind: provider.device_login_kind.map(|value| match value {
-            agena_runtime::RuntimeAuthLoginKind::OpenaiChatgpt => {
-                AuthLoginKindResource::OpenaiChatgpt
-            }
-            agena_runtime::RuntimeAuthLoginKind::GithubCopilot => {
-                AuthLoginKindResource::GithubCopilot
-            }
-            agena_runtime::RuntimeAuthLoginKind::Gitlab => AuthLoginKindResource::Gitlab,
-        }),
+fn provider_auth_flow_response(result: RuntimeAuthFlowResult) -> ProviderAuthFlowResponse {
+    let RuntimeAuthFlowResult {
+        flow_id,
+        method_id,
+        step,
+        credential,
+    } = result;
+    ProviderAuthFlowResponse {
+        flow_id,
+        method_id,
+        step,
+        credential: credential.map(provider_auth_credential_resource),
     }
 }
 

@@ -1,398 +1,156 @@
-pub async fn list_providers(
-    State(state): State<AppState>,
-) -> Result<impl IntoResponse, ServerError> {
-    Ok(Json(
-        agena_application::provider_queries::list_providers_response(state.application()),
-    ))
+use agena_api::{
+    management::provider::{
+        ProviderConfigDraft, ProviderStudioCatalogTemplateRequest,
+        ProviderStudioDeleteAdapterRequest, ProviderStudioDeleteModelRequest,
+        ProviderStudioDeleteProviderRequest, ProviderStudioDraftModelsRequest,
+        ProviderStudioModelDraftRequest, ProviderStudioModelDraftResponse,
+        ProviderStudioSaveAdapterRequest, ProviderStudioSaveDraftRequest,
+        ProviderStudioSaveModelRequest, ProviderStudioSaveResult,
+    },
+    queries::ListSavedProviderAdapterModelsParams,
+    resource::{
+        AwsProfileNamesResponse, ProviderAdapterModelsResponse, ProviderModelsResponse,
+        ProviderSummaryResource, SavedProviderAdapterModelsRequest,
+    },
+};
+use serde_json::Value;
+
+use super::{AppState, AxumQuery, Deserialize, Json, Path, ServerError, State};
+
+pub async fn list_providers(State(state): State<AppState>) -> Json<Vec<ProviderSummaryResource>> {
+    Json(state.list_providers())
 }
 
 pub async fn list_aws_profile_names(
     State(state): State<AppState>,
-) -> Result<impl IntoResponse, ServerError> {
-    let profiles = state
-        .application()
-        .run_blocking(|_| agena_application::provider_queries::list_aws_profile_names())
-        .await
-        .map_err(ServerError::from)?;
-    Ok(Json(agena_api::resource::AwsProfileNamesResponse {
-        profiles,
-    }))
+) -> Result<Json<AwsProfileNamesResponse>, ServerError> {
+    Ok(Json(state.list_aws_profile_names().await?))
 }
 
 pub async fn list_provider_models(
     State(state): State<AppState>,
     Path(provider_id): Path<String>,
-) -> Result<impl IntoResponse, ServerError> {
-    Ok(Json(
-        agena_application::provider_queries::list_provider_models_response(
-            state.application(),
-            provider_id,
-        )
-        .await
-        .map_err(server_error_from_application)?,
-    ))
-}
-
-pub async fn list_configured_provider_models(
-    State(state): State<AppState>,
-    Path(provider_id): Path<String>,
-) -> Result<impl IntoResponse, ServerError> {
-    Ok(Json(
-        agena_application::provider_queries::list_configured_provider_models_response(
-            state.application(),
-            provider_id,
-        )
-        .map_err(server_error_from_application)?,
-    ))
-}
-
-pub async fn list_provider_adapter_models(
-    State(state): State<AppState>,
-    Json(request): Json<ListProviderAdapterModelsParams>,
-) -> Result<impl IntoResponse, ServerError> {
-    Ok(Json(
-        agena_application::provider_queries::list_provider_adapter_models_response(
-            state.application(),
-            request,
-        )
-        .await
-        .map_err(server_error_from_application)?,
-    ))
+) -> Result<Json<ProviderModelsResponse>, ServerError> {
+    Ok(Json(state.list_provider_models(provider_id).await?))
 }
 
 pub async fn list_saved_provider_adapter_models(
     State(state): State<AppState>,
     Path(provider_id): Path<String>,
     Json(request): Json<SavedProviderAdapterModelsRequest>,
-) -> Result<impl IntoResponse, ServerError> {
+) -> Result<Json<ProviderAdapterModelsResponse>, ServerError> {
+    let params = ListSavedProviderAdapterModelsParams {
+        provider_id,
+        adapter_ids: request.adapter_ids,
+    };
     Ok(Json(
-        agena_application::provider_queries::list_saved_provider_adapter_models_response(
-            state.application(),
-            ListSavedProviderAdapterModelsParams {
-                provider_id,
-                adapter_ids: request.adapter_ids,
-            },
-        )
-        .await
-        .map_err(server_error_from_application)?,
+        state.list_saved_provider_adapter_models(params).await?,
     ))
 }
 
 pub async fn list_configured_provider_adapter_models(
     State(state): State<AppState>,
     Path(provider_id): Path<String>,
-) -> Result<impl IntoResponse, ServerError> {
-    Ok(Json(
-        agena_application::provider_queries::configured_provider_adapter_models_response(
-            state.application(),
-            Some(provider_id.as_str()),
-        ),
-    ))
+) -> Json<ProviderAdapterModelsResponse> {
+    Json(state.list_configured_provider_adapter_models(&provider_id))
 }
 
-#[derive(Debug, Clone, serde::Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Default)]
 pub struct ProviderStudioDraftQuery {
-    #[serde(default)]
     pub provider_id: Option<String>,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct ProviderStudioDraftModelsRequest {
-    pub draft: agena_application::provider_studio::ProviderConfigDraft,
-    #[serde(default)]
-    pub adapter_ids: Vec<String>,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct ProviderStudioModelDraftRequest {
-    pub draft: agena_application::provider_studio::ProviderConfigDraft,
-    pub adapter_id: String,
-    pub model_id: String,
-    #[serde(default)]
-    pub provider_model: Option<agena_api::resource::ProviderModelResource>,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct ProviderStudioCatalogTemplateRequest {
-    /// Entry to point the route at. Ignored when `clear` is set.
-    #[serde(default)]
-    pub catalog_model_id: String,
-    pub model_value: serde_json::Value,
-    /// Remove the route's catalog match so it resolves automatically again.
-    #[serde(default)]
-    pub clear: bool,
-    #[serde(default)]
-    pub provider_id: Option<String>,
-    #[serde(default)]
-    pub model_id: Option<String>,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct ProviderStudioSaveDraftRequest {
-    pub draft: agena_application::provider_studio::ProviderConfigDraft,
-    #[serde(default)]
-    pub adapter_model_lists: Vec<agena_api::resource::ProviderAdapterModelsResource>,
-    #[serde(default)]
-    pub selected_adapter_ids: Vec<String>,
-    #[serde(default)]
-    pub selected_model_keys: std::collections::BTreeSet<String>,
-    #[serde(default)]
-    pub model_config_values: std::collections::BTreeMap<String, serde_json::Value>,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct ProviderStudioSaveAdapterRequest {
-    pub draft: agena_application::provider_studio::ProviderConfigDraft,
-    pub adapter_models: agena_api::resource::ProviderAdapterModelsResource,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct ProviderStudioSaveModelRequest {
-    pub draft: agena_application::provider_studio::ProviderConfigDraft,
-    pub adapter_id: String,
-    pub model_id: String,
-    pub model_value: serde_json::Value,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct ProviderStudioDeleteProviderRequest {
-    pub provider_id: String,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct ProviderStudioDeleteAdapterRequest {
-    pub draft: agena_application::provider_studio::ProviderConfigDraft,
-    pub adapter_id: String,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct ProviderStudioDeleteModelRequest {
-    pub draft: agena_application::provider_studio::ProviderConfigDraft,
-    pub adapter_id: String,
-    pub model_id: String,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct ProviderStudioAuthRequest {
-    pub draft: agena_application::provider_studio::ProviderConfigDraft,
 }
 
 pub async fn get_provider_studio_draft(
     State(state): State<AppState>,
     AxumQuery(query): AxumQuery<ProviderStudioDraftQuery>,
-) -> Result<impl IntoResponse, ServerError> {
+) -> Result<Json<ProviderConfigDraft>, ServerError> {
     let draft = state
-        .application()
-        .provider_config_draft(query.provider_id.as_deref())
-        .map_err(server_error_from_application)?;
+        .run_blocking(move |app| app.get_provider_studio_draft(query.provider_id.as_deref()))
+        .await??;
     Ok(Json(draft))
 }
 
 pub async fn list_provider_studio_draft_models(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioDraftModelsRequest>,
-) -> Result<impl IntoResponse, ProviderStudioSaveRejection> {
-    let response = state
-        .application()
-        .list_draft_provider_adapter_models(&request.draft, &request.adapter_ids)
-        .await
-        .map_err(ProviderStudioSaveRejection)?;
-    Ok(Json(response))
+) -> Result<Json<ProviderAdapterModelsResponse>, ServerError> {
+    Ok(Json(
+        state.list_provider_studio_draft_models(request).await?,
+    ))
 }
 
 pub async fn get_provider_studio_model_draft(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioModelDraftRequest>,
-) -> Result<impl IntoResponse, ServerError> {
-    let details = state
-        .application()
-        .run_blocking(move |app| {
-            app.provider_model_draft_details(
-                &request.draft,
-                request.adapter_id.as_str(),
-                request.model_id.as_str(),
-                request.provider_model.as_ref(),
-            )
-        })
-        .await
-        .map_err(server_error_from_application)?
-        .map_err(server_error_from_application)?;
-    Ok(Json(serde_json::json!({
-        "value": details.value,
-        "catalog_defaults": details.catalog_defaults,
-        "catalog_model_id": details.catalog_model_id,
-    })))
+) -> Result<Json<ProviderStudioModelDraftResponse>, ServerError> {
+    Ok(Json(state.get_provider_studio_model_draft(request).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(try_from = "Value")]
+pub struct CatalogTemplateBody(ProviderStudioCatalogTemplateRequest);
+
+impl TryFrom<Value> for CatalogTemplateBody {
+    type Error = serde_json::Error;
+
+    fn try_from(mut body: Value) -> Result<Self, Self::Error> {
+        // The Web editor omits the catalog ID when clearing a selection.
+        if let Some(fields) = body.as_object_mut()
+            && fields.get("clear").and_then(Value::as_bool) == Some(true)
+        {
+            fields
+                .entry("catalog_model_id")
+                .or_insert_with(|| Value::String(String::new()));
+        }
+        serde_json::from_value(body).map(Self)
+    }
 }
 
 pub async fn apply_provider_studio_catalog_template(
     State(state): State<AppState>,
-    Json(request): Json<ProviderStudioCatalogTemplateRequest>,
-) -> Result<impl IntoResponse, ServerError> {
-    let details = state
-        .application()
-        .provider_model_catalog_template_details(
-            request.catalog_model_id.trim(),
-            request.model_value,
-            request.clear,
-            request.provider_id.as_deref(),
-            request.model_id.as_deref(),
-        )
-        .map_err(server_error_from_application)?;
-    Ok(Json(serde_json::json!({
-        "value": details.value,
-        "catalog_defaults": details.catalog_defaults,
-        "catalog_model_id": details.catalog_model_id,
-    })))
+    Json(CatalogTemplateBody(request)): Json<CatalogTemplateBody>,
+) -> Result<Json<ProviderStudioModelDraftResponse>, ServerError> {
+    Ok(Json(state.apply_provider_studio_catalog_template(request)?))
 }
 
 pub async fn save_provider_studio_draft(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioSaveDraftRequest>,
-) -> Result<impl IntoResponse, ProviderStudioSaveRejection> {
-    let result = state
-        .application()
-        .save_provider_draft(
-            request.draft,
-            &request.adapter_model_lists,
-            &request.selected_adapter_ids,
-            &request.selected_model_keys,
-            &request.model_config_values,
-        )
-        .await
-        .map_err(ProviderStudioSaveRejection)?;
-    Ok(Json(result))
+) -> Result<Json<ProviderStudioSaveResult>, ServerError> {
+    Ok(Json(state.save_provider_studio_draft(request).await?))
 }
 
 pub async fn save_provider_studio_adapter(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioSaveAdapterRequest>,
-) -> Result<impl IntoResponse, ProviderStudioSaveRejection> {
-    let result = state
-        .application()
-        .save_provider_adapter_matches(request.draft, request.adapter_models)
-        .await
-        .map_err(ProviderStudioSaveRejection)?;
-    Ok(Json(result))
+) -> Result<Json<ProviderStudioSaveResult>, ServerError> {
+    Ok(Json(state.save_provider_studio_adapter(request).await?))
 }
 
 pub async fn save_provider_studio_model(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioSaveModelRequest>,
-) -> Result<impl IntoResponse, ProviderStudioSaveRejection> {
-    let result = state
-        .application()
-        .save_provider_model_value(
-            request.draft,
-            request.adapter_id.as_str(),
-            request.model_id.as_str(),
-            request.model_value,
-        )
-        .await
-        .map_err(ProviderStudioSaveRejection)?;
-    Ok(Json(result))
+) -> Result<Json<ProviderStudioSaveResult>, ServerError> {
+    Ok(Json(state.save_provider_studio_model(request).await?))
 }
 
 pub async fn delete_provider_studio_provider(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioDeleteProviderRequest>,
-) -> Result<impl IntoResponse, ProviderStudioSaveRejection> {
-    let result = state
-        .application()
-        .delete_provider(request.provider_id.as_str())
-        .await
-        .map_err(ProviderStudioSaveRejection)?;
-    Ok(Json(result))
+) -> Result<Json<ProviderStudioSaveResult>, ServerError> {
+    Ok(Json(state.delete_provider_studio_provider(request).await?))
 }
 
 pub async fn delete_provider_studio_adapter(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioDeleteAdapterRequest>,
-) -> Result<impl IntoResponse, ProviderStudioSaveRejection> {
-    let result = state
-        .application()
-        .delete_provider_adapter(request.draft, request.adapter_id.as_str())
-        .await
-        .map_err(ProviderStudioSaveRejection)?;
-    Ok(Json(result))
+) -> Result<Json<ProviderStudioSaveResult>, ServerError> {
+    Ok(Json(state.delete_provider_studio_adapter(request).await?))
 }
 
 pub async fn delete_provider_studio_model(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioDeleteModelRequest>,
-) -> Result<impl IntoResponse, ProviderStudioSaveRejection> {
-    let result = state
-        .application()
-        .delete_provider_model(
-            request.draft,
-            request.adapter_id.as_str(),
-            request.model_id.as_str(),
-        )
-        .await
-        .map_err(ProviderStudioSaveRejection)?;
-    Ok(Json(result))
+) -> Result<Json<ProviderStudioSaveResult>, ServerError> {
+    Ok(Json(state.delete_provider_studio_model(request).await?))
 }
-
-pub async fn start_provider_studio_auth(
-    State(state): State<AppState>,
-    Json(request): Json<ProviderStudioAuthRequest>,
-) -> Result<impl IntoResponse, ServerError> {
-    let result = state
-        .application()
-        .start_provider_draft_auth(request.draft)
-        .await
-        .map_err(provider_studio_auth_error)?;
-    Ok(Json(result))
-}
-
-pub async fn continue_provider_studio_auth(
-    State(state): State<AppState>,
-    Json(request): Json<ProviderStudioAuthRequest>,
-) -> Result<impl IntoResponse, ServerError> {
-    let result = state
-        .application()
-        .continue_provider_draft_auth(request.draft)
-        .await
-        .map_err(provider_studio_auth_error)?;
-    Ok(Json(result))
-}
-
-pub struct ProviderStudioSaveRejection(agena_application::provider_studio::ProviderStudioSaveError);
-
-impl IntoResponse for ProviderStudioSaveRejection {
-    fn into_response(self) -> axum::response::Response {
-        use agena_api::management::provider::ProviderStudioSaveValidationResponse;
-        use agena_application::provider_studio::ProviderStudioSaveError;
-
-        let validation = match &self.0 {
-            ProviderStudioSaveError::Validation(error) => Some(error.problem()),
-            _ => None,
-        };
-        let error = server_error_from_application(self.0.into());
-        if let Some(validation) = validation {
-            let status = error.status();
-            let problem = error.into_api().problem;
-            (
-                status,
-                Json(ProviderStudioSaveValidationResponse {
-                    problem,
-                    validation,
-                }),
-            )
-                .into_response()
-        } else {
-            error.into_response()
-        }
-    }
-}
-
-fn provider_studio_auth_error(
-    error: agena_application::provider_studio::ProviderDraftAuthError,
-) -> ServerError {
-    agena_application::ApplicationError::from(error).into()
-}
-
-use super::{
-    AppState, AxumQuery, IntoResponse, Json, ListProviderAdapterModelsParams,
-    ListSavedProviderAdapterModelsParams, Path, SavedProviderAdapterModelsRequest, ServerError,
-    State, server_error_from_application,
-};

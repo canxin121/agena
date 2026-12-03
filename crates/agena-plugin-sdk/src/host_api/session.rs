@@ -194,7 +194,11 @@ mod plugin_access_tests {
             json!({"op": "query", "request": {"method": "runtime"}}),
             json!({"op": "query", "request": {"method": "list_providers"}}),
             json!({"op": "query", "request": {"method": "list_provider_models", "params": {"provider_id": "fixture"}}}),
-            json!({"op": "query", "request": {"method": "list_provider_adapter_models", "params": {"base_url": "https://example.test"}}}),
+            json!({"op": "query", "request": {"method": "management", "params": {
+                "domain": "providers", "request": {"method": "draft_models", "params": {
+                    "draft": agena_provider::ProviderConfigDraft::new_empty()
+                }}
+            }}}),
             json!({"op": "query", "request": {"method": "list_saved_provider_adapter_models", "params": {"provider_id": "fixture"}}}),
             json!({"op": "command", "request": {"method": "create_session", "params": {"workspace_id": 1, "title": "Plugin session"}}}),
             json!({"op": "command", "request": {"method": "delete_session", "params": {"session_id": 7}}}),

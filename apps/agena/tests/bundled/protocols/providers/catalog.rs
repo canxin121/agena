@@ -144,7 +144,7 @@ async fn provider_tools_follow_live_endpoint_changes_and_custom_headers() -> Tes
                 case.settings()
                     .set(
                         SettingsLayer::Global,
-                        "providers.testkit.auth.base_url",
+                        "providers.testkit.endpoint.base_url",
                         json!(peer.url(&format!("/{prefix}/v1"))),
                         EditOptions::default(),
                     )

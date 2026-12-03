@@ -3,7 +3,9 @@ use serde_json::{Value, json};
 
 fn config() -> Value {
     json!({"providers": {"local": {
-        "auth":{"mode":"api","subtype":"custom","base_url":"http://localhost:1234","api_key":{"kind":"env","value":"AGENA_TITLE_TEST_API_KEY"}},"adapters":{"openai_chat_completions":{"enabled":true}}
+        "endpoint": {"base_url": "http://localhost:1234"},
+        "auth": {"method": "core.api_key", "config": {"env_var": "AGENA_TITLE_TEST_API_KEY"}},
+        "adapters": {"openai_chat_completions": {"enabled": true}}
     }}})
 }
 

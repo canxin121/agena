@@ -13,11 +13,17 @@ mod provider_model_selection;
 mod provider_priorities;
 pub mod provider_sse;
 
+pub use provider::auth::{
+    AuthFlowContinueInput, AuthFlowEngine, AuthFlowError, AuthFlowExecutionResult,
+    AuthFlowStartInput, AuthMethodRegistry, CREDENTIAL_VAULT_NAMESPACE, CredentialVault,
+    DEFAULT_STAGED_CREDENTIAL_TTL_MS, PluginAuthMethodAdapter, PluginAuthRegistrationError,
+    ProviderAuthMethod, StoredCredential, StoredCredentialMetadata, validate_endpoint_override,
+};
 pub use provider::{
     CatalogedModelsProvider, ManagedCredential, ModelRuntime, MultiAdapterProvider,
-    ProviderModelRoute, ProviderRegistry, ProviderRequestHeaderHook, catalog_decoration_source,
-    parse_sap_ai_core_service_key, project_classifier_input_run_text, with_request_cancellation,
-    with_request_header_hook,
+    ProviderModelRoute, ProviderRegistry, ProviderRequestHeaderHook, ResolvedAuthMaterial,
+    catalog_decoration_source, parse_sap_ai_core_service_key, project_classifier_input_run_text,
+    with_request_cancellation, with_request_header_hook,
 };
 pub use provider_model_selection::*;
 pub use provider_priorities::*;

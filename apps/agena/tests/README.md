@@ -30,8 +30,11 @@ cargo test-faults
 # 旧控制场景过滤入口仍保留。
 cargo test-control
 
-# Anthropic、Gemini、Bedrock、Ollama、OpenAI Chat 原生协议。
+# Anthropic、Gemini、Bedrock、Ollama、OpenAI Chat 原生协议及 GitLab Duo OAuth。
 cargo test-native
+
+# Provider Auth、加密 Vault、Provider Studio 与外部 stdio 认证插件。
+RUSTC_WRAPPER="" cargo test --locked -p agena --test system scenarios::provider_auth -- --test-threads=1
 
 # 全部 Rust workspace 库级契约测试（不重复执行系统集成目标）。
 cargo test-libs
@@ -45,7 +48,8 @@ cargo test -p agena --test bundled_plugins -- --test-threads=2 --nocapture
 ```
 
 无需 AI API key、真实账号或远程模型。HTTP 协议依赖由测试里的 Rust 服务提供；
-LSP 和 MCP stdio 用例需要 `python3`，它是产品通过正式配置启动的本地协议对端。
+LSP、MCP 和 Provider Auth 的 stdio 用例需要 `python3`，它是产品通过正式配置启动的本地协议对端。
+若 Linux 限制非特权用户命名空间，本地运行 stdio 用例时可设置 `AGENA_SANDBOX=disabled`。
 Shell 用例使用当前 Unix 环境的 `bash` 和常见基础命令。测试入口始终是 Rust
 测试函数，已有产品 binary 由 Cargo 自动构建。
 
@@ -61,6 +65,7 @@ Shell 用例使用当前 Unix 环境的 `bash` 和常见基础命令。测试入
 | 正式 CLI／插件市场 | `case.run_cli(["plugin", "list-installed"])` | [`scenarios/marketplace.rs`](scenarios/marketplace.rs), [`scenarios/cli.rs`](scenarios/cli.rs) |
 | 会话重启、崩溃恢复与路由契约 | `case.restart()`, `case.kill()`, `case.http()` | [`scenarios/session_restart.rs`](scenarios/session_restart.rs), [`scenarios/session_routes.rs`](scenarios/session_routes.rs), [`scenarios/working_directories.rs`](scenarios/working_directories.rs) |
 | MCP OAuth 与密码认证 | 隔离 Server + HTTP/PTY 驱动 | [`scenarios/mcp_oauth.rs`](scenarios/mcp_oauth.rs) |
+| Provider Auth 与 Provider Studio | `case.http()` 的 `/api/v1/provider-auth/*` 辅助方法、Studio 保存与模型发现 API | [`scenarios/provider_auth.rs`](scenarios/provider_auth.rs) |
 | 真实 PTY／终端 SSE | `case.terminal().create(case.workspace())`、`input(...)`、`wait_output_contains(...)` | [`scenarios/terminal.rs`](scenarios/terminal.rs) |
 | 最终文件副作用 | `case.wait_file_bytes("workspace/file", expected)` | [`scenarios/terminal.rs`](scenarios/terminal.rs) |
 | 精确 TestClock／调度竞争 | `.test_clock(initial)`、`advance`、`pause_scheduler`、`wait_observed` | [`scenarios/clock.rs`](scenarios/clock.rs) |
@@ -182,6 +187,8 @@ HTTP／stdio 插件以及故意构造的非法配置，继续使用原始配置�
 | AI 可见文本暂停、继续、取消和 UTF-8 分片 | [`scenarios/conversation.rs`](scenarios/conversation.rs) |
 | 外部取消测试 future、取消 finish 等待者、产品和 WebSocket 回收 | [`scenarios/lifecycle/ownership.rs`](scenarios/lifecycle/ownership.rs) |
 | HTTP 插件 Host 回调、设置与生命周期、候选配置发布前的旧任务 | [`scenarios/plugins.rs`](scenarios/plugins.rs) |
+| Provider Auth 方法及模型发现、插件命名空间校验、Vault 暂存与启用、Provider 改名与删除凭据、stdio 签名、401 重放、越权端点拒绝与禁用降级 | [`scenarios/provider_auth.rs`](scenarios/provider_auth.rs) |
+| GitLab Duo OAuth 刷新、Direct Access 与四种适配器路由 | [`scenarios/native.rs`](scenarios/native.rs) |
 
 实际注册表包含 24 个内置插件，包括没有 AI 工具的通知插件。`CASES` 将插件 ID
 绑定到实际 Rust 测试函数；`every_registered_builtin_has_a_behavior_test` 与产品

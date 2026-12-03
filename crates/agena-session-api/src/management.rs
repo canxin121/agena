@@ -7,17 +7,22 @@ pub mod provider;
 pub mod settings;
 
 use agena_domain::mcp_connections::*;
-use agena_provider::draft::ProviderConfigDraft;
 use agena_skills::source::{
     SkillCreateRequest, SkillEnabledRequest, SkillInstallRequest, SkillResourceWriteRequest,
     SkillUpdateRequest, SkillValidationRequest,
 };
 use marketplace::*;
-use provider::{AuthLoginKindResource, ProviderAdapterModelsResource, ProviderModelResource};
+use provider::{
+    CredentialId, ProviderAuthFlowContinueRequest, ProviderAuthFlowStartRequest,
+    ProviderStudioCatalogTemplateRequest, ProviderStudioDeleteAdapterRequest,
+    ProviderStudioDeleteModelRequest, ProviderStudioDeleteProviderRequest,
+    ProviderStudioDraftModelsRequest, ProviderStudioModelDraftRequest,
+    ProviderStudioSaveAdapterRequest, ProviderStudioSaveDraftRequest,
+    ProviderStudioSaveModelRequest,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use settings::*;
-use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "domain", content = "request", rename_all = "snake_case")]
@@ -105,9 +110,6 @@ pub enum SettingsCommand {
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)]
 pub enum ProviderQuery {
-    ConfiguredModels {
-        provider_id: String,
-    },
     ConfiguredAdapterModels {
         provider_id: String,
     },
@@ -116,116 +118,46 @@ pub enum ProviderQuery {
         #[serde(default)]
         provider_id: Option<String>,
     },
-    DraftModels {
-        draft: ProviderConfigDraft,
-        #[serde(default)]
-        adapter_ids: Vec<String>,
-    },
-    ModelDraft {
-        draft: ProviderConfigDraft,
-        adapter_id: String,
-        model_id: String,
-        #[serde(default)]
-        provider_model: Option<ProviderModelResource>,
-    },
-    CatalogTemplate {
-        catalog_model_id: String,
-        model_value: Value,
-        #[serde(default)]
-        clear: bool,
-    },
+    DraftModels(ProviderStudioDraftModelsRequest),
+    ModelDraft(ProviderStudioModelDraftRequest),
+    CatalogTemplate(ProviderStudioCatalogTemplateRequest),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum ProviderCommand {
-    SaveDraft {
-        draft: ProviderConfigDraft,
-        #[serde(default)]
-        adapter_models: Vec<ProviderAdapterModelsResource>,
-        #[serde(default)]
-        selected_adapter_ids: Vec<String>,
-        #[serde(default)]
-        selected_model_keys: BTreeSet<String>,
-        #[serde(default)]
-        model_config_values: BTreeMap<String, Value>,
-    },
-    SaveAdapter {
-        draft: ProviderConfigDraft,
-        adapter: ProviderAdapterModelsResource,
-    },
-    SaveModel {
-        draft: ProviderConfigDraft,
-        adapter_id: String,
-        model_id: String,
-        value: Value,
-    },
-    DeleteProvider {
-        provider_id: String,
-    },
-    DeleteAdapter {
-        draft: ProviderConfigDraft,
-        adapter_id: String,
-    },
-    DeleteModel {
-        draft: ProviderConfigDraft,
-        adapter_id: String,
-        model_id: String,
-    },
-    StartDraftAuth {
-        draft: ProviderConfigDraft,
-    },
-    ContinueDraftAuth {
-        draft: ProviderConfigDraft,
-    },
+    SaveDraft(ProviderStudioSaveDraftRequest),
+    SaveAdapter(ProviderStudioSaveAdapterRequest),
+    SaveModel(ProviderStudioSaveModelRequest),
+    DeleteProvider(ProviderStudioDeleteProviderRequest),
+    DeleteAdapter(ProviderStudioDeleteAdapterRequest),
+    DeleteModel(ProviderStudioDeleteModelRequest),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum AuthQuery {
-    List,
-    Get { provider_id: String },
+    Methods,
+    ListCredentials,
+    GetCredential { credential_id: CredentialId },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum AuthCommand {
-    SetApiKey {
-        provider_id: String,
-        api_key: String,
+    DeleteCredential {
+        credential_id: CredentialId,
     },
-    Remove {
-        provider_id: String,
+    RefreshCredential {
+        credential_id: CredentialId,
     },
-    Refresh {
-        provider_id: String,
+    StartFlow(ProviderAuthFlowStartRequest),
+    ContinueFlow {
+        flow_id: String,
+        request: ProviderAuthFlowContinueRequest,
     },
-    StartBrowser {
-        provider_id: String,
-        kind: AuthLoginKindResource,
-        redirect_uri: String,
-    },
-    FinishBrowser {
-        provider_id: String,
-        kind: AuthLoginKindResource,
-        code: String,
-        pkce_verifier: String,
-        redirect_uri: String,
-    },
-    StartDevice {
-        provider_id: String,
-        kind: AuthLoginKindResource,
-        #[serde(default)]
-        enterprise_domain: Option<String>,
-    },
-    PollDevice {
-        provider_id: String,
-        kind: AuthLoginKindResource,
-        device_code: String,
-        #[serde(default)]
-        user_code: Option<String>,
-        #[serde(default)]
-        enterprise_domain: Option<String>,
+    CancelFlow {
+        flow_id: String,
     },
 }
 
@@ -553,7 +485,67 @@ impl ManagementCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{from_value, json, to_value};
+
+    #[test]
+    fn provider_auth_management_round_trips_credential_and_flow_operations() {
+        for request in [
+            json!({"method": "methods"}),
+            json!({"method": "list_credentials"}),
+            json!({"method": "get_credential", "params": {"credential_id": "cred_example"}}),
+        ] {
+            let wire = json!({"domain": "auth", "request": request});
+            let query: ManagementQuery = from_value(wire.clone()).unwrap();
+            assert_eq!(to_value(query).unwrap(), wire);
+        }
+
+        for request in [
+            json!({"method": "delete_credential", "params": {"credential_id": "cred_example"}}),
+            json!({"method": "refresh_credential", "params": {"credential_id": "cred_example"}}),
+            json!({"method": "start_flow", "params": {
+                "method_id": "core.api_key", "flow_id": "key",
+                "config": {}, "form_values": {"api_key": "fixture-key"}, "staged": true
+            }}),
+            json!({"method": "continue_flow", "params": {
+                "flow_id": "flow_example", "request": {"form_values": {}, "poll": true}
+            }}),
+            json!({"method": "cancel_flow", "params": {"flow_id": "flow_example"}}),
+        ] {
+            let wire = json!({"domain": "auth", "request": request});
+            let command: ManagementCommand = from_value(wire.clone()).unwrap();
+            assert_eq!(to_value(command).unwrap(), wire);
+        }
+    }
+
+    #[test]
+    fn management_rejects_removed_provider_operations_and_invalid_credential_ids() {
+        for wire in [
+            json!({"domain": "auth", "request": {"method": "list"}}),
+            json!({"domain": "auth", "request": {
+                "method": "get_credential", "params": {"credential_id": "invalid/id"}
+            }}),
+            json!({"domain": "providers", "request": {
+                "method": "configured_models", "params": {"provider_id": "example"}
+            }}),
+        ] {
+            assert!(from_value::<ManagementQuery>(wire).is_err());
+        }
+
+        let draft = to_value(agena_provider::ProviderConfigDraft::new_empty()).unwrap();
+        for wire in [
+            json!({"domain": "auth", "request": {
+                "method": "set_api_key", "params": {"provider_id": "example", "api_key": "fixture-key"}
+            }}),
+            json!({"domain": "providers", "request": {
+                "method": "start_draft_auth", "params": {"draft": draft}
+            }}),
+            json!({"domain": "providers", "request": {
+                "method": "continue_draft_auth", "params": {"draft": draft}
+            }}),
+        ] {
+            assert!(from_value::<ManagementCommand>(wire).is_err());
+        }
+    }
 
     #[test]
     fn management_settings_keeps_flat_edit_options_and_false_values() {

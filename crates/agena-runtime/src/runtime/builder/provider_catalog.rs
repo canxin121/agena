@@ -1,6 +1,30 @@
-use super::*;
-use agena_provider::ProviderConfiguredAdapterUserAgent;
-use agena_runtime::HttpProviderAdapterConfig;
+use std::collections::BTreeMap;
+
+use agena_provider::{
+    DraftProviderModelListingRequest, ProviderConfiguredAdapterUserAgent, ProviderConfiguredAuth,
+};
+use agena_runtime_config::{
+    HttpProviderAdapterConfig, ProviderAdapterDefinition, ProviderKind, ResolvedProviderConfig,
+};
+use agena_runtime_provider_adapters::config_support::registry::{
+    ProviderAdapterModelsTarget, draft_provider_adapter_models_target,
+    saved_provider_adapter_models_target,
+};
+
+use super::AgenaRuntime;
+
+fn adapter_id(kind: ProviderKind) -> &'static str {
+    match kind {
+        ProviderKind::Ollama => "ollama",
+        ProviderKind::OpenAiResponses => "openai_responses",
+        ProviderKind::OpenAiChatCompletions => "openai_chat_completions",
+        ProviderKind::Anthropic => "anthropic",
+        ProviderKind::Gemini => "gemini",
+        ProviderKind::GeminiInteractions => "gemini_interactions",
+        ProviderKind::Gitlab => "gitlab",
+        ProviderKind::AmazonBedrock => "amazon_bedrock",
+    }
+}
 
 fn configured_adapter_user_agent(
     definition: &ProviderAdapterDefinition,
@@ -31,48 +55,40 @@ fn configured_adapter_user_agent(
 impl agena_provider::ProviderCatalog for AgenaRuntime {
     fn list_providers(&self) -> Vec<agena_provider::ProviderCatalogEntry> {
         let snapshot = self.current_snapshot();
-        let registry = snapshot.provider_registry();
-        let mut providers = registry
-            .provider_ids()
-            .into_iter()
-            .filter_map(|provider_id| {
-                registry.get(provider_id.as_ref()).map(|_provider| {
-                    let provider_config = snapshot.provider_configs().get(provider_id.as_str());
-                    let adapters = provider_config
-                        .map(|provider_config| {
-                            provider_config
-                                .adapters
-                                .iter()
-                                .map(|(adapter_id, adapter)| {
-                                    agena_provider::ProviderAdapterSummary {
-                                        adapter_id: adapter_id.clone(),
-                                        enabled: adapter.enabled,
-                                        configured_model_count: provider_config
-                                            .models
-                                            .keys()
-                                            .filter(|model_id| {
-                                                model_id
-                                                    .split_once('/')
-                                                    .map(|(route_adapter_id, _)| {
-                                                        route_adapter_id == adapter_id
-                                                    })
-                                                    .unwrap_or(false)
-                                            })
-                                            .count(),
-                                    }
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    agena_provider::ProviderCatalogEntry {
-                        provider_id: agena_domain::ProviderId::new(provider_id),
-                        adapters,
-                    }
-                })
+        snapshot
+            .provider_availability()
+            .into_keys()
+            .map(|provider_id| {
+                let adapters = snapshot
+                    .provider_configs()
+                    .get(&provider_id)
+                    .map(|provider| {
+                        let mut adapters = provider
+                            .adapters
+                            .iter()
+                            .map(|(&kind, adapter)| {
+                                let id = adapter_id(kind);
+                                agena_provider::ProviderAdapterSummary {
+                                    adapter_id: id.to_owned(),
+                                    enabled: adapter.enabled,
+                                    configured_model_count: provider
+                                        .models
+                                        .keys()
+                                        .filter(|(route_adapter, _)| route_adapter == id)
+                                        .count(),
+                                }
+                            })
+                            .collect::<Vec<_>>();
+                        adapters.sort_by(|left, right| left.adapter_id.cmp(&right.adapter_id));
+                        adapters
+                    })
+                    .unwrap_or_default();
+                agena_provider::ProviderCatalogEntry {
+                    provider_id: agena_domain::ProviderId::new(provider_id),
+                    adapters,
+                }
             })
-            .collect::<Vec<_>>();
-        providers.sort_by(|left, right| left.provider_id.cmp(&right.provider_id));
-        providers
+            .collect()
     }
 
     fn contains_provider(&self, provider_id: &agena_domain::ProviderId) -> bool {
@@ -93,34 +109,18 @@ impl agena_provider::ProviderCatalog for AgenaRuntime {
         let mut adapters = provider
             .adapters
             .iter()
-            .map(|(adapter_id, adapter)| {
-                let mut model_ids = provider
+            .map(|(&kind, adapter)| {
+                let id = adapter_id(kind);
+                let models = provider
                     .models
-                    .keys()
-                    .filter_map(|route| {
-                        route
-                            .split_once('/')
-                            .filter(|(route_adapter_id, _)| *route_adapter_id == adapter_id)
-                            .map(|(_, model_id)| model_id.to_owned())
-                    })
-                    .collect::<Vec<_>>();
-                model_ids.sort();
-                // Carry each route's saved definition so an editor reads back
-                // the values the user saved rather than rebuilding the row
-                // from the catalog.
-                let models = model_ids
                     .iter()
-                    .filter_map(|model_id| {
-                        provider
-                            .models
-                            .get(format!("{adapter_id}/{model_id}").as_str())
-                            .map(|configured| (model_id.clone(), configured.definition.clone()))
-                    })
-                    .collect();
+                    .filter(|((route_adapter, _), _)| route_adapter == id)
+                    .map(|((_, model_id), config)| (model_id.clone(), config.definition.clone()))
+                    .collect::<BTreeMap<_, _>>();
                 agena_provider::ProviderConfiguredAdapterModels {
-                    adapter_id: adapter_id.clone(),
+                    adapter_id: id.to_owned(),
                     enabled: adapter.enabled,
-                    model_ids,
+                    model_ids: models.keys().cloned().collect(),
                     models,
                 }
             })
@@ -136,86 +136,42 @@ impl agena_provider::ProviderCatalog for AgenaRuntime {
         &self,
         provider_id: &agena_domain::ProviderId,
     ) -> Option<agena_provider::ProviderConfiguredEditor> {
-        fn api_key_source(
-            source: Option<&agena_provider::ProviderSecretSourceConfig>,
-        ) -> Option<agena_provider::ProviderApiKeySource> {
-            match source? {
-                agena_provider::ProviderSecretSourceConfig::Inline(value) => {
-                    Some(agena_provider::ProviderApiKeySource::Inline(value.clone()))
-                }
-                agena_provider::ProviderSecretSourceConfig::Env(value) => Some(
-                    agena_provider::ProviderApiKeySource::Environment(value.clone()),
-                ),
-            }
-        }
-
         let provider_key: &str = provider_id.as_ref();
         let snapshot = self.current_snapshot();
-        // Provider Studio writes the global file. A workspace-only provider can
-        // still supply draft defaults for creating a global entry.
-        let global_provider = snapshot.global_provider_configs().get(provider_key);
-        let provider = global_provider.or_else(|| snapshot.provider_configs().get(provider_key))?;
-        let auth = match &provider.auth {
-            ProviderAuthConfig::None => agena_provider::ProviderConfiguredEditorAuth::None,
-            ProviderAuthConfig::Api(api) => match api {
-                ProviderApiAuthConfig::Custom { .. } => {
-                    agena_provider::ProviderConfiguredEditorAuth::Api {
-                        base_url: api.custom_base_url().unwrap_or_default().to_owned(),
-                        api_key: api_key_source(api.api_key_source()),
-                    }
-                }
-                ProviderApiAuthConfig::ClineApi { api_key } => {
-                    agena_provider::ProviderConfiguredEditorAuth::ClineApi {
-                        api_key: api_key_source(api_key.as_ref()),
-                    }
-                }
-                ProviderApiAuthConfig::Gitlab {
-                    access,
-                    instance_url,
-                    ..
-                } => agena_provider::ProviderConfiguredEditorAuth::Gitlab {
-                    api_key: api_key_source(access.api_key_source()),
-                    instance_url: instance_url.clone(),
-                },
-                ProviderApiAuthConfig::BedrockSigv4 {
-                    base_url,
-                    region,
-                    profile,
-                    access_key_id,
-                    secret_access_key,
-                    session_token,
-                } => agena_provider::ProviderConfiguredEditorAuth::BedrockSigv4 {
-                    base_url: base_url.clone(),
-                    region: region.clone(),
-                    profile: profile.clone(),
-                    access_key_id: access_key_id.clone(),
-                    secret_access_key: secret_access_key.clone(),
-                    session_token: session_token.clone(),
-                },
-            },
-            ProviderAuthConfig::Credential(config) => {
-                agena_provider::ProviderConfiguredEditorAuth::Credential {
-                    issuer: config.issuer(),
-                    credential: config.credential().cloned(),
-                    base_url: config.base_url().map(ToOwned::to_owned),
-                    instance_url: config
-                        .gitlab()
-                        .and_then(|gitlab| gitlab.instance_url.clone()),
-                    service_key_env: config.service_key_env().map(ToOwned::to_owned),
+        // Provider Studio writes to the global file.
+        let provider = snapshot
+            .global_provider_configs()
+            .get(provider_key)
+            .or_else(|| snapshot.provider_configs().get(provider_key))?;
+        let auth = provider.auth.redacted();
+        let credential_summary = auth.credential_id.as_ref().and_then(|id| {
+            match snapshot.credential_vault().get(id) {
+                Ok(stored) => stored.filter(|stored| stored.method_id == auth.method).map(|stored| stored.summary),
+                Err(error) => {
+                    tracing::warn!(credential_id = %id, %error, "could not read provider credential summary");
+                    None
                 }
             }
-        };
-        let adapter_user_agents = global_provider
-            .into_iter()
-            .flat_map(|provider| &provider.adapters)
-            .filter_map(|(adapter_id, adapter)| {
+        });
+        let adapter_user_agents = provider
+            .adapters
+            .iter()
+            .filter_map(|(&kind, adapter)| {
                 configured_adapter_user_agent(&adapter.definition)
-                    .map(|user_agent| (adapter_id.clone(), user_agent))
+                    .map(|user_agent| (adapter_id(kind).to_owned(), user_agent))
             })
             .collect();
         Some(agena_provider::ProviderConfiguredEditor {
             provider_id: provider_key.to_owned(),
-            auth,
+            enabled: provider.enabled,
+            endpoint: provider.endpoint.clone(),
+            auth: ProviderConfiguredAuth {
+                method: auth.method,
+                credential_id: auth.credential_id,
+                credential_summary,
+                config: auth.config,
+            },
+            dialect: provider.dialect.clone(),
             request_timeout_secs: provider.network.request_timeout_secs,
             connect_timeout_secs: provider.network.connect_timeout_secs,
             adapter_user_agents,
@@ -301,133 +257,31 @@ impl agena_provider::ProviderCatalog for AgenaRuntime {
 
     async fn list_provider_draft_models(
         &self,
-        request: agena_provider::ProviderDraftModelListingRequest,
+        request: DraftProviderModelListingRequest,
     ) -> Result<agena_provider::ProviderAdapterModelsListing, agena_provider::ProviderCatalogError>
     {
-        fn api_key_parts(
-            api_key: &Option<agena_provider::ProviderApiKeySource>,
-        ) -> (Option<&str>, Option<&str>) {
-            match api_key {
-                Some(agena_provider::ProviderApiKeySource::Inline(value)) => {
-                    (Some(value.as_str()), None)
-                }
-                Some(agena_provider::ProviderApiKeySource::Environment(value)) => {
-                    (None, Some(value.as_str()))
-                }
-                None => (None, None),
-            }
-        }
-        let protocol_paths = |paths: agena_provider::ProviderProtocolPaths| {
-            agena_provider::ProviderProtocolPathsConfig {
-                openai: paths.openai,
-                anthropic: paths.anthropic,
-                gemini: paths.gemini,
-            }
-        };
-        let mut target = match request.listing {
-            agena_provider::DraftProviderAdapterModelsRequest::Http(request) => {
-                let (api_key, api_key_env) = api_key_parts(&request.api_key);
-                crate::config::draft_provider_adapter_models_target(
-                    request.provider_id.as_deref(),
-                    request.base_url.as_str(),
-                    protocol_paths(request.protocol_paths),
-                    api_key,
-                    api_key_env,
-                    request.adapter_ids.as_slice(),
-                )
-            }
-            agena_provider::DraftProviderAdapterModelsRequest::None {
-                provider_id,
-                adapter_ids,
-            } => crate::config::draft_none_provider_adapter_models_target(
-                provider_id.as_deref(),
-                adapter_ids.as_slice(),
-            ),
-            agena_provider::DraftProviderAdapterModelsRequest::ClineApi {
-                provider_id,
-                api_key,
-                adapter_ids,
-                models_url,
-            } => {
-                let (api_key, api_key_env) = api_key_parts(&api_key);
-                crate::config::draft_cline_api_provider_adapter_models_target(
-                    provider_id.as_deref(),
-                    api_key,
-                    api_key_env,
-                    adapter_ids.as_slice(),
-                )
-                .map(|mut target| {
-                    if let Some(models_url) = models_url
-                        && let Some(adapter) = target.adapters.get_mut("openai_chat_completions")
-                        && let ProviderAdapterDefinition::OpenAiChatCompletions(config) =
-                            &mut adapter.definition
-                    {
-                        config.options.models_url = Some(models_url);
-                    }
-                    target
-                })
-            }
-            agena_provider::DraftProviderAdapterModelsRequest::Gitlab {
-                provider_id,
-                api_key,
-                adapter_ids,
-            } => {
-                let (api_key, api_key_env) = api_key_parts(&api_key);
-                crate::config::draft_gitlab_provider_adapter_models_target(
-                    provider_id.as_deref(),
-                    api_key,
-                    api_key_env,
-                    adapter_ids.as_slice(),
-                )
-            }
-            agena_provider::DraftProviderAdapterModelsRequest::Credential {
-                provider_id,
-                issuer,
-                credential,
-                base_url,
-                protocol_paths: paths,
-                service_key_env,
-                instance_url,
-                adapter_ids,
-            } => crate::config::draft_credential_provider_adapter_models_target(
-                provider_id.as_deref(),
-                issuer,
-                credential.map(|credential| *credential),
-                base_url.as_deref(),
-                protocol_paths(paths),
-                service_key_env.as_deref(),
-                instance_url.as_deref(),
-                adapter_ids.as_slice(),
-            ),
-            agena_provider::DraftProviderAdapterModelsRequest::BedrockSigv4 {
-                provider_id,
-                base_url,
-                region,
-                profile,
-                access_key_id,
-                secret_access_key,
-                session_token,
-                adapter_ids,
-            } => crate::config::draft_bedrock_sigv4_provider_adapter_models_target(
-                provider_id.as_deref(),
-                base_url.as_deref(),
-                region.as_deref(),
-                profile.as_deref(),
-                access_key_id.as_deref(),
-                secret_access_key.as_deref(),
-                session_token.as_deref(),
-                adapter_ids.as_slice(),
-            ),
-        }
-        .map_err(|error| agena_provider::ProviderCatalogError::invalid_request_error(&error))?;
         let snapshot = self.current_snapshot();
-        let saved = request.source_provider_id.as_deref().and_then(|id| {
-            snapshot
-                .global_provider_configs()
-                .get(id)
-                .map(|config| (id, config))
+        let global = snapshot.global_providers();
+        let workspace = snapshot.workspace_providers();
+        let source = request.source_provider_id.as_deref().and_then(|id| {
+            [global, workspace].into_iter().find_map(|scope| {
+                scope
+                    .configs
+                    .get(id)
+                    .map(|config| (scope.auth_methods, config))
+            })
         });
-        target.apply_draft_adapter_user_agents(saved, &request.adapter_user_agents);
+        let auth_methods =
+            source.map_or_else(|| snapshot.studio_auth_methods(), |(methods, _)| methods);
+        let mut target = draft_provider_adapter_models_target(
+            &request,
+            auth_methods,
+            snapshot.credential_vault(),
+        )
+        .map_err(|error| agena_provider::ProviderCatalogError::invalid_request_error(&error))?;
+        if let Some((_, saved)) = source {
+            inherit_draft_adapter_headers(&mut target, saved, &request);
+        }
         self.list_adapter_models_target(target, snapshot).await
     }
 
@@ -439,18 +293,74 @@ impl agena_provider::ProviderCatalog for AgenaRuntime {
     {
         let provider_key: &str = provider_id.as_ref();
         let snapshot = self.current_snapshot();
-        let resolved = snapshot
-            .provider_configs()
-            .get(provider_key)
-            .ok_or_else(|| {
-                agena_provider::ProviderCatalogError::NotFound(provider_id.to_string())
-            })?;
-        let target = crate::config::saved_provider_adapter_models_target(
+        let scope = snapshot.workspace_providers();
+        let resolved = scope.configs.get(provider_key).ok_or_else(|| {
+            agena_provider::ProviderCatalogError::NotFound(provider_id.to_string())
+        })?;
+        let target = saved_provider_adapter_models_target(
             provider_key,
             resolved,
-            adapter_ids.as_slice(),
+            &adapter_ids,
+            scope.auth_methods,
+            snapshot.credential_vault(),
         )
         .map_err(|error| agena_provider::ProviderCatalogError::invalid_request_error(&error))?;
         self.list_adapter_models_target(target, snapshot).await
+    }
+}
+
+fn inherit_draft_adapter_headers(
+    target: &mut ProviderAdapterModelsTarget,
+    saved: &ResolvedProviderConfig,
+    request: &DraftProviderModelListingRequest,
+) {
+    // Saved extra headers may carry credentials. Keep them on the saved route.
+    if target.config.endpoint != saved.endpoint
+        || target.config.auth != saved.auth
+        || target.config.dialect != saved.dialect
+    {
+        return;
+    }
+    fn inherit<T: PartialEq>(
+        draft: &mut HttpProviderAdapterConfig<T>,
+        saved: &HttpProviderAdapterConfig<T>,
+        user_agent_edited: bool,
+    ) {
+        if draft.options != saved.options {
+            return;
+        }
+        if draft.user_agent.is_none() && !user_agent_edited {
+            draft.user_agent.clone_from(&saved.user_agent);
+        }
+        for (name, value) in &saved.extra_headers {
+            if !draft
+                .extra_headers
+                .keys()
+                .any(|header| header.eq_ignore_ascii_case(name))
+            {
+                draft.extra_headers.insert(name.clone(), value.clone());
+            }
+        }
+    }
+
+    use ProviderAdapterDefinition::*;
+    for (kind, adapter) in &mut target.config.adapters {
+        let Some(saved) = saved.adapters.get(kind) else {
+            continue;
+        };
+        let edited = request
+            .adapters
+            .get(adapter_id(*kind))
+            .is_some_and(|adapter| adapter.user_agent_edit.is_some());
+        match (&mut adapter.definition, &saved.definition) {
+            (OpenAiResponses(draft), OpenAiResponses(saved)) => inherit(draft, saved, edited),
+            (OpenAiChatCompletions(draft), OpenAiChatCompletions(saved)) => {
+                inherit(draft, saved, edited)
+            }
+            (Anthropic(draft), Anthropic(saved)) => inherit(draft, saved, edited),
+            (Gemini(draft), Gemini(saved)) => inherit(draft, saved, edited),
+            (GeminiInteractions(draft), GeminiInteractions(saved)) => inherit(draft, saved, edited),
+            _ => {}
+        }
     }
 }

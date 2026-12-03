@@ -1,7 +1,7 @@
 //! Error types and response mapping for the API server transports.
 
 use agena_api::error::ApiError;
-use agena_application::ApplicationError;
+use agena_application::{ApplicationError, provider_studio::ProviderStudioSaveError};
 use agena_failure::FailureCategory;
 use axum::{
     Json,
@@ -122,13 +122,21 @@ impl std::error::Error for ServerError {}
 impl IntoResponse for ServerError {
     fn into_response(self) -> Response {
         let status = self.status();
-        let body = self.into_api();
-        (status, Json(body)).into_response()
+        if let Some(validation) = self.application.provider_studio_validation_response() {
+            return (status, Json(validation)).into_response();
+        }
+        (status, Json(self.into_api())).into_response()
     }
 }
 
 impl From<ApplicationError> for ServerError {
     fn from(application: ApplicationError) -> Self {
         Self { application }
+    }
+}
+
+impl From<ProviderStudioSaveError> for ServerError {
+    fn from(error: ProviderStudioSaveError) -> Self {
+        ApplicationError::from(error).into()
     }
 }

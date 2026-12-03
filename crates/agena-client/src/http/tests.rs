@@ -1,4 +1,10 @@
 use super::*;
+use agena_api::resource::auth::{
+    AuthFlowKind, CredentialLifecycleState, OAuthCallbackMode, ProviderStudioValidationField,
+    ProviderStudioValidationProblem, PublicAuthFlowStep,
+};
+use reqwest::StatusCode;
+use serde_json::{Value, from_value, json};
 use std::process::Command;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -50,9 +56,19 @@ impl Drop for Fixture {
 }
 
 impl Fixture {
-    async fn new(address: &str, identity: &'static str, malformed: Option<&'static str>) -> Self {
+    async fn new(address: &str, identity: &'static str, body: Option<&str>) -> Self {
+        Self::serve(address, identity, StatusCode::OK, body).await
+    }
+
+    async fn serve(
+        address: &str,
+        identity: &'static str,
+        status: StatusCode,
+        response_body: Option<&str>,
+    ) -> Self {
         let listener = tokio::net::TcpListener::bind(address).await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
+        let response_body = response_body.map(Arc::<str>::from);
         let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
         let captured = requests.clone();
         let request_bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -61,6 +77,7 @@ impl Fixture {
             while let Ok((mut socket, _)) = listener.accept().await {
                 let captured = captured.clone();
                 let captured_bodies = captured_bodies.clone();
+                let response_body = response_body.clone();
                 tokio::spawn(async move {
                     let mut bytes = Vec::new();
                     while !bytes.ends_with(b"\r\n\r\n") {
@@ -102,8 +119,8 @@ impl Fixture {
                                 .contains("authorization: bearer test-token")
                         );
                         "[]".to_owned()
-                    } else if let Some(body) = malformed {
-                        body.to_owned()
+                    } else if let Some(body) = response_body {
+                        body.to_string()
                     } else {
                         serde_json::json!({
                             "status": "ok", "generation": 1,
@@ -115,7 +132,10 @@ impl Fixture {
                         .to_string()
                     };
                     socket.write_all(format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
+                        "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        status.as_u16(),
+                        status.canonical_reason().unwrap_or_default(),
+                        body.len()
                     ).as_bytes()).await.unwrap();
                 });
             }
@@ -125,6 +145,30 @@ impl Fixture {
             requests,
             request_bodies,
             task,
+        }
+    }
+
+    fn assert_requests(&self, expected: &[(&str, Option<Value>)]) {
+        let headers = self.requests.lock().unwrap();
+        let bodies = self.request_bodies.lock().unwrap();
+        assert_eq!(headers.len(), expected.len());
+        assert_eq!(bodies.len(), expected.len());
+        for ((headers, body), (request_line, expected_body)) in
+            headers.iter().zip(bodies.iter()).zip(expected)
+        {
+            assert_eq!(
+                headers.lines().next().unwrap(),
+                format!("{request_line} HTTP/1.1")
+            );
+            match expected_body {
+                Some(expected_body) => {
+                    assert_eq!(
+                        &serde_json::from_slice::<Value>(body).unwrap(),
+                        expected_body
+                    );
+                }
+                None => assert!(body.is_empty(), "{request_line} sent a body"),
+            }
         }
     }
 }
@@ -823,50 +867,76 @@ async fn permission_commands_preserve_the_contract_through_the_shared_endpoint()
 }
 
 #[tokio::test]
-async fn adapter_probe_query_preserves_all_parameters_through_the_shared_endpoint() {
-    let direct_server = Fixture::new(
+async fn provider_model_listings_take_encoded_provider_ids() {
+    let providers = Fixture::new(
         "127.0.0.1:0",
         "unused",
-        Some(r#"{"provider_id":"fixture","adapters":[]}"#),
+        Some(r#"[{"provider_id":"fixture","auth_method":"core.api_key","adapters":[{"adapter_id":"anthropic","enabled":true,"configured_model_count":1}]}]"#),
     )
     .await;
-    let server = Fixture::new("127.0.0.1:0", "unused", Some(r#"{"result":"provider_adapter_models","data":{"provider_id":"fixture","adapters":[]}}"#)).await;
-    let direct_client = AgenaClient::new(&direct_server.url).unwrap();
-    let client = AgenaClient::new(&server.url).unwrap();
-    let request: ListProviderAdapterModelsParams = serde_json::from_value(serde_json::json!({
-        "base_url":"https://example.test","protocol_paths":{"anthropic":"/messages"},
-        "api_key":{"kind":"env","value":"PROVIDER_KEY"},"adapter_ids":["anthropic"]
-    }))
-    .unwrap();
-    let direct = direct_client
-        .list_provider_adapter_models(request.clone())
+    let response = AgenaClient::new(&providers.url)
+        .unwrap()
+        .list_providers()
         .await
         .unwrap();
-    assert_eq!(direct.provider_id, "fixture");
-    let result = client
-        .query(Query::ListProviderAdapterModels(request))
+    assert_eq!(response.len(), 1);
+    assert_eq!(response[0].provider_id, "fixture");
+    assert_eq!(response[0].adapters[0].configured_model_count, 1);
+    providers.assert_requests(&[("GET /api/v1/providers", None)]);
+
+    let provider_id = "fixture/开发 ?#%+";
+    let models_wire = json!({
+        "provider_id": provider_id,
+        "models": [{"provider_id": provider_id, "id": "example-model"}]
+    });
+    let models = Fixture::new("127.0.0.1:0", "unused", Some(&models_wire.to_string())).await;
+    let response = AgenaClient::new(&models.url)
+        .unwrap()
+        .list_provider_models(provider_id)
         .await
         .unwrap();
-    assert!(
-        matches!(result, QueryResult::ProviderAdapterModels(response) if response.provider_id == "fixture")
-    );
-    let direct: serde_json::Value =
-        serde_json::from_slice(&direct_server.request_bodies.lock().unwrap()[0]).unwrap();
-    let generic: serde_json::Value =
-        serde_json::from_slice(&server.request_bodies.lock().unwrap()[0]).unwrap();
-    assert_eq!(direct, generic["params"]);
-    assert_eq!(
-        direct["protocol_paths"],
-        serde_json::json!({"openai":"/v1","anthropic":"/messages","gemini":"/v1beta"})
-    );
-    assert_eq!(
-        direct["api_key"],
-        serde_json::json!({"kind":"env","value":"PROVIDER_KEY"})
-    );
-    assert!(
-        direct_server.requests.lock().unwrap()[0].starts_with("POST /api/v1/providers/models ")
-    );
-    assert!(server.requests.lock().unwrap()[0].starts_with("POST /api/v1/queries "));
+    assert_eq!(response.provider_id, provider_id);
+    assert_eq!(response.models[0].id, "example-model");
+    models.assert_requests(&[(
+        "GET /api/v1/providers/fixture%2F%E5%BC%80%E5%8F%91%20%3F%23%25%2B/models",
+        None,
+    )]);
+
+    let adapters_wire = json!({
+        "provider_id": provider_id,
+        "adapters": [{"adapter_id": "anthropic", "enabled": false, "models": models_wire["models"]}]
+    });
+    let adapters = Fixture::new("127.0.0.1:0", "unused", Some(&adapters_wire.to_string())).await;
+    let client = AgenaClient::new(&adapters.url).unwrap();
+    let saved = client
+        .list_saved_provider_adapter_models(
+            provider_id,
+            &SavedProviderAdapterModelsRequest {
+                adapter_ids: vec!["anthropic".into()],
+            },
+        )
+        .await
+        .unwrap();
+    let configured = client
+        .list_configured_provider_adapter_models(provider_id)
+        .await
+        .unwrap();
+    for response in [saved, configured] {
+        assert_eq!(response.provider_id, provider_id);
+        assert_eq!(response.adapters[0].adapter_id, "anthropic");
+        assert!(!response.adapters[0].enabled);
+        assert_eq!(response.adapters[0].models[0].id, "example-model");
+    }
+    adapters.assert_requests(&[
+        (
+            "POST /api/v1/providers/fixture%2F%E5%BC%80%E5%8F%91%20%3F%23%25%2B/models",
+            Some(json!({"adapter_ids": ["anthropic"]})),
+        ),
+        (
+            "GET /api/v1/providers/fixture%2F%E5%BC%80%E5%8F%91%20%3F%23%25%2B/configured-models",
+            None,
+        ),
+    ]);
 }
 
 #[tokio::test]
@@ -915,14 +985,15 @@ async fn aws_profiles_are_typed_and_keep_missing_field_defaults_and_decode_error
     ] {
         let server = Fixture::new("127.0.0.1:0", "unused", Some(wire)).await;
         let client = AgenaClient::new(&server.url).unwrap();
-        let response = client.aws_profile_names().await.unwrap();
+        let response = client.list_aws_profile_names().await.unwrap();
         assert_eq!(response.profiles, expected);
+        server.assert_requests(&[("GET /api/v1/providers/aws-profiles", None)]);
     }
     for wire in [r#"{"profiles":null}"#, r#"{"profiles":[12]}"#] {
         let server = Fixture::new("127.0.0.1:0", "unused", Some(wire)).await;
         let client = AgenaClient::new(&server.url).unwrap();
         assert!(matches!(
-            client.aws_profile_names().await,
+            client.list_aws_profile_names().await,
             Err(ClientError::Decode(_))
         ));
     }
@@ -957,182 +1028,456 @@ async fn patch_settings_returns_the_shared_edit_response() {
 }
 
 #[tokio::test]
-async fn typed_auth_provider_responses_keep_defaults_and_credential_request_boundaries() {
-    const PROVIDER: &str = r#"{"provider_id":"fixture","configured":true,"credential_present":false,"api_key_write_supported":true,"refresh_supported":false}"#;
-    const PROVIDERS: &str = r#"[{"provider_id":"fixture","configured":true,"credential_present":false,"api_key_write_supported":true,"refresh_supported":false}]"#;
-    let list_server = Fixture::new("127.0.0.1:0", "unused", Some(PROVIDERS)).await;
-    let providers = AgenaClient::new(&list_server.url)
-        .unwrap()
-        .auth_providers()
-        .await
-        .unwrap();
-    assert_eq!(providers.len(), 1);
-    assert_eq!(providers[0].provider_id, "fixture");
-    assert!(!providers[0].expired);
-
-    let server = Fixture::new("127.0.0.1:0", "unused", Some(PROVIDER)).await;
+async fn provider_auth_methods_decode_registered_descriptors() {
+    let server = Fixture::new(
+        "127.0.0.1:0",
+        "unused",
+        Some(
+            r#"{
+        "methods": [{
+            "id": "acme.sso",
+            "display_name": "Example SSO",
+            "description": "Sign in to Example",
+            "owner_plugin": "acme.sso",
+            "requires_credential": true,
+            "config_schema": {"version": 1, "root": {
+                "id": "root", "path": "", "title": "Settings", "required": true,
+                "default": {}, "constraints": {}, "sensitive": false, "secret": false,
+                "kind": "object", "fields": []
+            }},
+            "login_flows": [{"id": "browser", "label": "Sign in", "kind": "oauth_browser"}],
+            "compatible_protocols": ["openai_responses"],
+            "supports_request_signing": false,
+            "supports_model_discovery": false,
+            "supports_refresh": true,
+            "allowed_auth_origins": ["https://login.example.test"],
+            "allowed_endpoint_hosts": []
+        }]
+    }"#,
+        ),
+    )
+    .await;
     let client = AgenaClient::new(&server.url).unwrap();
-    let provider = client.auth_provider("fixture").await.unwrap();
-    assert!(!provider.expired && provider.credential_type.is_none());
-    let stored = client
-        .set_auth_api_key("fixture", "fixture-private-key".to_owned())
-        .await
-        .unwrap();
-    assert_eq!(stored.provider_id, "fixture");
-    let removed = client.delete_auth_provider("fixture").await.unwrap();
-    assert!(!removed.credential_present);
-    let requests = server.requests.lock().unwrap();
-    assert!(requests[0].starts_with("GET /api/v1/auth/providers/fixture "));
-    assert!(requests[1].starts_with("PUT /api/v1/auth/providers/fixture/api-key "));
-    assert!(requests[2].starts_with("DELETE /api/v1/auth/providers/fixture "));
-    let bodies = server.request_bodies.lock().unwrap();
-    assert!(bodies[0].is_empty() && bodies[2].is_empty());
+    let response = client.list_provider_auth_methods().await.unwrap();
+    assert_eq!(response.methods.len(), 1);
+    assert_eq!(response.methods[0].id.as_ref(), "acme.sso");
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&bodies[1]).unwrap(),
-        serde_json::json!({"api_key": "fixture-private-key"})
+        response.methods[0].login_flows[0].kind,
+        AuthFlowKind::OAuthBrowser
     );
+    server.assert_requests(&[("GET /api/v1/provider-auth/methods", None)]);
+}
+
+fn provider_auth_credential_wire() -> Value {
+    json!({
+        "credential_id": "cred:fixture",
+        "method_id": "acme.sso",
+        "state": {"state": "staged", "expires_at_ms": 5000},
+        "summary": {"kind_label": "Single sign-on", "account_label": "Example Account"},
+        "refresh_supported": true,
+        "created_at_ms": 1000,
+        "updated_at_ms": 2000
+    })
 }
 
 #[tokio::test]
-async fn typed_auth_flows_keep_handshakes_and_pending_poll_states() {
-    const BROWSER: &str = r#"{"provider_id":"fixture","authorize_url":"https://example.test/authorize","state":"fixture-state","pkce_verifier":"fixture-verifier"}"#;
-    let server = Fixture::new("127.0.0.1:0", "unused", Some(BROWSER)).await;
-    let client = AgenaClient::new(&server.url).unwrap();
-    let openai = client
-        .start_openai_browser_auth("fixture", "http://localhost:9876/auth/callback")
+async fn provider_auth_credentials_use_encoded_ids_and_empty_delete_responses() {
+    let credential_id: CredentialId = "cred:fixture".parse().unwrap();
+    let credential = provider_auth_credential_wire();
+    let list = Fixture::new(
+        "127.0.0.1:0",
+        "unused",
+        Some(&json!({"credentials": [credential]}).to_string()),
+    )
+    .await;
+    let response = AgenaClient::new(&list.url)
+        .unwrap()
+        .list_provider_auth_credentials()
         .await
         .unwrap();
-    let gitlab = client
-        .start_gitlab_browser_auth("fixture", "http://localhost:9876/auth/callback")
-        .await
-        .unwrap();
-    assert_eq!(openai.state, "fixture-state");
-    assert_eq!(gitlab.pkce_verifier, "fixture-verifier");
-    assert!(openai.instance_url.is_none() && gitlab.instance_url.is_none());
-    for body in server.request_bodies.lock().unwrap().iter() {
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(body).unwrap(),
-            serde_json::json!({
-                "provider_id":"fixture", "redirect_uri":"http://localhost:9876/auth/callback"
-            })
-        );
-    }
+    assert_eq!(response.credentials.len(), 1);
+    let stored = &response.credentials[0];
+    assert_eq!(stored.credential_id, credential_id);
+    assert_eq!(
+        stored.state,
+        CredentialLifecycleState::Staged {
+            expires_at_ms: 5000
+        }
+    );
+    assert_eq!(
+        stored.summary.account_label.as_deref(),
+        Some("Example Account")
+    );
+    assert!(stored.bound_providers.is_empty());
+    assert_eq!(stored.owner_plugin, None);
+    list.assert_requests(&[("GET /api/v1/provider-auth/credentials", None)]);
 
-    const DEVICE: &str = r#"{"provider_id":"fixture","verification_url":"https://example.test/device","user_code":"USER-CODE","device_code":"fixture-device","interval_seconds":3}"#;
-    let server = Fixture::new("127.0.0.1:0", "unused", Some(DEVICE)).await;
+    let server = Fixture::new("127.0.0.1:0", "unused", Some(&credential.to_string())).await;
     let client = AgenaClient::new(&server.url).unwrap();
-    let openai = client.start_openai_device_auth("fixture").await.unwrap();
-    let copilot = client
-        .start_copilot_device_auth("fixture", Some("github.example.test"))
-        .await
-        .unwrap();
-    assert_eq!(openai.user_code, "USER-CODE");
-    assert_eq!(copilot.device_code, "fixture-device");
-    assert_eq!(copilot.interval_seconds, 3);
-    {
-        let bodies = server.request_bodies.lock().unwrap();
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&bodies[0]).unwrap(),
-            serde_json::json!({"provider_id":"fixture"})
-        );
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&bodies[1]).unwrap(),
-            serde_json::json!({
-                "provider_id":"fixture", "enterprise_domain":"github.example.test"
-            })
-        );
-    }
+    assert_eq!(
+        &client
+            .get_provider_auth_credential(&credential_id)
+            .await
+            .unwrap(),
+        stored
+    );
+    assert_eq!(
+        &client
+            .refresh_provider_auth_credential(&credential_id)
+            .await
+            .unwrap(),
+        stored
+    );
+    server.assert_requests(&[
+        ("GET /api/v1/provider-auth/credentials/cred%3Afixture", None),
+        (
+            "POST /api/v1/provider-auth/credentials/cred%3Afixture/refresh",
+            None,
+        ),
+    ]);
 
-    let server = Fixture::new("127.0.0.1:0", "unused", Some(r#"{"completed":false}"#)).await;
-    let client = AgenaClient::new(&server.url).unwrap();
-    let openai = client
-        .poll_openai_device_auth("fixture", "fixture-device".into(), "USER-CODE".into())
+    let server = Fixture::serve("127.0.0.1:0", "unused", StatusCode::NO_CONTENT, Some("")).await;
+    AgenaClient::new(&server.url)
+        .unwrap()
+        .delete_provider_auth_credential(&credential_id)
         .await
         .unwrap();
-    let copilot = client
-        .poll_copilot_device_auth("fixture", "fixture-device".into(), None)
-        .await
-        .unwrap();
-    assert!(!openai.completed && openai.provider.is_none());
-    assert!(!copilot.completed && copilot.provider.is_none());
-    {
-        let bodies = server.request_bodies.lock().unwrap();
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&bodies[0]).unwrap(),
-            serde_json::json!({
-                "provider_id":"fixture", "device_code":"fixture-device", "user_code":"USER-CODE"
-            })
-        );
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&bodies[1]).unwrap(),
-            serde_json::json!({
-                "provider_id":"fixture", "device_code":"fixture-device", "enterprise_domain":null
-            })
-        );
-    }
-
-    let server = Fixture::new("127.0.0.1:0", "unused", Some(r#"{"completed":true}"#)).await;
-    let client = AgenaClient::new(&server.url).unwrap();
-    let openai = client
-        .finish_openai_browser_auth(
-            "fixture",
-            "fixture-code".into(),
-            "fixture-verifier".into(),
-            "http://localhost:9876/auth/callback".into(),
-        )
-        .await
-        .unwrap();
-    let gitlab = client
-        .finish_gitlab_browser_auth(
-            "fixture",
-            "fixture-code".into(),
-            "fixture-verifier".into(),
-            "http://localhost:9876/auth/callback".into(),
-        )
-        .await
-        .unwrap();
-    assert!(openai.completed && gitlab.completed);
-    let bodies = server.request_bodies.lock().unwrap();
-    for body in bodies.iter() {
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(body).unwrap(),
-            serde_json::json!({
-                "provider_id":"fixture", "code":"fixture-code", "pkce_verifier":"fixture-verifier",
-                "redirect_uri":"http://localhost:9876/auth/callback"
-            })
-        );
-    }
+    server.assert_requests(&[(
+        "DELETE /api/v1/provider-auth/credentials/cred%3Afixture",
+        None,
+    )]);
 }
 
 #[tokio::test]
-async fn typed_auth_responses_keep_protocol_and_decode_error_classes() {
+async fn provider_auth_flows_use_typed_steps_and_encoded_flow_ids() {
+    let flow_id = "flow/1 ?#%+\t";
+    let start_wire = json!({
+        "method_id": "acme.sso",
+        "flow_id": "browser",
+        "config": {"tenant": "fixture"},
+        "form_values": {"account": "example"},
+        "redirect_uri": "http://127.0.0.1:9876/auth/callback",
+        "target_provider_id": "fixture",
+        "staged": true
+    });
+    let request = from_value(start_wire.clone()).unwrap();
+    let started_wire = json!({
+        "flow_id": flow_id,
+        "method_id": "acme.sso",
+        "step": {
+            "kind": "open_browser", "authorize_url": "https://example.test/authorize",
+            "state": "callback-state", "callback_mode": "loopback", "callback_port_hint": 9876
+        }
+    });
+    let server = Fixture::new("127.0.0.1:0", "unused", Some(&started_wire.to_string())).await;
+    let response = AgenaClient::new(&server.url)
+        .unwrap()
+        .start_provider_auth_flow(&request)
+        .await
+        .unwrap();
+    assert_eq!(response.flow_id, flow_id);
+    assert_eq!(response.method_id.as_ref(), "acme.sso");
+    assert!(matches!(response.step, PublicAuthFlowStep::OpenBrowser {
+        state, callback_mode: OAuthCallbackMode::Loopback, callback_port_hint: Some(9876), ..
+    } if state == "callback-state"));
+    assert!(response.credential.is_none());
+    server.assert_requests(&[("POST /api/v1/provider-auth/flows/start", Some(start_wire))]);
+
+    let continued_wire = json!({
+        "flow_id": flow_id,
+        "method_id": "acme.sso",
+        "step": {"kind": "pending", "interval_secs": 3, "message": "Waiting for sign-in"}
+    });
+    let server = Fixture::new("127.0.0.1:0", "unused", Some(&continued_wire.to_string())).await;
+    let continue_wire = json!({"form_values": {}, "poll": true});
+    let request = from_value(continue_wire.clone()).unwrap();
+    let response = AgenaClient::new(&server.url)
+        .unwrap()
+        .continue_provider_auth_flow(flow_id, &request)
+        .await
+        .unwrap();
+    assert_eq!(response.flow_id, flow_id);
+    assert!(matches!(
+        response.step,
+        PublicAuthFlowStep::Pending {
+            interval_secs: Some(3),
+            ..
+        }
+    ));
+    assert!(response.credential.is_none());
+    server.assert_requests(&[(
+        "POST /api/v1/provider-auth/flows/flow%2F1%20%3F%23%25%2B%09/continue",
+        Some(continue_wire),
+    )]);
+
+    let server = Fixture::serve("127.0.0.1:0", "unused", StatusCode::NO_CONTENT, Some("")).await;
+    AgenaClient::new(&server.url)
+        .unwrap()
+        .cancel_provider_auth_flow(flow_id)
+        .await
+        .unwrap();
+    server.assert_requests(&[(
+        "DELETE /api/v1/provider-auth/flows/flow%2F1%20%3F%23%25%2B%09",
+        None,
+    )]);
+}
+
+#[tokio::test]
+async fn provider_auth_responses_preserve_protocol_schema_and_api_errors() {
+    let credential_id = "cred:fixture".parse().unwrap();
     let malformed = Fixture::new("127.0.0.1:0", "unused", Some("{")).await;
     let client = AgenaClient::new(&malformed.url).unwrap();
     assert!(matches!(
-        client.auth_provider("fixture").await,
+        client.get_provider_auth_credential(&credential_id).await,
         Err(ClientError::Protocol(_))
     ));
-    let invalid = Fixture::new("127.0.0.1:0", "unused", Some(r#"{"provider_id":17}"#)).await;
-    let client = AgenaClient::new(&invalid.url).unwrap();
+
+    for invalid in [
+        json!({"state": "unsupported"}),
+        json!({"state": "staged", "expires_at_ms": "not-a-timestamp"}),
+    ] {
+        let mut credential = provider_auth_credential_wire();
+        credential["state"] = invalid;
+        let wire = json!({"credentials": [credential]}).to_string();
+        let server = Fixture::new("127.0.0.1:0", "unused", Some(&wire)).await;
+        let client = AgenaClient::new(&server.url).unwrap();
+        assert!(matches!(
+            client.list_provider_auth_credentials().await,
+            Err(ClientError::Decode(_))
+        ));
+    }
+
+    let expected = agena_api::ApiError::not_found("Credential was not found.");
+    let wire = serde_json::to_string(&expected).unwrap();
+    let missing = Fixture::serve("127.0.0.1:0", "unused", StatusCode::NOT_FOUND, Some(&wire)).await;
+    let client = AgenaClient::new(&missing.url).unwrap();
     assert!(matches!(
-        client.auth_provider("fixture").await,
-        Err(ClientError::Decode(_))
+        client.delete_provider_auth_credential(&credential_id).await,
+        Err(ClientError::Api(actual)) if actual == expected
     ));
 }
 
 #[tokio::test]
-async fn typed_auth_lists_reject_invalid_dates_and_unknown_credential_variants() {
-    for wire in [
-        r#"[{"provider_id":"fixture","configured":true,"credential_present":true,"api_key_write_supported":false,"refresh_supported":true,"expires_at":"not-rfc3339"}]"#,
-        r#"[{"provider_id":"fixture","configured":true,"credential_present":true,"api_key_write_supported":false,"refresh_supported":true,"credential_type":"unknown-credential-type"}]"#,
-        r#"[{"provider_id":"fixture","configured":true,"credential_present":true,"api_key_write_supported":false,"refresh_supported":true,"credential_issuer":"unknown-credential-issuer"}]"#,
-    ] {
-        let server = Fixture::new("127.0.0.1:0", "unused", Some(wire)).await;
+async fn provider_auth_and_model_paths_reject_empty_or_dot_only_ids() {
+    let server = Fixture::new("127.0.0.1:0", "unused", Some("null")).await;
+    let client = AgenaClient::new(&server.url).unwrap();
+    assert!(matches!(
+        client.list_provider_models("").await,
+        Err(ClientError::Protocol(_))
+    ));
+    assert!(matches!(
+        client.cancel_provider_auth_flow(".").await,
+        Err(ClientError::Protocol(_))
+    ));
+    assert!(matches!(
+        client
+            .delete_provider_auth_credential(&"..".parse().unwrap())
+            .await,
+        Err(ClientError::Protocol(_))
+    ));
+    server.assert_requests(&[]);
+}
+
+#[tokio::test]
+async fn provider_studio_reads_use_typed_drafts_and_an_optional_encoded_provider_query() {
+    let mut draft = ProviderConfigDraft::new_empty();
+    draft.provider_id = "fixture/开发 ?#%+".into();
+    draft.endpoint.base_url = Some("https://example.test".into());
+    draft.endpoint.protocol_paths.anthropic = "/messages".into();
+    let wire = serde_json::to_string(&draft).unwrap();
+    let server = Fixture::new("127.0.0.1:0", "unused", Some(&wire)).await;
+    let client = AgenaClient::new(&server.url).unwrap();
+    assert_eq!(client.get_provider_studio_draft(None).await.unwrap(), draft);
+    assert_eq!(
+        client
+            .get_provider_studio_draft(Some(&draft.provider_id))
+            .await
+            .unwrap(),
+        draft
+    );
+    server.assert_requests(&[
+        ("GET /api/v1/provider-studio/draft", None),
+        ("GET /api/v1/provider-studio/draft?provider_id=fixture%2F%E5%BC%80%E5%8F%91+%3F%23%25%2B", None),
+    ]);
+
+    let models_wire = json!({
+        "provider_id": draft.provider_id,
+        "adapters": [{"adapter_id": "anthropic", "enabled": true, "models": []}]
+    })
+    .to_string();
+    let server = Fixture::new("127.0.0.1:0", "unused", Some(&models_wire)).await;
+    let client = AgenaClient::new(&server.url).unwrap();
+    let request = ProviderStudioDraftModelsRequest {
+        draft: draft.clone(),
+        adapter_ids: vec!["anthropic".into()],
+    };
+    let response = client
+        .list_provider_studio_draft_models(&request)
+        .await
+        .unwrap();
+    assert_eq!(response.provider_id, draft.provider_id);
+    assert_eq!(response.adapters[0].adapter_id, "anthropic");
+    server.assert_requests(&[(
+        "POST /api/v1/provider-studio/draft/models",
+        Some(json!({"draft": draft, "adapter_ids": ["anthropic"]})),
+    )]);
+}
+
+#[tokio::test]
+async fn provider_studio_model_drafts_and_catalog_templates_use_shared_payloads() {
+    let response_wire = json!({
+        "value": {"enabled": true},
+        "catalog_defaults": {"enabled": false},
+        "catalog_model_id": "catalog-model"
+    });
+    let server = Fixture::new("127.0.0.1:0", "unused", Some(&response_wire.to_string())).await;
+    let client = AgenaClient::new(&server.url).unwrap();
+    let model_wire = json!({
+        "draft": ProviderConfigDraft::new_empty(),
+        "adapter_id": "anthropic",
+        "model_id": "example-model",
+        "provider_model": null
+    });
+    let template_wire = json!({
+        "provider_id": "fixture",
+        "model_id": "example-model",
+        "catalog_model_id": "catalog-model",
+        "model_value": {"enabled": true},
+        "clear": true
+    });
+    let model = client
+        .get_provider_studio_model_draft(&from_value(model_wire.clone()).unwrap())
+        .await
+        .unwrap();
+    let template = client
+        .apply_provider_studio_catalog_template(&from_value(template_wire.clone()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(model, template);
+    assert_eq!(serde_json::to_value(model).unwrap(), response_wire);
+    server.assert_requests(&[
+        ("POST /api/v1/provider-studio/draft/model", Some(model_wire)),
+        (
+            "POST /api/v1/provider-studio/draft/model/catalog-template",
+            Some(template_wire),
+        ),
+    ]);
+}
+
+async fn assert_provider_studio_mutation<Request: serde::de::DeserializeOwned>(
+    route: &str,
+    request_wire: Value,
+    response_wire: Value,
+    operation: impl AsyncFnOnce(&AgenaClient, &Request) -> Result<ProviderStudioSaveResult, ClientError>,
+) {
+    let server = Fixture::new("127.0.0.1:0", "unused", Some(&response_wire.to_string())).await;
+    let client = AgenaClient::new(&server.url).unwrap();
+    let request = from_value(request_wire.clone()).unwrap();
+    let result = operation(&client, &request).await.unwrap();
+    assert_eq!(serde_json::to_value(result).unwrap(), response_wire);
+    server.assert_requests(&[(route, Some(request_wire))]);
+}
+
+#[tokio::test]
+async fn provider_studio_saves_and_deletes_use_the_shared_mutation_dtos() {
+    let mut draft = ProviderConfigDraft::new_empty();
+    draft.provider_id = "fixture".into();
+    let adapter = json!({"adapter_id": "anthropic", "enabled": true, "models": []});
+    assert_provider_studio_mutation(
+        "POST /api/v1/provider-studio/save",
+        json!({
+            "draft": draft, "adapter_models": [adapter], "selected_adapter_ids": ["anthropic"],
+            "selected_model_keys": ["anthropic/example-model"],
+            "model_config_values": {"anthropic/example-model": {"enabled": true}}
+        }),
+        json!({"kind": "provider_draft_saved", "provider_id": "fixture", "promoted_credential_id": "cred_fixture"}),
+        AgenaClient::save_provider_studio_draft,
+    ).await;
+    assert_provider_studio_mutation(
+        "POST /api/v1/provider-studio/save-adapter",
+        json!({"draft": draft, "adapter": adapter}),
+        json!({"kind": "adapter_saved", "provider_id": "fixture", "adapter_id": "anthropic"}),
+        AgenaClient::save_provider_studio_adapter,
+    )
+    .await;
+    assert_provider_studio_mutation(
+        "POST /api/v1/provider-studio/save-model",
+        json!({
+            "draft": draft, "adapter_id": "anthropic", "model_id": "example-model",
+            "value": {"enabled": true}
+        }),
+        json!({"kind": "model_saved", "provider_id": "fixture", "adapter_id": "anthropic", "model_id": "example-model"}),
+        AgenaClient::save_provider_studio_model,
+    ).await;
+    assert_provider_studio_mutation(
+        "POST /api/v1/provider-studio/delete-provider",
+        json!({"provider_id": "fixture", "delete_credential": true}),
+        json!({"kind": "provider_deleted", "provider_id": "fixture"}),
+        AgenaClient::delete_provider_studio_provider,
+    )
+    .await;
+    assert_provider_studio_mutation(
+        "POST /api/v1/provider-studio/delete-adapter",
+        json!({"draft": draft, "adapter_id": "anthropic"}),
+        json!({"kind": "adapter_deleted", "provider_id": "fixture", "adapter_id": "anthropic"}),
+        AgenaClient::delete_provider_studio_adapter,
+    )
+    .await;
+    assert_provider_studio_mutation(
+        "POST /api/v1/provider-studio/delete-model",
+        json!({"draft": draft, "adapter_id": "anthropic", "model_id": "example-model"}),
+        json!({"kind": "model_deleted", "provider_id": "fixture", "adapter_id": "anthropic", "model_id": "example-model"}),
+        AgenaClient::delete_provider_studio_model,
+    ).await;
+}
+
+#[tokio::test]
+async fn provider_studio_save_errors_expose_the_user_problem_and_optional_field_path() {
+    let request_wire = json!({
+        "draft": ProviderConfigDraft::new_empty(),
+        "adapter_models": [],
+        "selected_adapter_ids": [],
+        "selected_model_keys": [],
+        "model_config_values": {}
+    });
+    let request = from_value(request_wire.clone()).unwrap();
+    let problem = agena_api::ApiError::bad_request("The provider draft is invalid.").problem;
+    for path in [Some("endpoint.base_url"), None] {
+        let mut validation = json!({
+            "field": "endpoint_base_url",
+            "message": "Enter an HTTPS endpoint."
+        });
+        if let Some(path) = path {
+            validation["path"] = json!(path);
+        }
+        let wire = json!({"problem": problem, "validation": validation}).to_string();
+        let server = Fixture::serve(
+            "127.0.0.1:0",
+            "unused",
+            StatusCode::BAD_REQUEST,
+            Some(&wire),
+        )
+        .await;
         let client = AgenaClient::new(&server.url).unwrap();
-        assert!(
-            matches!(client.auth_providers().await, Err(ClientError::Decode(_))),
-            "wire: {wire}"
+        let error = client
+            .save_provider_studio_draft(&request)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, ClientError::ProviderStudioValidation(_)));
+        assert_eq!(error.problem(), Some(&problem));
+        assert_eq!(error.to_string(), "The provider draft is invalid.");
+        assert_eq!(
+            error.provider_studio_validation(),
+            Some(&ProviderStudioValidationProblem {
+                field: ProviderStudioValidationField::EndpointBaseUrl,
+                path: path.map(str::to_owned),
+                message: "Enter an HTTPS endpoint.".into(),
+            })
         );
+        server.assert_requests(&[(
+            "POST /api/v1/provider-studio/save",
+            Some(request_wire.clone()),
+        )]);
     }
 }
 

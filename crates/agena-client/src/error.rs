@@ -1,7 +1,7 @@
 //! Client-side error types for the `agena-client` SDK.
 
 use agena_api::error::ApiError;
-use agena_api::management::provider::{
+use agena_api::resource::auth::{
     ProviderStudioSaveValidationResponse, ProviderStudioValidationProblem,
 };
 

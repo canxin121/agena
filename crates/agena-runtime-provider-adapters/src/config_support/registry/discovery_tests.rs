@@ -1,13 +1,12 @@
 use super::*;
-use agena_provider::{
-    AdapterDiscoveryStatus, ModelDiscoverySource, ProviderModelCatalog,
-    ProviderModelDiscoveryConfig, ResolvedProviderModelConfig,
-};
-use agena_runtime_config::{
-    AnthropicProviderOptions, GeminiProviderOptions, OpenAiResponsesProviderOptions,
-};
+use crate::test_support::{TestAuth, TestEnv, provider};
+use agena_provider::{AdapterDiscoveryStatus, ModelDiscoverySource, ProviderModelCatalog};
+use agena_runtime_provider::CatalogedModelsProvider;
 use serde_json::json;
-use std::sync::Mutex;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]
@@ -82,114 +81,39 @@ async fn discovery_follows_vendor_pages_and_preserves_all_routes_and_failures() 
             socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
         }
     });
-    let openai = |url: String, configured_only: bool| ResolvedProviderAdapterConfig {
-        enabled: true,
-        model_discovery: if configured_only {
-            ProviderModelDiscoveryConfig::ConfiguredOnly
-        } else {
-            Default::default()
-        },
-        definition: ProviderAdapterDefinition::OpenAiResponses(HttpProviderAdapterConfig {
-            user_agent: None,
-            extra_headers: Default::default(),
-            options: OpenAiResponsesProviderOptions {
-                backend: Default::default(),
-                models_url: Some(url),
-                auth_header: "authorization".into(),
-                auth_scheme: Some("Bearer".into()),
-                capability_family: None,
+    let config = provider(json!({
+        "endpoint": {"base_url": base},
+        "auth": {"method": "core.api_key", "config": {"env_var": "DISCOVERY_KEY"}},
+        "adapters": {
+            "openai_responses": {
+                "models_url": format!("{base}/custom/models?tenant=a"),
+                "models": {"manual-model": {}, "disabled-model": {"enabled": false}}
             },
-        }),
-    };
-    let mut config = ResolvedProviderConfig {
-        enabled: true,
-        auth: ProviderAuthConfig::Api(ProviderApiAuthConfig::custom(
-            Some(base.clone()),
-            ProviderProtocolPathsConfig {
-                openai: "/v1".into(),
-                anthropic: "/v1".into(),
-                gemini: "/v1beta".into(),
+            "openai_chat_completions": {
+                "models_url": format!("{base}/failed/models"),
+                "models": {"configured-fallback": {}}
             },
-            Some(agena_provider::ProviderSecretSourceConfig::Inline(
-                "test-key".into(),
-            )),
-        )),
-        network: Default::default(),
-        models: BTreeMap::new(),
-        adapters: BTreeMap::from([
-            (
-                "openai".into(),
-                openai(format!("{base}/custom/models?tenant=a"), false),
-            ),
-            (
-                "failed".into(),
-                openai(format!("{base}/failed/models"), false),
-            ),
-            (
-                "local".into(),
-                openai("http://127.0.0.1:1/must-not-query".into(), true),
-            ),
-            (
-                "anthropic".into(),
-                ResolvedProviderAdapterConfig {
-                    enabled: true,
-                    model_discovery: Default::default(),
-                    definition: ProviderAdapterDefinition::Anthropic(HttpProviderAdapterConfig {
-                        user_agent: None,
-                        extra_headers: Default::default(),
-                        options: AnthropicProviderOptions {
-                            models_url: Some(format!("{base}/messages/models?tenant=a")),
-                            messages_url: None,
-                            auth_header: "x-api-key".into(),
-                            auth_scheme: None,
-                            extra_beta_header: None,
-                            eager_input_streaming: None,
-                        },
-                    }),
-                },
-            ),
-            (
-                "google".into(),
-                ResolvedProviderAdapterConfig {
-                    enabled: true,
-                    model_discovery: Default::default(),
-                    definition: ProviderAdapterDefinition::Gemini(HttpProviderAdapterConfig {
-                        user_agent: None,
-                        extra_headers: Default::default(),
-                        options: GeminiProviderOptions {
-                            auth_header: None,
-                            auth_scheme: None,
-                            stream_mode: agena_provider::StreamTransportMode::Sse,
-                            realtime_ws_url: None,
-                        },
-                    }),
-                },
-            ),
-        ]),
-    };
-    for route in [
-        "local/private-model",
-        "failed/configured-fallback",
-        "openai/manual-model",
-    ] {
-        config
-            .models
-            .insert(route.into(), ResolvedProviderModelConfig::default());
-    }
-    config.models.insert(
-        "openai/disabled-model".into(),
-        ResolvedProviderModelConfig {
-            enabled: false,
-            ..Default::default()
-        },
-    );
-    let mut registry = build_provider_registry_from_configs(
+            "ollama": {
+                "base_url": "http://127.0.0.1:1/must-not-query",
+                "model_discovery": "configured_only",
+                "models": {"private-model": {}}
+            },
+            "anthropic": {"models_url": format!("{base}/messages/models?tenant=a")},
+            "gemini": {}
+        }
+    }));
+    let fixture = TestAuth::with_env(TestEnv(
+        [("DISCOVERY_KEY".into(), "test-key".into())].into(),
+    ));
+    let build = build_provider_registry_from_configs(
         &BTreeMap::from([("gateway".into(), config)]),
         None,
-        &IsolatedConfigEnvironment::new(),
-        None,
-    )
-    .unwrap();
+        &fixture.registry,
+        fixture.vault.clone(),
+        fixture.env.clone(),
+    );
+    assert!(build.degraded.is_empty(), "{:?}", build.degraded);
+    let mut registry = build.registry;
     // Catalog-only choices must not be reported as discovered account models.
     let mut catalog = ProviderModelCatalog::default();
     catalog
@@ -273,7 +197,7 @@ async fn discovery_follows_vendor_pages_and_preserves_all_routes_and_failures() 
             .find(|adapter| adapter
                 .adapter_id
                 .as_ref()
-                .is_some_and(|id| id.as_ref() == "local"))
+                .is_some_and(|id| id.as_ref() == "ollama"))
             .unwrap()
             .status,
         AdapterDiscoveryStatus::ConfiguredOnly
@@ -285,7 +209,7 @@ async fn discovery_follows_vendor_pages_and_preserves_all_routes_and_failures() 
             .find(|adapter| adapter
                 .adapter_id
                 .as_ref()
-                .is_some_and(|id| id.as_ref() == "failed"))
+                .is_some_and(|id| id.as_ref() == "openai_chat_completions"))
             .unwrap()
             .status,
         AdapterDiscoveryStatus::Failed

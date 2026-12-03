@@ -188,12 +188,19 @@ enum McpInteractionOwner {
 }
 
 impl RuntimeHostClient {
-    pub(super) fn candidate(generation: u64, config: serde_json::Value) -> Arc<Self> {
-        Arc::new(Self {
+    pub(super) fn candidate(
+        generation: u64,
+        resolution: &crate::ConfigResolution,
+    ) -> Result<Arc<Self>, serde_json::Error> {
+        Ok(Arc::new(Self {
             generation,
-            config,
+            config: crate::config_resolution_json_value(resolution)?,
             runtime: OnceLock::new(),
-        })
+        }))
+    }
+
+    pub(super) fn config_value(&self) -> serde_json::Value {
+        self.config.clone()
     }
 
     pub(super) fn bind_runtime(&self, runtime: &AgenaRuntime) {
@@ -1269,27 +1276,31 @@ impl HostClient for RuntimeHostClient {
             .await
             .map_err(plugin_error)?;
         let snapshot = self.snapshot()?;
-        let selected = snapshot
-            .provider_registry()
+        let providers = snapshot.providers_for_workspace(session.workspace_id);
+        let selected = providers
+            .registry
             .resolve_default_model_selection(&session.execution.selection)
             .map_err(plugin_error)?
             .ok_or_else(|| host_unavailable("select a provider before discovering models"))?;
         let provider_id = selected.provider_id.to_string();
-        let config = snapshot
-            .provider_configs()
+        let config = providers
+            .configs
             .get::<str>(&provider_id)
             .ok_or_else(|| host_unavailable("the current provider has no configuration"))?;
         let targets =
             agena_runtime_provider_adapters::config_support::provider_model_discovery_targets(
                 &provider_id,
                 config,
+                providers.auth_methods,
+                snapshot.credential_vault(),
+                None,
             )
             .map_err(plugin_error)?;
         for target in targets {
             self.require_network_permission(target).await?;
         }
         let discovery = snapshot
-            .discover_provider_models(&provider_id)
+            .discover_provider_models_in_scope(&provider_id, &providers)
             .await
             .map_err(plugin_error)?;
         let mut result = serde_json::to_value(discovery).map_err(plugin_error)?;
@@ -1449,13 +1460,14 @@ impl HostClient for RuntimeHostClient {
             .await
             .map_err(plugin_error)?;
         let snapshot = self.snapshot()?;
-        let model = snapshot
-            .provider_registry()
+        let providers = snapshot.providers_for_workspace(session.workspace_id);
+        let model = providers
+            .registry
             .resolve_default_model_selection(&session.execution.selection)
             .map_err(plugin_error)?
             .ok_or_else(|| host_unavailable("select a provider before using provider tools"))?;
-        let config = snapshot
-            .provider_configs()
+        let config = providers
+            .configs
             .get::<str>(model.provider_id.as_ref())
             .ok_or_else(|| {
                 host_unavailable("the current provider has no connection configuration")
@@ -1467,7 +1479,8 @@ impl HostClient for RuntimeHostClient {
                 protocol,
                 model.adapter_id.as_ref().map(AsRef::as_ref),
                 model.model_id.as_ref(),
-                &agena_runtime_config::ProcessEnvironment,
+                providers.auth_methods,
+                snapshot.credential_vault(),
             )
             .await
             .map_err(plugin_error)?;

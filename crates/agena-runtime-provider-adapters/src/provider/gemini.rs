@@ -5,9 +5,9 @@ use std::{
 
 use agena_domain::*;
 use agena_provider::{
-    CompletionFinishReason, CompletionRequest, CompletionStreamEvent, GeminiFunctionCall,
-    GeminiFunctionDeclaration, GeminiModelListResponse, GeminiStreamMode, ProviderHttpClientConfig,
-    ProviderNativeToolKind, ProviderNativeToolRoute,
+    CapabilityFamily, CompletionFinishReason, CompletionRequest, CompletionStreamEvent,
+    GeminiFunctionCall, GeminiFunctionDeclaration, GeminiModelListResponse, GeminiStreamMode,
+    ProviderHttpClientConfig, ProviderNativeToolKind, ProviderNativeToolRoute,
 };
 use agena_runtime_contracts::part::AttachmentItem;
 use async_trait::async_trait;
@@ -37,6 +37,9 @@ pub struct GeminiAdapter {
     client: reqwest::Client,
     api_key: ManagedCredential,
     base_url: String,
+    protocol_path: String,
+    capability_family: CapabilityFamily,
+    models_url: Option<String>,
     default_model: ModelId,
     auth_mode: GeminiAuthMode,
     extra_headers: HashMap<String, String>,
@@ -60,6 +63,9 @@ pub(super) enum GeminiAuthMode {
 /// Options for the Gemini adapter.
 pub struct GeminiAdapterOptions {
     pub auth_header: Option<(String, Option<String>)>,
+    pub protocol_path: String,
+    pub capability_family: CapabilityFamily,
+    pub models_url: Option<String>,
     pub auth_query_parameter: Option<String>,
     pub extra_headers: HashMap<String, String>,
     pub stream_mode: GeminiStreamMode,
@@ -70,6 +76,9 @@ impl Default for GeminiAdapterOptions {
     fn default() -> Self {
         Self {
             auth_header: None,
+            protocol_path: String::new(),
+            capability_family: CapabilityFamily::Gemini,
+            models_url: None,
             auth_query_parameter: None,
             extra_headers: HashMap::new(),
             stream_mode: GeminiStreamMode::Sse,
@@ -89,7 +98,7 @@ impl ModelRuntime for GeminiAdapter {
     }
 
     fn capability_family(&self) -> Option<agena_provider::CapabilityFamily> {
-        Some(agena_provider::CapabilityFamily::Gemini)
+        Some(self.capability_family)
     }
 
     fn validate_media_inputs_for_adapter(
@@ -145,8 +154,18 @@ impl ModelRuntime for GeminiAdapter {
     }
 
     async fn list_models(&self) -> Result<Vec<Model>, ProviderError> {
-        let mut endpoint = self.list_models_endpoint()?;
-        let mut pagination = super::model_pagination::ModelPagination::new(&endpoint)?;
+        if let Some(models) = crate::provider::authenticated::plugin_models(
+            &self.api_key,
+            ADAPTER_KIND,
+            &self.base_url,
+            &self.protocol_path,
+        )
+        .await?
+        {
+            return Ok(models);
+        }
+        let mut next = None;
+        let mut pagination = None;
         let headers = utils::configured_request_headers(&self.extra_headers);
         let method = match self.stream_mode {
             GeminiStreamMode::Sse => "generateContent",
@@ -154,18 +173,35 @@ impl ModelRuntime for GeminiAdapter {
         };
         let mut models = Vec::new();
         loop {
+            let mut sent_endpoint = String::new();
             let response = GoogleHttpRequest {
                 provider: PROVIDER_ID,
                 adapter: ADAPTER_KIND,
                 operation: "list_models",
                 model: self.default_model.as_ref(),
-                endpoint: &endpoint,
                 headers: &headers,
                 body: None,
                 sse: false,
             }
-            .send(&self.client, &self.api_key, &self.auth_mode)
+            .send(
+                &self.client,
+                &self.api_key,
+                &self.auth_mode,
+                |endpoint_override| {
+                    sent_endpoint = super::model_pagination::continuation(
+                        self.list_models_endpoint(endpoint_override)?,
+                        next.as_deref(),
+                    )?;
+                    Ok(sent_endpoint.clone())
+                },
+            )
             .await?;
+            let pagination = match &mut pagination {
+                Some(pagination) => pagination,
+                entry => entry.insert(super::model_pagination::ModelPagination::new(
+                    &sent_endpoint,
+                )?),
+            };
             let mut page: Value = utils::parse_json_response_logged(
                 PROVIDER_ID,
                 ADAPTER_KIND,
@@ -173,7 +209,7 @@ impl ModelRuntime for GeminiAdapter {
                 response,
             )
             .await?;
-            let next = pagination.next_page(&mut page)?;
+            next = pagination.next_page(&mut page)?;
             let payload: GeminiModelListResponse =
                 utils::parse_json_value(PROVIDER_ID, "model list response", page)?;
             models.extend(payload.models.into_iter().filter_map(|model| {
@@ -196,8 +232,9 @@ impl ModelRuntime for GeminiAdapter {
                     speed_modes: BTreeMap::new(),
                 })
             }));
-            let Some(next) = next else { break };
-            endpoint = next;
+            if next.is_none() {
+                break;
+            }
         }
         Ok(models)
     }
@@ -294,7 +331,6 @@ impl GeminiAdapter {
         headers: &BTreeMap<String, String>,
         sse: bool,
     ) -> Result<reqwest::Response, ProviderError> {
-        let endpoint = self.generate_endpoint(model.as_ref(), sse)?;
         GoogleHttpRequest {
             provider: PROVIDER_ID,
             adapter: ADAPTER_KIND,
@@ -304,12 +340,16 @@ impl GeminiAdapter {
                 "complete.generate_content"
             },
             model: model.as_ref(),
-            endpoint: &endpoint,
             headers,
             body: Some(body),
             sse,
         }
-        .send(&self.client, &self.api_key, &self.auth_mode)
+        .send(
+            &self.client,
+            &self.api_key,
+            &self.auth_mode,
+            |endpoint_override| self.generate_endpoint(model.as_ref(), sse, endpoint_override),
+        )
         .await
     }
 

@@ -11,7 +11,6 @@
 //! - [`Application`] — the in-process application handle used by every
 //!   frontend.
 //! - [`ApplicationError`] — typed application failures.
-//! - [`AuthLoginKind`] — kinds of provider login flows.
 //! - [`dto`] — data-transfer objects for frontend resources.
 //! - [`service`], [`session`], [`provider_queries`] — use-case services and
 //!   projections. The current design dropped the global runtime event projection (D11):
@@ -51,7 +50,7 @@ pub mod service;
 pub mod session;
 
 pub use application::model_catalog_source_kind_from_domain;
-pub use application::{Application, ApplicationSessionServices, AuthLoginKind};
+pub use application::{Application, ApplicationSessionServices};
 pub use application_content::{ContentDelivery, ContentWatch};
 pub use application_parts::OwnedToolPartsPage;
 pub use error::ApplicationError;

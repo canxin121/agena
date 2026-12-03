@@ -206,6 +206,26 @@ fn malformed(message: &str) -> ProviderError {
     )
 }
 
+/// Continuations generated from the first response stay on its route even if
+/// the auth method resolves a new endpoint before the next request.
+pub(crate) fn continuation(endpoint: String, page: Option<&str>) -> Result<String, ProviderError> {
+    let Some(page) = page else {
+        return Ok(endpoint);
+    };
+    let parse = |value: &str| {
+        Url::parse(value)
+            .map_err(|_| ProviderError::Config("invalid model discovery endpoint".into()))
+    };
+    let first = parse(&endpoint)?;
+    let page = parse(page)?;
+    if !super::utils::same_provider_origin(&first, &page) || first.path() != page.path() {
+        return Err(ProviderError::Config(
+            "model discovery endpoint changed during pagination".into(),
+        ));
+    }
+    Ok(page.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

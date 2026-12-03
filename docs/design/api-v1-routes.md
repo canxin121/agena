@@ -1,6 +1,6 @@
 # API v1 路由终态设计
 
-本文是 `agena-api-server` 路由重构的目标形态。它记录**为什么**这样划分，以及每条路由的最终形态。
+本文记录 `agena-api-server` 的路由重构目标。提供方相关小节列出当前已挂载的路由。 [HTTP 路由目录](../../crates/agena-api-server/src/route_catalog.rs)
 
 ## 三条定位原则
 
@@ -206,58 +206,54 @@ git 属于目录，不属于会话，也不要求目录已被登记。
 
 ## 提供方
 
-合并原 `providers`、`provider-studio`、`auth/providers` 三个前缀。
-
-| 方法 | 路径 |
-|---|---|
-| GET, POST | `/api/v1/providers` |
-| GET, DELETE | `/api/v1/providers/{id}` |
-| GET | `/api/v1/providers/{id}/models` |
-| GET | `/api/v1/providers/{id}/configured-models` |
-| GET | `/api/v1/providers/{id}/configured-local-models` |
-
-**草稿**（编辑中的状态，保存前不落盘）
-
-| 方法 | 路径 | 原 |
+| 方法 | 路径 | 用途 |
 |---|---|---|
-| GET | `/api/v1/providers/draft` | `provider-studio/draft`（新建） |
-| GET, PUT | `/api/v1/providers/{id}/draft` | `GET draft?provider_id=` / `save` |
-| POST | `/api/v1/providers/{id}/draft/adapters` | `save-adapter` |
-| POST | `/api/v1/providers/{id}/draft/adapters/{aid}/models` | `save-model` |
-| DELETE | `/api/v1/providers/{id}/draft/adapters/{aid}` | `delete-adapter` |
-| DELETE | `/api/v1/providers/{id}/draft/adapters/{aid}/models/{mid}` | `delete-model` |
-| POST | `/api/v1/providers/{id}/draft/models/lookups` | `draft/models` |
-| POST | `/api/v1/providers/{id}/draft/models/preview` | `draft/model` |
-| POST | `/api/v1/providers/{id}/draft/models/template` | `draft/model/catalog-template` |
+| GET | `/api/v1/providers` | 列出提供方 |
+| GET | `/api/v1/providers/{provider_id}/models` | 查询提供方的模型 |
+| POST | `/api/v1/providers/{provider_id}/models` | 按请求中的 `adapter_ids` 查询已保存适配器的模型 |
+| GET | `/api/v1/providers/{provider_id}/configured-models` | 读取本地配置的模型路由 |
+| GET | `/api/v1/providers/aws-profiles` | 列出 AWS profile 名称 |
 
-当前 `GET /api/v1/provider-studio/draft` 返回 `configured_adapter_user_agents`，按适配器 ID 提供已配置的可选 `user_agent` 和 `has_extra_user_agent_header`，供编辑器读取。保存请求在 `draft.adapter_user_agents` 中按适配器 ID 提交修改。`default` 移除 `user_agent`，`custom` 保存请求中的 `user_agent`。全量保存应用所有提交的修改，单适配器保存应用目标适配器的修改。
+### Provider Studio
 
-**认证**
-
-| 方法 | 路径 | 原 |
+| 方法 | 路径 | 用途 |
 |---|---|---|
-| GET | `/api/v1/providers/{id}/auth` | `auth/providers/{id}` |
-| PUT, DELETE | `/api/v1/providers/{id}/auth/credential` | `api-key` |
-| POST | `/api/v1/providers/{id}/auth/refreshes` | `auth/providers/{id}/refresh` |
-| POST | `/api/v1/providers/{id}/auth/device-sessions` | `{vendor}/device/start` |
-| GET | `/api/v1/providers/{id}/auth/device-sessions/{sid}` | `{vendor}/device/poll` |
-| POST | `/api/v1/providers/{id}/auth/browser-sessions` | `{vendor}/browser/start` |
-| PUT | `/api/v1/providers/{id}/auth/browser-sessions/{sid}` | `{vendor}/browser/finish` |
-| POST | `/api/v1/providers/{id}/draft/auth-sessions` | `provider-studio/auth/start` |
-| PUT | `/api/v1/providers/{id}/draft/auth-sessions/{sid}` | `provider-studio/auth/continue` |
+| GET | `/api/v1/provider-studio/draft` | 读取草稿。通过可选的 `provider_id` 查询参数选择已有提供方 |
+| POST | `/api/v1/provider-studio/draft/models` | 按草稿查询模型 |
+| POST | `/api/v1/provider-studio/draft/model` | 读取模型草稿 |
+| POST | `/api/v1/provider-studio/draft/model/catalog-template` | 应用或清除目录模板 |
+| POST | `/api/v1/provider-studio/save` | 保存提供方草稿 |
+| POST | `/api/v1/provider-studio/save-adapter` | 保存适配器 |
+| POST | `/api/v1/provider-studio/save-model` | 保存模型 |
+| POST | `/api/v1/provider-studio/delete-provider` | 删除提供方 |
+| POST | `/api/v1/provider-studio/delete-adapter` | 删除适配器 |
+| POST | `/api/v1/provider-studio/delete-model` | 删除模型 |
 
-厂商名（openai / gitlab / github-copilot）从路径中移除，改为 `{id}`；新增认证方式不需要新增路由。
+草稿通过 `auth.method` 选择认证方式，通过 `auth.credential_id` 引用 Credential Vault 中的凭证。编辑器可以启动 `staged: true` 的登录流程，将返回的凭证 ID 写入草稿，并在保存时将临时凭证转为有效凭证。 [Provider Studio 操作契约](../api-operations.md#provider-studio)
 
-**目录**
+### 提供方认证
 
-| 方法 | 路径 | 原 |
+| 方法 | 路径 | 用途 |
 |---|---|---|
-| GET | `/api/v1/providers/catalog` | `model-catalog` |
-| POST | `/api/v1/providers/catalog/lookups` | `model-catalog/lookup` |
-| POST | `/api/v1/providers/catalog/matches` | `model-catalog/match` |
-| POST | `/api/v1/providers/catalog/refreshes` | `model-catalog/refresh` |
-| POST | `/api/v1/providers/models/resolutions` | `providers/models` |
-| GET | `/api/v1/providers/aws-profiles` | 不变 |
+| GET | `/api/v1/provider-auth/methods` | 列出已注册的认证方式、配置 schema 和登录流程 |
+| GET | `/api/v1/provider-auth/credentials` | 列出 Vault 凭证的元数据 |
+| GET | `/api/v1/provider-auth/credentials/{credential_id}` | 读取凭证元数据 |
+| DELETE | `/api/v1/provider-auth/credentials/{credential_id}` | 删除凭证。成功返回 `204`，凭证不存在时返回 `404` |
+| POST | `/api/v1/provider-auth/credentials/{credential_id}/refresh` | 刷新支持此操作的凭证，返回更新后的元数据 |
+| POST | `/api/v1/provider-auth/flows/start` | 按 `method_id` 和流程 ID 启动登录 |
+| POST | `/api/v1/provider-auth/flows/{flow_id}/continue` | 提交表单或回调，或轮询设备登录状态 |
+| DELETE | `/api/v1/provider-auth/flows/{flow_id}` | 取消登录流程，返回 `204` |
+
+表单、浏览器 OAuth、设备码 OAuth 和外部凭证探测共用上述流程路由。后续请求使用启动响应返回的 `flow_id`，凭证操作使用 `credential_id`。公开响应提供流程步骤和凭证元数据，私有流程状态和凭证载荷由服务端保管。 [Operation API 请求与响应](../api-operations.md#提供方认证)
+
+### 模型目录
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/api/v1/model-catalog` | 查询模型目录 |
+| POST | `/api/v1/model-catalog/lookup` | 按模型 ID 查找目录条目 |
+| POST | `/api/v1/model-catalog/match` | 匹配模型与目录条目 |
+| POST | `/api/v1/model-catalog/refresh` | 启动目录刷新 |
 
 ---
 
@@ -365,6 +361,8 @@ git 属于目录，不属于会话，也不要求目录已被登记。
 
 ## 规模对比
 
+下表是原路由重构方案的规模估算。
+
 | 指标 | 重构前 | 重构后 |
 |---|---|---|
 | 路由条目 | 177 | 约 140 |
@@ -372,13 +370,13 @@ git 属于目录，不属于会话，也不要求目录已被登记。
 | 含动词的路径 | 31 | 0 |
 | 路由表所在文件 | 1 个（737 行） | 按域拆分 |
 
-消失的前缀：`workspaces`、`provider-studio`、`auth`、`git`（顶层）、`vcs`、`project`、`changes`、`operator`、`bot`（单数）、`config`、`model-catalog`、`notifications/stream`。
+规划移除的前缀包括 `workspaces`、`git`（顶层）、`vcs`、`project`、`changes`、`operator`、`bot`（单数）、`config`、`notifications/stream`。
 
 ## 迁移顺序
 
 1. **拆文件**：`routes/*.rs` 按域组织，行为零变化
 2. **`/fs` 与 `path` 参数**：新增命名空间，git 修正为按路径查询
-3. **合并 `provider-studio` 与 `auth`**
+3. **接入 `provider-auth`**，由 Provider Studio 使用统一的登录流程和 Vault 凭证引用
 4. **统一动词**：notifications、插件市场
 5. **`changes` → `streams`** 等纯改名
 

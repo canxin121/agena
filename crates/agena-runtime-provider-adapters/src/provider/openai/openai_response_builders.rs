@@ -3,18 +3,18 @@ use super::openai_response_types::apply_chat_prompt_cache_hints;
 use super::openai_setup::OpenAiEndpoint;
 use super::openai_wire::openai_chat_tool_name;
 use super::{
-    AttachmentItem, AttachmentKind, AttachmentSource, AuthData, BTreeMap, CompletionRequest,
-    Deserialize, HashMap, ModelId, OpenAiFunctionCallItem, OpenAiFunctionCallOutputItem,
-    OpenAiInputContent, OpenAiInputMessage, OpenAiListedModel, OpenAiProfile,
-    OpenAiResponsesBackend, OpenAiResponsesInputItem, OpenAiResponsesReasoningConfig,
-    OpenAiResponsesRequest, OpenAiResponsesTextConfig, OpenAiResponsesTextFormat, OpenAiTransport,
-    ProviderError, ProviderId, RequestHeaderContext, Role, chat_wire, responses_input_call_id,
-    session_text_lossy, utils, validate_responses_input, wire_message,
+    AttachmentItem, AttachmentKind, AttachmentSource, BTreeMap, CompletionRequest, Deserialize,
+    HashMap, ModelId, OpenAiFunctionCallItem, OpenAiFunctionCallOutputItem, OpenAiInputContent,
+    OpenAiInputMessage, OpenAiListedModel, OpenAiProfile, OpenAiResponsesBackend,
+    OpenAiResponsesInputItem, OpenAiResponsesReasoningConfig, OpenAiResponsesRequest,
+    OpenAiResponsesTextConfig, OpenAiResponsesTextFormat, OpenAiTransport, ProviderError,
+    ProviderId, RequestHeaderContext, Role, chat_wire, responses_input_call_id, session_text_lossy,
+    utils, validate_responses_input, wire_message,
 };
 use agena_domain::Model;
 use agena_provider::{
     CompletionInputAttachment, CompletionInputAttachmentKind, CompletionInputAttachmentSource,
-    CompletionInputPart, CompletionInputRun, ProviderCompactionContext,
+    CompletionInputPart, CompletionInputRun, PromptCacheMode, ProviderCompactionContext,
 };
 use std::collections::HashSet;
 
@@ -67,7 +67,7 @@ impl OpenAiTransport {
                 }
             }
         }
-        if matches!(self.profile, OpenAiProfile::GithubCopilot) {
+        if self.uses_copilot_cache_control() {
             apply_chat_prompt_cache_hints(messages.as_mut_slice());
         }
         messages
@@ -113,7 +113,7 @@ impl OpenAiTransport {
         let tool_plan = self.responses_tool_plan(request)?;
         let reasoning = Self::responses_reasoning_config(request, request.model.as_ref());
         let codex = self.backend == OpenAiResponsesBackend::ChatgptCodex;
-        if codex
+        if self.require_instructions()
             && request
                 .request_override
                 .body_patch
@@ -121,7 +121,7 @@ impl OpenAiTransport {
                 .is_some_and(|value| !value.is_string())
         {
             return Err(ProviderError::Config(
-                "ChatGPT Codex requires string instructions".into(),
+                "The Responses dialect requires string instructions".into(),
             ));
         }
         let body = OpenAiResponsesRequest {
@@ -142,14 +142,14 @@ impl OpenAiTransport {
                 request.max_output_tokens
             },
             temperature: if codex { None } else { request.temperature },
-            prompt_cache_key: request.prompt_cache_key.clone(),
+            prompt_cache_key: self.responses_cache_key(request),
             previous_response_id: if codex {
                 None
             } else {
                 request.previous_response_id.clone()
             },
             store: Some(false),
-            stream: Some(codex || stream),
+            stream: Some(self.force_stream() || stream),
             top_p: if codex { None } else { request.top_p },
             reasoning,
             service_tier: Self::responses_service_tier(request),
@@ -170,7 +170,7 @@ impl OpenAiTransport {
             })
             .and_then(super::openai_requests::image_output_format)
             .map(ToOwned::to_owned);
-        let body = utils::prepare_request_body_sync(&body, patch)?;
+        let body = self.prepare_body(&body, patch)?;
         Ok((body, image_format))
     }
 
@@ -240,7 +240,7 @@ impl OpenAiTransport {
             .filter(|system| !system.is_empty())
             .map(ToOwned::to_owned);
         let mut input = Vec::new();
-        if self.backend == OpenAiResponsesBackend::ChatgptCodex {
+        if self.require_instructions() {
             instructions.get_or_insert_with(String::new);
         } else if cacheable_instructions
             && self.profile == OpenAiProfile::Standard
@@ -782,86 +782,92 @@ impl OpenAiTransport {
         .await
     }
 
+    pub(super) fn responses_cache_key(&self, request: &CompletionRequest) -> Option<String> {
+        match self.rules.prompt_cache_mode {
+            None | Some(PromptCacheMode::Auto | PromptCacheMode::BodyKey) => {
+                request.prompt_cache_key.clone()
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn resolved_headers(
         &self,
         context: RequestHeaderContext<'_>,
-        auth: Option<&AuthData>,
     ) -> HashMap<String, String> {
         let mut headers = if let Some(request_headers) = context.request_headers {
             utils::merged_request_headers(&self.extra_headers, request_headers)
         } else {
             self.extra_headers.clone()
         };
-        if matches!(self.backend, OpenAiResponsesBackend::ChatgptCodex) {
-            if let Some(metadata) = context.responses_api_metadata {
-                for (key, value) in metadata.session_headers() {
-                    utils::insert_header_case_insensitive(&mut headers, key, value);
-                }
-            }
-            if let Some(account_id) = auth
-                .and_then(AuthData::account_id)
-                .map(str::trim)
-                .filter(|account_id| !account_id.is_empty())
-            {
-                utils::insert_header_case_insensitive(
-                    &mut headers,
-                    "ChatGPT-Account-ID",
-                    account_id,
-                );
-            }
-            if let Some(auth @ AuthData::OAuth { .. }) = auth {
-                if auth.chatgpt_account_is_fedramp() {
-                    utils::insert_header_case_insensitive(&mut headers, "X-OpenAI-Fedramp", "true");
-                } else {
-                    headers.retain(|name, _| !name.eq_ignore_ascii_case("X-OpenAI-Fedramp"));
+        let codex = self.backend == OpenAiResponsesBackend::ChatgptCodex;
+        if let Some(metadata) = context.responses_api_metadata {
+            for (name, value) in [
+                (
+                    self.rules
+                        .session_id_header
+                        .as_deref()
+                        .or(codex.then_some("session-id")),
+                    &metadata.session_id,
+                ),
+                (
+                    self.rules
+                        .thread_id_header
+                        .as_deref()
+                        .or(codex.then_some("thread-id")),
+                    &metadata.thread_id,
+                ),
+            ] {
+                if let Some(name) = name {
+                    utils::insert_header_case_insensitive(&mut headers, name, value);
                 }
             }
         }
 
-        if matches!(self.profile, OpenAiProfile::GithubCopilot) {
+        let copilot = self.profile == OpenAiProfile::GithubCopilot;
+        if copilot {
             utils::ensure_header_case_insensitive(&mut headers, "Openai-Intent", || {
                 "conversation-edits".to_owned()
             });
-            utils::insert_header_case_insensitive(
-                &mut headers,
-                "x-initiator",
-                context.initiator_header(),
-            );
-            if context.vision_request {
-                utils::insert_header_case_insensitive(
-                    &mut headers,
-                    "Copilot-Vision-Request",
-                    "true",
-                );
+        }
+        if let Some(name) = self
+            .rules
+            .initiator_header
+            .as_deref()
+            .or(copilot.then_some("x-initiator"))
+        {
+            utils::insert_header_case_insensitive(&mut headers, name, context.initiator_header());
+        }
+        if context.vision_request
+            && let Some(name) = self
+                .rules
+                .vision_header
+                .as_deref()
+                .or(copilot.then_some("Copilot-Vision-Request"))
+        {
+            utils::insert_header_case_insensitive(&mut headers, name, "true");
+        }
+
+        let affinity = match self.rules.prompt_cache_mode {
+            Some(PromptCacheMode::XSessionAffinity) => {
+                context.cache_key.map(|key| ("x-session-affinity", key))
             }
+            Some(PromptCacheMode::XGrokConvId) => {
+                context.cache_key.map(|key| ("x-grok-conv-id", key))
+            }
+            None | Some(PromptCacheMode::Auto) => context.session_affinity_header().map(|key| {
+                let header = if self.is_xai_endpoint() {
+                    "x-grok-conv-id"
+                } else {
+                    "x-session-affinity"
+                };
+                (header, key)
+            }),
+            _ => None,
+        };
+        if let Some((name, affinity)) = affinity.filter(|(_, value)| !value.trim().is_empty()) {
+            utils::insert_header_case_insensitive(&mut headers, name, affinity);
         }
-
-        if let Some(session_affinity) = context.session_affinity_header() {
-            let header = if self.is_xai_endpoint() {
-                // xAI documents this header for sticky Chat Completions
-                // routing; `prompt_cache_key` belongs to its Responses API.
-                "x-grok-conv-id"
-            } else {
-                "x-session-affinity"
-            };
-            utils::insert_header_case_insensitive(&mut headers, header, session_affinity);
-        }
-
-        headers
-    }
-
-    pub(super) fn auth_headers(
-        &self,
-        context: RequestHeaderContext<'_>,
-        auth: Option<&AuthData>,
-        api_key: &str,
-    ) -> HashMap<String, String> {
-        let mut headers = self.resolved_headers(context, auth);
-        utils::insert_header_case_insensitive(
-            &mut headers,
-            self.auth_header.as_str(),
-            utils::auth_header_value(self.auth_scheme.as_deref(), api_key),
-        );
         headers
     }
 
@@ -871,7 +877,7 @@ impl OpenAiTransport {
     ) -> Option<Model> {
         match model {
             OpenAiListedModel::Compatible(model) => {
-                if self.profile == OpenAiProfile::GithubCopilot
+                if self.copilot_model_list()
                     && (!model.copilot.visible() || model.copilot.uses_messages_endpoint())
                 {
                     return None;
@@ -880,7 +886,7 @@ impl OpenAiTransport {
                 let metadata = model.metadata();
                 let model_id = ModelId::try_new(model.id).ok()?;
                 let mut capabilities = self.runtime_model_capabilities(&model_id);
-                if self.profile == OpenAiProfile::GithubCopilot {
+                if self.copilot_model_list() {
                     capabilities = model
                         .copilot
                         .capabilities()
@@ -897,7 +903,7 @@ impl OpenAiTransport {
                     id: model_id,
                     catalog_model_id: None,
                     display_name,
-                    native_compaction: true,
+                    native_compaction: self.supports_compact(),
                     capabilities,
                     metadata,
                     thinking_modes: Vec::new(),
@@ -918,7 +924,7 @@ impl OpenAiTransport {
                     id: model_id,
                     catalog_model_id: None,
                     display_name,
-                    native_compaction: true,
+                    native_compaction: self.supports_compact(),
                     capabilities,
                     metadata,
                     thinking_modes: Vec::new(),
@@ -940,7 +946,7 @@ impl OpenAiTransport {
                     id: model_id,
                     catalog_model_id: None,
                     display_name,
-                    native_compaction: true,
+                    native_compaction: self.supports_compact(),
                     capabilities,
                     metadata,
                     thinking_modes,

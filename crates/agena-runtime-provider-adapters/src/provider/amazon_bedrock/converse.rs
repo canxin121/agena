@@ -33,7 +33,8 @@ impl AmazonBedrockAdapter {
         } else {
             "converse"
         };
-        let endpoint = self.model_endpoint(&request.model, action)?;
+
+        let model = request.model.clone();
         let target_model = self.target_foundation_model(&request.model);
         let (body, headers) = utils::prepare_request_with(move || {
             let mut patch = request.request_override.body_patch.clone();
@@ -57,12 +58,12 @@ impl AmazonBedrockAdapter {
             Ok((body, headers))
         })
         .await?;
-        self.send_sigv4_request(
+        self.send_request(
             operation,
             reqwest::Method::POST,
-            endpoint,
             Some(&body),
             headers,
+            |endpoint_override| self.model_endpoint(&model, action, endpoint_override),
         )
         .await
     }
@@ -109,7 +110,7 @@ impl AmazonBedrockAdapter {
             result => result?,
         };
         open_event_stream(OPERATION, &response)?;
-        let static_credentials = self.static_credentials.is_some();
+        let static_credentials = self.static_aws_credentials;
         let mut receiver = decode_bedrock_converse_event_stream(response);
         let adapter = self.clone();
         let stream = async_stream::try_stream! {

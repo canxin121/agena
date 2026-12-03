@@ -119,7 +119,7 @@ pub(crate) async fn dispatch(
         .get(header::ORIGIN)
         .and_then(|v| v.to_str().ok())
         && (state.workspace_preview_access.is_preview_origin(origin)
-            || (origin == "null"
+            || (origin.eq_ignore_ascii_case("null")
                 && !crate::server::mcp::accepts_opaque_oauth_form_origin(&request)))
     {
         return AppError::forbidden("preview documents cannot access the Agena control origin")

@@ -91,12 +91,12 @@ impl AmazonBedrockAdapter {
         })
         .await?;
 
-        self.send_sigv4_request(
+        self.send_request(
             operation,
             reqwest::Method::POST,
-            self.completions_endpoint()?,
             Some(&body),
             headers,
+            |endpoint_override| self.completions_endpoint(endpoint_override),
         )
         .await
     }

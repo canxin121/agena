@@ -4,11 +4,11 @@ use agena_provider::ProviderCatalog;
 use agena_storage::{MemoryRepository, PermissionRuleRepository, WorkspaceRepository};
 
 use crate::{
-    ModelCatalogRuntimeService, PluginRuntimeService, RuntimeAuthenticationService,
-    RuntimeConfigSettingsService, RuntimeConfigurationService, RuntimeControlService,
-    RuntimeDraftAuthenticationService, RuntimeLiveSignalService, RuntimeStatusService,
-    RuntimeToolExecutionService, SessionExecutionCommandService, SessionExecutionControl,
-    SessionPluginCommandService, SessionQueryService, SessionToolExecutionService,
+    ModelCatalogRuntimeService, PluginRuntimeService, RuntimeConfigSettingsService,
+    RuntimeConfigurationService, RuntimeControlService, RuntimeLiveSignalService,
+    RuntimeProviderAuthService, RuntimeStatusService, RuntimeToolExecutionService,
+    SessionExecutionCommandService, SessionExecutionControl, SessionPluginCommandService,
+    SessionQueryService, SessionToolExecutionService,
 };
 
 /// Runtime-owned result of assembling the capabilities required by the
@@ -36,8 +36,7 @@ pub struct RuntimeApplicationServices {
     pub configuration: Arc<dyn RuntimeConfigurationService>,
     pub config_settings: Arc<dyn RuntimeConfigSettingsService>,
     pub control: Arc<dyn RuntimeControlService>,
-    pub authentication: Arc<dyn RuntimeAuthenticationService>,
-    pub draft_authentication: Arc<dyn RuntimeDraftAuthenticationService>,
+    pub provider_auth: Arc<dyn RuntimeProviderAuthService>,
     pub status: Arc<dyn RuntimeStatusService>,
     pub tools: Arc<dyn RuntimeToolExecutionService>,
     /// Ephemeral runtime live signals for background activities, plugins and tools.
@@ -91,8 +90,7 @@ pub(crate) struct RuntimeApplicationServiceCompositionInputs {
     pub(crate) configuration: Arc<dyn RuntimeConfigurationService>,
     pub(crate) config_settings: Arc<dyn RuntimeConfigSettingsService>,
     pub(crate) control: Arc<dyn RuntimeControlService>,
-    pub(crate) authentication: Arc<dyn RuntimeAuthenticationService>,
-    pub(crate) draft_authentication: Arc<dyn RuntimeDraftAuthenticationService>,
+    pub(crate) provider_auth: Arc<dyn RuntimeProviderAuthService>,
     pub(crate) status: Arc<dyn RuntimeStatusService>,
     pub(crate) tools: Arc<dyn RuntimeToolExecutionService>,
     pub(crate) live_signals: Option<Arc<dyn RuntimeLiveSignalService>>,
@@ -121,8 +119,7 @@ pub(crate) fn compose_runtime_application_services(
         configuration: inputs.configuration,
         config_settings: inputs.config_settings,
         control: inputs.control,
-        authentication: inputs.authentication,
-        draft_authentication: inputs.draft_authentication,
+        provider_auth: inputs.provider_auth,
         status: inputs.status,
         tools: inputs.tools,
         live_signals: inputs.live_signals,

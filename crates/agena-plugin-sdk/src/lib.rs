@@ -66,6 +66,7 @@ pub mod permission_wait;
 pub mod plugin;
 pub mod plugin_icon;
 pub mod prelude;
+pub mod provider_auth;
 pub mod rpc;
 #[cfg(feature = "schema-validation")]
 pub mod schema_validation;
@@ -86,6 +87,7 @@ pub use agena_macros::{ToolInput, agena_plugin};
 pub use async_trait::async_trait;
 pub use attachment::{AttachmentItem, AttachmentKind, AttachmentPart, AttachmentSource};
 pub use cancellation::{CancellationToken, current_cancellation_token};
+pub use error::Result as PluginResult;
 pub use error::{CONFIGURATION_REQUIRED_MARKER, PluginError, PluginErrorKind, Result};
 pub use hooks::*;
 pub use host_api::{
@@ -111,6 +113,9 @@ pub use manifest::{
 };
 pub use plugin::{InitContext, InitOutcome, Plugin, PluginSettings, ToolStreamSink};
 pub use plugin_icon::{MAX_PLUGIN_ICON_SOURCE_BYTES, normalize_plugin_icon};
+pub use provider_auth::{
+    ProviderAuthPluginHandler, dispatch_provider_auth_service, provider_auth_export,
+};
 pub use schemars::JsonSchema;
 // Session-kind applicability is part of the manifest vocabulary, so a plugin
 // author names it here like every other declaration type.

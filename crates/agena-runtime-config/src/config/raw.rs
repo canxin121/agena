@@ -8,9 +8,8 @@ use serde_json::Value;
 use crate::RuntimeTracingConfiguration;
 use agena_plugin_host::PluginsConfig as PluginConfig;
 use agena_provider::{
-    ConfiguredModelSpeedMode, ConfiguredModelThinkingMode, CredentialIssuer,
-    HostedCodeExecutionContainerOverlay, ProviderAdapterOverlay,
-    ProviderHostedCodeExecutionOverlay, ProviderHostedFileSearchOverlay,
+    ConfiguredModelSpeedMode, ConfiguredModelThinkingMode, HostedCodeExecutionContainerOverlay,
+    ProviderAdapterOverlay, ProviderHostedCodeExecutionOverlay, ProviderHostedFileSearchOverlay,
     ProviderHostedImageGenerationOverlay, ProviderHostedToolsOverlay,
     ProviderHostedUrlContextOverlay, ProviderHostedWebSearchOverlay,
     ProviderNativeToolConnectorOverlay, ProviderNativeToolHarnessBindingsOverlay,
@@ -19,9 +18,8 @@ use agena_provider::{
 };
 
 use crate::{
-    ConfigEnvironment, ConfigError, HttpProviderAdapterConfig, ProviderAdapterDefinition,
-    ProviderApiAuthConfig, ProviderAuthConfig, ResolvedConfig, ResolvedProviderAdapterConfig,
-    ResolvedProviderConfig, RuntimeConfig, SessionCompactionConfig, SessionConfig, UiConfig,
+    ConfigEnvironment, ConfigError, ResolvedConfig, ResolvedProviderConfig, RuntimeConfig,
+    SessionCompactionConfig, SessionConfig, UiConfig,
 };
 
 pub use crate::merge_optional_config as merge_option;
@@ -918,11 +916,15 @@ pub(crate) fn resolve_model_selection(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        let adapter = provider.adapters.get(adapter_id).ok_or_else(|| {
-            ConfigError::Validation(format!(
-                "{path} adapter `{adapter_id}` references unknown adapter for provider `{provider_id}`"
-            ))
-        })?;
+        let adapter = adapter_id
+            .parse::<ProviderKind>()
+            .ok()
+            .and_then(|kind| provider.adapters.get(&kind))
+            .ok_or_else(|| {
+                ConfigError::Validation(format!(
+                    "{path} adapter `{adapter_id}` references unknown adapter for provider `{provider_id}`"
+                ))
+            })?;
         if !adapter.enabled {
             return Err(ConfigError::Validation(format!(
                 "{path} adapter `{adapter_id}` references disabled adapter for provider `{provider_id}`"
@@ -1113,18 +1115,8 @@ fn preference_map_merge(
 #[serde(default, deny_unknown_fields)]
 /// Raw runtime configuration.
 pub struct RawRuntimeConfig {
-    #[serde(rename = "providers", default, skip_serializing)]
-    #[merge(strategy = option_override)]
-    legacy_providers: Option<RawLegacyRuntimeProvidersConfig>,
     #[merge(strategy = option_override)]
     pub auxiliary_model: Option<agena_domain::ModelSelectionConfig>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawLegacyRuntimeProvidersConfig {
-    #[serde(rename = "client_versions", default)]
-    _client_versions: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, DeriveMerge)]
@@ -1236,7 +1228,7 @@ impl Merge for agena_domain::PermissionMode {
 // PluginConfig (alias for agena_plugin_host::PluginsConfig) is parsed
 // directly via serde; no `from_raw` adapter needed.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 /// Provider protocol family used by an adapter.
 pub enum ProviderKind {
     #[serde(rename = "ollama")]
@@ -1477,31 +1469,6 @@ fn validate_configured_modes(
     Ok(())
 }
 
-fn required_string(
-    provider_id: &str,
-    field: &'static str,
-    value: Option<String>,
-) -> Result<String, ConfigError> {
-    normalize_optional(value).ok_or_else(|| ConfigError::MissingProviderField {
-        provider_id: provider_id.to_owned(),
-        field,
-    })
-}
-
-fn strip_default_protocol_path_from_base_url(value: String) -> String {
-    let trimmed = value.trim_end_matches('/');
-    if let Ok(mut url) = url::Url::parse(trimmed) {
-        match url.path().trim_end_matches('/') {
-            "/v1" | "/v1beta" => {
-                url.set_path("");
-                return url.to_string().trim_end_matches('/').to_owned();
-            }
-            _ => {}
-        }
-    }
-    value
-}
-
 pub fn parse_adapter_model_ref(
     provider_id: &str,
     value: &str,
@@ -1530,42 +1497,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_provider_client_settings_are_ignored_when_loading_agena_json() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("agena.json");
-        let document = serde_json::json!({
-            "runtime": { "providers": { "client_versions": {
-                "codex": "0.144.4", "claude": "2.1.209", "gemini": "0.50.0", "auto_update": true
-            } } },
-            "providers": { "relay": {
-                "auth": { "mode": "api", "subtype": "custom", "base_url": "https://relay.example.test" },
-                "adapters": { "openai_responses": {
-                    "enabled": true, "client_identity": "codex", "user_agent": "relay/1"
-                } }
-            } }
-        });
-        std::fs::write(&path, document.to_string()).unwrap();
-
-        let raw = RawConfigFile::read(&path).unwrap().config;
-        let serialized = serde_json::to_value(&raw).unwrap();
-        assert!(serialized.pointer("/runtime/providers").is_none());
-        assert!(
-            serialized
-                .pointer("/providers/relay/adapters/openai_responses/client_identity")
-                .is_none()
-        );
-        let resolved = raw.resolve().unwrap();
-        assert_eq!(resolved.runtime, RuntimeConfig::default());
-        let ProviderAdapterDefinition::OpenAiResponses(adapter) =
-            &resolved.providers["relay"].adapters["openai_responses"].definition
-        else {
-            panic!("expected a resolved OpenAI Responses adapter");
-        };
-        assert_eq!(adapter.user_agent.as_deref(), Some("relay/1"));
-
-        let mut invalid = document;
-        invalid["runtime"]["providers"]["unknown"] = serde_json::json!(true);
-        assert!(serde_json::from_value::<RawConfig>(invalid).is_err());
+    fn provider_auth_and_credential_ids_must_have_valid_syntax() {
+        for (key, value, diagnostic) in [
+            ("method", "Acme-Sso", "auth method ID"),
+            ("credential_id", "invalid/id", "credential ID"),
+        ] {
+            let error = serde_json::from_value::<RawConfig>(serde_json::json!({
+                "providers": {"relay": {
+                    "auth": {(key): value}, "adapters": {"openai_responses": {}}
+                }}
+            }))
+            .unwrap_err();
+            assert!(error.to_string().contains(diagnostic), "{error}");
+        }
     }
 
     #[test]

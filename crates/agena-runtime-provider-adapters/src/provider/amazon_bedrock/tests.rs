@@ -1,16 +1,22 @@
 use agena_domain::{CapabilitySupport, ProviderId, ToolApiFunction};
 use agena_plugin_host::sdk::CancellationToken;
 use agena_provider::{
+    AuthFlowContinueRequest, AuthFlowStartRequest, AuthFlowStep, AuthMethodDescriptor,
+    AuthMethodId, AuthResolveRequest, AuthResolveResponse, AuthSignRequest, AuthSignResponse,
     CompletionStreamEvent as Event, CompletionToolCall, ProviderErrorKind as Kind,
 };
-use agena_runtime_provider::{ProviderRequestHeaderHook, with_request_header_hook};
+use agena_runtime_provider::{
+    ProviderAuthMethod, ProviderRequestHeaderHook, with_request_header_hook,
+};
 use futures_util::{StreamExt, TryStreamExt};
 use http::header::HeaderMap;
 use reqwest::{Method, StatusCode, Url};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
+    ops::Deref,
     pin::Pin,
+    sync::Mutex,
     sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, SystemTime},
 };
@@ -21,6 +27,7 @@ use tokio::{
 };
 
 use super::*;
+use crate::test_support::{TestAuth, client, summary};
 
 const NOVA: &str = "amazon.nova-micro-v1:0";
 const CLAUDE: &str = "us.anthropic.claude-sonnet-4-5-20250929-v1:0";
@@ -32,31 +39,157 @@ fn credentials(key: &str, token: &str) -> Credentials {
     Credentials::new(key, "test-secret", Some(token.into()), None, "bedrock-test")
 }
 
-fn test_adapter(
-    base_url: &str,
-    region: &str,
-    credentials: Option<Credentials>,
-) -> AmazonBedrockAdapter {
-    AmazonBedrockAdapter::new_sigv4(
-        reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(5))
-            .build()
-            .unwrap(),
-        base_url,
-        NOVA,
-        region,
-        None,
-        credentials,
-    )
+struct TestBedrock {
+    adapter: AmazonBedrockAdapter,
+    fixture: TestAuth,
 }
 
-fn adapter(base_url: &str) -> AmazonBedrockAdapter {
+impl Deref for TestBedrock {
+    type Target = AmazonBedrockAdapter;
+
+    fn deref(&self) -> &Self::Target {
+        &self.adapter
+    }
+}
+
+fn aws_payload(credentials: &Credentials) -> Value {
+    json!({
+        "kind":"static_keys",
+        "access_key_id": credentials.access_key_id(),
+        "secret_access_key": credentials.secret_access_key(),
+        "session_token": credentials.session_token(),
+    })
+}
+
+fn test_adapter(base_url: &str, region: &str, credentials: Option<Credentials>) -> TestBedrock {
+    let fixture = TestAuth::new();
+    let id = AuthMethodId::builtin_aws_sigv4();
+    let credential_id = credentials.as_ref().map(|credentials| {
+        fixture
+            .vault
+            .create_active(
+                id.clone(),
+                None,
+                summary("AWS static keys"),
+                credentials.access_key_id().into(),
+                aws_payload(credentials),
+            )
+            .unwrap()
+            .id
+    });
+    let credential = ManagedCredential::new(
+        fixture.registry.get(&id).unwrap(),
+        fixture.vault.clone(),
+        credential_id,
+        BTreeMap::from([("region".into(), json!(region))]),
+        Some(base_url.into()),
+    );
+    let adapter = AmazonBedrockAdapter::new_managed_with_options(
+        client(),
+        credential,
+        base_url,
+        NOVA,
+        AmazonBedrockAdapterOptions {
+            region: region.into(),
+            static_aws_credentials: credentials.is_some(),
+            ..Default::default()
+        },
+    );
+    TestBedrock { adapter, fixture }
+}
+
+fn adapter(base_url: &str) -> TestBedrock {
     test_adapter(
         base_url,
         "us-west-2",
         Some(credentials("test-access", "test-token")),
     )
+}
+
+struct RotatingAws {
+    builtin: Arc<dyn ProviderAuthMethod>,
+    initial: Value,
+    replacement: Value,
+    resolutions: Mutex<Vec<bool>>,
+}
+
+impl RotatingAws {
+    fn inject(
+        adapter: &mut TestBedrock,
+        initial: Credentials,
+        replacement: Credentials,
+    ) -> Arc<Self> {
+        let method = Arc::new(Self {
+            builtin: adapter
+                .fixture
+                .registry
+                .get(&AuthMethodId::builtin_aws_sigv4())
+                .unwrap(),
+            initial: aws_payload(&initial),
+            replacement: aws_payload(&replacement),
+            resolutions: Mutex::new(Vec::new()),
+        });
+        adapter.adapter.credential = ManagedCredential::new(
+            method.clone(),
+            adapter.fixture.vault.clone(),
+            None,
+            BTreeMap::from([("region".into(), json!("us-west-2"))]),
+            None,
+        );
+        method
+    }
+}
+
+#[async_trait]
+impl ProviderAuthMethod for RotatingAws {
+    fn descriptor(&self) -> &AuthMethodDescriptor {
+        self.builtin.descriptor()
+    }
+
+    async fn flow_start(
+        &self,
+        request: AuthFlowStartRequest,
+    ) -> Result<AuthFlowStep, ProviderError> {
+        self.builtin.flow_start(request).await
+    }
+
+    async fn flow_continue(
+        &self,
+        request: AuthFlowContinueRequest,
+    ) -> Result<AuthFlowStep, ProviderError> {
+        self.builtin.flow_continue(request).await
+    }
+
+    async fn resolve(
+        &self,
+        mut request: AuthResolveRequest,
+    ) -> Result<AuthResolveResponse, ProviderError> {
+        self.resolutions.lock().unwrap().push(request.force_refresh);
+        request.credential_payload = Some(if request.force_refresh {
+            self.replacement.clone()
+        } else {
+            self.initial.clone()
+        });
+        self.builtin.resolve(request).await
+    }
+
+    async fn sign_request(
+        &self,
+        mut request: AuthSignRequest,
+    ) -> Result<AuthSignResponse, ProviderError> {
+        let refreshed = self
+            .resolutions
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|refresh| *refresh);
+        request.credential_payload = Some(if refreshed {
+            self.replacement.clone()
+        } else {
+            self.initial.clone()
+        });
+        self.builtin.sign_request(request).await
+    }
 }
 
 fn request(model: &str) -> CompletionRequest {
@@ -76,18 +209,18 @@ fn bedrock_routes_preserve_model_ids_and_choose_the_regional_aws_endpoints() {
     ] {
         let adapter = test_adapter("", region, None);
         assert_eq!(
-            adapter.runtime_url().unwrap().host_str(),
+            adapter.runtime_url(None).unwrap().host_str(),
             Some(format!("bedrock-runtime.{region}.{suffix}").as_str())
         );
         assert_eq!(
-            adapter.discovery_endpoint().unwrap(),
+            adapter.discovery_endpoint(None).unwrap(),
             (
                 Url::parse(&format!("https://bedrock.{region}.{suffix}")).unwrap(),
                 false,
             )
         );
         assert_eq!(
-            adapter.completions_endpoint().unwrap().path(),
+            adapter.completions_endpoint(None).unwrap().path(),
             "/openai/v1/chat/completions"
         );
         assert_eq!(adapter.default_model().as_ref(), NOVA);
@@ -95,7 +228,7 @@ fn bedrock_routes_preserve_model_ids_and_choose_the_regional_aws_endpoints() {
         assert_eq!(adapter.route(CLAUDE), BedrockRoute::InvokeAnthropic);
         assert_eq!(adapter.route(APPLICATION_PROFILE), BedrockRoute::Converse);
         let url = adapter
-            .model_endpoint(&ModelId::new(APPLICATION_PROFILE), "converse-stream")
+            .model_endpoint(&ModelId::new(APPLICATION_PROFILE), "converse-stream", None)
             .unwrap();
         assert_eq!(url.path_segments().unwrap().count(), 3);
         assert!(
@@ -108,20 +241,20 @@ fn bedrock_routes_preserve_model_ids_and_choose_the_regional_aws_endpoints() {
     let aws_chat = adapter("https://bedrock-runtime.us-west-2.amazonaws.com/chat/completions");
     assert_eq!(aws_chat.route(NOVA), BedrockRoute::ChatCompletions);
     assert_eq!(
-        aws_chat.completions_endpoint().unwrap().path(),
+        aws_chat.completions_endpoint(None).unwrap().path(),
         "/openai/v1/chat/completions"
     );
-    assert!(!aws_chat.discovery_endpoint().unwrap().1);
+    assert!(!aws_chat.discovery_endpoint(None).unwrap().1);
 
     let gateway = adapter("https://gateway.example.test/tenant/openai/v1?account=demo");
     assert_eq!(gateway.route(CLAUDE), BedrockRoute::ChatCompletions);
     assert_eq!(
-        gateway.completions_endpoint().unwrap().as_str(),
+        gateway.completions_endpoint(None).unwrap().as_str(),
         "https://gateway.example.test/tenant/openai/v1/chat/completions?account=demo",
     );
     let gateway = adapter("https://gateway.example.test/tenant/chat/completions/");
     assert_eq!(
-        gateway.completions_endpoint().unwrap().path(),
+        gateway.completions_endpoint(None).unwrap().path(),
         "/tenant/chat/completions"
     );
 }
@@ -713,28 +846,19 @@ async fn bedrock_refreshes_chain_credentials_once_after_definitive_rejection() {
             json!({"__type": format!("com.amazonaws#{code}")}).to_string(),
         );
         let (base, server) = peer([rejected.clone(), rejected]).await;
-        let adapter = test_adapter(&base, "us-west-2", None);
-        let mut resolutions = Vec::new();
+        let mut adapter = test_adapter(&base, "us-west-2", None);
+        let method = RotatingAws::inject(
+            &mut adapter,
+            credentials("old-key", "old-token"),
+            credentials("replacement-key", "replacement-token"),
+        );
         let error = adapter
-            .send_with_credentials(
+            .send_request(
                 "list_foundation_models",
                 Method::GET,
-                Url::parse(&format!("{base}/foundation-models")).unwrap(),
                 None,
                 Vec::new(),
-                |refresh| {
-                    resolutions.push(refresh);
-                    let key = if refresh {
-                        "replacement-key"
-                    } else {
-                        "old-key"
-                    };
-                    std::future::ready(Ok(agena_provider_bedrock_auth::static_credentials(
-                        key.to_owned(),
-                        "fixture-secret".to_owned(),
-                        None,
-                    )))
-                },
+                |_| Ok(Url::parse(&format!("{base}/foundation-models")).unwrap()),
             )
             .await
             .unwrap_err();
@@ -744,7 +868,7 @@ async fn bedrock_refreshes_chain_credentials_once_after_definitive_rejection() {
             "{code}"
         );
         assert!(!error.retryable(), "{code}");
-        assert_eq!(resolutions, [false, true], "{code}");
+        assert_eq!(*method.resolutions.lock().unwrap(), [false, true], "{code}");
         let [first, second] = exact_requests(server).await;
         assert!(
             first
@@ -764,18 +888,21 @@ async fn bedrock_signs_hook_and_override_headers_once_per_attempt_after_refresh(
     let expired = Reply::new("403 Forbidden", JSON_CONTENT_TYPE, "{}")
         .header("X-Amzn-Errortype", "ExpiredTokenException:aws");
     let (base, server) = peer([expired.clone(), expired]).await;
-    let adapter = test_adapter(&base, "us-west-2", None);
+    let mut adapter = test_adapter(&base, "us-west-2", None);
+    let method = RotatingAws::inject(
+        &mut adapter,
+        credentials("old-key", "old-token"),
+        credentials("rotated-key", "rotated-token"),
+    );
     let hook = Arc::new(HeaderHook::default());
     let body =
         crate::provider::utils::prepare_request_body_sync(&json!({"test":true}), &BTreeMap::new())
             .unwrap();
-    let mut refreshes = Vec::new();
     let result = with_request_header_hook(
         hook.clone(),
-        adapter.send_with_credentials(
+        adapter.send_request(
             "test_sigv4",
             Method::POST,
-            Url::parse(&format!("{base}/model/{NOVA}/converse")).unwrap(),
             Some(&body),
             vec![
                 ("content-type".into(), JSON_CONTENT_TYPE.into()),
@@ -786,21 +913,14 @@ async fn bedrock_signs_hook_and_override_headers_once_per_attempt_after_refresh(
                 ("X-Amz-Security-Token".into(), "invalid".into()),
                 ("X-Amz-Content-SHA256".into(), "invalid".into()),
             ],
-            |refresh| {
-                refreshes.push(refresh);
-                std::future::ready(Ok(if refresh {
-                    credentials("rotated-key", "rotated-token")
-                } else {
-                    credentials("old-key", "old-token")
-                }))
-            },
+            |_| Ok(Url::parse(&format!("{base}/model/{NOVA}/converse")).unwrap()),
         ),
     )
     .await;
     let error = result.unwrap_err();
     assert_eq!(error.provider_error_kind(), Some(Kind::Authentication));
     assert!(!error.retryable());
-    assert_eq!(refreshes, [false, true]);
+    assert_eq!(*method.resolutions.lock().unwrap(), [false, true]);
     assert_eq!(hook.calls.load(Ordering::Relaxed), 1);
 
     let url = format!("{base}/model/{NOVA}/converse");

@@ -8,11 +8,15 @@ use std::{
 
 use agena_domain::*;
 use agena_provider::{
-    AdapterDiscoveryStatus, AdapterModelDiscovery, CapabilityFamily, CompletionRequest,
-    CompletionStreamEvent, GitlabProviderConfig, PromptCacheShape, ProviderErrorKind,
-    ProviderModelDiscovery,
+    AdapterDialectPatch, AdapterDiscoveryStatus, AdapterModelDiscovery, AuthResolveReason,
+    CapabilityFamily, CompletionRequest, CompletionStreamEvent, GitlabProviderConfig,
+    PromptCacheShape, ProviderErrorKind, ProviderModelDiscovery,
 };
-use agena_runtime_provider::provider::media_input::{MediaProtocol, validate};
+use agena_runtime_config::ConfigEnvironment;
+use agena_runtime_provider::{
+    CredentialVault, ResolvedAuthMaterial, StoredCredential,
+    provider::media_input::{MediaProtocol, validate},
+};
 use async_trait::async_trait;
 use futures_core::Stream;
 use futures_util::{StreamExt, future::join_all};
@@ -23,10 +27,12 @@ use serde_json::Value;
 use super::{core::remap_stream_event_provider_id, model_pagination::ModelPagination};
 use crate::{
     ProviderError,
+    auth_methods::{gitlab_duo, static_api_key},
     provider::{
         AnthropicAdapter, AnthropicAdapterOptions, CompletionResponse, ManagedCredential,
         ModelRuntime, OpenAiChatCompletionsAdapter, OpenAiChatCompletionsAdapterOptions,
-        OpenAiResponsesAdapter, OpenAiResponsesAdapterOptions, should_retry_credential, utils,
+        OpenAiResponsesAdapter, OpenAiResponsesAdapterOptions, authenticated,
+        should_retry_credential, utils,
     },
 };
 
@@ -151,7 +157,10 @@ impl Gateway {
 pub struct GitlabProvider {
     client: reqwest::Client,
     api_key: ManagedCredential,
-    instance_url: String,
+    vault: Arc<CredentialVault>,
+    env: Arc<dyn ConfigEnvironment>,
+    dialect: AdapterDialectPatch,
+    instance_url: Option<url::Url>,
     ai_gateway_url: String,
     default_model: ModelId,
     backend: Option<GitlabBackend>,
@@ -165,7 +174,10 @@ impl GitlabProvider {
     pub fn from_managed_token_with_config(
         client: reqwest::Client,
         token: ManagedCredential,
+        vault: Arc<CredentialVault>,
+        env: Arc<dyn ConfigEnvironment>,
         config: GitlabProviderConfig,
+        dialect: AdapterDialectPatch,
     ) -> Result<Self, ProviderError> {
         let mut ai_gateway_headers = config.ai_gateway_headers;
         ai_gateway_headers.retain(|name, _| !is_authorization(name));
@@ -173,7 +185,14 @@ impl GitlabProvider {
         Ok(Self {
             client,
             api_key: token,
-            instance_url: gitlab_url(&config.instance_url, "instance")?,
+            vault,
+            env,
+            dialect,
+            instance_url: if config.instance_url.is_empty() {
+                None
+            } else {
+                Some(gitlab_duo::instance_url(&config.instance_url)?)
+            },
             ai_gateway_url: gitlab_url(&config.ai_gateway_url, "AI gateway")?,
             default_model: ModelId::try_new(config.default_model)
                 .map_err(|error| ProviderError::Config(error.to_string()))?,
@@ -254,11 +273,15 @@ impl GitlabProvider {
             }
         }";
 
-        let endpoint = utils::append_provider_url_path(&self.instance_url, "api/graphql")?;
-        let api_key = self.api_key.resolve().await?;
-        let body = serde_json::json!({ "query": QUERY });
-        let request = self.instance_json_request(&endpoint, OPERATION, &api_key, &body);
-        let response = utils::send_request_builder(PROVIDER_ID, request).await?;
+        let auth = self.resolve_instance_auth(false).await?;
+        let (response, _) = self
+            .send_instance_json(
+                auth,
+                "api/graphql",
+                OPERATION,
+                serde_json::json!({ "query": QUERY }),
+            )
+            .await?;
         let payload: DuoModelsResponse =
             utils::parse_json_response_logged(PROVIDER_ID, ADAPTER_KIND, OPERATION, response)
                 .await?;
@@ -487,20 +510,122 @@ impl GitlabProvider {
             .cloned()
     }
 
+    async fn read_credential(&self) -> Result<Option<StoredCredential>, ProviderError> {
+        let Some(id) = self.api_key.credential_id().cloned() else {
+            return Ok(None);
+        };
+        static READS: agena_async::BlockingPool = agena_async::BlockingPool::new(4);
+        let vault = self.vault.clone();
+        let method = self.api_key.method_id().clone();
+        let owner = self.api_key.descriptor().owner_plugin.clone();
+        READS
+            .run(move || {
+                vault
+                    .get_for_owner(&id, &method, owner.as_deref())?
+                    .map(Some)
+                    .ok_or_else(|| {
+                        ProviderError::Config(format!("credential {id} is missing or expired"))
+                    })
+            })
+            .await
+            .map_err(|error| {
+                ProviderError::Internal(format!("GitLab credential vault read failed: {error}"))
+            })?
+    }
+
+    async fn resolve_instance_auth(&self, force: bool) -> Result<InstanceAuth, ProviderError> {
+        let reason = if force {
+            AuthResolveReason::Unauthorized401
+        } else {
+            AuthResolveReason::Initial
+        };
+        for attempt in 0..3 {
+            let auth = self
+                .api_key
+                .resolve_auth(force && attempt == 0, reason)
+                .await?;
+            // ManagedCredential caches auth material. Verify the vault version
+            // before using that material or any downstream Direct Access token.
+            let stored = self.read_credential().await?;
+            if stored.as_ref().map(|credential| credential.version) != auth.credential_version {
+                self.api_key.invalidate_cache();
+                continue;
+            }
+            let issuer = if self.api_key.method_id().as_ref() == agena_provider::BUILTIN_GITLAB_DUO
+            {
+                stored
+                    .as_ref()
+                    .map(|record| gitlab_duo::oauth_instance(&record.payload))
+                    .transpose()?
+                    .flatten()
+            } else {
+                None
+            };
+            if let Some(issuer) = &issuer
+                && self
+                    .instance_url
+                    .as_ref()
+                    .is_some_and(|configured| !utils::same_provider_origin(issuer, configured))
+            {
+                return Err(ProviderError::classified(
+                    PROVIDER_ID,
+                    ProviderErrorKind::Authentication,
+                    "GitLab OAuth credential was issued by a different origin",
+                    false,
+                ));
+            }
+            let instance_url = auth
+                .endpoint_override
+                .clone()
+                .or_else(|| issuer.or_else(|| self.instance_url.clone()).map(Into::into))
+                .unwrap_or_else(|| gitlab_duo::DEFAULT_INSTANCE.to_owned());
+            return Ok(InstanceAuth {
+                material: auth,
+                instance_url,
+            });
+        }
+        Err(ProviderError::classified(
+            PROVIDER_ID,
+            ProviderErrorKind::Authentication,
+            "GitLab credential changed repeatedly during authorization",
+            true,
+        ))
+    }
+
     async fn get_direct_access_token(&self) -> Result<Arc<CachedDirectAccessToken>, ProviderError> {
-        if let Some(token) = self.cached_direct_access_token() {
+        let auth = self.resolve_instance_auth(false).await?;
+        if let Some(token) = self
+            .cached_direct_access_token()
+            .filter(|token| token.identity.matches(&auth))
+        {
             return Ok(token);
         }
         let _refresh = self.direct_access_refresh.lock().await;
-        if let Some(token) = self.cached_direct_access_token() {
+        for _ in 0..3 {
+            let auth = self.resolve_instance_auth(false).await?;
+            if let Some(token) = self
+                .cached_direct_access_token()
+                .filter(|token| token.identity.matches(&auth))
+            {
+                return Ok(token);
+            }
+            let token = Arc::new(self.negotiate_direct_access(auth).await?);
+            let current = self.resolve_instance_auth(false).await?;
+            if !token.identity.matches(&current) {
+                continue;
+            }
+            *self
+                .direct_access_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(token.clone());
             return Ok(token);
         }
-        let token = Arc::new(self.negotiate_direct_access().await?);
-        *self
-            .direct_access_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(token.clone());
-        Ok(token)
+        Err(ProviderError::classified(
+            PROVIDER_ID,
+            ProviderErrorKind::Authentication,
+            "GitLab credential changed repeatedly during Direct Access negotiation",
+            true,
+        ))
     }
 
     fn invalidate_direct_access_cache(&self, rejected: &Arc<CachedDirectAccessToken>) {
@@ -523,16 +648,18 @@ impl GitlabProvider {
     ) -> Result<Option<Arc<CachedDirectAccessToken>>, ProviderError> {
         self.invalidate_direct_access_cache(rejected);
         let replacement = self.get_direct_access_token().await?;
-        Ok((replacement.token != rejected.token).then_some(replacement))
+        Ok(
+            (replacement.token != rejected.token || replacement.identity != rejected.identity)
+                .then_some(replacement),
+        )
     }
 
-    async fn negotiate_direct_access(&self) -> Result<CachedDirectAccessToken, ProviderError> {
+    async fn negotiate_direct_access(
+        &self,
+        auth: InstanceAuth,
+    ) -> Result<CachedDirectAccessToken, ProviderError> {
         const OPERATION: &str = "direct_access.token";
 
-        let endpoint = utils::append_provider_url_path(
-            &self.instance_url,
-            "api/v4/ai/third_party_agents/direct_access",
-        )?;
         let body = if self.feature_flags.is_empty() {
             serde_json::json!({})
         } else {
@@ -540,10 +667,14 @@ impl GitlabProvider {
         };
         // A gateway rejection only invalidates Direct Access. Only this POST
         // can establish that the underlying GitLab credential was rejected.
-        let response = utils::send_with_credential_refresh(PROVIDER_ID, &self.api_key, |api_key| {
-            self.instance_json_request(&endpoint, OPERATION, api_key, &body)
-        })
-        .await?;
+        let (response, auth) = self
+            .send_instance_json(
+                auth,
+                "api/v4/ai/third_party_agents/direct_access",
+                OPERATION,
+                body,
+            )
+            .await?;
         let parsed: DirectAccessResponse =
             utils::parse_json_response_logged(PROVIDER_ID, ADAPTER_KIND, OPERATION, response)
                 .await?;
@@ -559,38 +690,109 @@ impl GitlabProvider {
         }
         let margin_ms = (remaining_ms / 10).min(DIRECT_ACCESS_EXPIRY_MARGIN.as_millis() as i64);
         Ok(CachedDirectAccessToken {
+            credential: static_api_key(self.vault.clone(), self.env.clone(), parsed.token.clone()),
+            identity: DirectAccessIdentity {
+                fingerprint: auth.material.principal_fingerprint,
+                version: auth.material.credential_version,
+                instance_url: auth.instance_url,
+            },
             token: parsed.token,
             headers: self.proxy_headers(parsed.headers),
             refresh_at_ms: expires_at_ms - margin_ms,
         })
     }
 
-    fn instance_json_request(
+    async fn send_instance_json(
         &self,
-        endpoint: &str,
+        auth: InstanceAuth,
+        path: &str,
         operation: &str,
-        token: &str,
-        body: &Value,
-    ) -> reqwest::RequestBuilder {
-        let bearer = format!("Bearer {token}");
-        utils::adapter_log_http_request_json(
-            PROVIDER_ID,
-            ADAPTER_KIND,
-            operation,
-            "POST",
-            endpoint,
-            [
-                (AUTHORIZATION.as_str(), bearer.as_str()),
-                (reqwest::header::CONTENT_TYPE.as_str(), "application/json"),
-                (reqwest::header::USER_AGENT.as_str(), AGENA_USER_AGENT),
-            ],
-            Some(body),
-        );
-        self.client
-            .post(endpoint)
-            .bearer_auth(token)
-            .header(reqwest::header::USER_AGENT, AGENA_USER_AGENT)
-            .json(body)
+        body: Value,
+    ) -> Result<(reqwest::Response, InstanceAuth), ProviderError> {
+        let body = utils::prepare_request_body(body, BTreeMap::new()).await?;
+        let (response, auth) = self
+            .send_instance_attempt(auth, path, operation, &body, false)
+            .await?;
+        if !should_retry_credential(response.status())
+            || !self.api_key.descriptor().supports_refresh
+        {
+            return Ok((response, auth));
+        }
+        let next = self.resolve_instance_auth(true).await?;
+        let signing = self.api_key.supports_request_signing();
+        if auth.material == next.material && auth.instance_url == next.instance_url && !signing {
+            return Ok((response, auth));
+        }
+        drop(response);
+        let force_sign = signing && auth.material == next.material;
+        self.send_instance_attempt(next, path, operation, &body, force_sign)
+            .await
+    }
+
+    async fn send_instance_attempt(
+        &self,
+        mut auth: InstanceAuth,
+        path: &str,
+        operation: &str,
+        body: &utils::PreparedJsonBody,
+        mut force_sign: bool,
+    ) -> Result<(reqwest::Response, InstanceAuth), ProviderError> {
+        for _ in 0..3 {
+            let endpoint = utils::append_provider_url_path(&auth.instance_url, path)?;
+            let protected: Vec<_> = auth.material.headers.keys().map(String::as_str).collect();
+            let configured = BTreeMap::from([
+                ("content-type".to_owned(), "application/json".to_owned()),
+                ("user-agent".to_owned(), AGENA_USER_AGENT.to_owned()),
+            ]);
+            utils::adapter_log_http_request_prepared_with_protected(
+                PROVIDER_ID,
+                ADAPTER_KIND,
+                operation,
+                "POST",
+                &endpoint,
+                &configured,
+                Some(body),
+                &protected,
+            );
+            let headers = utils::resolved_request_headers_with_protected_async(
+                PROVIDER_ID,
+                configured,
+                &protected,
+            )
+            .await?;
+            let mut request = utils::apply_resolved_request_headers(
+                self.client.post(endpoint).body(body.bytes()),
+                &headers,
+            )
+            .build()?;
+            authenticated::apply_query(request.url_mut(), &auth.material.query_params);
+            authenticated::insert_auth_headers(
+                request.headers_mut(),
+                auth.material.headers.clone(),
+            )?;
+            let url = request.url().as_str().to_owned();
+            authenticated::apply_signature(
+                &self.api_key,
+                "POST",
+                &url,
+                request.headers_mut(),
+                &body.bytes(),
+                force_sign,
+            )
+            .await?;
+            force_sign = false;
+            if self.api_key.supports_request_signing() && self.api_key.credential_id().is_some() {
+                let current = self.resolve_instance_auth(false).await?;
+                if current.material.credential_version != auth.material.credential_version {
+                    auth = current;
+                    continue;
+                }
+            }
+            return Ok((self.client.execute(request).await?, auth));
+        }
+        Err(ProviderError::Provider(
+            "credential changed repeatedly while signing the GitLab request".into(),
+        ))
     }
 
     fn proxy_headers(&self, gateway_headers: HashMap<String, String>) -> HashMap<String, String> {
@@ -621,8 +823,7 @@ impl GitlabProvider {
             utils::append_provider_url_path(&self.ai_gateway_url, backend.proxy_path())?;
         // The shared credential transport replays a 401 only if it can obtain
         // a different secret. The outer GitLab transport owns token renewal.
-        let credential =
-            ManagedCredential::static_value("GitLab Direct Access", token.token.clone());
+        let credential = token.credential.clone();
         let mut headers = token.headers.clone();
         gateway.add_default_headers(&mut headers);
         let client = self.client.clone();
@@ -636,6 +837,13 @@ impl GitlabProvider {
                     proxy_url,
                     model,
                     OpenAiResponsesAdapterOptions {
+                        backend: self
+                            .dialect
+                            .openai_responses_backend
+                            .unwrap_or_default()
+                            .into(),
+                        profile: gitlab_openai_profile(&self.dialect),
+                        rules: self.dialect.request_rules.clone(),
                         extra_headers: headers,
                         ..OpenAiResponsesAdapterOptions::default()
                     },
@@ -650,6 +858,8 @@ impl GitlabProvider {
                     model,
                     OpenAiChatCompletionsAdapterOptions {
                         capability_family: CapabilityFamily::OpenAiCompatible,
+                        profile: gitlab_openai_profile(&self.dialect),
+                        rules: self.dialect.request_rules.clone(),
                         extra_headers: headers,
                         ..OpenAiChatCompletionsAdapterOptions::default()
                     },
@@ -664,6 +874,13 @@ impl GitlabProvider {
                 AnthropicAdapterOptions {
                     auth_header: AUTHORIZATION.as_str().to_owned(),
                     auth_scheme: Some("Bearer".to_owned()),
+                    profile: match self.dialect.anthropic_profile {
+                        Some(agena_provider::AnthropicDialectProfile::GithubCopilot) => {
+                            agena_provider::AnthropicProfile::GithubCopilot
+                        }
+                        _ => agena_provider::AnthropicProfile::Standard,
+                    },
+                    rules: self.dialect.request_rules.clone(),
                     extra_headers: headers,
                     ..AnthropicAdapterOptions::default()
                 },
@@ -716,7 +933,11 @@ impl ModelRuntime for GitlabProvider {
     }
 
     fn capability_family(&self) -> Option<CapabilityFamily> {
-        Some(CapabilityFamily::Gitlab)
+        Some(
+            self.dialect
+                .capability_family
+                .map_or(CapabilityFamily::Gitlab, Into::into),
+        )
     }
 
     fn validate_media_inputs_for_adapter(
@@ -746,7 +967,13 @@ impl ModelRuntime for GitlabProvider {
             PROVIDER_ID,
             [
                 ("auth_scope", self.api_key.prompt_cache_scope()),
-                ("instance_url", self.instance_url.clone()),
+                (
+                    "instance_url",
+                    self.instance_url.as_ref().map_or_else(
+                        || gitlab_duo::DEFAULT_INSTANCE.to_owned(),
+                        |url| url.as_str().to_owned(),
+                    ),
+                ),
                 ("ai_gateway_url", self.ai_gateway_url.clone()),
                 (
                     "ai_gateway_headers",
@@ -784,6 +1011,15 @@ impl ModelRuntime for GitlabProvider {
     }
 
     async fn discover_models(&self) -> Result<ProviderModelDiscovery, ProviderError> {
+        if self.api_key.descriptor().supports_model_discovery {
+            let auth = self.resolve_instance_auth(false).await?;
+            let protocol = self.backend.map_or(ADAPTER_KIND, GitlabBackend::label);
+            let models = self
+                .api_key
+                .discover_models(protocol, Some(&auth.instance_url))
+                .await?;
+            return Ok(ProviderModelDiscovery::from_models(models));
+        }
         match self.backend {
             Some(backend) => {
                 self.discover_models_with_fallback(&[backend.gateway()])
@@ -826,7 +1062,38 @@ impl ModelRuntime for GitlabProvider {
     }
 }
 
+fn gitlab_openai_profile(dialect: &AdapterDialectPatch) -> agena_provider::OpenAiProfile {
+    match dialect.openai_profile {
+        Some(agena_provider::OpenAiDialectProfile::GithubCopilot) => {
+            agena_provider::OpenAiProfile::GithubCopilot
+        }
+        _ => agena_provider::OpenAiProfile::Standard,
+    }
+}
+
+struct InstanceAuth {
+    material: ResolvedAuthMaterial,
+    instance_url: String,
+}
+
+#[derive(PartialEq, Eq)]
+struct DirectAccessIdentity {
+    fingerprint: String,
+    version: Option<u64>,
+    instance_url: String,
+}
+
+impl DirectAccessIdentity {
+    fn matches(&self, auth: &InstanceAuth) -> bool {
+        self.fingerprint == auth.material.principal_fingerprint
+            && self.version == auth.material.credential_version
+            && self.instance_url == auth.instance_url
+    }
+}
+
 struct CachedDirectAccessToken {
+    credential: ManagedCredential,
+    identity: DirectAccessIdentity,
     token: String,
     headers: HashMap<String, String>,
     refresh_at_ms: i64,
@@ -1046,9 +1313,12 @@ mod tests {
     use super::*;
 
     fn provider_with_headers(ai_gateway_headers: HashMap<String, String>) -> GitlabProvider {
+        let fixture = crate::test_support::TestAuth::new();
         GitlabProvider::from_managed_token_with_config(
             reqwest::Client::new(),
-            ManagedCredential::static_value("test key", "key"),
+            crate::test_support::api_key("key"),
+            fixture.vault.clone(),
+            fixture.env.clone(),
             GitlabProviderConfig {
                 instance_url: "https://gitlab.example.test".into(),
                 ai_gateway_url: "https://gateway.example.test".into(),
@@ -1056,6 +1326,7 @@ mod tests {
                 ai_gateway_headers,
                 feature_flags: HashMap::new(),
             },
+            AdapterDialectPatch::default(),
         )
         .unwrap()
     }
@@ -1094,6 +1365,12 @@ mod tests {
         );
 
         let token = CachedDirectAccessToken {
+            credential: crate::test_support::api_key("minted-token"),
+            identity: DirectAccessIdentity {
+                fingerprint: "test-fingerprint".into(),
+                version: None,
+                instance_url: "https://gitlab.example.test".into(),
+            },
             token: "minted-token".into(),
             headers,
             refresh_at_ms: i64::MAX,
@@ -1215,6 +1492,12 @@ mod tests {
         let provider = provider_with_headers(HashMap::new());
         let token = || {
             Arc::new(CachedDirectAccessToken {
+                credential: crate::test_support::api_key("reused-value"),
+                identity: DirectAccessIdentity {
+                    fingerprint: "test-fingerprint".into(),
+                    version: None,
+                    instance_url: "https://gitlab.example.test".into(),
+                },
                 token: "reused-value".into(),
                 headers: HashMap::new(),
                 refresh_at_ms: i64::MAX,

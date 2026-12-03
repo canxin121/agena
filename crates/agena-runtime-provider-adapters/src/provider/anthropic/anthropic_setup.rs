@@ -1,10 +1,10 @@
+use crate::provider::authenticated;
 use agena_domain::AGENA_USER_AGENT;
 
 use super::{
     ANTHROPIC_VERSION, AnthropicAdapter, AnthropicAdapterOptions, AnthropicProfile, Arc,
     BETA_HEADER, BTreeMap, DEFAULT_ANTHROPIC_FEATURE_BETA_HEADER,
-    DEFAULT_COPILOT_ANTHROPIC_BETA_HEADER, DEFAULT_COPILOT_BASE_URL, ManagedCredential, ModelId,
-    ProviderError, utils,
+    DEFAULT_COPILOT_ANTHROPIC_BETA_HEADER, ManagedCredential, ModelId, ProviderError, utils,
 };
 
 impl AnthropicAdapter {
@@ -17,15 +17,8 @@ impl AnthropicAdapter {
         options: AnthropicAdapterOptions,
     ) -> Self {
         let base_url = utils::normalize_base_url(base_url.into().as_str());
-        let (auth_header, auth_scheme) = match options.profile {
-            AnthropicProfile::Standard => (
-                options.auth_header.to_ascii_lowercase(),
-                options.auth_scheme,
-            ),
-            AnthropicProfile::GithubCopilot => {
-                ("authorization".to_owned(), Some("Bearer".to_owned()))
-            }
-        };
+        let auth_header = options.auth_header.to_ascii_lowercase();
+        let auth_scheme = options.auth_scheme;
         let mut extra_headers = BTreeMap::from([
             ("anthropic-version".to_owned(), ANTHROPIC_VERSION.to_owned()),
             ("user-agent".to_owned(), AGENA_USER_AGENT.to_owned()),
@@ -44,6 +37,9 @@ impl AnthropicAdapter {
         if let Some(beta) = extra_beta {
             add_beta_tokens(&mut extra_headers, &beta);
         }
+        for (name, value) in &options.rules.static_headers {
+            extra_headers.insert(name.to_ascii_lowercase(), value.clone());
+        }
         merge_headers(
             &mut extra_headers,
             options.extra_headers.into_iter().collect(),
@@ -56,7 +52,9 @@ impl AnthropicAdapter {
             api_key,
             base_url,
             default_model: ModelId::new(default_model),
-            auth_data: options.auth_data,
+            protocol_path: options.protocol_path,
+            rules: options.rules,
+            capability_family: options.capability_family,
             auth_header,
             auth_scheme,
             models_url: utils::normalize_optional_text(options.models_url),
@@ -68,32 +66,46 @@ impl AnthropicAdapter {
         }
     }
 
-    pub(super) fn uses_credential_endpoint(&self, override_url: Option<&str>) -> bool {
-        override_url.is_none()
-            && self.profile == AnthropicProfile::GithubCopilot
-            && self.auth_data.is_some()
-            && url::Url::parse(&self.base_url).is_ok_and(|url| {
-                &url[..url::Position::BeforePath] == DEFAULT_COPILOT_BASE_URL && url.path() == "/"
-            })
-    }
-
-    pub(super) fn models_endpoint(&self) -> Result<String, ProviderError> {
-        match &self.models_url {
-            Some(endpoint) => Ok(endpoint.clone()),
-            None => utils::append_provider_url_path(&self.base_url, "models"),
+    pub(super) fn models_endpoint(
+        &self,
+        endpoint_override: Option<&str>,
+    ) -> Result<String, ProviderError> {
+        if endpoint_override.is_none()
+            && let Some(endpoint) = &self.models_url
+        {
+            return Ok(endpoint.clone());
         }
+        let base =
+            authenticated::routed_base(&self.base_url, &self.protocol_path, endpoint_override)?;
+        utils::append_provider_url_path(&base, "models")
     }
 
-    pub(super) fn messages_endpoint(&self) -> Result<String, ProviderError> {
-        if let Some(endpoint) = &self.messages_url {
+    pub(super) fn messages_endpoint(
+        &self,
+        endpoint_override: Option<&str>,
+    ) -> Result<String, ProviderError> {
+        if endpoint_override.is_none()
+            && let Some(endpoint) = &self.messages_url
+        {
             return Ok(endpoint.clone());
         }
 
-        let path = match self.profile {
-            AnthropicProfile::Standard => "messages",
-            AnthropicProfile::GithubCopilot => "v1/messages",
+        let base =
+            authenticated::routed_base(&self.base_url, &self.protocol_path, endpoint_override)?;
+        let path = if self.profile == AnthropicProfile::GithubCopilot
+            && url::Url::parse(&base).is_ok_and(|url| url.path().trim_matches('/').is_empty())
+        {
+            "v1/messages"
+        } else {
+            "messages"
         };
-        utils::append_provider_url_path(&self.base_url, path)
+        utils::append_provider_url_path(&base, path)
+    }
+
+    pub(super) fn inline_only(&self) -> bool {
+        self.rules
+            .inline_media_only
+            .unwrap_or(self.profile == AnthropicProfile::GithubCopilot)
     }
 }
 

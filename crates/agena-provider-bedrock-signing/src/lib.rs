@@ -51,6 +51,49 @@ pub fn signed_headers(
     )
 }
 
+/// Apply Bedrock's AWS SigV4 signature to a request using a precomputed
+/// SHA-256 hex digest of the body and return the complete header map.
+pub fn signed_headers_for_payload_hash(
+    method: &str,
+    url: &str,
+    payload_sha256: &str,
+    headers: &[(String, String)],
+    credentials: &AwsCredentials,
+    region: &str,
+) -> Result<http::HeaderMap, BedrockSigningError> {
+    signed_headers_at_for_payload_hash(
+        method,
+        url,
+        payload_sha256,
+        headers,
+        credentials,
+        region,
+        SystemTime::now(),
+    )
+}
+
+/// Sign a Bedrock request using a precomputed SHA-256 hex digest of the body
+/// and an explicit timestamp.
+pub fn signed_headers_at_for_payload_hash(
+    method: &str,
+    url: &str,
+    payload_sha256: &str,
+    headers: &[(String, String)],
+    credentials: &AwsCredentials,
+    region: &str,
+    signing_time: SystemTime,
+) -> Result<http::HeaderMap, BedrockSigningError> {
+    signed_headers_with_body(
+        method,
+        url,
+        SignableBody::Precomputed(payload_sha256.to_owned()),
+        headers,
+        credentials,
+        region,
+        signing_time,
+    )
+}
+
 /// Sign a Bedrock request using an explicit timestamp. Header names are
 /// case-insensitive and the last value wins. The signer supplies the
 /// authorization, date and session token, and derives the host from the URI.
@@ -58,6 +101,26 @@ pub fn signed_headers_at(
     method: &str,
     url: &str,
     body: &[u8],
+    headers: &[(String, String)],
+    credentials: &AwsCredentials,
+    region: &str,
+    signing_time: SystemTime,
+) -> Result<http::HeaderMap, BedrockSigningError> {
+    signed_headers_with_body(
+        method,
+        url,
+        SignableBody::Bytes(body),
+        headers,
+        credentials,
+        region,
+        signing_time,
+    )
+}
+
+fn signed_headers_with_body(
+    method: &str,
+    url: &str,
+    body: SignableBody<'_>,
     headers: &[(String, String)],
     credentials: &AwsCredentials,
     region: &str,
@@ -109,7 +172,7 @@ pub fn signed_headers_at(
             let value = std::str::from_utf8(value.as_bytes()).expect("header came from a string");
             (name.as_str(), value)
         }),
-        SignableBody::Bytes(body),
+        body,
     )
     .map_err(|error| {
         BedrockSigningError::SignableRequest(

@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use agena_testkit::{SettingsLayer, TestResult};
+use agena_testkit::{SettingsLayer, TestAgenaBuilder, TestResult};
 use anyhow::{Context, ensure};
 use axum::{
     Json, Router,
@@ -16,7 +16,7 @@ use axum::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::super::{allow_permissions, fixture, native_fixture_address, native_fixture_network};
+use super::super::{allow_permissions, native_fixture_address, native_fixture_network};
 
 mod boundaries;
 mod catalog;
@@ -27,8 +27,18 @@ mod resources;
 mod usage;
 
 const API_KEY: &str = "protocol-fixture-credential";
+const API_KEY_ENV: &str = "AGENA_PROTOCOL_FIXTURE_API_KEY";
 const STABLE_PREFIX: &str = "protocol-fixture-stable-instruction";
 const MAX_CAPTURED_REQUESTS: usize = 16;
+
+fn fixture() -> TestAgenaBuilder {
+    let fixture = super::super::fixture();
+    // TestAgena clears the server environment. Forward the explicit local opt-out.
+    match std::env::var("AGENA_SANDBOX").as_deref() {
+        Ok("disabled") => fixture.env("AGENA_SANDBOX", "disabled"),
+        _ => fixture,
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 enum Vendor {
@@ -239,11 +249,12 @@ async fn provider_case(vendor: Vendor) -> TestResult {
     let hosted = Arc::new(Mutex::new(Vec::new()));
     let setup_hosted = hosted.clone();
     fixture()
+        .env(API_KEY_ENV, API_KEY)
         .expect_plugin(format!("agena.{}", vendor.name()))
         .before_start(move |case| async move {
             let mut config: Value =
                 serde_json::from_slice(&tokio::fs::read(&case.paths().global_config).await?)?;
-            let base = config["providers"]["testkit"]["auth"]["base_url"]
+            let base = config["providers"]["testkit"]["endpoint"]["base_url"]
                 .as_str()
                 .context("local model preset is missing its endpoint")?;
             let upstream = base
@@ -265,9 +276,9 @@ async fn provider_case(vendor: Vendor) -> TestResult {
                     }),
                 )
                 .await?;
-            config["providers"]["testkit"]["auth"]["base_url"] = json!(server.url("/v1"));
-            config["providers"]["testkit"]["auth"]["api_key"] =
-                json!({"kind": "inline", "value": API_KEY});
+            config["providers"]["testkit"]["endpoint"]["base_url"] = json!(server.url("/v1"));
+            config["providers"]["testkit"]["auth"] =
+                json!({"method": "core.api_key", "config": {"env_var": API_KEY_ENV}});
             config["plugins"]["list"][format!("agena.{}", vendor.name())]["package"] =
                 json!({"kind": "static"});
             config["plugins"]["list"][format!("agena.{}", vendor.name())]["settings"] =

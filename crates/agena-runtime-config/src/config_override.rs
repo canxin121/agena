@@ -1,7 +1,9 @@
 //! CLI `--set` override parsing and application.
 
-use std::path::PathBuf;
-use std::str::FromStr;
+use std::{collections::BTreeMap, fmt, path::PathBuf, str::FromStr};
+
+use agena_provider::{AuthMethodId, CredentialId, redact_auth_config_map};
+use serde_json::Value;
 
 /// Parsed `--set key=value` input. This is a schema value: applying it to a
 /// concrete raw configuration document remains the responsibility of that
@@ -14,7 +16,7 @@ pub enum ConfigOverride {
     UiLocale(String),
     UiPreference {
         path: Vec<String>,
-        value: serde_json::Value,
+        value: Value,
     },
     ProviderRequestTimeoutSecs {
         provider_id: String,
@@ -24,23 +26,59 @@ pub enum ConfigOverride {
         provider_id: String,
         value: u64,
     },
-    ProviderAuthBaseUrl {
+    ProviderEndpointBaseUrl {
         provider_id: String,
         value: String,
     },
-    ProviderAuthProtocolPath {
+    ProviderEndpointProtocolPath {
         provider_id: String,
-        protocol: String,
+        protocol: ProviderProtocolPath,
         value: String,
+    },
+    ProviderAuthMethod {
+        provider_id: String,
+        value: AuthMethodId,
+    },
+    ProviderAuthCredentialId {
+        provider_id: String,
+        value: CredentialId,
     },
     ProviderAuthApiKey {
         provider_id: String,
-        value: agena_provider::ProviderSecretSourceOverlay,
+        setting: ProviderAuthConfigOverride,
+    },
+    ProviderAuthConfigEntry {
+        provider_id: String,
+        setting: ProviderAuthConfigOverride,
     },
     ProviderEnabled {
         provider_id: String,
         value: bool,
     },
+}
+
+/// The protocol whose path is overridden at a provider endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderProtocolPath {
+    OpenAi,
+    Anthropic,
+    Gemini,
+}
+
+/// One method-specific auth setting supplied on the command line.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProviderAuthConfigOverride {
+    pub(crate) key: String,
+    pub(crate) value: Value,
+}
+
+impl fmt::Debug for ProviderAuthConfigOverride {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let config = BTreeMap::from([(self.key.clone(), self.value.clone())]);
+        f.debug_struct("ProviderAuthConfigOverride")
+            .field("config", &redact_auth_config_map(&config))
+            .finish()
+    }
 }
 
 /// Runtime-owned request passed to a concrete configuration loader.
@@ -99,8 +137,7 @@ impl FromStr for ConfigOverride {
                 }
                 Ok(Self::UiPreference {
                     path,
-                    value: serde_json::from_str(raw_value)
-                        .unwrap_or_else(|_| serde_json::Value::String(raw_value.to_owned())),
+                    value: parse_json_override_value(raw_value),
                 })
             }
             _ if key.starts_with("providers.") => parse_provider_override(key, raw_value),
@@ -119,8 +156,11 @@ fn parse_provider_override(
     let (provider_id, field) = rest
         .split_once('.')
         .ok_or_else(|| RuntimeConfigOverrideError::InvalidOverride(key.to_owned()))?;
-    let provider_id = provider_id.trim().to_owned();
-    let value = raw_value.to_owned();
+    let provider_id = provider_id.trim();
+    if provider_id.is_empty() {
+        return Err(RuntimeConfigOverrideError::InvalidOverride(key.to_owned()));
+    }
+    let provider_id = provider_id.to_owned();
     match field {
         "enabled" => Ok(ConfigOverride::ProviderEnabled {
             provider_id,
@@ -134,48 +174,69 @@ fn parse_provider_override(
             provider_id,
             value: parse_numeric(raw_value, key)?,
         }),
-        _ => {
-            let auth_field = field
-                .strip_prefix("auth.")
-                .ok_or_else(|| RuntimeConfigOverrideError::InvalidOverride(key.to_owned()))?;
-            match auth_field {
-                "base_url" => Ok(ConfigOverride::ProviderAuthBaseUrl { provider_id, value }),
-                "api_key" => Ok(ConfigOverride::ProviderAuthApiKey {
-                    provider_id,
-                    value: parse_provider_secret_source_override(raw_value),
-                }),
-                _ if auth_field.starts_with("protocol_paths.") => {
-                    let protocol = auth_field
-                        .trim_start_matches("protocol_paths.")
-                        .trim()
-                        .to_owned();
-                    match protocol.as_str() {
-                        "openai" | "anthropic" | "gemini" => {
-                            Ok(ConfigOverride::ProviderAuthProtocolPath {
-                                provider_id,
-                                protocol,
-                                value,
-                            })
-                        }
-                        _ => Err(RuntimeConfigOverrideError::InvalidOverride(key.to_owned())),
-                    }
-                }
-                _ => Err(RuntimeConfigOverrideError::InvalidOverride(key.to_owned())),
-            }
+        "endpoint.base_url" => Ok(ConfigOverride::ProviderEndpointBaseUrl {
+            provider_id,
+            value: raw_value.to_owned(),
+        }),
+        "auth.method" => Ok(ConfigOverride::ProviderAuthMethod {
+            provider_id,
+            value: raw_value.parse::<AuthMethodId>().map_err(|error| {
+                RuntimeConfigOverrideError::Validation(format!("{key}: {error}"))
+            })?,
+        }),
+        "auth.credential_id" => Ok(ConfigOverride::ProviderAuthCredentialId {
+            provider_id,
+            value: raw_value.parse::<CredentialId>().map_err(|error| {
+                RuntimeConfigOverrideError::Validation(format!("{key}: {error}"))
+            })?,
+        }),
+        "auth.api_key" => Ok(ConfigOverride::ProviderAuthApiKey {
+            provider_id,
+            setting: parse_provider_api_key_override(raw_value),
+        }),
+        _ if field.starts_with("endpoint.protocol_paths.") => {
+            let protocol = match field {
+                "endpoint.protocol_paths.openai" => ProviderProtocolPath::OpenAi,
+                "endpoint.protocol_paths.anthropic" => ProviderProtocolPath::Anthropic,
+                "endpoint.protocol_paths.gemini" => ProviderProtocolPath::Gemini,
+                _ => return Err(RuntimeConfigOverrideError::InvalidOverride(key.to_owned())),
+            };
+            Ok(ConfigOverride::ProviderEndpointProtocolPath {
+                provider_id,
+                protocol,
+                value: raw_value.to_owned(),
+            })
         }
+        _ => field
+            .strip_prefix("auth.config.")
+            .filter(|field| !field.is_empty())
+            .map(|field| ConfigOverride::ProviderAuthConfigEntry {
+                provider_id,
+                setting: ProviderAuthConfigOverride {
+                    key: field.to_owned(),
+                    value: parse_json_override_value(raw_value),
+                },
+            })
+            .ok_or_else(|| RuntimeConfigOverrideError::InvalidOverride(key.to_owned())),
     }
 }
 
-fn parse_provider_secret_source_override(
-    raw_value: &str,
-) -> agena_provider::ProviderSecretSourceOverlay {
-    if let Some(value) = raw_value.strip_prefix("env:") {
-        return agena_provider::ProviderSecretSourceOverlay::Env(value.to_owned());
+fn parse_provider_api_key_override(raw_value: &str) -> ProviderAuthConfigOverride {
+    let (key, value) = match raw_value.strip_prefix("env:") {
+        Some(env_var) => ("env_var", env_var),
+        None => (
+            "inline_api_key",
+            raw_value.strip_prefix("inline:").unwrap_or(raw_value),
+        ),
+    };
+    ProviderAuthConfigOverride {
+        key: key.to_owned(),
+        value: Value::String(value.trim().to_owned()),
     }
-    if let Some(value) = raw_value.strip_prefix("inline:") {
-        return agena_provider::ProviderSecretSourceOverlay::Inline(value.to_owned());
-    }
-    agena_provider::ProviderSecretSourceOverlay::Inline(raw_value.to_owned())
+}
+
+fn parse_json_override_value(raw_value: &str) -> Value {
+    serde_json::from_str(raw_value).unwrap_or_else(|_| Value::String(raw_value.to_owned()))
 }
 
 fn parse_numeric(value: &str, key: &str) -> Result<u64, RuntimeConfigOverrideError> {

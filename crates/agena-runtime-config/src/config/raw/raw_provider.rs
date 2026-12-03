@@ -1,21 +1,17 @@
-use super::Merge;
-use super::{
-    BTreeMap, ConfigError, CredentialIssuer, HttpProviderAdapterConfig, ProviderAdapterDefinition,
-    ProviderApiAuthConfig, ProviderAuthConfig, ProviderKind, ResolvedProviderAdapterConfig,
-    ResolvedProviderConfig, merge_option, normalize_optional, required_string,
-    strip_default_protocol_path_from_base_url, validate_configured_models,
+use std::str::FromStr;
+
+use super::{BTreeMap, Merge, merge_map, normalize_optional, validate_configured_models};
+use crate::{
+    ConfigError, HttpProviderAdapterConfig, ProviderAdapterDefinition, ProviderKind,
+    ResolvedProviderAdapterConfig, ResolvedProviderAuthConfig, ResolvedProviderConfig,
 };
 use agena_provider::{
-    OpenAiResponsesBackendConfig, ProviderAdapterOverlay, ProviderApiSubtype, ProviderAuthMode,
-    ProviderAuthOverlay, ProviderCapabilityFamilyConfig, ProviderCredentialAuthConfig,
-    ProviderGitlabApiAccessConfig, ProviderGitlabApiAccessOverlay,
-    ProviderGitlabCredentialAuthConfig, ProviderHttpCredentialAuthConfig,
-    ProviderInlineCredentialAuthConfig, ProviderModelDiscoveryConfig, ProviderNetworkConfig,
-    ProviderOverlay, ProviderProtocolPathsConfig, ProviderProtocolPathsOverlay,
-    ProviderSapAiCoreCredentialAuthConfig, ProviderSecretSourceConfig, ProviderSecretSourceOverlay,
+    AdapterDialectPatch, AuthMethodId, ProviderAdapterOverlay, ProviderEndpointConfig,
+    ProviderEndpointOverlay, ProviderNetworkConfig, ProviderOverlay, ProviderProtocolPathsConfig,
     ResolvedProviderModelConfig, StreamTransportMode, is_valid_user_agent,
 };
-use std::str::FromStr;
+use http::{HeaderName, HeaderValue};
+use url::{Position, Url};
 
 pub(super) trait ProviderOverlayExt {
     fn merge_project_from(&mut self, overlay: Self);
@@ -24,22 +20,11 @@ pub(super) trait ProviderOverlayExt {
 }
 
 impl ProviderOverlayExt for ProviderOverlay {
-    fn merge_project_from(&mut self, overlay: Self) {
-        merge_option(&mut self.enabled, overlay.enabled);
-        if overlay.auth.is_some() {
-            self.auth = overlay.auth;
-        }
-        if overlay.network.is_some() {
-            self.network = overlay.network;
-        }
-        for (adapter_id, adapter) in overlay.adapters {
-            match self.adapters.get_mut(&adapter_id) {
-                Some(existing) => existing.merge_from(adapter),
-                None => {
-                    self.adapters.insert(adapter_id, adapter);
-                }
-            }
-        }
+    fn merge_project_from(&mut self, mut overlay: Self) {
+        // Workspace adapters compose field by field for each declared kind.
+        let adapters = std::mem::take(&mut overlay.adapters);
+        self.merge_from(overlay);
+        merge_map(&mut self.adapters, adapters);
     }
 
     fn resolve(self, provider_id: String) -> Result<(String, ResolvedProviderConfig), ConfigError> {
@@ -54,45 +39,57 @@ impl ProviderOverlayExt for ProviderOverlay {
         let mut adapters = BTreeMap::new();
         let mut models = BTreeMap::new();
         for (adapter_id, mut adapter_raw) in self.adapters {
+            let kind = ProviderKind::from_str(&adapter_id)
+                .map_err(|error| invalid_provider(&provider_id, error.to_string()))?;
+            let adapter_id = adapter_id.trim();
             normalize_model_configs(&mut adapter_raw.models);
             validate_configured_models(
-                provider_id.as_str(),
-                format!("adapter `{adapter_id}`").as_str(),
+                &provider_id,
+                &format!("adapter `{adapter_id}`"),
                 &adapter_raw.models,
             )?;
-            let adapter = resolve_adapter(provider_id.as_str(), adapter_id.as_str(), adapter_raw)?;
-            for (model_id, configured) in &adapter.models {
-                let route_id = format!("{adapter_id}/{model_id}");
-                if models.contains_key(route_id.as_str()) {
-                    return Err(ConfigError::InvalidProviderConfig {
-                        provider_id: provider_id.clone(),
-                        message: format!("duplicate routed model `{route_id}` across adapters"),
-                    });
-                }
-                models.insert(
-                    route_id,
-                    ResolvedProviderModelConfig {
-                        enabled: configured.enabled,
-                        native_compaction: configured.native_compaction,
-                        compaction: configured.compaction,
-                        agena_tools: configured.agena_tools.clone(),
-                        definition: configured.definition.clone(),
-                    },
-                );
+            let adapter = resolve_adapter(&provider_id, adapter_id, kind, adapter_raw)?;
+            if adapters.insert(kind, adapter.config).is_some() {
+                return Err(invalid_provider(
+                    &provider_id,
+                    format!("duplicate adapter `{adapter_id}` after normalization"),
+                ));
             }
-            adapters.insert(adapter_id, adapter.config);
+            models.extend(
+                adapter
+                    .models
+                    .into_iter()
+                    .map(|(model_id, model)| ((adapter_id.to_owned(), model_id), model)),
+            );
         }
 
-        let auth = resolve_provider_auth(provider_id.as_str(), self.auth, adapters.values())?;
-        validate_provider_auth(provider_id.as_str(), &auth, adapters.values())?;
-        let network = self.network.unwrap_or_default();
+        let endpoint = resolve_endpoint(&provider_id, self.endpoint)?;
+        let auth = ResolvedProviderAuthConfig {
+            method: self.auth.method.unwrap_or_else(|| {
+                if adapters.keys().all(|kind| *kind == ProviderKind::Ollama) {
+                    AuthMethodId::core_none()
+                } else {
+                    AuthMethodId::core_api_key()
+                }
+            }),
+            credential_id: self.auth.credential_id,
+            config: self.auth.config,
+        };
+        let dialect = self
+            .dialect
+            .map(|dialect| normalize_dialect(&provider_id, dialect))
+            .transpose()?
+            .filter(|dialect| !dialect.is_empty());
+        let defaults = ProviderNetworkConfig::default();
         let network = ProviderNetworkConfig {
-            request_timeout_secs: network
+            request_timeout_secs: self
+                .network
                 .request_timeout_secs
-                .unwrap_or(ProviderNetworkConfig::default().request_timeout_secs),
-            connect_timeout_secs: network
+                .unwrap_or(defaults.request_timeout_secs),
+            connect_timeout_secs: self
+                .network
                 .connect_timeout_secs
-                .unwrap_or(ProviderNetworkConfig::default().connect_timeout_secs),
+                .unwrap_or(defaults.connect_timeout_secs),
         };
         if network.request_timeout_secs == 0 || network.connect_timeout_secs == 0 {
             return Err(ConfigError::InvalidProviderConfig {
@@ -104,7 +101,9 @@ impl ProviderOverlayExt for ProviderOverlay {
             provider_id,
             ResolvedProviderConfig {
                 enabled,
+                endpoint,
                 auth,
+                dialect,
                 network,
                 adapters,
                 models,
@@ -118,8 +117,6 @@ struct ResolvedAdapterWithModels {
     config: ResolvedProviderAdapterConfig,
     models: BTreeMap<String, ResolvedProviderModelConfig>,
 }
-
-const DEFAULT_SAP_AI_CORE_SERVICE_KEY_ENV: &str = "AICORE_SERVICE_KEY";
 
 fn normalize_model_configs(models: &mut BTreeMap<String, ResolvedProviderModelConfig>) {
     for configured in models.values_mut() {
@@ -138,39 +135,13 @@ fn normalized_configured_model_id(adapter_id: &str, model_id: String) -> String 
 fn resolve_adapter(
     provider_id: &str,
     adapter_id: &str,
-    raw: ProviderAdapterOverlay,
+    kind: ProviderKind,
+    mut raw: ProviderAdapterOverlay,
 ) -> Result<ResolvedAdapterWithModels, ConfigError> {
-    let kind =
-        ProviderKind::from_str(adapter_id).map_err(|error| ConfigError::InvalidProviderConfig {
-            provider_id: provider_id.to_owned(),
-            message: error.to_string(),
-        })?;
-    let config = resolve_adapter_config(
-        provider_id,
-        adapter_id,
-        kind,
-        raw.backend,
-        raw.enabled,
-        raw.model_discovery,
-        raw.base_url,
-        raw.models_url,
-        raw.capability_family,
-        raw.messages_url,
-        raw.auth_header,
-        raw.auth_scheme,
-        raw.user_agent,
-        raw.extra_beta_header,
-        raw.eager_input_streaming,
-        raw.extra_headers,
-        raw.stream_mode,
-        raw.realtime_ws_url,
-        raw.instance_url,
-        raw.ai_gateway_url,
-        raw.ai_gateway_headers,
-        raw.feature_flags,
-    )?;
+    let raw_models = std::mem::take(&mut raw.models);
+    let config = resolve_adapter_config(provider_id, adapter_id, kind, raw)?;
     let mut models = BTreeMap::new();
-    for (model_id, configured) in raw.models {
+    for (model_id, configured) in raw_models {
         let model_id = normalized_configured_model_id(adapter_id, model_id);
         if models.insert(model_id.clone(), configured).is_some() {
             return Err(ConfigError::InvalidProviderConfig {
@@ -184,31 +155,65 @@ fn resolve_adapter(
     Ok(ResolvedAdapterWithModels { config, models })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn resolve_adapter_config(
     provider_id: &str,
     adapter_id: &str,
     kind: ProviderKind,
-    backend: Option<OpenAiResponsesBackendConfig>,
-    enabled: Option<bool>,
-    model_discovery: Option<ProviderModelDiscoveryConfig>,
-    base_url: Option<String>,
-    models_url: Option<String>,
-    capability_family: Option<ProviderCapabilityFamilyConfig>,
-    messages_url: Option<String>,
-    auth_header: Option<String>,
-    auth_scheme: Option<String>,
-    user_agent: Option<String>,
-    extra_beta_header: Option<String>,
-    eager_input_streaming: Option<bool>,
-    extra_headers: BTreeMap<String, String>,
-    stream_mode: Option<StreamTransportMode>,
-    realtime_ws_url: Option<String>,
-    instance_url: Option<String>,
-    ai_gateway_url: Option<String>,
-    ai_gateway_headers: BTreeMap<String, String>,
-    feature_flags: BTreeMap<String, bool>,
+    raw: ProviderAdapterOverlay,
 ) -> Result<ResolvedProviderAdapterConfig, ConfigError> {
+    let ProviderAdapterOverlay {
+        backend,
+        enabled,
+        model_discovery,
+        base_url,
+        models_url,
+        capability_family,
+        messages_url,
+        auth_header,
+        auth_scheme,
+        user_agent,
+        extra_beta_header,
+        eager_input_streaming,
+        extra_headers,
+        stream_mode,
+        realtime_ws_url,
+        instance_url,
+        ai_gateway_url,
+        ai_gateway_headers,
+        feature_flags,
+        models: _,
+    } = raw;
+    let base_url = normalize_optional(base_url);
+    let auth_header = normalize_optional(auth_header);
+    let auth_scheme = normalize_optional(auth_scheme);
+    let extra_beta_header = normalize_optional(extra_beta_header);
+    let scope = format!("adapter `{adapter_id}`");
+    validate_header_name(
+        provider_id,
+        &format!("{scope} auth_header"),
+        auth_header.as_deref(),
+    )?;
+    validate_header_map(
+        provider_id,
+        &format!("{scope} extra_headers"),
+        &extra_headers,
+    )?;
+    validate_header_map(
+        provider_id,
+        &format!("{scope} ai_gateway_headers"),
+        &ai_gateway_headers,
+    )?;
+    for (field, value) in [
+        ("auth_scheme", auth_scheme.as_deref()),
+        ("extra_beta_header", extra_beta_header.as_deref()),
+    ] {
+        if value.is_some_and(|value| HeaderValue::from_str(value).is_err()) {
+            return Err(invalid_provider(
+                provider_id,
+                format!("{scope} {field} must be a valid HTTP header value"),
+            ));
+        }
+    }
     let user_agent = normalize_optional(user_agent);
     if user_agent
         .as_deref()
@@ -222,16 +227,16 @@ fn resolve_adapter_config(
         });
     }
     let definition = match kind {
-        ProviderKind::Ollama => ProviderAdapterDefinition::Ollama(crate::OllamaProviderOptions {
-            base_url: normalize_optional(base_url),
-        }),
+        ProviderKind::Ollama => {
+            ProviderAdapterDefinition::Ollama(crate::OllamaProviderOptions { base_url })
+        }
         ProviderKind::OpenAiResponses => {
             let backend = backend.unwrap_or_default();
-            if normalize_optional(base_url.clone()).is_some() {
+            if base_url.is_some() {
                 return Err(ConfigError::InvalidProviderConfig {
                     provider_id: provider_id.to_owned(),
                     message:
-                        "openai_responses adapter does not support `base_url`; configure provider auth endpoint instead"
+                        "openai_responses adapter does not support `base_url`; use `endpoint.base_url` on the provider"
                             .to_owned(),
                 });
             }
@@ -250,8 +255,7 @@ fn resolve_adapter_config(
                     backend,
                     models_url: normalize_optional(models_url),
                     auth_header: auth_header.unwrap_or_else(|| "authorization".to_owned()),
-                    auth_scheme: normalize_optional(auth_scheme)
-                        .or_else(|| Some("Bearer".to_owned())),
+                    auth_scheme: auth_scheme.or_else(|| Some("Bearer".to_owned())),
                     capability_family,
                 },
             })
@@ -264,10 +268,10 @@ fn resolve_adapter_config(
                         .to_owned(),
                 });
             }
-            if normalize_optional(base_url.clone()).is_some() {
+            if base_url.is_some() {
                 return Err(ConfigError::InvalidProviderConfig {
                     provider_id: provider_id.to_owned(),
-                    message: "openai_chat_completions adapter does not support `base_url`; configure provider auth endpoint instead".to_owned(),
+                    message: "openai_chat_completions adapter does not support `base_url`; use `endpoint.base_url` on the provider".to_owned(),
                 });
             }
             if stream_mode.is_some() || normalize_optional(realtime_ws_url.clone()).is_some() {
@@ -284,18 +288,17 @@ fn resolve_adapter_config(
                 options: crate::OpenAiChatCompletionsProviderOptions {
                     models_url: normalize_optional(models_url),
                     auth_header: auth_header.unwrap_or_else(|| "authorization".to_owned()),
-                    auth_scheme: normalize_optional(auth_scheme)
-                        .or_else(|| Some("Bearer".to_owned())),
+                    auth_scheme: auth_scheme.or_else(|| Some("Bearer".to_owned())),
                     capability_family,
                 },
             })
         }
         ProviderKind::Anthropic => {
-            if normalize_optional(base_url.clone()).is_some() {
+            if base_url.is_some() {
                 return Err(ConfigError::InvalidProviderConfig {
                     provider_id: provider_id.to_owned(),
                     message:
-                        "anthropic adapter does not support `base_url`; configure provider auth endpoint instead"
+                        "anthropic adapter does not support `base_url`; use `endpoint.base_url` on the provider"
                             .to_owned(),
                 });
             }
@@ -306,8 +309,8 @@ fn resolve_adapter_config(
                     models_url: normalize_optional(models_url),
                     messages_url: normalize_optional(messages_url),
                     auth_header: auth_header.unwrap_or_else(|| "x-api-key".to_owned()),
-                    auth_scheme: normalize_optional(auth_scheme),
-                    extra_beta_header: normalize_optional(extra_beta_header),
+                    auth_scheme,
+                    extra_beta_header,
                     eager_input_streaming,
                 },
             })
@@ -315,11 +318,11 @@ fn resolve_adapter_config(
         ProviderKind::Gemini => {
             let stream_mode = stream_mode.unwrap_or(StreamTransportMode::Sse);
             let realtime_ws_url = normalize_optional(realtime_ws_url);
-            if normalize_optional(base_url.clone()).is_some() {
+            if base_url.is_some() {
                 return Err(ConfigError::InvalidProviderConfig {
                     provider_id: provider_id.to_owned(),
                     message:
-                        "gemini adapter does not support `base_url`; configure provider auth endpoint instead"
+                        "gemini adapter does not support `base_url`; use `endpoint.base_url` on the provider"
                             .to_owned(),
                 });
             }
@@ -327,20 +330,19 @@ fn resolve_adapter_config(
                 user_agent,
                 extra_headers,
                 options: crate::GeminiProviderOptions {
-                    auth_header: normalize_optional(auth_header)
-                        .or_else(|| Some("x-goog-api-key".to_owned())),
-                    auth_scheme: normalize_optional(auth_scheme),
+                    auth_header: auth_header.or_else(|| Some("x-goog-api-key".to_owned())),
+                    auth_scheme,
                     stream_mode,
                     realtime_ws_url,
                 },
             })
         }
         ProviderKind::GeminiInteractions => {
-            if normalize_optional(base_url.clone()).is_some() {
+            if base_url.is_some() {
                 return Err(ConfigError::InvalidProviderConfig {
                     provider_id: provider_id.to_owned(),
                     message:
-                        "gemini_interactions adapter does not support `base_url`; configure provider auth endpoint instead"
+                        "gemini_interactions adapter does not support `base_url`; use `endpoint.base_url` on the provider"
                             .to_owned(),
                 });
             }
@@ -356,8 +358,8 @@ fn resolve_adapter_config(
                 user_agent,
                 extra_headers,
                 options: crate::GeminiInteractionsProviderOptions {
-                    auth_header: normalize_optional(auth_header),
-                    auth_scheme: normalize_optional(auth_scheme),
+                    auth_header,
+                    auth_scheme,
                 },
             })
         }
@@ -379,743 +381,445 @@ fn resolve_adapter_config(
     })
 }
 
-fn resolve_provider_auth<'a>(
+fn resolve_endpoint(
     provider_id: &str,
-    raw_auth: Option<ProviderAuthOverlay>,
-    adapters: impl IntoIterator<Item = &'a ResolvedProviderAdapterConfig>,
-) -> Result<ProviderAuthConfig, ConfigError> {
-    let adapters = adapters.into_iter().collect::<Vec<_>>();
-    let raw_auth = raw_auth.unwrap_or_default();
-    let mode = raw_auth
-        .mode
-        .unwrap_or_else(|| infer_provider_auth_mode(&raw_auth, &adapters));
-    match mode {
-        ProviderAuthMode::None => Ok(ProviderAuthConfig::None),
-        ProviderAuthMode::Api => resolve_api_auth(provider_id, raw_auth, &adapters),
-        ProviderAuthMode::Credential => {
-            let issuer = raw_auth
-                .issuer
-                .ok_or_else(|| ConfigError::MissingProviderField {
-                    provider_id: provider_id.to_owned(),
-                    field: "issuer",
-                })?;
-            resolve_credential_auth(provider_id, raw_auth, issuer)
-        }
-    }
-}
-
-fn resolve_api_auth(
-    provider_id: &str,
-    raw_auth: ProviderAuthOverlay,
-    _adapters: &[&ResolvedProviderAdapterConfig],
-) -> Result<ProviderAuthConfig, ConfigError> {
-    if raw_auth.issuer.is_some() {
-        return Err(ConfigError::InvalidProviderConfig {
-            provider_id: provider_id.to_owned(),
-            message: "auth mode `api` does not accept `issuer`; use auth mode `credential`"
-                .to_owned(),
-        });
-    }
-
-    let Some(subtype) = raw_auth.subtype else {
-        return Err(ConfigError::MissingProviderField {
-            provider_id: provider_id.to_owned(),
-            field: "subtype",
-        });
-    };
-    match subtype {
-        ProviderApiSubtype::Custom => {
-            if raw_auth.service_key_env.is_some()
-                || raw_auth.credential.is_some()
-                || raw_auth.access.is_some()
-                || raw_auth.instance_url.is_some()
-                || raw_auth.ai_gateway_url.is_some()
-                || !raw_auth.ai_gateway_headers.is_empty()
-                || !raw_auth.feature_flags.is_empty()
-                || raw_auth.profile.is_some()
-                || raw_auth.access_key_id.is_some()
-                || raw_auth.secret_access_key.is_some()
-                || raw_auth.session_token.is_some()
-                || raw_auth.region.is_some()
-            {
-                return Err(ConfigError::InvalidProviderConfig {
-                    provider_id: provider_id.to_owned(),
-                    message:
-                        "api subtype `custom` only accepts `base_url`, `protocol_paths`, and `api_key`"
-                            .to_owned(),
-                });
-            }
-            let has_explicit_protocol_paths = raw_auth.protocol_paths.is_some();
-            let protocol_paths =
-                resolve_protocol_paths(provider_id, raw_auth.protocol_paths, "protocol_paths")?;
-            Ok(ProviderAuthConfig::Api(ProviderApiAuthConfig::custom(
-                normalize_optional(raw_auth.base_url).map(|base_url| {
-                    if has_explicit_protocol_paths {
-                        base_url
-                    } else {
-                        strip_default_protocol_path_from_base_url(base_url)
-                    }
-                }),
-                protocol_paths,
-                raw_auth.api_key.map(resolve_secret_source),
-            )))
-        }
-        ProviderApiSubtype::ClineApi => {
-            if raw_auth.base_url.is_some()
-                || raw_auth.protocol_paths.is_some()
-                || raw_auth.service_key_env.is_some()
-                || raw_auth.credential.is_some()
-                || raw_auth.access.is_some()
-                || raw_auth.instance_url.is_some()
-                || raw_auth.ai_gateway_url.is_some()
-                || !raw_auth.ai_gateway_headers.is_empty()
-                || !raw_auth.feature_flags.is_empty()
-                || raw_auth.profile.is_some()
-                || raw_auth.access_key_id.is_some()
-                || raw_auth.secret_access_key.is_some()
-                || raw_auth.session_token.is_some()
-                || raw_auth.region.is_some()
-            {
-                return Err(ConfigError::InvalidProviderConfig {
-                    provider_id: provider_id.to_owned(),
-                    message: "api subtype `cline_api` only accepts `api_key`".to_owned(),
-                });
-            }
-            Ok(ProviderAuthConfig::Api(ProviderApiAuthConfig::ClineApi {
-                api_key: raw_auth.api_key.map(resolve_secret_source),
-            }))
-        }
-        ProviderApiSubtype::Gitlab => {
-            if raw_auth.base_url.is_some()
-                || raw_auth.protocol_paths.is_some()
-                || raw_auth.service_key_env.is_some()
-                || raw_auth.profile.is_some()
-                || raw_auth.access_key_id.is_some()
-                || raw_auth.secret_access_key.is_some()
-                || raw_auth.session_token.is_some()
-                || raw_auth.region.is_some()
-            {
-                return Err(ConfigError::InvalidProviderConfig {
-                    provider_id: provider_id.to_owned(),
-                    message: "api subtype `gitlab_api` does not accept `base_url`, `protocol_paths`, `service_key_env`, `profile`, `access_key_id`, `secret_access_key`, `session_token`, or `region`".to_owned(),
-                });
-            }
-            if raw_auth.api_key.is_some() || raw_auth.credential.is_some() {
-                return Err(ConfigError::InvalidProviderConfig {
-                    provider_id: provider_id.to_owned(),
-                    message:
-                        "api subtype `gitlab_api` uses `access`; it does not accept top-level `api_key` or `credential`"
-                            .to_owned(),
-                });
-            }
-            let access = raw_auth
-                .access
-                .map(resolve_gitlab_api_access)
-                .unwrap_or(ProviderGitlabApiAccessConfig::Managed);
-            Ok(ProviderAuthConfig::Api(ProviderApiAuthConfig::Gitlab {
-                access,
-                instance_url: normalize_optional(raw_auth.instance_url),
-                ai_gateway_url: normalize_optional(raw_auth.ai_gateway_url),
-                ai_gateway_headers: raw_auth.ai_gateway_headers,
-                feature_flags: raw_auth.feature_flags,
-            }))
-        }
-        ProviderApiSubtype::BedrockSigv4 => {
-            let access_key_id = normalize_optional(raw_auth.access_key_id);
-            let secret_access_key = normalize_optional(raw_auth.secret_access_key);
-            if access_key_id.is_some() ^ secret_access_key.is_some() {
-                return Err(ConfigError::InvalidProviderConfig {
-                    provider_id: provider_id.to_owned(),
-                    message: "access_key_id and secret_access_key must be set together".to_owned(),
-                });
-            }
-            if raw_auth.protocol_paths.is_some()
-                || raw_auth.api_key.is_some()
-                || raw_auth.access.is_some()
-                || raw_auth.service_key_env.is_some()
-                || raw_auth.credential.is_some()
-                || raw_auth.instance_url.is_some()
-                || raw_auth.ai_gateway_url.is_some()
-                || !raw_auth.ai_gateway_headers.is_empty()
-                || !raw_auth.feature_flags.is_empty()
-            {
-                return Err(ConfigError::InvalidProviderConfig {
-                    provider_id: provider_id.to_owned(),
-                    message: "api subtype `bedrock_sigv4` does not accept `protocol_paths`, `api_key`, `access`, `service_key_env`, `credential`, `instance_url`, `ai_gateway_url`, `ai_gateway_headers`, or `feature_flags`".to_owned(),
-                });
-            }
-            let region = normalize_optional(raw_auth.region).unwrap_or_else(|| "us-east-1".into());
-            let base_url = normalize_optional(raw_auth.base_url).unwrap_or_else(|| {
-                let suffix = if region.starts_with("cn-") {
-                    "amazonaws.com.cn"
-                } else {
-                    "amazonaws.com"
-                };
-                format!("https://bedrock-runtime.{region}.{suffix}")
-            });
-            Ok(ProviderAuthConfig::Api(
-                ProviderApiAuthConfig::BedrockSigv4 {
-                    base_url,
-                    region,
-                    profile: normalize_optional(raw_auth.profile),
-                    access_key_id,
-                    secret_access_key,
-                    session_token: normalize_optional(raw_auth.session_token),
-                },
-            ))
-        }
-    }
-}
-
-fn resolve_secret_source(raw: ProviderSecretSourceOverlay) -> ProviderSecretSourceConfig {
-    match raw {
-        ProviderSecretSourceOverlay::Inline(value) => {
-            ProviderSecretSourceConfig::Inline(value.trim().to_owned())
-        }
-        ProviderSecretSourceOverlay::Env(value) => {
-            ProviderSecretSourceConfig::Env(value.trim().to_owned())
-        }
-    }
-}
-
-fn resolve_gitlab_api_access(raw: ProviderGitlabApiAccessOverlay) -> ProviderGitlabApiAccessConfig {
-    match raw {
-        ProviderGitlabApiAccessOverlay::Managed => ProviderGitlabApiAccessConfig::Managed,
-        ProviderGitlabApiAccessOverlay::ApiKey { source } => {
-            ProviderGitlabApiAccessConfig::ApiKey {
-                source: resolve_secret_source(source),
-            }
-        }
-        ProviderGitlabApiAccessOverlay::Credential { credential } => {
-            ProviderGitlabApiAccessConfig::Credential {
-                credential: credential.for_issuer(CredentialIssuer::Gitlab),
-            }
-        }
-    }
-}
-
-fn resolve_credential_auth(
-    provider_id: &str,
-    raw_auth: ProviderAuthOverlay,
-    issuer: CredentialIssuer,
-) -> Result<ProviderAuthConfig, ConfigError> {
-    if issuer == CredentialIssuer::OpenaiChatgpt
-        && raw_auth
-            .credential
-            .as_ref()
-            .and_then(agena_provider::AuthData::issuer)
-            .is_some_and(|actual| actual != issuer)
-    {
-        return Err(ConfigError::InvalidProviderConfig {
-            provider_id: provider_id.to_owned(),
-            message: "inline credential issuer does not match `openai_chatgpt` auth".to_owned(),
-        });
-    }
-    let credential = raw_auth
-        .credential
-        .clone()
-        .map(|credential| credential.for_issuer(issuer));
-    let base_url = normalize_optional(raw_auth.base_url.clone());
-    let api_key = raw_auth.api_key.as_ref().and_then(|value| {
-        resolve_secret_source(value.clone())
-            .inline()
-            .map(ToOwned::to_owned)
-    });
-    let api_key_env = raw_auth.api_key.as_ref().and_then(|value| {
-        resolve_secret_source(value.clone())
-            .env()
-            .map(ToOwned::to_owned)
-    });
-    let service_key_env = normalize_optional(raw_auth.service_key_env.clone());
-    let instance_url = normalize_optional(raw_auth.instance_url.clone());
-    let ai_gateway_url = normalize_optional(raw_auth.ai_gateway_url.clone());
-
-    if issuer.uses_http_endpoint() {
-        if api_key.is_some() || api_key_env.is_some() {
-            return Err(ConfigError::InvalidProviderConfig {
-                provider_id: provider_id.to_owned(),
-                message: format!(
-                    "credential issuer `{}` does not accept `api_key`; use auth mode `api` for direct tokens",
-                    issuer_label(issuer)
-                ),
-            });
-        }
-        if credential.is_some() {
-            return Err(ConfigError::InvalidProviderConfig {
-                provider_id: provider_id.to_owned(),
-                message: format!(
-                    "credential issuer `{}` does not accept inline `credential` data",
-                    issuer_label(issuer)
-                ),
-            });
-        }
-        let base_url = required_string(provider_id, "base_url", raw_auth.base_url)?;
-        let protocol_paths =
-            resolve_protocol_paths(provider_id, raw_auth.protocol_paths, "protocol_paths")?;
-        return Ok(ProviderAuthConfig::Credential(match issuer {
-            CredentialIssuer::GoogleAdc => {
-                if service_key_env.is_some() {
-                    return Err(ConfigError::InvalidProviderConfig {
-                        provider_id: provider_id.to_owned(),
-                        message: format!(
-                            "credential issuer `{}` does not accept `service_key_env`",
-                            issuer_label(issuer)
-                        ),
-                    });
-                }
-                ProviderCredentialAuthConfig::GoogleAdc {
-                    config: ProviderHttpCredentialAuthConfig {
-                        base_url,
-                        protocol_paths,
-                    },
-                }
-            }
-            CredentialIssuer::SapAiCore => ProviderCredentialAuthConfig::SapAiCore {
-                config: ProviderSapAiCoreCredentialAuthConfig {
-                    base_url,
-                    protocol_paths,
-                    service_key_env: service_key_env
-                        .unwrap_or_else(|| DEFAULT_SAP_AI_CORE_SERVICE_KEY_ENV.to_owned()),
-                },
-            },
-            _ => {
-                if service_key_env.is_some() {
-                    return Err(ConfigError::InvalidProviderConfig {
-                        provider_id: provider_id.to_owned(),
-                        message: format!(
-                            "credential issuer `{}` does not accept `service_key_env`",
-                            issuer_label(issuer)
-                        ),
-                    });
-                }
-                return Err(ConfigError::InvalidProviderConfig {
-                    provider_id: provider_id.to_owned(),
-                    message: format!(
-                        "credential issuer `{}` does not support endpoint auth",
-                        issuer_label(issuer)
-                    ),
-                });
-            }
-        }));
-    }
-
-    if issuer == CredentialIssuer::Gitlab {
-        if base_url.is_some()
-            || raw_auth.protocol_paths.is_some()
-            || api_key.is_some()
-            || api_key_env.is_some()
-            || raw_auth.access.is_some()
-            || service_key_env.is_some()
-        {
-            return Err(ConfigError::InvalidProviderConfig {
-                provider_id: provider_id.to_owned(),
-                message:
-                    "credential issuer `gitlab` does not accept `base_url`, `protocol_paths`, `api_key`, `access`, or `service_key_env`"
-                        .to_owned(),
-            });
-        }
-
-        return Ok(ProviderAuthConfig::Credential(
-            ProviderCredentialAuthConfig::Gitlab {
-                config: ProviderGitlabCredentialAuthConfig {
-                    credential,
-                    instance_url,
-                    ai_gateway_url,
-                    ai_gateway_headers: raw_auth.ai_gateway_headers,
-                    feature_flags: raw_auth.feature_flags,
-                },
-            },
-        ));
-    }
-
-    if base_url.is_some()
-        || raw_auth.protocol_paths.is_some()
-        || api_key.is_some()
-        || api_key_env.is_some()
-        || raw_auth.access.is_some()
-        || instance_url.is_some()
-        || ai_gateway_url.is_some()
-        || !raw_auth.ai_gateway_headers.is_empty()
-        || !raw_auth.feature_flags.is_empty()
-        || service_key_env.is_some()
-    {
-        return Err(ConfigError::InvalidProviderConfig {
-            provider_id: provider_id.to_owned(),
-            message:
-                "auth mode `credential` does not accept `base_url`, `protocol_paths`, `api_key`, `access`, `instance_url`, `ai_gateway_url`, `ai_gateway_headers`, `feature_flags`, or `service_key_env` for this issuer"
-                    .to_owned(),
-        });
-    }
-
-    Ok(ProviderAuthConfig::Credential(match issuer {
-        CredentialIssuer::OpenaiChatgpt => ProviderCredentialAuthConfig::OpenaiChatgpt {
-            config: ProviderInlineCredentialAuthConfig { credential },
+    overlay: ProviderEndpointOverlay,
+) -> Result<ProviderEndpointConfig, ConfigError> {
+    let paths = overlay.protocol_paths;
+    let has_explicit_paths =
+        paths.openai.is_some() || paths.anthropic.is_some() || paths.gemini.is_some();
+    let base_url = overlay
+        .base_url
+        .as_deref()
+        .map(|value| {
+            normalize_base_url(provider_id, "endpoint.base_url", value, !has_explicit_paths)
+        })
+        .transpose()?;
+    let defaults = ProviderProtocolPathsConfig::default();
+    let protocol_paths = normalize_protocol_paths(
+        provider_id,
+        "endpoint.protocol_paths",
+        ProviderProtocolPathsConfig {
+            openai: paths.openai.unwrap_or(defaults.openai),
+            anthropic: paths.anthropic.unwrap_or(defaults.anthropic),
+            gemini: paths.gemini.unwrap_or(defaults.gemini),
         },
-        CredentialIssuer::GithubCopilot => ProviderCredentialAuthConfig::GithubCopilot {
-            config: ProviderInlineCredentialAuthConfig { credential },
-        },
-        CredentialIssuer::Gitlab | CredentialIssuer::GoogleAdc | CredentialIssuer::SapAiCore => {
-            return Err(ConfigError::InvalidProviderConfig {
-                provider_id: provider_id.to_owned(),
-                message: format!(
-                    "credential issuer `{}` requires issuer-specific auth fields",
-                    issuer_label(issuer)
-                ),
-            });
-        }
-    }))
-}
-
-fn resolve_protocol_paths(
-    provider_id: &str,
-    raw: Option<ProviderProtocolPathsOverlay>,
-    field: &str,
-) -> Result<ProviderProtocolPathsConfig, ConfigError> {
-    let raw = raw.unwrap_or_default();
-    Ok(ProviderProtocolPathsConfig {
-        openai: normalize_protocol_path(
-            provider_id,
-            format!("{field}.openai").as_str(),
-            raw.openai.unwrap_or_else(|| "/v1".to_owned()),
-        )?,
-        anthropic: normalize_protocol_path(
-            provider_id,
-            format!("{field}.anthropic").as_str(),
-            raw.anthropic.unwrap_or_else(|| "/v1".to_owned()),
-        )?,
-        gemini: normalize_protocol_path(
-            provider_id,
-            format!("{field}.gemini").as_str(),
-            raw.gemini.unwrap_or_else(|| "/v1beta".to_owned()),
-        )?,
+    )?;
+    Ok(ProviderEndpointConfig {
+        base_url,
+        protocol_paths,
     })
 }
 
-fn normalize_protocol_path(
+fn parse_http_url(provider_id: &str, field: &str, value: &str) -> Result<Url, ConfigError> {
+    let value = value.trim();
+    let authority = value.split_once("://").map(|(scheme, rest)| {
+        (
+            scheme,
+            rest.split(['/', '?', '#']).next().unwrap_or_default(),
+        )
+    });
+    let url = Url::parse(value).ok().filter(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.has_host()
+            && authority.is_some_and(|(scheme, authority)| {
+                scheme.eq_ignore_ascii_case(url.scheme())
+                    && !authority.is_empty()
+                    && !authority.contains('@')
+            })
+            && !value.contains('\\')
+            && !value
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control())
+    });
+    url.ok_or_else(|| {
+        invalid_provider(
+            provider_id,
+            format!("{field} must be an absolute HTTP or HTTPS URL without user info"),
+        )
+    })
+}
+
+fn normalize_base_url(
     provider_id: &str,
     field: &str,
-    value: String,
+    value: &str,
+    strip_default_path: bool,
 ) -> Result<String, ConfigError> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() || trimmed == "/" {
-        return Ok(String::new());
-    }
-    if trimmed.contains("://") || trimmed.contains('?') || trimmed.contains('#') {
-        return Err(ConfigError::InvalidProviderConfig {
-            provider_id: provider_id.to_owned(),
-            message: format!("provider auth {field} must be a relative path, got `{trimmed}`"),
-        });
-    }
-    Ok(format!("/{}", trimmed.trim_matches('/')))
+    let url = parse_http_url(provider_id, field, value)?;
+    let path = url.path().trim_end_matches('/');
+    let path = if strip_default_path && matches!(path, "/v1" | "/v1beta") {
+        ""
+    } else {
+        path
+    };
+    Ok(format!(
+        "{}{path}{}",
+        &url[..Position::BeforePath],
+        &url[Position::AfterPath..]
+    ))
 }
 
-fn infer_provider_auth_mode(
-    raw_auth: &ProviderAuthOverlay,
-    adapters: &[&ResolvedProviderAdapterConfig],
-) -> ProviderAuthMode {
-    if raw_auth.credential.is_some() || raw_auth.issuer.is_some() {
-        return ProviderAuthMode::Credential;
-    }
-    if adapters
-        .iter()
-        .all(|adapter| matches!(adapter.definition, ProviderAdapterDefinition::Ollama(_)))
-    {
-        return ProviderAuthMode::None;
-    }
-    ProviderAuthMode::Api
-}
-
-fn validate_provider_auth<'a>(
+fn normalize_protocol_paths(
     provider_id: &str,
-    auth: &ProviderAuthConfig,
-    adapters: impl IntoIterator<Item = &'a ResolvedProviderAdapterConfig>,
-) -> Result<(), ConfigError> {
-    for adapter in adapters {
-        match (auth, &adapter.definition) {
-            (ProviderAuthConfig::None, ProviderAdapterDefinition::Ollama(_)) => {}
-            (ProviderAuthConfig::None, _) => {
-                return Err(ConfigError::InvalidProviderConfig {
-                    provider_id: provider_id.to_owned(),
-                    message: "auth mode `none` only supports `ollama` adapters".to_owned(),
-                });
-            }
-            (ProviderAuthConfig::Api(_), ProviderAdapterDefinition::Ollama(_)) => {
-                return Err(ConfigError::InvalidProviderConfig {
-                    provider_id: provider_id.to_owned(),
-                    message: "api auth is not supported by `ollama` adapters".to_owned(),
-                });
-            }
-            (ProviderAuthConfig::Api(_), ProviderAdapterDefinition::OpenAiResponses(config))
-                if matches!(
-                    config.options.backend,
-                    OpenAiResponsesBackendConfig::ChatgptCodex
-                ) =>
-            {
-                return Err(ConfigError::InvalidProviderConfig {
-                    provider_id: provider_id.to_owned(),
-                    message: "openai backend `chatgpt_codex` only supports credential auth"
-                        .to_owned(),
-                });
-            }
-            (ProviderAuthConfig::Api(api), definition) => {
-                if matches!(api, ProviderApiAuthConfig::BedrockSigv4 { .. }) {
-                    if !matches!(definition, ProviderAdapterDefinition::AmazonBedrock(_)) {
-                        return Err(ConfigError::InvalidProviderConfig {
-                            provider_id: provider_id.to_owned(),
-                            message: "api subtype `bedrock_sigv4` only supports `amazon_bedrock` adapters".to_owned(),
-                        });
-                    }
-                    continue;
-                }
-                if matches!(api, ProviderApiAuthConfig::Gitlab { .. }) {
-                    match definition {
-                        ProviderAdapterDefinition::OpenAiResponses(config)
-                            if matches!(
-                                config.options.backend,
-                                OpenAiResponsesBackendConfig::Api
-                            ) => {}
-                        ProviderAdapterDefinition::OpenAiChatCompletions(_) => {}
-                        ProviderAdapterDefinition::Anthropic(_)
-                        | ProviderAdapterDefinition::Gitlab(_) => {}
-                        ProviderAdapterDefinition::OpenAiResponses(_) => {
-                            return Err(ConfigError::InvalidProviderConfig {
-                                provider_id: provider_id.to_owned(),
-                                message: "api subtype `gitlab` only supports `openai_responses` with backend `api`".to_owned(),
-                            });
-                        }
-                        _ => {
-                            return Err(ConfigError::InvalidProviderConfig {
-                                provider_id: provider_id.to_owned(),
-                                message: "api subtype `gitlab` only supports OpenAI Responses, OpenAI Chat Completions, Anthropic, or GitLab adapters".to_owned(),
-                            });
-                        }
-                    }
-                    continue;
-                }
-                if matches!(api, ProviderApiAuthConfig::ClineApi { .. }) {
-                    match definition {
-                        ProviderAdapterDefinition::OpenAiChatCompletions(_) => {}
-                        _ => {
-                            return Err(ConfigError::InvalidProviderConfig {
-                                provider_id: provider_id.to_owned(),
-                                message: "api subtype `cline_api` only supports the `openai_chat_completions` adapter".to_owned(),
-                            });
-                        }
-                    }
-                    continue;
-                }
-                if api_auth_requires_base_url(definition) && api.custom_base_url().is_none() {
-                    let adapter_label = match definition {
-                        ProviderAdapterDefinition::OpenAiResponses(_) => "openai_responses",
-                        ProviderAdapterDefinition::OpenAiChatCompletions(_) => {
-                            "openai_chat_completions"
-                        }
-                        ProviderAdapterDefinition::Anthropic(_) => "anthropic",
-                        ProviderAdapterDefinition::Gemini(_) => "gemini",
-                        ProviderAdapterDefinition::GeminiInteractions(_) => "gemini_interactions",
-                        ProviderAdapterDefinition::Gitlab(_) => "gitlab",
-                        ProviderAdapterDefinition::Ollama(_) => "ollama",
-                        ProviderAdapterDefinition::AmazonBedrock(_) => "amazon_bedrock",
-                    };
-                    return Err(ConfigError::InvalidProviderConfig {
-                        provider_id: provider_id.to_owned(),
-                        message: format!(
-                            "api auth requires `base_url` for `{adapter_label}` adapters"
-                        ),
-                    });
-                }
-            }
-            (
-                ProviderAuthConfig::Credential(config),
-                ProviderAdapterDefinition::OpenAiResponses(options),
-            ) => match (config.issuer(), options.options.backend) {
-                (CredentialIssuer::OpenaiChatgpt, OpenAiResponsesBackendConfig::ChatgptCodex) => {}
-                (CredentialIssuer::GithubCopilot, OpenAiResponsesBackendConfig::Api) => {}
-                (CredentialIssuer::Gitlab, OpenAiResponsesBackendConfig::Api) => {}
-                _ => {
-                    return Err(ConfigError::InvalidProviderConfig {
-                        provider_id: provider_id.to_owned(),
-                        message: "credential issuer does not match `openai_responses` adapter requirements"
-                            .to_owned(),
-                    });
-                }
-            },
-            (
-                ProviderAuthConfig::Credential(config),
-                ProviderAdapterDefinition::OpenAiChatCompletions(options),
-            ) => match config.issuer() {
-                CredentialIssuer::GithubCopilot | CredentialIssuer::Gitlab => {}
-                CredentialIssuer::GoogleAdc
-                    if matches!(
-                        options.options.capability_family,
-                        Some(ProviderCapabilityFamilyConfig::Gemini)
-                    ) => {}
-                CredentialIssuer::SapAiCore => {}
-                _ => {
-                    return Err(ConfigError::InvalidProviderConfig {
-                        provider_id: provider_id.to_owned(),
-                        message: "credential issuer does not match `openai_chat_completions` adapter requirements".to_owned(),
-                    });
-                }
-            },
-            (ProviderAuthConfig::Credential(config), ProviderAdapterDefinition::Anthropic(_)) => {
-                if !matches!(
-                    config.issuer(),
-                    CredentialIssuer::GithubCopilot | CredentialIssuer::Gitlab
-                ) {
-                    return Err(ConfigError::InvalidProviderConfig {
-                        provider_id: provider_id.to_owned(),
-                        message: "credential issuer does not match `anthropic` adapter requirements; use `api` auth with a Claude Console API key for first-party Anthropic access"
-                            .to_owned(),
-                    });
-                }
-            }
-            (ProviderAuthConfig::Credential(config), ProviderAdapterDefinition::Gemini(_))
-                if config.issuer() == CredentialIssuer::GithubCopilot =>
-            {
-                return Err(ConfigError::InvalidProviderConfig {
-                    provider_id: provider_id.to_owned(),
-                    message: "github_copilot credential does not support `gemini` adapter; use an OpenAI protocol adapter for Copilot Gemini models"
-                        .to_owned(),
-                });
-            }
-            (ProviderAuthConfig::Credential(config), ProviderAdapterDefinition::Gitlab(_))
-                if config.issuer() == CredentialIssuer::Gitlab => {}
-            (ProviderAuthConfig::Credential(config), _)
-                if config.issuer() == CredentialIssuer::GoogleAdc =>
-            {
-                return Err(ConfigError::InvalidProviderConfig {
-                    provider_id: provider_id.to_owned(),
-                    message:
-                        "credential issuer `google_adc` only supports Vertex-style `openai_chat_completions` adapters"
-                            .to_owned(),
-                });
-            }
-            (ProviderAuthConfig::Credential(config), _)
-                if config.issuer() == CredentialIssuer::SapAiCore =>
-            {
-                return Err(ConfigError::InvalidProviderConfig {
-                    provider_id: provider_id.to_owned(),
-                    message: "credential issuer `sap_ai_core` only supports `openai_chat_completions` adapters"
-                        .to_owned(),
-                });
-            }
-            (ProviderAuthConfig::Credential(_), _) => {
-                return Err(ConfigError::InvalidProviderConfig {
-                    provider_id: provider_id.to_owned(),
-                    message: "credential auth is not supported by this adapter".to_owned(),
-                });
-            }
+    field: &str,
+    paths: ProviderProtocolPathsConfig,
+) -> Result<ProviderProtocolPathsConfig, ConfigError> {
+    let normalize_path = |protocol: &str, value: &str| {
+        let value = value.trim();
+        if value.starts_with("//")
+            || value.contains("://")
+            || value.contains(['?', '#', '\\'])
+            || value
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control())
+        {
+            return Err(invalid_provider(
+                provider_id,
+                format!("{field}.{protocol} must be a relative URL path"),
+            ));
         }
-    }
+        let path = value.trim_matches('/');
+        Ok(if path.is_empty() {
+            String::new()
+        } else {
+            format!("/{path}")
+        })
+    };
+    Ok(ProviderProtocolPathsConfig {
+        openai: normalize_path("openai", &paths.openai)?,
+        anthropic: normalize_path("anthropic", &paths.anthropic)?,
+        gemini: normalize_path("gemini", &paths.gemini)?,
+    })
+}
 
+fn normalize_dialect(
+    provider_id: &str,
+    mut dialect: AdapterDialectPatch,
+) -> Result<AdapterDialectPatch, ConfigError> {
+    if let Some(url) = &mut dialect.default_base_url {
+        *url = normalize_base_url(provider_id, "dialect.default_base_url", url, false)?;
+    }
+    if let Some(url) = &mut dialect.default_models_url {
+        *url = parse_http_url(provider_id, "dialect.default_models_url", url)?.into();
+    }
+    if let Some(paths) = dialect.default_protocol_paths.take() {
+        dialect.default_protocol_paths = Some(normalize_protocol_paths(
+            provider_id,
+            "dialect.default_protocol_paths",
+            paths,
+        )?);
+    }
+    let rules = &dialect.request_rules;
+    validate_header_map(
+        provider_id,
+        "dialect.request_rules.static_headers",
+        &rules.static_headers,
+    )?;
+    for (field, name) in [
+        ("initiator_header", &rules.initiator_header),
+        ("vision_header", &rules.vision_header),
+        ("session_id_header", &rules.session_id_header),
+        ("thread_id_header", &rules.thread_id_header),
+    ] {
+        validate_header_name(
+            provider_id,
+            &format!("dialect.request_rules.{field}"),
+            name.as_deref(),
+        )?;
+    }
+    Ok(dialect)
+}
+
+fn validate_header_name(
+    provider_id: &str,
+    field: &str,
+    name: Option<&str>,
+) -> Result<(), ConfigError> {
+    if name.is_some_and(|name| HeaderName::from_bytes(name.as_bytes()).is_err()) {
+        return Err(invalid_provider(
+            provider_id,
+            format!("{field} must be a valid HTTP header name"),
+        ));
+    }
     Ok(())
 }
 
-fn api_auth_requires_base_url(definition: &ProviderAdapterDefinition) -> bool {
-    matches!(
-        definition,
-        ProviderAdapterDefinition::OpenAiResponses(_)
-            | ProviderAdapterDefinition::OpenAiChatCompletions(_)
-            | ProviderAdapterDefinition::Anthropic(_)
-            | ProviderAdapterDefinition::Gemini(_)
-            | ProviderAdapterDefinition::GeminiInteractions(_)
-    )
+fn validate_header_map(
+    provider_id: &str,
+    field: &str,
+    headers: &BTreeMap<String, String>,
+) -> Result<(), ConfigError> {
+    if headers.iter().any(|(name, value)| {
+        HeaderName::from_bytes(name.as_bytes()).is_err() || HeaderValue::from_str(value).is_err()
+    }) {
+        return Err(invalid_provider(
+            provider_id,
+            format!("{field} must contain valid HTTP header names and values"),
+        ));
+    }
+    Ok(())
 }
 
-fn issuer_label(issuer: CredentialIssuer) -> &'static str {
-    match issuer {
-        CredentialIssuer::OpenaiChatgpt => "openai_chatgpt",
-        CredentialIssuer::GithubCopilot => "github_copilot",
-        CredentialIssuer::Gitlab => "gitlab",
-        CredentialIssuer::GoogleAdc => "google_adc",
-        CredentialIssuer::SapAiCore => "sap_ai_core",
+fn invalid_provider(provider_id: &str, message: impl Into<String>) -> ConfigError {
+    ConfigError::InvalidProviderConfig {
+        provider_id: provider_id.to_owned(),
+        message: message.into(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{RawConfig, resolved_config_json_value};
     use serde_json::{Value, json};
 
-    fn resolve_adapter(kind: &str, auth: &Value, options: Value) -> Result<Value, ConfigError> {
-        let provider: ProviderOverlay = serde_json::from_value(json!({
-            "auth": auth,
-            "adapters": { (kind): options }
-        }))
-        .unwrap();
-        let (_, resolved) = provider.resolve("test-provider".into())?;
-        Ok(serde_json::to_value(&resolved.adapters[kind].definition).unwrap())
+    fn resolve_provider(input: Value) -> Result<ResolvedProviderConfig, ConfigError> {
+        let provider: ProviderOverlay = serde_json::from_value(input).unwrap();
+        provider
+            .resolve("test-provider".into())
+            .map(|(_, provider)| provider)
     }
 
-    fn assert_invalid_field(result: Result<Value, ConfigError>, kind: &str, field: &str) {
+    fn resolve_adapter_definition(kind: &str, options: Value) -> Result<Value, ConfigError> {
+        let resolved = resolve_provider(json!({"adapters": {(kind): options}}))?;
+        let kind = kind.parse::<ProviderKind>().unwrap();
+        Ok(serde_json::to_value(&resolved.adapters[&kind].definition).unwrap())
+    }
+
+    fn assert_invalid_provider_field<T: std::fmt::Debug>(
+        result: Result<T, ConfigError>,
+        field: &str,
+    ) -> String {
         let ConfigError::InvalidProviderConfig {
             provider_id,
             message,
         } = result.unwrap_err()
         else {
-            panic!("expected an invalid-provider configuration error for {kind}.{field}");
+            panic!("expected an invalid-provider configuration error for {field}");
         };
         assert_eq!(provider_id, "test-provider");
+        assert!(message.contains(field), "{message}");
+        message
+    }
+
+    #[test]
+    fn project_overlay_replaces_auth_and_merges_endpoint_dialect_network_and_adapters() {
+        let mut global: RawConfig = serde_json::from_value(json!({"providers": {"relay": {
+            "endpoint": {
+                "base_url": " https://RELAY.example.test/api/ ",
+                "protocol_paths": {"openai": "/ai", "anthropic": "/messages"}
+            },
+            "auth": {
+                "method": "core.api_key", "credential_id": "cred_global",
+                "config": {"env_var": "RELAY_API_KEY"}
+            },
+            "dialect": {
+                "default_base_url": "https://fallback.example.test/",
+                "default_models_url": " https://fallback.example.test/models/ ",
+                "lock_base_url": true,
+                "request_rules": {"force_stream": true, "strip_fields": ["temperature"]}
+            },
+            "network": {"request_timeout_secs": 30},
+            "adapters": {"openai_chat_completions": {
+                "enabled": true, "models": {"org/model": {}}
+            }}
+        }}}))
+        .unwrap();
+        let overlay = |patch: Value| {
+            serde_json::from_value::<RawConfig>(json!({"providers": {"relay": patch}})).unwrap()
+        };
+
+        global.merge_project_from_with_keys(overlay(json!({"auth": {}})), Default::default());
+        let auth = &global.clone().resolve().unwrap().providers["relay"].auth;
+        assert_eq!(auth.method, AuthMethodId::core_api_key());
+        assert_eq!(auth.config_str("env_var"), Some("RELAY_API_KEY"));
+
+        global.merge_project_from_with_keys(
+            overlay(json!({
+                "endpoint": {"protocol_paths": {"anthropic": " /v2/messages/ "}},
+                "auth": {"method": "acme.corp_sso", "config": {"tenant": "workspace"}},
+                "dialect": {
+                    "lock_base_url": false,
+                    "request_rules": {"strip_fields": ["temperature", "top_p"]}
+                },
+                "network": {"connect_timeout_secs": 4},
+                "adapters": {"openai_chat_completions": {"user_agent": "relay/2"}}
+            })),
+            Default::default(),
+        );
+        let resolved = global.resolve().unwrap();
+        let provider = &resolved.providers["relay"];
+        assert_eq!(provider.auth.method.as_ref(), "acme.corp_sso");
+        assert_eq!(provider.auth.credential_id, None);
+        assert_eq!(
+            provider.auth.config,
+            BTreeMap::from([("tenant".into(), json!("workspace"))])
+        );
+        assert_eq!(
+            provider.endpoint.base_url.as_deref(),
+            Some("https://relay.example.test/api")
+        );
+        assert_eq!(provider.endpoint.protocol_paths.openai, "/ai");
+        assert_eq!(provider.endpoint.protocol_paths.anthropic, "/v2/messages");
+        assert_eq!(provider.endpoint.protocol_paths.gemini, "/v1beta");
+        assert_eq!(provider.network.request_timeout_secs, 30);
+        assert_eq!(provider.network.connect_timeout_secs, 4);
+        let dialect = provider.dialect.as_ref().unwrap();
+        assert_eq!(
+            dialect.default_base_url.as_deref(),
+            Some("https://fallback.example.test")
+        );
+        assert_eq!(
+            dialect.default_models_url.as_deref(),
+            Some("https://fallback.example.test/models/")
+        );
+        assert_eq!(dialect.lock_base_url, Some(false));
+        assert_eq!(dialect.request_rules.force_stream, Some(true));
+        assert_eq!(dialect.request_rules.strip_fields, ["temperature", "top_p"]);
+        assert!(provider.adapters[&ProviderKind::OpenAiChatCompletions].enabled);
         assert!(
-            message.contains(kind) && message.contains(field),
-            "{message}"
+            provider
+                .models
+                .contains_key(&("openai_chat_completions".into(), "org/model".into()))
+        );
+        let wire = resolved_config_json_value(&resolved).unwrap();
+        assert_eq!(
+            wire["providers"]["relay"]["adapters"]["openai_chat_completions"]["user_agent"],
+            "relay/2"
+        );
+        assert!(
+            wire["providers"]["relay"]["models"]["openai_chat_completions/org/model"].is_object()
         );
     }
 
     #[test]
-    fn bedrock_runtime_endpoint_defaults_to_the_signing_region() {
-        for (region, base_url, expected_region, expected_url) in [
+    fn auth_defaults_use_declared_adapters_and_phase_one_preserves_method_settings() {
+        let cases = [
+            (json!({"ollama": {}}), AuthMethodId::core_none()),
             (
-                None,
-                None,
-                "us-east-1",
-                "https://bedrock-runtime.us-east-1.amazonaws.com",
+                json!({"ollama": {}, "openai_responses": {}}),
+                AuthMethodId::core_api_key(),
             ),
             (
-                Some(" eu-west-3 "),
-                None,
-                "eu-west-3",
-                "https://bedrock-runtime.eu-west-3.amazonaws.com",
+                json!({"openai_responses": {"backend": "chatgpt_codex"}}),
+                AuthMethodId::core_api_key(),
             ),
-            (
-                Some("us-gov-west-1"),
-                Some(" "),
-                "us-gov-west-1",
-                "https://bedrock-runtime.us-gov-west-1.amazonaws.com",
-            ),
-            (
-                Some("cn-north-1"),
-                None,
-                "cn-north-1",
-                "https://bedrock-runtime.cn-north-1.amazonaws.com.cn",
-            ),
-            (
-                Some("us-west-2"),
-                Some(" https://gateway.example.test/v1 "),
-                "us-west-2",
-                "https://gateway.example.test/v1",
-            ),
-        ] {
-            let provider: ProviderOverlay = serde_json::from_value(json!({
-                "auth": {"mode": "api", "subtype": "bedrock_sigv4", "region": region, "base_url": base_url},
-                "adapters": {"amazon_bedrock": {"enabled": true}},
+        ];
+        for (adapters, method) in cases {
+            let resolved = resolve_provider(json!({"dialect": {}, "adapters": adapters})).unwrap();
+            assert_eq!(resolved.auth.method, method);
+            assert!(resolved.endpoint.base_url.is_none());
+            assert!(resolved.dialect.is_none());
+            let wire = serde_json::to_value(resolved).unwrap();
+            assert!(wire.get("dialect").is_none());
+            assert_eq!(wire["auth"], json!({"method": method}));
+        }
+        assert_invalid_provider_field(resolve_provider(json!({})), "at least one adapter");
+
+        let bedrock = resolve_provider(json!({
+            "auth": {"method": "builtin.aws_sigv4", "config": {"region": " eu-west-3 "}},
+            "adapters": {"amazon_bedrock": {"enabled": true}}
+        }))
+        .unwrap();
+        assert_eq!(bedrock.auth.method, AuthMethodId::builtin_aws_sigv4());
+        assert_eq!(bedrock.auth.config_str("region"), Some("eu-west-3"));
+        assert_eq!(bedrock.endpoint.base_url, None);
+
+        let plugin = resolve_provider(json!({
+            "auth": {"method": "acme.corp_sso", "credential_id": "cred_example"},
+            "adapters": {"openai_responses": {"backend": "chatgpt_codex"}}
+        }))
+        .unwrap();
+        assert_eq!(plugin.auth.method.as_ref(), "acme.corp_sso");
+        assert_eq!(plugin.auth.credential_id.unwrap().as_ref(), "cred_example");
+        assert_eq!(plugin.endpoint.base_url, None);
+    }
+
+    #[test]
+    fn endpoint_urls_and_protocol_paths_are_normalized_and_validated() {
+        let resolve = |endpoint| {
+            resolve_provider(json!({
+                "endpoint": endpoint,
+                "adapters": {"gemini": {"enabled": true}}
             }))
-            .unwrap();
-            let (_, resolved) = provider.resolve("bedrock".into()).unwrap();
-            let ProviderAuthConfig::Api(auth) = resolved.auth else {
-                panic!("expected Bedrock API auth");
-            };
-            let config = auth.bedrock_sigv4().unwrap();
-            assert_eq!(config.region, expected_region);
-            assert_eq!(config.base_url, expected_url);
+        };
+        let provider =
+            resolve(json!({"base_url": " https://RELAY.example.test/v1beta/ "})).unwrap();
+        assert_eq!(
+            provider.endpoint.base_url.as_deref(),
+            Some("https://relay.example.test")
+        );
+        assert_eq!(
+            provider.endpoint.protocol_paths,
+            ProviderProtocolPathsConfig::default()
+        );
+        let provider = resolve(json!({
+            "base_url": "https://relay.example.test/v1beta/",
+            "protocol_paths": {"gemini": "/"}
+        }))
+        .unwrap();
+        assert_eq!(
+            provider.endpoint.base_url.as_deref(),
+            Some("https://relay.example.test/v1beta")
+        );
+        assert_eq!(provider.endpoint.protocol_paths.gemini, "");
+
+        for url in [
+            " ",
+            "relay.example.test",
+            "ftp://relay.example.test",
+            "https:///relay.example.test",
+            "https://bad host.test",
+            "https://@relay.example.test",
+            "https://user:private-password@relay.example.test",
+            "https:user:private-password@relay.example.test?next=https://other.example.test",
+        ] {
+            let message = assert_invalid_provider_field(
+                resolve(json!({"base_url": url})),
+                "endpoint.base_url",
+            );
+            assert!(!message.contains("private-password"));
+        }
+        for path in [
+            "https://other.example.test/v1",
+            "//other.example.test/v1",
+            "/v1?query",
+            "/v1#fragment",
+        ] {
+            assert_invalid_provider_field(
+                resolve(json!({"protocol_paths": {"gemini": path}})),
+                "endpoint.protocol_paths.gemini",
+            );
         }
     }
 
     #[test]
+    fn rejects_invalid_headers_and_network_timeouts() {
+        for (options, field) in [
+            (json!({"auth_header": "invalid name"}), "auth_header"),
+            (
+                json!({"extra_headers": {"X-Test": "value\r\ninvalid"}}),
+                "extra_headers",
+            ),
+        ] {
+            let message = assert_invalid_provider_field(
+                resolve_adapter_definition("openai_responses", options),
+                field,
+            );
+            assert!(message.contains("openai_responses"));
+        }
+        assert_invalid_provider_field(
+            resolve_provider(json!({
+                "network": {"connect_timeout_secs": 0},
+                "adapters": {"ollama": {}}
+            })),
+            "network timeout",
+        );
+    }
+
+    #[test]
     fn user_agent_is_trimmed_and_rejects_invalid_header_bytes() {
-        let api =
-            json!({"mode": "api", "subtype": "custom", "base_url": "https://gateway.example.test"});
         for kind in [
             "openai_responses",
             "openai_chat_completions",
@@ -1124,14 +828,14 @@ mod tests {
             "gemini_interactions",
         ] {
             assert_eq!(
-                resolve_adapter(kind, &api, json!({"user_agent": " \tcustom/1.0\tteam "})).unwrap()
-                    ["user_agent"],
+                resolve_adapter_definition(kind, json!({"user_agent": " \tcustom/1.0\tteam "}))
+                    .unwrap()["user_agent"],
                 "custom/1.0\tteam",
                 "{kind}"
             );
         }
-        let kind = "gemini";
-        let resolve = |value: &str| resolve_adapter(kind, &api, json!({"user_agent": value}));
+        let resolve =
+            |value: &str| resolve_adapter_definition("gemini", json!({"user_agent": value}));
         assert!(resolve("\t ").unwrap().get("user_agent").is_none());
         for value in [
             "agent\r\nvalue",
@@ -1140,57 +844,24 @@ mod tests {
             "agent\u{7f}",
             "agént",
         ] {
-            assert_invalid_field(resolve(value), kind, "user_agent");
+            let message = assert_invalid_provider_field(resolve(value), "user_agent");
+            assert!(message.contains("gemini"));
         }
     }
 
     #[test]
-    fn non_http_adapters_validate_and_discard_legacy_user_agents() {
-        for (kind, auth) in [
-            ("ollama", json!({"mode": "none"})),
-            ("gitlab", json!({"mode": "api", "subtype": "custom"})),
-            (
-                "amazon_bedrock",
-                json!({"mode": "api", "subtype": "bedrock_sigv4", "region": "us-east-1"}),
-            ),
-        ] {
-            let resolve = |value: &str| resolve_adapter(kind, &auth, json!({"user_agent": value}));
+    fn non_http_adapters_validate_and_discard_user_agents() {
+        for kind in ["ollama", "gitlab", "amazon_bedrock"] {
+            let resolve =
+                |value: &str| resolve_adapter_definition(kind, json!({"user_agent": value}));
             for value in ["", "custom/1.0"] {
                 assert!(
                     resolve(value).unwrap().get("user_agent").is_none(),
                     "{kind} with {value:?}"
                 );
             }
-            assert_invalid_field(resolve("agent\r\nvalue"), kind, "user_agent");
+            let message = assert_invalid_provider_field(resolve("agent\r\nvalue"), "user_agent");
+            assert!(message.contains(kind));
         }
-    }
-
-    #[test]
-    fn chatgpt_accepts_legacy_inline_oauth_and_rejects_a_different_issuer() {
-        let kind = "openai_responses";
-        let mut auth = json!({
-            "mode": "credential",
-            "issuer": "openai_chatgpt",
-            "credential": {
-                "type": "oauth",
-                "access": "fixture-access",
-                "refresh": "fixture-refresh",
-                "expires_at_ms": 0
-            }
-        });
-        let options = json!({"backend": "chatgpt_codex"});
-        resolve_adapter(kind, &auth, options.clone()).unwrap();
-        auth["credential"]["issuer"] = json!("openai_chatgpt");
-        resolve_adapter(kind, &auth, options.clone()).unwrap();
-        auth["credential"]["issuer"] = json!("github_copilot");
-        let ConfigError::InvalidProviderConfig {
-            provider_id,
-            message,
-        } = resolve_adapter(kind, &auth, options).unwrap_err()
-        else {
-            panic!("expected a credential issuer validation error");
-        };
-        assert_eq!(provider_id, "test-provider");
-        assert!(message.contains("inline credential issuer") && message.contains("openai_chatgpt"));
     }
 }

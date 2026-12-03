@@ -119,13 +119,13 @@
   "plugins": {},
   "providers": {
     "anthropic": {
+      "endpoint": {
+        "base_url": "https://api.anthropic.com"
+      },
       "auth": {
-        "mode": "api",
-        "subtype": "custom",
-        "base_url": "https://api.anthropic.com",
-        "api_key": {
-          "kind": "env",
-          "value": "ANTHROPIC_API_KEY"
+        "method": "core.api_key",
+        "config": {
+          "env_var": "ANTHROPIC_API_KEY"
         }
       },
       "network": {

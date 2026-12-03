@@ -1,23 +1,19 @@
 //! Provider and model catalog queries for the application layer.
 
 use agena_api::{
-    queries::{
-        ListProviderAdapterModelsParams, ListSavedProviderAdapterModelsParams, ProviderSecretSource,
-    },
+    queries::ListSavedProviderAdapterModelsParams,
     resource::{
-        ProviderAdapterModelsResource, ProviderAdapterModelsResponse,
+        AwsProfileNamesResponse, ProviderAdapterModelsResource, ProviderAdapterModelsResponse,
         ProviderAdapterSummaryResource, ProviderModelCapabilitiesResource,
         ProviderModelMetadataResource, ProviderModelResource, ProviderModelSpeedModeResource,
-        ProviderModelThinkingModeResource, ProviderModelsResponse, ProviderSummaryResource,
+        ProviderModelThinkingModeResource, ProviderModelsResponse,
+        ProviderStudioDraftModelsRequest, ProviderSummaryResource,
     },
 };
 use agena_domain::{Model, ModelCapabilities, ProviderId};
-use agena_provider::{
-    DraftHttpProviderAdapterModelsRequest, DraftProviderAdapterModelsRequest,
-    ProviderAdapterModelsEntry, ProviderApiKeySource, ProviderCatalogError,
-    ProviderProtocolPaths as ProviderCatalogProtocolPaths,
-};
+use agena_provider::{ProviderAdapterModelsEntry, ProviderCatalogError};
 
+use crate::provider_studio::ProviderStudioSaveError;
 use crate::provider_studio::catalog::{
     catalog_lookup_candidates, catalog_model_for_route, catalog_model_to_catalog_definition,
 };
@@ -26,7 +22,7 @@ use crate::{Application, ApplicationError};
 /// Discover AWS profile names in the server process environment. Provider
 /// adapters consume credentials on the server, so clients must never inspect
 /// their own HOME for this catalog.
-pub fn list_aws_profile_names() -> Vec<String> {
+fn aws_profile_names() -> Vec<String> {
     let credentials_path = std::env::var("AWS_SHARED_CREDENTIALS_FILE")
         .ok()
         .map(std::path::PathBuf::from)
@@ -102,108 +98,209 @@ fn parse_aws_profile_names(text: &str, kind: AwsProfileFileKind) -> Vec<String> 
     names.into_iter().collect()
 }
 
-pub fn list_providers_response(state: &Application) -> Vec<ProviderSummaryResource> {
-    state
-        .provider_catalog()
-        .list_providers()
-        .into_iter()
-        .map(|provider| ProviderSummaryResource {
-            provider_id: provider.provider_id.to_string(),
-            adapters: provider
-                .adapters
+impl Application {
+    pub fn list_providers(&self) -> Vec<ProviderSummaryResource> {
+        let mut availability = self.provider_auth().provider_availability();
+        // The editor prefers the global layer. Summaries describe the effective
+        // provider, whose workspace layer may select a different auth method.
+        let configuration = self.runtime_configuration().runtime_configuration().ok();
+        let providers = configuration
+            .as_ref()
+            .and_then(|configuration| configuration.effective_config.get("providers"));
+        self.provider_catalog()
+            .list_providers()
+            .into_iter()
+            .map(|provider| {
+                let provider_id = provider.provider_id.to_string();
+                let auth_method = providers
+                    .and_then(|providers| providers.get(&provider_id))
+                    .and_then(|provider| provider.pointer("/auth/method"))
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|method| method.parse().ok());
+                ProviderSummaryResource {
+                    auth_method,
+                    availability: availability.remove(&provider_id).unwrap_or_default(),
+                    provider_id,
+                    adapters: provider
+                        .adapters
+                        .into_iter()
+                        .map(|adapter| ProviderAdapterSummaryResource {
+                            adapter_id: adapter.adapter_id,
+                            enabled: adapter.enabled,
+                            configured_model_count: adapter.configured_model_count,
+                        })
+                        .collect(),
+                }
+            })
+            .collect()
+    }
+
+    pub async fn list_aws_profile_names(
+        &self,
+    ) -> Result<AwsProfileNamesResponse, ApplicationError> {
+        let profiles = self.run_blocking(|_| aws_profile_names()).await?;
+        Ok(AwsProfileNamesResponse { profiles })
+    }
+
+    pub async fn list_provider_studio_draft_models(
+        &self,
+        req: ProviderStudioDraftModelsRequest,
+    ) -> Result<ProviderAdapterModelsResponse, ProviderStudioSaveError> {
+        let descriptor = self.provider_auth_method(&req.draft.auth.method);
+        let request = req
+            .draft
+            .build_listing_request(&req.adapter_ids, descriptor.as_ref())?;
+        let listing = self
+            .provider_catalog()
+            .list_provider_draft_models(request)
+            .await
+            .map_err(map_provider_catalog_error)?;
+        Ok(provider_adapter_models_response_with_pins(
+            self,
+            listing,
+            &Default::default(),
+        ))
+    }
+
+    pub async fn list_provider_models(
+        &self,
+        provider_id: String,
+    ) -> Result<ProviderModelsResponse, ApplicationError> {
+        let provider_id_value = ProviderId::new(provider_id.clone());
+        if !self
+            .provider_catalog()
+            .contains_provider(&provider_id_value)
+        {
+            return Err(ApplicationError::not_found_with_diagnostic(
+                "The provider was not found.",
+                format!("provider {provider_id} not found"),
+            ));
+        }
+
+        let catalog = self.provider_catalog();
+        let models = match catalog
+            .discover_models(&provider_id_value)
+            .await
+            .and_then(|discovery| {
+                if discovery.models.is_empty() && !discovery.complete {
+                    return Err(agena_provider::ProviderCatalogError::Operation(
+                        "Model discovery failed for the provider's adapters.".to_owned(),
+                    ));
+                }
+                Ok(discovery
+                    .models
+                    .into_iter()
+                    .map(|entry| entry.model)
+                    .collect::<Vec<_>>())
+            }) {
+            Ok(models) if !models.is_empty() => models,
+            Ok(_) => catalog
+                .configured_local_models(&provider_id_value)
+                .map_err(|error| ApplicationError::internal_error(&error))?,
+            Err(error) => {
+                let fallback = catalog
+                    .configured_local_models(&provider_id_value)
+                    .map_err(|fallback_error| ApplicationError::internal_error(&fallback_error))?;
+                if fallback.is_empty() {
+                    return Err(ApplicationError::internal_error(&error));
+                }
+                fallback
+            }
+        };
+        Ok(ProviderModelsResponse {
+            provider_id,
+            models: models
                 .into_iter()
-                .map(|adapter| ProviderAdapterSummaryResource {
-                    adapter_id: adapter.adapter_id,
-                    enabled: adapter.enabled,
-                    configured_model_count: adapter.configured_model_count,
-                })
+                .map(provider_model_resource_from_domain)
                 .collect(),
         })
-        .collect()
-}
-
-pub async fn list_provider_models_response(
-    state: &Application,
-    provider_id: String,
-) -> Result<ProviderModelsResponse, ApplicationError> {
-    let provider_id_value = ProviderId::new(provider_id.clone());
-    if !state
-        .provider_catalog()
-        .contains_provider(&provider_id_value)
-    {
-        return Err(ApplicationError::not_found_with_diagnostic(
-            "The provider was not found.",
-            format!("provider {provider_id} not found"),
-        ));
     }
 
-    let catalog = state.provider_catalog();
-    let models = match catalog
-        .discover_models(&provider_id_value)
-        .await
-        .and_then(|discovery| {
-            if discovery.models.is_empty() && !discovery.complete {
-                return Err(agena_provider::ProviderCatalogError::Operation(
-                    "Model discovery failed for the provider's adapters.".to_owned(),
-                ));
-            }
-            Ok(discovery
-                .models
-                .into_iter()
-                .map(|entry| entry.model)
-                .collect::<Vec<_>>())
-        }) {
-        Ok(models) if !models.is_empty() => models,
-        Ok(_) => catalog
-            .configured_local_models(&provider_id_value)
-            .map_err(|error| ApplicationError::internal_error(&error))?,
-        Err(error) => {
-            let fallback = catalog
-                .configured_local_models(&provider_id_value)
-                .map_err(|fallback_error| ApplicationError::internal_error(&fallback_error))?;
-            if fallback.is_empty() {
-                return Err(ApplicationError::internal_error(&error));
-            }
-            fallback
+    pub async fn list_saved_provider_adapter_models(
+        &self,
+        params: ListSavedProviderAdapterModelsParams,
+    ) -> Result<ProviderAdapterModelsResponse, ApplicationError> {
+        let provider_id = ProviderId::new(params.provider_id);
+        let listing = self
+            .provider_catalog()
+            .list_saved_adapter_models(&provider_id, params.adapter_ids)
+            .await
+            .map_err(map_provider_catalog_error)?;
+        Ok(provider_adapter_models_response_with_pins(
+            self,
+            listing,
+            &saved_catalog_routes(self, provider_id.as_ref()),
+        ))
+    }
+
+    /// Saved adapter models for Provider Studio, enriched from the model catalog.
+    pub fn list_configured_provider_adapter_models(
+        &self,
+        provider_id: &str,
+    ) -> ProviderAdapterModelsResponse {
+        let provider_id = provider_id.trim();
+        let Some(routing) = self
+            .provider_catalog()
+            .configured_routing(&ProviderId::new(provider_id))
+        else {
+            return ProviderAdapterModelsResponse {
+                provider_id: provider_id.to_owned(),
+                adapters: Vec::new(),
+            };
+        };
+        let lookup_ids = routing
+        .adapters
+        .iter()
+        .flat_map(|adapter| adapter.model_ids.iter())
+        .flat_map(|model_id| catalog_lookup_candidates(model_id))
+        // The entry a route names is not necessarily a candidate for its model
+        // id, so it has to be looked up explicitly too.
+        .chain(
+            routing
+                .adapters
+                .iter()
+                .flat_map(|adapter| adapter.models.values())
+                .filter_map(|definition| definition.catalog_model_id.clone()),
+        )
+        .collect::<Vec<_>>();
+        let catalog_entries = self.lookup_model_catalog_models(&lookup_ids);
+        let adapters = routing
+            .adapters
+            .into_iter()
+            .map(|adapter| {
+                let adapter_id = adapter.adapter_id.clone();
+                let mut models = adapter
+                    .model_ids
+                    .into_iter()
+                    .map(|model_id| {
+                        let mut model = agena_domain::Model::new(provider_id, model_id.as_str());
+                        model.adapter_id = Some(agena_domain::AdapterId::new(adapter_id.as_str()));
+                        let saved = adapter.models.get(model_id.as_str());
+                        let mut resource = provider_model_resource_from_domain(
+                            enrich_configured_model_from_catalog(model, saved, &catalog_entries),
+                        );
+                        // Report the route's stored match so the studio can show
+                        // it as the route's own choice after a reload.
+                        resource.pinned_catalog_model_id =
+                            saved.and_then(|definition| definition.catalog_model_id.clone());
+                        resource
+                    })
+                    .collect::<Vec<_>>();
+                sort_models_alphabetically(&mut models);
+                ProviderAdapterModelsResource {
+                    adapter_id: adapter_id.clone(),
+                    enabled: adapter.enabled,
+                    resolved_base_url: None,
+                    models,
+                    failure: None,
+                }
+            })
+            .collect();
+        ProviderAdapterModelsResponse {
+            provider_id: routing.provider_id.to_string(),
+            adapters,
         }
-    };
-    Ok(ProviderModelsResponse {
-        provider_id,
-        models: models
-            .into_iter()
-            .map(provider_model_resource_from_domain)
-            .collect(),
-    })
-}
-
-/// Return only models implied by saved server configuration. Thin clients use
-/// this for session/default-model choices so opening the TUI never performs
-/// provider network discovery and never offers an unconfigured model.
-pub fn list_configured_provider_models_response(
-    state: &Application,
-    provider_id: String,
-) -> Result<ProviderModelsResponse, ApplicationError> {
-    let provider_id_value = ProviderId::new(provider_id.clone());
-    if !state
-        .provider_catalog()
-        .contains_provider(&provider_id_value)
-    {
-        return Err(ApplicationError::not_found_with_diagnostic(
-            "The provider was not found.",
-            format!("provider {provider_id} not found"),
-        ));
     }
-    let models = state
-        .provider_catalog()
-        .configured_local_models(&provider_id_value)
-        .map_err(|error| ApplicationError::internal_error(&error))?;
-    Ok(ProviderModelsResponse {
-        provider_id,
-        models: models
-            .into_iter()
-            .map(provider_model_resource_from_domain)
-            .collect(),
-    })
 }
 
 pub fn provider_model_resource_from_domain(value: Model) -> ProviderModelResource {
@@ -319,50 +416,6 @@ fn provider_model_speed_mode_resource_from_domain(
     }
 }
 
-pub async fn list_provider_adapter_models_response(
-    state: &Application,
-    params: ListProviderAdapterModelsParams,
-) -> Result<ProviderAdapterModelsResponse, ApplicationError> {
-    let listing = state
-        .provider_catalog()
-        .list_draft_adapter_models(DraftProviderAdapterModelsRequest::Http(
-            DraftHttpProviderAdapterModelsRequest {
-                provider_id: params.provider_id,
-                base_url: params.base_url,
-                protocol_paths: ProviderCatalogProtocolPaths {
-                    openai: params.protocol_paths.openai,
-                    anthropic: params.protocol_paths.anthropic,
-                    gemini: params.protocol_paths.gemini,
-                },
-                api_key: params.api_key.map(|source| match source {
-                    ProviderSecretSource::Inline(value) => ProviderApiKeySource::Inline(value),
-                    ProviderSecretSource::Env(value) => ProviderApiKeySource::Environment(value),
-                }),
-                adapter_ids: params.adapter_ids,
-            },
-        ))
-        .await
-        .map_err(map_provider_catalog_error)?;
-    Ok(provider_adapter_models_response(state, listing))
-}
-
-pub async fn list_saved_provider_adapter_models_response(
-    state: &Application,
-    params: ListSavedProviderAdapterModelsParams,
-) -> Result<ProviderAdapterModelsResponse, ApplicationError> {
-    let provider_id = ProviderId::new(params.provider_id);
-    let listing = state
-        .provider_catalog()
-        .list_saved_adapter_models(&provider_id, params.adapter_ids)
-        .await
-        .map_err(map_provider_catalog_error)?;
-    Ok(provider_adapter_models_response_with_pins(
-        state,
-        listing,
-        &saved_catalog_routes(state, provider_id.as_ref()),
-    ))
-}
-
 /// Saved route definitions keyed by adapter and model id, for the routes that
 /// carry any configuration. A saved listing applies the same
 /// "route overrides the entry" merge a configured read uses, so a route's own
@@ -403,13 +456,6 @@ fn saved_catalog_routes(app: &Application, provider_id: &str) -> SavedCatalogRou
         .unwrap_or_default()
 }
 
-pub(crate) fn provider_adapter_models_response(
-    app: &Application,
-    adapter_models: agena_provider::ProviderAdapterModelsListing,
-) -> ProviderAdapterModelsResponse {
-    provider_adapter_models_response_with_pins(app, adapter_models, &Default::default())
-}
-
 fn provider_adapter_models_response_with_pins(
     app: &Application,
     adapter_models: agena_provider::ProviderAdapterModelsListing,
@@ -442,73 +488,6 @@ fn provider_adapter_models_response_with_pins(
             })
             .collect(),
     }
-}
-
-/// Configured (saved) adapter models for a provider, enriched from the model
-/// catalog. The Provider Studio opens and re-opens after save with this view,
-/// so its rows carry the same complete display data as a live listing rather
-/// than bare routes.
-pub fn configured_provider_adapter_models_response(
-    app: &Application,
-    provider_id: Option<&str>,
-) -> Vec<ProviderAdapterModelsResource> {
-    let Some(provider_id) = provider_id.map(str::trim).filter(|value| !value.is_empty()) else {
-        return Vec::new();
-    };
-    let Some(routing) = app
-        .provider_catalog()
-        .configured_routing(&ProviderId::new(provider_id))
-    else {
-        return Vec::new();
-    };
-    let lookup_ids = routing
-        .adapters
-        .iter()
-        .flat_map(|adapter| adapter.model_ids.iter())
-        .flat_map(|model_id| catalog_lookup_candidates(model_id))
-        // The entry a route names is not necessarily a candidate for its model
-        // id, so it has to be looked up explicitly too.
-        .chain(
-            routing
-                .adapters
-                .iter()
-                .flat_map(|adapter| adapter.models.values())
-                .filter_map(|definition| definition.catalog_model_id.clone()),
-        )
-        .collect::<Vec<_>>();
-    let catalog_entries = app.lookup_model_catalog_models(&lookup_ids);
-    routing
-        .adapters
-        .into_iter()
-        .map(|adapter| {
-            let adapter_id = adapter.adapter_id.clone();
-            let mut models = adapter
-                .model_ids
-                .into_iter()
-                .map(|model_id| {
-                    let mut model = agena_domain::Model::new(provider_id, model_id.as_str());
-                    model.adapter_id = Some(agena_domain::AdapterId::new(adapter_id.as_str()));
-                    let saved = adapter.models.get(model_id.as_str());
-                    let mut resource = provider_model_resource_from_domain(
-                        enrich_configured_model_from_catalog(model, saved, &catalog_entries),
-                    );
-                    // Report the route's stored match so the studio can show
-                    // it as the route's own choice after a reload.
-                    resource.pinned_catalog_model_id =
-                        saved.and_then(|definition| definition.catalog_model_id.clone());
-                    resource
-                })
-                .collect::<Vec<_>>();
-            sort_models_alphabetically(&mut models);
-            ProviderAdapterModelsResource {
-                adapter_id: adapter_id.clone(),
-                enabled: adapter.enabled,
-                resolved_base_url: None,
-                models,
-                failure: None,
-            }
-        })
-        .collect()
 }
 
 /// Enrich a saved route with the catalog entry it resolves to.

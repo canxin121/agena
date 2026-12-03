@@ -35,7 +35,9 @@ pub use agent_profiles::{
     validate_agent_profile_name,
 };
 pub use builtin_profiles::{DEFAULT_SUBAGENT_PROFILE, MAIN_AGENT_PROFILE, builtin_agent_profiles};
-pub use config::raw::{normalize_execution_settings_document, normalize_settings_document};
+pub use config::raw::{
+    ProviderKind, normalize_execution_settings_document, normalize_settings_document,
+};
 pub use config::{
     ConfigLoader, RawConfig, RawConfigFile, RawTracingConfig, RawUiConfig, apply_config_override,
     delete_layered_file_setting, list_file_settings, list_json_path, parse_settings_path,

@@ -9,6 +9,8 @@ use reqwest::{Method, RequestBuilder, StatusCode, Url, header::HeaderMap};
 use serde::de::DeserializeOwned;
 
 const DEFAULT_RESPONSE_LIMIT: usize = 4 * 1024 * 1024;
+const PROVIDER_AUTH_CREDENTIALS_PATH: &str = "/api/v1/provider-auth/credentials";
+const PROVIDER_AUTH_FLOWS_PATH: &str = "/api/v1/provider-auth/flows";
 
 #[derive(Clone)]
 pub struct TestHttpClient {
@@ -86,7 +88,10 @@ impl TestHttpClient {
             path.starts_with('/') && !path.starts_with("//") && !path.contains('\\'),
             "HTTP fixture paths must be absolute paths on the owned server"
         );
-        let url = self.base_url.join(path)?;
+        self.request_url(method, self.base_url.join(path)?)
+    }
+
+    fn request_url(&self, method: Method, url: Url) -> Result<RequestBuilder> {
         self.check_origin(&url)?;
         let mut request = self.client.request(method, url).timeout(self.timeout);
         if let Some(bearer) = self.bearer.as_ref() {
@@ -97,6 +102,111 @@ impl TestHttpClient {
 
     pub async fn get(&self, path: &str) -> Result<TestHttpResponse> {
         self.execute(self.request(Method::GET, path)?).await
+    }
+
+    pub async fn list_provider_auth_methods(&self) -> Result<TestHttpResponse> {
+        self.get("/api/v1/provider-auth/methods").await
+    }
+
+    pub async fn list_provider_auth_credentials(&self) -> Result<TestHttpResponse> {
+        self.get(PROVIDER_AUTH_CREDENTIALS_PATH).await
+    }
+
+    pub async fn get_provider_auth_credential(
+        &self,
+        credential_id: &str,
+    ) -> Result<TestHttpResponse> {
+        self.execute(self.provider_auth_request(
+            Method::GET,
+            PROVIDER_AUTH_CREDENTIALS_PATH,
+            credential_id,
+            None,
+        )?)
+        .await
+    }
+
+    pub async fn delete_provider_auth_credential(
+        &self,
+        credential_id: &str,
+    ) -> Result<TestHttpResponse> {
+        self.execute(self.provider_auth_request(
+            Method::DELETE,
+            PROVIDER_AUTH_CREDENTIALS_PATH,
+            credential_id,
+            None,
+        )?)
+        .await
+    }
+
+    pub async fn refresh_provider_auth_credential(
+        &self,
+        credential_id: &str,
+    ) -> Result<TestHttpResponse> {
+        self.execute(self.provider_auth_request(
+            Method::POST,
+            PROVIDER_AUTH_CREDENTIALS_PATH,
+            credential_id,
+            Some("refresh"),
+        )?)
+        .await
+    }
+
+    /// Starts a provider auth flow with a `ProviderAuthFlowStartRequest` or raw fixture JSON.
+    pub async fn start_provider_auth_flow(
+        &self,
+        request: &impl serde::Serialize,
+    ) -> Result<TestHttpResponse> {
+        self.send_json(Method::POST, "/api/v1/provider-auth/flows/start", request)
+            .await
+    }
+
+    /// Continues a provider auth flow using the `flow_id` returned by the server.
+    pub async fn continue_provider_auth_flow(
+        &self,
+        flow_id: &str,
+        request: &impl serde::Serialize,
+    ) -> Result<TestHttpResponse> {
+        let request = self
+            .provider_auth_request(
+                Method::POST,
+                PROVIDER_AUTH_FLOWS_PATH,
+                flow_id,
+                Some("continue"),
+            )?
+            .json(request);
+        self.execute(request).await
+    }
+
+    pub async fn cancel_provider_auth_flow(&self, flow_id: &str) -> Result<TestHttpResponse> {
+        self.execute(self.provider_auth_request(
+            Method::DELETE,
+            PROVIDER_AUTH_FLOWS_PATH,
+            flow_id,
+            None,
+        )?)
+        .await
+    }
+
+    fn provider_auth_request(
+        &self,
+        method: Method,
+        collection: &str,
+        id: &str,
+        action: Option<&str>,
+    ) -> Result<RequestBuilder> {
+        ensure!(
+            !matches!(id, "" | "." | ".."),
+            "invalid provider auth resource ID"
+        );
+        let mut url = self.base_url.join(collection)?;
+        {
+            let mut segments = url.path_segments_mut().expect("HTTP URL has path segments");
+            segments.push(id);
+            if let Some(action) = action {
+                segments.push(action);
+            }
+        }
+        self.request_url(method, url)
     }
 
     pub async fn send_json(
@@ -224,6 +334,34 @@ pub(crate) fn validate_server_url(value: &str) -> Result<Url> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn provider_auth_resource_ids_are_single_path_segments() -> Result<()> {
+        let client =
+            TestHttpClient::connect("http://127.0.0.1:1234", None, Duration::from_secs(2)).await?;
+        let request = client
+            .provider_auth_request(
+                Method::POST,
+                PROVIDER_AUTH_FLOWS_PATH,
+                "flow/1 ?#%",
+                Some("continue"),
+            )?
+            .build()?;
+        assert_eq!(
+            request.url().path(),
+            "/api/v1/provider-auth/flows/flow%2F1%20%3F%23%25/continue"
+        );
+        assert!(request.url().query().is_none());
+        assert!(request.url().fragment().is_none());
+        for id in ["", ".", ".."] {
+            assert!(
+                client
+                    .provider_auth_request(Method::DELETE, PROVIDER_AUTH_FLOWS_PATH, id, None)
+                    .is_err()
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn discovery_never_accepts_remote_or_ambiguous_endpoints() {

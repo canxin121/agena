@@ -1,5 +1,6 @@
 //! CLI argument schema, command definitions, and dispatch.
 
+use agena_api::resource::{AuthMethodId, ProviderAvailabilityStatus};
 use agena_domain::{Role, SessionCostSummary, SessionSummary, UsageStatsQuery};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -80,7 +81,7 @@ pub struct PluginArchitectureArgs {
 
 pub type AppError = CliError;
 
-use self::cli_auth_helpers::*;
+use self::cli_auth_helpers::{parse_auth_config, review_prompt};
 use self::cli_permissions::*;
 use self::cli_runtime_helpers::*;
 use self::cli_session_helpers::*;
@@ -1176,7 +1177,12 @@ pub struct McpReconnectArgs {
 #[derive(Debug, Clone, Subcommand)]
 /// Auth subcommands.
 pub enum AuthSubcommand {
+    /// List registered provider authentication methods and login flows.
+    Methods(AuthListArgs),
+    /// List credentials stored in the Vault.
     List(AuthListArgs),
+    /// Refresh a credential by credential ID or by its bound provider.
+    Refresh(AuthRefreshArgs),
 }
 
 #[derive(Debug, Clone, Subcommand)]
@@ -1800,37 +1806,70 @@ pub struct SessionTreeArgs {
     pub format: OutputFormat,
 }
 
-#[derive(Debug, Clone, Args)]
-/// Arguments for listing auth.
+#[derive(Debug, Clone, Default, Args)]
+/// Arguments for listing provider auth methods or credentials.
 pub struct AuthListArgs {
-    #[arg(long, default_value = "json")]
-    pub format: OutputFormat,
+    /// Print structured JSON output.
+    #[arg(long, conflicts_with = "format")]
+    pub json: bool,
+    /// Select the output format (json).
+    #[arg(long)]
+    pub format: Option<OutputFormat>,
+}
+
+#[derive(Debug, Clone, Args)]
+/// Arguments for refreshing a stored credential.
+pub struct AuthRefreshArgs {
+    pub credential_or_provider: String,
+    /// Print structured JSON output.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Clone, Args)]
 /// Arguments for provider login.
 pub struct LoginArgs {
-    pub provider_id: String,
-    #[arg(long)]
+    /// Saved provider ID, provider alias, or registered auth method ID.
+    pub provider_or_method: String,
+    /// Override the inferred authentication method.
+    #[arg(long, value_name = "AUTH_METHOD_ID")]
+    pub method: Option<AuthMethodId>,
+    /// Select a flow by ID. By default, use the method's first advertised flow.
+    #[arg(long, value_name = "FLOW_ID")]
+    pub flow: Option<String>,
+    /// Select a form flow and supply its API key or token.
+    #[arg(long, conflicts_with_all = ["browser", "device"])]
     pub api_key: Option<String>,
-    #[arg(long)]
+    /// Select a browser OAuth flow.
+    #[arg(long, conflicts_with_all = ["device", "flow"])]
     pub browser: bool,
-    #[arg(long)]
+    /// Select a device code OAuth flow.
+    #[arg(long, conflicts_with = "flow")]
     pub device: bool,
-    #[arg(long, default_value_t = 1455)]
+    /// Local port to request for a browser OAuth callback.
+    #[arg(long, default_value_t = 1455, value_parser = clap::value_parser!(u16).range(1..))]
     pub port: u16,
+    /// Time limit for browser callbacks and device code polling.
     #[arg(long, default_value_t = 600)]
     pub timeout_secs: u64,
-    #[arg(long, default_value = "https://gitlab.com")]
-    pub instance_url: String,
+    /// Instance URL for methods or flows that accept it.
+    #[arg(long)]
+    pub instance_url: Option<String>,
+    /// Enterprise domain for methods or flows that accept it.
     #[arg(long)]
     pub enterprise_domain: Option<String>,
+    /// Supply a non-secret auth setting or form field. May be repeated.
+    #[arg(long, value_name = "KEY=VALUE", value_parser = parse_auth_config)]
+    pub config: Vec<(String, String)>,
+    /// Print the resulting credential ID and summary as JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Clone, Args)]
 /// Arguments for provider logout.
 pub struct LogoutArgs {
-    pub provider_id: String,
+    pub provider_or_credential_id: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -2024,8 +2063,15 @@ pub struct ConfigResolveArgs {
 #[derive(Debug, Clone, Args)]
 /// Arguments for listing providers.
 pub struct ProviderListArgs {
-    #[arg(long, default_value = "json")]
-    pub format: OutputFormat,
+    #[arg(long, default_value_t = ProviderListFormat::Json, value_enum)]
+    pub format: ProviderListFormat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+/// Output format for the provider list.
+pub enum ProviderListFormat {
+    Json,
+    Text,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -2044,31 +2090,6 @@ pub struct ProviderCapabilitiesArgs {
     pub model: Option<String>,
     #[arg(long, default_value = "json")]
     pub format: OutputFormat,
-}
-
-#[derive(Debug, Serialize)]
-struct AuthListOutput {
-    credentials: Vec<AuthSummary>,
-}
-
-#[derive(Debug, Serialize)]
-struct AuthSummary {
-    provider_id: String,
-    kind: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    account_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    enterprise_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    username: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    display_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    email: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    issuer: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    expires_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2243,12 +2264,8 @@ struct ProviderListOutput {
 #[derive(Debug, Serialize)]
 struct ProviderSummary {
     provider_id: String,
-}
-
-#[derive(Debug, Serialize)]
-struct ProviderModelsOutput {
-    provider_id: String,
-    models: Vec<agena_api::resource::ProviderModelResource>,
+    auth_method: Option<AuthMethodId>,
+    availability: ProviderAvailabilityStatus,
 }
 
 #[derive(Debug, Serialize)]

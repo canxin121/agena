@@ -15,13 +15,13 @@ use agena_provider::OAuthAuthorizeStart;
 
 use agena_provider::OAuthTokenResponse;
 
-pub(super) const OPENAI_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
-pub(super) const OPENAI_ISSUER: &str = "https://auth.openai.com";
-pub(super) const COPILOT_CLIENT_ID: &str = "Ov23li8tweQw6odWQebz";
+pub const OPENAI_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+pub const OPENAI_ISSUER: &str = "https://auth.openai.com";
+pub const COPILOT_CLIENT_ID: &str = "Ov23li8tweQw6odWQebz";
 const OAUTH_HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_OAUTH_RESPONSE_BYTES: usize = 1024 * 1024;
 
-pub(super) type OAuthClient = BasicClient<
+pub type OAuthClient = BasicClient<
     EndpointSet,
     oauth2::EndpointNotSet,
     oauth2::EndpointNotSet,
@@ -31,7 +31,7 @@ pub(super) type OAuthClient = BasicClient<
 
 type OAuthProviderToken = StandardTokenResponse<oauth2::EmptyExtraTokenFields, BasicTokenType>;
 
-pub(super) fn normalize_domain(url_or_domain: &str) -> String {
+pub fn normalize_domain(url_or_domain: &str) -> String {
     url_or_domain
         .trim()
         .trim_start_matches("https://")
@@ -40,7 +40,7 @@ pub(super) fn normalize_domain(url_or_domain: &str) -> String {
         .to_owned()
 }
 
-pub(super) fn provider_http_client() -> Result<&'static reqwest::Client, ProviderError> {
+pub fn provider_http_client() -> Result<&'static reqwest::Client, ProviderError> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
@@ -59,7 +59,7 @@ pub(super) fn provider_http_client() -> Result<&'static reqwest::Client, Provide
         })
 }
 
-pub(super) async fn response_body_bounded(
+pub async fn response_body_bounded(
     mut response: reqwest::Response,
 ) -> Result<Vec<u8>, ProviderError> {
     let limit_error = || {
@@ -86,7 +86,7 @@ pub(super) async fn response_body_bounded(
     Ok(body)
 }
 
-pub(super) async fn response_json_bounded<T: serde::de::DeserializeOwned>(
+pub async fn response_json_bounded<T: serde::de::DeserializeOwned>(
     response: reqwest::Response,
 ) -> Result<T, ProviderError> {
     serde_json::from_slice(&response_body_bounded(response).await?)
@@ -151,7 +151,7 @@ fn oauth_exchange_error(
     }
 }
 
-pub(super) fn oauth_client(
+pub fn oauth_client(
     provider: &str,
     client_id: impl Into<String>,
     client_secret: Option<String>,
@@ -183,7 +183,7 @@ pub(super) fn oauth_client(
     }
 }
 
-pub(super) fn oauth_authorize_start(
+pub fn oauth_authorize_start(
     client: &OAuthClient,
     scopes: &[&str],
     extra_params: &[(&str, &str)],
@@ -208,7 +208,7 @@ pub(super) fn oauth_authorize_start(
     }
 }
 
-pub(super) async fn exchange_oauth_code(
+pub async fn exchange_oauth_code(
     client: OAuthClient,
     code: &str,
     pkce_verifier: &str,
@@ -229,7 +229,7 @@ pub(super) async fn exchange_oauth_code(
     Ok(oauth_token_response(token, None, account_id_from_access))
 }
 
-pub(super) async fn refresh_oauth_token(
+pub async fn refresh_oauth_token(
     client: OAuthClient,
     refresh_token: &str,
     http_client: &reqwest::Client,
@@ -252,10 +252,7 @@ pub(super) async fn refresh_oauth_token(
     ))
 }
 
-pub(super) fn parse_device_auth_interval(
-    raw: Option<serde_json::Value>,
-    default_seconds: u64,
-) -> u64 {
+pub fn parse_device_auth_interval(raw: Option<serde_json::Value>, default_seconds: u64) -> u64 {
     let Some(raw) = raw else {
         return default_seconds;
     };
@@ -274,7 +271,7 @@ pub(super) fn parse_device_auth_interval(
     default_seconds
 }
 
-pub(super) fn expires_at_ms_from_duration(expires_in: Option<Duration>) -> i64 {
+pub fn expires_at_ms_from_duration(expires_in: Option<Duration>) -> i64 {
     expires_in
         .map(|duration| duration.as_millis())
         .and_then(|millis| i64::try_from(millis).ok())
@@ -283,7 +280,7 @@ pub(super) fn expires_at_ms_from_duration(expires_in: Option<Duration>) -> i64 {
         .unwrap_or(0)
 }
 
-pub(super) fn expires_at_ms_from_seconds<T>(expires_in: Option<T>) -> i64
+pub fn expires_at_ms_from_seconds<T>(expires_in: Option<T>) -> i64
 where
     T: TryInto<i64>,
 {
@@ -298,7 +295,7 @@ where
         .unwrap_or(0)
 }
 
-pub(super) fn oauth_error_code(body: &str) -> Option<String> {
+pub fn oauth_error_code(body: &str) -> Option<String> {
     let body = body.trim();
     if body.is_empty() {
         return None;
@@ -352,7 +349,7 @@ pub(super) fn oauth_error_code(body: &str) -> Option<String> {
         })
 }
 
-pub(super) async fn ensure_http_success(
+pub async fn ensure_http_success(
     provider: &str,
     context: Option<&str>,
     response: reqwest::Response,
@@ -380,7 +377,7 @@ pub(super) async fn ensure_http_success(
     Err(error)
 }
 
-pub(super) fn oauth_http_client() -> Result<&'static reqwest::Client, ProviderError> {
+pub fn oauth_http_client() -> Result<&'static reqwest::Client, ProviderError> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
@@ -454,9 +451,79 @@ fn openai_fedramp_from_claims(json: &Value) -> Option<bool> {
         })
 }
 
+fn openai_user_info_from_claims(json: &Value) -> Option<agena_provider::OAuthUserInfo> {
+    let profile = json.get("https://api.openai.com/profile");
+    let email = json
+        .get("email")
+        .and_then(Value::as_str)
+        .or_else(|| profile.and_then(|p| p.get("email")).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let name = json
+        .get("name")
+        .and_then(Value::as_str)
+        .or_else(|| profile.and_then(|p| p.get("name")).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let preferred_username = json
+        .get("preferred_username")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            profile
+                .and_then(|p| p.get("preferred_username"))
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let sub = json
+        .get("sub")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let avatar_url = json
+        .get("picture")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            profile
+                .and_then(|p| p.get("picture"))
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let username = preferred_username
+        .or_else(|| email.clone())
+        .or_else(|| name.clone())
+        .or_else(|| sub.clone())?;
+    let id = sub.unwrap_or_else(|| username.clone());
+    Some(agena_provider::OAuthUserInfo {
+        id,
+        username,
+        name,
+        email,
+        avatar_url,
+    })
+}
+
+/// Extract OpenAI user metadata from ID-token or access-token JWT claims when present.
+pub fn openai_user_info(
+    id_token: Option<&str>,
+    access_token: &str,
+) -> Option<agena_provider::OAuthUserInfo> {
+    let id = id_token.and_then(decode_openai_jwt_payload);
+    let access = decode_openai_jwt_payload(access_token);
+    id.as_ref()
+        .and_then(openai_user_info_from_claims)
+        .or_else(|| access.as_ref().and_then(openai_user_info_from_claims))
+}
+
 /// Parse each token once; account id and FedRAMP claims independently prefer
 /// the id token and fall back to the access token, as the protocol requires.
-pub(super) fn openai_account_identity(
+pub fn openai_account_identity(
     id_token: Option<&str>,
     access_token: &str,
 ) -> (Option<String>, bool) {

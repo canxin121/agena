@@ -19,7 +19,10 @@ use tokio::sync::OnceCell;
 
 use crate::{
     ProviderError,
-    provider::{CompletionResponse, ModelRuntime, sse, utils, wire_message},
+    provider::{
+        CompletionResponse, ManagedCredential, ModelRuntime, authenticated, sse, utils,
+        wire_message,
+    },
 };
 
 const ADAPTER_KIND: &str = "ollama";
@@ -30,6 +33,10 @@ const SHOW_CONCURRENCY: usize = 4;
 pub struct OllamaAdapter {
     id: String,
     client: reqwest::Client,
+    credential: ManagedCredential,
+    extra_headers: BTreeMap<String, String>,
+    capability_family: CapabilityFamily,
+    models_url: Option<String>,
     base_url: String,
     default_model: ModelId,
     model_info: Arc<RwLock<HashMap<String, CachedModelInfo>>>,
@@ -37,20 +44,76 @@ pub struct OllamaAdapter {
 }
 
 impl OllamaAdapter {
-    pub fn new(
+    pub fn new_managed_with_options(
         id: impl Into<String>,
         client: reqwest::Client,
+        credential: ManagedCredential,
         base_url: impl Into<String>,
         default_model: impl Into<String>,
+        dialect: &agena_provider::AdapterDialectPatch,
     ) -> Self {
+        let mut extra_headers =
+            BTreeMap::from([("user-agent".to_owned(), AGENA_USER_AGENT.to_owned())]);
+        for (name, value) in &dialect.request_rules.static_headers {
+            extra_headers.insert(name.to_ascii_lowercase(), value.clone());
+        }
         Self {
             id: id.into(),
             client,
+            credential,
             base_url: utils::normalize_base_url(base_url.into().as_str()),
+            capability_family: dialect
+                .capability_family
+                .map_or(CapabilityFamily::OpenAiCompatible, Into::into),
+            models_url: dialect.default_models_url.clone(),
+            extra_headers,
             default_model: ModelId::new(default_model),
             model_info: Arc::default(),
             show_permits: Arc::new(tokio::sync::Semaphore::new(SHOW_CONCURRENCY)),
         }
+    }
+
+    async fn send(
+        &self,
+        operation: &str,
+        path: &str,
+        body: Option<&utils::PreparedJsonBody>,
+    ) -> Result<reqwest::Response, ProviderError> {
+        authenticated::send(
+            &self.id,
+            &self.credential,
+            authenticated::KeyPlacement::Header("authorization", Some("Bearer")),
+            &[],
+            |endpoint_override| {
+                let base = endpoint_override.unwrap_or(&self.base_url);
+                let endpoint = match self
+                    .models_url
+                    .as_ref()
+                    .filter(|_| endpoint_override.is_none() && path == "api/tags")
+                {
+                    Some(endpoint) => endpoint.clone(),
+                    None => utils::append_provider_url_path(base, path)?,
+                };
+                let mut headers = self.extra_headers.clone();
+                let (method, request) = if let Some(body) = body {
+                    headers.insert("content-type".into(), "application/json".into());
+                    ("POST", self.client.post(&endpoint).body(body.bytes()))
+                } else {
+                    ("GET", self.client.get(&endpoint))
+                };
+                utils::adapter_log_http_request_prepared(
+                    &self.id,
+                    ADAPTER_KIND,
+                    operation,
+                    method,
+                    &endpoint,
+                    &headers,
+                    body,
+                );
+                Ok(utils::apply_resolved_request_headers(request, &headers))
+            },
+        )
+        .await
     }
 
     fn to_chat_request<'a>(
@@ -123,25 +186,7 @@ impl OllamaAdapter {
             Ok((request.model, body))
         })
         .await?;
-        let endpoint = format!("{}/api/chat", self.base_url);
-        utils::adapter_log_http_request_prepared(
-            &self.id,
-            ADAPTER_KIND,
-            operation,
-            "POST",
-            &endpoint,
-            [(reqwest::header::CONTENT_TYPE.as_str(), "application/json")],
-            Some(&body),
-        );
-        let response = utils::send_request_builder(
-            &self.id,
-            self.client
-                .post(endpoint)
-                .header(reqwest::header::USER_AGENT, AGENA_USER_AGENT)
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(body.bytes()),
-        )
-        .await?;
+        let response = self.send(operation, "api/chat", Some(&body)).await?;
         Ok((model, response))
     }
 
@@ -153,25 +198,10 @@ impl OllamaAdapter {
             .acquire()
             .await
             .map_err(|error| ProviderError::Internal(error.to_string()))?;
-        let endpoint = format!("{}/api/show", self.base_url);
-        let body = serde_json::json!({ "model": model });
-        utils::adapter_log_http_request_json(
-            &self.id,
-            ADAPTER_KIND,
-            OPERATION,
-            "POST",
-            &endpoint,
-            [(reqwest::header::CONTENT_TYPE.as_str(), "application/json")],
-            Some(&body),
-        );
-        let response = utils::send_request_builder(
-            &self.id,
-            self.client
-                .post(endpoint)
-                .header(reqwest::header::USER_AGENT, AGENA_USER_AGENT)
-                .json(&body),
-        )
-        .await?;
+        let body =
+            utils::prepare_request_body(serde_json::json!({ "model": model }), BTreeMap::new())
+                .await?;
+        let response = self.send(OPERATION, "api/show", Some(&body)).await?;
         let show: ShowResponse =
             utils::parse_json_response_logged(&self.id, ADAPTER_KIND, OPERATION, response).await?;
         Ok(Arc::new(show.into_model_info()))
@@ -304,7 +334,7 @@ impl ModelRuntime for OllamaAdapter {
     }
 
     fn capability_family(&self) -> Option<CapabilityFamily> {
-        Some(CapabilityFamily::OpenAiCompatible)
+        Some(self.capability_family)
     }
 
     fn model_capabilities(&self, model: &ModelId) -> ModelCapabilities {
@@ -337,23 +367,17 @@ impl ModelRuntime for OllamaAdapter {
     }
 
     async fn list_models(&self) -> Result<Vec<Model>, ProviderError> {
-        let endpoint = format!("{}/api/tags", self.base_url);
-        utils::adapter_log_http_request_prepared(
-            &self.id,
+        if let Some(models) = crate::provider::authenticated::plugin_models(
+            &self.credential,
             ADAPTER_KIND,
-            "list_models",
-            "GET",
-            &endpoint,
-            std::iter::empty::<(&str, &str)>(),
-            None,
-        );
-        let response = utils::send_request_builder(
-            &self.id,
-            self.client
-                .get(endpoint)
-                .header(reqwest::header::USER_AGENT, AGENA_USER_AGENT),
+            &self.base_url,
+            "",
         )
-        .await?;
+        .await?
+        {
+            return Ok(models);
+        }
+        let response = self.send("list_models", "api/tags", None).await?;
         let payload: TagsResponse =
             utils::parse_json_response_logged(&self.id, ADAPTER_KIND, "list_models", response)
                 .await?;
@@ -1105,11 +1129,13 @@ mod tests {
     use serde_json::json;
 
     fn adapter() -> OllamaAdapter {
-        OllamaAdapter::new(
+        OllamaAdapter::new_managed_with_options(
             "ollama-test",
             reqwest::Client::new(),
+            crate::test_support::no_auth(),
             "http://localhost:11434",
             "example",
+            &Default::default(),
         )
     }
 

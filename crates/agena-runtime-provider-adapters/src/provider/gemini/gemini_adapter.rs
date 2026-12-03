@@ -1,15 +1,17 @@
 use std::collections::BTreeMap;
 
+use crate::provider::authenticated::{self, KeyPlacement};
 use agena_domain::{AGENA_USER_AGENT, AttachmentKind, AttachmentSource, ThinkingRequest};
 use agena_provider::{
-    CompletionFinishReason, GeminiContent, GeminiFileData, GeminiFunctionResponsePart,
-    GeminiGenerateRequest, GeminiGenerationConfig, GeminiInstruction, GeminiLiveClientContent,
-    GeminiLiveConversationRequest, GeminiLiveSetup, GeminiPart, GeminiSafetySetting,
-    GeminiThinkingConfig, GeminiUsageMetadata, ProviderErrorKind, ResponseFormat,
-    gemini_thinking_config,
+    AuthResolveReason, CompletionFinishReason, GeminiContent, GeminiFileData,
+    GeminiFunctionResponsePart, GeminiGenerateRequest, GeminiGenerationConfig, GeminiInstruction,
+    GeminiLiveClientContent, GeminiLiveConversationRequest, GeminiLiveSetup, GeminiPart,
+    GeminiSafetySetting, GeminiThinkingConfig, GeminiUsageMetadata, ProviderErrorKind,
+    ResponseFormat, gemini_thinking_config,
 };
+use agena_runtime_provider::ResolvedAuthMaterial;
 use futures_util::{SinkExt, StreamExt};
-use http::{HeaderValue, StatusCode};
+use http::StatusCode;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::{
@@ -68,6 +70,9 @@ impl GeminiAdapter {
             client,
             api_key,
             base_url: normalize_google_base_url(base_url.into()),
+            protocol_path: options.protocol_path,
+            capability_family: options.capability_family,
+            models_url: options.models_url,
             default_model,
             auth_mode,
             extra_headers,
@@ -85,14 +90,25 @@ impl GeminiAdapter {
         self
     }
 
-    pub(super) fn list_models_endpoint(&self) -> Result<String, ProviderError> {
-        utils::append_provider_url_path(&self.base_url, "models")
+    pub(super) fn list_models_endpoint(
+        &self,
+        endpoint_override: Option<&str>,
+    ) -> Result<String, ProviderError> {
+        if endpoint_override.is_none()
+            && let Some(endpoint) = &self.models_url
+        {
+            return Ok(endpoint.clone());
+        }
+        let base =
+            authenticated::routed_base(&self.base_url, &self.protocol_path, endpoint_override)?;
+        utils::append_provider_url_path(&base, "models")
     }
 
     pub(super) fn generate_endpoint(
         &self,
         model: &str,
         sse: bool,
+        endpoint_override: Option<&str>,
     ) -> Result<String, ProviderError> {
         let action = if sse {
             "streamGenerateContent"
@@ -100,8 +116,9 @@ impl GeminiAdapter {
             "generateContent"
         };
         let model = model.strip_prefix("models/").unwrap_or(model);
-        let endpoint =
-            utils::append_provider_url_path(&self.base_url, &format!("models/{model}:{action}"))?;
+        let base =
+            authenticated::routed_base(&self.base_url, &self.protocol_path, endpoint_override)?;
+        let endpoint = utils::append_provider_url_path(&base, &format!("models/{model}:{action}"))?;
         if !sse {
             return Ok(endpoint);
         }
@@ -284,13 +301,19 @@ impl GeminiAdapter {
         Ok(())
     }
 
-    fn realtime_ws_endpoint(&self) -> Result<Url, ProviderError> {
-        let mut endpoint = if let Some(ws_url) = self.realtime_ws_url.as_ref() {
+    fn realtime_ws_endpoint(&self, endpoint_override: Option<&str>) -> Result<Url, ProviderError> {
+        let mut endpoint = if let Some(ws_url) = self
+            .realtime_ws_url
+            .as_ref()
+            .filter(|_| endpoint_override.is_none())
+        {
             Url::parse(ws_url).map_err(|err| {
                 ProviderError::Config(format!("gemini realtime websocket url is invalid: {err}"))
             })?
         } else {
-            let mut url = Url::parse(self.base_url.as_str()).map_err(|err| {
+            let base =
+                authenticated::routed_base(&self.base_url, &self.protocol_path, endpoint_override)?;
+            let mut url = Url::parse(&base).map_err(|err| {
                 ProviderError::Config(format!("gemini base url is invalid: {err}"))
             })?;
             let (prefix, version) = url.path().trim_end_matches('/').rsplit_once('/')
@@ -331,53 +354,94 @@ impl GeminiAdapter {
         Ok(endpoint)
     }
 
-    fn realtime_handshake_request(
+    async fn realtime_handshake_request(
         &self,
-        mut endpoint: Url,
-        secret: &str,
-        headers: &http::HeaderMap,
-    ) -> Result<http::Request<()>, ProviderError> {
-        let first_party_key = matches!(
-            &self.auth_mode,
-            GeminiAuthMode::Header { name, scheme }
-                if name.eq_ignore_ascii_case("x-goog-api-key") && scheme.is_none()
-        ) && endpoint
-            .host_str()
-            .is_some_and(|host| host.eq_ignore_ascii_case("generativelanguage.googleapis.com"));
-        if first_party_key {
-            set_query_parameter(&mut endpoint, "key", secret);
-        } else {
-            self.auth_mode.authenticate_url(&mut endpoint, secret);
+        mut auth: ResolvedAuthMaterial,
+        request_headers: &BTreeMap<String, String>,
+        mut force_sign: bool,
+    ) -> Result<(http::Request<()>, ResolvedAuthMaterial), ProviderError> {
+        for _ in 0..3 {
+            let request = self
+                .build_live_handshake(auth.clone(), request_headers, force_sign)
+                .await?;
+            force_sign = false;
+            if self.api_key.supports_request_signing() && self.api_key.credential_id().is_some() {
+                let current = self
+                    .api_key
+                    .resolve_auth(false, AuthResolveReason::Initial)
+                    .await?;
+                if current.credential_version != auth.credential_version {
+                    auth = current;
+                    continue;
+                }
+            }
+            return Ok((request, auth));
         }
-        let mut request = endpoint.as_str().into_client_request().map_err(|_| {
-            ProviderError::Config("invalid Gemini Live websocket handshake URL".to_owned())
-        })?;
+        Err(ProviderError::Provider(
+            "credential changed repeatedly while signing the Gemini Live handshake".into(),
+        ))
+    }
 
-        request.headers_mut().extend(headers.clone());
-        if !first_party_key
-            && let (Some(name), Some(value)) = (
-                self.auth_mode.header_name()?,
-                self.auth_mode.header_value(secret),
-            )
-        {
-            let mut value = HeaderValue::from_str(&value).map_err(|error| {
-                ProviderError::Config(format!("invalid Google credential header value: {error}"))
-            })?;
-            value.set_sensitive(true);
-            request.headers_mut().insert(name, value);
+    async fn build_live_handshake(
+        &self,
+        mut auth: ResolvedAuthMaterial,
+        request_headers: &BTreeMap<String, String>,
+        force_sign: bool,
+    ) -> Result<http::Request<()>, ProviderError> {
+        let mut endpoint = self.realtime_ws_endpoint(auth.endpoint_override.as_deref())?;
+        let generic = authenticated::is_generic_key(self.api_key.method_id());
+        if generic {
+            let first_party_key = self.api_key.method_id().as_ref() == agena_provider::CORE_API_KEY
+                && matches!(&self.auth_mode, GeminiAuthMode::Header { name, scheme }
+                    if name.eq_ignore_ascii_case("x-goog-api-key") && scheme.is_none())
+                && endpoint.host_str() == Some("generativelanguage.googleapis.com");
+            let placement = if first_party_key {
+                KeyPlacement::Query("key")
+            } else {
+                self.auth_mode.key_placement()
+            };
+            placement.apply(&mut auth);
         }
+        authenticated::apply_query(&mut endpoint, &auth.query_params);
+        let mut request = endpoint.as_str().into_client_request().map_err(|_| {
+            ProviderError::Config("invalid Gemini Live websocket handshake URL".into())
+        })?;
+        let name = self.auth_mode.header_name()?;
+        let protected: Vec<_> = auth
+            .headers
+            .keys()
+            .map(String::as_str)
+            .chain(name.as_ref().map(http::HeaderName::as_str))
+            .collect();
+        let headers = utils::resolved_request_headers_with_protected_async(
+            PROVIDER_ID,
+            request_headers.clone(),
+            &protected,
+        )
+        .await?;
+        request
+            .headers_mut()
+            .extend(google_header_map(&headers, name.as_ref())?);
+        authenticated::insert_auth_headers(request.headers_mut(), auth.headers)?;
+
+        authenticated::apply_signature(
+            &self.api_key,
+            "GET",
+            endpoint.as_str(),
+            request.headers_mut(),
+            &[],
+            force_sign,
+        )
+        .await?;
         Ok(request)
     }
 
     async fn connect_live(
         &self,
-        endpoint: &Url,
-        secret: &str,
-        headers: &http::HeaderMap,
+        handshake: http::Request<()>,
         model: &ModelId,
         deadline: Instant,
     ) -> Result<LiveSocket, ProviderError> {
-        let handshake = self.realtime_handshake_request(endpoint.clone(), secret, headers)?;
         let config = WebSocketConfig::default()
             .max_frame_size(Some(LIVE_MAX_FRAME_BYTES))
             .max_message_size(Some(LIVE_MAX_MESSAGE_BYTES));
@@ -413,7 +477,6 @@ impl GeminiAdapter {
         model: ModelId,
     ) -> Result<GeminiCompletionStream, ProviderError> {
         validate_live_tools(&request)?;
-        let endpoint = self.realtime_ws_endpoint()?;
         let adapter = self.clone();
         let (setup, client_content, request_headers) = utils::prepare_request_with(move || {
             let (system_chunks, contents) = Self::request_system_and_contents(&request)?;
@@ -472,15 +535,6 @@ impl GeminiAdapter {
         })
         .await?;
 
-        let header_name = self.auth_mode.header_name()?;
-        let protected = header_name.as_ref().map(http::HeaderName::as_str);
-        let request_headers = utils::resolved_request_headers_with_protected_async(
-            PROVIDER_ID,
-            request_headers,
-            protected.as_slice(),
-        )
-        .await?;
-        let headers = google_header_map(&request_headers, header_name.as_ref())?;
         let timeouts = self.live_timeouts;
         let request_deadline = Instant::now()
             .checked_add(timeouts.timeout)
@@ -495,27 +549,44 @@ impl GeminiAdapter {
                 .connect_timeout
                 .min(request_deadline.saturating_duration_since(now))
         };
-        let secret = timeout_at(request_deadline, self.api_key.resolve())
-            .await
-            .map_err(|_| live_timeout("credentials"))??;
-        let mut socket = match self
-            .connect_live(&endpoint, &secret, &headers, &model, phase_deadline())
-            .await
-        {
+        let auth = timeout_at(
+            request_deadline,
+            self.api_key.resolve_auth(false, AuthResolveReason::Initial),
+        )
+        .await
+        .map_err(|_| live_timeout("credentials"))??;
+        let (handshake, auth) = timeout_at(
+            request_deadline,
+            self.realtime_handshake_request(auth, &request_headers, false),
+        )
+        .await
+        .map_err(|_| live_timeout("credentials"))??;
+        let mut socket = match self.connect_live(handshake, &model, phase_deadline()).await {
             Err(
                 error @ ProviderError::HttpStatus {
                     status: StatusCode::UNAUTHORIZED,
                     ..
                 },
-            ) => {
-                let Some(replacement) =
-                    timeout_at(request_deadline, self.api_key.refresh_rejected(&secret))
-                        .await
-                        .map_err(|_| live_timeout("credential refresh"))??
-                else {
+            ) if self.api_key.descriptor().supports_refresh => {
+                let next = timeout_at(
+                    request_deadline,
+                    self.api_key
+                        .resolve_auth(true, AuthResolveReason::Unauthorized401),
+                )
+                .await
+                .map_err(|_| live_timeout("credential refresh"))??;
+                let signing = self.api_key.supports_request_signing();
+                if next == auth && !signing {
                     return Err(error);
-                };
-                self.connect_live(&endpoint, &replacement, &headers, &model, phase_deadline())
+                }
+                let force_sign = signing && next == auth;
+                let (handshake, _) = timeout_at(
+                    request_deadline,
+                    self.realtime_handshake_request(next, &request_headers, force_sign),
+                )
+                .await
+                .map_err(|_| live_timeout("credential refresh"))??;
+                self.connect_live(handshake, &model, phase_deadline())
                     .await?
             }
             result => result?,
@@ -1113,4 +1184,40 @@ fn live_closed(
         message,
         true,
     )
+}
+
+#[cfg(test)]
+mod auth_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn first_party_live_renders_the_default_api_key_in_the_query() {
+        let adapter = GeminiAdapter::new_managed_with_options(
+            crate::test_support::client(),
+            crate::test_support::api_key("live-fixture"),
+            "https://generativelanguage.googleapis.com/v1beta?key=obsolete&tenant=test",
+            "gemini-live-test",
+            GeminiAdapterOptions::default(),
+        );
+        let auth = adapter
+            .api_key
+            .resolve_auth(false, AuthResolveReason::Initial)
+            .await
+            .unwrap();
+        let (request, _) = adapter
+            .realtime_handshake_request(auth, &BTreeMap::new(), false)
+            .await
+            .unwrap();
+        let url = Url::parse(&request.uri().to_string()).unwrap();
+        assert_eq!(url.scheme(), "wss");
+        assert_eq!(
+            url.query_pairs().into_owned().collect::<BTreeMap<_, _>>(),
+            BTreeMap::from([
+                ("key".into(), "live-fixture".into()),
+                ("tenant".into(), "test".into())
+            ]),
+        );
+        assert!(!request.headers().contains_key("x-goog-api-key"));
+        assert!(!request.headers().contains_key("authorization"));
+    }
 }

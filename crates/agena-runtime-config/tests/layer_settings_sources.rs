@@ -240,7 +240,8 @@ fn resolved_model_selection_is_atomic_instead_of_merging_parent_modes() {
     fs::write(&global, json!({"providers":{
         "default_selection":{"provider":"local","model":"main","thinking_mode":"high","parallel_tool_calls":false},
         "local":{
-            "auth":{"mode":"api","subtype":"custom","base_url":"http://localhost:1234","api_key":{"kind":"env","value":"AGENA_LAYER_TEST_API_KEY"}},
+            "endpoint":{"base_url":"http://localhost:1234"},
+            "auth":{"method":"core.api_key","config":{"env_var":"AGENA_LAYER_TEST_API_KEY"}},
             "adapters":{"openai_chat_completions":{"enabled":true}}
         }
     }}).to_string()).unwrap();
@@ -295,6 +296,53 @@ fn resolved_model_selection_is_atomic_instead_of_merging_parent_modes() {
     assert_eq!(global_mode.has_override, Some(false));
     assert_eq!(global_mode.override_path, None);
     assert_eq!(global_mode.layer_value, Some(Value::Null));
+}
+
+#[test]
+fn resolved_provider_auth_uses_the_workspace_auth_object_as_a_reset_boundary() {
+    let root = tempfile::tempdir().unwrap();
+    let global = root.path().join("global.json");
+    let workspace = root.path().join("workspace.json");
+    let credential = Some("providers.work-relay.auth.credential_id");
+    fs::write(
+        &global,
+        json!({"providers": {"work-relay": {
+            "endpoint": {"base_url": "https://relay.example.test"},
+            "auth": {"method": "core.api_key", "credential_id": "cred_global"},
+            "adapters": {"openai_responses": {"enabled": true}}
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+
+    for auth in [json!({}), json!({"method": "acme.corp_sso"})] {
+        fs::write(
+            &workspace,
+            json!({"providers": {"work-relay": {"auth": auth}}}).to_string(),
+        )
+        .unwrap();
+        let source = read(
+            &global,
+            &workspace,
+            ConfigSettingsLayer::Workspace,
+            credential,
+        );
+        assert_eq!(source.value, Value::Null);
+        assert_eq!(source.inherited_value, Some(json!("cred_global")));
+        assert_eq!(source.requires_group_reset, Some(false));
+        if auth["method"].is_null() {
+            assert_eq!(source.layer_value, Some(json!("cred_global")));
+            assert_eq!(source.has_override, Some(false));
+            assert_eq!(source.override_path, None);
+        } else {
+            assert_eq!(source.layer_value, Some(Value::Null));
+            assert_eq!(source.has_override, Some(true));
+            assert_eq!(
+                source.override_path.as_deref(),
+                Some("providers.work-relay.auth")
+            );
+        }
+    }
 }
 
 #[test]

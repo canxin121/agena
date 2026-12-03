@@ -149,7 +149,8 @@ impl OpenAiTransport {
         request: &CompletionRequest,
     ) -> Result<(), ProviderError> {
         for (kind, route) in native_tool_routes(request) {
-            if !is_model_or_variant(request.model.as_ref(), "gpt-5-search-api")
+            if self.rules.supports_hosted_tools == Some(false)
+                || !is_model_or_variant(request.model.as_ref(), "gpt-5-search-api")
                 || kind != ProviderNativeToolKind::WebSearch
                 || route != ProviderNativeToolRoute::ProviderHosted
             {
@@ -230,6 +231,7 @@ impl OpenAiTransport {
             request.thinking.as_ref(),
             &mut request_override,
         );
+        let stream = stream || self.force_stream();
         let stream_usage_requested = stream && self.supports_chat_stream_usage();
         let official_openai_chat = self.is_official_openai_endpoint();
 
@@ -282,8 +284,12 @@ impl OpenAiTransport {
             },
             web_search_options: search_options,
         };
-        let body = utils::prepare_request_body_sync(&body, &request_override.body_patch)?;
-        Ok((body, assistant_reasoning_field, stream_usage_requested))
+        let body = self.prepare_body(&body, &request_override.body_patch)?;
+        let include_usage = body
+            .pointer("/stream_options/include_usage")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        Ok((body, assistant_reasoning_field, include_usage))
     }
 
     async fn send_chat_request(
@@ -595,6 +601,11 @@ impl OpenAiTransport {
         let hosted = &request.provider_native_tools.hosted;
         for (kind, route) in native_tool_routes(request) {
             let name = kind.config_key();
+            if self.rules.supports_hosted_tools == Some(false) {
+                return Err(ProviderError::Config(format!(
+                    "The Responses dialect disables hosted tool {name}"
+                )));
+            }
             if route != ProviderNativeToolRoute::ProviderHosted {
                 return Err(ProviderError::Config(format!(
                     "OpenAI native tool `{name}` requires a provider_hosted route"
@@ -808,7 +819,6 @@ impl OpenAiTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::ManagedCredential;
     use crate::provider::openai::{
         CapabilityFamily, OpenAiChatCompletionsAdapter, OpenAiChatCompletionsAdapterOptions,
         OpenAiResponsesAdapter, OpenAiResponsesAdapterOptions,
@@ -818,7 +828,7 @@ mod tests {
         OpenAiResponsesAdapter::new_managed_with_options(
             "fixture",
             reqwest::Client::new(),
-            ManagedCredential::static_value("fixture", "token"),
+            crate::test_support::api_key("token"),
             "https://api.openai.com/v1",
             "gpt-6.2",
             OpenAiResponsesAdapterOptions {
@@ -852,7 +862,7 @@ mod tests {
             OpenAiResponsesAdapter::new_managed_with_options(
                 "fixture",
                 reqwest::Client::new(),
-                ManagedCredential::static_value("fixture", "token"),
+                crate::test_support::api_key("token"),
                 base,
                 "deepseek-r1",
                 OpenAiResponsesAdapterOptions {
@@ -967,7 +977,7 @@ mod tests {
         let chat = OpenAiChatCompletionsAdapter::new_managed_with_options(
             "openrouter::openai_chat_completions",
             reqwest::Client::new(),
-            ManagedCredential::static_value("fixture", "token"),
+            crate::test_support::api_key("token"),
             "https://gateway.example.test/v1",
             "gpt-5-search-api",
             OpenAiChatCompletionsAdapterOptions {

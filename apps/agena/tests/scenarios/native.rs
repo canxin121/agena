@@ -349,7 +349,9 @@ async fn anthropic_checkpoint_only_pause_continues_with_the_saved_block() -> Tes
 }
 
 async fn gitlab_transports_with_custom_instance(instance_on_auth: bool) -> TestResult {
+    use agena_api::management::provider::{AuthMethodId, CredentialSummary};
     use agena_api::resource::{ModelRef, RunOptions};
+    use agena_runtime::provider::auth::CredentialVault;
     use agena_testkit::{ModelOptions, ModelRoute, SettingsLayer};
     use axum::{
         Form, Json, Router,
@@ -358,10 +360,14 @@ async fn gitlab_transports_with_custom_instance(instance_on_auth: bool) -> TestR
     };
     use std::{collections::HashMap, time::Duration};
 
+    const EXPIRED_ACCESS: &str = "expired-instance-token";
+    const ORIGINAL_REFRESH: &str = "fixture-refresh";
+    const FRESH_ACCESS: &str = "fresh-instance-token";
+    const ROTATED_REFRESH: &str = "rotated-instance-refresh";
     let routes = [
         (
             "openai_responses",
-            "enterprise-claude-responses",
+            "enterprise-codex-responses",
             ModelProtocol::OpenAiResponses,
             "/ai/v1/proxy/openai/v1/responses",
         ),
@@ -399,13 +405,14 @@ async fn gitlab_transports_with_custom_instance(instance_on_auth: bool) -> TestR
         .before_start(move |case| async move {
             let refresh = post(|Form(form): Form<HashMap<String, String>>| async move {
                 if form.get("grant_type").map(String::as_str) != Some("refresh_token")
-                    || form.get("refresh_token").map(String::as_str) != Some("fixture-refresh")
+                    || form.get("refresh_token").map(String::as_str) != Some(ORIGINAL_REFRESH)
                 {
                     return Err(StatusCode::BAD_REQUEST);
                 }
                 Ok(Json(json!({
                     "token_type": "Bearer",
-                    "access_token": "fresh-instance-token",
+                    "access_token": FRESH_ACCESS,
+                    "refresh_token": ROTATED_REFRESH,
                     "expires_in": 3600
                 })))
             });
@@ -413,7 +420,8 @@ async fn gitlab_transports_with_custom_instance(instance_on_auth: bool) -> TestR
                 if headers
                     .get("authorization")
                     .and_then(|value| value.to_str().ok())
-                    != Some("Bearer fresh-instance-token")
+                    .and_then(|value| value.strip_prefix("Bearer "))
+                    != Some(FRESH_ACCESS)
                 {
                     return Err(StatusCode::UNAUTHORIZED);
                 }
@@ -430,11 +438,33 @@ async fn gitlab_transports_with_custom_instance(instance_on_auth: bool) -> TestR
                 )
                 .await?;
             let instance = peer.url("self-managed");
+            let method = AuthMethodId::builtin_gitlab_duo();
+            let vault = CredentialVault::at_secrets_dir(case.data_dir().join("secrets"));
+            // An expired OAuth credential makes the real Duo adapter refresh before Direct Access.
+            let credential = vault.create_active(
+                method.clone(),
+                None,
+                CredentialSummary {
+                    kind_label: "GitLab OAuth".into(),
+                    account_label: None,
+                    account_id: Some("fixture-account".into()),
+                    enterprise_host: Some("127.0.0.1".into()),
+                    expires_at_ms: Some(1),
+                    detail: None,
+                },
+                "fixture-principal".into(),
+                json!({
+                    "kind": "oauth", "enterprise_url": instance, "expires_at_ms": 1,
+                    "access_token": EXPIRED_ACCESS, "refresh_token": ORIGINAL_REFRESH,
+                    "account_id": "fixture-account"
+                }),
+            )?;
             let model = case.model();
             let gateway = model.base_url().trim_end_matches("/v1");
             let mut config: serde_json::Value =
                 serde_json::from_slice(&tokio::fs::read(&case.paths().global_config).await?)?;
             let provider = &mut config["providers"]["testkit"];
+            provider["endpoint"] = json!({"base_url": peer.url("/unused")});
             provider["adapters"] = json!({});
             for (id, model, _, _) in routes {
                 provider["adapters"][id] = json!({
@@ -444,14 +474,11 @@ async fn gitlab_transports_with_custom_instance(instance_on_auth: bool) -> TestR
                 });
             }
             provider["auth"] = json!({
-                "mode":"api","subtype":"gitlab_api","ai_gateway_url":gateway,
-                "access":{"kind":"credential","credential":{
-                    "type":"oauth","issuer":"gitlab","access":"expired-instance-token",
-                    "expires_at_ms":1,"refresh":"fixture-refresh","enterprise_url":instance
-                }}
+                "method": method, "credential_id": credential.id,
+                "config": {"ai_gateway_url": gateway}
             });
             if instance_on_auth {
-                provider["auth"]["instance_url"] = json!(instance);
+                provider["auth"]["config"]["instance_url"] = json!(instance);
             } else {
                 provider["adapters"]["gitlab"]["instance_url"] = json!(instance);
             }
@@ -484,6 +511,32 @@ async fn gitlab_transports_with_custom_instance(instance_on_auth: bool) -> TestR
                 ensure!(request.path == path);
                 ensure!(request.header("authorization") == Some("Bearer gateway-token"));
             }
+            let config = tokio::fs::read_to_string(&case.paths().global_config).await?;
+            for secret in [
+                EXPIRED_ACCESS,
+                ORIGINAL_REFRESH,
+                FRESH_ACCESS,
+                ROTATED_REFRESH,
+            ] {
+                ensure!(
+                    !config.contains(secret),
+                    "GitLab OAuth secret appeared in agena.json"
+                );
+            }
+            let vault = CredentialVault::at_secrets_dir(case.data_dir().join("secrets"));
+            let credentials = vault.list_metadata()?;
+            let [credential] = credentials.as_slice() else {
+                anyhow::bail!("expected one GitLab Vault credential: {credentials:?}");
+            };
+            ensure!(
+                credential.version == 2,
+                "expected exactly one GitLab OAuth refresh"
+            );
+            let rotated = vault
+                .get(&credential.id)?
+                .ok_or_else(|| anyhow::anyhow!("GitLab credential disappeared"))?;
+            assert_eq!(rotated.payload["access_token"], FRESH_ACCESS);
+            assert_eq!(rotated.payload["refresh_token"], ROTATED_REFRESH);
             Ok(())
         })
         .await

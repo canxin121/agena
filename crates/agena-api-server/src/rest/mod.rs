@@ -6,14 +6,7 @@ use std::{convert::Infallible, future::Future};
 
 use agena_api::{
     commands::UpsertPermissionRuleParams,
-    queries::{ListProviderAdapterModelsParams, ListSavedProviderAdapterModelsParams},
-    resource::{
-        AuthApiKeyWriteRequest, AuthBrowserStartResource, AuthCodeExchangeRequest,
-        AuthDeviceStartResource, AuthEnterpriseDevicePollRequest, AuthEnterpriseDeviceRequest,
-        AuthLoginResultResource, AuthProviderRequest, AuthProviderResource, AuthRedirectRequest,
-        AuthUserCodeDevicePollRequest, PermissionReply, SavedProviderAdapterModelsRequest,
-        UserInputReply,
-    },
+    resource::{PermissionReply, UserInputReply},
 };
 use agena_application::dto::{
     CommandRequestContext, GitCommitRequest, GitPullRequestCreateRequest, GitStageRequest,

@@ -1,6 +1,79 @@
 //! Runtime-owned plugin/provider composition policy.
 
+use std::{collections::BTreeMap, sync::Arc};
+
 use agena_plugin_host::{PluginHost, ProviderDescriptor, ProviderListInput, ProviderListPatch};
+use agena_provider::ModelCatalogSnapshot;
+use agena_runtime_config::{ConfigEnvironment, ConfigError, ResolvedProviderConfig};
+use agena_runtime_provider::{AuthMethodRegistry, CredentialVault, ProviderError};
+use agena_runtime_provider_adapters::{
+    config_support::registry::{ProviderRegistryBuildReport, build_provider_registry_from_configs},
+    register_builtin_auth_methods,
+};
+
+pub(crate) async fn compose_auth_methods(
+    plugins: &Arc<PluginHost>,
+    http: reqwest::Client,
+    config_env: Arc<dyn ConfigEnvironment>,
+    scope: &str,
+) -> Result<AuthMethodRegistry, ProviderError> {
+    let mut registry = AuthMethodRegistry::new();
+    register_builtin_auth_methods(&mut registry, http, config_env)?;
+    for diagnostic in registry.register_from_plugin_host(plugins).await {
+        tracing::warn!(
+            %scope,
+            plugin_id = %diagnostic.plugin_id,
+            method_id = ?diagnostic.method_id,
+            error = %diagnostic.error,
+            "provider auth method registration failed"
+        );
+    }
+    Ok(registry)
+}
+
+/// Provider Studio edits global settings and can also manage workspace-only credentials.
+pub(crate) fn studio_auth_methods(
+    global: &AuthMethodRegistry,
+    workspace: &AuthMethodRegistry,
+) -> Result<AuthMethodRegistry, ProviderError> {
+    let mut registry = AuthMethodRegistry::new();
+    for source in [global, workspace] {
+        for descriptor in source.list_descriptors() {
+            if registry.get(&descriptor.id).is_none()
+                && let Some(method) = source.get(&descriptor.id)
+            {
+                registry.register(method)?;
+            }
+        }
+    }
+    Ok(registry)
+}
+
+pub(crate) async fn compose_provider_registry(
+    providers: &BTreeMap<String, ResolvedProviderConfig>,
+    catalog: Option<&ModelCatalogSnapshot>,
+    plugins: &PluginHost,
+    auth_methods: &AuthMethodRegistry,
+    vault: Arc<CredentialVault>,
+    config_env: Arc<dyn ConfigEnvironment>,
+) -> Result<ProviderRegistryBuildReport, ConfigError> {
+    let mut report =
+        build_provider_registry_from_configs(providers, catalog, auth_methods, vault, config_env);
+    let current = provider_descriptors_from_ids(report.registry.provider_ids());
+    if let Some(patch) = dispatch_provider_list_patch(plugins, current)
+        .await
+        .map_err(|error| {
+            ConfigError::Validation(format!(
+                "plugin provider.list: {}",
+                error.diagnostic_message()
+            ))
+        })?
+    {
+        apply_provider_list_patch(&mut report.registry, patch)
+            .map_err(|error| ConfigError::validation_error(&error))?;
+    }
+    Ok(report)
+}
 
 impl ProviderListPatchTarget for agena_runtime_provider::provider::ProviderRegistry {
     type Error = agena_runtime_provider::ProviderError;

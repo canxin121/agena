@@ -27,7 +27,7 @@ pub use agena_session_api::resource::{
 
 use std::collections::BTreeMap;
 
-mod auth;
+pub mod auth;
 mod conversation;
 mod file_changes;
 mod interaction;
@@ -801,7 +801,3 @@ pub struct RuntimeTaskResource {
     pub enabled: bool,
     pub interval_secs: u64,
 }
-
-pub use agena_session_api::management::provider::{
-    ProviderAdapterModelsResource, ProviderAdapterModelsResponse,
-};

@@ -120,45 +120,12 @@ pub async fn dispatch_query(
             }))
         }
         Query::Runtime => Ok(QueryResult::Runtime(state.runtime_status_response().await?)),
-        Query::ListProviders => Ok(QueryResult::Providers(
-            crate::provider_queries::list_providers_response(state),
-        )),
-        Query::ListProviderModels(ListProviderModelsParams { provider_id }) => {
-            Ok(QueryResult::ProviderModels(
-                crate::provider_queries::list_provider_models_response(state, provider_id).await?,
-            ))
-        }
-        Query::ListProviderAdapterModels(ListProviderAdapterModelsParams {
-            provider_id,
-            base_url,
-            protocol_paths,
-            api_key,
-            adapter_ids,
-        }) => Ok(QueryResult::ProviderAdapterModels(
-            crate::provider_queries::list_provider_adapter_models_response(
-                state,
-                ListProviderAdapterModelsParams {
-                    provider_id,
-                    base_url,
-                    protocol_paths,
-                    api_key,
-                    adapter_ids,
-                },
-            )
-            .await?,
-        )),
-        Query::ListSavedProviderAdapterModels(ListSavedProviderAdapterModelsParams {
-            provider_id,
-            adapter_ids,
-        }) => Ok(QueryResult::ProviderAdapterModels(
-            crate::provider_queries::list_saved_provider_adapter_models_response(
-                state,
-                ListSavedProviderAdapterModelsParams {
-                    provider_id,
-                    adapter_ids,
-                },
-            )
-            .await?,
+        Query::ListProviders => Ok(QueryResult::Providers(state.list_providers())),
+        Query::ListProviderModels(ListProviderModelsParams { provider_id }) => Ok(
+            QueryResult::ProviderModels(state.list_provider_models(provider_id).await?),
+        ),
+        Query::ListSavedProviderAdapterModels(params) => Ok(QueryResult::ProviderAdapterModels(
+            state.list_saved_provider_adapter_models(params).await?,
         )),
         Query::GetSessionState(GetSessionParams { session_id }) => Ok(QueryResult::SessionState(
             state.session_execution_resource(session_id).await?,
@@ -206,8 +173,7 @@ pub async fn dispatch_query(
 }
 use super::{
     ApplicationError, CursorPaginationQuery, GetPermissionRuleParams, GetSessionParams,
-    GetWorkspaceParams, ListPermissionRulesParams, ListProviderAdapterModelsParams,
-    ListProviderModelsParams, ListSavedProviderAdapterModelsParams, ListSessionsParams,
+    GetWorkspaceParams, ListPermissionRulesParams, ListProviderModelsParams, ListSessionsParams,
     ListWorkspacesParams, Query, QueryResult, SearchPaginationQuery, SessionListQuery,
     WorkspaceListQuery, optional_result, page_result,
 };

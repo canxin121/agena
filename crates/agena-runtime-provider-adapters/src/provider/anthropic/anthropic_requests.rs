@@ -147,10 +147,17 @@ impl AnthropicAdapter {
                 })
                 .collect(),
         );
-        if self.profile == AnthropicProfile::GithubCopilot {
-            headers.remove("copilot-vision-request");
+        if let Some(name) = self
+            .rules
+            .vision_header
+            .as_deref()
+            .or((self.profile == AnthropicProfile::GithubCopilot)
+                .then_some("copilot-vision-request"))
+        {
+            let name = name.to_ascii_lowercase();
+            headers.remove(&name);
             if has_image(&body["messages"]) {
-                headers.insert("copilot-vision-request".to_owned(), "true".to_owned());
+                headers.insert(name, "true".to_owned());
             }
         }
 
@@ -329,7 +336,7 @@ impl AnthropicAdapter {
                 }
                 AttachmentSource::DataUrl { .. } => wire_message::base64_with_mime_ref(&item)
                     .map(|(media_type, data)| json!({"type":"base64","media_type":media_type,"data":data})),
-                _ if self.profile == AnthropicProfile::Standard => match media_reference(&item) {
+                _ if !self.inline_only() => match media_reference(&item) {
                     Some(MediaReference::Url(url)) => Some(json!({"type":"url","url":url})),
                     Some(MediaReference::FileId(id)) => Some(json!({"type":"file","file_id":id})),
                     None => None,
@@ -347,7 +354,7 @@ impl AnthropicAdapter {
 
     pub(super) fn validate_media(&self, items: &[AttachmentItem]) -> Result<(), ProviderError> {
         let protocol = MediaProtocol::Anthropic;
-        if self.profile == AnthropicProfile::GithubCopilot
+        if self.inline_only()
             || !items.iter().any(|item| {
                 matches!(
                     item.source,
@@ -393,10 +400,15 @@ impl AnthropicAdapter {
     }
 
     pub(super) fn supports_eager_input_streaming(&self) -> bool {
-        self.eager_input_streaming_override.unwrap_or_else(|| {
-            self.profile == AnthropicProfile::Standard
-                && Self::is_bundled_base_url(self.messages_url.as_deref().unwrap_or(&self.base_url))
-        })
+        self.rules
+            .eager_tool_streaming
+            .or(self.eager_input_streaming_override)
+            .unwrap_or_else(|| {
+                self.profile == AnthropicProfile::Standard
+                    && Self::is_bundled_base_url(
+                        self.messages_url.as_deref().unwrap_or(&self.base_url),
+                    )
+            })
     }
 
     pub(super) fn validate_native_tools(request: &CompletionRequest) -> Result<(), ProviderError> {

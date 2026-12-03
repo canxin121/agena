@@ -20,6 +20,10 @@ agena-plugin-host = { workspace = true }
 agena-provider-bedrock-auth = { workspace = true }
 agena-provider-bedrock-signing = { workspace = true }
 agena-provider-bedrock-streaming = { workspace = true }
+agena-provider-google-auth = { workspace = true }
+agena-plugin-contracts = { workspace = true }
+hex = { workspace = true }
+sha2 = { workspace = true }
 async-stream = { workspace = true }
 async-trait = { workspace = true }
 chrono = { workspace = true }

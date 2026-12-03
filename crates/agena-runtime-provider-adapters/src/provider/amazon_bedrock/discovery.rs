@@ -137,8 +137,11 @@ impl AmazonBedrockAdapter {
             .or_else(|| foundation_model_id(model.as_ref()).map(str::to_owned))
     }
 
-    pub(super) fn discovery_endpoint(&self) -> Result<(Url, bool), ProviderError> {
-        Self::resolve_discovery_endpoint(&self.base_url, &self.region)
+    pub(super) fn discovery_endpoint(
+        &self,
+        endpoint_override: Option<&str>,
+    ) -> Result<(Url, bool), ProviderError> {
+        Self::resolve_discovery_endpoint(endpoint_override.unwrap_or(&self.base_url), &self.region)
     }
 
     pub(crate) fn resolve_discovery_endpoint(
@@ -158,30 +161,45 @@ impl AmazonBedrockAdapter {
         }
     }
 
-    pub(super) async fn list_models_sigv4(&self) -> Result<Vec<Model>, ProviderError> {
-        let (mut endpoint, gateway) = self.discovery_endpoint()?;
-        if gateway {
-            if let Some(path) = endpoint
-                .path()
-                .trim_end_matches('/')
-                .strip_suffix("/chat/completions")
-            {
-                let path = path.to_owned();
-                endpoint.set_path(&path);
-            }
-            utils::append_url_path_segments(&mut endpoint, "models")?;
-            let list: OpenAiCompatibleModelList =
-                self.get_model_list("list_models.chat", endpoint).await?;
+    pub(super) async fn list_models_signed(
+        &self,
+        endpoint_override: Option<&str>,
+    ) -> Result<Vec<Model>, ProviderError> {
+        let (_, gateway) = self.discovery_endpoint(endpoint_override)?;
+        if gateway || endpoint_override.is_none() && self.models_url.is_some() {
+            let list: OpenAiCompatibleModelList = self
+                .get_model_list("list_models.chat", |override_url| {
+                    if override_url.is_none()
+                        && let Some(models_url) = &self.models_url
+                    {
+                        return parse_runtime_url(models_url);
+                    }
+                    let (mut endpoint, gateway) = self.discovery_endpoint(override_url)?;
+                    if !gateway {
+                        return Err(ProviderError::Config(
+                            "Bedrock model discovery endpoint switched protocol".into(),
+                        ));
+                    }
+                    if let Some(path) = endpoint
+                        .path()
+                        .trim_end_matches('/')
+                        .strip_suffix("/chat/completions")
+                    {
+                        let path = path.to_owned();
+                        endpoint.set_path(&path);
+                    }
+                    utils::append_url_path_segments(&mut endpoint, "models")?;
+                    Ok(endpoint)
+                })
+                .await?;
             return Ok(list.into_models());
         }
-
-        let mut foundation_endpoint = endpoint.clone();
-        utils::append_url_path_segments(&mut foundation_endpoint, "foundation-models")?;
-        utils::append_url_path_segments(&mut endpoint, "inference-profiles")?;
         let foundations: FoundationModels = self
-            .get_model_list("list_foundation_models", foundation_endpoint)
+            .get_model_list("list_foundation_models", |override_url| {
+                self.native_discovery_route(override_url, "foundation-models", None)
+            })
             .await?;
-        let profiles = self.list_inference_profiles(endpoint).await?;
+        let profiles = self.list_inference_profiles().await?;
         let inventory = BedrockModelInventory::new(foundations.model_summaries, profiles);
         let models = inventory.models();
         *self
@@ -191,27 +209,46 @@ impl AmazonBedrockAdapter {
         Ok(models)
     }
 
+    fn native_discovery_route(
+        &self,
+        endpoint_override: Option<&str>,
+        action: &str,
+        page: Option<&str>,
+    ) -> Result<Url, ProviderError> {
+        let (mut endpoint, gateway) = self.discovery_endpoint(endpoint_override)?;
+        if gateway {
+            return Err(ProviderError::Config(
+                "Bedrock model discovery endpoint switched protocol".into(),
+            ));
+        }
+        utils::append_url_path_segments(&mut endpoint, action)?;
+        if let Some(token) = page {
+            endpoint.query_pairs_mut().append_pair("nextToken", token);
+        }
+        Ok(endpoint)
+    }
+
     async fn get_model_list<T: DeserializeOwned + Send + 'static>(
         &self,
         operation: &str,
-        url: Url,
+        endpoint: impl FnMut(Option<&str>) -> Result<Url, ProviderError>,
     ) -> Result<T, ProviderError> {
         let response = self
-            .send_sigv4_request(operation, Method::GET, url, None, Vec::new())
+            .send_request(operation, Method::GET, None, Vec::new(), endpoint)
             .await?;
         utils::parse_json_response_logged(PROVIDER_ID, ADAPTER_KIND, operation, response).await
     }
 
-    async fn list_inference_profiles(
-        &self,
-        endpoint: Url,
-    ) -> Result<Vec<InferenceProfile>, ProviderError> {
-        let mut url = endpoint.clone();
+    async fn list_inference_profiles(&self) -> Result<Vec<InferenceProfile>, ProviderError> {
+        let mut next = None;
         let mut seen = HashSet::new();
         let mut profiles = Vec::new();
         for _ in 0..MAX_INFERENCE_PROFILE_PAGES {
-            let page: InferenceProfiles =
-                self.get_model_list("list_inference_profiles", url).await?;
+            let page: InferenceProfiles = self
+                .get_model_list("list_inference_profiles", |override_url| {
+                    self.native_discovery_route(override_url, "inference-profiles", next.as_deref())
+                })
+                .await?;
             profiles.extend(page.inference_profile_summaries);
             let Some(token) = page.next_token.filter(|token| !token.is_empty()) else {
                 return Ok(profiles);
@@ -221,8 +258,7 @@ impl AmazonBedrockAdapter {
                     "Amazon Bedrock inference profile pagination returned an invalid or repeated nextToken",
                 ));
             }
-            url = endpoint.clone();
-            url.query_pairs_mut().append_pair("nextToken", &token);
+            next = Some(token);
         }
         Err(malformed_response(
             "Amazon Bedrock inference profile pagination exceeded its page limit",

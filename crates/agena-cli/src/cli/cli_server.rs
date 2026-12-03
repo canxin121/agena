@@ -7,28 +7,28 @@
 use std::{collections::BTreeMap, fs, path::Path, time::Duration};
 
 use super::{
-    AgenaCli, AppError, ApplyArgs, ApplyOutput, AuthCommand, AuthListArgs, AuthListOutput,
-    AuthSubcommand, AuthSummary, CallToolParams, CallToolResult, CommitArgs, CommitOutput,
-    ConfigCommand, ConfigResolveArgs, ConfigSubcommand, ContinueArgs, CostArgs, CostOutput,
-    DebugCommand, DebugRunOutput, DebugSessionArgs, DebugSessionOutput, DebugSubcommand,
-    DiagnosticsArgs, DiagnosticsConfigOutput, DiagnosticsEnvironmentOutput, DiagnosticsOutput,
-    ExecArgs, ExecOutput, ForkArgs, GitArgs, GitOutput, LoginArgs, LogoutArgs, McpAddArgs,
-    McpConfigLayerArg, McpHttpAuthArg, McpPluginToggleArgs, McpReconnectArgs, McpRemoveArgs,
-    McpServerArgs, McpServerBackend, McpServerError, McpStatusArgs, MemoryCommand, MemoryListArgs,
+    AgenaCli, AppError, ApplyArgs, ApplyOutput, AuthCommand, AuthListArgs, AuthSubcommand,
+    CallToolParams, CallToolResult, CommitArgs, CommitOutput, ConfigCommand, ConfigResolveArgs,
+    ConfigSubcommand, ContinueArgs, CostArgs, CostOutput, DebugCommand, DebugRunOutput,
+    DebugSessionArgs, DebugSessionOutput, DebugSubcommand, DiagnosticsArgs,
+    DiagnosticsConfigOutput, DiagnosticsEnvironmentOutput, DiagnosticsOutput, ExecArgs, ExecOutput,
+    ForkArgs, GitArgs, GitOutput, LoginArgs, LogoutArgs, McpAddArgs, McpConfigLayerArg,
+    McpHttpAuthArg, McpPluginToggleArgs, McpReconnectArgs, McpRemoveArgs, McpServerArgs,
+    McpServerBackend, McpServerError, McpStatusArgs, MemoryCommand, MemoryListArgs,
     MemoryListOutput, MemorySubcommand, MemorySummaryOutput, OutputFormat, PermissionModeArg,
     PermissionReplyKindArg, PermissionScopeArg, PermissionsArgs, PermissionsListArgs,
     PermissionsOutput, PermissionsSubcommand, PermissionsWriteArgs, PluginArchitectureArgs,
     PluginInspectArgs, PluginLogOutputFormat, PluginLogsArgs, PluginSettingsArgs, PluginStatusArgs,
     PluginStatusOutput, PrArgs, PrOutput, ProviderCapabilitiesOutput, ProviderCommand,
-    ProviderListArgs, ProviderListOutput, ProviderModelsOutput, ProviderSubcommand,
-    ProviderSummary, ResumeArgs, ReviewArgs, SessionDetail, SessionForkOutput, SessionListArgs,
-    SessionListOutput, SessionListView, SessionOutput, SessionsCommand, SessionsSubcommand,
-    ToolDescriptor, UsageArgs, UsageOutputFormat, async_trait, browser_login_redirect_uri,
+    ProviderListArgs, ProviderListFormat, ProviderListOutput, ProviderSubcommand, ProviderSummary,
+    ResumeArgs, ReviewArgs, SessionDetail, SessionForkOutput, SessionListArgs, SessionListOutput,
+    SessionListView, SessionOutput, SessionsCommand, SessionsSubcommand, ToolDescriptor, UsageArgs,
+    UsageOutputFormat, async_trait,
+    cli_auth_helpers::{auth_flow_kind, resolve_auth_credentials, run_provider_login},
     filter_session_summaries_by_view, format_apply_output, format_debug_session_output,
-    format_plugin_logs_output, normalize_login_provider, normalized_mcp_server_name,
-    paginate_session_summaries, permission_rule_output, prompt_browser_login, prompt_device_login,
-    render_serialized, render_usage_text, review_prompt, session_summary_from_resource,
-    title_from_prompt, usage_stats_query_from_args,
+    format_plugin_logs_output, normalized_mcp_server_name, paginate_session_summaries,
+    permission_rule_output, render_serialized, render_usage_text, review_prompt,
+    session_summary_from_resource, title_from_prompt, usage_stats_query_from_args,
 };
 use agena_api::{
     commands::{
@@ -39,10 +39,11 @@ use agena_api::{
     mcp_connections::{McpConnectionCatalog, McpConnectionDetail, McpConnectionSummary},
     queries::{ListPermissionRulesParams, ListSessionsParams, Query, QueryResult},
     resource::{
-        AuthCredentialIssuerResource, AuthCredentialType, AuthLoginKindResource,
-        AuthProviderResource, ModelRef as WireModelRef, PermissionMode as WirePermissionMode,
-        PermissionReply, PermissionReplyKind as WirePermissionReplyKind,
-        PermissionScope as WirePermissionScope, ProviderSummaryResource, RunOptions,
+        AuthMethodDescriptor, CredentialLifecycleState, CredentialSummary,
+        ModelRef as WireModelRef, PermissionMode as WirePermissionMode, PermissionReply,
+        PermissionReplyKind as WirePermissionReplyKind, PermissionScope as WirePermissionScope,
+        ProviderAuthCredentialResource, ProviderAuthCredentialsResponse,
+        ProviderAvailabilityStatus, ProviderModelsResponse, ProviderSummaryResource, RunOptions,
         SessionExecutionResource, SessionResource,
     },
 };
@@ -1029,196 +1030,99 @@ impl AgenaCli {
         let client = connect_server_client(self).await?;
         match command
             .command
-            .unwrap_or(AuthSubcommand::List(AuthListArgs {
-                format: OutputFormat::Json,
-            })) {
-            AuthSubcommand::List(args) => {
-                let providers = client.auth_providers().await.map_err(|error| {
-                    client_error("failed to read provider authentication from server", error)
+            .unwrap_or(AuthSubcommand::List(AuthListArgs::default()))
+        {
+            AuthSubcommand::Methods(args) => {
+                let mut response = client.list_provider_auth_methods().await.map_err(|error| {
+                    client_error("failed to list provider authentication methods", error)
                 })?;
-                let mut credentials = providers
-                    .into_iter()
-                    .map(auth_summary_from_resource)
-                    .collect::<Result<Vec<_>, _>>()?;
-                credentials.sort_by(|left, right| left.provider_id.cmp(&right.provider_id));
-                render_serialized(args.format, &AuthListOutput { credentials })
+                response
+                    .methods
+                    .sort_by(|left, right| left.id.cmp(&right.id));
+                if args.json || args.format.is_some() {
+                    render_serialized(OutputFormat::Json, &response)
+                } else {
+                    Ok(format_auth_methods(&response.methods))
+                }
+            }
+            AuthSubcommand::List(args) => {
+                let response = server_auth_credentials(&client).await?;
+                if args.json || args.format.is_some() {
+                    render_serialized(OutputFormat::Json, &response)
+                } else if response.credentials.is_empty() {
+                    Ok("No provider credentials are stored.".to_owned())
+                } else {
+                    Ok(response
+                        .credentials
+                        .iter()
+                        .map(format_auth_credential)
+                        .collect::<Vec<_>>()
+                        .join("\n\n"))
+                }
+            }
+            AuthSubcommand::Refresh(args) => {
+                let response = server_auth_credentials(&client).await?;
+                let credentials =
+                    resolve_auth_credentials(&response.credentials, &args.credential_or_provider)?;
+                let [credential] = credentials.as_slice() else {
+                    return Err(AppError::Config(
+                        "multiple credentials are bound to this provider. Use a credential ID from `agena auth list`.".to_owned(),
+                    ));
+                };
+                let refreshed = client
+                    .refresh_provider_auth_credential(&credential.credential_id)
+                    .await
+                    .map_err(|error| {
+                        client_error("failed to refresh provider credential", error)
+                    })?;
+                if args.json {
+                    render_serialized(OutputFormat::Json, &refreshed)
+                } else {
+                    Ok(format!(
+                        "Refreshed credential {}.\n  {}",
+                        refreshed.credential_id,
+                        format_credential_summary(&refreshed.summary)
+                    ))
+                }
             }
         }
     }
 
     pub(super) async fn run_server_login(&self, args: LoginArgs) -> Result<(), AppError> {
-        let provider_id = normalize_login_provider(args.provider_id.as_str());
-        let method_count = usize::from(args.api_key.is_some())
-            + usize::from(args.browser)
-            + usize::from(args.device);
-        if method_count != 1 {
-            return Err(AppError::Config(
-                "login requires exactly one of --api-key, --browser, or --device".to_owned(),
-            ));
-        }
         let client = connect_server_client(self).await?;
-        let provider = client
-            .auth_provider(provider_id.as_str())
-            .await
-            .map_err(|error| {
-                client_error("failed to read provider authentication from server", error)
-            })?;
-
-        if let Some(api_key) = args.api_key {
-            if !provider.api_key_write_supported {
-                return Err(AppError::Config(format!(
-                    "{provider_id} does not support api key login"
-                )));
-            }
-            client
-                .set_auth_api_key(provider_id.as_str(), api_key)
-                .await
-                .map_err(|error| {
-                    client_error("failed to store provider credential in server", error)
-                })?;
-            println!("logged in: {provider_id}");
-            return Ok(());
+        let output = run_provider_login(&client, &args).await?;
+        if args.json {
+            println!("{}", render_serialized(OutputFormat::Json, &output)?);
+        } else {
+            println!(
+                "Logged in with credential {}.\n  {}",
+                output.credential_id,
+                format_credential_summary(&output.summary)
+            );
         }
-
-        if args.browser {
-            let kind = provider.browser_login_kind.ok_or_else(|| {
-                AppError::Config(format!("{provider_id} does not support browser login"))
-            })?;
-            let redirect_uri = browser_login_redirect_uri(args.port);
-            let start = match kind {
-                AuthLoginKindResource::OpenaiChatgpt => {
-                    client
-                        .start_openai_browser_auth(provider_id.as_str(), redirect_uri.as_str())
-                        .await
-                }
-                AuthLoginKindResource::Gitlab => {
-                    client
-                        .start_gitlab_browser_auth(provider_id.as_str(), redirect_uri.as_str())
-                        .await
-                }
-                AuthLoginKindResource::GithubCopilot => {
-                    return Err(AppError::Config(format!(
-                        "{provider_id} does not support browser login"
-                    )));
-                }
-            }
-            .map_err(|error| client_error("failed to start browser login through server", error))?;
-            prompt_browser_login(start.authorize_url.as_str())?;
-            let callback = agena_runtime::wait_for_oauth_callback_async(
-                args.port,
-                start.state.as_str(),
-                Duration::from_secs(args.timeout_secs),
-            )
-            .await
-            .map_err(|error| AppError::Config(format!("browser login failed: {error}")))?;
-            let result = match kind {
-                AuthLoginKindResource::OpenaiChatgpt => {
-                    client
-                        .finish_openai_browser_auth(
-                            provider_id.as_str(),
-                            callback.code,
-                            start.pkce_verifier,
-                            redirect_uri,
-                        )
-                        .await
-                }
-                AuthLoginKindResource::Gitlab => {
-                    client
-                        .finish_gitlab_browser_auth(
-                            provider_id.as_str(),
-                            callback.code,
-                            start.pkce_verifier,
-                            redirect_uri,
-                        )
-                        .await
-                }
-                AuthLoginKindResource::GithubCopilot => unreachable!("rejected above"),
-            }
-            .map_err(|error| {
-                client_error("failed to finish browser login through server", error)
-            })?;
-            if !result.completed {
-                return Err(AppError::Internal(
-                    "server did not complete browser login".to_owned(),
-                ));
-            }
-            println!("logged in: {provider_id}");
-            return Ok(());
-        }
-
-        let kind = provider.device_login_kind.ok_or_else(|| {
-            AppError::Config(format!("{provider_id} does not support device login"))
-        })?;
-        let enterprise_domain = args
-            .enterprise_domain
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned);
-        let start = match kind {
-            AuthLoginKindResource::OpenaiChatgpt => {
-                client.start_openai_device_auth(provider_id.as_str()).await
-            }
-            AuthLoginKindResource::GithubCopilot => {
-                client
-                    .start_copilot_device_auth(provider_id.as_str(), enterprise_domain.as_deref())
-                    .await
-            }
-            AuthLoginKindResource::Gitlab => {
-                return Err(AppError::Config(format!(
-                    "{provider_id} does not support device login"
-                )));
-            }
-        }
-        .map_err(|error| client_error("failed to start device login through server", error))?;
-        prompt_device_login(&start)?;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(args.timeout_secs);
-        let interval = Duration::from_secs(start.interval_seconds.max(1));
-        loop {
-            let now = tokio::time::Instant::now();
-            if now >= deadline {
-                return Err(AppError::Config("device login timed out".to_owned()));
-            }
-            tokio::time::sleep(interval.min(deadline - now)).await;
-            let result = match kind {
-                AuthLoginKindResource::OpenaiChatgpt => {
-                    client
-                        .poll_openai_device_auth(
-                            provider_id.as_str(),
-                            start.device_code.clone(),
-                            start.user_code.clone(),
-                        )
-                        .await
-                }
-                AuthLoginKindResource::GithubCopilot => {
-                    client
-                        .poll_copilot_device_auth(
-                            provider_id.as_str(),
-                            start.device_code.clone(),
-                            enterprise_domain.as_deref(),
-                        )
-                        .await
-                }
-                AuthLoginKindResource::Gitlab => unreachable!("rejected above"),
-            }
-            .map_err(|error| client_error("failed to poll device login through server", error))?;
-            if result.completed {
-                println!("logged in: {provider_id}");
-                return Ok(());
-            }
-        }
+        Ok(())
     }
 
     pub(super) async fn run_server_logout(&self, args: LogoutArgs) -> Result<(), AppError> {
-        let provider_id = normalize_login_provider(args.provider_id.as_str());
         let client = connect_server_client(self).await?;
-        client
-            .delete_auth_provider(provider_id.as_str())
-            .await
-            .map_err(|error| {
-                client_error("failed to remove provider credential from server", error)
-            })?;
-        println!("logged out: {provider_id}");
+        let response = server_auth_credentials(&client).await?;
+        for credential in
+            resolve_auth_credentials(&response.credentials, &args.provider_or_credential_id)?
+        {
+            client
+                .delete_provider_auth_credential(&credential.credential_id)
+                .await
+                .map_err(|error| {
+                    client_error(
+                        &format!(
+                            "failed to remove provider credential {}",
+                            credential.credential_id
+                        ),
+                        error,
+                    )
+                })?;
+            println!("Logged out credential {}.", credential.credential_id);
+        }
         Ok(())
     }
 
@@ -1395,7 +1299,7 @@ impl AgenaCli {
         match command
             .command
             .unwrap_or(ProviderSubcommand::List(ProviderListArgs {
-                format: OutputFormat::Json,
+                format: ProviderListFormat::Json,
             })) {
             ProviderSubcommand::List(args) => {
                 let providers = server_providers(&client).await?;
@@ -1403,20 +1307,21 @@ impl AgenaCli {
                     .into_iter()
                     .map(|provider| ProviderSummary {
                         provider_id: provider.provider_id,
+                        auth_method: provider.auth_method,
+                        availability: provider.availability,
                     })
                     .collect::<Vec<_>>();
                 providers.sort_by(|left, right| left.provider_id.cmp(&right.provider_id));
-                render_serialized(args.format, &ProviderListOutput { providers })
+                match args.format {
+                    ProviderListFormat::Json => {
+                        render_serialized(OutputFormat::Json, &ProviderListOutput { providers })
+                    }
+                    ProviderListFormat::Text => Ok(format_provider_list(&providers)),
+                }
             }
             ProviderSubcommand::Models(args) => {
                 let response = server_provider_models(&client, args.provider_id.as_str()).await?;
-                render_serialized(
-                    args.format,
-                    &ProviderModelsOutput {
-                        provider_id: response.provider_id,
-                        models: response.models,
-                    },
-                )
+                render_serialized(args.format, &response)
             }
             ProviderSubcommand::Capabilities(args) => {
                 let providers = server_providers(&client).await?;
@@ -2295,73 +2200,121 @@ impl AgenaCli {
     }
 }
 
-fn auth_summary_from_resource(provider: AuthProviderResource) -> Result<AuthSummary, AppError> {
-    if provider.provider_id.is_empty() {
-        return Err(AppError::Internal(
-            "server returned an auth provider without an id".to_owned(),
-        ));
-    }
-    Ok(AuthSummary {
-        provider_id: provider.provider_id,
-        kind: match provider.credential_type {
-            Some(AuthCredentialType::Api) => "api",
-            Some(AuthCredentialType::Oauth) => "oauth",
-            Some(AuthCredentialType::WellKnown) => "well_known",
-            None => "none",
-        }
-        .to_owned(),
-        account_id: provider.account_id,
-        enterprise_url: provider.enterprise_url,
-        username: provider.username,
-        display_name: provider.display_name,
-        email: provider.email,
-        issuer: provider.credential_issuer.map(|issuer| {
-            match issuer {
-                AuthCredentialIssuerResource::OpenaiChatgpt => "openai_chatgpt",
-                AuthCredentialIssuerResource::GithubCopilot => "github_copilot",
-                AuthCredentialIssuerResource::Gitlab => "gitlab",
-                AuthCredentialIssuerResource::GoogleAdc => "google_adc",
-                AuthCredentialIssuerResource::SapAiCore => "sap_ai_core",
-            }
-            .to_owned()
-        }),
-        expires_at_ms: provider
-            .expires_at
-            .map(|timestamp| timestamp.timestamp_millis()),
-    })
+async fn server_auth_credentials(
+    client: &AgenaClient,
+) -> Result<ProviderAuthCredentialsResponse, AppError> {
+    let mut response = client
+        .list_provider_auth_credentials()
+        .await
+        .map_err(|error| client_error("failed to list provider credentials", error))?;
+    response
+        .credentials
+        .sort_by(|left, right| left.credential_id.cmp(&right.credential_id));
+    Ok(response)
 }
 
-async fn server_providers(client: &AgenaClient) -> Result<Vec<ProviderSummaryResource>, AppError> {
-    let response = client
-        .query(Query::ListProviders)
-        .await
-        .map_err(|error| client_error("failed to read the server's provider catalog", error))?;
-    let QueryResult::Providers(providers) = response else {
-        return Err(AppError::Internal(
-            "server returned the wrong provider-list result".to_owned(),
-        ));
+fn format_auth_methods(methods: &[AuthMethodDescriptor]) -> String {
+    if methods.is_empty() {
+        return "No provider authentication methods are registered.".to_owned();
+    }
+    methods.iter().map(|method| {
+        let owner = method.owner_plugin.as_deref().map_or_else(
+            || "built-in".to_owned(),
+            |plugin| format!("plugin {plugin}"),
+        );
+        let flows = if method.login_flows.is_empty() {
+            "none".to_owned()
+        } else {
+            method.login_flows.iter()
+                .map(|flow| format!("{} ({})", flow.id, auth_flow_kind(flow.kind)))
+                .collect::<Vec<_>>().join(", ")
+        };
+        let protocols = if method.compatible_protocols.is_empty() {
+            "standard HTTP adapters".to_owned()
+        } else {
+            method.compatible_protocols.join(", ")
+        };
+        format!(
+            "{} ({})\n  Owner  {owner}\n  Login flows  {flows}\n  Compatible protocols  {protocols}",
+            method.display_name, method.id,
+        )
+    }).collect::<Vec<_>>().join("\n\n")
+}
+
+fn format_credential_summary(summary: &CredentialSummary) -> String {
+    let mut fields = vec![summary.kind_label.clone()];
+    fields.extend(summary.account_label.iter().cloned());
+    fields.extend(summary.enterprise_host.iter().cloned());
+    if let Some(expiry) = summary.expires_at_ms {
+        fields.push(format!("expires {}", format_expiry(expiry)));
+    }
+    fields.join(" · ")
+}
+
+fn format_expiry(expires_at_ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(expires_at_ms).map_or_else(
+        || format!("{expires_at_ms} ms since Unix epoch"),
+        |expiry| expiry.to_rfc3339(),
+    )
+}
+
+fn format_auth_credential(credential: &ProviderAuthCredentialResource) -> String {
+    let state = match credential.state {
+        CredentialLifecycleState::Active => "active".to_owned(),
+        CredentialLifecycleState::Staged { expires_at_ms } => {
+            format!("staged until {}", format_expiry(expires_at_ms))
+        }
     };
-    Ok(providers)
+    let providers = if credential.bound_providers.is_empty() {
+        "none".to_owned()
+    } else {
+        credential.bound_providers.join(", ")
+    };
+    format!(
+        "{}  ({})  {state}\n  {}\n  Bound providers  {providers}",
+        credential.credential_id,
+        credential.method_id,
+        format_credential_summary(&credential.summary),
+    )
+}
+
+pub(super) async fn server_providers(
+    client: &AgenaClient,
+) -> Result<Vec<ProviderSummaryResource>, AppError> {
+    client
+        .list_providers()
+        .await
+        .map_err(|error| client_error("failed to read the server's provider catalog", error))
 }
 
 async fn server_provider_models(
     client: &AgenaClient,
     provider_id: &str,
-) -> Result<agena_api::resource::ProviderModelsResponse, AppError> {
-    let response = client
-        .query(Query::ListProviderModels(
-            agena_api::queries::ListProviderModelsParams {
-                provider_id: provider_id.to_owned(),
-            },
-        ))
+) -> Result<ProviderModelsResponse, AppError> {
+    client
+        .list_provider_models(provider_id)
         .await
-        .map_err(|error| client_error("failed to read provider models from server", error))?;
-    let QueryResult::ProviderModels(models) = response else {
-        return Err(AppError::Internal(
-            "server returned the wrong provider-model result".to_owned(),
-        ));
-    };
-    Ok(models)
+        .map_err(|error| client_error("failed to read provider models from server", error))
+}
+
+fn format_provider_list(providers: &[ProviderSummary]) -> String {
+    if providers.is_empty() {
+        return "No providers are configured.".to_owned();
+    }
+    providers
+        .iter()
+        .map(|provider| {
+            let method = provider.auth_method.as_ref().map_or("none", AsRef::as_ref);
+            let availability = match &provider.availability {
+                ProviderAvailabilityStatus::Available => "Available".to_owned(),
+                ProviderAvailabilityStatus::Unavailable { reason } => {
+                    format!("Unavailable ({reason})")
+                }
+            };
+            format!("{}  ({method})  {availability}", provider.provider_id)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn resolve_provider_model_target(
@@ -2940,50 +2893,52 @@ fn expect_execution(
 mod mcp_tests;
 
 #[cfg(test)]
-mod auth_resource_tests {
-    use super::*;
+mod provider_output_tests {
     use serde_json::json;
 
+    use super::*;
+
     #[test]
-    fn auth_summary_projection_keeps_cli_shape_and_excludes_credential_details() {
-        let provider: AuthProviderResource = serde_json::from_value(json!({
-            "provider_id":"fixture", "configured":true, "credential_present":true,
-            "credential_type":"oauth", "credential_issuer":"github_copilot",
-            "key_preview":"key...last", "expires_at":"1970-01-01T00:00:01.234Z",
-            "account_id":"account", "enterprise_url":"https://github.example.test",
-            "username":"fixture-user", "display_name":"Fixture User", "email":"user@example.test",
-            "avatar_url":"https://example.test/avatar.png",
-            "api_key_write_supported":false, "refresh_supported":true
-        }))
-        .unwrap();
-        let summary = auth_summary_from_resource(provider).unwrap();
+    fn provider_list_includes_auth_method_and_unavailable_reason() {
+        let provider = ProviderSummary {
+            provider_id: "relay".to_owned(),
+            auth_method: Some("example.auth".parse().unwrap()),
+            availability: ProviderAvailabilityStatus::Unavailable {
+                reason: "Credential expired".to_owned(),
+            },
+        };
         assert_eq!(
-            serde_json::to_value(summary).unwrap(),
-            json!({
-                "provider_id":"fixture", "kind":"oauth", "issuer":"github_copilot",
-                "account_id":"account", "enterprise_url":"https://github.example.test",
-                "username":"fixture-user", "display_name":"Fixture User", "email":"user@example.test",
-                "expires_at_ms":1234
+            format_provider_list(std::slice::from_ref(&provider)),
+            "relay  (example.auth)  Unavailable (Credential expired)"
+        );
+        assert_eq!(
+            serde_json::to_value(ProviderListOutput {
+                providers: vec![provider]
             })
+            .unwrap(),
+            json!({"providers": [{
+                "provider_id": "relay", "auth_method": "example.auth",
+                "availability": {"state": "unavailable", "reason": "Credential expired"}
+            }]})
         );
     }
 
     #[test]
-    fn auth_summary_projection_preserves_no_credential_and_missing_id_behaviors() {
-        let mut provider: AuthProviderResource = serde_json::from_value(json!({
-            "provider_id":"fixture", "configured":true, "credential_present":false,
-            "api_key_write_supported":true, "refresh_supported":false
+    fn auth_list_shows_vault_credential_summary_and_bound_providers() {
+        let credential = serde_json::from_value(json!({
+            "credential_id": "cred_example", "method_id": "example.auth",
+            "state": {"state": "active"},
+            "summary": {
+                "kind_label": "Example OAuth", "account_label": "Test account",
+                "enterprise_host": "login.example.test", "expires_at_ms": 1000
+            },
+            "bound_providers": ["relay", "backup"],
+            "refresh_supported": true, "created_at_ms": 100, "updated_at_ms": 200
         }))
         .unwrap();
-        let summary = auth_summary_from_resource(provider.clone()).unwrap();
         assert_eq!(
-            serde_json::to_value(summary).unwrap(),
-            json!({"provider_id":"fixture","kind":"none"})
+            format_auth_credential(&credential),
+            "cred_example  (example.auth)  active\n  Example OAuth · Test account · login.example.test · expires 1970-01-01T00:00:01+00:00\n  Bound providers  relay, backup"
         );
-        provider.provider_id.clear();
-        assert!(matches!(
-            auth_summary_from_resource(provider),
-            Err(AppError::Internal(message)) if message == "server returned an auth provider without an id"
-        ));
     }
 }

@@ -180,8 +180,9 @@ AGENA_TEST_BINARY=/absolute/path/to/target/debug/agena cargo test -p my-plugin
 7. 测试检查本次执行的结果；case 最后等待关闭并检查未消费脚本和后台任务错误。
 
 默认配置选择 `testkit/openai_responses/fake-model`，只指向该 case 的本地模型，
-使用假的内联凭据，关闭公开模型目录和客户端版本自动更新，不继承用户的模型凭据。
-不需要真实 AI 服务，也不需要模型 API key。
+通过 Agena 子进程的 `AGENA_TESTKIT_MODEL_API_KEY` 提供固定的测试凭据，关闭公开
+模型目录和客户端版本自动更新。`BedrockAnthropic` 使用同一子进程环境中的测试值
+`AWS_ACCESS_KEY_ID` 和 `AWS_SECRET_ACCESS_KEY` 签名。
 
 `raw()`、完整配置替换和原始客户端是刻意提供的扩展入口。它们可以恢复产品默认
 行为或指定其他服务；例如完全空配置会保留生产代码默认的后台版本更新设置。
@@ -654,6 +655,13 @@ reload，也不会把其他任务或任意 generation 变化当作原任务成�
 原始 `reload()` 仍返回正式异步响应，供协议和错误测试使用；SET／DELETE 的直接
 reload 由产品自己完成。`runtime_status` 的 generation 与任务列表不是跨异步读取
 的原子快照，新的等待方法会继续读取，直到精确任务和发布状态同时满足条件。
+
+### 提供方认证 API
+
+`case.http().await` 提供 `/api/v1/provider-auth` 下的认证方法列表、凭据列表和
+详情、刷新和删除，以及认证流程的启动、继续和取消。辅助方法返回原始 HTTP 状态、
+响应头和响应体，可用于检查产品错误。认证流程请求可传入 `agena_api` 的 DTO
+或测试用 JSON。
 
 ## 测试自己的插件
 

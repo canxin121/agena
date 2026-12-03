@@ -244,6 +244,29 @@ bus is separate from lifecycle interception.
 `tool.invoke` and `tool.invoke.stream` are tool-provider capabilities
 recorded in plugin manifests. They are not `#[hook(...)]` interception events.
 
+## Provider authentication service
+
+To register an auth method, add `provider_auth_export(signing, discovery, revoke)`
+to `PluginManifest.services.exports`. It declares `agena.provider_auth` API v1.
+Implement `ProviderAuthPluginHandler` and delegate `Plugin::service_invoke` to
+`dispatch_provider_auth_service`. The required methods are `describe`,
+`flow_start`, `flow_continue`, and `resolve`. The exporter can also declare
+`sign_request`, `discover_models`, and `revoke`. [SDK service contract](../crates/agena-plugin-sdk/src/provider_auth.rs)
+
+- The auth method ID must equal the plugin ID or use it as a dot-separated
+  prefix. The host assigns `owner_plugin` and reserves `core.*` and `builtin.*`.
+  It invokes the active exporter without a chat session and validates requests
+  and responses against the declared schemas. It limits call duration and
+  response size.
+- The host retrieves Vault payloads only for the matching method and owner.
+  Keep secrets in private `flow_state` and `credential_payload` fields and use
+  display-safe summaries and messages. Public flow and credential responses
+  expose steps, IDs, and metadata.
+- For sandboxed stdio, `allowed_auth_origins` supplies the network scope for
+  host-authorized auth calls. A `resolve` endpoint override must match
+  `allowed_endpoint_hosts` or the configured Provider host and use HTTPS
+  outside loopback. [Host service scope](../crates/agena-plugin-host/src/host/provider_auth.rs) and [endpoint validation](../crates/agena-runtime-provider/src/provider/auth/registry.rs)
+
 ## Delegating to another plugin's tool
 
 `HostClient::invoke_tool` lets a plugin run another plugin's tool. The request

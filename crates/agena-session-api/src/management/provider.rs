@@ -1,11 +1,133 @@
 //! Provider and authentication wire values shared by every transport.
 
-use agena_domain::{ModelLifecycle, ModelPricing};
-use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
-pub use agena_provider::draft::ProviderStudioValidationProblem;
+use agena_domain::{ModelLifecycle, ModelPricing};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub use agena_provider::{
+    AdapterDialectPatch, AuthFlowDescriptor, AuthFlowKind, AuthMethodDescriptor, AuthMethodId,
+    CredentialId, CredentialLifecycleState, CredentialSummary, OAuthCallbackMode,
+    ProviderConfigDraft, ProviderEndpointConfig, PublicAuthFlowStep,
+};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderAuthMethodsResponse {
+    pub methods: Vec<AuthMethodDescriptor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderAuthCredentialResource {
+    pub credential_id: CredentialId,
+    pub method_id: AuthMethodId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_plugin: Option<String>,
+    pub state: CredentialLifecycleState,
+    pub summary: CredentialSummary,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bound_providers: Vec<String>,
+    pub refresh_supported: bool,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderAuthCredentialsResponse {
+    pub credentials: Vec<ProviderAuthCredentialResource>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderAuthFlowStartRequest {
+    pub method_id: AuthMethodId,
+    pub flow_id: String,
+    #[serde(default)]
+    pub config: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub form_values: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_provider_id: Option<String>,
+    #[serde(default)]
+    pub staged: bool,
+}
+
+impl fmt::Debug for ProviderAuthFlowStartRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ProviderAuthFlowStartRequest")
+            .field("method_id", &self.method_id)
+            .field("flow_id", &self.flow_id)
+            .field("staged", &self.staged)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderAuthFlowContinueRequest {
+    #[serde(default)]
+    pub form_values: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callback_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub poll: bool,
+}
+
+impl fmt::Debug for ProviderAuthFlowContinueRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ProviderAuthFlowContinueRequest")
+            .field("poll", &self.poll)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderAuthFlowResponse {
+    pub flow_id: String,
+    pub method_id: AuthMethodId,
+    pub step: PublicAuthFlowStep,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<ProviderAuthCredentialResource>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderStudioValidationField {
+    ProviderId,
+    EndpointBaseUrl,
+    AuthMethod,
+    AuthConfig,
+    Credential,
+    Adapter,
+    UserAgent,
+    Model,
+    Dialect,
+    General,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderStudioValidationProblem {
+    pub field: ProviderStudioValidationField,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub message: String,
+}
 
 /// An API problem with the field-level detail needed by Provider Studio.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,176 +136,129 @@ pub struct ProviderStudioSaveValidationResponse {
     pub validation: ProviderStudioValidationProblem,
 }
 
-fn is_false(value: &bool) -> bool {
-    !*value
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProviderStudioSaveResult {
+    ProviderDraftSaved {
+        provider_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        promoted_credential_id: Option<CredentialId>,
+    },
+    AdapterSaved {
+        provider_id: String,
+        adapter_id: String,
+    },
+    ModelSaved {
+        provider_id: String,
+        adapter_id: String,
+        model_id: String,
+    },
+    ProviderDeleted {
+        provider_id: String,
+    },
+    AdapterDeleted {
+        provider_id: String,
+        adapter_id: String,
+    },
+    ModelDeleted {
+        provider_id: String,
+        adapter_id: String,
+        model_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-/// Request to store an API key credential.
-pub struct AuthApiKeyWriteRequest {
-    pub api_key: String,
+#[serde(deny_unknown_fields)]
+pub struct ProviderStudioDraftModelsRequest {
+    pub draft: ProviderConfigDraft,
+    #[serde(default)]
+    pub adapter_ids: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-/// Request referencing a provider.
-pub struct AuthProviderRequest {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderStudioModelDraftRequest {
+    pub draft: ProviderConfigDraft,
+    pub adapter_id: String,
+    pub model_id: String,
     #[serde(default)]
+    pub provider_model: Option<ProviderModelResource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderStudioModelDraftResponse {
+    pub value: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_defaults: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_model_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderStudioCatalogTemplateRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_id: Option<String>,
-}
-
-impl AuthProviderRequest {
-    pub fn normalized_provider_id(&self, default: &str) -> String {
-        self.provider_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or(default)
-            .to_owned()
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-/// Request to start an OAuth redirect flow.
-pub struct AuthRedirectRequest {
-    #[serde(flatten)]
-    pub provider: AuthProviderRequest,
-    pub redirect_uri: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-/// Request to exchange an OAuth code for credentials.
-pub struct AuthCodeExchangeRequest {
-    #[serde(flatten)]
-    pub provider: AuthProviderRequest,
-    pub code: String,
-    pub pkce_verifier: String,
-    pub redirect_uri: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-/// Request to poll a device-code flow.
-pub struct AuthUserCodeDevicePollRequest {
-    #[serde(flatten)]
-    pub provider: AuthProviderRequest,
-    pub device_code: String,
-    pub user_code: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-/// Request to start an enterprise device flow.
-pub struct AuthEnterpriseDeviceRequest {
-    #[serde(flatten)]
-    pub provider: AuthProviderRequest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    pub catalog_model_id: String,
+    pub model_value: Value,
     #[serde(default)]
-    pub enterprise_domain: Option<String>,
+    pub clear: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-/// Request to poll an enterprise device flow.
-pub struct AuthEnterpriseDevicePollRequest {
-    #[serde(flatten)]
-    pub provider: AuthProviderRequest,
-    pub device_code: String,
+#[serde(deny_unknown_fields)]
+pub struct ProviderStudioSaveDraftRequest {
+    pub draft: ProviderConfigDraft,
     #[serde(default)]
-    pub enterprise_domain: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-/// Type of stored provider credential.
-pub enum AuthCredentialType {
-    Api,
-    Oauth,
-    WellKnown,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-/// Issuer of a provider credential.
-pub enum AuthCredentialIssuerResource {
-    OpenaiChatgpt,
-    GithubCopilot,
-    Gitlab,
-    GoogleAdc,
-    SapAiCore,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-/// Kind of provider login flow.
-pub enum AuthLoginKindResource {
-    OpenaiChatgpt,
-    GithubCopilot,
-    Gitlab,
+    pub adapter_models: Vec<ProviderAdapterModelsResource>,
+    #[serde(default)]
+    pub selected_adapter_ids: Vec<String>,
+    #[serde(default)]
+    pub selected_model_keys: BTreeSet<String>,
+    #[serde(default)]
+    pub model_config_values: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-/// Authentication state of a provider.
-pub struct AuthProviderResource {
+#[serde(deny_unknown_fields)]
+pub struct ProviderStudioSaveAdapterRequest {
+    pub draft: ProviderConfigDraft,
+    pub adapter: ProviderAdapterModelsResource,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderStudioSaveModelRequest {
+    pub draft: ProviderConfigDraft,
+    pub adapter_id: String,
+    pub model_id: String,
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderStudioDeleteProviderRequest {
     pub provider_id: String,
-    pub configured: bool,
-    pub credential_present: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub credential_type: Option<AuthCredentialType>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub credential_issuer: Option<AuthCredentialIssuerResource>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub key_preview: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<DateTime<Utc>>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub expired: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub account_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub enterprise_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub username: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub display_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub email: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub avatar_url: Option<String>,
-    pub api_key_write_supported: bool,
-    pub refresh_supported: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub browser_login_kind: Option<AuthLoginKindResource>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub browser_login_instance_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub device_login_kind: Option<AuthLoginKindResource>,
+    #[serde(default)]
+    pub delete_credential: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-/// Browser start details of an OAuth flow.
-pub struct AuthBrowserStartResource {
-    pub provider_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub instance_url: Option<String>,
-    pub authorize_url: String,
-    pub state: String,
-    pub pkce_verifier: String,
+#[serde(deny_unknown_fields)]
+pub struct ProviderStudioDeleteAdapterRequest {
+    pub draft: ProviderConfigDraft,
+    pub adapter_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-/// Device start details of a device flow.
-pub struct AuthDeviceStartResource {
-    pub provider_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub enterprise_domain: Option<String>,
-    pub verification_url: String,
-    pub user_code: String,
-    pub device_code: String,
-    pub interval_seconds: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-/// Result of a provider login flow.
-pub struct AuthLoginResultResource {
-    pub completed: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub provider: Option<AuthProviderResource>,
+#[serde(deny_unknown_fields)]
+pub struct ProviderStudioDeleteModelRequest {
+    pub draft: ProviderConfigDraft,
+    pub adapter_id: String,
+    pub model_id: String,
 }
 
 /// AWS profile names available to the server's provider configuration.
@@ -207,6 +282,20 @@ pub struct ProviderSummaryResource {
     pub provider_id: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub adapters: Vec<ProviderAdapterSummaryResource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_method: Option<AuthMethodId>,
+    #[serde(default)]
+    pub availability: ProviderAvailabilityStatus,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ProviderAvailabilityStatus {
+    #[default]
+    Available,
+    Unavailable {
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -488,162 +577,6 @@ pub struct ProviderModelSpeedModeResource {
     pub adapter_overrides: BTreeMap<String, ProviderModelRequestOverrideResource>,
 }
 
-#[cfg(test)]
-mod authentication_contract_tests {
-    use super::*;
-    use serde_json::json;
-
-    fn provider_wire() -> serde_json::Value {
-        json!({
-            "provider_id": "fixture", "configured": true, "credential_present": false,
-            "api_key_write_supported": true, "refresh_supported": false
-        })
-    }
-
-    #[test]
-    fn authentication_provider_keeps_omitted_false_expiry_and_optional_fields() {
-        let wire = provider_wire();
-        let provider: AuthProviderResource = serde_json::from_value(wire.clone()).unwrap();
-        assert!(!provider.expired);
-        assert!(provider.credential_type.is_none());
-        assert!(provider.expires_at.is_none());
-        assert_eq!(serde_json::to_value(&provider).unwrap(), wire);
-
-        let mut expired = wire;
-        expired["expired"] = json!(true);
-        expired["expires_at"] = json!("1970-01-01T00:00:01.234Z");
-        expired["credential_type"] = json!("oauth");
-        expired["credential_issuer"] = json!("github_copilot");
-        let provider: AuthProviderResource = serde_json::from_value(expired.clone()).unwrap();
-        assert!(provider.expired);
-        assert_eq!(provider.expires_at.unwrap().timestamp_millis(), 1234);
-        assert!(matches!(
-            provider.credential_type,
-            Some(AuthCredentialType::Oauth)
-        ));
-        assert_eq!(serde_json::to_value(provider).unwrap(), expired);
-    }
-
-    #[test]
-    fn authentication_resources_keep_handshake_fields_without_copying_private_credentials() {
-        let mut input = provider_wire();
-        input["key_preview"] = json!("key...last");
-        input["api_key"] = json!("fixture-private-key");
-        input["access_token"] = json!("fixture-access-token");
-        input["refresh_token"] = json!("fixture-refresh-token");
-        let provider: AuthProviderResource = serde_json::from_value(input).unwrap();
-        let published = serde_json::to_value(&provider).unwrap();
-        assert_eq!(published["key_preview"], "key...last");
-        for field in ["api_key", "access_token", "refresh_token"] {
-            assert!(published.get(field).is_none());
-        }
-
-        let browser = json!({
-            "provider_id": "fixture", "authorize_url": "https://example.test/authorize",
-            "state": "fixture-state", "pkce_verifier": "fixture-verifier"
-        });
-        let decoded: AuthBrowserStartResource = serde_json::from_value(browser.clone()).unwrap();
-        assert!(decoded.instance_url.is_none());
-        assert_eq!(serde_json::to_value(decoded).unwrap(), browser);
-        let device = json!({
-            "provider_id": "fixture", "verification_url": "https://example.test/device",
-            "user_code": "USER-CODE", "device_code": "fixture-device", "interval_seconds": 0
-        });
-        let decoded: AuthDeviceStartResource = serde_json::from_value(device.clone()).unwrap();
-        assert!(decoded.enterprise_domain.is_none());
-        assert_eq!(serde_json::to_value(decoded).unwrap(), device);
-
-        let pending = json!({"completed": false});
-        let decoded: AuthLoginResultResource = serde_json::from_value(pending.clone()).unwrap();
-        assert!(!decoded.completed && decoded.provider.is_none());
-        assert_eq!(serde_json::to_value(decoded).unwrap(), pending);
-        let complete = json!({"completed": true, "provider": published});
-        let decoded: AuthLoginResultResource = serde_json::from_value(complete.clone()).unwrap();
-        assert!(decoded.completed && decoded.provider.is_some());
-        assert_eq!(serde_json::to_value(decoded).unwrap(), complete);
-    }
-}
-
-#[cfg(test)]
-mod authentication_request_tests {
-    use super::*;
-    use serde_json::json;
-
-    fn assert_wire_roundtrip<T: serde::de::DeserializeOwned + serde::Serialize>(
-        wire: serde_json::Value,
-    ) {
-        let request: T = serde_json::from_value(wire.clone()).unwrap();
-        assert_eq!(serde_json::to_value(request).unwrap(), wire);
-    }
-
-    #[test]
-    fn auth_requests_keep_flat_wire_fields_and_explicit_nulls() {
-        assert_wire_roundtrip::<AuthApiKeyWriteRequest>(json!({"api_key":"fixture-key"}));
-        assert_wire_roundtrip::<AuthProviderRequest>(json!({"provider_id":"fixture"}));
-        assert_wire_roundtrip::<AuthRedirectRequest>(json!({
-            "provider_id":"fixture", "redirect_uri":"http://localhost:9876/auth/callback"
-        }));
-        assert_wire_roundtrip::<AuthCodeExchangeRequest>(json!({
-            "provider_id":"fixture", "code":"fixture-code", "pkce_verifier":"fixture-verifier",
-            "redirect_uri":"http://localhost:9876/auth/callback"
-        }));
-        assert_wire_roundtrip::<AuthUserCodeDevicePollRequest>(json!({
-            "provider_id":"fixture", "device_code":"fixture-device", "user_code":"USER-CODE"
-        }));
-        assert_wire_roundtrip::<AuthEnterpriseDeviceRequest>(json!({
-            "provider_id":null, "enterprise_domain":null
-        }));
-        assert_wire_roundtrip::<AuthEnterpriseDevicePollRequest>(json!({
-            "provider_id":"fixture", "device_code":"fixture-device", "enterprise_domain":null
-        }));
-        let enterprise: AuthEnterpriseDeviceRequest = serde_json::from_value(json!({})).unwrap();
-        assert_eq!(
-            serde_json::to_value(enterprise).unwrap(),
-            json!({
-                "provider_id":null, "enterprise_domain":null
-            })
-        );
-    }
-
-    #[test]
-    fn auth_request_provider_defaults_and_required_fields_keep_existing_validation() {
-        for wire in [
-            json!({}),
-            json!({"provider_id":null}),
-            json!({"provider_id":""}),
-            json!({"provider_id":" \t"}),
-        ] {
-            let request: AuthProviderRequest = serde_json::from_value(wire).unwrap();
-            assert_eq!(request.normalized_provider_id("fallback"), "fallback");
-        }
-        let request: AuthProviderRequest =
-            serde_json::from_value(json!({"provider_id":" custom / "})).unwrap();
-        assert_eq!(request.normalized_provider_id("fallback"), "custom /");
-        let redirect: AuthRedirectRequest = serde_json::from_value(json!({
-            "redirect_uri":"http://localhost:9876/auth/callback", "extra":true
-        }))
-        .unwrap();
-        assert_eq!(redirect.provider.normalized_provider_id("openai"), "openai");
-        assert_eq!(
-            serde_json::to_value(redirect).unwrap(),
-            json!({
-                "provider_id":null, "redirect_uri":"http://localhost:9876/auth/callback"
-            })
-        );
-        assert!(serde_json::from_value::<AuthApiKeyWriteRequest>(json!({})).is_err());
-        assert!(serde_json::from_value::<AuthCodeExchangeRequest>(json!({
-            "provider_id":"fixture", "code":"fixture-code", "redirect_uri":"http://localhost:9876/auth/callback"
-        })).is_err());
-        assert!(
-            serde_json::from_value::<AuthUserCodeDevicePollRequest>(json!({
-                "device_code":"fixture-device"
-            }))
-            .is_err()
-        );
-        assert!(serde_json::from_value::<AuthEnterpriseDevicePollRequest>(json!({})).is_err());
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 /// Adapter model probe result for one adapter.
@@ -662,4 +595,191 @@ pub struct ProviderAdapterModelsResource {
 pub struct ProviderAdapterModelsResponse {
     pub provider_id: String,
     pub adapters: Vec<ProviderAdapterModelsResource>,
+}
+
+#[cfg(test)]
+mod tests {
+    use agena_provider::AuthFlowStep;
+    use serde::{Serialize, de::DeserializeOwned};
+    use serde_json::{from_value, json, to_value};
+
+    use super::*;
+
+    fn round_trip<T: DeserializeOwned + Serialize>(wire: Value) -> T {
+        let value: T = from_value(wire.clone()).unwrap();
+        assert_eq!(to_value(&value).unwrap(), wire);
+        value
+    }
+
+    fn credential_wire() -> Value {
+        json!({
+            "credential_id": "cred_example",
+            "method_id": "acme.sso",
+            "state": {"state": "active"},
+            "summary": {
+                "kind_label": "Single sign-on", "account_label": "Example Account",
+                "account_id": null, "enterprise_host": null, "expires_at_ms": null, "detail": null
+            },
+            "refresh_supported": true,
+            "created_at_ms": 1000,
+            "updated_at_ms": 2000
+        })
+    }
+
+    #[test]
+    fn methods_response_preserves_provider_abi_descriptors() {
+        round_trip::<ProviderAuthMethodsResponse>(json!({
+            "methods": [{
+                "id": "acme.sso",
+                "display_name": "Example SSO",
+                "description": "Sign in to Example",
+                "owner_plugin": "acme.sso",
+                "requires_credential": true,
+                "config_schema": {"version": 1, "root": {
+                    "id": "root", "path": "", "title": "Settings", "required": true,
+                    "default": {}, "constraints": {}, "sensitive": false, "secret": false,
+                    "kind": "object", "fields": []
+                }},
+                "login_flows": [{
+                    "id": "browser", "label": "Sign in", "description": null,
+                    "kind": "oauth_browser", "input_schema": null
+                }],
+                "compatible_protocols": ["openai_responses"],
+                "supports_request_signing": false,
+                "supports_model_discovery": false,
+                "supports_refresh": true,
+                "dialect": null,
+                "allowed_auth_origins": ["https://login.example.test"],
+                "allowed_endpoint_hosts": []
+            }]
+        }));
+    }
+
+    #[test]
+    fn credential_listing_round_trips_active_and_staged_metadata() {
+        let active = credential_wire();
+        let mut staged = active.clone();
+        staged["credential_id"] = json!("cred_staged");
+        staged["state"] = json!({"state": "staged", "expires_at_ms": 5000});
+        staged["owner_plugin"] = json!("acme.sso");
+        staged["bound_providers"] = json!(["example"]);
+
+        round_trip::<ProviderAuthCredentialsResponse>(json!({"credentials": [active, staged]}));
+
+        let mut private = credential_wire();
+        private["credential_payload"] = json!({"refresh_token": "private-token"});
+        assert!(from_value::<ProviderAuthCredentialResource>(private).is_err());
+    }
+
+    #[test]
+    fn flow_responses_project_browser_state_and_completed_credentials() {
+        let browser = AuthFlowStep::OpenBrowser {
+            flow_state: json!({"pkce_verifier": "private-verifier"}),
+            authorize_url: "https://login.example.test/authorize".to_owned(),
+            state: "callback-state".to_owned(),
+            callback_mode: OAuthCallbackMode::Loopback,
+            callback_port_hint: Some(1455),
+            instructions: None,
+        };
+        let mut response = ProviderAuthFlowResponse {
+            flow_id: "flow_example".to_owned(),
+            method_id: "acme.sso".parse().unwrap(),
+            step: browser.into_public(None).unwrap(),
+            credential: None,
+        };
+        let wire = json!({
+            "flow_id": "flow_example", "method_id": "acme.sso",
+            "step": {"kind": "open_browser", "authorize_url": "https://login.example.test/authorize",
+                "state": "callback-state", "callback_mode": "loopback",
+                "callback_port_hint": 1455, "instructions": null}
+        });
+        assert_eq!(to_value(&response).unwrap(), wire);
+        round_trip::<ProviderAuthFlowResponse>(wire);
+
+        let credential: ProviderAuthCredentialResource = from_value(credential_wire()).unwrap();
+        let completed = AuthFlowStep::Completed {
+            credential_payload: json!({"access_token": "private-token"}),
+            summary: credential.summary.clone(),
+            principal_fingerprint: "private-principal".to_owned(),
+        };
+        response.step = completed
+            .into_public(Some(credential.credential_id.clone()))
+            .unwrap();
+        response.credential = Some(credential);
+
+        let wire = json!({
+            "flow_id": "flow_example", "method_id": "acme.sso",
+            "step": {"kind": "completed", "credential_id": "cred_example",
+                "summary": credential_wire()["summary"]},
+            "credential": credential_wire()
+        });
+        assert_eq!(to_value(response).unwrap(), wire);
+        round_trip::<ProviderAuthFlowResponse>(wire);
+    }
+
+    #[test]
+    fn flow_requests_default_omitted_fields_and_redact_debug_output() {
+        let start: ProviderAuthFlowStartRequest =
+            from_value(json!({"method_id": "core.api_key", "flow_id": "key"})).unwrap();
+        assert_eq!(
+            to_value(start).unwrap(),
+            json!({
+                "method_id": "core.api_key", "flow_id": "key",
+                "config": {}, "form_values": {}, "staged": false
+            })
+        );
+        let start = round_trip::<ProviderAuthFlowStartRequest>(json!({
+            "method_id": "core.api_key", "flow_id": "key", "staged": true,
+            "config": {"credential": "private-config"}, "form_values": {"key": "private-form"},
+            "redirect_uri": "https://example.test/callback?code=private-redirect",
+            "target_provider_id": "example"
+        }));
+        let continuation: ProviderAuthFlowContinueRequest = from_value(json!({})).unwrap();
+        assert_eq!(
+            to_value(continuation).unwrap(),
+            json!({"form_values": {}, "poll": false})
+        );
+        let continuation = round_trip::<ProviderAuthFlowContinueRequest>(json!({
+            "form_values": {"key": "private-form"}, "poll": true,
+            "callback_url": "https://example.test/callback?code=private-callback",
+            "code": "private-code", "state": "private-state"
+        }));
+        let debug = format!("{start:?} {continuation:?}");
+        for secret in [
+            "private-config",
+            "private-form",
+            "private-redirect",
+            "private-callback",
+            "private-code",
+            "private-state",
+        ] {
+            assert!(!debug.contains(secret));
+        }
+
+        for field in ["flow_state", "pkce_verifier", "device_code"] {
+            assert!(
+                from_value::<ProviderAuthFlowContinueRequest>(json!({
+                    (field): "private"
+                }))
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn provider_summary_defaults_to_available_and_round_trips_unavailable_reasons() {
+        let summary: ProviderSummaryResource =
+            from_value(json!({"provider_id": "example"})).unwrap();
+        assert_eq!(
+            to_value(summary).unwrap(),
+            json!({
+                "provider_id": "example", "availability": {"state": "available"}
+            })
+        );
+        round_trip::<ProviderSummaryResource>(json!({
+            "provider_id": "example",
+            "auth_method": "acme.sso",
+            "availability": {"state": "unavailable", "reason": "Credential missing"}
+        }));
+    }
 }

@@ -4,19 +4,18 @@
 //!
 //! This crate deliberately owns contracts only: provider client traits, wire
 //! types, auth values, catalog contracts, usage/cost models, and
-//! protocol-specific data shapes (Anthropic, Gemini, Ollama, Bedrock). SDK
-//! clients, runtime composition, configuration parsing, and catalog
-//! decoration live in their respective concrete layers.
+//! protocol-specific data shapes. SDK clients and runtime composition live in
+//! their respective concrete layers.
 //!
 //! ## Key items
 //!
-//! - [`CredentialIssuer`] — OAuth/credential issuing flow used by login.
-//! - [`AuthData`] — provider credential material.
+//! - [`AuthMethodId`] and [`CredentialId`] identify auth methods and vault records.
+//! - [`AuthMethodDescriptor`] and [`AuthFlowStep`] describe the plugin auth service.
+//! - [`AdapterDialectPatch`] configures adapter behavior independently of auth.
 //! - [`ProviderOverlay`] / [`ProviderAdapterOverlay`] — configuration
 //!   overlays applied on top of provider defaults.
 //! - [`CatalogModelDefinition`] / [`ProviderCapabilityFamilyConfig`] —
 //!   catalog entries and capability families.
-//! - [`BedrockSigv4AuthConfig`] — AWS SigV4 auth configuration.
 //! - [`CopilotModelExtension`] — GitHub Copilot model metadata extension.
 //!
 //! Wire-type modules (`anthropic_*`, `gemini_*`, `ollama_*`, `prompt_cache_*`,
@@ -35,37 +34,43 @@ use agena_domain::{
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+mod auth_abi;
+pub use auth_abi::*;
+mod auth_ids;
+pub use auth_ids::*;
 mod auth_values;
+pub use auth_values::{CopilotDeployment, OAuthTokenResponse, OAuthUserInfo};
 mod catalog_contract;
-pub mod draft;
 pub use catalog_contract::*;
+mod dialect;
+pub use dialect::*;
+pub mod draft;
+pub use draft::{
+    DraftProviderModelListingRequest, ProviderAdapterDraft, ProviderConfigDraft, ProviderDraftAuth,
+    ProviderDraftUserAgentEdit, ProviderDraftValidationError, ProviderNetworkDraft,
+    validate_provider_draft,
+};
 mod model_discovery;
 pub use model_discovery::*;
 mod contract;
-pub use auth_values::{
-    AuthData, CopilotDeployment, CredentialIssuer, OAuthTokenResponse, OAuthUserInfo,
-};
 pub use contract::*;
 mod client_identity;
 mod config_patch_values;
 pub use client_identity::{adapter_supports_user_agent, is_valid_user_agent};
 pub use config_patch_values::{
     HostedCodeExecutionContainerOverlay, OpenAiResponsesBackendConfig, ProviderAdapterOverlay,
-    ProviderApiSubtype, ProviderAuthMode, ProviderAuthOverlay, ProviderCapabilityFamilyConfig,
-    ProviderGitlabApiAccessOverlay, ProviderHostedCodeExecutionOverlay,
-    ProviderHostedFileSearchOverlay, ProviderHostedImageGenerationOverlay,
-    ProviderHostedToolsOverlay, ProviderHostedUrlContextOverlay, ProviderHostedWebSearchOverlay,
+    ProviderAuthOverlay, ProviderCapabilityFamilyConfig, ProviderEndpointOverlay,
+    ProviderHostedCodeExecutionOverlay, ProviderHostedFileSearchOverlay,
+    ProviderHostedImageGenerationOverlay, ProviderHostedToolsOverlay,
+    ProviderHostedUrlContextOverlay, ProviderHostedWebSearchOverlay,
     ProviderNativeToolConnectorOverlay, ProviderNativeToolHarnessBindingsOverlay,
     ProviderNativeToolHarnessRefOverlay, ProviderNativeToolRoutesOverlay,
     ProviderNativeToolUserLocationOverlay, ProviderNativeToolsOverlay, ProviderNetworkOverlay,
-    ProviderOverlay, ProviderProtocolPathsOverlay, ProviderSecretSourceOverlay,
-    StreamTransportMode, provider_model_overlay_from_catalog_definition,
-    provider_model_overlay_from_definition,
+    ProviderOverlay, ProviderProtocolPathsOverlay, StreamTransportMode,
+    provider_model_overlay_from_catalog_definition, provider_model_overlay_from_definition,
 };
 mod copilot_models;
 pub use copilot_models::CopilotModelExtension;
-mod bedrock_auth;
-pub use bedrock_auth::BedrockSigv4AuthConfig;
 mod http_utils;
 pub use http_utils::{
     auth_header_value, ensure_header_case_insensitive, insert_header_case_insensitive,
@@ -190,12 +195,6 @@ pub use configured_models::{
 };
 mod configured_model_config;
 pub use configured_model_config::ResolvedProviderModelConfig;
-mod credential_config;
-pub use credential_config::{
-    ProviderCredentialAuthConfig, ProviderGitlabCredentialAuthConfig,
-    ProviderHttpCredentialAuthConfig, ProviderInlineCredentialAuthConfig,
-    ProviderSapAiCoreCredentialAuthConfig,
-};
 mod network_config;
 pub use network_config::{
     DEFAULT_PROVIDER_CONNECT_TIMEOUT_SECS, DEFAULT_PROVIDER_REQUEST_TIMEOUT_SECS,
@@ -245,11 +244,9 @@ mod openai_chat_reasoning_details;
 pub use openai_chat_reasoning_details::merge_openai_chat_reasoning_details;
 mod route_config;
 pub use route_config::{
-    CLINE_API_BASE_URL, CLINE_API_OPENAI_PROTOCOL_PATH, ProviderModelDiscoveryConfig,
-    ProviderProtocolPathsConfig, cline_api_protocol_paths,
+    CLINE_API_BASE_URL, CLINE_API_OPENAI_PROTOCOL_PATH, ProviderEndpointConfig,
+    ProviderModelDiscoveryConfig, ProviderProtocolPathsConfig, cline_api_protocol_paths,
 };
-mod secret_config;
-pub use secret_config::{ProviderGitlabApiAccessConfig, ProviderSecretSourceConfig};
 mod catalog_definition;
 pub use catalog_definition::{
     CatalogDefinitionSourcePriority, CatalogModelDefinition, ModelCatalogDocument,

@@ -48,11 +48,26 @@ const ADAPTER_KIND: &str = "gemini_interactions";
 const GEMINI_FINAL_PART_SIGNATURE_KEY: &str = "$final_part";
 const REPLAY_STEPS_KEY: &str = "$interactions_steps";
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 /// Options for [`GeminiInteractionsAdapter`].
 pub struct GeminiInteractionsAdapterOptions {
     pub auth_header: Option<(String, Option<String>)>,
+    pub protocol_path: String,
+    pub capability_family: CapabilityFamily,
+    pub models_url: Option<String>,
     pub extra_headers: HashMap<String, String>,
+}
+
+impl Default for GeminiInteractionsAdapterOptions {
+    fn default() -> Self {
+        Self {
+            auth_header: None,
+            protocol_path: String::new(),
+            capability_family: CapabilityFamily::Gemini,
+            models_url: None,
+            extra_headers: HashMap::new(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -62,6 +77,9 @@ pub struct GeminiInteractionsAdapter {
     client: reqwest::Client,
     api_key: ManagedCredential,
     base_url: String,
+    protocol_path: String,
+    capability_family: CapabilityFamily,
+    models_url: Option<String>,
     default_model: ModelId,
     auth: GeminiAuthMode,
     extra_headers: HashMap<String, String>,
@@ -91,10 +109,25 @@ impl GeminiInteractionsAdapter {
             client,
             api_key,
             base_url: normalize_google_base_url(base_url.into()),
+            protocol_path: options.protocol_path,
+            capability_family: options.capability_family,
+            models_url: options.models_url,
             default_model: ModelId::new(default_model.into()),
             auth: GeminiAuthMode::Header { name, scheme },
             extra_headers,
         }
+    }
+
+    fn endpoint(&self, path: &str, override_url: Option<&str>) -> Result<String, ProviderError> {
+        if path == "models"
+            && override_url.is_none()
+            && let Some(models_url) = &self.models_url
+        {
+            return Ok(models_url.clone());
+        }
+        let base =
+            super::authenticated::routed_base(&self.base_url, &self.protocol_path, override_url)?;
+        utils::append_provider_url_path(&base, path)
     }
 
     fn build_interactions_request(
@@ -197,7 +230,7 @@ impl ModelRuntime for GeminiInteractionsAdapter {
     }
 
     fn capability_family(&self) -> Option<CapabilityFamily> {
-        Some(CapabilityFamily::Gemini)
+        Some(self.capability_family)
     }
 
     fn validate_media_inputs_for_adapter(
@@ -245,23 +278,50 @@ impl ModelRuntime for GeminiInteractionsAdapter {
     }
 
     async fn list_models(&self) -> Result<Vec<Model>, ProviderError> {
-        let mut endpoint = utils::append_provider_url_path(&self.base_url, "models")?;
-        let mut pagination = super::model_pagination::ModelPagination::new(&endpoint)?;
+        if let Some(models) = crate::provider::authenticated::plugin_models(
+            &self.api_key,
+            ADAPTER_KIND,
+            &self.base_url,
+            &self.protocol_path,
+        )
+        .await?
+        {
+            return Ok(models);
+        }
+        let mut next = None;
+        let mut pagination = None;
         let headers = utils::configured_request_headers(&self.extra_headers);
         let mut models = Vec::new();
         loop {
+            let mut sent_endpoint = String::new();
             let response = GoogleHttpRequest {
                 provider: &self.provider_id,
                 adapter: ADAPTER_KIND,
                 operation: "list_models",
                 model: self.default_model.as_ref(),
-                endpoint: &endpoint,
                 headers: &headers,
                 body: None,
                 sse: false,
             }
-            .send(&self.client, &self.api_key, &self.auth)
+            .send(
+                &self.client,
+                &self.api_key,
+                &self.auth,
+                |endpoint_override| {
+                    sent_endpoint = super::model_pagination::continuation(
+                        self.endpoint("models", endpoint_override)?,
+                        next.as_deref(),
+                    )?;
+                    Ok(sent_endpoint.clone())
+                },
+            )
             .await?;
+            let pagination = match &mut pagination {
+                Some(pagination) => pagination,
+                entry => entry.insert(super::model_pagination::ModelPagination::new(
+                    &sent_endpoint,
+                )?),
+            };
             let mut page: Value = utils::parse_json_response_logged(
                 &self.provider_id,
                 ADAPTER_KIND,
@@ -269,7 +329,7 @@ impl ModelRuntime for GeminiInteractionsAdapter {
                 response,
             )
             .await?;
-            let next = pagination.next_page(&mut page)?;
+            next = pagination.next_page(&mut page)?;
             let payload: GeminiModelListResponse =
                 utils::parse_json_value(&self.provider_id, "model list response", page)?;
             models.extend(payload.models.into_iter().filter_map(|model| {
@@ -295,8 +355,9 @@ impl ModelRuntime for GeminiInteractionsAdapter {
                     speed_modes: BTreeMap::new(),
                 })
             }));
-            let Some(next) = next else { break };
-            endpoint = next;
+            if next.is_none() {
+                break;
+            }
         }
         Ok(models)
     }
@@ -330,19 +391,22 @@ impl ModelRuntime for GeminiInteractionsAdapter {
             Ok((body, headers))
         })
         .await?;
-        let endpoint = utils::append_provider_url_path(&self.base_url, "interactions")?;
         const OPERATION: &str = "complete_stream.interactions";
         let response = GoogleHttpRequest {
             provider: &self.provider_id,
             adapter: ADAPTER_KIND,
             operation: OPERATION,
             model: model.as_ref(),
-            endpoint: &endpoint,
             headers: &headers,
             body: Some(&body),
             sse: true,
         }
-        .send(&self.client, &self.api_key, &self.auth)
+        .send(
+            &self.client,
+            &self.api_key,
+            &self.auth,
+            |endpoint_override| self.endpoint("interactions", endpoint_override),
+        )
         .await?;
 
         utils::adapter_log_http_response_open(
@@ -1584,7 +1648,7 @@ mod tests {
         let adapter = GeminiInteractionsAdapter::new_managed_with_options(
             "gemini",
             reqwest::Client::new(),
-            ManagedCredential::static_value("test", "AIza-test-key"),
+            crate::test_support::api_key("AIza-test-key"),
             base_url,
             "gemini-4-hydrogen",
             GeminiInteractionsAdapterOptions::default(),
@@ -1649,7 +1713,7 @@ mod tests {
         let adapter = GeminiInteractionsAdapter::new_managed_with_options(
             "gemini",
             reqwest::Client::new(),
-            ManagedCredential::static_value("test", "AIza-test-key"),
+            crate::test_support::api_key("AIza-test-key"),
             base_url,
             "gemini-4-hydrogen",
             GeminiInteractionsAdapterOptions::default(),
@@ -1692,7 +1756,7 @@ mod tests {
         let adapter = GeminiInteractionsAdapter::new_managed_with_options(
             "gemini",
             reqwest::Client::new(),
-            ManagedCredential::static_value("test", "proxy-token"),
+            crate::test_support::api_key("proxy-token"),
             base_url,
             "gemini-4-hydrogen",
             GeminiInteractionsAdapterOptions {
@@ -1789,7 +1853,7 @@ mod tests {
         let adapter = GeminiInteractionsAdapter::new_managed_with_options(
             "gemini",
             reqwest::Client::new(),
-            ManagedCredential::static_value("test", "AIza-test-key"),
+            crate::test_support::api_key("AIza-test-key"),
             base_url,
             "gemini-4-hydrogen",
             GeminiInteractionsAdapterOptions::default(),
@@ -1823,7 +1887,7 @@ mod tests {
         let adapter = GeminiInteractionsAdapter::new_managed_with_options(
             "gemini",
             reqwest::Client::new(),
-            ManagedCredential::static_value("test", "AIza-test-key"),
+            crate::test_support::api_key("AIza-test-key"),
             base_url,
             "gemini-4-hydrogen",
             GeminiInteractionsAdapterOptions::default(),
@@ -1881,7 +1945,7 @@ mod tests {
         let adapter = GeminiInteractionsAdapter::new_managed_with_options(
             "gemini",
             reqwest::Client::new(),
-            ManagedCredential::static_value("test", "managed-key"),
+            crate::test_support::api_key("managed-key"),
             "https://example.test/v1beta",
             "gemini-3.8-flash",
             Default::default(),

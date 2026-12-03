@@ -261,6 +261,7 @@ impl OpenAiTokenResponseBody {
     fn into_response(self, refresh: String) -> OAuthTokenResponse {
         let (account_id, chatgpt_account_is_fedramp) =
             openai_account_identity(self.id_token.as_deref(), &self.access_token);
+        let user = super::shared::openai_user_info(self.id_token.as_deref(), &self.access_token);
         OAuthTokenResponse {
             refresh,
             access: self.access_token,
@@ -268,7 +269,7 @@ impl OpenAiTokenResponseBody {
             expires_at_ms: expires_at_ms_from_seconds(self.expires_in),
             account_id,
             chatgpt_account_is_fedramp,
-            user: None,
+            user,
         }
     }
 }

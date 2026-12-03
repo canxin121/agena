@@ -85,6 +85,8 @@ mod plugin_web;
 #[cfg(test)]
 mod plugin_web_tests;
 mod process_scope;
+mod provider_auth;
+pub(crate) use provider_auth::current_provider_auth_origins;
 #[cfg(test)]
 mod rpc_route_tests;
 

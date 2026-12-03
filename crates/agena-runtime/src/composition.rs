@@ -1,15 +1,5 @@
 use std::sync::Arc;
 
-/// Typed inputs crossing from runtime snapshot resolution into model-catalog
-/// composition. The runtime crate owns the shape; concrete provider, plugin,
-/// and database implementations remain supplied by the composition owner.
-pub(crate) struct ModelCatalogCompositionInputs<Providers, ConfigPath, Plugins, Store> {
-    pub(crate) providers: Providers,
-    pub(crate) config_path: ConfigPath,
-    pub(crate) plugins: Plugins,
-    pub(crate) store: Store,
-}
-
 /// Typed inputs for plugin-host composition. The runtime owns the boundary;
 /// concrete host/configuration types remain supplied by the caller.
 pub(crate) struct PluginCompositionInputs<

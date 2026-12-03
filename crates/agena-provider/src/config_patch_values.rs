@@ -6,19 +6,22 @@
 //! editor depend on Core configuration types.
 
 use merge::Merge as DeriveMerge;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::str::FromStr;
 
 use crate::{
-    AuthData, CapabilityFamily, CatalogModelDefinition, ConfiguredModelDefinition,
-    CredentialIssuer, GeminiStreamMode, OpenAiResponsesBackend, ProviderModelDiscoveryConfig,
-    ProviderNativeToolFreshness, ProviderNativeToolHarnessKind, ProviderNativeToolRoute,
-    ResolvedProviderModelConfig,
+    AdapterDialectPatch, AuthMethodId, CapabilityFamily, CatalogModelDefinition,
+    ConfiguredModelDefinition, CredentialId, GeminiStreamMode, OpenAiResponsesBackend,
+    ProviderModelDiscoveryConfig, ProviderNativeToolFreshness, ProviderNativeToolHarnessKind,
+    ProviderNativeToolRoute, ResolvedProviderModelConfig, redact_auth_config_map,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 /// Capability family of a provider (OpenAI, Anthropic, Gemini, ...).
 pub enum ProviderCapabilityFamilyConfig {
@@ -76,7 +79,7 @@ impl From<StreamTransportMode> for GeminiStreamMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 /// Backend flavor for the OpenAI-compatible adapter.
 pub enum OpenAiResponsesBackendConfig {
@@ -106,45 +109,6 @@ impl From<OpenAiResponsesBackendConfig> for OpenAiResponsesBackend {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-/// Auth mode of a provider (none, api, credential).
-pub enum ProviderAuthMode {
-    None,
-    Api,
-    Credential,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-/// API subtype of a provider (custom, cline, gitlab, bedrock).
-pub enum ProviderApiSubtype {
-    Custom,
-    #[serde(rename = "cline_api")]
-    ClineApi,
-    #[serde(rename = "gitlab_api")]
-    Gitlab,
-    BedrockSigv4,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
-/// Source of a secret in an overlay (inline or env).
-pub enum ProviderSecretSourceOverlay {
-    Inline(String),
-    Env(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-#[allow(clippy::large_enum_variant)]
-/// GitLab API access overlay.
-pub enum ProviderGitlabApiAccessOverlay {
-    Managed,
-    ApiKey { source: ProviderSecretSourceOverlay },
-    Credential { credential: AuthData },
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, Default, DeriveMerge)]
 #[serde(default, deny_unknown_fields)]
 /// Optional protocol path overrides.
@@ -159,6 +123,14 @@ pub struct ProviderProtocolPathsOverlay {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, DeriveMerge)]
 #[serde(default, deny_unknown_fields)]
+pub struct ProviderEndpointOverlay {
+    #[merge(strategy = option_override)]
+    pub base_url: Option<String>,
+    pub protocol_paths: ProviderProtocolPathsOverlay,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, DeriveMerge)]
+#[serde(default, deny_unknown_fields)]
 /// Network timeout overlays.
 pub struct ProviderNetworkOverlay {
     #[merge(strategy = option_override)]
@@ -167,49 +139,34 @@ pub struct ProviderNetworkOverlay {
     pub connect_timeout_secs: Option<u64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, DeriveMerge)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 /// Auth overlay for a provider.
 pub struct ProviderAuthOverlay {
-    #[merge(strategy = option_override)]
-    pub mode: Option<ProviderAuthMode>,
-    #[merge(strategy = option_override)]
-    pub subtype: Option<ProviderApiSubtype>,
-    #[merge(strategy = option_override)]
-    pub base_url: Option<String>,
-    #[merge(strategy = option_struct_merge)]
-    pub protocol_paths: Option<ProviderProtocolPathsOverlay>,
-    #[merge(strategy = option_override)]
-    pub api_key: Option<ProviderSecretSourceOverlay>,
-    #[merge(strategy = option_override)]
-    pub access: Option<ProviderGitlabApiAccessOverlay>,
-    #[merge(strategy = option_override)]
-    pub instance_url: Option<String>,
-    #[merge(strategy = option_override)]
-    pub ai_gateway_url: Option<String>,
-    #[merge(strategy = map_extend)]
-    pub ai_gateway_headers: BTreeMap<String, String>,
-    #[merge(strategy = map_extend)]
-    pub feature_flags: BTreeMap<String, bool>,
-    #[merge(strategy = option_override)]
-    pub issuer: Option<CredentialIssuer>,
-    #[merge(strategy = option_override)]
-    pub credential: Option<AuthData>,
-    #[merge(strategy = option_override)]
-    pub profile: Option<String>,
-    #[merge(strategy = option_override)]
-    pub access_key_id: Option<String>,
-    #[merge(strategy = option_override)]
-    pub secret_access_key: Option<String>,
-    #[merge(strategy = option_override)]
-    pub session_token: Option<String>,
-    #[merge(strategy = option_override)]
-    pub region: Option<String>,
-    #[merge(strategy = option_override)]
-    pub service_key_env: Option<String>,
+    pub method: Option<AuthMethodId>,
+    pub credential_id: Option<CredentialId>,
+    #[serde(with = "crate::auth_abi::public_auth_config")]
+    pub config: BTreeMap<String, Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, DeriveMerge)]
+impl ProviderAuthOverlay {
+    pub fn is_empty(&self) -> bool {
+        self.method.is_none() && self.credential_id.is_none() && self.config.is_empty()
+    }
+}
+
+impl fmt::Debug for ProviderAuthOverlay {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ProviderAuthOverlay")
+            .field("method", &self.method)
+            .field("credential_id", &self.credential_id)
+            .field("config", &redact_auth_config_map(&self.config))
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, DeriveMerge)]
 #[serde(default, deny_unknown_fields)]
 /// Overlay applied to a provider adapter.
 pub struct ProviderAdapterOverlay {
@@ -233,9 +190,6 @@ pub struct ProviderAdapterOverlay {
     pub auth_scheme: Option<String>,
     #[merge(strategy = option_override)]
     pub user_agent: Option<String>,
-    #[merge(strategy = option_override)]
-    #[serde(rename = "client_identity", default, skip_serializing)]
-    pub legacy_client_identity: Option<serde_json::Value>,
     #[merge(strategy = option_override)]
     pub extra_beta_header: Option<String>,
     #[merge(strategy = option_override)]
@@ -452,12 +406,29 @@ pub struct ProviderNativeToolsOverlay {
 pub struct ProviderOverlay {
     #[merge(strategy = option_override)]
     pub enabled: Option<bool>,
-    #[merge(strategy = option_struct_merge)]
-    pub auth: Option<ProviderAuthOverlay>,
-    #[merge(strategy = option_struct_merge)]
-    pub network: Option<ProviderNetworkOverlay>,
+    pub endpoint: ProviderEndpointOverlay,
+    #[merge(strategy = replace_auth)]
+    pub auth: ProviderAuthOverlay,
+    #[merge(strategy = merge_dialect)]
+    pub dialect: Option<AdapterDialectPatch>,
+    pub network: ProviderNetworkOverlay,
     #[merge(strategy = map_extend)]
     pub adapters: BTreeMap<String, ProviderAdapterOverlay>,
+}
+
+fn replace_auth(base: &mut ProviderAuthOverlay, overlay: ProviderAuthOverlay) {
+    if !overlay.is_empty() {
+        *base = overlay;
+    }
+}
+
+fn merge_dialect(base: &mut Option<AdapterDialectPatch>, overlay: Option<AdapterDialectPatch>) {
+    if let Some(overlay) = overlay {
+        *base = Some(match base {
+            Some(base) => base.merge_over(&overlay),
+            None => overlay,
+        });
+    }
 }
 
 fn option_override<T>(base: &mut Option<T>, overlay: Option<T>) {
@@ -521,5 +492,83 @@ pub fn provider_model_overlay_from_definition(
         compaction: agena_domain::ModelCompactionConfig::default(),
         agena_tools,
         definition,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{GatewayDriverKind, TokenLimitField};
+    use serde_json::json;
+
+    #[test]
+    fn overlay_layers_replace_auth_and_merge_endpoint_network_and_dialect() {
+        let mut base: ProviderOverlay = serde_json::from_value(json!({
+            "endpoint": {
+                "base_url": "https://relay.example",
+                "protocol_paths": {"openai": "/ai", "anthropic": "/messages"}
+            },
+            "auth": {
+                "method": "core.api_key",
+                "credential_id": "cred_existing",
+                "config": {"key_env": "RELAY_KEY"}
+            },
+            "dialect": {
+                "gateway_driver": "gitlab_duo",
+                "lock_base_url": true,
+                "request_rules": {
+                    "force_stream": true,
+                    "strip_fields": ["temperature", "temperature"],
+                    "static_headers": {"X-Gateway": "base", "X-Version": "1"}
+                }
+            },
+            "network": {"request_timeout_secs": 30}
+        }))
+        .unwrap();
+        let overlay: ProviderOverlay = serde_json::from_value(json!({
+            "endpoint": {"protocol_paths": {"anthropic": "/v2/messages"}},
+            "auth": {"method": "acme.corp_sso"},
+            "dialect": {
+                "lock_base_url": false,
+                "request_rules": {
+                    "force_stream": false,
+                    "strip_fields": ["temperature", "top_p"],
+                    "token_limit_field": "max_tokens",
+                    "static_headers": {"X-Gateway": "workspace"}
+                }
+            },
+            "network": {"connect_timeout_secs": 5}
+        }))
+        .unwrap();
+        merge::Merge::merge(&mut base, overlay);
+        merge::Merge::merge(&mut base, ProviderOverlay::default());
+
+        assert_eq!(
+            base.endpoint.base_url.as_deref(),
+            Some("https://relay.example")
+        );
+        assert_eq!(base.endpoint.protocol_paths.openai.as_deref(), Some("/ai"));
+        assert_eq!(
+            base.endpoint.protocol_paths.anthropic.as_deref(),
+            Some("/v2/messages")
+        );
+        assert_eq!(base.network.request_timeout_secs, Some(30));
+        assert_eq!(base.network.connect_timeout_secs, Some(5));
+        assert_eq!(base.auth.method.unwrap().as_ref(), "acme.corp_sso");
+        assert_eq!(base.auth.credential_id, None);
+        assert!(base.auth.config.is_empty());
+        let dialect = base.dialect.unwrap();
+        assert_eq!(dialect.gateway_driver, Some(GatewayDriverKind::GitlabDuo));
+        assert_eq!(dialect.lock_base_url, Some(false));
+        let rules = &dialect.request_rules;
+        assert_eq!(rules.force_stream, Some(false));
+        assert_eq!(rules.strip_fields, ["temperature", "top_p"]);
+        assert_eq!(rules.token_limit_field, Some(TokenLimitField::MaxTokens));
+        assert_eq!(rules.static_headers["X-Gateway"], "workspace");
+        assert_eq!(rules.static_headers["X-Version"], "1");
+        assert_eq!(
+            serde_json::from_value::<AdapterDialectPatch>(json!(dialect)).unwrap(),
+            dialect
+        );
     }
 }

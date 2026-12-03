@@ -4,8 +4,7 @@ use std::{
 };
 
 use agena_domain::{ModelCapabilities, ModelId};
-use agena_provider::{AnthropicProfile, AuthData};
-use tokio::sync::Mutex;
+use agena_provider::{AnthropicProfile, CapabilityFamily, DialectRequestRules};
 
 use crate::{
     ProviderError,
@@ -21,6 +20,7 @@ const COMPACTION_EDIT: &str = "compact_20260112";
 const FIRST_PARTY_ANTHROPIC_HOSTS: &[&str] = &["api.anthropic.com", "api-staging.anthropic.com"];
 const DEFAULT_ANTHROPIC_FEATURE_BETA_HEADER: &str =
     "interleaved-thinking-2025-05-14,thinking-token-count-2026-05-13,effort-2025-11-24";
+#[cfg(test)]
 const DEFAULT_COPILOT_BASE_URL: &str = "https://api.githubcopilot.com";
 const DEFAULT_COPILOT_ANTHROPIC_BETA_HEADER: &str = "interleaved-thinking-2025-05-14";
 const ADAPTER_KIND: &str = "anthropic";
@@ -33,7 +33,9 @@ pub struct AnthropicAdapter {
     api_key: ManagedCredential,
     base_url: String,
     default_model: ModelId,
-    auth_data: Option<Arc<Mutex<AuthData>>>,
+    protocol_path: String,
+    rules: DialectRequestRules,
+    capability_family: CapabilityFamily,
     auth_header: String,
     auth_scheme: Option<String>,
     models_url: Option<String>,
@@ -47,7 +49,9 @@ pub struct AnthropicAdapter {
 #[derive(Clone)]
 /// Options for the Anthropic adapter.
 pub struct AnthropicAdapterOptions {
-    pub auth_data: Option<Arc<Mutex<AuthData>>>,
+    pub protocol_path: String,
+    pub rules: DialectRequestRules,
+    pub capability_family: CapabilityFamily,
     pub auth_header: String,
     pub auth_scheme: Option<String>,
     pub models_url: Option<String>,
@@ -63,7 +67,9 @@ pub struct AnthropicAdapterOptions {
 impl Default for AnthropicAdapterOptions {
     fn default() -> Self {
         Self {
-            auth_data: None,
+            protocol_path: String::new(),
+            rules: DialectRequestRules::default(),
+            capability_family: CapabilityFamily::Anthropic,
             auth_header: "x-api-key".to_owned(),
             auth_scheme: None,
             models_url: None,

@@ -568,12 +568,12 @@ impl AmazonBedrockAdapter {
             "invoke"
         };
         let response = self
-            .send_sigv4_request(
+            .send_request(
                 operation,
                 reqwest::Method::POST,
-                self.model_endpoint(&model, action)?,
                 Some(&body),
                 headers,
+                |endpoint_override| self.model_endpoint(&model, action, endpoint_override),
             )
             .await?;
         Ok((model, response, include_thinking))
@@ -599,7 +599,7 @@ impl AmazonBedrockAdapter {
         let (model, response, include_thinking) =
             self.send_anthropic(OPERATION, request, true).await?;
         open_event_stream(OPERATION, &response)?;
-        let static_credentials = self.static_credentials.is_some();
+        let static_credentials = self.static_aws_credentials;
         let mut receiver = decode_bedrock_anthropic_event_stream(response);
         let stream = async_stream::try_stream! {
             let mut reducer = AnthropicStream::new(model, include_thinking);

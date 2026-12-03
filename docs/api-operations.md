@@ -35,7 +35,7 @@ stdio、HTTP callback 和 cdylib 的驱动已经传输完整请求枚举。新�
 | 能力 | Query | Command |
 |---|---|---|
 | 健康与运行状态 | `Health`、`Runtime` | 管理面提供 reload 与任务控制 |
-| Provider 与模型发现 | `ListProviders`、`ListProviderModels`、`ListProviderAdapterModels`、`ListSavedProviderAdapterModels` | 管理面提供配置与认证写入 |
+| Provider 与模型发现 | `ListProviders`、`ListProviderModels`、`ListSavedProviderAdapterModels` | 管理面提供配置与凭证操作 |
 | 工作区 | `ListWorkspaces`、`GetWorkspace` | `CreateWorkspace`、`UpdateWorkspace`、`DeleteWorkspace`、`ResolveWorkspace` |
 | 会话与树 | `ListSessions`、`GetSession`、`GetSessionState`、`GetSessionCost`、`GetSessionTree`、`GetSessionPlatforms` | `CreateSession`、`UpdateSession`、`UpdateSessionSelection`、`DeleteSession`、`ForkSession`、`ListSessionTree` |
 | 运行与消息 | `ReadRuns`、`ReadParts` | `SubmitMessage`、`ContinueRun`、`CompactSession`、`ClearSession`、`CancelRun`、`RewindSession` |
@@ -64,8 +64,8 @@ stdio、HTTP callback 和 cdylib 的驱动已经传输完整请求枚举。新�
 | 领域 | 共享能力 |
 |---|---|
 | `Settings` | effective/file 读取，global/workspace 分层读取与写入，批量 sources，entries 列举，resolved config，validate，set/patch/delete；保留 expected revision、dry run、validate、reload 选项 |
-| `Providers` | configured models/adapters、AWS profiles、Provider Studio draft、draft models、model draft、catalog template；保存或删除 provider/adapter/model、draft auth start/continue |
-| `Auth` | provider 认证状态列表/详情，写 API key、删除或刷新凭证，browser start/finish、device start/poll |
+| `Providers` | `ConfiguredAdapterModels`、`AwsProfiles`、`Draft`、`DraftModels`、`ModelDraft`、`CatalogTemplate`。保存或删除 Provider、适配器和模型 |
+| `Auth` | 列出认证方式，列出或读取 Credential Vault 凭证，删除或刷新凭证，启动、继续或取消登录流程 |
 | `ModelCatalog` | 搜索、origin 筛选与分页、lookup、match；`ModelCatalogRefresh` 启动刷新 |
 | `Mcp` | 外部 MCP connection CRUD、enabled、bridge enabled、导入预览/导入、重连、测试、capabilities、resource、prompt、credential、OAuth start/complete/cancel/logout |
 | `Skills` | 指定 workspace 的 catalog/detail、create/update/delete/enabled，resource read/write/delete，validate，install preview/install |
@@ -76,13 +76,51 @@ stdio、HTTP callback 和 cdylib 的驱动已经传输完整请求枚举。新�
 | Operator | `OperatorTools`、`InvokeOperatorTool`；由 Application 分配调用 ID |
 | Permission batch | `PermissionRulesBatch` 按作用域批量删除或修改 permission mode |
 
-Provider/model 的一般发现使用顶层 Query；Provider Studio 和配置管理使用 Management。MCP connection 管理与下节的 MCP server listener 控制分别有独立契约。
-
-`GET /api/v1/provider-studio/draft` 的 `configured_adapter_user_agents` 按适配器 ID 提供已配置的可选 `user_agent`，以及表示 `extra_headers` 中是否含有 User-Agent 的 `has_extra_user_agent_header`。保存请求通过 `draft.adapter_user_agents` 提交修改。`{"mode":"default"}` 清除该适配器的 `user_agent`，`{"mode":"custom","user_agent":"example-app/1.0"}` 保存自定义值。省略某个适配器会保留其保存值。`POST /api/v1/provider-studio/save` 应用整份草稿的修改，`POST /api/v1/provider-studio/save-adapter` 应用目标适配器的修改。
-
-保存时的结构化验证错误提供 `validation.code`、`validation.field`、可选的 `validation.adapter_id` 和 `validation.message`。`unsupported_adapter_user_agent` 和 `invalid_user_agent` 的字段均为 `user_agent`，并携带适配器 ID。单独保存适配器时若草稿包含重命名，返回 `rename_requires_provider_save`，字段为 `provider_id`。
+Provider 和模型的一般发现使用顶层 Query。Provider Studio 使用 Management 的 `providers` 领域，凭证和登录流程使用 `auth` 领域。MCP connection 管理与下节的 MCP server listener 控制分别有独立契约。
 
 `RuntimeMetrics` 共用运行时业务计数；HTTP 请求、延迟及 Prometheus 服务器观测仍由 HTTP 层提供。
+
+#### Provider Studio
+
+`GET /api/v1/provider-studio/draft` 返回 `ProviderConfigDraft`，其中 `auth` 包含 `method`、`config` 和可选的 `credential_id`、`credential_summary`，`dialect` 保存可选的 `AdapterDialectPatch`。可传入 `provider_id` 读取已有提供方的草稿。通过认证流程取得临时凭证后，将 ID 填入 `draft.auth.credential_id`，再保存草稿以激活凭证。
+
+每个 `adapters.<adapter_id>.configured_user_agent` 提供已配置的可选 `user_agent` 和 `has_extra_user_agent_header`。保存请求通过 `draft.adapters.<adapter_id>.user_agent_edit` 提交修改。`{"mode":"default"}` 清除该适配器的 `user_agent`，`{"mode":"custom","user_agent":"example-app/1.0"}` 保存自定义值。省略 `user_agent_edit` 会保留已保存的值。全量保存应用草稿中的适配器修改，单适配器保存应用目标适配器的修改。
+
+结构化验证错误包含 `problem` 和 `validation`。`validation` 提供 `field`、可选的 `path` 和 `message`。无效或不受支持的 User-Agent 编辑对应 `field: "user_agent"` 和 `path: "/adapters/{adapter_id}/user_agent_edit"`。重命名需要全量保存提供方，单独保存适配器或模型时会得到 `field: "provider_id"` 和 `path: "/provider_id"`。 [Provider Studio 请求与响应类型](../crates/agena-session-api/src/management/provider.rs)
+
+#### 提供方认证
+
+向 `/api/v1/queries` 或 `/api/v1/commands` 提交顶层 `method: "management"`，并在 `params` 中设置 `domain: "auth"`。以下 `request.method` 对应 `/api/v1/provider-auth` 下的 REST 路由。
+
+| Operation | `request.method` | `request.params` | REST 方法与相对路径 |
+|---|---|---|---|
+| Query | `methods` | 省略 | `GET /methods` |
+| Query | `list_credentials` | 省略 | `GET /credentials` |
+| Query | `get_credential` | `credential_id` | `GET /credentials/{credential_id}` |
+| Command | `delete_credential` | `credential_id` | `DELETE /credentials/{credential_id}` |
+| Command | `refresh_credential` | `credential_id` | `POST /credentials/{credential_id}/refresh` |
+| Command | `start_flow` | `ProviderAuthFlowStartRequest` | `POST /flows/start` |
+| Command | `continue_flow` | `flow_id` 和 `request`，后者为 `ProviderAuthFlowContinueRequest` | `POST /flows/{flow_id}/continue` |
+| Command | `cancel_flow` | `flow_id` | `DELETE /flows/{flow_id}` |
+
+向 `/api/v1/commands` 提交以下请求，可为草稿启动 API key 表单登录。
+
+~~~json
+{
+  "method": "management",
+  "params": {
+    "domain": "auth",
+    "request": {
+      "method": "start_flow",
+      "params": { "method_id": "core.api_key", "flow_id": "api_key", "staged": true }
+    }
+  }
+}
+~~~
+
+启动请求的 `flow_id` 来自认证方式的 `login_flows[].id`。继续或取消时使用响应中的服务端 `flow_id`。REST 继续请求在路径中携带该 ID，请求体直接使用 `ProviderAuthFlowContinueRequest`。根据 `step.kind` 提交 `form_values`、`callback_url` 或 `code` 和 `state`，或按步骤提供的间隔提交 `poll: true`。`completed` 步骤返回 `credential_id` 和 `summary`，响应还包含 `credential` 元数据。对于已有的全局 Provider，可在启动时传入 `target_provider_id`，在 `staged` 为 `false` 的流程完成后自动绑定凭证。
+
+Operation API 在 `result: "data"` 的 `data` 中返回认证方式、凭证元数据或公开的流程步骤。私有流程状态和凭证载荷保留在服务端。`delete_credential` 和 `cancel_flow` 返回布尔值，表示是否删除了凭证或取消了待处理的流程。对应的 REST 操作通过状态码表示结果。 [REST 路由](design/api-v1-routes.md#提供方认证)
 
 ### 2.4 ExtendedSession：完整会话操作、流与文件
 

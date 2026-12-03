@@ -7,6 +7,7 @@ rust-version.workspace = true
 description = "Agena plugin SDK: write plugins as async traits, ship them as in-process / cdylib / stdio / http."
 [dependencies]
 agena-assistant = { workspace = true }
+agena-provider = { workspace = true }
 jsonschema = { workspace = true, optional = true }
 agena-async = { workspace = true }
 portable-atomic = { workspace = true }

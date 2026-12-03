@@ -1,5 +1,4 @@
-use super::{BTreeMap, Deserialize, ProviderAuthConfig, ResolvedProviderAdapterConfig, Serialize};
-use agena_provider::{ProviderNetworkConfig, ResolvedProviderModelConfig};
+use super::{BTreeMap, Deserialize, Serialize};
 
 /// Opaque client preferences. Runtime and storage preserve this document;
 /// clients validate and interpret their own entries.
@@ -127,15 +126,4 @@ impl Default for SessionCompactionConfig {
             reserved_tokens: None,
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-/// Resolved configuration of one provider.
-pub struct ResolvedProviderConfig {
-    pub enabled: bool,
-    pub auth: ProviderAuthConfig,
-    pub network: ProviderNetworkConfig,
-    pub adapters: BTreeMap<String, ResolvedProviderAdapterConfig>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub models: BTreeMap<String, ResolvedProviderModelConfig>,
 }

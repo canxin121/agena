@@ -25,7 +25,9 @@ pub use agena_domain::{Model, ModelId, ModelSpeedMode, ModelThinkingMode};
 pub use catalog_decoration::catalog_decoration_source;
 pub use cataloged_models::CatalogedModelsProvider;
 pub use core::ModelRuntime;
-pub use credential::{ManagedCredential, parse_sap_ai_core_service_key, should_retry_credential};
+pub use credential::{
+    ManagedCredential, ResolvedAuthMaterial, parse_sap_ai_core_service_key, should_retry_credential,
+};
 pub use multi_adapter::MultiAdapterProvider;
 pub use multi_adapter::ProviderModelRoute;
 pub use registry::ProviderRegistry;

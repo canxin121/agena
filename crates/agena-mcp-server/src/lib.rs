@@ -53,6 +53,12 @@ pub use tool_api::{ToolApiAction, dispatch_tool_api, tool_api_descriptors};
 const LIST_CACHE_TTL_MS: u64 = 30_000;
 static PROJECTIONS: agena_async::BlockingPool = agena_async::BlockingPool::new(2);
 
+fn supports_list_cache_metadata(context: &RequestContext<RoleServer>) -> bool {
+    context
+        .protocol_version()
+        .is_some_and(|version| version >= ProtocolVersion::V_2026_07_28)
+}
+
 async fn project<T: Send + 'static>(
     operation: impl FnOnce() -> Result<T, McpServerError> + Send + 'static,
 ) -> Result<T, ErrorData> {
@@ -245,9 +251,10 @@ where
     fn list_tools(
         &self,
         _request: Option<rmcp::model::PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> impl std::future::Future<Output = Result<ListToolsResult, ErrorData>> + Send + '_ {
         let backend = Arc::clone(&self.backend);
+        let include_cache_metadata = supports_list_cache_metadata(&context);
         async move {
             let tools = backend.list_tools().await.map_err(to_rmcp_error)?;
             let tools = project(move || {
@@ -257,9 +264,14 @@ where
                     .collect::<Result<Vec<_>, _>>()
             })
             .await?;
-            Ok(ListToolsResult::with_all_items(tools)
-                .with_ttl_ms(LIST_CACHE_TTL_MS)
-                .with_cache_scope(CacheScope::Private))
+            let result = ListToolsResult::with_all_items(tools);
+            Ok(if include_cache_metadata {
+                result
+                    .with_ttl_ms(LIST_CACHE_TTL_MS)
+                    .with_cache_scope(CacheScope::Private)
+            } else {
+                result
+            })
         }
     }
 
@@ -285,10 +297,11 @@ where
     fn list_resources(
         &self,
         _request: Option<rmcp::model::PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> impl std::future::Future<Output = Result<ListResourcesResult, ErrorData>> + Send + '_ {
         let backend = Arc::clone(&self.backend);
         let resources_enabled = self.resources_enabled;
+        let include_cache_metadata = supports_list_cache_metadata(&context);
         async move {
             if !resources_enabled {
                 return Err(to_rmcp_error(McpServerError::NotFound(
@@ -303,9 +316,14 @@ where
                     .collect())
             })
             .await?;
-            Ok(ListResourcesResult::with_all_items(resources)
-                .with_ttl_ms(LIST_CACHE_TTL_MS)
-                .with_cache_scope(CacheScope::Private))
+            let result = ListResourcesResult::with_all_items(resources);
+            Ok(if include_cache_metadata {
+                result
+                    .with_ttl_ms(LIST_CACHE_TTL_MS)
+                    .with_cache_scope(CacheScope::Private)
+            } else {
+                result
+            })
         }
     }
 
@@ -344,10 +362,11 @@ where
     fn list_prompts(
         &self,
         _request: Option<rmcp::model::PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> impl std::future::Future<Output = Result<ListPromptsResult, ErrorData>> + Send + '_ {
         let backend = Arc::clone(&self.backend);
         let prompts_enabled = self.prompts_enabled;
+        let include_cache_metadata = supports_list_cache_metadata(&context);
         async move {
             if !prompts_enabled {
                 return Err(to_rmcp_error(McpServerError::NotFound(
@@ -358,9 +377,14 @@ where
             let prompts =
                 project(move || Ok(prompts.into_iter().map(convert_prompt_descriptor).collect()))
                     .await?;
-            Ok(ListPromptsResult::with_all_items(prompts)
-                .with_ttl_ms(LIST_CACHE_TTL_MS)
-                .with_cache_scope(CacheScope::Private))
+            let result = ListPromptsResult::with_all_items(prompts);
+            Ok(if include_cache_metadata {
+                result
+                    .with_ttl_ms(LIST_CACHE_TTL_MS)
+                    .with_cache_scope(CacheScope::Private)
+            } else {
+                result
+            })
         }
     }
 

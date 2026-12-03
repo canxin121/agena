@@ -96,7 +96,6 @@ mod reload_watch;
 mod runtime_authentication_service;
 mod runtime_composition_config;
 mod runtime_control_service;
-mod runtime_draft_authentication_service;
 mod runtime_status_service;
 mod runtime_tool_execution_service;
 mod scheduler_composition;
@@ -121,10 +120,10 @@ pub use agena_runtime_config::{
     ConfigResolutionMeta, ConfigSource, GeminiInteractionsProviderOptions, GeminiProviderOptions,
     GitlabProviderOptions, HttpProviderAdapterConfig, OllamaProviderOptions,
     OpenAiChatCompletionsProviderOptions, OpenAiResponsesProviderOptions,
-    ProviderAdapterDefinition, ProviderApiAuthConfig, ProviderAuthConfig, ProviderGitlabAuthConfig,
-    ResolvedConfig, ResolvedProviderAdapterConfig, ResolvedProviderConfig, RuntimeConfig,
-    SessionCompactionConfig, SessionConfig, SimpleHttpProviderOptions, UiConfig,
-    config_resolution_json_value, resolved_config_json_value,
+    ProviderAdapterDefinition, ResolvedConfig, ResolvedProviderAdapterConfig,
+    ResolvedProviderAuthConfig, ResolvedProviderConfig, RuntimeConfig, SessionCompactionConfig,
+    SessionConfig, SimpleHttpProviderOptions, UiConfig, config_resolution_json_value,
+    resolved_config_json_value,
 };
 pub use agena_runtime_config::{ConfigEnvironment, ProcessEnvironment};
 pub(crate) use agena_runtime_config::{
@@ -243,10 +242,10 @@ pub(crate) use bootstrap_result::{
     RuntimeBootstrapComposition, RuntimeBootstrapLifecycle, compose_runtime_bootstrap,
 };
 pub(crate) use composition::{
-    DatabaseCompositionInputs, ModelCatalogCompositionInputs, ModelCatalogRuntimeConfig,
-    PluginCompositionInputs, RuntimeSessionBuildConfig, RuntimeSnapshotCompositionInputs,
-    SessionCompositionInputs, ToolCompositionInputs, compose_runtime_snapshot_state,
-    session_build_config_from_resolved, spawn_runtime_maintenance_loops,
+    DatabaseCompositionInputs, ModelCatalogRuntimeConfig, PluginCompositionInputs,
+    RuntimeSessionBuildConfig, RuntimeSnapshotCompositionInputs, SessionCompositionInputs,
+    ToolCompositionInputs, compose_runtime_snapshot_state, session_build_config_from_resolved,
+    spawn_runtime_maintenance_loops,
 };
 pub(crate) use control_state::RuntimeControlState;
 pub(crate) use invocation_guard::{try_enter_delegation, try_enter_invocation};
@@ -290,31 +289,19 @@ pub(crate) use periodic::{run_periodic, wait_for_tick_or_shutdown};
 pub(crate) use plugin_composition::compose_plugin_host;
 pub(crate) use policy::RuntimeSchedulingPolicy;
 pub(crate) use process_state::RuntimeProcessState;
-pub(crate) use provider_composition::{
-    ProviderListPatchTarget, apply_provider_list_patch, dispatch_provider_list_patch,
-    provider_descriptors_from_ids,
-};
 pub(crate) use refresh::run_cancellable_refresh;
 pub(crate) use refresh_policy::should_refresh;
 pub use reload::{RuntimeReloadCause, RuntimeReloadReport, capture_deferred_reloads};
 pub(crate) use reload_gate::ReloadGate;
 pub(crate) use reload_watch::run_reload_watch_loop;
 pub use runtime_authentication_service::{
-    RuntimeAuthBrowserStart, RuntimeAuthCredentialIssuer, RuntimeAuthCredentialType,
-    RuntimeAuthDeviceStart, RuntimeAuthLoginKind, RuntimeAuthProvider, RuntimeAuthenticationError,
-    RuntimeAuthenticationErrorKind, RuntimeAuthenticationService,
+    ProviderAvailabilityStatus, RuntimeAuthFlowContinue, RuntimeAuthFlowResult,
+    RuntimeAuthFlowStart, RuntimeCredentialRecord, RuntimeProviderAuthError,
+    RuntimeProviderAuthService,
 };
 pub(crate) use runtime_composition_config::RuntimeCompositionConfig;
 pub use runtime_control_service::{
     RuntimeBackgroundTaskWork, RuntimeControlService, RuntimeControlServiceError,
-};
-pub use runtime_draft_authentication_service::{
-    RuntimeDraftAuthBrowserStart, RuntimeDraftAuthDeviceStart, RuntimeDraftAuthKind,
-    RuntimeDraftAuthToken, RuntimeDraftAuthenticationService, finish_gitlab_draft_auth_browser,
-    finish_openai_draft_auth_browser, poll_copilot_draft_auth_device,
-    poll_openai_draft_auth_device, start_copilot_draft_auth_device,
-    start_gitlab_draft_auth_browser, start_openai_draft_auth_browser,
-    start_openai_draft_auth_device,
 };
 pub use runtime_status_service::{
     RuntimeCommandStatus, RuntimeCommandsStatus, RuntimeLspServerStatus, RuntimeLspStatus,

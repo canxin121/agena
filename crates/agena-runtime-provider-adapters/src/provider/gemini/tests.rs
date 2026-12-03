@@ -11,7 +11,7 @@ fn gemini_user_agent_is_stable_with_adapter_and_request_overrides() {
     let build = |extra_headers| {
         GeminiAdapter::new_managed_with_options(
             reqwest::Client::new(),
-            ManagedCredential::static_value("test key", "key"),
+            crate::test_support::api_key("key"),
             "https://gemini.example.test/v1beta",
             "gemini-default",
             GeminiAdapterOptions {
@@ -61,7 +61,7 @@ use super::protocol::spawn_mock_server;
 fn adapter(base_url: impl Into<String>, options: GeminiAdapterOptions) -> GeminiAdapter {
     GeminiAdapter::new_managed_with_options(
         reqwest::Client::new(),
-        ManagedCredential::static_value("test", "managed-key"),
+        crate::test_support::api_key("managed-key"),
         base_url,
         "gemini-3.8-flash",
         options,
@@ -135,7 +135,8 @@ async fn generate_stream_keeps_part_order_tail_usage_and_parallel_replay() {
     assert_eq!(
         captured
             .lines()
-            .filter(|line| line.to_ascii_lowercase().starts_with("x-customer:"))
+            .map(str::to_ascii_lowercase)
+            .filter(|line| line.starts_with("x-customer:"))
             .collect::<Vec<_>>(),
         ["x-customer: managed-key"],
     );

@@ -24,11 +24,14 @@ use axum::{
     Json, Router,
     body::{Body, to_bytes},
     extract::{Form, Query, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware,
     response::{Html, IntoResponse, Redirect, Response},
 };
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{
+    Engine as _,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use dashmap::DashMap;
 use ed25519_dalek::SigningKey;
 use futures_util::StreamExt;
@@ -193,16 +196,30 @@ pub(crate) fn accepts_opaque_oauth_form_origin(request: &axum::http::Request<Bod
             })
 }
 
+fn mcp_request_authority(request: &axum::http::Request<Body>) -> Option<&str> {
+    match request.headers().get(header::HOST) {
+        Some(host) => host.to_str().ok(),
+        None => request
+            .uri()
+            .authority()
+            .map(|authority| authority.as_str()),
+    }
+}
+
 async fn validate_mcp_host_origin(
     State(state): State<Arc<McpServerState>>,
     request: axum::http::Request<Body>,
     next: middleware::Next,
 ) -> Response {
-    let host = request
-        .headers()
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok());
+    let host = mcp_request_authority(&request);
     if !host.is_some_and(|host| state.accepts_host(host)) {
+        tracing::warn!(
+            target: "agena::server::mcp",
+            has_host_header = request.headers().contains_key(header::HOST),
+            has_uri_authority = request.uri().authority().is_some(),
+            method = %request.method(),
+            "rejected MCP/OAuth request with missing or untrusted authority"
+        );
         return control_error(
             StatusCode::BAD_REQUEST,
             "untrusted Host header for the Agena MCP/OAuth surface".to_owned(),
@@ -998,22 +1015,14 @@ fn mcp_auth_disabled() -> Response {
 /// runtime switch is the MCP kill switch, which removes the whole surface when
 /// the server is disabled.
 pub(crate) fn router(state: Arc<McpServerState>) -> Router {
-    // ChatGPT and Secure MCP Tunnel may probe the endpoint before they have a
-    // session ID (for example with server/discover or an early tools/list).
-    // A stateless Streamable HTTP server is explicitly allowed by MCP and
-    // avoids rmcp's stateful pre-initialize 422 for those requests. JSON
-    // responses are also accepted by Streamable HTTP and are easier for
-    // connector gateways to proxy than one-request SSE streams.
-    let mut stream_config = StreamableHttpServerConfig::default()
+    // MCP 2024-11-05 and 2025 clients omit the 2026-07-28 protocolVersion
+    // metadata. rmcp still requires metadata for server/discover and declared
+    // 2026-07-28 requests, and enforces SEP-2243 headers for 2026-07-28.
+    let stream_config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
-        .with_stateless_protocol_metadata_required(true)
-        .with_json_response(true);
-    // The public URL can change through Web/TUI while this router is alive.
-    // Agena therefore performs a dynamic Host/Origin check in middleware
-    // below rather than freezing rmcp's startup-only allowlist. Disabling the
-    // SDK gate is safe only because every MCP and OAuth route is covered by
-    // `validate_mcp_host_origin`.
-    stream_config = stream_config.disable_allowed_hosts();
+        .with_json_response(true)
+        // Agena checks Host and Origin against the live public URL.
+        .disable_allowed_hosts();
 
     let service = agena_mcp_server::streamable_http_service(
         ApplicationMcpBackend {
@@ -1023,11 +1032,7 @@ pub(crate) fn router(state: Arc<McpServerState>) -> Router {
     );
     let protected_mcp = Router::new()
         .nest_service(MCP_PATH, service)
-        // Keep a safe request/response breadcrumb at the MCP boundary. The
-        // tunnel transports one JSON-RPC message per HTTP request, so a
-        // method/status pair is enough to diagnose connector failures without
-        // putting tool arguments, bearer tokens, or result data in logs.
-        .layer(middleware::from_fn(trace_mcp_http_request))
+        .layer(middleware::from_fn(normalize_mcp_post_headers))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             require_mcp_bearer,
@@ -1037,6 +1042,11 @@ pub(crate) fn router(state: Arc<McpServerState>) -> Router {
         // HTTP boundary; all protocol negotiation and modern stateless
         // discovery are handled by rmcp 3.x itself.
         .layer(middleware::from_fn(rewrite_tool_security_schemes))
+        // Keep a safe request/response breadcrumb at the MCP boundary (inside
+        // enable/host guards so disabled or untrusted requests never buffer a
+        // body, and outside auth/media normalization so 401/406/400/405/200
+        // statuses are all visible in stderr logs without leaking secrets).
+        .layer(middleware::from_fn(trace_mcp_http_request))
         .with_state(Arc::clone(&state));
 
     let oauth_routes = Router::new()
@@ -1079,6 +1089,102 @@ pub(crate) fn router(state: Arc<McpServerState>) -> Router {
             require_mcp_enabled,
         ))
         .with_state(state)
+}
+
+fn split_media_header(value: &str, delimiter: char) -> impl Iterator<Item = &str> {
+    let mut quoted = false;
+    let mut escaped = false;
+    value.split(move |character| {
+        if std::mem::take(&mut escaped) {
+            return false;
+        }
+        match character {
+            '"' => quoted = !quoted,
+            '\\' if quoted => escaped = true,
+            _ => return character == delimiter && !quoted,
+        }
+        false
+    })
+}
+
+fn mcp_accepts_json(headers: &HeaderMap) -> bool {
+    if !headers.contains_key(header::ACCEPT) {
+        return true;
+    }
+    headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| split_media_header(value, ','))
+        .filter_map(|range| {
+            let mut parts = split_media_header(range, ';');
+            let media_type = parts.next()?.trim();
+            let specificity = if media_type.eq_ignore_ascii_case("application/json") {
+                2
+            } else if media_type.eq_ignore_ascii_case("application/*") {
+                1
+            } else if media_type == "*/*" {
+                0
+            } else {
+                return None;
+            };
+            let acceptable = parts
+                .filter_map(|param| param.split_once('='))
+                .find(|(name, _)| name.trim().eq_ignore_ascii_case("q"))
+                .is_none_or(|(_, quality)| {
+                    quality
+                        .trim()
+                        .parse::<f32>()
+                        .is_ok_and(|quality| quality > 0.0 && quality <= 1.0)
+                });
+            Some((specificity, acceptable))
+        })
+        .max()
+        .is_some_and(|(_, acceptable)| acceptable)
+}
+
+fn normalize_mcp_post_media_headers(headers: &mut HeaderMap) -> bool {
+    if !mcp_accepts_json(headers) {
+        return false;
+    }
+    // Agena's stateless backend sends a single JSON response or an empty 202.
+    // rmcp's transport gate still expects both media types.
+    headers.insert(
+        header::ACCEPT,
+        HeaderValue::from_static("application/json, text/event-stream"),
+    );
+    if let Some(content_type) = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+    {
+        let (media_type, parameters) =
+            content_type.split_at(content_type.find(';').unwrap_or(content_type.len()));
+        if media_type != "application/json"
+            && media_type.trim().eq_ignore_ascii_case("application/json")
+        {
+            headers.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::try_from(format!("application/json{parameters}"))
+                    .expect("normalized Content-Type preserves valid header parameters"),
+            );
+        }
+    }
+    true
+}
+
+async fn normalize_mcp_post_headers(
+    mut request: axum::http::Request<Body>,
+    next: middleware::Next,
+) -> Response {
+    if request.method() == Method::POST && !normalize_mcp_post_media_headers(request.headers_mut())
+    {
+        return (
+            StatusCode::NOT_ACCEPTABLE,
+            "Not Acceptable: Client must accept application/json",
+        )
+            .into_response();
+    }
+    next.run(request).await
 }
 
 fn mcp_body_error_contains_length_limit(error: &(dyn std::error::Error + 'static)) -> bool {
@@ -1167,25 +1273,26 @@ async fn trace_mcp_http_request(
         .to_owned();
     let has_bearer = request.headers().contains_key(header::AUTHORIZATION);
     let (mut parts, body) = request.into_parts();
-    let body = match to_bytes(body, MAX_MCP_METADATA_BODY_BYTES).await {
-        Ok(body) => body,
-        Err(error) => return mcp_request_body_error(&error),
+    let (response, metadata) = match to_bytes(body, MAX_MCP_METADATA_BODY_BYTES).await {
+        Ok(body) => match request_metadata(&mut parts, body.clone()).await {
+            Ok(metadata) => {
+                let request = axum::http::Request::from_parts(parts, Body::from(body));
+                (next.run(request).await, Some(metadata))
+            }
+            Err(error) => (mcp_worker_unavailable(error), None),
+        },
+        Err(error) => (mcp_request_body_error(&error), None),
     };
-    let metadata = match request_metadata(&mut parts, body.clone()).await {
-        Ok(metadata) => metadata,
-        Err(error) => return mcp_worker_unavailable(error),
-    };
-    let rpc_method = &metadata.rpc_method;
-    let has_id = metadata.has_id;
-    let response = next
-        .run(axum::http::Request::from_parts(parts, Body::from(body)))
-        .await;
+    let rpc_method = metadata
+        .as_ref()
+        .and_then(|metadata| metadata.rpc_method.as_deref());
+    let has_id = metadata.as_ref().is_some_and(|metadata| metadata.has_id);
     let status = response.status();
     tracing::info!(
         target: "agena::server::mcp",
         %http_method,
         %path,
-        rpc_method = rpc_method.as_deref().unwrap_or("<invalid-or-batch>"),
+        rpc_method = rpc_method.unwrap_or("<invalid-or-batch>"),
         has_id,
         has_bearer,
         %status,
@@ -2327,7 +2434,7 @@ async fn authorize_get(
         Ok(request) => authorization_html(
             StatusCode::OK,
             oauth_ui::consent(&request, locale, None),
-            request.redirect_uri.as_str(),
+            OAuthPagePolicy::Consent,
         ),
         Err(error) => error.into_response(&headers, locale),
     }
@@ -2410,7 +2517,7 @@ async fn authorize_post(
         let mut response = authorization_html(
             status,
             oauth_ui::consent(&validated, locale, Some(message)),
-            validated.redirect_uri.as_str(),
+            OAuthPagePolicy::Consent,
         );
         if let OAuthPasswordError::Locked(seconds) = error
             && let Ok(value) = HeaderValue::try_from(seconds.to_string())
@@ -2544,7 +2651,12 @@ fn authorization_error_redirect(
     response
 }
 
-fn authorization_html(status: StatusCode, html: String, redirect_uri: &str) -> Response {
+enum OAuthPagePolicy {
+    Consent,
+    Error,
+}
+
+fn authorization_html(status: StatusCode, html: String, page: OAuthPagePolicy) -> Response {
     let mut response = Html(html).into_response();
     *response.status_mut() = status;
     let headers = response.headers_mut();
@@ -2552,7 +2664,7 @@ fn authorization_html(status: StatusCode, html: String, redirect_uri: &str) -> R
     headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
     headers.insert(
         axum::http::HeaderName::from_static("content-security-policy"),
-        authorization_content_security_policy(redirect_uri),
+        authorization_content_security_policy(page),
     );
     headers.insert(
         axum::http::HeaderName::from_static("x-frame-options"),
@@ -2569,19 +2681,26 @@ fn authorization_html(status: StatusCode, html: String, redirect_uri: &str) -> R
     response
 }
 
-fn authorization_content_security_policy(redirect_uri: &str) -> HeaderValue {
-    let redirect_origin = Url::parse(redirect_uri)
-        .map(|url| url.origin().ascii_serialization())
-        .unwrap_or_default();
+fn authorization_content_security_policy(page: OAuthPagePolicy) -> HeaderValue {
+    // Chromium and WebKit enforce `form-action` across the redirect chain
+    // after a form POST. Omitting it on consent pages allows callback relays
+    // because `default-src` has no fallback for form actions. The redirect
+    // from Agena is still bound to the exact validated `redirect_uri`.
+    let (form_action, fallback) = match page {
+        OAuthPagePolicy::Consent => (
+            "",
+            "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'",
+        ),
+        OAuthPagePolicy::Error => (
+            " form-action 'none';",
+            "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+        ),
+    };
     let script_hash = oauth_ui::script_hash();
     let policy = format!(
-        "default-src 'none'; script-src 'sha256-{script_hash}'; style-src 'unsafe-inline'; img-src data:; form-action 'self' {redirect_origin}; base-uri 'none'; frame-ancestors 'none'"
+        "default-src 'none'; script-src 'sha256-{script_hash}'; style-src 'unsafe-inline'; img-src data:;{form_action} base-uri 'none'; frame-ancestors 'none'"
     );
-    HeaderValue::try_from(policy).unwrap_or_else(|_| {
-        HeaderValue::from_static(
-            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
-        )
-    })
+    HeaderValue::try_from(policy).unwrap_or_else(|_| HeaderValue::from_static(fallback))
 }
 
 fn authorization_local_error(
@@ -2592,7 +2711,11 @@ fn authorization_local_error(
     description: &'static str,
 ) -> Response {
     if oauth_ui::wants_html(headers) {
-        authorization_html(status, oauth_ui::error(locale, code, description), "")
+        authorization_html(
+            status,
+            oauth_ui::error(locale, code, description),
+            OAuthPagePolicy::Error,
+        )
     } else {
         oauth_error(status, code, description)
     }
@@ -2820,11 +2943,15 @@ impl OAuthState {
         client_id: &str,
         issuer: &str,
         resource: &str,
-        scope: &str,
-        family_id: Option<&str>,
+        access_scope: &str,
+        rotating_refresh: Option<&RefreshTokenRecord>,
     ) -> Result<TokenResponse, String> {
-        let issue_refresh = scope_contains(scope, OFFLINE_ACCESS_SCOPE);
-        if issue_refresh {
+        // RFC 6749 section 6 keeps a replacement refresh token at its
+        // original scope even when the new access token is narrower.
+        let refresh_scope = rotating_refresh
+            .map(|record| record.scope.as_str())
+            .or_else(|| scope_contains(access_scope, OFFLINE_ACCESS_SCOPE).then_some(access_scope));
+        if refresh_scope.is_some() {
             self.purge_expired();
             if self.refresh_tokens.len() >= MAX_REFRESH_TOKEN_RECORDS {
                 return Err("the MCP OAuth refresh-token limit has been reached".to_owned());
@@ -2836,7 +2963,7 @@ impl OAuthState {
             sub: client_id.to_owned(),
             aud: resource.to_owned(),
             resource: resource.to_owned(),
-            scope: scope.to_owned(),
+            scope: access_scope.to_owned(),
             iat: issued_at,
             nbf: issued_at,
             exp: issued_at + ACCESS_TOKEN_TTL.as_secs(),
@@ -2848,10 +2975,10 @@ impl OAuthState {
         let encoding_key = self.signing_key.encoding_key()?;
         let access_token = encode(&header, &claims, &encoding_key)
             .map_err(|error| format!("failed to sign MCP OAuth access token: {error}"))?;
-        let refresh_token = if issue_refresh {
+        let refresh_token = if let Some(refresh_scope) = refresh_scope {
             let refresh_token = crate::server::issue_token();
-            let family_id = family_id
-                .map(str::to_owned)
+            let family_id = rotating_refresh
+                .map(|record| record.family_id.clone())
                 .unwrap_or_else(crate::server::issue_token);
             self.refresh_tokens.insert(
                 refresh_token_fingerprint(refresh_token.as_str()),
@@ -2859,7 +2986,7 @@ impl OAuthState {
                     client_id: client_id.to_owned(),
                     issuer: issuer.to_owned(),
                     resource: resource.to_owned(),
-                    scope: scope.to_owned(),
+                    scope: refresh_scope.to_owned(),
                     expires_at: issued_at + REFRESH_TOKEN_TTL.as_secs(),
                     family_id,
                     used: false,
@@ -2875,7 +3002,7 @@ impl OAuthState {
             token_type: "Bearer",
             expires_in: ACCESS_TOKEN_TTL.as_secs(),
             refresh_token,
-            scope: scope.to_owned(),
+            scope: access_scope.to_owned(),
         })
     }
 
@@ -2952,6 +3079,66 @@ struct TokenResponse {
     scope: String,
 }
 
+fn token_client_id(
+    headers: &HeaderMap,
+    form_client_id: Option<String>,
+) -> Result<Option<String>, OAuthTokenError> {
+    let form_client_id = form_client_id.filter(|id| !id.is_empty());
+    let authorization = headers.get_all(header::AUTHORIZATION);
+    let mut values = authorization.iter();
+    let Some(value) = values.next() else {
+        return Ok(form_client_id);
+    };
+    let invalid_client = || {
+        OAuthTokenError::new(
+            "invalid_client",
+            "Basic credentials must contain a valid client_id and an empty password",
+        )
+    };
+    if values.next().is_some() {
+        return Err(invalid_client());
+    }
+    let mut parts = value
+        .to_str()
+        .map_err(|_| invalid_client())?
+        .split_ascii_whitespace();
+    if !parts
+        .next()
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("basic"))
+    {
+        return Ok(form_client_id);
+    }
+    let credentials = parts
+        .next()
+        .filter(|_| parts.next().is_none())
+        .and_then(|encoded| STANDARD.decode(encoded).ok())
+        .ok_or_else(invalid_client)?;
+    let credentials = std::str::from_utf8(&credentials).map_err(|_| invalid_client())?;
+    let (encoded_id, _) = credentials
+        .split_once(':')
+        .filter(|(_, password)| password.is_empty())
+        .ok_or_else(invalid_client)?;
+    // RFC 6749 section 2.3.1 form-encodes each credential before Base64.
+    if encoded_id.split('%').skip(1).any(|suffix| {
+        !suffix
+            .as_bytes()
+            .get(..2)
+            .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit))
+    }) {
+        return Err(invalid_client());
+    }
+    let decoded_id = urlencoding::decode(&encoded_id.replace('+', " "))
+        .map_err(|_| invalid_client())?
+        .into_owned();
+    if decoded_id.is_empty()
+        || decoded_id.len() > MAX_OAUTH_URI_BYTES
+        || form_client_id.as_ref().is_some_and(|id| id != &decoded_id)
+    {
+        return Err(invalid_client());
+    }
+    Ok(Some(decoded_id))
+}
+
 async fn token(
     State(state): State<Arc<McpServerState>>,
     headers: HeaderMap,
@@ -2961,54 +3148,62 @@ async fn token(
     if !state.is_enabled() {
         return mcp_auth_disabled();
     }
-    let Form(request) = match request {
-        Ok(request) => request,
-        Err(error) => {
-            tracing::warn!(
-                diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
-                    "MCP OAuth token form is invalid",
-                    &error,
-                ),
-                "rejecting invalid MCP OAuth token request"
-            );
-            return oauth_error(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                "the token request body must be a valid form",
-            );
-        }
-    };
-    // Defence in depth: never mint a token over a transport identity the
-    // deployment could not advertise safely. Startup and control updates already
-    // enforce this, but the effective identity can drift with the listener.
-    if !is_acceptable_oauth_origin(state.public_resource(&headers).as_str()) {
-        return oauth_error(
-            StatusCode::BAD_REQUEST,
-            "invalid_target",
-            "the MCP resource URL must be HTTPS (loopback HTTP is allowed for local use)",
-        );
-    }
-    if request.grant_type.len() > 64 {
+    let Ok(Form(mut request)) = request else {
+        tracing::warn!(target: "agena::server::mcp", "rejecting invalid MCP OAuth token form");
         return oauth_error(
             StatusCode::BAD_REQUEST,
             "invalid_request",
-            "grant_type is too long",
+            "the token request body must be a valid form",
         );
-    }
-    let issuer = state.issuer_for_headers(&headers);
-    let result = match request.grant_type.as_str() {
-        "authorization_code" => {
-            exchange_authorization_code(&state.oauth, issuer.as_str(), &request).await
-        }
-        "refresh_token" => refresh_access_token(&state.oauth, issuer.as_str(), &request).await,
-        _ => Err(OAuthTokenError::new(
-            "unsupported_grant_type",
-            "grant_type must be authorization_code or refresh_token",
-        )),
     };
+    let grant_type = match request.grant_type.as_str() {
+        "authorization_code" => "authorization_code",
+        "refresh_token" => "refresh_token",
+        _ => "<unsupported>",
+    };
+    let result = async {
+        // Check the effective identity again before minting a token.
+        if !is_acceptable_oauth_origin(state.public_resource(&headers).as_str()) {
+            return Err(OAuthTokenError::new(
+                "invalid_target",
+                "the MCP resource URL must be HTTPS (loopback HTTP is allowed for local use)",
+            ));
+        }
+        if request.grant_type.len() > 64 {
+            return Err(OAuthTokenError::new(
+                "invalid_request",
+                "grant_type is too long",
+            ));
+        }
+        request.client_id = token_client_id(&headers, request.client_id.take())?;
+        let issuer = state.issuer_for_headers(&headers);
+        match grant_type {
+            "authorization_code" => {
+                exchange_authorization_code(&state.oauth, issuer.as_str(), &request).await
+            }
+            "refresh_token" => refresh_access_token(&state.oauth, issuer.as_str(), &request).await,
+            _ => Err(OAuthTokenError::new(
+                "unsupported_grant_type",
+                "grant_type must be authorization_code or refresh_token",
+            )),
+        }
+    }
+    .await;
     match result {
-        Ok(response) => json_no_store(StatusCode::OK, response),
-        Err(error) => error.into_response(),
+        Ok(response) => {
+            tracing::info!(target: "agena::server::mcp", grant_type, "issued MCP OAuth tokens");
+            json_no_store(StatusCode::OK, response)
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "agena::server::mcp",
+                grant_type,
+                oauth_error = error.error,
+                description = error.description,
+                "rejected MCP OAuth token request"
+            );
+            error.into_response()
+        }
     }
 }
 
@@ -3065,14 +3260,7 @@ async fn exchange_authorization_code(
             "PKCE verification failed",
         ));
     }
-    if let Some(scope) = request.scope.as_deref()
-        && normalize_scope(Some(scope)).ok().as_deref() != Some(record.scope.as_str())
-    {
-        return Err(OAuthTokenError::new(
-            "invalid_scope",
-            "requested scope is not granted",
-        ));
-    }
+    let access_scope = effective_token_scope(request.scope.as_deref(), &record.scope)?;
     if record.issuer != issuer {
         return Err(OAuthTokenError::new(
             "invalid_grant",
@@ -3084,7 +3272,7 @@ async fn exchange_authorization_code(
             client_id,
             record.issuer.as_str(),
             record.resource.as_str(),
-            record.scope.as_str(),
+            access_scope.as_str(),
             None,
         )
         .map_err(|error| {
@@ -3186,14 +3374,7 @@ async fn refresh_access_token(
             "refresh token replay detected; the token family has been revoked",
         ));
     }
-    if let Some(scope) = request.scope.as_deref()
-        && normalize_scope(Some(scope)).ok().as_deref() != Some(current.scope.as_str())
-    {
-        return Err(OAuthTokenError::new(
-            "invalid_scope",
-            "requested scope is not granted",
-        ));
-    }
+    let access_scope = effective_token_scope(request.scope.as_deref(), &current.scope)?;
     current.used = true;
     let record = current.clone();
     drop(current);
@@ -3201,8 +3382,8 @@ async fn refresh_access_token(
         client_id,
         record.issuer.as_str(),
         record.resource.as_str(),
-        record.scope.as_str(),
-        Some(record.family_id.as_str()),
+        access_scope.as_str(),
+        Some(&record),
     ) {
         Ok(response) => response,
         Err(error) => {
@@ -3556,11 +3737,19 @@ impl OAuthTokenError {
 impl IntoResponse for OAuthTokenError {
     fn into_response(self) -> Response {
         let status = match self.error {
+            "invalid_client" => StatusCode::UNAUTHORIZED,
             "server_error" => StatusCode::INTERNAL_SERVER_ERROR,
             "temporarily_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
             _ => StatusCode::BAD_REQUEST,
         };
-        oauth_error(status, self.error, self.description)
+        let mut response = oauth_error(status, self.error, self.description);
+        if status == StatusCode::UNAUTHORIZED {
+            response.headers_mut().insert(
+                header::WWW_AUTHENTICATE,
+                HeaderValue::from_static("Basic realm=\"Agena MCP OAuth\""),
+            );
+        }
+        response
     }
 }
 
@@ -3622,10 +3811,29 @@ fn scope_contains(scope: &str, expected: &str) -> bool {
     scope.split_whitespace().any(|value| value == expected)
 }
 
+fn effective_token_scope(
+    requested: Option<&str>,
+    granted: &str,
+) -> Result<String, OAuthTokenError> {
+    let Some(requested) = requested.filter(|scope| !scope.trim().is_empty()) else {
+        return Ok(granted.to_owned());
+    };
+    normalize_scope(Some(requested))
+        .ok()
+        .filter(|scope| {
+            scope
+                .split_whitespace()
+                .all(|value| scope_contains(granted, value))
+        })
+        .ok_or_else(|| OAuthTokenError::new("invalid_scope", "requested scope is not granted"))
+}
+
 fn resource_matches_grant(requested: Option<&str>, granted: &str) -> bool {
     // The stored grant is still audience-bound when RFC 8707's optional
     // resource indicator is omitted. An explicit indicator must match it.
-    requested.is_none_or(|resource| resource.len() <= MAX_OAUTH_URI_BYTES && resource == granted)
+    requested
+        .filter(|resource| !resource.is_empty())
+        .is_none_or(|resource| resource.len() <= MAX_OAUTH_URI_BYTES && resource == granted)
 }
 
 fn valid_pkce_challenge(challenge: &str) -> bool {
@@ -4078,6 +4286,173 @@ fn html_escape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_authority_uses_the_uri_only_when_host_is_absent() {
+        let mut request = axum::http::Request::builder()
+            .uri("https://agena.example.com:8443/mcp")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            mcp_request_authority(&request),
+            Some("agena.example.com:8443")
+        );
+        request
+            .headers_mut()
+            .insert(header::HOST, HeaderValue::from_static("other.example.com"));
+        assert_eq!(mcp_request_authority(&request), Some("other.example.com"));
+        request
+            .headers_mut()
+            .insert(header::HOST, HeaderValue::from_bytes(&[0x80]).unwrap());
+        assert_eq!(mcp_request_authority(&request), None);
+        let request = axum::http::Request::builder()
+            .uri("/mcp")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(mcp_request_authority(&request), None);
+    }
+
+    #[test]
+    fn mcp_post_accept_normalization_respects_field_lines_quality_and_specificity() {
+        let cases: &[(&[&str], bool)] = &[
+            (&[], true),
+            (&[""], false),
+            (&["application/json"], true),
+            (&["text/event-stream", "Application/JSON; Q=0.5"], true),
+            (&["text/html, */*"], true),
+            (&["Application/*;q=0.1"], true),
+            (&["text/event-stream"], false),
+            (&["text/html"], false),
+            (&["application/json;q=0"], false),
+            (&["*/*", "application/json; q=0.000"], false),
+            (&["application/*;q=0, */*;q=1"], false),
+            (
+                &["application/json;q=0.1, application/*;q=0, */*;q=0"],
+                true,
+            ),
+            (&[r#"text/html; note="x,application/json; q=1""#], false),
+            (&[r#"application/json; note="x;q=0"; q=1"#], true),
+            (&["application/json;q=invalid"], false),
+        ];
+        for &(values, expected) in cases {
+            let mut headers = HeaderMap::new();
+            for value in values {
+                headers.append(header::ACCEPT, value.parse().unwrap());
+            }
+            assert_eq!(
+                normalize_mcp_post_media_headers(&mut headers),
+                expected,
+                "{values:?}"
+            );
+            if expected {
+                assert_eq!(
+                    headers[header::ACCEPT],
+                    "application/json, text/event-stream"
+                );
+                assert_eq!(headers.get_all(header::ACCEPT).iter().count(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn mcp_post_content_type_normalizes_only_the_json_essence() {
+        for (input, expected) in [
+            ("Application/JSON", "application/json"),
+            (
+                " Application/JSON ; charset=utf-8",
+                "application/json; charset=utf-8",
+            ),
+            (
+                "application/json; charset=UTF-8",
+                "application/json; charset=UTF-8",
+            ),
+            ("Application/JSON-Patch+JSON", "Application/JSON-Patch+JSON"),
+            ("text/plain; charset=utf-8", "text/plain; charset=utf-8"),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::CONTENT_TYPE, input.parse().unwrap());
+            assert!(normalize_mcp_post_media_headers(&mut headers));
+            assert_eq!(headers[header::CONTENT_TYPE], expected);
+        }
+        let mut headers = HeaderMap::new();
+        assert!(normalize_mcp_post_media_headers(&mut headers));
+        assert!(!headers.contains_key(header::CONTENT_TYPE));
+    }
+
+    #[test]
+    fn token_client_id_accepts_empty_password_basic_with_a_form_encoded_id() {
+        let decoded_id = "https://client.example/a b+c";
+        let credentials = STANDARD.encode("https%3A%2F%2Fclient.example%2Fa+b%2Bc:");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            format!("bAsIc {credentials}").parse().unwrap(),
+        );
+        for form_client_id in [None, Some(""), Some(decoded_id)] {
+            let id = token_client_id(&headers, form_client_id.map(str::to_owned)).unwrap();
+            assert_eq!(id.as_deref(), Some(decoded_id));
+        }
+        headers.remove(header::AUTHORIZATION);
+        assert_eq!(token_client_id(&headers, None).unwrap(), None);
+        assert_eq!(
+            token_client_id(&headers, Some(decoded_id.to_owned()))
+                .unwrap()
+                .as_deref(),
+            Some(decoded_id)
+        );
+    }
+
+    #[test]
+    fn token_client_id_rejects_invalid_basic_credentials() {
+        let basic = |credentials: &[u8]| format!("Basic {}", STANDARD.encode(credentials));
+        for (authorization, form_client_id) in [
+            ("Basic".to_owned(), None),
+            ("Basic !".to_owned(), None),
+            (basic(b"client"), None),
+            (basic(b":"), None),
+            (basic(b"client:secret"), Some("client")),
+            (basic(b"client%ZZ:"), None),
+            (basic(b"client%FF:"), None),
+            (basic(b"client:"), Some("other-client")),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::AUTHORIZATION, authorization.parse().unwrap());
+            let error = token_client_id(&headers, form_client_id.map(str::to_owned)).unwrap_err();
+            assert_eq!(error.error, "invalid_client");
+        }
+        let mut headers = HeaderMap::new();
+        let authorization: HeaderValue = basic(b"client:").parse().unwrap();
+        headers.append(header::AUTHORIZATION, authorization.clone());
+        headers.append(header::AUTHORIZATION, authorization);
+        assert_eq!(
+            token_client_id(&headers, None).unwrap_err().error,
+            "invalid_client"
+        );
+    }
+
+    #[test]
+    fn consent_page_csp_allows_form_redirects() {
+        let policy = authorization_content_security_policy(OAuthPagePolicy::Consent);
+        assert_eq!(
+            policy.to_str().expect("valid CSP"),
+            format!(
+                "default-src 'none'; script-src 'sha256-{}'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'",
+                oauth_ui::script_hash(),
+            )
+        );
+    }
+
+    #[test]
+    fn error_page_csp_disallows_form_submissions() {
+        let policy = authorization_content_security_policy(OAuthPagePolicy::Error);
+        assert_eq!(
+            policy.to_str().expect("valid CSP"),
+            format!(
+                "default-src 'none'; script-src 'sha256-{}'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+                oauth_ui::script_hash(),
+            )
+        );
+    }
 
     #[test]
     fn redirect_uri_policy_matches_oauth_requirements() {
@@ -4534,6 +4909,145 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn token_grants_treat_empty_scope_and_resource_as_omitted() {
+        let oauth = test_oauth_state();
+        let (verifier, challenge) = pkce_pair();
+        for (code, scope) in [("empty-optionals", ""), ("blank-scope", " \t ")] {
+            insert_authorization_code(&oauth, code, &challenge);
+            let mut request = code_request(code, verifier);
+            request.scope = Some(scope.to_owned());
+            request.resource = Some(String::new());
+            let issued = exchange_authorization_code(&oauth, TEST_ISSUER, &request)
+                .await
+                .unwrap();
+            assert_eq!(issued.scope, DEFAULT_OAUTH_SCOPE);
+            let mut refresh = refresh_request(issued.refresh_token.as_deref().unwrap());
+            refresh.scope = request.scope;
+            refresh.resource = request.resource;
+            let rotated = refresh_access_token(&oauth, TEST_ISSUER, &refresh)
+                .await
+                .unwrap();
+            assert_eq!(rotated.scope, DEFAULT_OAUTH_SCOPE);
+            assert!(rotated.refresh_token.is_some());
+            assert!(oauth.validate_access_token(&rotated.access_token, TEST_ISSUER, TEST_RESOURCE));
+        }
+    }
+
+    #[tokio::test]
+    async fn authorization_code_can_be_exchanged_for_a_narrower_scope() {
+        let oauth = test_oauth_state();
+        let (verifier, challenge) = pkce_pair();
+        insert_authorization_code(&oauth, "narrowed-code", &challenge);
+        let mut request = code_request("narrowed-code", verifier);
+        request.scope = Some(MCP_SCOPE.to_owned());
+        let issued = exchange_authorization_code(&oauth, TEST_ISSUER, &request)
+            .await
+            .unwrap();
+        assert_eq!(issued.scope, MCP_SCOPE);
+        assert_eq!(
+            oauth
+                .verified_access_token_claims(&issued.access_token)
+                .unwrap()
+                .scope,
+            MCP_SCOPE
+        );
+        assert!(issued.refresh_token.is_none());
+        assert!(oauth.refresh_tokens.is_empty());
+    }
+
+    #[tokio::test]
+    async fn refresh_can_narrow_access_scope_without_narrowing_the_refresh_token() {
+        let oauth = test_oauth_state();
+        let issued = oauth
+            .issue_tokens(
+                TEST_CLIENT,
+                TEST_ISSUER,
+                TEST_RESOURCE,
+                DEFAULT_OAUTH_SCOPE,
+                None,
+            )
+            .unwrap();
+        let initial = issued.refresh_token.as_deref().unwrap();
+        let mut request = refresh_request(initial);
+        request.scope = Some(MCP_SCOPE.to_owned());
+        let narrowed = refresh_access_token(&oauth, TEST_ISSUER, &request)
+            .await
+            .unwrap();
+        assert_eq!(narrowed.scope, MCP_SCOPE);
+        assert_eq!(
+            oauth
+                .verified_access_token_claims(&narrowed.access_token)
+                .unwrap()
+                .scope,
+            MCP_SCOPE
+        );
+        let rotated = narrowed.refresh_token.as_deref().unwrap();
+        assert_ne!(rotated, initial);
+        let mut request = refresh_request(rotated);
+        request.scope = Some("offline_access agena:tools".to_owned());
+        let full = refresh_access_token(&oauth, TEST_ISSUER, &request)
+            .await
+            .unwrap();
+        assert_eq!(full.scope, DEFAULT_OAUTH_SCOPE);
+        assert_eq!(
+            oauth
+                .verified_access_token_claims(&full.access_token)
+                .unwrap()
+                .scope,
+            DEFAULT_OAUTH_SCOPE
+        );
+        assert_ne!(full.refresh_token.as_deref().unwrap(), rotated);
+    }
+
+    #[tokio::test]
+    async fn token_grants_reject_scope_escalation_and_still_consume_a_failed_code() {
+        let oauth = test_oauth_state();
+        let (verifier, challenge) = pkce_pair();
+        insert_authorization_code(&oauth, "tools-only-code", &challenge);
+        oauth
+            .authorization_codes
+            .get_mut("tools-only-code")
+            .unwrap()
+            .scope = MCP_SCOPE.to_owned();
+        let mut request = code_request("tools-only-code", verifier);
+        request.scope = Some(DEFAULT_OAUTH_SCOPE.to_owned());
+        let error = exchange_authorization_code(&oauth, TEST_ISSUER, &request)
+            .await
+            .unwrap_err();
+        assert_eq!(error.error, "invalid_scope");
+        request.scope = Some(MCP_SCOPE.to_owned());
+        let replay = exchange_authorization_code(&oauth, TEST_ISSUER, &request)
+            .await
+            .unwrap_err();
+        assert_eq!(replay.error, "invalid_grant");
+        assert!(oauth.refresh_tokens.is_empty());
+
+        let issued = oauth
+            .issue_tokens(
+                TEST_CLIENT,
+                TEST_ISSUER,
+                TEST_RESOURCE,
+                DEFAULT_OAUTH_SCOPE,
+                None,
+            )
+            .unwrap();
+        let mut request = refresh_request(issued.refresh_token.as_deref().unwrap());
+        for scope in ["agena:tools admin", "offline_access"] {
+            request.scope = Some(scope.to_owned());
+            let error = refresh_access_token(&oauth, TEST_ISSUER, &request)
+                .await
+                .unwrap_err();
+            assert_eq!(error.error, "invalid_scope");
+            assert_eq!(oauth.refresh_tokens.len(), 1);
+        }
+        request.scope = Some(MCP_SCOPE.to_owned());
+        let valid = refresh_access_token(&oauth, TEST_ISSUER, &request)
+            .await
+            .unwrap();
+        assert_eq!(valid.scope, MCP_SCOPE);
     }
 
     #[tokio::test]

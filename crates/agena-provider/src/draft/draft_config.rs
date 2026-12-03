@@ -1,26 +1,23 @@
-//! Editable provider values and explicit configuration projections; no persistence.
+//! Editable provider settings and their configuration projections.
 
-use anyhow::{Result, anyhow};
+use std::{collections::BTreeMap, fmt};
+
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use serde_json::Value;
 
-use super::draft_auth_data::{
-    DEFAULT_GITLAB_INSTANCE_URL, ProviderCredentialDraftBundle, ProviderDraftAuthDetails,
-    ProviderDraftAuthKind, ProviderDraftInteractiveLoginKind, ProviderDraftSecretSourceKind,
-    ProviderOAuthTokensDraft, ProviderStudioSaveError, ProviderStudioSaveField,
-    ProviderStudioSaveValidationError, provider_credential_drafts,
-};
-use super::{credential_issuer_label, optional_non_empty, parse_oauth_expires_at_ms};
-use super::{parse_credential_issuer, trimmed_owned};
+use super::draft_validation::validate_adapter;
+use super::{ProviderDraftValidationError, validate_provider_draft};
 use crate::{
-    AuthData, CredentialIssuer, ProviderAdapterOverlay, ProviderApiSubtype, ProviderAuthMode,
-    ProviderAuthOverlay, ProviderConfiguredAdapterUserAgent, ProviderOverlay,
-    ProviderSecretSourceOverlay,
+    AdapterDialectPatch, AuthMethodDescriptor, AuthMethodId, CredentialId, CredentialSummary,
+    ProviderAdapterOverlay, ProviderAuthOverlay, ProviderConfiguredAdapterUserAgent,
+    ProviderConfiguredAuth, ProviderConfiguredEditor, ProviderEndpointConfig,
+    ProviderEndpointOverlay, ProviderNetworkConfig, ProviderNetworkOverlay, ProviderOverlay,
+    ProviderProtocolPathsOverlay, redact_auth_config_map,
 };
 
 /// An explicit edit to a route's configured User-Agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "mode", rename_all = "snake_case")]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProviderDraftUserAgentEdit {
     /// Clear the configured User-Agent.
     Default,
@@ -37,759 +34,178 @@ impl ProviderDraftUserAgentEdit {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-/// Draft provider configuration edited in the studio.
-pub struct ProviderConfigDraft {
-    pub source_provider_id: Option<String>,
-    pub provider_id: String,
-    pub auth_kind: ProviderDraftAuthKind,
-    pub auth: ProviderDraftAuthDetails,
-    pub credential_drafts: ProviderCredentialDraftBundle,
+/// The selected method, vault reference, and non-secret settings.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderDraftAuth {
+    pub method: AuthMethodId,
+    pub credential_id: Option<CredentialId>,
+    pub credential_summary: Option<CredentialSummary>,
+    #[serde(default, with = "crate::auth_abi::public_auth_config")]
+    pub config: BTreeMap<String, Value>,
+}
+
+impl fmt::Debug for ProviderDraftAuth {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ProviderDraftAuth")
+            .field("method", &self.method)
+            .field("credential_id", &self.credential_id)
+            .field("credential_summary", &self.credential_summary)
+            .field("config", &redact_auth_config_map(&self.config))
+            .finish()
+    }
+}
+
+impl From<ProviderConfiguredAuth> for ProviderDraftAuth {
+    fn from(auth: ProviderConfiguredAuth) -> Self {
+        Self {
+            method: auth.method,
+            credential_id: auth.credential_id,
+            credential_summary: auth.credential_summary,
+            config: auth.config,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProviderNetworkDraft {
     pub request_timeout_secs: u64,
     pub connect_timeout_secs: u64,
-    /// Absent entries leave the corresponding route settings untouched.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub adapter_user_agents: BTreeMap<String, ProviderDraftUserAgentEdit>,
-    /// Editor projection of the configured routes. Saves only use the edits above.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub configured_adapter_user_agents: BTreeMap<String, ProviderConfiguredAdapterUserAgent>,
+}
+
+impl Default for ProviderNetworkDraft {
+    fn default() -> Self {
+        let network = ProviderNetworkConfig::default();
+        Self {
+            request_timeout_secs: network.request_timeout_secs,
+            connect_timeout_secs: network.connect_timeout_secs,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProviderAdapterDraft {
+    /// Adapter settings and model route overrides staged by the editor.
+    pub settings: ProviderAdapterOverlay,
+    /// An absent edit leaves the saved User-Agent setting in place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_agent_edit: Option<ProviderDraftUserAgentEdit>,
+    /// Saved User-Agent settings presented to the editor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub configured_user_agent: Option<ProviderConfiguredAdapterUserAgent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderConfigDraft {
+    pub provider_id: String,
+    pub source_provider_id: Option<String>,
+    pub enabled: bool,
+    pub endpoint: ProviderEndpointConfig,
+    pub auth: ProviderDraftAuth,
+    pub dialect: Option<AdapterDialectPatch>,
+    pub network: ProviderNetworkDraft,
+    pub adapters: BTreeMap<String, ProviderAdapterDraft>,
 }
 
 impl ProviderConfigDraft {
     pub fn new_empty() -> Self {
         Self {
-            source_provider_id: None,
             provider_id: String::new(),
-            auth_kind: ProviderDraftAuthKind::Unset,
-            auth: ProviderDraftAuthDetails::default(),
-            credential_drafts: ProviderCredentialDraftBundle::default(),
-            request_timeout_secs: crate::ProviderNetworkConfig::default().request_timeout_secs,
-            connect_timeout_secs: crate::ProviderNetworkConfig::default().connect_timeout_secs,
-            adapter_user_agents: BTreeMap::new(),
-            configured_adapter_user_agents: BTreeMap::new(),
-        }
-    }
-
-    fn normalized_shape(
-        auth_kind: &ProviderDraftAuthKind,
-        mut auth: ProviderDraftAuthDetails,
-        mut credential_drafts: ProviderCredentialDraftBundle,
-    ) -> (ProviderDraftAuthDetails, ProviderCredentialDraftBundle) {
-        credential_drafts.normalize_shape();
-        auth.credential_issuer = auth_kind
-            .credential_issuer()
-            .map(credential_issuer_label)
-            .unwrap_or_default()
-            .to_owned();
-
-        match auth_kind {
-            ProviderDraftAuthKind::Unset => {
-                auth.base_url.clear();
-                auth.secret_source_kind = ProviderDraftSecretSourceKind::Unset;
-                auth.secret_source_value.clear();
-                auth.region.clear();
-                auth.profile.clear();
-                auth.access_key_id.clear();
-                auth.secret_access_key.clear();
-                auth.session_token.clear();
-                auth.service_key_env.clear();
-            }
-            ProviderDraftAuthKind::None => {
-                auth.base_url.clear();
-                auth.secret_source_kind = ProviderDraftSecretSourceKind::Unset;
-                auth.secret_source_value.clear();
-                auth.region.clear();
-                auth.profile.clear();
-                auth.access_key_id.clear();
-                auth.secret_access_key.clear();
-                auth.session_token.clear();
-                auth.service_key_env.clear();
-            }
-            ProviderDraftAuthKind::ApiPending => {
-                auth.region.clear();
-                auth.profile.clear();
-                auth.access_key_id.clear();
-                auth.secret_access_key.clear();
-                auth.session_token.clear();
-                auth.service_key_env.clear();
-            }
-            ProviderDraftAuthKind::Api => {
-                auth.region.clear();
-                auth.profile.clear();
-                auth.access_key_id.clear();
-                auth.secret_access_key.clear();
-                auth.session_token.clear();
-                auth.service_key_env.clear();
-            }
-            ProviderDraftAuthKind::ClineApi => {
-                auth.base_url.clear();
-                auth.region.clear();
-                auth.profile.clear();
-                auth.access_key_id.clear();
-                auth.secret_access_key.clear();
-                auth.session_token.clear();
-                auth.service_key_env.clear();
-            }
-            ProviderDraftAuthKind::Gitlab => {
-                auth.base_url.clear();
-                auth.region.clear();
-                auth.profile.clear();
-                auth.access_key_id.clear();
-                auth.secret_access_key.clear();
-                auth.session_token.clear();
-                auth.service_key_env.clear();
-                if auth.instance_url.trim().is_empty() {
-                    auth.instance_url = DEFAULT_GITLAB_INSTANCE_URL.to_owned();
-                }
-            }
-            ProviderDraftAuthKind::Credential(None) => {
-                auth.base_url.clear();
-                auth.secret_source_kind = ProviderDraftSecretSourceKind::Unset;
-                auth.secret_source_value.clear();
-                auth.region.clear();
-                auth.profile.clear();
-                auth.access_key_id.clear();
-                auth.secret_access_key.clear();
-                auth.session_token.clear();
-                auth.service_key_env.clear();
-            }
-            ProviderDraftAuthKind::Credential(Some(issuer)) => {
-                auth.secret_source_kind = ProviderDraftSecretSourceKind::Unset;
-                auth.secret_source_value.clear();
-                auth.region.clear();
-                auth.profile.clear();
-                auth.access_key_id.clear();
-                auth.secret_access_key.clear();
-                auth.session_token.clear();
-                if !issuer.uses_http_endpoint() {
-                    auth.base_url.clear();
-                }
-                if *issuer == CredentialIssuer::Gitlab && auth.instance_url.trim().is_empty() {
-                    auth.instance_url = DEFAULT_GITLAB_INSTANCE_URL.to_owned();
-                }
-                if issuer.requires_service_key_env() {
-                    if auth.service_key_env.trim().is_empty() {
-                        auth.service_key_env = "AICORE_SERVICE_KEY".to_owned();
-                    }
-                } else {
-                    auth.service_key_env.clear();
-                }
-            }
-            ProviderDraftAuthKind::BedrockSigv4 => {
-                auth.secret_source_kind = ProviderDraftSecretSourceKind::Unset;
-                auth.secret_source_value.clear();
-                auth.service_key_env.clear();
-            }
-        }
-
-        (auth, credential_drafts)
-    }
-
-    pub fn normalize_shape(&mut self) {
-        let (auth, credential_drafts) = Self::normalized_shape(
-            &self.auth_kind,
-            std::mem::take(&mut self.auth),
-            std::mem::take(&mut self.credential_drafts),
-        );
-        self.auth = auth;
-        self.credential_drafts = credential_drafts;
-    }
-
-    pub fn from_configured_editor(provider: crate::ProviderConfiguredEditor) -> Self {
-        let split_api_key = |api_key: Option<crate::ProviderApiKeySource>| match api_key {
-            Some(crate::ProviderApiKeySource::Inline(value)) => {
-                (ProviderDraftSecretSourceKind::Inline, value)
-            }
-            Some(crate::ProviderApiKeySource::Environment(value)) => {
-                (ProviderDraftSecretSourceKind::Env, value)
-            }
-            None => (ProviderDraftSecretSourceKind::Unset, String::new()),
-        };
-        let (
-            auth_kind,
-            base_url,
-            instance_url,
-            secret_source_kind,
-            secret_source_value,
-            credential_issuer,
-            region,
-            profile,
-            access_key_id,
-            secret_access_key,
-            session_token,
-            service_key_env,
-            credential_drafts,
-        ) = match provider.auth {
-            crate::ProviderConfiguredEditorAuth::None => (
-                ProviderDraftAuthKind::None,
-                String::new(),
-                String::new(),
-                ProviderDraftSecretSourceKind::Unset,
-                String::new(),
-                credential_issuer_label(CredentialIssuer::OpenaiChatgpt).to_owned(),
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                ProviderCredentialDraftBundle::default(),
-            ),
-            crate::ProviderConfiguredEditorAuth::Api { base_url, api_key } => {
-                let (kind, value) = split_api_key(api_key);
-                (
-                    ProviderDraftAuthKind::Api,
-                    base_url,
-                    String::new(),
-                    kind,
-                    value,
-                    credential_issuer_label(CredentialIssuer::OpenaiChatgpt).to_owned(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    ProviderCredentialDraftBundle::default(),
-                )
-            }
-            crate::ProviderConfiguredEditorAuth::ClineApi { api_key } => {
-                let (kind, value) = split_api_key(api_key);
-                (
-                    ProviderDraftAuthKind::ClineApi,
-                    String::new(),
-                    String::new(),
-                    kind,
-                    value,
-                    credential_issuer_label(CredentialIssuer::OpenaiChatgpt).to_owned(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    ProviderCredentialDraftBundle::default(),
-                )
-            }
-            crate::ProviderConfiguredEditorAuth::Gitlab {
-                api_key,
-                instance_url,
-            } => {
-                let (kind, value) = split_api_key(api_key);
-                (
-                    ProviderDraftAuthKind::Gitlab,
-                    String::new(),
-                    instance_url.unwrap_or_default(),
-                    kind,
-                    value,
-                    credential_issuer_label(CredentialIssuer::OpenaiChatgpt).to_owned(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    ProviderCredentialDraftBundle::default(),
-                )
-            }
-            crate::ProviderConfiguredEditorAuth::Credential {
-                issuer,
-                credential,
-                base_url,
-                instance_url,
-                service_key_env,
-            } => (
-                ProviderDraftAuthKind::Credential(Some(issuer)),
-                base_url.unwrap_or_default(),
-                instance_url.unwrap_or_default(),
-                ProviderDraftSecretSourceKind::Unset,
-                String::new(),
-                credential_issuer_label(issuer).to_owned(),
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                service_key_env.unwrap_or_default(),
-                provider_credential_drafts(issuer, credential.as_ref()),
-            ),
-            crate::ProviderConfiguredEditorAuth::BedrockSigv4 {
-                base_url,
-                region,
-                profile,
-                access_key_id,
-                secret_access_key,
-                session_token,
-            } => (
-                ProviderDraftAuthKind::BedrockSigv4,
-                base_url,
-                String::new(),
-                ProviderDraftSecretSourceKind::Unset,
-                String::new(),
-                credential_issuer_label(CredentialIssuer::OpenaiChatgpt).to_owned(),
-                region,
-                profile.unwrap_or_default(),
-                access_key_id.unwrap_or_default(),
-                secret_access_key.unwrap_or_default(),
-                session_token.unwrap_or_default(),
-                String::new(),
-                ProviderCredentialDraftBundle::default(),
-            ),
-        };
-        let (auth, credential_drafts) = Self::normalized_shape(
-            &auth_kind,
-            ProviderDraftAuthDetails {
-                base_url,
-                instance_url,
-                secret_source_kind,
-                secret_source_value,
-                credential_issuer,
-                region,
-                profile,
-                access_key_id,
-                secret_access_key,
-                session_token,
-                service_key_env,
+            source_provider_id: None,
+            enabled: true,
+            endpoint: ProviderEndpointConfig::default(),
+            auth: ProviderDraftAuth {
+                method: AuthMethodId::core_none(),
+                credential_id: None,
+                credential_summary: None,
+                config: BTreeMap::new(),
             },
-            credential_drafts,
-        );
+            dialect: None,
+            network: ProviderNetworkDraft::default(),
+            adapters: BTreeMap::new(),
+        }
+    }
+
+    pub fn from_configured_editor(provider: ProviderConfiguredEditor) -> Self {
         Self {
             source_provider_id: Some(provider.provider_id.clone()),
             provider_id: provider.provider_id,
-            auth_kind,
-            auth,
-            credential_drafts,
-            request_timeout_secs: provider.request_timeout_secs,
-            connect_timeout_secs: provider.connect_timeout_secs,
-            adapter_user_agents: BTreeMap::new(),
-            configured_adapter_user_agents: provider.adapter_user_agents,
+            enabled: provider.enabled,
+            endpoint: provider.endpoint,
+            auth: provider.auth.into(),
+            dialect: provider.dialect,
+            network: ProviderNetworkDraft {
+                request_timeout_secs: provider.request_timeout_secs,
+                connect_timeout_secs: provider.connect_timeout_secs,
+            },
+            adapters: provider
+                .adapter_user_agents
+                .into_iter()
+                .map(|(id, saved)| {
+                    (
+                        id,
+                        ProviderAdapterDraft {
+                            configured_user_agent: Some(saved),
+                            ..ProviderAdapterDraft::default()
+                        },
+                    )
+                })
+                .collect(),
         }
     }
 
+    /// Build the provider patch with adapter settings prepared by the editor.
     pub fn to_provider_overlay_for_save(
         &self,
-        adapters: std::collections::BTreeMap<String, ProviderAdapterOverlay>,
-    ) -> std::result::Result<ProviderOverlay, ProviderStudioSaveError> {
+        adapters: BTreeMap<String, ProviderAdapterOverlay>,
+        auth_method: Option<&AuthMethodDescriptor>,
+    ) -> Result<ProviderOverlay, ProviderDraftValidationError> {
+        validate_provider_draft(self, auth_method)?;
+        for adapter_id in adapters.keys() {
+            validate_adapter(adapter_id, None, auth_method)?;
+        }
+        let paths = &self.endpoint.protocol_paths;
         Ok(ProviderOverlay {
-            enabled: Some(true),
-            auth: Some(self.to_auth_overlay_for_save()?),
+            enabled: Some(self.enabled),
+            endpoint: ProviderEndpointOverlay {
+                base_url: self.endpoint.base_url.clone(),
+                protocol_paths: ProviderProtocolPathsOverlay {
+                    openai: Some(paths.openai.clone()),
+                    anthropic: Some(paths.anthropic.clone()),
+                    gemini: Some(paths.gemini.clone()),
+                },
+            },
+            auth: ProviderAuthOverlay {
+                method: Some(self.auth.method.clone()),
+                credential_id: self.auth.credential_id.clone(),
+                config: self.auth.config.clone(),
+            },
+            dialect: self.dialect.clone(),
+            network: ProviderNetworkOverlay {
+                request_timeout_secs: Some(self.network.request_timeout_secs),
+                connect_timeout_secs: Some(self.network.connect_timeout_secs),
+            },
             adapters,
-            network: Some(crate::ProviderNetworkOverlay {
-                request_timeout_secs: Some(self.request_timeout_secs),
-                connect_timeout_secs: Some(self.connect_timeout_secs),
-            }),
         })
     }
+}
 
-    pub fn to_auth_overlay_for_save(
-        &self,
-    ) -> std::result::Result<ProviderAuthOverlay, ProviderStudioSaveError> {
-        let credential = self
-            .oauth_auth_data()
-            .map_err(ProviderStudioSaveError::other)?;
-        let mode = Some(self.to_provider_auth_mode_for_save()?);
-
-        let (
-            subtype,
-            base_url,
-            api_key,
-            access,
-            instance_url,
-            issuer,
-            credential,
-            profile,
-            access_key_id,
-            secret_access_key,
-            session_token,
-            region,
-            service_key_env,
-        ) = match self.auth_kind {
-            ProviderDraftAuthKind::Unset => {
-                return Err(ProviderStudioSaveError::Validation(
-                    ProviderStudioSaveValidationError::FieldRequired(
-                        ProviderStudioSaveField::AuthMode,
-                    ),
-                ));
-            }
-            ProviderDraftAuthKind::None => (
-                None, None, None, None, None, None, None, None, None, None, None, None, None,
-            ),
-            ProviderDraftAuthKind::ApiPending => {
-                return Err(ProviderStudioSaveError::Validation(
-                    ProviderStudioSaveValidationError::FieldRequired(
-                        ProviderStudioSaveField::AuthSubtype,
-                    ),
-                ));
-            }
-            ProviderDraftAuthKind::Api => (
-                Some(ProviderApiSubtype::Custom),
-                trimmed_owned(self.auth.base_url.as_str()),
-                self.secret_source_overlay(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ),
-            ProviderDraftAuthKind::ClineApi => (
-                Some(ProviderApiSubtype::ClineApi),
-                None,
-                self.secret_source_overlay(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ),
-            ProviderDraftAuthKind::Gitlab => (
-                Some(ProviderApiSubtype::Gitlab),
-                None,
-                None,
-                self.secret_source_overlay()
-                    .map(|source| crate::ProviderGitlabApiAccessOverlay::ApiKey { source }),
-                trimmed_owned(self.auth.instance_url.as_str()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ),
-            ProviderDraftAuthKind::Credential(None) => {
-                return Err(ProviderStudioSaveError::Validation(
-                    ProviderStudioSaveValidationError::FieldRequired(
-                        ProviderStudioSaveField::CredentialIssuer,
-                    ),
-                ));
-            }
-            ProviderDraftAuthKind::Credential(Some(_)) => {
-                let issuer = parse_credential_issuer(self.auth.credential_issuer.as_str())
-                    .map_err(ProviderStudioSaveError::other)?;
-                (
-                    None,
-                    issuer
-                        .uses_http_endpoint()
-                        .then(|| trimmed_owned(self.auth.base_url.as_str()))
-                        .flatten(),
-                    None,
-                    None,
-                    (issuer == CredentialIssuer::Gitlab)
-                        .then(|| trimmed_owned(self.auth.instance_url.as_str()))
-                        .flatten(),
-                    Some(issuer),
-                    credential,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    issuer
-                        .requires_service_key_env()
-                        .then(|| trimmed_owned(self.auth.service_key_env.as_str()))
-                        .flatten(),
-                )
-            }
-            ProviderDraftAuthKind::BedrockSigv4 => (
-                Some(ProviderApiSubtype::BedrockSigv4),
-                trimmed_owned(self.auth.base_url.as_str()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                trimmed_owned(self.auth.profile.as_str()),
-                trimmed_owned(self.auth.access_key_id.as_str()),
-                trimmed_owned(self.auth.secret_access_key.as_str()),
-                trimmed_owned(self.auth.session_token.as_str()),
-                trimmed_owned(self.auth.region.as_str()),
-                None,
-            ),
-        };
-
-        Ok(ProviderAuthOverlay {
-            mode,
-            subtype,
-            base_url,
-            protocol_paths: None,
-            api_key,
-            access,
-            instance_url,
-            ai_gateway_url: None,
-            ai_gateway_headers: std::collections::BTreeMap::new(),
-            feature_flags: std::collections::BTreeMap::new(),
-            issuer,
-            credential,
-            profile,
-            access_key_id,
-            secret_access_key,
-            session_token,
-            region,
-            service_key_env,
-        })
-    }
-
-    pub fn to_provider_auth_mode_for_save(
-        &self,
-    ) -> std::result::Result<ProviderAuthMode, ProviderStudioSaveError> {
-        match self.auth_kind {
-            ProviderDraftAuthKind::Unset => Err(ProviderStudioSaveError::Validation(
-                ProviderStudioSaveValidationError::FieldRequired(ProviderStudioSaveField::AuthMode),
-            )),
-            ProviderDraftAuthKind::None => Ok(ProviderAuthMode::None),
-            ProviderDraftAuthKind::ApiPending
-            | ProviderDraftAuthKind::Api
-            | ProviderDraftAuthKind::ClineApi => Ok(ProviderAuthMode::Api),
-            ProviderDraftAuthKind::Gitlab => Ok(ProviderAuthMode::Api),
-            ProviderDraftAuthKind::Credential(_) => Ok(ProviderAuthMode::Credential),
-            ProviderDraftAuthKind::BedrockSigv4 => Ok(ProviderAuthMode::Api),
-        }
-    }
-
-    pub fn secret_source_overlay(&self) -> Option<ProviderSecretSourceOverlay> {
-        let value = optional_non_empty(self.auth.secret_source_value.as_str())?.to_owned();
-        match self.auth.secret_source_kind {
-            ProviderDraftSecretSourceKind::Unset => None,
-            ProviderDraftSecretSourceKind::Inline => {
-                Some(ProviderSecretSourceOverlay::Inline(value))
-            }
-            ProviderDraftSecretSourceKind::Env => Some(ProviderSecretSourceOverlay::Env(value)),
-        }
-    }
-
-    pub fn secret_source_inline_value(&self) -> Option<&str> {
-        matches!(
-            self.auth.secret_source_kind,
-            ProviderDraftSecretSourceKind::Inline
-        )
-        .then_some(self.auth.secret_source_value.as_str())
-    }
-
-    pub fn secret_source_env_value(&self) -> Option<&str> {
-        matches!(
-            self.auth.secret_source_kind,
-            ProviderDraftSecretSourceKind::Env
-        )
-        .then_some(self.auth.secret_source_value.as_str())
-    }
-
-    pub fn oauth_auth_data(&self) -> Result<Option<AuthData>> {
-        match self.auth_kind {
-            ProviderDraftAuthKind::Credential(Some(CredentialIssuer::OpenaiChatgpt)) => {
-                let tokens = &self.credential_drafts.openai_chatgpt.tokens;
-                if optional_non_empty(tokens.refresh_token.as_str()).is_none()
-                    && optional_non_empty(tokens.access_token.as_str()).is_none()
-                {
-                    return Ok(None);
-                }
-                Ok(Some(AuthData::OAuth {
-                    issuer: Some(CredentialIssuer::OpenaiChatgpt),
-                    refresh: tokens.refresh_token.clone(),
-                    access: tokens.access_token.clone(),
-                    id_token: None,
-                    expires_at_ms: parse_oauth_expires_at_ms(tokens.expires_at_ms.as_str())?,
-                    account_id: optional_non_empty(
-                        self.credential_drafts.openai_chatgpt.account_id.as_str(),
-                    )
-                    .map(ToOwned::to_owned),
-                    chatgpt_account_is_fedramp: false,
-                    enterprise_url: None,
-                    user: None,
-                }))
-            }
-            ProviderDraftAuthKind::Credential(Some(CredentialIssuer::GithubCopilot)) => {
-                let tokens = &self.credential_drafts.github_copilot.tokens;
-                if optional_non_empty(tokens.refresh_token.as_str()).is_none()
-                    && optional_non_empty(tokens.access_token.as_str()).is_none()
-                {
-                    return Ok(None);
-                }
-                Ok(Some(AuthData::OAuth {
-                    issuer: Some(CredentialIssuer::GithubCopilot),
-                    refresh: tokens.refresh_token.clone(),
-                    access: tokens.access_token.clone(),
-                    id_token: None,
-                    expires_at_ms: parse_oauth_expires_at_ms(tokens.expires_at_ms.as_str())?,
-                    account_id: None,
-                    chatgpt_account_is_fedramp: false,
-                    enterprise_url: optional_non_empty(
-                        self.credential_drafts
-                            .github_copilot
-                            .enterprise_domain
-                            .as_str(),
-                    )
-                    .map(ToOwned::to_owned),
-                    user: None,
-                }))
-            }
-            ProviderDraftAuthKind::Credential(Some(CredentialIssuer::Gitlab)) => {
-                let tokens = &self.credential_drafts.gitlab.tokens;
-                if optional_non_empty(tokens.refresh_token.as_str()).is_none()
-                    && optional_non_empty(tokens.access_token.as_str()).is_none()
-                {
-                    return Ok(None);
-                }
-                Ok(Some(AuthData::OAuth {
-                    issuer: Some(CredentialIssuer::Gitlab),
-                    refresh: tokens.refresh_token.clone(),
-                    access: tokens.access_token.clone(),
-                    id_token: None,
-                    expires_at_ms: parse_oauth_expires_at_ms(tokens.expires_at_ms.as_str())?,
-                    account_id: None,
-                    chatgpt_account_is_fedramp: false,
-                    enterprise_url: None,
-                    user: None,
-                }))
-            }
-            ProviderDraftAuthKind::Credential(Some(
-                CredentialIssuer::GoogleAdc | CredentialIssuer::SapAiCore,
-            ))
-            | ProviderDraftAuthKind::Unset
-            | ProviderDraftAuthKind::None
-            | ProviderDraftAuthKind::ApiPending
-            | ProviderDraftAuthKind::Api
-            | ProviderDraftAuthKind::ClineApi
-            | ProviderDraftAuthKind::Gitlab
-            | ProviderDraftAuthKind::Credential(None)
-            | ProviderDraftAuthKind::BedrockSigv4 => Ok(None),
-        }
-    }
-
-    pub fn credential_auth_data_for_listing(
-        &self,
-        issuer: CredentialIssuer,
-    ) -> Result<Option<AuthData>> {
-        match issuer {
-            CredentialIssuer::OpenaiChatgpt
-            | CredentialIssuer::GithubCopilot
-            | CredentialIssuer::Gitlab => {
-                let credential = self.oauth_auth_data()?.ok_or_else(|| {
-                    anyhow!(
-                        "draft {} model listing requires OAuth tokens; start auth first or enter tokens manually",
-                        credential_issuer_label(issuer)
-                    )
-                })?;
-                Ok(Some(credential))
-            }
-            CredentialIssuer::GoogleAdc | CredentialIssuer::SapAiCore => Ok(None),
-        }
-    }
-
-    pub fn active_credential_issuer(&self) -> Option<CredentialIssuer> {
-        self.auth_kind.credential_issuer()
-    }
-
-    pub fn active_tokens(&self) -> Option<&ProviderOAuthTokensDraft> {
-        self.credential_drafts
-            .active_tokens(self.active_credential_issuer())
-    }
-
-    pub fn active_tokens_mut(&mut self) -> Option<&mut ProviderOAuthTokensDraft> {
-        self.credential_drafts
-            .active_tokens_mut(self.active_credential_issuer())
-    }
-
-    pub fn redirect_uri(&self) -> Option<&str> {
-        self.credential_drafts
-            .redirect_uri(self.active_credential_issuer())
-    }
-
-    pub fn callback_url(&self) -> Option<&str> {
-        self.credential_drafts
-            .callback_url(self.active_credential_issuer())
-    }
-
-    pub fn account_id(&self) -> Option<&str> {
-        self.credential_drafts
-            .account_id(self.active_credential_issuer())
-    }
-
-    pub fn set_redirect_uri(&mut self, value: String) {
-        self.credential_drafts
-            .set_redirect_uri(self.active_credential_issuer(), value);
-    }
-
-    pub fn set_callback_url(&mut self, value: String) {
-        self.credential_drafts
-            .set_callback_url(self.active_credential_issuer(), value);
-    }
-
-    pub fn set_refresh_token(&mut self, value: String) {
-        if let Some(tokens) = self.active_tokens_mut() {
-            tokens.refresh_token = value;
-        }
-    }
-
-    pub fn set_access_token(&mut self, value: String) {
-        if let Some(tokens) = self.active_tokens_mut() {
-            tokens.access_token = value;
-        }
-    }
-
-    pub fn set_expires_at_ms(&mut self, value: String) {
-        if let Some(tokens) = self.active_tokens_mut() {
-            tokens.expires_at_ms = value;
-        }
-    }
-
-    pub fn set_account_id(&mut self, value: String) {
-        self.credential_drafts
-            .set_account_id(self.active_credential_issuer(), value);
-    }
-
-    pub fn interactive_login_kind(&self) -> Option<ProviderDraftInteractiveLoginKind> {
-        match self.active_credential_issuer() {
-            Some(CredentialIssuer::OpenaiChatgpt) => {
-                Some(self.credential_drafts.openai_chatgpt.login_kind)
-            }
-            Some(CredentialIssuer::GithubCopilot) => {
-                Some(ProviderDraftInteractiveLoginKind::Device)
-            }
-            Some(CredentialIssuer::Gitlab) => Some(ProviderDraftInteractiveLoginKind::Browser),
-            Some(CredentialIssuer::GoogleAdc | CredentialIssuer::SapAiCore) | None => None,
-        }
-    }
-
-    pub fn set_interactive_login_kind(&mut self, kind: ProviderDraftInteractiveLoginKind) {
-        if self.active_credential_issuer() == Some(CredentialIssuer::OpenaiChatgpt)
-            && self.credential_drafts.openai_chatgpt.login_kind != kind
-        {
-            self.credential_drafts.openai_chatgpt.login_kind = kind;
-            self.credential_drafts.openai_chatgpt.clear_pending();
-        }
-    }
-
-    pub fn supports_interactive_auth(&self) -> bool {
-        matches!(
-            self.auth_kind,
-            ProviderDraftAuthKind::Credential(Some(
-                CredentialIssuer::OpenaiChatgpt
-                    | CredentialIssuer::GithubCopilot
-                    | CredentialIssuer::Gitlab
-            ))
-        )
-    }
-
-    pub fn supports_saved_model_listing(&self) -> bool {
-        self.auth_kind.supports_draft_model_listing()
-    }
-
-    pub fn tokens_present(&self) -> bool {
-        self.active_tokens().is_some_and(|tokens| {
-            !tokens.refresh_token.trim().is_empty() || !tokens.access_token.trim().is_empty()
-        })
-    }
+/// Live model discovery settings for explicitly selected draft adapters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DraftProviderModelListingRequest {
+    pub provider_id: String,
+    pub source_provider_id: Option<String>,
+    pub endpoint: ProviderEndpointConfig,
+    pub auth: ProviderDraftAuth,
+    pub dialect: Option<AdapterDialectPatch>,
+    pub network: ProviderNetworkDraft,
+    pub adapter_ids: Vec<String>,
+    pub adapters: BTreeMap<String, ProviderAdapterDraft>,
 }
 
 #[cfg(test)]
@@ -798,40 +214,113 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn adapter_user_agent_maps_are_optional_and_survive_auth_normalization() {
-        let legacy = serde_json::to_value(ProviderConfigDraft::new_empty()).unwrap();
-        assert!(legacy.get("adapter_user_agents").is_none());
-        assert!(legacy.get("configured_adapter_user_agents").is_none());
-        let mut draft: ProviderConfigDraft = serde_json::from_value(legacy).unwrap();
-        assert!(draft.adapter_user_agents.is_empty());
-        assert!(draft.configured_adapter_user_agents.is_empty());
-
-        let adapter_id = "openai_responses";
-        let edit = ProviderDraftUserAgentEdit::Custom {
+    fn draft_projects_saved_settings_and_round_trips_the_vault_reference() {
+        let provider: ProviderConfiguredEditor = serde_json::from_value(json!({
+            "provider_id": "saved-relay",
+            "enabled": false,
+            "endpoint": {"base_url": "https://relay.example"},
+            "auth": {
+                "method": "acme.corp_sso",
+                "credential_id": "cred_saved",
+                "credential_summary": {"kind_label": "Single sign-on"},
+                "config": {"tenant": "engineering"}
+            },
+            "request_timeout_secs": 45,
+            "connect_timeout_secs": 8,
+            "adapter_user_agents": {
+                "openai_responses": {
+                    "user_agent": "existing/1",
+                    "has_extra_user_agent_header": true
+                }
+            }
+        }))
+        .unwrap();
+        let mut draft = ProviderConfigDraft::from_configured_editor(provider);
+        assert_eq!(draft.source_provider_id.as_deref(), Some("saved-relay"));
+        assert!(!draft.enabled);
+        let adapter = draft.adapters.get_mut("openai_responses").unwrap();
+        assert!(adapter.user_agent_edit.is_none());
+        adapter.user_agent_edit = Some(ProviderDraftUserAgentEdit::Custom {
             user_agent: "staged/2".to_owned(),
-        };
-        draft
-            .adapter_user_agents
-            .insert(adapter_id.to_owned(), edit);
-        let configured = ProviderConfiguredAdapterUserAgent {
-            user_agent: Some("existing/1".to_owned()),
-            has_extra_user_agent_header: true,
-        };
-        draft
-            .configured_adapter_user_agents
-            .insert(adapter_id.to_owned(), configured);
-        draft.normalize_shape();
-        let draft = serde_json::to_value(draft).unwrap();
+        });
+        adapter.settings.models = serde_json::from_value(json!({
+            "example-model": {"enabled": false, "display_name": "Example model"}
+        }))
+        .unwrap();
+
+        let wire = serde_json::to_value(&draft).unwrap();
+        assert_eq!(wire["auth"]["credential_id"], "cred_saved");
         assert_eq!(
-            draft["adapter_user_agents"][adapter_id],
-            json!({"mode": "custom", "user_agent": "staged/2"})
+            wire["auth"]["credential_summary"]["kind_label"],
+            "Single sign-on"
         );
         assert_eq!(
-            draft["configured_adapter_user_agents"][adapter_id],
+            wire["adapters"]["openai_responses"]["user_agent_edit"],
             json!({
-                "user_agent": "existing/1",
-                "has_extra_user_agent_header": true,
+                "mode": "custom", "user_agent": "staged/2"
             })
         );
+        assert_eq!(
+            wire["adapters"]["openai_responses"]["configured_user_agent"],
+            json!({
+                "user_agent": "existing/1", "has_extra_user_agent_header": true
+            })
+        );
+        assert_eq!(wire["network"]["request_timeout_secs"], 45);
+        assert_eq!(wire["network"]["connect_timeout_secs"], 8);
+        assert_eq!(
+            serde_json::from_value::<ProviderConfigDraft>(wire).unwrap(),
+            draft
+        );
+
+        let adapters = draft
+            .adapters
+            .iter()
+            .map(|(id, adapter)| (id.clone(), adapter.settings.clone()))
+            .collect();
+        let overlay = draft.to_provider_overlay_for_save(adapters, None).unwrap();
+        assert_eq!(overlay.enabled, Some(false));
+        assert_eq!(overlay.auth.credential_id, draft.auth.credential_id);
+        assert_eq!(overlay.auth.config, draft.auth.config);
+        assert!(!overlay.adapters["openai_responses"].models["example-model"].enabled);
+        assert_eq!(overlay.network.request_timeout_secs, Some(45));
+    }
+
+    #[test]
+    fn draft_wire_rejects_oauth_payloads_and_private_flow_state() {
+        let mut draft = ProviderConfigDraft::new_empty();
+        draft.provider_id = "example".to_owned();
+        assert!(
+            serde_json::to_value(&draft).unwrap()["adapters"]
+                .as_object()
+                .unwrap()
+                .is_empty()
+        );
+
+        let mut wire = serde_json::to_value(&draft).unwrap();
+        wire["auth"]["credential_payload"] = json!({"refresh_token": "private"});
+        assert!(serde_json::from_value::<ProviderConfigDraft>(wire).is_err());
+
+        for name in [
+            "access_token",
+            "refresh_token",
+            "id_token",
+            "pkce_verifier",
+            "flow_state",
+        ] {
+            let config = json!({"options": [{(name): "private-value", "region": "us-east-1"}]});
+            let mut wire = serde_json::to_value(&draft).unwrap();
+            wire["auth"]["config"] = config.clone();
+            assert!(serde_json::from_value::<ProviderConfigDraft>(wire).is_err());
+
+            let mut unsafe_draft = draft.clone();
+            unsafe_draft.auth.config = serde_json::from_value(config).unwrap();
+            assert!(serde_json::to_value(&unsafe_draft).is_err());
+            let redacted =
+                serde_json::to_value(redact_auth_config_map(&unsafe_draft.auth.config)).unwrap();
+            assert_eq!(redacted["options"][0][name], crate::REDACTED_CONFIG_VALUE);
+            assert_eq!(redacted["options"][0]["region"], "us-east-1");
+            assert!(!format!("{unsafe_draft:?}").contains("private-value"));
+        }
     }
 }

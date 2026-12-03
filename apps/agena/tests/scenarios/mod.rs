@@ -49,6 +49,7 @@ mod marketplace;
 mod mcp_oauth;
 mod native;
 mod plugins;
+mod provider_auth;
 mod queue;
 mod rewind;
 mod session_restart;

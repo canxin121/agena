@@ -23,9 +23,7 @@ use agena_api::{
     },
     queries::{
         GetPermissionRuleParams, GetSessionParams, GetWorkspaceParams, ListPermissionRulesParams,
-        ListProviderAdapterModelsParams, ListProviderModelsParams,
-        ListSavedProviderAdapterModelsParams, ListSessionsParams, ListWorkspacesParams, Query,
-        QueryResult,
+        ListProviderModelsParams, ListSessionsParams, ListWorkspacesParams, Query, QueryResult,
     },
 };
 

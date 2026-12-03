@@ -211,56 +211,20 @@ pub(super) fn build_or_prepare_session_manager(
     (manager, None)
 }
 
-pub(super) async fn build_model_catalog_services(
-    inputs: agena_runtime::ModelCatalogCompositionInputs<
-        &std::collections::BTreeMap<String, agena_runtime::ResolvedProviderConfig>,
-        &Path,
-        &PluginHost,
-        Option<Arc<dyn agena_storage::ModelCatalogRepository>>,
-    >,
-) -> Result<
-    (
-        Arc<ProviderRegistry>,
-        Arc<agena_runtime::ModelCatalogService>,
-    ),
-    crate::AppError,
-> {
-    let agena_runtime::ModelCatalogCompositionInputs {
-        providers,
-        config_path,
-        plugins,
-        store,
-    } = inputs;
-    let catalog_source_providers = Arc::new(
-        crate::config::build_provider_registry_from_inputs(
-            providers,
-            Some(config_path),
-            plugins,
-            None,
-        )
-        .await?,
-    );
-    let model_catalog = agena_runtime::ModelCatalogService::compose_repository(store)
-        .await
-        .map_err(|error| crate::AppError::config_error(&error))?;
-    Ok((catalog_source_providers, model_catalog))
-}
+pub(super) struct ProviderConfigEnvironment(pub(super) agena_storage_layout::StorageLayout);
 
-pub(super) async fn build_runtime_provider_registry(
-    providers: &std::collections::BTreeMap<String, agena_runtime::ResolvedProviderConfig>,
-    config_path: &Path,
-    plugins: &PluginHost,
-    catalog_snapshot: &agena_provider::ModelCatalogSnapshot,
-) -> Result<Arc<ProviderRegistry>, crate::AppError> {
-    Ok(Arc::new(
-        crate::config::build_provider_registry_from_inputs(
-            providers,
-            Some(config_path),
-            plugins,
-            Some(catalog_snapshot),
-        )
-        .await?,
-    ))
+impl ConfigEnvironment for ProviderConfigEnvironment {
+    fn var(&self, key: &str) -> Option<String> {
+        ProcessEnvironment.var(key)
+    }
+
+    fn vars(&self) -> Vec<(String, String)> {
+        ProcessEnvironment.vars()
+    }
+
+    fn storage_layout(&self) -> agena_storage_layout::StorageLayout {
+        self.0.clone()
+    }
 }
 
 pub(super) async fn build_plugin_services(
@@ -530,6 +494,7 @@ use super::{
     SessionProcessor, ToolExecutor,
 };
 use agena_domain::{ContextPolicy, PermissionAction, PermissionDecision, ToolInvocation};
+use agena_runtime_config::{ConfigEnvironment, ProcessEnvironment};
 use agena_tool::ToolPermissionCheck;
 
 #[derive(Clone)]

@@ -1,5 +1,3 @@
-#![allow(unused_imports)]
-
 use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 
 use agena_plugin_sdk::CommandTarget;
@@ -16,7 +14,6 @@ use crate::{
 };
 
 use agena_runtime::{
-    ProviderAdapterDefinition, ProviderApiAuthConfig, ProviderAuthConfig, ResolvedProviderConfig,
     RuntimeBackgroundTask, RuntimeBackgroundTaskControlError, RuntimeBackgroundTaskKind,
     RuntimeBackgroundTaskOrigin, RuntimeBackgroundTaskOutcome, RuntimeBackgroundTaskSpec,
     RuntimeBackgroundTaskStart, RuntimeCompositionConfig, RuntimeControlState, RuntimeReloadCause,
@@ -26,9 +23,7 @@ use agena_runtime::{
 use super::{RuntimeSnapshot, reload};
 
 mod auth;
-use auth::*;
 mod provider_catalog;
-use provider_catalog::*;
 
 type BoxedRuntimeTaskFuture = std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<RuntimeBackgroundTaskOutcome, AppError>> + Send>,
@@ -43,8 +38,13 @@ mod provider_studio_discovery_tests {
 
     #[tokio::test]
     async fn studio_uses_global_user_agent_and_headers_for_draft_discovery() {
-        use agena_provider::ProviderCatalog;
-        use agena_provider::draft::{ProviderConfigDraft, ProviderDraftUserAgentEdit};
+        use crate::{ProviderAvailabilityStatus, RuntimeProviderAuthService};
+        use agena_provider::{
+            AuthMethodId, CredentialSummary, ProviderCatalog, ProviderConfigDraft,
+            ProviderDraftUserAgentEdit,
+        };
+        use agena_runtime_config::{ProviderAdapterDefinition, ProviderKind};
+        use agena_runtime_provider::CredentialVault;
 
         const CASE_DIR: &str = "AGENA_GLOBAL_PROVIDER_SETTINGS_TEST_DIR";
         // Snapshot composition uses process-wide storage. Run against a private instance and loopback peer.
@@ -99,18 +99,38 @@ mod provider_studio_discovery_tests {
         std::fs::create_dir_all(workspace.join(".agena")).unwrap();
         let config_path = directory.join("agena.json");
         let workspace_config_path = workspace.join(".agena/agena.json");
+        let summary = CredentialSummary {
+            kind_label: "API Key".to_owned(),
+            account_label: None,
+            account_id: None,
+            enterprise_host: None,
+            expires_at_ms: None,
+            detail: None,
+        };
+        let credential = CredentialVault::at_secrets_dir(directory.join("secrets"))
+            .create_active(
+                AuthMethodId::core_api_key(),
+                None,
+                summary.clone(),
+                "relay-key".to_owned(),
+                json!({"api_key": "loopback-only-key"}),
+            )
+            .unwrap();
         let mut global = json!({
             "plugins": {"list": {}},
             "providers": {"relay": {
-                "auth": {
-                    "mode": "api", "subtype": "custom", "base_url": base_url,
-                    "api_key": {"kind": "inline", "value": "loopback-only-key"},
-                },
+                "endpoint": {"base_url": base_url},
+                "auth": {"method": "core.api_key", "credential_id": credential.id},
                 "adapters": {"openai_responses": {
                     "enabled": true, "user_agent": "global-agent/1",
                     "extra_headers": {"X-Listing-Route": "global", "User-Agent": "global-header/1"},
                 }},
             }},
+        });
+        global["providers"]["missing-auth"] = json!({
+            "endpoint": {"base_url": base_url},
+            "auth": {"method": "acme.missing_auth"},
+            "adapters": {"openai_responses": {"enabled": true}},
         });
         for id in agena_bundled_plugins::plugins::sources::bundled_plugin_entries().into_keys() {
             global["plugins"]["list"][id] =
@@ -140,9 +160,21 @@ mod provider_studio_discovery_tests {
         )
         .await
         .unwrap();
+        assert_eq!(
+            runtime.provider_availability()["missing-auth"],
+            ProviderAvailabilityStatus::Unavailable {
+                reason: "configuration error: auth method acme.missing_auth is not registered"
+                    .to_owned(),
+            }
+        );
+        assert_eq!(
+            runtime.provider_availability()["relay"],
+            ProviderAvailabilityStatus::Available
+        );
         let snapshot = runtime.current_snapshot();
         let ProviderAdapterDefinition::OpenAiResponses(workspace_adapter) =
-            &snapshot.provider_configs()["relay"].adapters["openai_responses"].definition
+            &snapshot.provider_configs()["relay"].adapters[&ProviderKind::OpenAiResponses]
+                .definition
         else {
             panic!("expected the workspace Responses adapter")
         };
@@ -154,6 +186,12 @@ mod provider_studio_discovery_tests {
         let editor = runtime
             .configured_editor(&agena_domain::ProviderId::new("relay"))
             .unwrap();
+        assert_eq!(editor.auth.credential_summary, Some(summary));
+        let records = runtime.list_credentials().await.unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].credential_id, credential.id);
+        assert_eq!(records[0].bound_providers, ["relay"]);
+        assert!(!records[0].refresh_supported);
         let configured = &editor.adapter_user_agents["openai_responses"];
         assert_eq!(configured.user_agent.as_deref(), Some("global-agent/1"));
         assert!(configured.has_extra_user_agent_header);
@@ -173,17 +211,19 @@ mod provider_studio_discovery_tests {
                 "global-header/1".to_owned(),
             ),
         ] {
-            draft.adapter_user_agents = edit
-                .map(|edit| (adapter_ids[0].clone(), edit))
-                .into_iter()
-                .collect();
-            let request = draft.build_listing_request(&adapter_ids).unwrap();
+            draft
+                .adapters
+                .get_mut(&adapter_ids[0])
+                .unwrap()
+                .user_agent_edit = edit;
+            let request = draft.build_listing_request(&adapter_ids, None).unwrap();
             let listed = runtime.list_provider_draft_models(request).await.unwrap();
             let adapter = &listed.adapters[0];
             assert!(adapter.failure.is_none(), "{:?}", adapter.failure);
             assert_eq!(adapter.models[0].id.as_ref(), "peer-model");
             let headers = requests.try_recv().unwrap();
             assert_eq!(headers["user-agent"], expected_user_agent);
+            assert_eq!(headers["authorization"], "Bearer loopback-only-key");
             assert_eq!(headers["x-listing-route"], "global");
         }
 
@@ -348,6 +388,7 @@ impl AgenaRuntime {
                 session_api_backend: Default::default(),
                 application_activation: tokio::sync::Mutex::new(false),
                 shutdown_completion: Default::default(),
+                auth_flows: agena_runtime_provider::AuthFlowEngine::new(),
             }),
         };
 
@@ -1071,361 +1112,6 @@ fn map_session_cli_error(error: crate::AppError) -> agena_runtime::RuntimeToolEx
     }
 }
 
-#[async_trait::async_trait]
-impl agena_runtime::RuntimeAuthenticationService for AgenaRuntime {
-    fn auth_providers(
-        &self,
-    ) -> Result<Vec<agena_runtime::RuntimeAuthProvider>, agena_runtime::RuntimeAuthenticationError>
-    {
-        self.current_snapshot()
-            .provider_configs()
-            .iter()
-            .filter(|(_, resolved)| auth_provider_is_configured(resolved))
-            .map(|(provider_id, resolved)| auth_provider_projection(provider_id, resolved))
-            .collect()
-    }
-
-    fn auth_provider(
-        &self,
-        provider_id: &str,
-    ) -> Result<agena_runtime::RuntimeAuthProvider, agena_runtime::RuntimeAuthenticationError> {
-        let resolved = auth_resolved_provider(self, provider_id)?;
-        auth_provider_projection(provider_id, &resolved)
-    }
-
-    fn set_auth_api_key(
-        &self,
-        provider_id: &str,
-        api_key: String,
-    ) -> Result<(), agena_runtime::RuntimeAuthenticationError> {
-        let resolved = auth_resolved_provider(self, provider_id)?;
-        if !crate::config::provider_supports_api_key_write(&resolved) {
-            return Err(auth_bad_request(format!(
-                "{provider_id} does not support api key login"
-            )));
-        }
-        auth_manager()
-            .set_api_key(provider_id, api_key)
-            .map_err(auth_internal)
-    }
-
-    async fn start_auth_browser(
-        &self,
-        provider_id: &str,
-        kind: agena_runtime::RuntimeAuthLoginKind,
-        redirect_uri: String,
-    ) -> Result<agena_runtime::RuntimeAuthBrowserStart, agena_runtime::RuntimeAuthenticationError>
-    {
-        let target = auth_oauth_target(self, provider_id, AuthOAuthPurpose::BrowserLogin)?;
-        let manager = auth_manager();
-        match (kind, target) {
-            (
-                agena_runtime::RuntimeAuthLoginKind::OpenaiChatgpt,
-                crate::config::ProviderOAuthTarget::OpenAi,
-            ) => {
-                let start = manager
-                    .start_openai_browser_login(redirect_uri)
-                    .map_err(auth_internal)?;
-                Ok(agena_runtime::RuntimeAuthBrowserStart {
-                    instance_url: None,
-                    authorize_url: start.authorize_url,
-                    state: start.state,
-                    pkce_verifier: start.pkce_verifier,
-                })
-            }
-            (
-                agena_runtime::RuntimeAuthLoginKind::Gitlab,
-                crate::config::ProviderOAuthTarget::Gitlab { instance_url },
-            ) => {
-                let start = manager
-                    .start_gitlab_login(instance_url.clone(), redirect_uri)
-                    .map_err(auth_internal)?;
-                Ok(agena_runtime::RuntimeAuthBrowserStart {
-                    instance_url: Some(instance_url),
-                    authorize_url: start.authorize_url,
-                    state: start.state,
-                    pkce_verifier: start.pkce_verifier,
-                })
-            }
-            (kind, _) => Err(auth_bad_request(format!(
-                "{provider_id} does not support {} browser login",
-                auth_kind_name(kind)
-            ))),
-        }
-    }
-
-    async fn wait_auth_browser_callback(
-        &self,
-        port: u16,
-        expected_state: &str,
-        timeout: std::time::Duration,
-    ) -> Result<agena_provider::OAuthCallback, agena_runtime::RuntimeAuthenticationError> {
-        agena_runtime::wait_for_oauth_callback_async(port, expected_state, timeout)
-            .await
-            .map_err(|error| {
-                agena_runtime::RuntimeAuthenticationError::bad_request(error.to_string())
-            })
-    }
-
-    async fn finish_auth_browser(
-        &self,
-        provider_id: &str,
-        kind: agena_runtime::RuntimeAuthLoginKind,
-        code: String,
-        pkce_verifier: String,
-        redirect_uri: String,
-    ) -> Result<(), agena_runtime::RuntimeAuthenticationError> {
-        let target = auth_oauth_target(self, provider_id, AuthOAuthPurpose::BrowserLogin)?;
-        let manager = auth_manager();
-        match (kind, target) {
-            (
-                agena_runtime::RuntimeAuthLoginKind::OpenaiChatgpt,
-                crate::config::ProviderOAuthTarget::OpenAi,
-            ) => manager
-                .finish_openai_browser_login(provider_id, code, pkce_verifier, redirect_uri)
-                .await
-                .map(|_| ())
-                .map_err(auth_internal),
-            (
-                agena_runtime::RuntimeAuthLoginKind::Gitlab,
-                crate::config::ProviderOAuthTarget::Gitlab { instance_url },
-            ) => manager
-                .finish_gitlab_login(provider_id, instance_url, code, pkce_verifier, redirect_uri)
-                .await
-                .map(|_| ())
-                .map_err(auth_internal),
-            (kind, _) => Err(auth_bad_request(format!(
-                "{provider_id} does not support {} browser login",
-                auth_kind_name(kind)
-            ))),
-        }
-    }
-
-    async fn start_auth_device(
-        &self,
-        provider_id: &str,
-        kind: agena_runtime::RuntimeAuthLoginKind,
-        enterprise_domain: Option<String>,
-    ) -> Result<agena_runtime::RuntimeAuthDeviceStart, agena_runtime::RuntimeAuthenticationError>
-    {
-        let target = auth_device_target(self, provider_id)?;
-        let manager = auth_manager();
-        let start = match (kind, target) {
-            (
-                agena_runtime::RuntimeAuthLoginKind::OpenaiChatgpt,
-                crate::config::ProviderDeviceAuthTarget::OpenAi,
-            ) => manager
-                .start_openai_headless_login()
-                .await
-                .map_err(auth_internal)?,
-            (
-                agena_runtime::RuntimeAuthLoginKind::GithubCopilot,
-                crate::config::ProviderDeviceAuthTarget::Copilot,
-            ) => manager
-                .start_copilot_login(auth_copilot_deployment(enterprise_domain))
-                .await
-                .map_err(auth_internal)?,
-            (kind, _) => {
-                return Err(auth_bad_request(format!(
-                    "{provider_id} does not support {} device login",
-                    auth_kind_name(kind)
-                )));
-            }
-        };
-        Ok(agena_runtime::RuntimeAuthDeviceStart {
-            verification_url: start.verification_url,
-            user_code: start.user_code,
-            device_code: start.device_code,
-            interval_seconds: start.interval_seconds,
-        })
-    }
-
-    async fn poll_auth_device(
-        &self,
-        provider_id: &str,
-        kind: agena_runtime::RuntimeAuthLoginKind,
-        device_code: String,
-        user_code: Option<String>,
-        enterprise_domain: Option<String>,
-    ) -> Result<bool, agena_runtime::RuntimeAuthenticationError> {
-        let target = auth_device_target(self, provider_id)?;
-        let manager = auth_manager();
-        match (kind, target) {
-            (
-                agena_runtime::RuntimeAuthLoginKind::OpenaiChatgpt,
-                crate::config::ProviderDeviceAuthTarget::OpenAi,
-            ) => manager
-                .poll_openai_headless_login(provider_id, device_code, user_code.unwrap_or_default())
-                .await
-                .map(|result| result.is_some())
-                .map_err(auth_internal),
-            (
-                agena_runtime::RuntimeAuthLoginKind::GithubCopilot,
-                crate::config::ProviderDeviceAuthTarget::Copilot,
-            ) => manager
-                .poll_copilot_login(
-                    provider_id,
-                    device_code,
-                    auth_copilot_deployment(enterprise_domain),
-                )
-                .await
-                .map(|result| result.is_some())
-                .map_err(auth_internal),
-            (kind, _) => Err(auth_bad_request(format!(
-                "{provider_id} does not support {} device login",
-                auth_kind_name(kind)
-            ))),
-        }
-    }
-
-    fn remove_auth_provider(
-        &self,
-        provider_id: &str,
-    ) -> Result<(), agena_runtime::RuntimeAuthenticationError> {
-        auth_resolved_provider(self, provider_id)?;
-        auth_manager().remove(provider_id).map_err(auth_internal)
-    }
-
-    async fn refresh_auth_provider(
-        &self,
-        provider_id: &str,
-    ) -> Result<(), agena_runtime::RuntimeAuthenticationError> {
-        let target = auth_oauth_target(self, provider_id, AuthOAuthPurpose::CredentialRefresh)?;
-        let manager = auth_manager();
-        match target {
-            crate::config::ProviderOAuthTarget::OpenAi => manager
-                .refresh_openai_login(provider_id)
-                .await
-                .map(|_| ())
-                .map_err(auth_internal),
-            crate::config::ProviderOAuthTarget::Gitlab { instance_url } => manager
-                .refresh_gitlab_login(provider_id, instance_url)
-                .await
-                .map(|_| ())
-                .map_err(auth_internal),
-        }
-    }
-}
-
-#[async_trait::async_trait]
-impl agena_runtime::RuntimeDraftAuthenticationService for AgenaRuntime {
-    fn start_draft_auth_browser(
-        &self,
-        kind: agena_runtime::RuntimeDraftAuthKind,
-        instance_url: Option<String>,
-        redirect_uri: String,
-    ) -> Result<
-        agena_runtime::RuntimeDraftAuthBrowserStart,
-        agena_runtime::RuntimeAuthenticationError,
-    > {
-        match kind {
-            agena_runtime::RuntimeDraftAuthKind::OpenaiChatgpt => {
-                agena_runtime::start_openai_draft_auth_browser(redirect_uri.as_str())
-            }
-            agena_runtime::RuntimeDraftAuthKind::Gitlab => {
-                let instance_url = instance_url
-                    .ok_or_else(|| auth_bad_request("GitLab instance URL is required"))?;
-                agena_runtime::start_gitlab_draft_auth_browser(
-                    instance_url.as_str(),
-                    redirect_uri.as_str(),
-                )
-            }
-            agena_runtime::RuntimeDraftAuthKind::GithubCopilot => Err(auth_bad_request(
-                "GitHub Copilot does not support browser draft login",
-            )),
-        }
-    }
-
-    async fn finish_draft_auth_browser(
-        &self,
-        kind: agena_runtime::RuntimeDraftAuthKind,
-        instance_url: Option<String>,
-        code: String,
-        pkce_verifier: String,
-        redirect_uri: String,
-    ) -> Result<agena_runtime::RuntimeDraftAuthToken, agena_runtime::RuntimeAuthenticationError>
-    {
-        match kind {
-            agena_runtime::RuntimeDraftAuthKind::OpenaiChatgpt => {
-                agena_runtime::finish_openai_draft_auth_browser(
-                    code.as_str(),
-                    pkce_verifier.as_str(),
-                    redirect_uri.as_str(),
-                )
-                .await
-            }
-            agena_runtime::RuntimeDraftAuthKind::Gitlab => {
-                let instance_url = instance_url
-                    .ok_or_else(|| auth_bad_request("GitLab instance URL is required"))?;
-                agena_runtime::finish_gitlab_draft_auth_browser(
-                    instance_url.as_str(),
-                    code.as_str(),
-                    pkce_verifier.as_str(),
-                    redirect_uri.as_str(),
-                )
-                .await
-            }
-            agena_runtime::RuntimeDraftAuthKind::GithubCopilot => Err(auth_bad_request(
-                "GitHub Copilot does not support browser draft login",
-            )),
-        }
-    }
-
-    async fn start_draft_auth_device(
-        &self,
-        kind: agena_runtime::RuntimeDraftAuthKind,
-        enterprise_domain: Option<String>,
-    ) -> Result<agena_runtime::RuntimeDraftAuthDeviceStart, agena_runtime::RuntimeAuthenticationError>
-    {
-        match kind {
-            agena_runtime::RuntimeDraftAuthKind::OpenaiChatgpt => {
-                agena_runtime::start_openai_draft_auth_device().await
-            }
-            agena_runtime::RuntimeDraftAuthKind::GithubCopilot => {
-                agena_runtime::start_copilot_draft_auth_device(
-                    enterprise_domain.as_deref().unwrap_or("github.com"),
-                )
-                .await
-            }
-            agena_runtime::RuntimeDraftAuthKind::Gitlab => Err(auth_bad_request(
-                "GitLab does not support device draft login",
-            )),
-        }
-    }
-
-    async fn poll_draft_auth_device(
-        &self,
-        kind: agena_runtime::RuntimeDraftAuthKind,
-        enterprise_domain: Option<String>,
-        device_code: String,
-        user_code: Option<String>,
-    ) -> Result<
-        Option<agena_runtime::RuntimeDraftAuthToken>,
-        agena_runtime::RuntimeAuthenticationError,
-    > {
-        match kind {
-            agena_runtime::RuntimeDraftAuthKind::OpenaiChatgpt => {
-                agena_runtime::poll_openai_draft_auth_device(
-                    device_code.as_str(),
-                    user_code.as_deref().unwrap_or_default(),
-                )
-                .await
-            }
-            agena_runtime::RuntimeDraftAuthKind::GithubCopilot => {
-                agena_runtime::poll_copilot_draft_auth_device(
-                    enterprise_domain.as_deref().unwrap_or("github.com"),
-                    device_code.as_str(),
-                )
-                .await
-            }
-            agena_runtime::RuntimeDraftAuthKind::Gitlab => Err(auth_bad_request(
-                "GitLab does not support device draft login",
-            )),
-        }
-    }
-}
-
-#[async_trait::async_trait]
 impl agena_runtime::RuntimeConfigurationService for AgenaRuntime {
     fn runtime_configuration(
         &self,
@@ -2032,45 +1718,27 @@ impl agena_provider::ProviderModelSource for AgenaRuntime {
 impl AgenaRuntime {
     async fn list_adapter_models_target(
         &self,
-        target: crate::config::ProviderAdapterModelsTarget,
+        target: agena_runtime_provider_adapters::config_support::registry::ProviderAdapterModelsTarget,
         snapshot: Arc<RuntimeSnapshot>,
     ) -> Result<agena_provider::ProviderAdapterModelsListing, agena_provider::ProviderCatalogError>
     {
-        let network = snapshot
-            .provider_configs()
-            .get(target.provider_id.as_str())
-            .map(|provider| provider.network)
-            .unwrap_or_default();
+        let network = target.config.network;
         let client = crate::provider::ProviderRegistry::build_http_client(
             agena_provider::ProviderHttpClientConfig {
-                timeout: std::time::Duration::from_secs(network.request_timeout_secs),
-                connect_timeout: std::time::Duration::from_secs(network.connect_timeout_secs),
+                timeout: Duration::from_secs(network.request_timeout_secs),
+                connect_timeout: Duration::from_secs(network.connect_timeout_secs),
             },
         )
         .map_err(|error| agena_provider::ProviderCatalogError::operation_error(&error))?;
         let catalog = snapshot.model_catalog().snapshot();
-        let adapters = agena_runtime_provider_adapters::config_support::registry::list_provider_adapter_models(
-            target.provider_id.as_str(),
-            &target.auth,
-            &target.adapters,
+        Ok(agena_runtime_provider_adapters::config_support::registry::list_provider_adapter_models(
+            &target,
             Some(&catalog),
             client,
-            &crate::config::ProcessEnvironment,
+            snapshot.credential_vault(),
+            snapshot.provider_config_env(),
         )
-        .await;
-        Ok(agena_provider::ProviderAdapterModelsListing {
-            provider_id: target.provider_id,
-            adapters: adapters
-                .into_iter()
-                .map(|adapter| agena_provider::ProviderAdapterModelsEntry {
-                    adapter_id: adapter.adapter_id,
-                    enabled: adapter.enabled,
-                    resolved_base_url: adapter.resolved_base_url,
-                    models: adapter.models,
-                    failure: adapter.failure,
-                })
-                .collect(),
-        })
+        .await)
     }
 }
 
@@ -2119,6 +1787,7 @@ const _: fn(&AgenaRuntimeShared) = |shared| {
         session_api_backend,
         application_activation,
         shutdown_completion,
+        auth_flows,
     } = shared;
     assert_send_sync(inner);
     assert_send_sync(activities);
@@ -2130,6 +1799,7 @@ const _: fn(&AgenaRuntimeShared) = |shared| {
     assert_send_sync(session_api_backend);
     assert_send_sync(application_activation);
     assert_send_sync(shutdown_completion);
+    assert_send_sync(auth_flows);
 };
 
 // SAFETY: Every field of `AgenaRuntimeShared` is exhaustively proven `Send + Sync`
@@ -2180,6 +1850,7 @@ pub(crate) struct AgenaRuntimeShared {
     session_api_backend: agena_session_api::bridge::SessionApiBackendSlot,
     application_activation: tokio::sync::Mutex<bool>,
     shutdown_completion: crate::bootstrap_result::RuntimeShutdownCompletion,
+    auth_flows: agena_runtime_provider::AuthFlowEngine,
 }
 
 pub(crate) type AgenaRuntimeInner = agena_runtime::RuntimeProcessState<
@@ -2286,8 +1957,7 @@ impl AgenaRuntime {
                 configuration: Arc::new(self.clone()),
                 config_settings: Arc::new(self.clone()),
                 control: Arc::new(self.clone()),
-                authentication: Arc::new(self.clone()),
-                draft_authentication: Arc::new(self.clone()),
+                provider_auth: Arc::new(self.clone()),
                 status: Arc::new(self.clone()),
                 tools: Arc::new(self.clone()),
                 live_signals: {

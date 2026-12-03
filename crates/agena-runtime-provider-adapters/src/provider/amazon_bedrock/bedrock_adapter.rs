@@ -1,19 +1,18 @@
 use agena_domain::ModelId;
-use agena_provider_bedrock_auth::{BedrockCredentialProvider, BedrockCredentialProviderError};
-use agena_provider_bedrock_signing::BedrockSigningError;
+use agena_provider::AuthResolveReason;
 use http::{Method, header::HeaderName};
 use reqwest::Url;
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, RwLock},
+    sync::{Arc, RwLock},
 };
 
-use crate::provider::utils;
+use crate::provider::{ManagedCredential, authenticated, utils};
 
 use super::{
-    ADAPTER_KIND, AmazonBedrockAdapter, BedrockRoute, Credentials, EVENTSTREAM_CONTENT_TYPE,
-    PROVIDER_ID, ProviderError, discovery::BedrockModelInventory, errors::classify_http_error,
-    is_native_anthropic_model,
+    ADAPTER_KIND, AmazonBedrockAdapter, AmazonBedrockAdapterOptions, BedrockRoute,
+    EVENTSTREAM_CONTENT_TYPE, PROVIDER_ID, ProviderError, discovery::BedrockModelInventory,
+    errors::classify_http_error, is_native_anthropic_model,
 };
 
 const SIGNER_HEADERS: &[&str] = &[
@@ -27,126 +26,38 @@ const SIGNER_HEADERS: &[&str] = &[
 ];
 
 impl AmazonBedrockAdapter {
-    pub fn new_sigv4(
+    pub fn new_managed_with_options(
         client: reqwest::Client,
+        credential: ManagedCredential,
         base_url: impl Into<String>,
         default_model: impl Into<String>,
-        region: impl Into<String>,
-        profile: Option<String>,
-        static_credentials: Option<Credentials>,
+        options: AmazonBedrockAdapterOptions,
     ) -> Self {
-        let region = bedrock_region(&region.into()).to_owned();
+        let region = bedrock_region(&options.region).to_owned();
         let base_url = runtime_base_url(&base_url.into(), &region);
         Self {
             client,
+            credential,
             base_url,
             default_model: ModelId::new(default_model),
             region,
-            profile: utils::normalize_optional_text(profile),
-            static_credentials,
-            resolved_sigv4_shape: Arc::new(Mutex::new(None)),
+            capability_family: options.capability_family,
+            static_aws_credentials: options.static_aws_credentials,
+            models_url: options.models_url,
+            extra_headers: options.extra_headers,
             inventory: Arc::new(RwLock::new(BedrockModelInventory::default())),
         }
     }
 
-    pub(super) fn prompt_cache_sigv4_static_credentials_shape(
-        credentials: &Credentials,
-    ) -> agena_provider::PromptCacheShape {
-        let mut shape =
-            agena_provider::PromptCacheShape::from_fields(PROVIDER_ID, [("configured", "true")]);
-
-        if let Some(account_id) = credentials
-            .account_id()
-            .map(|value| value.as_str().trim().to_owned())
-            .filter(|value| !value.is_empty())
-        {
-            shape.insert_string("account_id", account_id);
-        }
-
-        if let Some(access_key_id) =
-            utils::normalize_optional_text(Some(credentials.access_key_id().to_owned()))
-        {
-            shape.insert_string(
-                "access_key_id_fingerprint",
-                utils::request_shape_fingerprint(&access_key_id),
-            );
-        }
-
-        shape
-    }
-
-    pub(super) fn prompt_cache_sigv4_runtime_shape_from_credentials(
-        credentials: &Credentials,
-    ) -> Option<agena_provider::PromptCacheShape> {
-        credentials
-            .account_id()
-            .map(|value| value.as_str().trim().to_owned())
-            .filter(|value| !value.is_empty())
-            .map(|account_id| {
-                agena_provider::PromptCacheShape::from_fields(
-                    PROVIDER_ID,
-                    [("account_id", account_id)],
-                )
-            })
-    }
-
-    pub(super) fn prompt_cache_sigv4_env_shape() -> Option<agena_provider::PromptCacheShape> {
-        let mut shape = agena_provider::PromptCacheShape::new(PROVIDER_ID);
-        let mut has_fields = false;
-
-        for (env_key, field_key) in [
-            ("AWS_PROFILE", "aws_profile"),
-            ("AWS_DEFAULT_PROFILE", "aws_default_profile"),
-            ("AWS_ROLE_ARN", "aws_role_arn"),
-            ("AWS_WEB_IDENTITY_TOKEN_FILE", "aws_web_identity_token_file"),
-            ("AWS_SHARED_CREDENTIALS_FILE", "aws_shared_credentials_file"),
-            ("AWS_CONFIG_FILE", "aws_config_file"),
-            (
-                "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
-                "aws_container_credentials_relative_uri",
-            ),
-            ("AWS_EC2_METADATA_DISABLED", "aws_ec2_metadata_disabled"),
-        ] {
-            if let Some(value) = std::env::var(env_key)
-                .ok()
-                .and_then(|value| utils::normalize_optional_text(Some(value)))
-            {
-                shape.insert_string(field_key, value);
-                has_fields = true;
-            }
-        }
-
-        if let Some(access_key_id) = std::env::var("AWS_ACCESS_KEY_ID")
-            .ok()
-            .and_then(|value| utils::normalize_optional_text(Some(value)))
-        {
-            shape.insert_string(
-                "aws_access_key_id_fingerprint",
-                utils::request_shape_fingerprint(&access_key_id),
-            );
-            has_fields = true;
-        }
-
-        has_fields.then_some(shape)
-    }
-
-    pub(super) fn update_prompt_cache_sigv4_runtime_shape(&self, credentials: &Credentials) {
-        let mut runtime_shape = match self.resolved_sigv4_shape.lock() {
-            Ok(runtime_shape) => runtime_shape,
-            Err(error) => {
-                tracing::error!(
-                    operation = "update Bedrock prompt-cache SigV4 shape",
-                    error = %error,
-                    "recovering poisoned Bedrock prompt-cache lock"
-                );
-                error.into_inner()
-            }
-        };
-        *runtime_shape = Self::prompt_cache_sigv4_runtime_shape_from_credentials(credentials);
-    }
-
     pub(super) fn route(&self, model: &str) -> BedrockRoute {
-        if self.runtime_url().is_ok_and(|url| is_chat_path(url.path())) {
+        self.route_for(model, None)
+    }
+
+    pub(super) fn route_for(&self, model: &str, endpoint_override: Option<&str>) -> BedrockRoute {
+        if self
+            .runtime_url(endpoint_override)
+            .is_ok_and(|url| is_chat_path(url.path()))
+        {
             BedrockRoute::ChatCompletions
         } else if is_native_anthropic_model(model)
             && !self
@@ -160,12 +71,18 @@ impl AmazonBedrockAdapter {
         }
     }
 
-    pub(super) fn runtime_url(&self) -> Result<Url, ProviderError> {
-        parse_runtime_url(&self.base_url)
+    pub(super) fn runtime_url(
+        &self,
+        endpoint_override: Option<&str>,
+    ) -> Result<Url, ProviderError> {
+        parse_runtime_url(endpoint_override.unwrap_or(&self.base_url))
     }
 
-    pub(super) fn completions_endpoint(&self) -> Result<Url, ProviderError> {
-        let mut url = self.runtime_url()?;
+    pub(super) fn completions_endpoint(
+        &self,
+        endpoint_override: Option<&str>,
+    ) -> Result<Url, ProviderError> {
+        let mut url = self.runtime_url(endpoint_override)?;
         if is_aws_bedrock_origin(&url) {
             url.set_path("/openai/v1/chat/completions");
         } else if !url
@@ -182,8 +99,9 @@ impl AmazonBedrockAdapter {
         &self,
         model: &ModelId,
         operation: &str,
+        endpoint_override: Option<&str>,
     ) -> Result<Url, ProviderError> {
-        let mut url = self.runtime_url()?;
+        let mut url = self.runtime_url(endpoint_override)?;
         url.path_segments_mut()
             .map_err(|_| ProviderError::Config("Amazon Bedrock runtime URL has no path".into()))?
             .pop_if_empty()
@@ -191,120 +109,125 @@ impl AmazonBedrockAdapter {
         Ok(url)
     }
 
-    pub(super) async fn send_sigv4_request(
+    pub(super) async fn send_request(
         &self,
         operation: &str,
         method: Method,
-        url: Url,
         body: Option<&utils::PreparedJsonBody>,
         headers: Vec<(String, String)>,
+        mut endpoint: impl FnMut(Option<&str>) -> Result<Url, ProviderError>,
     ) -> Result<reqwest::Response, ProviderError> {
-        self.send_with_credentials(operation, method, url, body, headers, |refresh| {
-            self.resolve_sigv4_credentials(refresh)
-        })
-        .await
-    }
+        let mut canonical = self.extra_headers.clone();
+        canonical
+            .entry("user-agent".into())
+            .or_insert_with(|| agena_domain::AGENA_USER_AGENT.into());
+        for (name, value) in headers {
+            let name = HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| ProviderError::Config("invalid Amazon Bedrock header name".into()))?;
+            if !SIGNER_HEADERS.contains(&name.as_str()) {
+                canonical.insert(name.as_str().to_owned(), value);
+            }
+        }
+        canonical.retain(|name, _| !SIGNER_HEADERS.contains(&name.as_str()));
 
-    async fn resolve_sigv4_credentials(&self, refresh: bool) -> Result<Credentials, ProviderError> {
-        use agena_provider::ProviderErrorKind as Kind;
-
-        let credentials = if let Some(credentials) = &self.static_credentials {
-            credentials.clone()
-        } else {
-            BedrockCredentialProvider::cached(&self.region, self.profile.as_deref())
-                .resolve(refresh)
-                .await
-                .map_err(|error| {
-                    let (kind, retryable) = match &error {
-                        BedrockCredentialProviderError::Configuration(_) => {
-                            (Kind::Misconfiguration, false)
-                        }
-                        BedrockCredentialProviderError::Authentication(_) => {
-                            (Kind::Authentication, false)
-                        }
-                        BedrockCredentialProviderError::Transient(_) => (Kind::Unavailable, true),
-                    };
-                    ProviderError::classified(PROVIDER_ID, kind, error.to_string(), retryable)
-                })?
-        };
-        self.update_prompt_cache_sigv4_runtime_shape(&credentials);
-        Ok(credentials)
-    }
-
-    pub(super) async fn send_with_credentials<F>(
-        &self,
-        operation: &str,
-        method: Method,
-        mut url: Url,
-        body: Option<&utils::PreparedJsonBody>,
-        headers: Vec<(String, String)>,
-        mut credentials: impl FnMut(bool) -> F,
-    ) -> Result<reqwest::Response, ProviderError>
-    where
-        F: Future<Output = Result<Credentials, ProviderError>>,
-    {
-        url.set_fragment(None);
-        let mut headers = resolve_sigv4_headers(headers).await?;
-        let body_bytes = body.map(utils::PreparedJsonBody::bytes);
-        static SIGNING: agena_async::BlockingPool = agena_async::BlockingPool::new(2);
-
-        let mut refresh = false;
-        loop {
-            let credentials = credentials(refresh).await?;
-            let signing_method = method.clone();
-            let signing_url = url.clone();
-            let signing_body = body_bytes.clone();
-            let region = self.region.clone();
-            let (unsigned, signed) = SIGNING
-                .run(move || {
-                    let signed = agena_provider_bedrock_signing::signed_headers(
-                        signing_method.as_str(),
-                        signing_url.as_str(),
-                        signing_body.as_deref().unwrap_or(&[]),
-                        &headers,
-                        &credentials,
-                        &region,
-                    );
-                    (headers, signed)
-                })
-                .await
-                .map_err(|error| {
-                    ProviderError::Internal(format!("Bedrock signing worker failed: {error}"))
-                })?;
-            headers = unsigned;
-            let signed = signed.map_err(signing_error)?;
+        let mut auth = self
+            .credential
+            .resolve_auth(false, AuthResolveReason::Initial)
+            .await?;
+        let protected: Vec<_> = SIGNER_HEADERS
+            .iter()
+            .copied()
+            .chain(auth.headers.keys().map(String::as_str))
+            .collect();
+        let resolved = utils::resolved_request_headers_with_protected_async(
+            PROVIDER_ID,
+            canonical,
+            &protected,
+        )
+        .await?;
+        // A mixed-case replacement from the hook wins over the original
+        // canonical name, and the same headers are signed on each replay.
+        let (lower, mixed): (Vec<_>, Vec<_>) = resolved
+            .into_iter()
+            .partition(|(name, _)| !name.bytes().any(|byte| byte.is_ascii_uppercase()));
+        let canonical: BTreeMap<_, _> = lower
+            .into_iter()
+            .chain(mixed)
+            .map(|(name, value)| (name.to_ascii_lowercase(), value))
+            .collect();
+        let bytes = body.map(utils::PreparedJsonBody::bytes);
+        let refreshable =
+            self.credential.descriptor().supports_refresh && !self.static_aws_credentials;
+        let mut refreshed = false;
+        let mut force_sign = false;
+        for _ in 0..4 {
+            let url = endpoint(auth.endpoint_override.as_deref())?;
             utils::adapter_log_http_request_prepared_with_protected(
                 PROVIDER_ID,
                 ADAPTER_KIND,
                 operation,
                 method.as_str(),
                 url.as_str(),
-                signed
-                    .iter()
-                    .filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?))),
+                &canonical,
                 body,
                 SIGNER_HEADERS,
             );
-            let mut request = self
-                .client
-                .request(method.clone(), url.clone())
-                .headers(signed);
-            if let Some(bytes) = &body_bytes {
-                request = request.body(bytes.clone());
+            let builder = utils::apply_resolved_request_headers(
+                self.client.request(method.clone(), url),
+                &canonical,
+            );
+            let mut request = match &bytes {
+                Some(bytes) => builder.body(bytes.clone()).build()?,
+                None => builder.build()?,
+            };
+            authenticated::insert_auth_headers(request.headers_mut(), auth.headers.clone())?;
+            authenticated::apply_query(request.url_mut(), &auth.query_params);
+            request.url_mut().set_fragment(None);
+            let url = request.url().to_string();
+            authenticated::apply_signature(
+                &self.credential,
+                method.as_str(),
+                &url,
+                request.headers_mut(),
+                bytes.as_deref().unwrap_or_default(),
+                force_sign,
+            )
+            .await?;
+            force_sign = false;
+            if self.credential.credential_id().is_some() {
+                let current = self
+                    .credential
+                    .resolve_auth(false, AuthResolveReason::Initial)
+                    .await?;
+                if current.credential_version != auth.credential_version {
+                    auth = current;
+                    continue;
+                }
             }
-            let response = request.send().await?;
-            if response.status().is_success() {
+            let response = self.client.execute(request).await?;
+            let status = response.status();
+            if status.is_success() {
                 return Ok(response);
             }
-
-            let is_static = self.static_credentials.is_some();
-            let (error, credentials_rejected) =
-                classify_http_error(operation, response, is_static).await?;
-            if !credentials_rejected || is_static || refresh {
+            let (error, rejected) =
+                classify_http_error(operation, response, self.static_aws_credentials).await?;
+            if refreshed
+                || !refreshable
+                || !(rejected || status == reqwest::StatusCode::UNAUTHORIZED)
+            {
                 return Err(error);
             }
-            refresh = true;
+            let next = self
+                .credential
+                .resolve_auth(true, AuthResolveReason::Unauthorized401)
+                .await?;
+            force_sign = auth == next && self.credential.supports_request_signing();
+            auth = next;
+            refreshed = true;
         }
+        Err(ProviderError::Provider(
+            "credential changed repeatedly while signing the Bedrock request".into(),
+        ))
     }
 }
 
@@ -391,56 +314,4 @@ pub(super) fn open_event_stream(
         response.headers(),
     );
     Ok(())
-}
-
-async fn resolve_sigv4_headers(
-    headers: Vec<(String, String)>,
-) -> Result<Vec<(String, String)>, ProviderError> {
-    let mut canonical = BTreeMap::from([(
-        "user-agent".to_owned(),
-        agena_domain::AGENA_USER_AGENT.to_owned(),
-    )]);
-    for (name, value) in headers {
-        let name = canonical_header_name(&name)?;
-        if !SIGNER_HEADERS.contains(&name.as_str()) {
-            canonical.insert(name, value);
-        }
-    }
-    let resolved = utils::resolved_request_headers_with_protected_async(
-        PROVIDER_ID,
-        canonical,
-        SIGNER_HEADERS,
-    )
-    .await?;
-    // Preserve a hook's mixed-case replacement of an existing lower-case entry.
-    let mut canonical = BTreeMap::new();
-    for (name, value) in resolved
-        .iter()
-        .filter(|(name, _)| !name.bytes().any(|b| b.is_ascii_uppercase()))
-        .chain(
-            resolved
-                .iter()
-                .filter(|(name, _)| name.bytes().any(|b| b.is_ascii_uppercase())),
-        )
-    {
-        canonical.insert(canonical_header_name(name)?, value.clone());
-    }
-    Ok(canonical.into_iter().collect())
-}
-
-fn canonical_header_name(name: &str) -> Result<String, ProviderError> {
-    HeaderName::from_bytes(name.as_bytes())
-        .map(|name| name.as_str().to_owned())
-        .map_err(|error| {
-            ProviderError::Config(format!("invalid Amazon Bedrock header name: {error}"))
-        })
-}
-
-fn signing_error(error: BedrockSigningError) -> ProviderError {
-    match error {
-        BedrockSigningError::HeaderName { .. } | BedrockSigningError::HeaderValue { .. } => {
-            ProviderError::Config(format!("Amazon Bedrock {error}"))
-        }
-        _ => ProviderError::Provider(format!("Amazon Bedrock SigV4: {error}")),
-    }
 }

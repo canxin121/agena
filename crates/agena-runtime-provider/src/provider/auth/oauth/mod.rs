@@ -1,7 +1,7 @@
-mod copilot;
-mod gitlab;
-mod openai;
-mod shared;
+pub mod copilot;
+pub mod gitlab;
+pub mod openai;
+pub mod shared;
 
 pub use copilot::{poll_copilot_device_code, start_copilot_device_code};
 pub use gitlab::{exchange_gitlab_oauth_code, refresh_gitlab_token, start_gitlab_oauth};

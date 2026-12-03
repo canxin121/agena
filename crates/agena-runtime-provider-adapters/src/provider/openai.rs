@@ -2,19 +2,15 @@ use agena_domain::*;
 use agena_domain::{ModelCapabilities, Role};
 pub(super) use agena_domain::{ModelMetadata, ModelTokenLimits};
 use agena_provider::{
-    AuthData, CapabilityFamily, CompletionFinishReason, CompletionStreamEvent, OpenAiProfile,
-    OpenAiResponsesBackend, ProviderImageCapabilities, ProviderImageOperation,
+    CapabilityFamily, CompletionFinishReason, CompletionStreamEvent, DialectRequestRules,
+    OpenAiProfile, OpenAiResponsesBackend, ProviderImageCapabilities, ProviderImageOperation,
     ProviderImageRequest, ProviderImageResponse, ProviderNativeToolKind,
     ResponsesApiRequestMetadata,
 };
 use async_trait::async_trait;
 use futures_core::Stream;
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
-    sync::Arc,
-};
-use tokio::sync::Mutex;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::copilot_models::CopilotModelExtension;
 use super::protocol_ids;
@@ -57,7 +53,6 @@ pub(crate) use self::openai_wire::{
 };
 
 const CHATGPT_CODEX_MODELS_CLIENT_VERSION: &str = "99.0.0";
-const DEFAULT_COPILOT_BASE_URL: &str = "https://api.githubcopilot.com";
 const RESPONSES_ADAPTER_KIND: &str = "openai_responses";
 const CHAT_COMPLETIONS_ADAPTER_KIND: &str = "openai_chat_completions";
 
@@ -71,7 +66,8 @@ pub struct OpenAiTransport {
     base_url: String,
     default_model: ModelId,
     backend: OpenAiResponsesBackend,
-    auth_data: Option<Arc<Mutex<AuthData>>>,
+    protocol_path: String,
+    rules: DialectRequestRules,
     profile: OpenAiProfile,
     models_url: Option<String>,
     auth_header: String,
@@ -96,7 +92,8 @@ pub struct OpenAiChatCompletionsAdapter {
 #[derive(Clone)]
 struct OpenAiTransportOptions {
     backend: OpenAiResponsesBackend,
-    auth_data: Option<Arc<Mutex<AuthData>>>,
+    protocol_path: String,
+    rules: DialectRequestRules,
     profile: OpenAiProfile,
     models_url: Option<String>,
     auth_header: String,
@@ -110,7 +107,8 @@ struct OpenAiTransportOptions {
 /// Options of the OpenAI Responses adapter.
 pub struct OpenAiResponsesAdapterOptions {
     pub backend: OpenAiResponsesBackend,
-    pub auth_data: Option<Arc<Mutex<AuthData>>>,
+    pub protocol_path: String,
+    pub rules: DialectRequestRules,
     pub profile: OpenAiProfile,
     pub models_url: Option<String>,
     pub auth_header: String,
@@ -124,7 +122,8 @@ impl Default for OpenAiResponsesAdapterOptions {
     fn default() -> Self {
         Self {
             backend: OpenAiResponsesBackend::Api,
-            auth_data: None,
+            protocol_path: String::new(),
+            rules: DialectRequestRules::default(),
             profile: OpenAiProfile::Standard,
             models_url: None,
             auth_header: "authorization".to_owned(),
@@ -139,7 +138,8 @@ impl Default for OpenAiResponsesAdapterOptions {
 #[derive(Clone)]
 /// Options of the OpenAI Chat Completions adapter.
 pub struct OpenAiChatCompletionsAdapterOptions {
-    pub auth_data: Option<Arc<Mutex<AuthData>>>,
+    pub protocol_path: String,
+    pub rules: DialectRequestRules,
     pub profile: OpenAiProfile,
     pub models_url: Option<String>,
     pub auth_header: String,
@@ -152,7 +152,8 @@ pub struct OpenAiChatCompletionsAdapterOptions {
 impl Default for OpenAiChatCompletionsAdapterOptions {
     fn default() -> Self {
         Self {
-            auth_data: None,
+            protocol_path: String::new(),
+            rules: DialectRequestRules::default(),
             profile: OpenAiProfile::Standard,
             models_url: None,
             auth_header: "authorization".to_owned(),
@@ -190,19 +191,20 @@ struct OpenAiResponsesToolPlan {
 struct RequestHeaderContext<'a> {
     responses_api_metadata: Option<&'a ResponsesApiRequestMetadata>,
     session_affinity: Option<&'a str>,
+    cache_key: Option<&'a str>,
     initiator: Option<&'a str>,
     vision_request: bool,
     request_headers: Option<&'a std::collections::BTreeMap<String, String>>,
 }
 
 impl<'a> RequestHeaderContext<'a> {
-    fn from_request(request: &'a CompletionRequest, profile: OpenAiProfile) -> Self {
+    fn from_request(request: &'a CompletionRequest, _profile: OpenAiProfile) -> Self {
         Self {
             responses_api_metadata: request.responses_api_metadata.as_ref(),
             session_affinity: None,
+            cache_key: request.prompt_cache_key.as_deref(),
             initiator: Some(OpenAiTransport::initiator(request)),
-            vision_request: profile == OpenAiProfile::GithubCopilot
-                && OpenAiTransport::is_vision_request(request),
+            vision_request: OpenAiTransport::is_vision_request(request),
             request_headers: Some(&request.request_override.headers),
         }
     }
@@ -252,18 +254,6 @@ mod header_tests {
             responses_api_metadata: Some(&metadata),
             ..Default::default()
         };
-        let auth_data = Arc::new(Mutex::new(
-            serde_json::from_value(json!({
-                "type": "oauth",
-                "refresh": "fixture-refresh",
-                "access": "fixture-access",
-                "expires_at_ms": 0,
-                "account_id": "test-account",
-                "chatgpt_account_is_fedramp": true
-            }))
-            .unwrap(),
-        ));
-
         for (base, backend, profile, supports_encrypted) in [
             (
                 "https://api.openai.com/v1",
@@ -293,13 +283,12 @@ mod header_tests {
             let adapter = OpenAiResponsesAdapter::new_managed_with_options(
                 "openai",
                 reqwest::Client::new(),
-                ManagedCredential::static_value("test key", "key"),
+                crate::test_support::api_key("key"),
                 base,
                 "gpt-5",
                 OpenAiResponsesAdapterOptions {
                     backend,
                     profile,
-                    auth_data: Some(auth_data.clone()),
                     capability_family: CapabilityFamily::OpenAiCompatible,
                     ..Default::default()
                 },
@@ -313,8 +302,7 @@ mod header_tests {
                 supports_encrypted.then(|| vec!["reasoning.encrypted_content".to_owned()]),
                 "{base}",
             );
-            let auth = auth_data.blocking_lock();
-            let headers = adapter.resolved_headers(context, Some(&auth));
+            let headers = adapter.resolved_headers(context);
             assert_eq!(headers["user-agent"], AGENA_USER_AGENT);
             for name in [
                 "x-codex-window-id",
@@ -325,14 +313,12 @@ mod header_tests {
                 assert!(!headers.contains_key(name), "{base} sent {name}");
             }
             let models_url = adapter
-                .endpoint(openai_setup::OpenAiEndpoint::Models(None), Some(&auth))
+                .endpoint(openai_setup::OpenAiEndpoint::Models(None), None)
                 .unwrap();
             if backend == OpenAiResponsesBackend::ChatgptCodex {
                 assert_eq!(headers["originator"], AGENA_CLIENT_NAME);
                 assert_eq!(headers["session-id"], "session");
                 assert_eq!(headers["thread-id"], "thread");
-                assert_eq!(headers["ChatGPT-Account-ID"], "test-account");
-                assert_eq!(headers["X-OpenAI-Fedramp"], "true");
                 assert_eq!(models_url, format!("{base}/models?client_version=99.0.0"));
             } else {
                 assert!(!headers.contains_key("originator"));

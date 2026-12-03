@@ -1,4 +1,7 @@
 use super::*;
+use std::fmt;
+
+use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -256,17 +259,42 @@ pub struct ProviderConfiguredRouting {
     pub adapters: Vec<ProviderConfiguredAdapterModels>,
 }
 
-/// Complete, presentation-neutral editable configuration for one saved
-/// provider. The value intentionally contains stable auth/credential data
-/// rather than exposing Core's resolved configuration schema to an editor.
+/// Editable endpoint, auth selection, and network settings for a saved provider.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProviderConfiguredEditor {
     pub provider_id: String,
-    pub auth: ProviderConfiguredEditorAuth,
+    pub enabled: bool,
+    pub endpoint: ProviderEndpointConfig,
+    pub auth: ProviderConfiguredAuth,
+    pub dialect: Option<AdapterDialectPatch>,
     pub request_timeout_secs: u64,
     pub connect_timeout_secs: u64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub adapter_user_agents: BTreeMap<String, ProviderConfiguredAdapterUserAgent>,
+}
+
+/// An editor's saved authentication method and vault reference.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderConfiguredAuth {
+    pub method: AuthMethodId,
+    pub credential_id: Option<CredentialId>,
+    pub credential_summary: Option<CredentialSummary>,
+    #[serde(default, with = "crate::auth_abi::public_auth_config")]
+    pub config: BTreeMap<String, Value>,
+}
+
+impl fmt::Debug for ProviderConfiguredAuth {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ProviderConfiguredAuth")
+            .field("method", &self.method)
+            .field("credential_id", &self.credential_id)
+            .field("credential_summary", &self.credential_summary)
+            .field("config", &redact_auth_config_map(&self.config))
+            .finish()
+    }
 }
 
 /// Saved User-Agent settings for one HTTP route.
@@ -278,131 +306,11 @@ pub struct ProviderConfiguredAdapterUserAgent {
     pub has_extra_user_agent_header: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-/// Auth configuration for an editor provider.
-pub enum ProviderConfiguredEditorAuth {
-    None,
-    Api {
-        base_url: String,
-        api_key: Option<ProviderApiKeySource>,
-    },
-    ClineApi {
-        api_key: Option<ProviderApiKeySource>,
-    },
-    Gitlab {
-        api_key: Option<ProviderApiKeySource>,
-        instance_url: Option<String>,
-    },
-    Credential {
-        issuer: CredentialIssuer,
-        credential: Option<AuthData>,
-        base_url: Option<String>,
-        instance_url: Option<String>,
-        service_key_env: Option<String>,
-    },
-    BedrockSigv4 {
-        base_url: String,
-        region: String,
-        profile: Option<String>,
-        access_key_id: Option<String>,
-        secret_access_key: Option<String>,
-        session_token: Option<String>,
-    },
-}
-
 /// A fully projected provider entry for catalog/listing presentation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderCatalogEntry {
     pub provider_id: ProviderId,
     pub adapters: Vec<ProviderAdapterSummary>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-/// Protocol path overrides for OpenAI, Anthropic, and Gemini.
-pub struct ProviderProtocolPaths {
-    pub openai: String,
-    pub anthropic: String,
-    pub gemini: String,
-}
-
-impl Default for ProviderProtocolPaths {
-    fn default() -> Self {
-        Self {
-            openai: "/v1".to_owned(),
-            anthropic: "/v1".to_owned(),
-            gemini: "/v1beta".to_owned(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-/// Where an API key comes from (inline or environment).
-pub enum ProviderApiKeySource {
-    Inline(String),
-    Environment(String),
-}
-
-/// Stable request for live discovery against a not-yet-saved provider draft.
-///
-/// The request deliberately carries the draft authentication shape rather
-/// than a Core configuration target, so presentation callers do not need to
-/// construct or inspect the concrete configuration schema.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DraftProviderAdapterModelsRequest {
-    Http(DraftHttpProviderAdapterModelsRequest),
-    None {
-        provider_id: Option<String>,
-        adapter_ids: Vec<String>,
-    },
-    ClineApi {
-        provider_id: Option<String>,
-        api_key: Option<ProviderApiKeySource>,
-        adapter_ids: Vec<String>,
-        models_url: Option<String>,
-    },
-    Gitlab {
-        provider_id: Option<String>,
-        api_key: Option<ProviderApiKeySource>,
-        adapter_ids: Vec<String>,
-    },
-    Credential {
-        provider_id: Option<String>,
-        issuer: CredentialIssuer,
-        credential: Option<Box<AuthData>>,
-        base_url: Option<String>,
-        protocol_paths: ProviderProtocolPaths,
-        service_key_env: Option<String>,
-        instance_url: Option<String>,
-        adapter_ids: Vec<String>,
-    },
-    BedrockSigv4 {
-        provider_id: Option<String>,
-        base_url: Option<String>,
-        region: Option<String>,
-        profile: Option<String>,
-        access_key_id: Option<String>,
-        secret_access_key: Option<String>,
-        session_token: Option<String>,
-        adapter_ids: Vec<String>,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-/// Draft request to configure an HTTP provider adapter.
-pub struct DraftHttpProviderAdapterModelsRequest {
-    pub provider_id: Option<String>,
-    pub base_url: String,
-    pub protocol_paths: ProviderProtocolPaths,
-    pub api_key: Option<ProviderApiKeySource>,
-    pub adapter_ids: Vec<String>,
-}
-
-/// Studio discovery carries the original global provider and staged route edits.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProviderDraftModelListingRequest {
-    pub listing: DraftProviderAdapterModelsRequest,
-    pub source_provider_id: Option<String>,
-    pub adapter_user_agents: BTreeMap<String, crate::draft::ProviderDraftUserAgentEdit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -491,21 +399,9 @@ pub trait ProviderCatalog: Send + Sync {
             .map(crate::ProviderModelDiscovery::from_models)
     }
 
-    async fn list_draft_adapter_models(
-        &self,
-        request: DraftProviderAdapterModelsRequest,
-    ) -> Result<ProviderAdapterModelsListing, ProviderCatalogError> {
-        self.list_provider_draft_models(ProviderDraftModelListingRequest {
-            listing: request,
-            source_provider_id: None,
-            adapter_user_agents: BTreeMap::new(),
-        })
-        .await
-    }
-
     async fn list_provider_draft_models(
         &self,
-        request: ProviderDraftModelListingRequest,
+        request: DraftProviderModelListingRequest,
     ) -> Result<ProviderAdapterModelsListing, ProviderCatalogError>;
 
     async fn list_saved_adapter_models(

@@ -1,7 +1,19 @@
 //! Exercise the public HTTP routes against the backend installed for HostClient.
 #![cfg(feature = "http")]
 
-use agena_api::{commands::Command, queries::Query};
+use agena_api::{
+    commands::Command,
+    management::{
+        AuthCommand, AuthQuery, ManagementCommand, ManagementQuery, ModelCatalogQuery,
+        ProviderCommand, ProviderQuery,
+        provider::{
+            ProviderAuthFlowResponse, ProviderStudioSaveResult,
+            ProviderStudioSaveValidationResponse, ProviderStudioValidationField,
+            PublicAuthFlowStep,
+        },
+    },
+    queries::{ListProviderModelsParams, ListSavedProviderAdapterModelsParams, Query},
+};
 use agena_api_server::{AppState, router};
 use agena_application::Application;
 use agena_notification::model::{
@@ -13,7 +25,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode},
 };
-use serde_json::{Value, json};
+use serde_json::{Value, from_value, json};
 use tower::ServiceExt;
 
 struct Fixture {
@@ -28,23 +40,30 @@ impl Fixture {
         Self::with_providers(json!({})).await
     }
 
-    async fn isolated_provider_studio(test_name: &str, providers: Value) -> Option<Self> {
+    async fn isolated_providers(test_name: &str, providers: Value) -> Option<Self> {
         // Provider secrets use the process-wide storage root.
         const CHILD: &str = "AGENA_PROVIDER_STUDIO_PARITY_CHILD";
         if std::env::var(CHILD).as_deref() == Ok(test_name) {
             return Some(Self::with_providers(providers).await);
         }
         let directory = tempfile::tempdir().unwrap();
+        let aws_config = directory.path().join("aws-config");
+        let aws_credentials = directory.path().join("aws-credentials");
+        std::fs::write(&aws_config, "[profile config-fixture]\n").unwrap();
+        std::fs::write(&aws_credentials, "[credentials-fixture]\n").unwrap();
         let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
         command
             .args(["--exact", test_name, "--nocapture"])
             .env(CHILD, test_name)
             .env("AGENA_DATA_DIR", directory.path().join("managed"))
+            .env("AGENA_DISABLE_PUBLIC_MODEL_CATALOG_SOURCES", "1")
+            .env("AWS_CONFIG_FILE", aws_config)
+            .env("AWS_SHARED_CREDENTIALS_FILE", aws_credentials)
             .current_dir(directory.path())
             .kill_on_drop(true);
         let output = tokio::time::timeout(std::time::Duration::from_secs(60), command.output())
             .await
-            .expect("isolated Provider Studio test timed out")
+            .expect("isolated provider test timed out")
             .unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
@@ -106,6 +125,9 @@ impl Fixture {
         let body = to_bytes(response.into_body(), 4 * 1024 * 1024)
             .await
             .unwrap();
+        if status == StatusCode::NO_CONTENT {
+            assert!(body.is_empty(), "{path} returned a body with 204");
+        }
         let value = if body.is_empty() {
             Value::Null
         } else {
@@ -117,6 +139,42 @@ impl Fixture {
             })
         };
         (status, value)
+    }
+
+    async fn http_ok(&self, method: Method, path: &str, input: Option<Value>) -> Value {
+        let (status, actual) = self.http(method, path, input).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {actual}");
+        actual
+    }
+
+    async fn assert_query_parity(
+        &self,
+        method: Method,
+        path: &str,
+        input: Option<Value>,
+        query: Query,
+    ) -> Value {
+        let actual = self.http_ok(method, path, input).await;
+        let operation = self.query(json!(query)).await;
+        assert_eq!(actual, operation["data"], "{path}");
+        actual
+    }
+
+    async fn http_management_command(&self, command: ManagementCommand) -> Value {
+        let result = self
+            .http_ok(
+                Method::POST,
+                "/api/v1/commands",
+                Some(json!(Command::from(command))),
+            )
+            .await;
+        assert_eq!(result["result"], "data");
+        result["data"].clone()
+    }
+
+    fn saved_config(&self) -> Value {
+        serde_json::from_slice(&std::fs::read(self._directory.path().join("agena.json")).unwrap())
+            .unwrap()
     }
 
     async fn query(&self, request: Value) -> Value {
@@ -203,132 +261,831 @@ fn extended_session(method: &str, params: Value) -> Value {
     json!({"method": "extended_session", "params": {"method": method, "params": params}})
 }
 
-#[tokio::test]
-async fn provider_studio_draft_model_listing_returns_structured_user_agent_validation() {
-    use agena_api::management::provider::ProviderStudioSaveValidationResponse;
+fn assert_same_problem(mut rest: Value, mut operation: Value) {
+    // Each request gets its own failure ID.
+    for response in [&mut rest, &mut operation] {
+        assert!(
+            response["problem"]
+                .as_object_mut()
+                .unwrap()
+                .remove("id")
+                .is_some()
+        );
+    }
+    assert_eq!(rest, operation);
+}
 
-    let Some(fixture) = Fixture::isolated_provider_studio(
-        "provider_studio_draft_model_listing_returns_structured_user_agent_validation",
+fn local_providers() -> Value {
+    json!({
+        "fixture": {
+            "endpoint": {"base_url": "http://127.0.0.1:1"},
+            "auth": {"method": "core.none"},
+            "adapters": {
+                "openai_responses": {
+                    "enabled": true,
+                    "model_discovery": "configured_only",
+                    "user_agent": "stored/1.0",
+                    "models": {"fixture-model": {"display_name": "Fixture model"}}
+                },
+                "openai_chat_completions": {
+                    "enabled": false,
+                    "model_discovery": "configured_only",
+                    "user_agent": ""
+                }
+            }
+        }
+    })
+}
+
+#[tokio::test]
+async fn provider_auth_rest_and_operations_share_credential_and_flow_lifecycle() {
+    let Some(fixture) = Fixture::isolated_providers(
+        "provider_auth_rest_and_operations_share_credential_and_flow_lifecycle",
         json!({}),
     )
     .await
     else {
         return;
     };
-    let (status, draft) = fixture
-        .http(Method::GET, "/api/v1/provider-studio/draft", None)
-        .await;
-    assert_eq!(status, StatusCode::OK, "{draft}");
 
-    for (auth_kind, adapter_id, user_agent, validation_code) in [
-        ("Api", "openai_responses", "client/é", "invalid_user_agent"),
-        (
-            "None",
-            "ollama",
-            "client/1.0",
-            "unsupported_adapter_user_agent",
-        ),
+    let methods = fixture
+        .assert_query_parity(
+            Method::GET,
+            "/api/v1/provider-auth/methods",
+            None,
+            ManagementQuery::Auth(AuthQuery::Methods).into(),
+        )
+        .await;
+    assert!(methods["methods"].as_array().unwrap().iter().any(|method| {
+        method["id"] == "builtin.aws_sigv4" && method["supports_refresh"] == true
+    }));
+    let credentials_path = "/api/v1/provider-auth/credentials";
+    let list_credentials = || ManagementQuery::Auth(AuthQuery::ListCredentials).into();
+    assert_eq!(
+        fixture
+            .assert_query_parity(Method::GET, credentials_path, None, list_credentials())
+            .await,
+        json!({"credentials": []}),
+    );
+
+    // The AWS static credential form and its refresh run locally.
+    let start_path = "/api/v1/provider-auth/flows/start";
+    let start = json!({"method_id": "builtin.aws_sigv4", "flow_id": "static_keys"});
+    let start_operation =
+        || ManagementCommand::Auth(AuthCommand::StartFlow(from_value(start.clone()).unwrap()));
+    let started = fixture
+        .http_ok(Method::POST, start_path, Some(start.clone()))
+        .await;
+    let mut operation_started = fixture.http_management_command(start_operation()).await;
+    let rest_flow_id = started["flow_id"].as_str().unwrap();
+    let operation_flow_id = operation_started["flow_id"].as_str().unwrap().to_owned();
+    assert_ne!(rest_flow_id, operation_flow_id);
+    assert_eq!(started["step"]["kind"], "prompt_form");
+    operation_started["flow_id"] = json!(rest_flow_id);
+    assert_eq!(started, operation_started);
+
+    let form = json!({"form_values": {
+        "access_key_id": "dummy-access-key",
+        "secret_access_key": "dummy-secret-key",
+    }});
+    let continued = fixture
+        .http_ok(
+            Method::POST,
+            &format!("/api/v1/provider-auth/flows/{rest_flow_id}/continue"),
+            Some(form.clone()),
+        )
+        .await;
+    let operation_continued = fixture
+        .http_management_command(ManagementCommand::Auth(AuthCommand::ContinueFlow {
+            flow_id: operation_flow_id.clone(),
+            request: from_value(form).unwrap(),
+        }))
+        .await;
+    let completed_credential = |response: Value, flow_id: &str| {
+        assert!(!response.to_string().contains("dummy-secret-key"));
+        let response: ProviderAuthFlowResponse = from_value(response).unwrap();
+        assert_eq!(response.flow_id, flow_id);
+        assert_eq!(response.method_id.as_ref(), "builtin.aws_sigv4");
+        let PublicAuthFlowStep::Completed {
+            credential_id,
+            summary,
+        } = response.step
+        else {
+            panic!("expected a completed static credential form");
+        };
+        let credential = response.credential.unwrap();
+        assert_eq!(credential.credential_id, credential_id);
+        assert_eq!(credential.summary, summary);
+        assert_eq!(credential.method_id, response.method_id);
+        assert!(credential.refresh_supported);
+        credential
+    };
+    let credential = completed_credential(continued, rest_flow_id);
+    let operation_credential = completed_credential(operation_continued, &operation_flow_id);
+    assert_eq!(credential.summary, operation_credential.summary);
+    let credential_id = credential.credential_id.clone();
+    let credential_path = format!("{credentials_path}/{credential_id}");
+    let get_credential = || -> Query {
+        ManagementQuery::Auth(AuthQuery::GetCredential {
+            credential_id: credential_id.clone(),
+        })
+        .into()
+    };
+    assert_eq!(
+        fixture
+            .assert_query_parity(Method::GET, &credential_path, None, get_credential())
+            .await,
+        json!(credential),
+    );
+    let listed = fixture
+        .assert_query_parity(Method::GET, credentials_path, None, list_credentials())
+        .await;
+    let listed = listed["credentials"].as_array().unwrap();
+    assert_eq!(listed.len(), 2);
+    assert!(listed.contains(&json!(credential)) && listed.contains(&json!(operation_credential)));
+
+    let refresh_path = format!("{credential_path}/refresh");
+    let refreshed = fixture.http_ok(Method::POST, &refresh_path, None).await;
+    let operation_refreshed = fixture
+        .http_management_command(ManagementCommand::Auth(AuthCommand::RefreshCredential {
+            credential_id: credential_id.clone(),
+        }))
+        .await;
+    assert_eq!(refreshed, operation_refreshed);
+    assert_eq!(refreshed["credential_id"], json!(credential_id));
+
+    assert_eq!(
+        fixture.http(Method::DELETE, &credential_path, None).await,
+        (StatusCode::NO_CONTENT, Value::Null)
+    );
+    assert_eq!(
+        fixture
+            .http_management_command(ManagementCommand::Auth(AuthCommand::DeleteCredential {
+                credential_id: operation_credential.credential_id,
+            }))
+            .await,
+        true,
+    );
+    assert_eq!(
+        fixture
+            .http_management_command(ManagementCommand::Auth(AuthCommand::DeleteCredential {
+                credential_id: credential_id.clone(),
+            }))
+            .await,
+        false,
+    );
+
+    let (status, missing) = fixture
+        .http(
+            Method::POST,
+            "/api/v1/queries",
+            Some(json!(get_credential())),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(missing["problem"]["code"], "resource.not_found");
+    for (method, path) in [
+        (Method::GET, credential_path.as_str()),
+        (Method::DELETE, credential_path.as_str()),
+        (Method::POST, refresh_path.as_str()),
     ] {
-        let mut draft = draft.clone();
-        draft["provider_id"] = json!("test-provider");
-        draft["auth_kind"] = json!(auth_kind);
-        draft["auth"]["base_url"] = json!("http://127.0.0.1:1");
-        draft["adapter_user_agents"] = json!({ (adapter_id): {
-            "mode": "custom",
-            "user_agent": user_agent,
-        } });
-        let (status, body) = fixture
-            .http(
-                Method::POST,
-                "/api/v1/provider-studio/draft/models",
-                Some(json!({ "draft": draft, "adapter_ids": [adapter_id] })),
-            )
-            .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        let response: ProviderStudioSaveValidationResponse = serde_json::from_value(body).unwrap();
-        assert_eq!(response.problem.code.as_str(), "request.invalid");
-        assert_eq!(response.validation.code, validation_code);
-        assert_eq!(response.validation.field, "user_agent");
-        assert_eq!(response.validation.adapter_id.as_deref(), Some(adapter_id));
+        let (status, problem) = fixture.http(method, path, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {problem}");
+        assert_same_problem(problem, missing.clone());
     }
+    for (method, suffix) in [
+        (Method::GET, ""),
+        (Method::DELETE, ""),
+        (Method::POST, "/refresh"),
+    ] {
+        let path = format!("{credentials_path}/invalid%20id{suffix}");
+        let (status, problem) = fixture.http(method, &path, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {problem}");
+        assert_eq!(problem["problem"]["code"], "request.invalid");
+    }
+
+    let operation_started = fixture.http_management_command(start_operation()).await;
+    let cancel = |flow_id: &str| {
+        ManagementCommand::Auth(AuthCommand::CancelFlow {
+            flow_id: flow_id.to_owned(),
+        })
+    };
+    assert_eq!(
+        fixture
+            .http_management_command(cancel(operation_started["flow_id"].as_str().unwrap()))
+            .await,
+        true,
+    );
+    let started = fixture.http_ok(Method::POST, start_path, Some(start)).await;
+    let flow_id = started["flow_id"].as_str().unwrap();
+    let path = format!("/api/v1/provider-auth/flows/{flow_id}");
+    assert_eq!(
+        fixture.http(Method::DELETE, &path, None).await,
+        (StatusCode::NO_CONTENT, Value::Null)
+    );
+    assert_eq!(
+        fixture.http_management_command(cancel(flow_id)).await,
+        false
+    );
+    assert_eq!(
+        fixture.http(Method::DELETE, &path, None).await,
+        (StatusCode::NO_CONTENT, Value::Null)
+    );
+    let (status, failed) = fixture
+        .http(Method::POST, &format!("{path}/continue"), Some(json!({})))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{failed}");
+    assert_eq!(failed["problem"]["code"], "resource.not_found");
+
+    let backend = fixture
+        .runtime
+        .application_services()
+        .session_api_backend
+        .backend()
+        .unwrap();
+    for (method_id, flow_id) in [
+        ("unknown.method", "api_key"),
+        ("core.api_key", "unknown_flow"),
+    ] {
+        let request = json!({"method_id": method_id, "flow_id": flow_id});
+        let command = Command::from(ManagementCommand::Auth(AuthCommand::StartFlow(
+            from_value(request.clone()).unwrap(),
+        )));
+        let failure = backend.command(command.clone()).await.unwrap_err();
+        assert_eq!(
+            failure.category,
+            agena_failure::FailureCategory::InvalidInput
+        );
+
+        let (status, failed) = fixture.http(Method::POST, start_path, Some(request)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{failed}");
+        assert_eq!(failed["problem"]["code"], "request.invalid");
+        assert_eq!(failed["problem"]["code"], failure.code.as_str());
+
+        let (status, operation_failed) = fixture
+            .http(Method::POST, "/api/v1/commands", Some(json!(command)))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{operation_failed}");
+        assert_same_problem(failed, operation_failed);
+    }
+
+    assert_eq!(
+        fixture
+            .assert_query_parity(Method::GET, credentials_path, None, list_credentials())
+            .await,
+        json!({"credentials": []}),
+    );
     fixture.close().await;
 }
 
 #[tokio::test]
-async fn provider_studio_saves_remove_legacy_client_identity_from_disk() {
-    let adapter_id = "openai_chat_completions";
-    let blank_adapter_id = "openai_responses";
-    let Some(fixture) = Fixture::isolated_provider_studio(
-        "provider_studio_saves_remove_legacy_client_identity_from_disk",
-        json!({
-            "legacy": {
-                "auth": {
-                    "mode": "api",
-                    "subtype": "custom",
-                    "base_url": "http://127.0.0.1:1",
-                    "api_key": {"kind": "inline", "value": "fixture-key"},
-                },
-                "adapters": {
-                    (adapter_id): {"enabled": true, "client_identity": "codex", "user_agent": "stored/1.0"},
-                    (blank_adapter_id): {"enabled": true, "client_identity": "codex", "user_agent": ""},
-                }
-            }
-        }),
+async fn provider_and_studio_reads_match_operations() {
+    let Some(fixture) = Fixture::isolated_providers(
+        "provider_and_studio_reads_match_operations",
+        local_providers(),
     )
     .await
     else {
         return;
     };
-    let config_path = fixture._directory.path().join("agena.json");
-    let on_disk = |adapter_id: &str| {
-        let config: Value = serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
-        config["providers"]["legacy"]["adapters"][adapter_id].clone()
-    };
-    assert_eq!(on_disk(adapter_id)["client_identity"], "codex");
-    assert_eq!(on_disk(blank_adapter_id)["client_identity"], "codex");
-
-    let (status, draft) = fixture
-        .http(
+    let listed = fixture
+        .assert_query_parity(Method::GET, "/api/v1/providers", None, Query::ListProviders)
+        .await;
+    assert_eq!(listed[0]["provider_id"], "fixture");
+    let profiles = fixture
+        .assert_query_parity(
             Method::GET,
-            "/api/v1/provider-studio/draft?provider_id=legacy",
+            "/api/v1/providers/aws-profiles",
+            None,
+            ManagementQuery::Providers(ProviderQuery::AwsProfiles).into(),
+        )
+        .await;
+    assert_eq!(
+        profiles,
+        json!({"profiles": ["config-fixture", "credentials-fixture"]})
+    );
+
+    let provider_id = "fixture".to_owned();
+    let models_path = "/api/v1/providers/fixture/models";
+    let models = fixture
+        .assert_query_parity(
+            Method::GET,
+            models_path,
+            None,
+            Query::ListProviderModels(ListProviderModelsParams {
+                provider_id: provider_id.clone(),
+            }),
+        )
+        .await;
+    assert_eq!(models["provider_id"], "fixture");
+    assert_eq!(models["models"][0]["id"], "fixture-model");
+
+    let adapter_ids = vec!["openai_responses".to_owned()];
+    let saved = fixture
+        .assert_query_parity(
+            Method::POST,
+            models_path,
+            Some(json!({"adapter_ids": adapter_ids})),
+            Query::ListSavedProviderAdapterModels(ListSavedProviderAdapterModelsParams {
+                provider_id: provider_id.clone(),
+                adapter_ids: adapter_ids.clone(),
+            }),
+        )
+        .await;
+    assert_eq!(saved["provider_id"], "fixture");
+    assert_eq!(saved["adapters"].as_array().unwrap().len(), 1);
+    assert_eq!(saved["adapters"][0]["models"][0]["id"], "fixture-model");
+
+    let configured = fixture
+        .assert_query_parity(
+            Method::GET,
+            "/api/v1/providers/fixture/configured-models",
+            None,
+            ManagementQuery::Providers(ProviderQuery::ConfiguredAdapterModels {
+                provider_id: provider_id.clone(),
+            })
+            .into(),
+        )
+        .await;
+    assert_eq!(configured["provider_id"], "fixture");
+    assert_eq!(
+        configured["adapters"][0]["adapter_id"],
+        "openai_chat_completions"
+    );
+    assert_eq!(configured["adapters"][0]["enabled"], false);
+    assert_eq!(
+        configured["adapters"][1]["models"][0]["id"],
+        "fixture-model"
+    );
+
+    let draft_path = "/api/v1/provider-studio/draft";
+    let empty = fixture
+        .assert_query_parity(
+            Method::GET,
+            draft_path,
+            None,
+            ManagementQuery::Providers(ProviderQuery::Draft { provider_id: None }).into(),
+        )
+        .await;
+    assert_eq!(empty["provider_id"], "");
+    let draft = fixture
+        .assert_query_parity(
+            Method::GET,
+            "/api/v1/provider-studio/draft?provider_id=%20fixture%20",
+            None,
+            ManagementQuery::Providers(ProviderQuery::Draft {
+                provider_id: Some(" fixture ".to_owned()),
+            })
+            .into(),
+        )
+        .await;
+    assert_eq!(draft["source_provider_id"], "fixture");
+    assert_eq!(
+        draft["adapters"]["openai_responses"]["configured_user_agent"]["user_agent"],
+        "stored/1.0"
+    );
+
+    let mut listing_draft = draft.clone();
+    listing_draft["adapters"]["openai_responses"]["settings"] = json!({
+        "model_discovery": "configured_only",
+        "models": {"draft-model": {"display_name": "Unsaved model"}},
+    });
+    let listing_request = json!({"draft": listing_draft, "adapter_ids": adapter_ids});
+    let listing = fixture
+        .assert_query_parity(
+            Method::POST,
+            "/api/v1/provider-studio/draft/models",
+            Some(listing_request.clone()),
+            ManagementQuery::Providers(ProviderQuery::DraftModels(
+                from_value(listing_request).unwrap(),
+            ))
+            .into(),
+        )
+        .await;
+    assert_eq!(listing["provider_id"], "fixture");
+    assert_eq!(listing["adapters"][0]["models"][0]["id"], "draft-model");
+
+    let draft_request =
+        json!({"draft": draft, "adapter_id": "openai_responses", "model_id": "fixture-model"});
+    let model = fixture
+        .assert_query_parity(
+            Method::POST,
+            "/api/v1/provider-studio/draft/model",
+            Some(draft_request.clone()),
+            ManagementQuery::Providers(ProviderQuery::ModelDraft(
+                from_value(draft_request).unwrap(),
+            ))
+            .into(),
+        )
+        .await;
+    assert_eq!(model["value"]["display_name"], "Fixture model");
+
+    let refresh = fixture
+        .http_ok(Method::POST, "/api/v1/model-catalog/refresh", None)
+        .await;
+    let task_id = refresh["task"]["id"].as_str().unwrap();
+    let runtime = fixture.application.runtime_control();
+    let task = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if let Some(task) = runtime
+                .background_tasks()
+                .into_iter()
+                .find(|task| task.id == task_id && !task.is_running())
+            {
+                break task;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        task.status,
+        agena_runtime::RuntimeBackgroundTaskStatus::Succeeded,
+        "{task:?}"
+    );
+
+    let catalog = fixture
+        .assert_query_parity(
+            Method::GET,
+            "/api/v1/model-catalog?q=fixture-model",
+            None,
+            ManagementQuery::ModelCatalog(ModelCatalogQuery::List {
+                q: "fixture-model".to_owned(),
+                origin: None,
+                offset: 0,
+                limit: None,
+            })
+            .into(),
+        )
+        .await;
+    assert_eq!(catalog["items"][0]["model_id"], "fixture-model");
+    let model_ids = vec!["fixture-model".to_owned()];
+    let lookup = fixture
+        .assert_query_parity(
+            Method::POST,
+            "/api/v1/model-catalog/lookup",
+            Some(json!({"model_ids": model_ids})),
+            ManagementQuery::ModelCatalog(ModelCatalogQuery::Lookup {
+                model_ids: model_ids.clone(),
+            })
+            .into(),
+        )
+        .await;
+    assert_eq!(lookup["items"], catalog["items"]);
+    let matched = fixture
+        .assert_query_parity(
+            Method::POST,
+            "/api/v1/model-catalog/match",
+            Some(json!({"model_ids": model_ids})),
+            ManagementQuery::ModelCatalog(ModelCatalogQuery::Match { model_ids }).into(),
+        )
+        .await;
+    assert_eq!(matched["items"][0]["catalog"]["model_id"], "fixture-model");
+
+    let template_path = "/api/v1/provider-studio/draft/model/catalog-template";
+    let apply = json!({
+        "provider_id": "fixture", "model_id": "fixture-model",
+        "catalog_model_id": "fixture-model", "model_value": {"display_name": "Previous label", "enabled": false}
+    });
+    let model = fixture
+        .assert_query_parity(
+            Method::POST,
+            template_path,
+            Some(apply.clone()),
+            ManagementQuery::Providers(ProviderQuery::CatalogTemplate(from_value(apply).unwrap()))
+                .into(),
+        )
+        .await;
+    let mut model_value = model["value"].clone();
+    assert_eq!(
+        model_value,
+        json!({"catalog_model_id": "fixture-model", "enabled": false})
+    );
+    assert_eq!(model["catalog_defaults"]["display_name"], "Fixture model");
+
+    model_value["display_name"] = json!("Local label");
+    let clear = json!({
+        "provider_id": "fixture", "model_id": "fixture-model", "clear": true, "model_value": model_value,
+    });
+    let mut clear_operation = clear.clone();
+    clear_operation["catalog_model_id"] = json!("");
+    let cleared = fixture
+        .assert_query_parity(
+            Method::POST,
+            template_path,
+            Some(clear),
+            ManagementQuery::Providers(ProviderQuery::CatalogTemplate(
+                from_value(clear_operation).unwrap(),
+            ))
+            .into(),
+        )
+        .await;
+    assert_eq!(
+        cleared["value"],
+        json!({"display_name": "Local label", "enabled": false})
+    );
+    assert_eq!(cleared["catalog_model_id"], "fixture-model");
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn provider_studio_validation_matches_operation_problems() {
+    let Some(fixture) = Fixture::isolated_providers(
+        "provider_studio_validation_matches_operation_problems",
+        json!({}),
+    )
+    .await
+    else {
+        return;
+    };
+    let draft = fixture
+        .http_ok(Method::GET, "/api/v1/provider-studio/draft", None)
+        .await;
+    let before = fixture.saved_config();
+    let generation = fixture
+        .application
+        .runtime_snapshot_summary()
+        .await
+        .generation;
+
+    for (adapter_id, user_agent, message) in [
+        (
+            "openai_responses",
+            "client/é",
+            "requires a nonempty User-Agent with printable ASCII or tabs",
+        ),
+        (
+            "ollama",
+            "client/1.0",
+            "does not support a custom User-Agent",
+        ),
+    ] {
+        let mut draft = draft.clone();
+        draft["provider_id"] = json!("test-provider");
+        draft["adapters"] = json!({ (adapter_id): {"user_agent_edit": {
+            "mode": "custom",
+            "user_agent": user_agent,
+        }} });
+        let request = json!({ "draft": draft, "adapter_ids": [adapter_id] });
+        let query = Query::from(ManagementQuery::Providers(ProviderQuery::DraftModels(
+            from_value(request.clone()).unwrap(),
+        )));
+        let rest = fixture
+            .http(
+                Method::POST,
+                "/api/v1/provider-studio/draft/models",
+                Some(request),
+            )
+            .await;
+        let operation = fixture
+            .http(Method::POST, "/api/v1/queries", Some(json!(query)))
+            .await;
+        assert_eq!(rest.0, StatusCode::BAD_REQUEST, "{}", rest.1);
+        assert_eq!(operation.0, rest.0, "{}", operation.1);
+        let response: ProviderStudioSaveValidationResponse = from_value(rest.1.clone()).unwrap();
+        assert_eq!(response.problem.code.as_str(), "request.invalid");
+        assert_eq!(
+            response.validation.field,
+            ProviderStudioValidationField::UserAgent
+        );
+        assert_eq!(
+            response.validation.path,
+            Some(format!("/adapters/{adapter_id}/user_agent_edit"))
+        );
+        assert_eq!(
+            response.validation.message,
+            format!("adapter {adapter_id} {message}")
+        );
+        assert_same_problem(rest.1, operation.1);
+    }
+
+    let mut invalid = draft;
+    invalid["provider_id"] = json!("invalid-provider");
+    invalid["endpoint"]["base_url"] = json!("file:///invalid");
+    let request = json!({"draft": invalid, "selected_adapter_ids": ["openai_responses"]});
+    let command = Command::from(ManagementCommand::Providers(ProviderCommand::SaveDraft(
+        from_value(request.clone()).unwrap(),
+    )));
+    let rest = fixture
+        .http(Method::POST, "/api/v1/provider-studio/save", Some(request))
+        .await;
+    let operation = fixture
+        .http(Method::POST, "/api/v1/commands", Some(json!(command)))
+        .await;
+    assert_eq!(rest.0, StatusCode::BAD_REQUEST, "{}", rest.1);
+    assert_eq!(operation.0, rest.0, "{}", operation.1);
+    let response: ProviderStudioSaveValidationResponse = from_value(rest.1.clone()).unwrap();
+    assert_eq!(response.problem.code.as_str(), "request.invalid");
+    assert_eq!(
+        response.validation.field,
+        ProviderStudioValidationField::EndpointBaseUrl
+    );
+    assert_eq!(
+        response.validation.path.as_deref(),
+        Some("/endpoint/base_url")
+    );
+    assert_same_problem(rest.1, operation.1);
+    assert_eq!(fixture.saved_config(), before);
+    assert_eq!(
+        fixture
+            .application
+            .runtime_snapshot_summary()
+            .await
+            .generation,
+        generation
+    );
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn provider_studio_rest_and_operations_persist_the_same_edits() {
+    let Some(fixture) = Fixture::isolated_providers(
+        "provider_studio_rest_and_operations_persist_the_same_edits",
+        local_providers(),
+    )
+    .await
+    else {
+        return;
+    };
+    let operations = Fixture::with_providers(local_providers()).await;
+    let draft = fixture
+        .http_ok(
+            Method::GET,
+            "/api/v1/provider-studio/draft?provider_id=fixture",
             None,
         )
         .await;
-    assert_eq!(status, StatusCode::OK, "{draft}");
-    assert!(draft.get("adapter_user_agents").is_none());
+    let provider_id = "fixture".to_owned();
+    let adapter_id = "openai_responses".to_owned();
+    let model_id = "fixture-added".to_owned();
+    assert!(
+        draft["adapters"][&adapter_id]
+            .get("user_agent_edit")
+            .is_none()
+    );
+    let save_adapter = json!({
+        "draft": draft,
+        "adapter": {"adapter_id": adapter_id, "enabled": true, "models": [{"provider_id": provider_id, "id": model_id}]},
+    });
+    let mut edited = draft.clone();
+    edited["adapters"][&adapter_id]["user_agent_edit"] =
+        json!({"mode": "custom", "user_agent": "new/2.0"});
+    let model_key = format!("{adapter_id}\u{1f}{model_id}");
+    let save_draft = json!({
+        "draft": edited,
+        "adapter_models": [save_adapter["adapter"]],
+        "selected_adapter_ids": [adapter_id, "openai_chat_completions"],
+        "selected_model_keys": [model_key],
+        "model_config_values": {(model_key): {"display_name": "Draft override"}},
+    });
+    let save_model = json!({
+        "draft": draft, "adapter_id": adapter_id, "model_id": model_id, "value": {"display_name": "Saved override"},
+    });
+    let delete_model = json!({"draft": draft, "adapter_id": adapter_id, "model_id": model_id});
+    let delete_adapter = json!({"draft": draft, "adapter_id": "openai_chat_completions"});
+    let delete_provider = json!({"provider_id": provider_id, "delete_credential": false});
+    for (route, body, command, result) in [
+        (
+            "save-adapter",
+            save_adapter.clone(),
+            ProviderCommand::SaveAdapter(from_value(save_adapter).unwrap()),
+            ProviderStudioSaveResult::AdapterSaved {
+                provider_id: provider_id.clone(),
+                adapter_id: adapter_id.clone(),
+            },
+        ),
+        (
+            "save",
+            save_draft.clone(),
+            ProviderCommand::SaveDraft(from_value(save_draft).unwrap()),
+            ProviderStudioSaveResult::ProviderDraftSaved {
+                provider_id: provider_id.clone(),
+                promoted_credential_id: None,
+            },
+        ),
+        (
+            "save-model",
+            save_model.clone(),
+            ProviderCommand::SaveModel(from_value(save_model).unwrap()),
+            ProviderStudioSaveResult::ModelSaved {
+                provider_id: provider_id.clone(),
+                adapter_id: adapter_id.clone(),
+                model_id: model_id.clone(),
+            },
+        ),
+        (
+            "delete-model",
+            delete_model.clone(),
+            ProviderCommand::DeleteModel(from_value(delete_model).unwrap()),
+            ProviderStudioSaveResult::ModelDeleted {
+                provider_id: provider_id.clone(),
+                adapter_id: adapter_id.clone(),
+                model_id: model_id.clone(),
+            },
+        ),
+        (
+            "delete-adapter",
+            delete_adapter.clone(),
+            ProviderCommand::DeleteAdapter(from_value(delete_adapter).unwrap()),
+            ProviderStudioSaveResult::AdapterDeleted {
+                provider_id: provider_id.clone(),
+                adapter_id: "openai_chat_completions".to_owned(),
+            },
+        ),
+        (
+            "delete-provider",
+            delete_provider.clone(),
+            ProviderCommand::DeleteProvider(from_value(delete_provider).unwrap()),
+            ProviderStudioSaveResult::ProviderDeleted {
+                provider_id: provider_id.clone(),
+            },
+        ),
+    ] {
+        let actual = fixture
+            .http_ok(
+                Method::POST,
+                &format!("/api/v1/provider-studio/{route}"),
+                Some(body),
+            )
+            .await;
+        let expected = operations
+            .http_management_command(ManagementCommand::Providers(command))
+            .await;
+        assert_eq!(actual, json!(result), "{route}");
+        assert_eq!(actual, expected, "{route}");
+        let config = fixture.saved_config();
+        assert_eq!(config, operations.saved_config(), "{route}");
+        let providers = &config["providers"];
+        let adapters = &providers[&provider_id]["adapters"];
+        let adapter = &adapters[&adapter_id];
+        match route {
+            "save-adapter" => {
+                assert_eq!(adapter["user_agent"], "stored/1.0");
+                assert!(adapter["models"].get(&model_id).is_some());
+                assert_eq!(adapters["openai_chat_completions"]["user_agent"], "");
+            }
+            "save" => {
+                assert_eq!(adapter["user_agent"], "new/2.0");
+                assert_eq!(
+                    adapter["models"][&model_id]["display_name"],
+                    "Draft override"
+                );
+                assert_eq!(adapters["openai_chat_completions"]["user_agent"], "");
+                assert_eq!(adapters["openai_chat_completions"]["enabled"], true);
+            }
+            "save-model" => assert_eq!(
+                adapter["models"][&model_id]["display_name"],
+                "Saved override"
+            ),
+            "delete-model" => assert!(adapter["models"].get(&model_id).is_none()),
+            "delete-adapter" => assert!(adapters.get("openai_chat_completions").is_none()),
+            "delete-provider" => assert!(providers.get(&provider_id).is_none()),
+            _ => unreachable!(),
+        }
+    }
+    operations.close().await;
+    fixture.close().await;
+}
 
-    let (status, body) = fixture
-        .http(
+#[tokio::test]
+async fn retired_provider_routes_are_unmounted() {
+    let Some(fixture) =
+        Fixture::isolated_providers("retired_provider_routes_are_unmounted", json!({})).await
+    else {
+        return;
+    };
+    for (method, path) in [
+        (Method::GET, "/api/v1/auth/providers"),
+        (Method::GET, "/api/v1/auth/providers/openai"),
+        (Method::DELETE, "/api/v1/auth/providers/openai"),
+        (Method::PUT, "/api/v1/auth/providers/openai/api-key"),
+        (Method::POST, "/api/v1/auth/providers/openai/refresh"),
+        (Method::POST, "/api/v1/auth/providers/openai/browser/start"),
+        (Method::POST, "/api/v1/auth/providers/openai/browser/finish"),
+        (Method::POST, "/api/v1/auth/providers/openai/device/start"),
+        (Method::POST, "/api/v1/auth/providers/openai/device/poll"),
+        (Method::POST, "/api/v1/auth/providers/gitlab/browser/start"),
+        (Method::POST, "/api/v1/auth/providers/gitlab/browser/finish"),
+        (
             Method::POST,
-            "/api/v1/provider-studio/save-adapter",
-            Some(json!({
-                "draft": draft,
-                "adapter_models": {
-                    "adapter_id": adapter_id,
-                    "enabled": true,
-                    "models": [{"provider_id": "legacy", "id": "fixture-model"}],
-                },
-            })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let saved = on_disk(adapter_id);
-    assert!(saved.get("client_identity").is_none());
-    assert_eq!(saved["user_agent"], "stored/1.0");
-    assert!(saved["models"].get("fixture-model").is_some());
-    assert_eq!(on_disk(blank_adapter_id)["client_identity"], "codex");
-
-    let (status, body) = fixture
-        .http(
+            "/api/v1/auth/providers/github-copilot/device/start",
+        ),
+        (
             Method::POST,
-            "/api/v1/provider-studio/save",
-            Some(json!({ "draft": draft, "selected_adapter_ids": [adapter_id, blank_adapter_id] })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let saved = on_disk(blank_adapter_id);
-    assert!(saved.get("client_identity").is_none());
-    assert_eq!(saved["user_agent"], "");
+            "/api/v1/auth/providers/github-copilot/device/poll",
+        ),
+        (Method::POST, "/api/v1/provider-studio/auth/start"),
+        (Method::POST, "/api/v1/provider-studio/auth/continue"),
+        (Method::POST, "/api/v1/providers/models"),
+        (
+            Method::GET,
+            "/api/v1/providers/openai/configured-local-models",
+        ),
+    ] {
+        let (status, body) = fixture.http(method.clone(), path, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}: {body}");
+    }
     fixture.close().await;
 }
 

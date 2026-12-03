@@ -1,5 +1,5 @@
 use axum::Router;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 
 use crate::{AppState, rest};
 
@@ -18,59 +18,38 @@ pub(super) fn routes() -> Router<AppState> {
             "/api/v1/model-catalog/refresh",
             post(rest::refresh_model_catalog),
         )
-        .route("/api/v1/auth/providers", get(rest::list_auth_providers))
         .route(
-            "/api/v1/auth/providers/openai/browser/start",
-            post(rest::start_openai_browser_auth),
+            "/api/v1/provider-auth/methods",
+            get(rest::list_provider_auth_methods),
         )
         .route(
-            "/api/v1/auth/providers/openai/browser/finish",
-            post(rest::finish_openai_browser_auth),
+            "/api/v1/provider-auth/credentials",
+            get(rest::list_provider_auth_credentials),
         )
         .route(
-            "/api/v1/auth/providers/openai/device/start",
-            post(rest::start_openai_device_auth),
+            "/api/v1/provider-auth/credentials/{credential_id}",
+            get(rest::get_provider_auth_credential).delete(rest::delete_provider_auth_credential),
         )
         .route(
-            "/api/v1/auth/providers/openai/device/poll",
-            post(rest::poll_openai_device_auth),
+            "/api/v1/provider-auth/credentials/{credential_id}/refresh",
+            post(rest::refresh_provider_auth_credential),
         )
         .route(
-            "/api/v1/auth/providers/gitlab/browser/start",
-            post(rest::start_gitlab_browser_auth),
+            "/api/v1/provider-auth/flows/start",
+            post(rest::start_provider_auth_flow),
         )
         .route(
-            "/api/v1/auth/providers/gitlab/browser/finish",
-            post(rest::finish_gitlab_browser_auth),
+            "/api/v1/provider-auth/flows/{flow_id}/continue",
+            post(rest::continue_provider_auth_flow),
         )
         .route(
-            "/api/v1/auth/providers/github-copilot/device/start",
-            post(rest::start_copilot_device_auth),
-        )
-        .route(
-            "/api/v1/auth/providers/github-copilot/device/poll",
-            post(rest::poll_copilot_device_auth),
-        )
-        .route(
-            "/api/v1/auth/providers/{provider_id}",
-            get(rest::get_auth_provider).delete(rest::delete_auth_provider),
-        )
-        .route(
-            "/api/v1/auth/providers/{provider_id}/api-key",
-            axum::routing::put(rest::set_auth_provider_api_key),
-        )
-        .route(
-            "/api/v1/auth/providers/{provider_id}/refresh",
-            post(rest::refresh_auth_provider),
+            "/api/v1/provider-auth/flows/{flow_id}",
+            delete(rest::cancel_provider_auth_flow),
         )
         .route("/api/v1/providers", get(rest::list_providers))
         .route(
             "/api/v1/providers/aws-profiles",
             get(rest::list_aws_profile_names),
-        )
-        .route(
-            "/api/v1/providers/models",
-            post(rest::list_provider_adapter_models),
         )
         .route(
             "/api/v1/providers/{provider_id}/models",
@@ -79,10 +58,6 @@ pub(super) fn routes() -> Router<AppState> {
         .route(
             "/api/v1/providers/{provider_id}/configured-models",
             get(rest::list_configured_provider_adapter_models),
-        )
-        .route(
-            "/api/v1/providers/{provider_id}/configured-local-models",
-            get(rest::list_configured_provider_models),
         )
         .route(
             "/api/v1/provider-studio/draft",
@@ -123,13 +98,5 @@ pub(super) fn routes() -> Router<AppState> {
         .route(
             "/api/v1/provider-studio/delete-model",
             post(rest::delete_provider_studio_model),
-        )
-        .route(
-            "/api/v1/provider-studio/auth/start",
-            post(rest::start_provider_studio_auth),
-        )
-        .route(
-            "/api/v1/provider-studio/auth/continue",
-            post(rest::continue_provider_studio_auth),
         )
 }

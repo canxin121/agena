@@ -23,23 +23,6 @@
 //!
 //! ## 当前路由
 //!
-//! ### `auth`
-//!
-//! | Method | Path | Handlers |
-//! |---|---|---|
-//! | GET | `/api/v1/auth/providers` | `list_auth_providers()` |
-//! | POST | `/api/v1/auth/providers/openai/browser/start` | `start_openai_browser_auth()` |
-//! | POST | `/api/v1/auth/providers/openai/browser/finish` | `finish_openai_browser_auth()` |
-//! | POST | `/api/v1/auth/providers/openai/device/start` | `start_openai_device_auth()` |
-//! | POST | `/api/v1/auth/providers/openai/device/poll` | `poll_openai_device_auth()` |
-//! | POST | `/api/v1/auth/providers/gitlab/browser/start` | `start_gitlab_browser_auth()` |
-//! | POST | `/api/v1/auth/providers/gitlab/browser/finish` | `finish_gitlab_browser_auth()` |
-//! | POST | `/api/v1/auth/providers/github-copilot/device/start` | `start_copilot_device_auth()` |
-//! | POST | `/api/v1/auth/providers/github-copilot/device/poll` | `poll_copilot_device_auth()` |
-//! | GET,DELETE | `/api/v1/auth/providers/{provider_id}` | `get_auth_provider()`, `delete_auth_provider()` |
-//! | PUT | `/api/v1/auth/providers/{provider_id}/api-key` | `set_auth_provider_api_key()` |
-//! | POST | `/api/v1/auth/providers/{provider_id}/refresh` | `refresh_auth_provider()` |
-//!
 //! ### `bot`
 //!
 //! | Method | Path | Handlers |
@@ -156,8 +139,6 @@
 //! |---|---|---|
 //! | GET | `/api/v1/operator/tools` | `list_operator_tools()` |
 //! | POST | `/api/v1/operator/tools/invoke` | `invoke_operator_tool()` |
-//! | GET | `/api/v1/sessions/{session_id}/tools` | `list_session_tools()` |
-//! | POST | `/api/v1/sessions/{session_id}/tools/invoke` | `invoke_session_tool()` |
 //!
 //! ### `ops`
 //!
@@ -215,6 +196,18 @@
 //! |---|---|---|
 //! | GET | `/api/v1/prompts/builtins` | `get_builtin_prompts()` |
 //!
+//! ### `provider-auth`
+//!
+//! | Method | Path | Handlers |
+//! |---|---|---|
+//! | GET | `/api/v1/provider-auth/methods` | `list_provider_auth_methods()` |
+//! | GET | `/api/v1/provider-auth/credentials` | `list_provider_auth_credentials()` |
+//! | GET,DELETE | `/api/v1/provider-auth/credentials/{credential_id}` | `get_provider_auth_credential()`, `delete_provider_auth_credential()` |
+//! | POST | `/api/v1/provider-auth/credentials/{credential_id}/refresh` | `refresh_provider_auth_credential()` |
+//! | POST | `/api/v1/provider-auth/flows/start` | `start_provider_auth_flow()` |
+//! | POST | `/api/v1/provider-auth/flows/{flow_id}/continue` | `continue_provider_auth_flow()` |
+//! | DELETE | `/api/v1/provider-auth/flows/{flow_id}` | `cancel_provider_auth_flow()` |
+//!
 //! ### `provider-studio`
 //!
 //! | Method | Path | Handlers |
@@ -229,13 +222,6 @@
 //! | POST | `/api/v1/provider-studio/delete-provider` | `delete_provider_studio_provider()` |
 //! | POST | `/api/v1/provider-studio/delete-adapter` | `delete_provider_studio_adapter()` |
 //! | POST | `/api/v1/provider-studio/delete-model` | `delete_provider_studio_model()` |
-//! | POST | `/api/v1/provider-studio/auth/start` | `start_provider_studio_auth()` |
-//! | POST | `/api/v1/provider-studio/auth/continue` | `continue_provider_studio_auth()` |
-//!
-//! Draft reads expose `configured_adapter_user_agents` as an adapter-keyed projection.
-//! Saves consume explicit edits in `draft.adapter_user_agents` with modes `default`
-//! and `custom` (`user_agent`). Omitted edits preserve saved User-Agents.
-//! `save-adapter` applies the edit for the target adapter only.
 //!
 //! ### `providers`
 //!
@@ -243,10 +229,8 @@
 //! |---|---|---|
 //! | GET | `/api/v1/providers` | `list_providers()` |
 //! | GET | `/api/v1/providers/aws-profiles` | `list_aws_profile_names()` |
-//! | POST | `/api/v1/providers/models` | `list_provider_adapter_models()` |
 //! | GET,POST | `/api/v1/providers/{provider_id}/models` | `list_provider_models()`, `list_saved_provider_adapter_models()` |
 //! | GET | `/api/v1/providers/{provider_id}/configured-models` | `list_configured_provider_adapter_models()` |
-//! | GET | `/api/v1/providers/{provider_id}/configured-local-models` | `list_configured_provider_models()` |
 //!
 //! ### `queries`
 //!
@@ -289,6 +273,8 @@
 //! | GET,POST | `/api/v1/sessions/{session_id}/browser` | `list_browser_tabs()`, `control_browser()` |
 //! | GET | `/api/v1/sessions/{session_id}/shell/processes` | `list_shell_processes()` |
 //! | GET,DELETE | `/api/v1/sessions/{session_id}/shell/processes/{process_id}` | `get_shell_process()`, `stop_shell_process()` |
+//! | GET | `/api/v1/sessions/{session_id}/tools` | `list_session_tools()` |
+//! | POST | `/api/v1/sessions/{session_id}/tools/invoke` | `invoke_session_tool()` |
 //! | GET | `/api/v1/sessions/{session_id}/schedules` | `list_session_schedules()` |
 //! | PATCH,DELETE | `/api/v1/sessions/{session_id}/schedules/{schedule_id}` | `set_session_schedule_paused()`, `delete_session_schedule()` |
 //! | GET,PUT | `/api/v1/sessions/{session_id}/assistant` | `get_assistant()`, `put_assistant()` |

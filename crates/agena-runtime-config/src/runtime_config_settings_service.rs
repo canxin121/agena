@@ -11,6 +11,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use agena_provider::ProviderAuthOverlay;
+use serde::Deserialize;
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
 pub use agena_api::management::settings::*;
@@ -252,11 +254,7 @@ pub fn read_runtime_layer_setting(
     let path = config_settings_layer_path(layer, global_path, workspace_path);
     let (mut response, document) = read_runtime_file_setting_document(path.to_path_buf(), input)?;
     if layer == ConfigSettingsLayer::Workspace && response.config_found {
-        response.override_path = agena_domain::config_setting_inheritance_override_path(
-            &document,
-            response.path.as_deref(),
-        )
-        .map_err(|error| RuntimeConfigSettingsError::invalid_input_error(&error))?;
+        response.override_path = workspace_override_path(&document, response.path.as_deref())?;
         response.has_override = Some(response.override_path.is_some());
         response.requires_group_reset = Some(
             agena_domain::config_setting_requires_group_reset(
@@ -312,6 +310,28 @@ pub fn read_runtime_layer_setting(
             .transpose()?;
     }
     Ok(response)
+}
+
+fn workspace_override_path(
+    document: &JsonValue,
+    path: Option<&str>,
+) -> Result<Option<String>, RuntimeConfigSettingsError> {
+    let segments = parse_runtime_settings_path(path.unwrap_or_default())?;
+    if let [providers, provider_id, field, ..] = segments.as_slice()
+        && providers == "providers"
+        && provider_id != "default_selection"
+        && field == "auth"
+        && let Some(auth) = document
+            .get("providers")
+            .and_then(|providers| providers.get(provider_id))
+            .and_then(|provider| provider.get("auth"))
+        && let Ok(auth) = ProviderAuthOverlay::deserialize(auth)
+    {
+        // The whole auth object is the reset boundary for a workspace override.
+        return Ok((!auth.is_empty()).then(|| format_settings_path(&segments[..3])));
+    }
+    agena_domain::config_setting_inheritance_override_path(document, path)
+        .map_err(|error| RuntimeConfigSettingsError::invalid_input_error(&error))
 }
 
 fn default_settings_document() -> Result<&'static JsonValue, RuntimeConfigSettingsError> {

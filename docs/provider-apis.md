@@ -1,14 +1,49 @@
-# Provider API tools
+# Provider configuration, authentication, and API tools
 
-The bundled `chatgpt`, `claude`, and `gemini` plugins use the **active session provider**. There are no plugin API-key, base-URL, timeout, or default-model settings. Credentials are resolved for each invocation through a native bundled-plugin host callback; they are not exposed over external plugin RPC or returned in tool output.
+The bundled `chatgpt`, `claude`, and `gemini` plugins use the **active session provider** for their connection, credentials, and network settings. They use the session's selected model by default. A native host callback reserved for these bundled tools resolves credentials for each invocation.
 
 These plugins currently expose 71 tools: 27 OpenAI, 15 Claude, and 29 Gemini. The separate `provider` plugin exposes one unified `provider.models` discovery tool. The generated [tools reference](../crates/agena-bundled-plugins/generated/tools-reference.md) contains every action and input schema.
+
+## Provider configuration
+
+A Provider is a named connection under `providers.<provider_id>`. Use `endpoint` for the base URL and protocol paths, `network` for timeouts, and `adapters` for protocol-specific settings and model routes. Adapter keys are protocol IDs such as `openai_responses`, `anthropic`, or `gemini`.
+
+`auth.method` selects a registered authentication method for the Provider. Use `auth.config` for non-secret settings from the method's schema, such as an environment variable name. `auth.credential_id` references a saved credential for that method. When `auth.method` is omitted, Agena uses `core.none` for Ollama-only providers and `core.api_key` elsewhere.
+
+The effective AdapterDialect combines defaults supplied by the auth method with the optional `providers.<provider_id>.dialect` override (`AdapterDialectPatch`). It controls endpoint defaults, protocol and backend behavior, request rules, and model-list formatting. For example, `builtin.openai_chatgpt` supplies the `chatgpt_codex` backend, a locked base URL, and streaming rules for `openai_responses`.
+
+This configuration uses the `OPENAI_API_KEY` environment variable from the Agena server process. See also [config.example.json](../config.example.json) and [config.full.json](../config.full.json).
+
+```json
+{
+  "providers": {
+    "openai": {
+      "endpoint": { "base_url": "https://api.openai.com" },
+      "auth": { "method": "core.api_key", "config": { "env_var": "OPENAI_API_KEY" } },
+      "adapters": { "openai_responses": { "enabled": true } }
+    }
+  }
+}
+```
+
+## Credential Vault and CLI
+
+The Agena server stores login credentials in its Credential Vault, backed by the encrypted secret store in the instance's data directory. The public API exposes credential IDs and metadata, including the auth method, account summary, lifecycle state, and bound providers. Provider Studio can use an expiring staged credential for draft model discovery and promote it when saving the Provider.
+
+- `agena auth methods` lists registered methods, compatible protocols, and advertised login flows. `agena auth list` (or `agena auth`) lists saved credentials and their provider bindings.
+- `agena login <provider-or-method>` runs the chosen method's first advertised flow by default. Use `--method` to override method selection and `--flow` to choose a flow ID. The `--browser` and `--device` shortcuts select the corresponding OAuth flow when available.
+- `agena auth refresh <credential-id-or-provider>` refreshes one saved credential when its method supports refresh. If the Provider matches multiple credentials, use the exact credential ID.
+- `agena logout <provider-or-credential-id>` deletes the selected Vault credential or all credentials bound to the named Provider. Deleting a shared credential also affects the other Providers that reference it.
+
+Run `agena login openai` with the saved `openai` Provider above to enter an API key and bind the resulting Vault credential. For a standalone ChatGPT login, run `agena login builtin.openai_chatgpt --browser` and select the resulting credential in Provider Studio for a compatible `openai_responses` Provider.
+
+The CLI uses the server's `/api/v1/provider-auth/*` routes. See [REST routes](design/api-v1-routes.md#提供方认证) and [Operation API requests](api-operations.md#提供方认证).
 
 ## Connection and model selection
 
 1. Use `provider.models` to discover models across every enabled adapter of the current provider. The selected session model does not restrict the list. Discovery checks network permission first, retains configured routes and reports per-adapter failures. Catalog metadata is not a guarantee that a gateway implements an API.
 2. A model-based request defaults to the **actual current session model**. Pass `model` to select a model from the invoked vendor that supports the operation. Selecting `gemini.speech`, for example, does not implicitly switch a Claude session to a Google model.
-3. The vendor tool chooses the protocol and configured protocol path, while retaining the current provider connection. A compatible configured adapter supplies authentication/header options. Claude honors a configured `messages_url`; Gemini Live honors a configured `realtime_ws_url`.
+3. The vendor tool chooses a protocol and uses the current Provider's connection and authentication method. A compatible configured adapter supplies protocol-specific path and header options. Claude honors a configured `messages_url`. Gemini Live honors a configured `realtime_ws_url`.
 4. Model discovery and resource management operations such as list/get/delete/download do not need an inference model. Claude batch entries inherit the top-level/current model when their `params.model` is absent. OpenAI batch JSONL files retain their explicit per-request models. Existing managed agents retain their configuration; inline agent creation uses the current/explicit model if no nested model was provided.
 
 No request silently falls back to an official endpoint or to local execution. The selected gateway and account must implement and authorize the actual vendor API.

@@ -692,6 +692,9 @@ impl ProviderRegistry {
                 "plugin provider id cannot be empty".to_owned(),
             ));
         }
+        if self.providers.contains_key(id) {
+            return Ok(());
+        }
         let models = descriptor
             .models
             .iter()

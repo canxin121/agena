@@ -98,20 +98,23 @@ pub struct ConfigResolution {
     pub meta: ConfigResolutionMeta,
 }
 
-/// Serialize the complete resolved configuration document at the Runtime
-/// boundary. Callers should not reconstruct this value from concrete schema types.
+/// Project the resolved configuration and its provenance for runtime clients and plugins.
 pub fn config_resolution_json_value(
     resolution: &ConfigResolution,
 ) -> Result<serde_json::Value, serde_json::Error> {
-    let mut value = serde_json::to_value(resolution)?;
+    let mut value = serde_json::to_value(ConfigResolution {
+        config: resolution.config.redacted_for_plugins(),
+        meta: resolution.meta.clone(),
+    })?;
     inject_resolved_default_selection(&mut value, &resolution.config.default_selection);
     Ok(value)
 }
 
+/// Project the resolved configuration with provider auth secrets redacted.
 pub fn resolved_config_json_value(
     config: &ResolvedConfig,
 ) -> Result<serde_json::Value, serde_json::Error> {
-    let mut value = serde_json::to_value(config)?;
+    let mut value = serde_json::to_value(config.redacted_for_plugins())?;
     inject_resolved_default_selection(&mut value, &config.default_selection);
     Ok(value)
 }
@@ -258,4 +261,104 @@ pub struct ResolvedConfig {
     pub acp: agena_domain::AcpConfig,
     pub plugins: PluginConfig,
     pub providers: BTreeMap<String, ResolvedProviderConfig>,
+}
+
+impl ResolvedConfig {
+    /// Return a configuration snapshot suitable for plugin-visible serialization.
+    pub fn redacted_for_plugins(&self) -> Self {
+        Self {
+            providers: self
+                .providers
+                .iter()
+                .map(|(id, provider)| (id.clone(), provider.redacted()))
+                .collect(),
+            ..self.clone()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{RawConfig, apply_config_override};
+    use agena_provider::REDACTED_CONFIG_VALUE;
+    use serde_json::json;
+
+    #[test]
+    fn provider_auth_is_redacted_in_debug_and_plugin_visible_documents() {
+        let mut raw: RawConfig = serde_json::from_value(json!({
+            "providers": {
+                "relay": {
+                    "auth": {
+                        "method": "core.api_key", "credential_id": "cred_relay",
+                        "config": {"env_var": "RELAY_API_KEY", "region": " eu-west-3 ", "blank": " \t "}
+                    },
+                    "adapters": {"openai_responses": {"enabled": true}}
+                },
+                "sso": {
+                    "auth": {"method": "acme.corp_sso", "credential_id": "cred_sso"},
+                    "adapters": {"openai_responses": {"enabled": true}}
+                }
+            }
+        })).unwrap();
+        for expression in [
+            "providers.relay.auth.config.inline_api_key=private-key-value",
+            r#"providers.sso.auth.config.account={"roles":[{"Client-Secret":"private-client-value","name":"example"}],"active":true}"#,
+        ] {
+            let setting = expression.parse().unwrap();
+            assert!(!format!("{setting:?}").contains("private-"));
+            apply_config_override(&setting, &mut raw);
+        }
+
+        let config = raw.resolve().unwrap();
+        let auth = &config.providers["relay"].auth;
+        assert_eq!(auth.config_str("region"), Some("eu-west-3"));
+        assert_eq!(auth.config_str("blank"), None);
+        assert_eq!(auth.config_str("inline_api_key"), Some("private-key-value"));
+        assert_eq!(config.providers["sso"].auth.config_str("account"), None);
+        assert!(!format!("{config:?}").contains("private-"));
+
+        let resolution = ConfigResolution {
+            meta: ConfigResolutionMeta::from_layer_presence(
+                PathBuf::new(),
+                false,
+                PathBuf::new(),
+                false,
+                false,
+                2,
+            ),
+            config,
+        };
+        let redacted = resolution.config.redacted_for_plugins();
+        let projected_with_meta = config_resolution_json_value(&resolution).unwrap();
+        for document in [
+            serde_json::to_value(&redacted).unwrap(),
+            resolved_config_json_value(&resolution.config).unwrap(),
+            projected_with_meta["config"].clone(),
+        ] {
+            let relay = &document["providers"]["relay"]["auth"];
+            assert_eq!(relay["method"], "core.api_key");
+            assert_eq!(relay["credential_id"], "cred_relay");
+            assert_eq!(relay["config"]["inline_api_key"], REDACTED_CONFIG_VALUE);
+            assert_eq!(relay["config"]["env_var"], "RELAY_API_KEY");
+            assert_eq!(relay["config"]["region"], " eu-west-3 ");
+            let sso = &document["providers"]["sso"]["auth"];
+            assert_eq!(sso["method"], "acme.corp_sso");
+            assert_eq!(sso["credential_id"], "cred_sso");
+            assert_eq!(
+                sso["config"]["account"],
+                json!({
+                    "roles": [{"Client-Secret": REDACTED_CONFIG_VALUE, "name": "example"}],
+                    "active": true
+                })
+            );
+            assert!(!document.to_string().contains("private-"));
+        }
+        assert_eq!(
+            resolution.config.providers["relay"]
+                .auth
+                .config_str("inline_api_key"),
+            Some("private-key-value")
+        );
+    }
 }

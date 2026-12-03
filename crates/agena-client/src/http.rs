@@ -15,11 +15,23 @@ use agena_api::{
         SubmitRunParams,
     },
     notifications::Notification,
-    queries::{ListProviderAdapterModelsParams, Query, QueryResult},
+    queries::{Query, QueryResult},
     resource::{
-        HealthResponse, ProviderAdapterModelsResource, ProviderAdapterModelsResponse, RunOptions,
-        SavedProviderAdapterModelsRequest, SessionExecutionResource, SessionOverviewResource,
-        SessionResource,
+        HealthResponse, RunOptions, SavedProviderAdapterModelsRequest, SessionExecutionResource,
+        SessionOverviewResource, SessionResource,
+        auth::{
+            AwsProfileNamesResponse, CredentialId, ProviderAdapterModelsResponse,
+            ProviderAuthCredentialResource, ProviderAuthCredentialsResponse,
+            ProviderAuthFlowContinueRequest, ProviderAuthFlowResponse,
+            ProviderAuthFlowStartRequest, ProviderAuthMethodsResponse, ProviderConfigDraft,
+            ProviderModelsResponse, ProviderStudioCatalogTemplateRequest,
+            ProviderStudioDeleteAdapterRequest, ProviderStudioDeleteModelRequest,
+            ProviderStudioDeleteProviderRequest, ProviderStudioDraftModelsRequest,
+            ProviderStudioModelDraftRequest, ProviderStudioModelDraftResponse,
+            ProviderStudioSaveAdapterRequest, ProviderStudioSaveDraftRequest,
+            ProviderStudioSaveModelRequest, ProviderStudioSaveResult,
+            ProviderStudioSaveValidationResponse, ProviderSummaryResource,
+        },
     },
 };
 use futures_util::{StreamExt, TryStreamExt as _};
@@ -611,6 +623,24 @@ impl AgenaClient {
             .expect("valid endpoint")
     }
 
+    fn endpoint_with_id(
+        &self,
+        path: &str,
+        id: &str,
+        suffix: &str,
+    ) -> Result<url::Url, ClientError> {
+        // URL parsing normalizes dot segments, which would change the target.
+        if matches!(id, "" | "." | "..") {
+            return Err(ClientError::Protocol(
+                "invalid endpoint path segment".into(),
+            ));
+        }
+        let id: String = url::form_urlencoded::byte_serialize(id.as_bytes())
+            .map(|piece| if piece == "+" { "%20" } else { piece })
+            .collect();
+        Ok(self.endpoint(&format!("{path}/{id}{suffix}")))
+    }
+
     fn append_live_scope(url: &mut url::Url, scope: &agena_api::Scope) {
         let mut q = url.query_pairs_mut();
         match scope {
@@ -666,9 +696,8 @@ impl AgenaClient {
         if !status.is_success() {
             if status == reqwest::StatusCode::BAD_REQUEST
                 && value.get("validation").is_some()
-                && let Ok(error) = serde_json::from_value::<
-                    agena_api::management::provider::ProviderStudioSaveValidationResponse,
-                >(value.clone())
+                && let Ok(error) =
+                    serde_json::from_value::<ProviderStudioSaveValidationResponse>(value.clone())
             {
                 return Err(ClientError::ProviderStudioValidation(Box::new(error)));
             }
@@ -683,8 +712,15 @@ impl AgenaClient {
     }
 
     async fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
+        self.get_json_at(self.endpoint(path)).await
+    }
+
+    async fn get_json_at<T: serde::de::DeserializeOwned>(
+        &self,
+        url: url::Url,
+    ) -> Result<T, ClientError> {
         let response = self
-            .send_request(reqwest::Method::GET, self.endpoint(path), None, None)
+            .send_request(reqwest::Method::GET, url, None, None)
             .await?;
         self.parse_json(response).await
     }
@@ -894,15 +930,33 @@ impl AgenaClient {
         path: &str,
         body: impl serde::Serialize + Sync,
     ) -> Result<T, ClientError> {
+        self.post_json_at(self.endpoint(path), body).await
+    }
+
+    async fn post_json_at<T: serde::de::DeserializeOwned>(
+        &self,
+        url: url::Url,
+        body: impl serde::Serialize + Sync,
+    ) -> Result<T, ClientError> {
         let response = self
             .send_request_with_headers(
                 reqwest::Method::POST,
-                self.endpoint(path),
+                url,
                 Some(&body),
                 None,
                 reqwest::header::HeaderMap::new(),
             )
             .await?;
+        self.parse_json(response).await
+    }
+
+    async fn delete_no_content(&self, url: url::Url) -> Result<(), ClientError> {
+        let response = self
+            .send_request(reqwest::Method::DELETE, url, None, None)
+            .await?;
+        if response.status() == reqwest::StatusCode::NO_CONTENT {
+            return Ok(());
+        }
         self.parse_json(response).await
     }
 
@@ -1210,55 +1264,198 @@ impl AgenaClient {
         Ok(server)
     }
 
-    pub async fn list_provider_adapter_models(
+    pub async fn list_provider_auth_methods(
         &self,
-        request: ListProviderAdapterModelsParams,
-    ) -> Result<ProviderAdapterModelsResponse, ClientError> {
-        self.post_json("/api/v1/providers/models", serde_json::to_value(request)?)
+    ) -> Result<ProviderAuthMethodsResponse, ClientError> {
+        self.get_json("/api/v1/provider-auth/methods").await
+    }
+
+    pub async fn list_provider_auth_credentials(
+        &self,
+    ) -> Result<ProviderAuthCredentialsResponse, ClientError> {
+        self.get_json("/api/v1/provider-auth/credentials").await
+    }
+
+    pub async fn get_provider_auth_credential(
+        &self,
+        credential_id: &CredentialId,
+    ) -> Result<ProviderAuthCredentialResource, ClientError> {
+        let url = self.endpoint_with_id(
+            "/api/v1/provider-auth/credentials",
+            credential_id.as_ref(),
+            "",
+        )?;
+        self.get_json_at(url).await
+    }
+
+    pub async fn delete_provider_auth_credential(
+        &self,
+        credential_id: &CredentialId,
+    ) -> Result<(), ClientError> {
+        let url = self.endpoint_with_id(
+            "/api/v1/provider-auth/credentials",
+            credential_id.as_ref(),
+            "",
+        )?;
+        self.delete_no_content(url).await
+    }
+
+    pub async fn refresh_provider_auth_credential(
+        &self,
+        credential_id: &CredentialId,
+    ) -> Result<ProviderAuthCredentialResource, ClientError> {
+        let url = self.endpoint_with_id(
+            "/api/v1/provider-auth/credentials",
+            credential_id.as_ref(),
+            "/refresh",
+        )?;
+        let response = self
+            .send_request(reqwest::Method::POST, url, None, None)
+            .await?;
+        self.parse_json(response).await
+    }
+
+    pub async fn start_provider_auth_flow(
+        &self,
+        request: &ProviderAuthFlowStartRequest,
+    ) -> Result<ProviderAuthFlowResponse, ClientError> {
+        self.post_json("/api/v1/provider-auth/flows/start", request)
             .await
+    }
+
+    pub async fn continue_provider_auth_flow(
+        &self,
+        flow_id: &str,
+        request: &ProviderAuthFlowContinueRequest,
+    ) -> Result<ProviderAuthFlowResponse, ClientError> {
+        let url = self.endpoint_with_id("/api/v1/provider-auth/flows", flow_id, "/continue")?;
+        self.post_json_at(url, request).await
+    }
+
+    pub async fn cancel_provider_auth_flow(&self, flow_id: &str) -> Result<(), ClientError> {
+        let url = self.endpoint_with_id("/api/v1/provider-auth/flows", flow_id, "")?;
+        self.delete_no_content(url).await
+    }
+
+    pub async fn list_providers(&self) -> Result<Vec<ProviderSummaryResource>, ClientError> {
+        self.get_json("/api/v1/providers").await
+    }
+
+    pub async fn list_aws_profile_names(&self) -> Result<AwsProfileNamesResponse, ClientError> {
+        self.get_json("/api/v1/providers/aws-profiles").await
+    }
+
+    pub async fn list_provider_models(
+        &self,
+        provider_id: &str,
+    ) -> Result<ProviderModelsResponse, ClientError> {
+        let url = self.endpoint_with_id("/api/v1/providers", provider_id, "/models")?;
+        self.get_json_at(url).await
     }
 
     pub async fn list_saved_provider_adapter_models(
         &self,
         provider_id: &str,
-        request: SavedProviderAdapterModelsRequest,
+        request: &SavedProviderAdapterModelsRequest,
     ) -> Result<ProviderAdapterModelsResponse, ClientError> {
+        let url = self.endpoint_with_id("/api/v1/providers", provider_id, "/models")?;
+        self.post_json_at(url, request).await
+    }
+
+    /// Return configured models grouped by adapter, including each adapter's enabled state.
+    pub async fn list_configured_provider_adapter_models(
+        &self,
+        provider_id: &str,
+    ) -> Result<ProviderAdapterModelsResponse, ClientError> {
+        let url = self.endpoint_with_id("/api/v1/providers", provider_id, "/configured-models")?;
+        self.get_json_at(url).await
+    }
+
+    pub async fn get_provider_studio_draft(
+        &self,
+        provider_id: Option<&str>,
+    ) -> Result<ProviderConfigDraft, ClientError> {
+        let mut url = self.endpoint("/api/v1/provider-studio/draft");
+        if let Some(provider_id) = provider_id {
+            url.query_pairs_mut()
+                .append_pair("provider_id", provider_id);
+        }
+        self.get_json_at(url).await
+    }
+
+    pub async fn list_provider_studio_draft_models(
+        &self,
+        request: &ProviderStudioDraftModelsRequest,
+    ) -> Result<ProviderAdapterModelsResponse, ClientError> {
+        self.post_json("/api/v1/provider-studio/draft/models", request)
+            .await
+    }
+
+    pub async fn get_provider_studio_model_draft(
+        &self,
+        request: &ProviderStudioModelDraftRequest,
+    ) -> Result<ProviderStudioModelDraftResponse, ClientError> {
+        self.post_json("/api/v1/provider-studio/draft/model", request)
+            .await
+    }
+
+    pub async fn apply_provider_studio_catalog_template(
+        &self,
+        request: &ProviderStudioCatalogTemplateRequest,
+    ) -> Result<ProviderStudioModelDraftResponse, ClientError> {
         self.post_json(
-            &format!("/api/v1/providers/{provider_id}/models"),
-            serde_json::to_value(request)?,
+            "/api/v1/provider-studio/draft/model/catalog-template",
+            request,
         )
         .await
     }
 
-    /// Return the server's saved provider routing projection. Unlike the
-    /// provider model listing, this excludes discovered but unconfigured
-    /// models and preserves each adapter's enabled state.
-    pub async fn configured_provider_adapter_models(
+    pub async fn save_provider_studio_draft(
         &self,
-        provider_id: &str,
-    ) -> Result<Vec<ProviderAdapterModelsResource>, ClientError> {
-        self.get_json(&format!(
-            "/api/v1/providers/{provider_id}/configured-models"
-        ))
-        .await
+        request: &ProviderStudioSaveDraftRequest,
+    ) -> Result<ProviderStudioSaveResult, ClientError> {
+        self.post_json("/api/v1/provider-studio/save", request)
+            .await
     }
 
-    /// Return only models implied by the server's saved provider
-    /// configuration, without triggering live provider discovery.
-    pub async fn configured_provider_models(
+    pub async fn save_provider_studio_adapter(
         &self,
-        provider_id: &str,
-    ) -> Result<agena_api::resource::ProviderModelsResponse, ClientError> {
-        self.get_json(&format!(
-            "/api/v1/providers/{provider_id}/configured-local-models"
-        ))
-        .await
+        request: &ProviderStudioSaveAdapterRequest,
+    ) -> Result<ProviderStudioSaveResult, ClientError> {
+        self.post_json("/api/v1/provider-studio/save-adapter", request)
+            .await
     }
 
-    pub async fn aws_profile_names(
+    pub async fn save_provider_studio_model(
         &self,
-    ) -> Result<agena_api::resource::AwsProfileNamesResponse, ClientError> {
-        self.get_json("/api/v1/providers/aws-profiles").await
+        request: &ProviderStudioSaveModelRequest,
+    ) -> Result<ProviderStudioSaveResult, ClientError> {
+        self.post_json("/api/v1/provider-studio/save-model", request)
+            .await
+    }
+
+    pub async fn delete_provider_studio_provider(
+        &self,
+        request: &ProviderStudioDeleteProviderRequest,
+    ) -> Result<ProviderStudioSaveResult, ClientError> {
+        self.post_json("/api/v1/provider-studio/delete-provider", request)
+            .await
+    }
+
+    pub async fn delete_provider_studio_adapter(
+        &self,
+        request: &ProviderStudioDeleteAdapterRequest,
+    ) -> Result<ProviderStudioSaveResult, ClientError> {
+        self.post_json("/api/v1/provider-studio/delete-adapter", request)
+            .await
+    }
+
+    pub async fn delete_provider_studio_model(
+        &self,
+        request: &ProviderStudioDeleteModelRequest,
+    ) -> Result<ProviderStudioSaveResult, ClientError> {
+        self.post_json("/api/v1/provider-studio/delete-model", request)
+            .await
     }
 
     /// Read a server-owned workspace file tree.
@@ -1413,40 +1610,6 @@ impl AgenaClient {
             bytes.extend_from_slice(&chunk);
         }
         Ok((filename, bytes))
-    }
-
-    /// Load a Provider Studio draft and its `configured_adapter_user_agents`
-    /// projection of saved User-Agent settings keyed by adapter ID.
-    pub async fn provider_studio_draft(
-        &self,
-        provider_id: Option<&str>,
-    ) -> Result<serde_json::Value, ClientError> {
-        let mut url = self.endpoint("/api/v1/provider-studio/draft");
-        if let Some(provider_id) = provider_id {
-            url.query_pairs_mut()
-                .append_pair("provider_id", provider_id);
-        }
-        let response = self
-            .send_request(reqwest::Method::GET, url, None, None)
-            .await?;
-        self.parse_json(response).await
-    }
-
-    /// Call a Provider Studio operation. Save requests carry edits in
-    /// `draft.adapter_user_agents` keyed by adapter ID. Use `default` to
-    /// clear the override or `custom` with a `user_agent` value to set it.
-    /// An omitted entry preserves the stored User-Agent. `save-adapter` applies
-    /// only the target adapter`s edit.
-    pub async fn provider_studio_operation(
-        &self,
-        operation: &str,
-        body: serde_json::Value,
-    ) -> Result<serde_json::Value, ClientError> {
-        self.post_json(
-            &format!("/api/v1/provider-studio/{}", operation.trim_matches('/')),
-            body,
-        )
-        .await
     }
 
     pub async fn create_session(
@@ -1923,214 +2086,7 @@ impl AgenaClient {
         let endpoint = self.endpoint(&format!(
             "/api/v1/sessions/{session_id}/schedules/{schedule_id}"
         ));
-        let response = self
-            .send_request(reqwest::Method::DELETE, endpoint, None, None)
-            .await?;
-        if response.status() == reqwest::StatusCode::NO_CONTENT {
-            return Ok(());
-        }
-        self.parse_json(response).await
-    }
-
-    pub async fn auth_providers(
-        &self,
-    ) -> Result<Vec<agena_api::resource::AuthProviderResource>, ClientError> {
-        self.get_json("/api/v1/auth/providers").await
-    }
-
-    pub async fn auth_provider(
-        &self,
-        provider_id: &str,
-    ) -> Result<agena_api::resource::AuthProviderResource, ClientError> {
-        let mut url = self.endpoint("/api/v1/auth/providers");
-        url.path_segments_mut()
-            .map_err(|()| ClientError::Protocol("server URL cannot carry path segments".into()))?
-            .push(provider_id);
-        let response = self
-            .send_request(reqwest::Method::GET, url, None, None)
-            .await?;
-        self.parse_json(response).await
-    }
-
-    pub async fn start_openai_browser_auth(
-        &self,
-        provider_id: &str,
-        redirect_uri: &str,
-    ) -> Result<agena_api::resource::AuthBrowserStartResource, ClientError> {
-        self.post_json(
-            "/api/v1/auth/providers/openai/browser/start",
-            agena_api::resource::AuthRedirectRequest {
-                provider: agena_api::resource::AuthProviderRequest {
-                    provider_id: Some(provider_id.to_owned()),
-                },
-                redirect_uri: redirect_uri.to_owned(),
-            },
-        )
-        .await
-    }
-
-    pub async fn finish_openai_browser_auth(
-        &self,
-        provider_id: &str,
-        code: String,
-        pkce_verifier: String,
-        redirect_uri: String,
-    ) -> Result<agena_api::resource::AuthLoginResultResource, ClientError> {
-        self.post_json(
-            "/api/v1/auth/providers/openai/browser/finish",
-            agena_api::resource::AuthCodeExchangeRequest {
-                provider: agena_api::resource::AuthProviderRequest {
-                    provider_id: Some(provider_id.to_owned()),
-                },
-                code,
-                pkce_verifier,
-                redirect_uri,
-            },
-        )
-        .await
-    }
-
-    pub async fn start_gitlab_browser_auth(
-        &self,
-        provider_id: &str,
-        redirect_uri: &str,
-    ) -> Result<agena_api::resource::AuthBrowserStartResource, ClientError> {
-        self.post_json(
-            "/api/v1/auth/providers/gitlab/browser/start",
-            agena_api::resource::AuthRedirectRequest {
-                provider: agena_api::resource::AuthProviderRequest {
-                    provider_id: Some(provider_id.to_owned()),
-                },
-                redirect_uri: redirect_uri.to_owned(),
-            },
-        )
-        .await
-    }
-
-    pub async fn finish_gitlab_browser_auth(
-        &self,
-        provider_id: &str,
-        code: String,
-        pkce_verifier: String,
-        redirect_uri: String,
-    ) -> Result<agena_api::resource::AuthLoginResultResource, ClientError> {
-        self.post_json(
-            "/api/v1/auth/providers/gitlab/browser/finish",
-            agena_api::resource::AuthCodeExchangeRequest {
-                provider: agena_api::resource::AuthProviderRequest {
-                    provider_id: Some(provider_id.to_owned()),
-                },
-                code,
-                pkce_verifier,
-                redirect_uri,
-            },
-        )
-        .await
-    }
-
-    pub async fn start_openai_device_auth(
-        &self,
-        provider_id: &str,
-    ) -> Result<agena_api::resource::AuthDeviceStartResource, ClientError> {
-        self.post_json(
-            "/api/v1/auth/providers/openai/device/start",
-            agena_api::resource::AuthProviderRequest {
-                provider_id: Some(provider_id.to_owned()),
-            },
-        )
-        .await
-    }
-
-    pub async fn poll_openai_device_auth(
-        &self,
-        provider_id: &str,
-        device_code: String,
-        user_code: String,
-    ) -> Result<agena_api::resource::AuthLoginResultResource, ClientError> {
-        self.post_json(
-            "/api/v1/auth/providers/openai/device/poll",
-            agena_api::resource::AuthUserCodeDevicePollRequest {
-                provider: agena_api::resource::AuthProviderRequest {
-                    provider_id: Some(provider_id.to_owned()),
-                },
-                device_code,
-                user_code,
-            },
-        )
-        .await
-    }
-
-    pub async fn start_copilot_device_auth(
-        &self,
-        provider_id: &str,
-        enterprise_domain: Option<&str>,
-    ) -> Result<agena_api::resource::AuthDeviceStartResource, ClientError> {
-        self.post_json(
-            "/api/v1/auth/providers/github-copilot/device/start",
-            agena_api::resource::AuthEnterpriseDeviceRequest {
-                provider: agena_api::resource::AuthProviderRequest {
-                    provider_id: Some(provider_id.to_owned()),
-                },
-                enterprise_domain: enterprise_domain.map(str::to_owned),
-            },
-        )
-        .await
-    }
-
-    pub async fn poll_copilot_device_auth(
-        &self,
-        provider_id: &str,
-        device_code: String,
-        enterprise_domain: Option<&str>,
-    ) -> Result<agena_api::resource::AuthLoginResultResource, ClientError> {
-        self.post_json(
-            "/api/v1/auth/providers/github-copilot/device/poll",
-            agena_api::resource::AuthEnterpriseDevicePollRequest {
-                provider: agena_api::resource::AuthProviderRequest {
-                    provider_id: Some(provider_id.to_owned()),
-                },
-                device_code,
-                enterprise_domain: enterprise_domain.map(str::to_owned),
-            },
-        )
-        .await
-    }
-
-    pub async fn set_auth_api_key(
-        &self,
-        provider_id: &str,
-        api_key: String,
-    ) -> Result<agena_api::resource::AuthProviderResource, ClientError> {
-        let mut url = self.endpoint("/api/v1/auth/providers");
-        url.path_segments_mut()
-            .map_err(|()| ClientError::Protocol("server URL cannot carry path segments".into()))?
-            .push(provider_id)
-            .push("api-key");
-        let body = agena_api::resource::AuthApiKeyWriteRequest { api_key };
-        let response = self
-            .send_request_with_headers(
-                reqwest::Method::PUT,
-                url,
-                Some(&body),
-                None,
-                reqwest::header::HeaderMap::new(),
-            )
-            .await?;
-        self.parse_json(response).await
-    }
-
-    pub async fn delete_auth_provider(
-        &self,
-        provider_id: &str,
-    ) -> Result<agena_api::resource::AuthProviderResource, ClientError> {
-        let mut url = self.endpoint("/api/v1/auth/providers");
-        url.path_segments_mut()
-            .map_err(|()| ClientError::Protocol("server URL cannot carry path segments".into()))?
-            .push(provider_id);
-        let response = self
-            .send_request(reqwest::Method::DELETE, url, None, None)
-            .await?;
-        self.parse_json(response).await
+        self.delete_no_content(endpoint).await
     }
 
     pub async fn git_status(&self) -> Result<agena_api::resource::GitStatusResource, ClientError> {

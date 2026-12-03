@@ -317,22 +317,6 @@ pub enum AnthropicProfile {
     GithubCopilot,
 }
 
-/// Which credential field a provider adapter should prefer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuthSecretSelector {
-    AccessOrApiKey,
-    RefreshOrAccess,
-}
-
-/// Provider credential refresh policy selected by runtime composition.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AuthRefreshStrategy {
-    None,
-    ReloadFromStore,
-    OpenAiOAuth,
-    GitlabOAuth { instance_url: String },
-}
-
 /// SAP AI Core service-key payload supplied to provider authentication.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct SapAiCoreServiceKey {

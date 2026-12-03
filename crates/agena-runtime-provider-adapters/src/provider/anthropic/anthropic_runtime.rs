@@ -21,7 +21,7 @@ impl ModelRuntime for AnthropicAdapter {
     }
 
     fn capability_family(&self) -> Option<CapabilityFamily> {
-        Some(CapabilityFamily::Anthropic)
+        Some(self.capability_family)
     }
 
     fn model_capabilities(&self, model: &ModelId) -> ModelCapabilities {
@@ -58,6 +58,10 @@ impl ModelRuntime for AnthropicAdapter {
         let mut fields = vec![
             ("auth_scope", self.api_key.prompt_cache_scope()),
             ("base_url", self.base_url.clone()),
+            (
+                "request_rules",
+                agena_provider::PromptCacheShape::json_field_value(&self.rules),
+            ),
             (
                 "profile",
                 match self.profile {

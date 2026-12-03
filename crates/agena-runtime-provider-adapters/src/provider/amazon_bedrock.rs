@@ -1,17 +1,24 @@
 use agena_domain::{AttachmentItem, Model, ModelCapabilities, ModelId};
 use agena_provider::{
-    CapabilityFamily, CompletionFinishReason, CompletionRequest, CompletionResponse,
-    PromptCacheShape, StreamResumePolicy,
+    AuthResolveReason, CapabilityFamily, CompletionFinishReason, CompletionRequest,
+    CompletionResponse, PromptCacheShape, StreamResumePolicy,
 };
+#[cfg(test)]
 use agena_provider_bedrock_auth::AwsCredentials as Credentials;
 use agena_runtime_provider::provider::{
     core::CompletionEventStream,
     media_input::{MediaProtocol, validate},
 };
 use async_trait::async_trait;
-use std::sync::{Arc, Mutex, RwLock};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, RwLock},
+};
 
-use crate::{ProviderError, provider::ModelRuntime};
+use crate::{
+    ProviderError,
+    provider::{ManagedCredential, ModelRuntime},
+};
 
 mod anthropic;
 mod bedrock_adapter;
@@ -53,10 +60,34 @@ pub struct AmazonBedrockAdapter {
     base_url: String,
     default_model: ModelId,
     region: String,
-    profile: Option<String>,
-    static_credentials: Option<Credentials>,
-    resolved_sigv4_shape: Arc<Mutex<Option<PromptCacheShape>>>,
+    credential: ManagedCredential,
+    capability_family: CapabilityFamily,
+    static_aws_credentials: bool,
+    models_url: Option<String>,
+    extra_headers: BTreeMap<String, String>,
     inventory: Arc<RwLock<discovery::BedrockModelInventory>>,
+}
+
+#[derive(Clone)]
+/// Options for the Bedrock runtime and inventory endpoints.
+pub struct AmazonBedrockAdapterOptions {
+    pub region: String,
+    pub capability_family: CapabilityFamily,
+    pub static_aws_credentials: bool,
+    pub models_url: Option<String>,
+    pub extra_headers: BTreeMap<String, String>,
+}
+
+impl Default for AmazonBedrockAdapterOptions {
+    fn default() -> Self {
+        Self {
+            region: "us-east-1".into(),
+            capability_family: CapabilityFamily::Bedrock,
+            static_aws_credentials: false,
+            models_url: None,
+            extra_headers: BTreeMap::new(),
+        }
+    }
 }
 
 #[async_trait]
@@ -70,7 +101,7 @@ impl ModelRuntime for AmazonBedrockAdapter {
     }
 
     fn capability_family(&self) -> Option<CapabilityFamily> {
-        Some(CapabilityFamily::Bedrock)
+        Some(self.capability_family)
     }
 
     fn model_capabilities(&self, model: &ModelId) -> ModelCapabilities {
@@ -100,43 +131,42 @@ impl ModelRuntime for AmazonBedrockAdapter {
 
     fn prompt_cache_shape(&self, model: &ModelId) -> Option<PromptCacheShape> {
         let route = self.route(model.as_ref());
-        let mut shape = PromptCacheShape::from_fields(
+        Some(PromptCacheShape::from_fields(
             PROVIDER_ID,
             [
                 ("base_url", self.base_url.clone()),
                 ("region", self.region.clone()),
                 ("transport", route.as_str().to_owned()),
-                ("auth_mode", "sigv4".to_owned()),
+                ("auth_scope", self.credential.prompt_cache_scope()),
             ],
-        );
-        if let Some(profile) = &self.profile {
-            shape.insert_string("sigv4.profile", profile.clone());
-        }
-        if let Some(credentials) = &self.static_credentials {
-            shape.extend_prefixed(
-                "sigv4.static",
-                &Self::prompt_cache_sigv4_static_credentials_shape(credentials),
-            );
-        } else if let Some(env_shape) = Self::prompt_cache_sigv4_env_shape() {
-            shape.extend_prefixed("sigv4.env", &env_shape);
-        }
-        if let Ok(runtime_shape) = self.resolved_sigv4_shape.lock()
-            && let Some(runtime_shape) = runtime_shape.as_ref()
-        {
-            shape.extend_prefixed("sigv4.runtime", runtime_shape);
-        }
-        Some(shape)
+        ))
     }
 
     async fn list_models(&self) -> Result<Vec<Model>, ProviderError> {
-        self.list_models_sigv4().await
+        let auth = self
+            .credential
+            .resolve_auth(false, AuthResolveReason::Initial)
+            .await?;
+        let base = auth.endpoint_override.as_deref().unwrap_or(&self.base_url);
+        if self.credential.descriptor().supports_model_discovery {
+            return self
+                .credential
+                .discover_models(ADAPTER_KIND, Some(base))
+                .await;
+        }
+        self.list_models_signed(auth.endpoint_override.as_deref())
+            .await
     }
 
     async fn complete(
         &self,
         request: CompletionRequest,
     ) -> Result<CompletionResponse, ProviderError> {
-        match self.route(request.model.as_ref()) {
+        let auth = self
+            .credential
+            .resolve_auth(false, AuthResolveReason::Initial)
+            .await?;
+        match self.route_for(request.model.as_ref(), auth.endpoint_override.as_deref()) {
             BedrockRoute::Converse => self.complete_converse(request).await,
             BedrockRoute::InvokeAnthropic => self.complete_anthropic(request).await,
             BedrockRoute::ChatCompletions => self.complete_chat(request).await,
@@ -147,7 +177,11 @@ impl ModelRuntime for AmazonBedrockAdapter {
         &self,
         request: CompletionRequest,
     ) -> Result<CompletionEventStream, ProviderError> {
-        match self.route(request.model.as_ref()) {
+        let auth = self
+            .credential
+            .resolve_auth(false, AuthResolveReason::Initial)
+            .await?;
+        match self.route_for(request.model.as_ref(), auth.endpoint_override.as_deref()) {
             BedrockRoute::Converse => self.complete_stream_converse(request).await,
             BedrockRoute::InvokeAnthropic => self.complete_stream_anthropic(request).await,
             BedrockRoute::ChatCompletions => self.complete_stream_chat(request).await,

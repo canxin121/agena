@@ -22,7 +22,6 @@ pub enum Query {
     Runtime,
     ListProviders,
     ListProviderModels(ListProviderModelsParams),
-    ListProviderAdapterModels(ListProviderAdapterModelsParams),
     ListSavedProviderAdapterModels(ListSavedProviderAdapterModelsParams),
     ListWorkspaces(ListWorkspacesParams),
     GetWorkspace(GetWorkspaceParams),
@@ -101,50 +100,6 @@ pub struct ReadRunsParams {
 /// Parameters for listing models of a provider.
 pub struct ListProviderModelsParams {
     pub provider_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-/// Parameters for probing adapter models from a provider endpoint.
-pub struct ListProviderAdapterModelsParams {
-    #[serde(default)]
-    pub provider_id: Option<String>,
-    pub base_url: String,
-    #[serde(default)]
-    pub protocol_paths: ProviderProtocolPaths,
-    #[serde(default)]
-    pub api_key: Option<ProviderSecretSource>,
-    #[serde(default)]
-    pub adapter_ids: Vec<String>,
-}
-
-/// Protocol-specific paths used when discovering models from an ad-hoc
-/// provider endpoint. This is a wire contract, intentionally independent of
-/// the runtime configuration representation.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ProviderProtocolPaths {
-    pub openai: String,
-    pub anthropic: String,
-    pub gemini: String,
-}
-
-impl Default for ProviderProtocolPaths {
-    fn default() -> Self {
-        Self {
-            openai: "/v1".to_owned(),
-            anthropic: "/v1".to_owned(),
-            gemini: "/v1beta".to_owned(),
-        }
-    }
-}
-
-/// A secret reference supplied for one discovery request. The server maps it
-/// to its internal configuration only at the application boundary.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
-pub enum ProviderSecretSource {
-    Inline(String),
-    Env(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -261,7 +216,6 @@ impl Query {
             | Query::Runtime
             | Query::ListProviders
             | Query::ListProviderModels(_)
-            | Query::ListProviderAdapterModels(_)
             | Query::ListSavedProviderAdapterModels(_)
             | Query::ListWorkspaces(_)
             | Query::GetWorkspace(_)
@@ -282,39 +236,30 @@ impl Query {
 }
 
 #[cfg(test)]
-mod adapter_probe_contract_tests {
+mod provider_query_contract_tests {
     use super::*;
     use serde_json::json;
 
     #[test]
-    fn adapter_probe_preserves_defaults_partial_paths_and_secret_tags() {
-        let request: ListProviderAdapterModelsParams =
-            serde_json::from_value(json!({"base_url":"https://example.test"})).unwrap();
-        assert_eq!(
-            serde_json::to_value(request).unwrap(),
-            json!({
-                "provider_id":null, "base_url":"https://example.test",
-                "protocol_paths":{"openai":"/v1","anthropic":"/v1","gemini":"/v1beta"},
-                "api_key":null, "adapter_ids":[]
-            })
-        );
-        let request: ListProviderAdapterModelsParams = serde_json::from_value(json!({
-            "base_url":"https://example.test", "protocol_paths":{"openai":"/custom"},
-            "api_key":{"kind":"env","value":"API_KEY"}, "adapter_ids":["anthropic"]
+    fn saved_adapter_probe_defaults_adapter_ids_and_ad_hoc_probe_is_removed() {
+        let query: Query = serde_json::from_value(json!({
+            "method": "list_saved_provider_adapter_models",
+            "params": {"provider_id": "fixture"}
         }))
         .unwrap();
-        assert_eq!(request.protocol_paths.openai, "/custom");
-        assert_eq!(request.protocol_paths.anthropic, "/v1");
-        assert_eq!(request.protocol_paths.gemini, "/v1beta");
-        assert!(
-            matches!(request.api_key, Some(ProviderSecretSource::Env(ref name)) if name == "API_KEY")
+        assert_eq!(
+            serde_json::to_value(query).unwrap(),
+            json!({
+                "method": "list_saved_provider_adapter_models",
+                "params": {"provider_id": "fixture", "adapter_ids": []}
+            })
         );
-        for invalid in [
-            json!({}),
-            json!({"base_url":"x", "adapter_ids":null}),
-            json!({"base_url":"x", "api_key":{"kind":"unknown","value":"x"}}),
-        ] {
-            assert!(serde_json::from_value::<ListProviderAdapterModelsParams>(invalid).is_err());
-        }
+        assert!(
+            serde_json::from_value::<Query>(json!({
+                "method": "list_provider_adapter_models",
+                "params": {"base_url": "https://example.test", "adapter_ids": ["anthropic"]}
+            }))
+            .is_err()
+        );
     }
 }

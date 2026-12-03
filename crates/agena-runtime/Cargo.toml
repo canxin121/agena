@@ -34,6 +34,7 @@ agena-process = { workspace = true }
 agena-mcp-client = { workspace = true }
 agena-lsp = { workspace = true }
 agena-tool = { workspace = true }
+anyhow = { workspace = true }
 async-trait = { workspace = true }
 axum = { workspace = true }
 futures-util = { workspace = true }

@@ -1,4 +1,4 @@
-//! One bootstrap process plus independently authorized session process instances.
+//! One bootstrap process plus independently authorized scoped process instances.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -9,15 +9,17 @@ use agena_process::sandbox::SandboxPolicy;
 use async_trait::async_trait;
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
+use url::Url;
 
-use super::StdioTransport;
+use super::{StdioTransport, sandbox_scope::provider_auth_network};
 use crate::config::{ConfiguredPlugin, PluginPackage, RestartMode, RestartPolicy};
 use crate::effect_scope::PluginEffectScope;
 use crate::error::TransportError;
-use crate::host::{HostHandle, current_plugin_call_completion};
+use crate::host::{HostHandle, current_plugin_call_completion, current_provider_auth_origins};
 use crate::sdk::host_api::{
     HostPreparedProcessSandbox, HostProcessResources, current_host_callback_context,
 };
+use crate::sdk::provider_auth::{PROVIDER_AUTH_API_VERSION, PROVIDER_AUTH_SERVICE};
 use crate::sdk::rpc::method;
 use crate::sdk::{PluginError, PluginErrorKind, PluginKey, ToolInvokeInput};
 use crate::transport::initialization::PluginInitialization;
@@ -26,8 +28,14 @@ use crate::transport::{PluginTransport, ToolStreamHandle};
 const MAX_SCOPED_PROCESSES: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ProcessScope {
+    Session(String),
+    ProviderAuth(Arc<[Url]>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct ProcessKey {
-    scope: String,
+    scope: ProcessScope,
     workspace_root: String,
     cwd: PathBuf,
     policy: SandboxPolicy,
@@ -62,7 +70,7 @@ impl ProcessKey {
             None
         };
         Ok(Self {
-            scope: prepared.scope,
+            scope: ProcessScope::Session(prepared.scope),
             workspace_root: prepared.workspace_root,
             cwd: PathBuf::from(prepared.cwd),
             policy,
@@ -92,7 +100,7 @@ struct Binding {
 struct Inner {
     recipe: LaunchRecipe,
     bootstrap: Arc<StdioTransport>,
-    _bootstrap_directory: tempfile::TempDir,
+    bootstrap_directory: tempfile::TempDir,
     binding: RwLock<Option<Binding>>,
     processes: Mutex<HashMap<ProcessKey, Arc<StdioTransport>>>,
     startup: Mutex<()>,
@@ -149,7 +157,7 @@ impl ScopedStdioTransport {
             inner: Arc::new(Inner {
                 recipe,
                 bootstrap,
-                _bootstrap_directory: directory,
+                bootstrap_directory: directory,
                 binding: RwLock::new(None),
                 processes: Mutex::new(HashMap::new()),
                 startup: Mutex::new(()),
@@ -159,8 +167,11 @@ impl ScopedStdioTransport {
         })
     }
 
-    async fn process(&self) -> Result<Arc<StdioTransport>, TransportError> {
-        let work = self.inner.process_for_current_call();
+    async fn process(
+        &self,
+        provider_auth_origins: Option<Arc<[Url]>>,
+    ) -> Result<Arc<StdioTransport>, TransportError> {
+        let work = self.inner.process_for_current_call(provider_auth_origins);
         tokio::select! {
             biased;
             _ = self.inner.stop.cancelled() => Err(TransportError::Cancelled),
@@ -199,6 +210,7 @@ impl Inner {
 
     async fn process_for_current_call(
         self: &Arc<Self>,
+        provider_auth_origins: Option<Arc<[Url]>>,
     ) -> Result<Arc<StdioTransport>, TransportError> {
         let context = current_host_callback_context()
             .filter(|context| context.authority_token.is_some())
@@ -223,17 +235,22 @@ impl Inner {
             .initialization
             .clone()
             .ok_or_else(|| denied("stdio plugin has not completed bootstrap initialization"))?;
-        // The native host API validates the current callback authority and
-        // projects its effective principal, ceilings and persisted rules.
-        // No plugin RPC can supply this prepared policy.
-        let client = host
-            .scoped_host_client_for_scope(self.recipe.plugin_id.to_string(), binding.owner.clone());
-        let prepared = client
-            .prepare_process_sandbox(self.recipe.resources.clone())
-            .await
-            .map_err(TransportError::Plugin)?;
-        let key =
-            ProcessKey::from_prepared(prepared, &self.recipe.runtime_paths, completion.as_ref())?;
+        let key = if let Some(origins) = provider_auth_origins {
+            self.provider_auth_process_key(origins, context.sandbox_enabled)
+                .await?
+        } else {
+            // The native host API projects the active call's effective principal,
+            // ceilings and persisted rules into a concrete sandbox policy.
+            let client = host.scoped_host_client_for_scope(
+                self.recipe.plugin_id.to_string(),
+                binding.owner.clone(),
+            );
+            let prepared = client
+                .prepare_process_sandbox(self.recipe.resources.clone())
+                .await
+                .map_err(TransportError::Plugin)?;
+            ProcessKey::from_prepared(prepared, &self.recipe.runtime_paths, completion.as_ref())?
+        };
         if let Some(process) = self.processes.lock().await.get(&key).cloned()
             && process.is_running().await
         {
@@ -339,6 +356,31 @@ impl Inner {
             });
         }
         Ok(process)
+    }
+
+    async fn provider_auth_process_key(
+        &self,
+        origins: Arc<[Url]>,
+        sandbox_enabled: Option<bool>,
+    ) -> Result<ProcessKey, TransportError> {
+        let cwd = self.bootstrap_directory.path().to_owned();
+        let disabled = !sandbox_enabled.unwrap_or_else(agena_process::sandbox::enabled);
+        let mut policy = SandboxPolicy {
+            disabled,
+            readonly_paths: vec![cwd.clone()],
+            runtime_paths: self.recipe.runtime_paths.clone(),
+            ..Default::default()
+        };
+        if !disabled {
+            policy.network = provider_auth_network(&origins).await?;
+        }
+        Ok(ProcessKey {
+            scope: ProcessScope::ProviderAuth(origins),
+            workspace_root: cwd.to_string_lossy().into_owned(),
+            cwd,
+            policy,
+            completion: None,
+        })
     }
 
     async fn close(&self) -> Result<(), TransportError> {
@@ -459,7 +501,23 @@ impl PluginTransport for ScopedStdioTransport {
                 self.inner.ensure_bootstrap_scope().await?;
                 self.inner.bootstrap.dispatch(method, params).await
             }
-            _ => self.process().await?.dispatch(method, params).await,
+            method::SERVICE_INVOKE
+                if params.get("service").and_then(serde_json::Value::as_str)
+                    == Some(PROVIDER_AUTH_SERVICE)
+                    && params
+                        .get("api_version")
+                        .and_then(serde_json::Value::as_u64)
+                        == Some(u64::from(PROVIDER_AUTH_API_VERSION)) =>
+            {
+                let origins = current_provider_auth_origins();
+                if origins.as_ref().is_some_and(|origins| origins.is_empty()) {
+                    self.inner.ensure_bootstrap_scope().await?;
+                    self.inner.bootstrap.dispatch(method, params).await
+                } else {
+                    self.process(origins).await?.dispatch(method, params).await
+                }
+            }
+            _ => self.process(None).await?.dispatch(method, params).await,
         }
     }
 
@@ -472,7 +530,7 @@ impl PluginTransport for ScopedStdioTransport {
         &self,
         input: ToolInvokeInput,
     ) -> Result<Option<ToolStreamHandle>, TransportError> {
-        self.process().await?.invoke_stream(input).await
+        self.process(None).await?.invoke_stream(input).await
     }
 
     async fn close(&self) -> Result<(), TransportError> {

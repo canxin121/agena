@@ -17,6 +17,8 @@ use serde_json::{Value, json};
 
 use crate::{case::TestCase, http::TestHttpResponse};
 
+pub(crate) const LOCAL_MODEL_API_KEY_ENV: &str = "AGENA_TESTKIT_MODEL_API_KEY";
+
 /// The exact bytes of one production configuration source.
 #[derive(Clone, Debug, Default)]
 pub enum ConfigFile {
@@ -140,6 +142,7 @@ pub(crate) fn owned_path(root: &Path, relative: &Path) -> Result<PathBuf> {
 /// A runnable local Responses provider. This is an explicit fixture document,
 /// not a hidden override of RunOptions. Replacing the global document replaces
 /// this whole preset; use configure_global to edit it before startup.
+/// The fixture child gets its test key through `AGENA_TESTKIT_MODEL_API_KEY`.
 pub fn local_model_config(base_url: &str, model_id: &str) -> Result<Value> {
     let url = reqwest::Url::parse(base_url).context("invalid scripted model URL")?;
     ensure!(
@@ -152,16 +155,6 @@ pub fn local_model_config(base_url: &str, model_id: &str) -> Result<Value> {
             && url.password().is_none(),
         "scripted model must use an HTTP loopback URL"
     );
-    let mut models = serde_json::Map::new();
-    models.insert(
-        model_id.to_owned(),
-        json!({
-            "native_compaction": false,
-            "context_window_tokens": 131072,
-            "max_output_tokens": 8192,
-            "agena_tools": {"mode": "provider_protocol"}
-        }),
-    );
     Ok(json!({
         "providers": {
             "default_selection": {
@@ -170,23 +163,37 @@ pub fn local_model_config(base_url: &str, model_id: &str) -> Result<Value> {
                 "model": model_id
             },
             "testkit": {
-                "auth": {
-                    "mode": "api",
-                    "subtype": "custom",
-                    "base_url": base_url,
-                    "api_key": {"kind": "inline", "value": "agena-testkit"}
-                },
+                "endpoint": {"base_url": base_url},
+                "auth": local_model_auth(),
                 "adapters": {
-                    "openai_responses": {
-                        "enabled": true,
-                        "model_discovery": "configured_only",
-                        "models": models
-                    }
+                    "openai_responses": local_model_adapter(model_id)
                 }
             }
         },
         "session": {"auto_title": {"enabled": false}}
     }))
+}
+
+pub(crate) fn local_model_auth() -> Value {
+    json!({
+        "method": "core.api_key",
+        "config": {"env_var": LOCAL_MODEL_API_KEY_ENV}
+    })
+}
+
+pub(crate) fn local_model_adapter(model_id: &str) -> Value {
+    json!({
+        "enabled": true,
+        "model_discovery": "configured_only",
+        "models": {
+            (model_id): {
+                "native_compaction": false,
+                "context_window_tokens": 131072,
+                "max_output_tokens": 8192,
+                "agena_tools": {"mode": "provider_protocol"}
+            }
+        }
+    })
 }
 
 #[derive(Clone, Copy, Debug)]

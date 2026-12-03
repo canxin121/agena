@@ -32,6 +32,10 @@ impl OpenAiTransport {
         let mut fields = vec![
             ("auth_scope", self.api_key.prompt_cache_scope()),
             ("backend", self.backend_key().to_owned()),
+            (
+                "request_rules",
+                agena_provider::PromptCacheShape::json_field_value(&self.rules),
+            ),
             ("base_url", self.base_url.clone()),
             ("protocol", protocol.to_owned()),
             ("auth_header", self.auth_header.clone()),
@@ -122,6 +126,7 @@ impl OpenAiTransport {
             models.extend(parse_model_page(
                 &self.id,
                 self.models_url.as_deref(),
+                self.rules.model_list_format,
                 page,
             )?);
             if next.is_none() {
@@ -134,6 +139,16 @@ impl OpenAiTransport {
         &self,
         adapter_kind: &'static str,
     ) -> Result<Vec<Model>, ProviderError> {
+        if let Some(models) = crate::provider::authenticated::plugin_models(
+            &self.api_key,
+            adapter_kind,
+            &self.base_url,
+            &self.protocol_path,
+        )
+        .await?
+        {
+            return Ok(models);
+        }
         Ok(self
             .fetch_model_catalog(adapter_kind)
             .await?
@@ -225,7 +240,8 @@ impl ModelRuntime for OpenAiResponsesAdapter {
     }
 
     fn image_capabilities(&self, _model: &ModelId) -> Option<ProviderImageCapabilities> {
-        if matches!(self.backend, OpenAiResponsesBackend::ChatgptCodex)
+        if self.rules.supports_hosted_tools == Some(false)
+            || matches!(self.backend, OpenAiResponsesBackend::ChatgptCodex)
             || matches!(self.profile, OpenAiProfile::GithubCopilot)
         {
             return None;
@@ -460,7 +476,7 @@ impl ModelRuntime for OpenAiResponsesAdapter {
         request: CompletionRequest,
     ) -> Result<CompletionResponse, ProviderError> {
         tracing::Span::current().record("provider", tracing::field::display(self.id.as_str()));
-        if self.backend == OpenAiResponsesBackend::ChatgptCodex {
+        if self.force_stream() {
             return self.complete_by_aggregating_stream(request).await;
         }
         let adapter = self.clone();
@@ -500,10 +516,7 @@ impl ModelRuntime for OpenAiResponsesAdapter {
         request: CompletionRequest,
     ) -> Result<Option<ProviderCompactionOutput>, ProviderError> {
         let model = request.model.clone();
-        if self.backend != OpenAiResponsesBackend::Api
-            || self.profile != OpenAiProfile::Standard
-            || self.is_openai_compatible_family()
-        {
+        if !self.supports_compact() {
             return Ok(None);
         }
 
@@ -515,7 +528,7 @@ impl ModelRuntime for OpenAiResponsesAdapter {
                 model: model.to_string(),
                 instructions,
                 input,
-                prompt_cache_key: request.prompt_cache_key.clone(),
+                prompt_cache_key: adapter.responses_cache_key(&request),
             };
             // Model speed overrides are shared with ordinary generation. Keep
             // only compact-supported cache/serving options; the runtime owns
@@ -535,7 +548,7 @@ impl ModelRuntime for OpenAiResponsesAdapter {
                 })
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect();
-            let body_json = utils::prepare_request_body_sync(&body, &patch)?;
+            let body_json = adapter.prepare_body(&body, &patch)?;
             Ok((request, body_json))
         })
         .await?;
@@ -801,6 +814,11 @@ impl ModelRuntime for OpenAiChatCompletionsAdapter {
         &self,
         request: CompletionRequest,
     ) -> Result<CompletionResponse, ProviderError> {
+        if self.force_stream() {
+            let model = request.model.clone();
+            let stream = self.complete_stream_with_chat_api(request).await?;
+            return utils::aggregate_stream(&self.id, model, stream).await;
+        }
         self.complete_with_chat_api(request).await
     }
 

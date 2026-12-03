@@ -17,7 +17,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 
-use super::{API_KEY, Vendor, allow_permissions, fixture, native_fixture_address};
+use super::{API_KEY, API_KEY_ENV, Vendor, allow_permissions, fixture, native_fixture_address};
 
 const MAX_EXCHANGES: usize = 128;
 
@@ -239,13 +239,14 @@ pub(super) fn scripted(peer: &Peer) -> TestAgenaBuilder {
 pub(super) fn scripted_routes(peer: &Peer, routes: Router) -> TestAgenaBuilder {
     let peer = peer.clone();
     fixture()
+        .env(API_KEY_ENV, API_KEY)
         .builtin_plugin("agena.chatgpt", Vendor::ChatGpt.settings())
         .builtin_plugin("agena.claude", Vendor::Claude.settings())
         .builtin_plugin("agena.gemini", Vendor::Gemini.settings())
         .before_start(move |case| async move {
             let mut config: Value =
                 serde_json::from_slice(&tokio::fs::read(&case.paths().global_config).await?)?;
-            let upstream = config["providers"]["testkit"]["auth"]["base_url"]
+            let upstream = config["providers"]["testkit"]["endpoint"]["base_url"]
                 .as_str()
                 .context("scripted model endpoint")?
                 .trim_end_matches("/v1")
@@ -269,9 +270,9 @@ pub(super) fn scripted_routes(peer: &Peer, routes: Router) -> TestAgenaBuilder {
             peer.base
                 .set(server.url("").trim_end_matches('/').to_owned())
                 .map_err(|_| anyhow::anyhow!("peer started twice"))?;
-            config["providers"]["testkit"]["auth"]["base_url"] = json!(server.url("/v1"));
-            config["providers"]["testkit"]["auth"]["api_key"] =
-                json!({"kind":"inline","value":API_KEY});
+            config["providers"]["testkit"]["endpoint"]["base_url"] = json!(server.url("/v1"));
+            config["providers"]["testkit"]["auth"] =
+                json!({"method": "core.api_key", "config": {"env_var": API_KEY_ENV}});
             case.write_config(SettingsLayer::Global, config).await?;
             let cancel = case.service_cancellation_token();
             // Run after the product has stopped, including when the scenario

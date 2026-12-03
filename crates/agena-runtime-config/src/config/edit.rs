@@ -592,3 +592,65 @@ fn merge_json_object(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    struct EmptyEnvironment;
+
+    impl ConfigEnvironment for EmptyEnvironment {
+        fn var(&self, _: &str) -> Option<String> {
+            None
+        }
+
+        fn vars(&self) -> Vec<(String, String)> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn provider_edits_validate_the_auth_schema_before_persisting() {
+        let directory = tempfile::tempdir().unwrap();
+        let global = directory.path().join("agena.json");
+        let save = |path: &str, value| {
+            set_layered_file_setting_with_env(
+                &global,
+                PathBuf::new(),
+                ConfigSettingsLayer::Global,
+                ConfigSettingsSetInput {
+                    path: path.into(),
+                    value,
+                    options: Default::default(),
+                },
+                &EmptyEnvironment,
+            )
+        };
+        let provider = json!({
+            "endpoint": {"base_url": "https://relay.example.test"},
+            "auth": {"method": "acme.corp_sso", "credential_id": "cred_relay"},
+            "adapters": {"openai_responses": {"enabled": true}}
+        });
+        let response = save("providers.relay", provider.clone()).unwrap();
+        assert!(response.changed && response.validated);
+        assert_eq!(response.current, provider);
+        let saved = fs::read(&global).unwrap();
+
+        for key in ["mode", "subtype", "issuer", "access", "api_key", "base_url"] {
+            let error =
+                save(&format!("providers.relay.auth.{key}"), json!("unexpected")).unwrap_err();
+            let ConfigError::ParseFile { path, source } = error else {
+                panic!("expected the parser to reject {key}, got {error}");
+            };
+            assert_eq!(path, global);
+            assert!(
+                source
+                    .to_string()
+                    .contains(&format!("unknown field `{key}`")),
+                "{source}"
+            );
+            assert_eq!(fs::read(&global).unwrap(), saved);
+        }
+    }
+}

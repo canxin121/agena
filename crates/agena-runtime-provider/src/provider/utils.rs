@@ -6,8 +6,12 @@ use futures_core::Stream;
 use futures_util::StreamExt as _;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use sha2::{Digest as _, Sha256};
 
 use crate::ProviderError;
+use crate::provider::credential::{
+    MAX_CREDENTIAL_ATTEMPTS, ResolvedAuthMaterial, SignatureObservation,
+};
 use crate::provider::{CompletionResponse, ManagedCredential, should_retry_credential};
 use agena_domain::{ModelId, text::truncate_scalars_prefix};
 use agena_provider::CompletionStreamEvent;
@@ -97,7 +101,6 @@ fn pretty_adapter_log_json(value: &serde_json::Value, context: &str) -> String {
 tokio::task_local! {
     static REQUEST_CANCELLATION: Option<tokio_util::sync::CancellationToken>;
     static REQUEST_HEADER_HOOK: Arc<dyn ProviderRequestHeaderHook>;
-    static REQUEST_CREDENTIAL: String;
     static PROTECTED_HEADER_NAMES: Vec<String>;
 }
 
@@ -175,7 +178,7 @@ pub async fn resolved_request_headers_with_protected_async(
     let mut credentials = BTreeMap::new();
     let mut visible = BTreeMap::new();
     for (name, value) in headers {
-        if is_protected_credential_header(&name, protected) || matches_request_credential(&value) {
+        if is_protected_credential_header(&name, protected) {
             credentials.insert(name, value);
         } else {
             visible.insert(name, value);
@@ -210,36 +213,76 @@ pub async fn send_request_builder_with_protected(
     builder: reqwest::RequestBuilder,
     protected: &[&str],
 ) -> Result<reqwest::Response, ProviderError> {
-    if REQUEST_HEADER_HOOK.try_with(|_| ()).is_err() {
-        return Ok(builder.send().await?);
-    }
     let (client, request) = builder.build_split();
     let mut request = request?;
-    let headers = request
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            Ok((
-                name.as_str().to_owned(),
-                value
-                    .to_str()
-                    .map_err(|error| ProviderError::Config(error.to_string()))?
-                    .to_owned(),
-            ))
-        })
-        .collect::<Result<BTreeMap<_, _>, ProviderError>>()?;
-    let headers =
-        resolved_request_headers_with_protected_async(provider_id, headers, protected).await?;
-    request.headers_mut().clear();
-    for (name, value) in headers {
-        request.headers_mut().insert(
-            reqwest::header::HeaderName::from_bytes(name.as_bytes())
-                .map_err(|error| ProviderError::Config(error.to_string()))?,
-            reqwest::header::HeaderValue::from_str(&value)
-                .map_err(|error| ProviderError::Config(error.to_string()))?,
-        );
-    }
+    apply_request_header_policy(provider_id, &mut request, protected).await?;
     Ok(client.execute(request).await?)
+}
+
+async fn apply_request_header_policy(
+    provider_id: &str,
+    request: &mut reqwest::Request,
+    protected: &[&str],
+) -> Result<(), ProviderError> {
+    if REQUEST_HEADER_HOOK.try_with(|_| ()).is_err() {
+        return Ok(());
+    }
+    let (mut visible, mut preserved) = (
+        reqwest::header::HeaderMap::new(),
+        reqwest::header::HeaderMap::new(),
+    );
+    for (name, value) in request.headers() {
+        let target = if is_protected_credential_header(name.as_str(), protected) {
+            &mut preserved
+        } else {
+            &mut visible
+        };
+        target.append(name, value.clone());
+    }
+    let headers = resolved_request_headers_with_protected_async(
+        provider_id,
+        text_headers(&visible)?,
+        protected,
+    )
+    .await?;
+    for (name, value) in headers {
+        set_request_header(&mut preserved, &name, &value, false)?;
+    }
+    *request.headers_mut() = preserved;
+    Ok(())
+}
+
+fn text_headers(
+    headers: &reqwest::header::HeaderMap,
+) -> Result<BTreeMap<String, String>, ProviderError> {
+    let mut text = BTreeMap::<String, String>::new();
+    for (name, value) in headers {
+        let value = value
+            .to_str()
+            .map_err(|error| ProviderError::Config(error.to_string()))?;
+        text.entry(name.as_str().to_owned())
+            .and_modify(|combined| {
+                combined.push(',');
+                combined.push_str(value);
+            })
+            .or_insert_with(|| value.to_owned());
+    }
+    Ok(text)
+}
+
+fn set_request_header(
+    headers: &mut reqwest::header::HeaderMap,
+    name: &str,
+    value: &str,
+    sensitive: bool,
+) -> Result<(), ProviderError> {
+    let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+        .map_err(|error| ProviderError::Config(error.to_string()))?;
+    let mut value = reqwest::header::HeaderValue::from_str(value)
+        .map_err(|error| ProviderError::Config(error.to_string()))?;
+    value.set_sensitive(sensitive);
+    headers.insert(name, value);
+    Ok(())
 }
 
 pub fn apply_resolved_request_headers(
@@ -955,9 +998,7 @@ where
     let mut map = serde_json::Map::new();
     for (key, value) in headers {
         let key = key.as_ref().to_owned();
-        let value = if is_protected_credential_header(&key, protected)
-            || matches_request_credential(value.as_ref())
-        {
+        let value = if is_protected_credential_header(&key, protected) {
             redacted_marker(value.as_ref().len())
         } else {
             truncate_for_log(value.as_ref())
@@ -1081,62 +1122,194 @@ pub fn is_protected_credential_header(name: &str, protected: &[&str]) -> bool {
             .unwrap_or(false)
 }
 
-fn matches_request_credential(value: &str) -> bool {
-    REQUEST_CREDENTIAL
-        .try_with(|credential| {
-            value == credential
-                || value
-                    .split_once(char::is_whitespace)
-                    .is_some_and(|(_, suffix)| suffix.trim_start() == credential)
-        })
-        .unwrap_or(false)
-}
-
 pub async fn send_with_credential_refresh<F>(
     provider_id: &str,
-    api_key: &ManagedCredential,
+    credential: &ManagedCredential,
     build: F,
 ) -> Result<reqwest::Response, ProviderError>
 where
-    F: FnMut(&str) -> reqwest::RequestBuilder,
+    F: FnMut(Option<&str>) -> Result<reqwest::RequestBuilder, ProviderError>,
 {
-    send_with_credential_refresh_protected(provider_id, api_key, &[], build).await
+    send_with_auth_replay(provider_id, credential, &[], build).await
 }
 
-/// Resolve once and retry a 401 only when the rejected secret has changed.
 pub async fn send_with_credential_refresh_protected<F>(
     provider_id: &str,
-    api_key: &ManagedCredential,
+    credential: &ManagedCredential,
+    protected: &[&str],
+    build: F,
+) -> Result<reqwest::Response, ProviderError>
+where
+    F: FnMut(Option<&str>) -> Result<reqwest::RequestBuilder, ProviderError>,
+{
+    send_with_auth_replay(provider_id, credential, protected, build).await
+}
+
+/// Build an unsigned request from the method's validated endpoint override, if
+/// supplied. The sender applies resolved auth, runs the chat header policy, and
+/// signs the final headers, URL and body digest. Only changed auth can replay a 401.
+pub async fn send_with_auth_replay<F>(
+    provider_id: &str,
+    credential: &ManagedCredential,
     protected: &[&str],
     mut build: F,
 ) -> Result<reqwest::Response, ProviderError>
 where
-    F: FnMut(&str) -> reqwest::RequestBuilder,
+    F: FnMut(Option<&str>) -> Result<reqwest::RequestBuilder, ProviderError>,
 {
-    PROTECTED_HEADER_NAMES
-        .scope(
-            protected.iter().map(|header| header.to_string()).collect(),
-            async {
-                let credential = api_key.resolve_snapshot().await?;
-                let send = |build: &mut F, key: &str| {
-                    let key = key.to_owned();
-                    let builder = REQUEST_CREDENTIAL.sync_scope(key.clone(), || build(&key));
-                    REQUEST_CREDENTIAL.scope(
-                        key,
-                        send_request_builder_with_protected(provider_id, builder, protected),
-                    )
-                };
-                let response = send(&mut build, &credential.secret).await?;
-                if should_retry_credential(response.status())
-                    && let Some(next_key) = api_key.refresh_rejected_snapshot(&credential).await?
-                {
-                    drop(response);
-                    return send(&mut build, &next_key).await;
+    let auth = credential.resolve_for_request().await?;
+    let initial =
+        prepare_authenticated_request(provider_id, credential, auth, protected, &mut build, None)
+            .await?;
+    let response = initial.client.execute(initial.request).await?;
+    if !should_retry_credential(response.status()) || !credential.descriptor().supports_refresh {
+        return Ok(response);
+    }
+
+    let signature = initial.signature.as_ref();
+    let next = credential.refresh_rejected_auth(&initial.auth).await?;
+    let changed = auth_changed(&initial.auth, &next, signature.is_some());
+    if !changed && signature.is_none() {
+        return Ok(response);
+    }
+    let rejected_signature = if changed { None } else { signature };
+    let replay = prepare_authenticated_request(
+        provider_id,
+        credential,
+        next,
+        protected,
+        &mut build,
+        rejected_signature,
+    )
+    .await?;
+    let signed_with_new_credential =
+        signature
+            .zip(replay.signature.as_ref())
+            .is_some_and(|(old, new)| {
+                old.credential_version != new.credential_version
+                    || old.principal_fingerprint != new.principal_fingerprint
+            });
+    if auth_changed(&initial.auth, &replay.auth, signature.is_some()) || signed_with_new_credential
+    {
+        drop(response);
+        return Ok(replay.client.execute(replay.request).await?);
+    }
+    Ok(response)
+}
+
+fn auth_changed(old: &ResolvedAuthMaterial, new: &ResolvedAuthMaterial, signing: bool) -> bool {
+    old.differs_on_wire(new)
+        || old.credential_version != new.credential_version
+        || (signing
+            && new.credential_version.is_none()
+            && (old.principal_fingerprint != new.principal_fingerprint
+                || old.expires_at_ms != new.expires_at_ms))
+}
+
+struct AuthenticatedRequest {
+    client: reqwest::Client,
+    request: reqwest::Request,
+    auth: Arc<ResolvedAuthMaterial>,
+    signature: Option<SignatureObservation>,
+}
+
+async fn prepare_authenticated_request(
+    provider_id: &str,
+    credential: &ManagedCredential,
+    mut auth: Arc<ResolvedAuthMaterial>,
+    protected: &[&str],
+    build: &mut impl FnMut(Option<&str>) -> Result<reqwest::RequestBuilder, ProviderError>,
+    mut rejected_signature: Option<&SignatureObservation>,
+) -> Result<AuthenticatedRequest, ProviderError> {
+    for _ in 0..MAX_CREDENTIAL_ATTEMPTS {
+        let protected_names = protected
+            .iter()
+            .map(|name| (*name).to_owned())
+            .chain(auth.headers.keys().cloned())
+            .collect();
+        let (client, request, signature) = PROTECTED_HEADER_NAMES
+            .scope(protected_names, async {
+                let (client, request) = build(auth.endpoint_override.as_deref())?.build_split();
+                let mut request = request?;
+                for (name, value) in &auth.headers {
+                    set_request_header(request.headers_mut(), name, value, true)?;
                 }
-                Ok(response)
-            },
-        )
-        .await
+                apply_auth_query_params(request.url_mut(), &auth.query_params);
+                apply_request_header_policy(provider_id, &mut request, protected).await?;
+
+                let signature = if credential.supports_request_signing() {
+                    request.url_mut().set_fragment(None);
+                    let body = match request.body() {
+                        Some(body) => body.as_bytes().ok_or_else(|| {
+                            ProviderError::Config(
+                                "request signing requires a buffered HTTP body".into(),
+                            )
+                        })?,
+                        None => &[],
+                    };
+                    let digest = hex::encode(Sha256::digest(body));
+                    let (signed, observation) = credential
+                        .sign_for_request(
+                            request.method().as_str(),
+                            request.url().as_str(),
+                            text_headers(request.headers())?,
+                            &digest,
+                            rejected_signature.is_some(),
+                            rejected_signature,
+                        )
+                        .await?;
+                    for name in signed.remove_headers {
+                        let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+                            .map_err(|error| ProviderError::Config(error.to_string()))?;
+                        request.headers_mut().remove(name);
+                    }
+                    for (name, value) in signed.set_headers {
+                        set_request_header(request.headers_mut(), &name, &value, true)?;
+                    }
+                    Some(observation)
+                } else {
+                    None
+                };
+                Ok::<_, ProviderError>((client, request, signature))
+            })
+            .await?;
+        if signature
+            .as_ref()
+            .is_none_or(|signed| signed.credential_version == auth.credential_version)
+        {
+            return Ok(AuthenticatedRequest {
+                client,
+                request,
+                auth,
+                signature,
+            });
+        }
+        // A signer can rotate the vault credential. Rebuild against the new
+        // endpoint, headers and query before signing and sending the request.
+        auth = credential.resolve_for_request().await?;
+        rejected_signature = None;
+    }
+    Err(ProviderError::Provider(
+        "credential changed repeatedly while signing the HTTP request".into(),
+    ))
+}
+
+fn apply_auth_query_params(url: &mut url::Url, params: &BTreeMap<String, String>) {
+    if params.is_empty() {
+        return;
+    }
+    if url
+        .query_pairs()
+        .any(|(key, _)| params.contains_key(key.as_ref()))
+    {
+        let retained = url
+            .query_pairs()
+            .filter(|(key, _)| !params.contains_key(key.as_ref()))
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect::<Vec<_>>();
+        url.query_pairs_mut().clear().extend_pairs(retained);
+    }
+    url.query_pairs_mut().extend_pairs(params);
 }
 
 // ─── Stream aggregation ───────────────────────────────────────────────────────

@@ -1,3 +1,6 @@
+use agena_api::management::provider::{
+    ProviderStudioSaveValidationResponse, ProviderStudioValidationProblem,
+};
 use agena_failure::{
     Failure, FailureCategory, FailureCode, FailureImpact, FailureResponsibility, RecoveryDirective,
     RetryDirective, UserPresentation,
@@ -9,12 +12,14 @@ use agena_failure::{
 pub struct ApplicationError {
     pub failure: Box<Failure>,
     diagnostic: Option<String>,
+    provider_studio_validation: Option<Box<ProviderStudioValidationProblem>>,
 }
 
 impl ApplicationError {
     pub fn from_failure(failure: Failure) -> Self {
         Self {
             failure: Box::new(failure),
+            provider_studio_validation: None,
             diagnostic: None,
         }
     }
@@ -25,6 +30,7 @@ impl ApplicationError {
     ) -> Self {
         Self {
             failure: Box::new(failure),
+            provider_studio_validation: None,
             diagnostic: Some(diagnostic.to_string()),
         }
     }
@@ -152,6 +158,7 @@ impl ApplicationError {
                     ),
                 ),
             )),
+            provider_studio_validation: None,
             diagnostic: Some(format!(
                 "confirmed session command {outcome:?}; follow-up projection failed: {}: {}",
                 cause.failure.code.as_str(),
@@ -176,6 +183,7 @@ impl ApplicationError {
                 // "Something went wrong." so the user sees a real message.
                 UserPresentation::validated_with_context("internal-unexpected", &diagnostic),
             )),
+            provider_studio_validation: None,
             diagnostic: Some(diagnostic),
         }
     }
@@ -213,6 +221,26 @@ impl ApplicationError {
         }
     }
 
+    pub(crate) fn from_provider_studio_validation(
+        problem: ProviderStudioValidationProblem,
+    ) -> Self {
+        let mut error = Self::bad_request("The provider draft is invalid.");
+        error.provider_studio_validation = Some(Box::new(problem));
+        error
+    }
+
+    /// Field-level response for Provider Studio failures from direct calls or operation dispatch.
+    pub fn provider_studio_validation_response(
+        &self,
+    ) -> Option<ProviderStudioSaveValidationResponse> {
+        self.provider_studio_validation
+            .as_deref()
+            .map(|validation| ProviderStudioSaveValidationResponse {
+                problem: self.failure.as_ref().into(),
+                validation: validation.clone(),
+            })
+    }
+
     pub fn diagnostic_message(&self) -> Option<&str> {
         self.diagnostic.as_deref()
     }
@@ -238,6 +266,7 @@ impl ApplicationError {
                 FailureImpact::RequestRejected,
                 UserPresentation::new(code, message),
             )),
+            provider_studio_validation: None,
             diagnostic: None,
         }
     }
@@ -274,6 +303,7 @@ impl ApplicationError {
                 FailureImpact::RequestRejected,
                 UserPresentation::new(code, fallback),
             )),
+            provider_studio_validation: None,
             diagnostic: Some(diagnostic.to_string()),
         }
     }

@@ -54,9 +54,27 @@ pub trait SecretStore: Send + Sync {
     /// removal are one atomic operation; a missing or replaced value is kept.
     fn delete_secret_if_matches(&self, key: &str, expected: &str)
     -> Result<bool, SecretStoreError>;
+    /// Atomically write a new value when the current value matches `expected`.
+    /// `None` matches a missing key. Returns whether the new value was written.
+    fn compare_and_swap_secret(
+        &self,
+        _key: &str,
+        _expected: Option<&str>,
+        _new_value: &str,
+    ) -> Result<bool, SecretStoreError> {
+        Err(SecretStoreError::Other(
+            "atomic compare-and-swap is unsupported by this store".to_owned(),
+        ))
+    }
     fn list_secret_keys(&self) -> Result<Vec<String>, SecretStoreError> {
         Err(SecretStoreError::Other(
             "listing is unsupported by this store".to_owned(),
+        ))
+    }
+    /// Return a snapshot of all key-value pairs in the store's namespace.
+    fn list_secrets(&self) -> Result<BTreeMap<String, String>, SecretStoreError> {
+        Err(SecretStoreError::Other(
+            "listing secrets is unsupported by this store".to_owned(),
         ))
     }
     /// Atomically initialize a persistent identity and return the winning value.
@@ -274,8 +292,28 @@ impl SecretStore for FileSecretStore {
         })
     }
 
+    fn compare_and_swap_secret(
+        &self,
+        key: &str,
+        expected: Option<&str>,
+        new_value: &str,
+    ) -> Result<bool, SecretStoreError> {
+        self.locked(|store, values| {
+            if values.get(key).map(String::as_str) != expected {
+                return Ok(false);
+            }
+            values.insert(key.to_owned(), new_value.to_owned());
+            store.write(values)?;
+            Ok(true)
+        })
+    }
+
     fn list_secret_keys(&self) -> Result<Vec<String>, SecretStoreError> {
         self.locked(|_, values| Ok(values.keys().cloned().collect()))
+    }
+
+    fn list_secrets(&self) -> Result<BTreeMap<String, String>, SecretStoreError> {
+        self.locked(|_, values| Ok(values.clone()))
     }
 
     fn get_or_insert_secret(&self, key: &str, candidate: &str) -> Result<String, SecretStoreError> {
@@ -420,5 +458,115 @@ mod tests {
             .map(|handle| usize::from(handle.join().unwrap()))
             .sum::<usize>();
         assert_eq!(deleted, 1);
+    }
+
+    #[test]
+    fn compare_and_swap_with_none_inserts_only_when_absent() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = FileSecretStore::at(directory.path(), "insert");
+
+        assert!(
+            store
+                .compare_and_swap_secret("oauth", None, "initial")
+                .unwrap()
+        );
+        assert_eq!(
+            store.get_secret("oauth").unwrap().as_deref(),
+            Some("initial")
+        );
+        let encrypted = fs::read(store.path()).unwrap();
+
+        assert!(
+            !store
+                .compare_and_swap_secret("oauth", None, "replacement")
+                .unwrap()
+        );
+        assert_eq!(
+            store.get_secret("oauth").unwrap().as_deref(),
+            Some("initial")
+        );
+        assert_eq!(fs::read(store.path()).unwrap(), encrypted);
+    }
+
+    #[test]
+    fn compare_and_swap_with_some_updates_only_when_matching() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = FileSecretStore::at(directory.path(), "refresh");
+
+        assert!(
+            !store
+                .compare_and_swap_secret("oauth", Some("initial"), "refreshed")
+                .unwrap()
+        );
+        assert!(store.get_secret("oauth").unwrap().is_none());
+
+        store.set_secret("oauth", "initial").unwrap();
+        assert!(
+            store
+                .compare_and_swap_secret("oauth", Some("initial"), "refreshed")
+                .unwrap()
+        );
+        assert_eq!(
+            store.get_secret("oauth").unwrap().as_deref(),
+            Some("refreshed")
+        );
+        let encrypted = fs::read(store.path()).unwrap();
+
+        assert!(
+            !store
+                .compare_and_swap_secret("oauth", Some("initial"), "stale-refresh")
+                .unwrap()
+        );
+        assert_eq!(
+            store.get_secret("oauth").unwrap().as_deref(),
+            Some("refreshed")
+        );
+        assert_eq!(fs::read(store.path()).unwrap(), encrypted);
+    }
+
+    #[test]
+    fn independent_handles_can_swap_the_same_value_only_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = FileSecretStore::at(directory.path(), "racing-refresh");
+        store.set_secret("oauth", "initial").unwrap();
+
+        // Both handles expect the same value. Exactly one may write its replacement.
+        let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let handles = ["first-refresh", "second-refresh"].map(|candidate| {
+            let store = store.clone();
+            let start = start.clone();
+            std::thread::spawn(move || {
+                start.wait();
+                store
+                    .compare_and_swap_secret("oauth", Some("initial"), candidate)
+                    .unwrap()
+                    .then_some(candidate)
+            })
+        });
+        let [first, second] = handles.map(|handle| handle.join().unwrap());
+        assert_ne!(first.is_some(), second.is_some());
+        assert_eq!(
+            store.get_secret("oauth").unwrap().as_deref(),
+            first.or(second)
+        );
+    }
+
+    #[test]
+    fn list_secrets_returns_all_pairs_in_the_namespace() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = FileSecretStore::at(directory.path(), "listed");
+        let other = FileSecretStore::at(directory.path(), "other");
+        other.set_secret("oauth", "other-token").unwrap();
+        assert!(store.list_secrets().unwrap().is_empty());
+
+        store.set_secret("refresh", "refresh-token").unwrap();
+        store.set_secret("access", "access-token").unwrap();
+        assert_eq!(
+            store.list_secrets().unwrap(),
+            BTreeMap::from([
+                ("access".to_owned(), "access-token".to_owned()),
+                ("refresh".to_owned(), "refresh-token".to_owned()),
+            ]),
+        );
     }
 }

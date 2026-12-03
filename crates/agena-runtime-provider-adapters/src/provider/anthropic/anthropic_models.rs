@@ -1,6 +1,6 @@
 use agena_domain::{CapabilitySupport, Model, ModelCapabilities, ModelTokenLimits, ProviderId};
 use agena_provider::{
-    CapabilityFamily, CopilotModelExtension, ProviderErrorKind, anthropic_model_rejects_sampling,
+    CopilotModelExtension, ModelListFormat, ProviderErrorKind, anthropic_model_rejects_sampling,
     default_capability_registry, normalize_anthropic_model_id,
 };
 use serde::Deserialize;
@@ -14,7 +14,7 @@ use crate::provider::model_pagination::ModelPagination;
 
 #[derive(Deserialize)]
 struct ModelInfo {
-    #[serde(default, alias = "model")]
+    #[serde(default, alias = "model", alias = "slug")]
     id: String,
     display_name: Option<String>,
     name: Option<String>,
@@ -84,30 +84,78 @@ impl ReportedCapabilities {
 
 impl AnthropicAdapter {
     pub(super) async fn discover_models(&self) -> Result<Vec<Model>, ProviderError> {
-        let mut endpoint = self.models_endpoint()?;
-        let mut pagination = ModelPagination::with_cursor_param(&endpoint, "after_id")?;
+        if let Some(models) = crate::provider::authenticated::plugin_models(
+            &self.api_key,
+            ADAPTER_KIND,
+            &self.base_url,
+            &self.protocol_path,
+        )
+        .await?
+        {
+            *self
+                .discovered_capabilities
+                .write()
+                .unwrap_or_else(|error| error.into_inner()) = models
+                .iter()
+                .map(|model| (model.id.clone(), model.capabilities.clone()))
+                .collect();
+            return Ok(models);
+        }
+        let mut next: Option<String> = None;
+        let mut pagination = None;
         let mut models = Vec::new();
         let mut reported = HashMap::new();
         loop {
+            let mut sent_endpoint = String::new();
             let response = self
                 .send_authenticated(
                     "list_models",
                     reqwest::Method::GET,
-                    &endpoint,
-                    self.uses_credential_endpoint(self.models_url.as_deref()),
                     &self.extra_headers,
                     None,
+                    |endpoint_override| {
+                        sent_endpoint = super::super::model_pagination::continuation(
+                            self.models_endpoint(endpoint_override)?,
+                            next.as_deref(),
+                        )?;
+                        Ok(sent_endpoint.clone())
+                    },
                 )
                 .await?;
+            let pagination = match &mut pagination {
+                Some(pagination) => pagination,
+                entry => entry.insert(ModelPagination::with_cursor_param(
+                    &sent_endpoint,
+                    "after_id",
+                )?),
+            };
             let mut page: Value =
                 utils::parse_json_response_logged(&self.id, ADAPTER_KIND, "list_models", response)
                     .await?;
-            let next = pagination.next_page(&mut page)?;
-            let items = page
-                .as_array()
-                .or_else(|| page.get("data")?.as_array())
-                .or_else(|| page.get("models")?.as_array())
-                .ok_or_else(|| discovery_error(&self.id))?;
+            next = pagination.next_page(&mut page)?;
+            let items: Vec<&Value> = match self.rules.model_list_format {
+                Some(ModelListFormat::ClineRecommended) => ["recommended", "free", "clinePass"]
+                    .into_iter()
+                    .filter_map(|key| page.get(key).and_then(Value::as_array))
+                    .flatten()
+                    .collect(),
+                format => {
+                    let models = match format {
+                        Some(ModelListFormat::CodexModels) => {
+                            page.get("models").and_then(Value::as_array)
+                        }
+                        Some(_) => page.as_array().or_else(|| page.get("data")?.as_array()),
+                        None => page
+                            .as_array()
+                            .or_else(|| page.get("data")?.as_array())
+                            .or_else(|| page.get("models")?.as_array()),
+                    };
+                    models
+                        .ok_or_else(|| discovery_error(&self.id))?
+                        .iter()
+                        .collect()
+                }
+            };
 
             for item in items {
                 let wire = ModelInfo::deserialize(item).map_err(|_| discovery_error(&self.id))?;
@@ -121,7 +169,13 @@ impl AnthropicAdapter {
                 };
                 let mut capabilities = wire.capabilities.unwrap_or_default().into_capabilities();
                 let mut metadata = Default::default();
-                if self.profile == AnthropicProfile::GithubCopilot {
+                if self
+                    .rules
+                    .model_list_format
+                    .map_or(self.profile == AnthropicProfile::GithubCopilot, |format| {
+                        format == ModelListFormat::CopilotFiltered
+                    })
+                {
                     let copilot = CopilotModelExtension::deserialize(item)
                         .map_err(|_| discovery_error(&self.id))?;
                     if !copilot.visible() || !copilot.uses_messages_endpoint() {
@@ -159,8 +213,9 @@ impl AnthropicAdapter {
                     speed_modes: BTreeMap::new(),
                 });
             }
-            let Some(next) = next else { break };
-            endpoint = next;
+            if next.is_none() {
+                break;
+            }
         }
 
         *self
@@ -184,7 +239,7 @@ impl AnthropicAdapter {
 
     fn inferred_capabilities(&self, model: &ModelId) -> ModelCapabilities {
         let mut capabilities = default_capability_registry()
-            .capabilities_for_family(CapabilityFamily::Anthropic, model.as_ref());
+            .capabilities_for_family(self.capability_family, model.as_ref());
         if self.profile == AnthropicProfile::Standard && supports_native_schema(model.as_ref()) {
             capabilities.structured_output = CapabilitySupport::Supported;
         }

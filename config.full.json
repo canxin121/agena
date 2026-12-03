@@ -317,13 +317,13 @@
   },
   "providers": {
     "openai": {
+      "endpoint": {
+        "base_url": "https://api.openai.com"
+      },
       "auth": {
-        "mode": "api",
-        "subtype": "custom",
-        "base_url": "https://api.openai.com",
-        "api_key": {
-          "kind": "env",
-          "value": "OPENAI_API_KEY"
+        "method": "core.api_key",
+        "config": {
+          "env_var": "OPENAI_API_KEY"
         }
       },
       "network": {
@@ -362,13 +362,13 @@
       }
     },
     "anthropic": {
+      "endpoint": {
+        "base_url": "https://api.anthropic.com"
+      },
       "auth": {
-        "mode": "api",
-        "subtype": "custom",
-        "base_url": "https://api.anthropic.com",
-        "api_key": {
-          "kind": "env",
-          "value": "ANTHROPIC_API_KEY"
+        "method": "core.api_key",
+        "config": {
+          "env_var": "ANTHROPIC_API_KEY"
         }
       },
       "adapters": {
@@ -387,16 +387,8 @@
     },
     "openai_chatgpt": {
       "auth": {
-        "mode": "credential",
-        "issuer": "openai_chatgpt",
-        "credential": {
-          "type": "oauth",
-          "issuer": "openai_chatgpt",
-          "refresh": "openai-refresh-token",
-          "access": "openai-access-token",
-          "expires_at_ms": 4102444800000,
-          "account_id": "acct-example"
-        }
+        "method": "builtin.openai_chatgpt",
+        "credential_id": "cred_example_chatgpt"
       },
       "adapters": {
         "openai_responses": {
@@ -407,15 +399,8 @@
     },
     "github-copilot": {
       "auth": {
-        "mode": "credential",
-        "issuer": "github_copilot",
-        "credential": {
-          "type": "oauth",
-          "issuer": "github_copilot",
-          "refresh": "copilot-refresh-token",
-          "access": "copilot-access-token",
-          "expires_at_ms": 4102444800000
-        }
+        "method": "builtin.github_copilot",
+        "credential_id": "cred_example_copilot"
       },
       "adapters": {
         "openai_chat_completions": {
@@ -433,24 +418,19 @@
       }
     },
     "ollama": {
+      "endpoint": {
+        "base_url": "http://localhost:11434"
+      },
       "adapters": {
         "ollama": {
-          "enabled": true,
-          "base_url": "http://localhost:11434"
+          "enabled": true
         }
       }
     },
     "gitlab": {
       "auth": {
-        "mode": "credential",
-        "issuer": "gitlab",
-        "credential": {
-          "type": "oauth",
-          "issuer": "gitlab",
-          "refresh": "gitlab-refresh-token",
-          "access": "gitlab-access-token",
-          "expires_at_ms": 4102444800000
-        }
+        "method": "builtin.gitlab_duo",
+        "credential_id": "cred_example_gitlab"
       },
       "adapters": {
         "gitlab": {
@@ -461,18 +441,18 @@
       }
     },
     "shared-gateway": {
-      "auth": {
-        "mode": "api",
-        "subtype": "custom",
+      "endpoint": {
         "base_url": "https://api.cxits.cn/",
-        "api_key": {
-          "kind": "env",
-          "value": "CX_API_KEY"
-        },
         "protocol_paths": {
           "openai": "/v1",
           "anthropic": "/v1",
           "gemini": "/v1beta"
+        }
+      },
+      "auth": {
+        "method": "core.api_key",
+        "config": {
+          "env_var": "CX_API_KEY"
         }
       },
       "adapters": {
@@ -497,12 +477,16 @@
       }
     },
     "cline_api": {
+      "endpoint": {
+        "base_url": "https://api.cline.bot",
+        "protocol_paths": {
+          "openai": "/api/v1"
+        }
+      },
       "auth": {
-        "mode": "api",
-        "subtype": "cline_api",
-        "api_key": {
-          "kind": "env",
-          "value": "CLINE_API_KEY"
+        "method": "builtin.cline",
+        "config": {
+          "env_var": "CLINE_API_KEY"
         }
       },
       "adapters": {
@@ -516,16 +500,16 @@
       }
     },
     "google-vertex": {
-      "auth": {
-        "mode": "api",
-        "subtype": "custom",
+      "endpoint": {
         "base_url": "https://us-central1-aiplatform.googleapis.com",
-        "api_key": {
-          "kind": "env",
-          "value": "GOOGLE_VERTEX_ACCESS_TOKEN"
-        },
         "protocol_paths": {
           "openai": "/v1/projects/PROJECT/locations/us-central1/endpoints/openapi"
+        }
+      },
+      "auth": {
+        "method": "core.api_key",
+        "config": {
+          "env_var": "GOOGLE_VERTEX_ACCESS_TOKEN"
         }
       },
       "adapters": {
@@ -536,13 +520,13 @@
       }
     },
     "google-ai": {
+      "endpoint": {
+        "base_url": "https://generativelanguage.googleapis.com"
+      },
       "auth": {
-        "mode": "api",
-        "subtype": "custom",
-        "base_url": "https://generativelanguage.googleapis.com",
-        "api_key": {
-          "kind": "env",
-          "value": "GOOGLE_API_KEY"
+        "method": "core.api_key",
+        "config": {
+          "env_var": "GOOGLE_API_KEY"
         }
       },
       "adapters": {

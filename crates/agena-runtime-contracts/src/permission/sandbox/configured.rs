@@ -288,8 +288,12 @@ mod tests {
     }
 
     fn root() -> PathBuf {
+        // These projections use synthetic paths. Keep them outside any
+        // Git checkout containing the test runner's temporary directory.
+        let temp = std::env::temp_dir();
+        let volume = temp.ancestors().last().unwrap();
         PathBuf::from(normalize_path_string(
-            &std::env::temp_dir().join("agena-configured-sandbox-policy"),
+            &volume.join("agena-configured-sandbox-policy"),
         ))
     }
 

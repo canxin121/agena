@@ -1,10 +1,122 @@
 //! Bind callbacks to the process and live requests that received their authority.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, RwLock};
 
+use agena_domain::{
+    NetworkEgressConfig, NetworkPeerConfig, NetworkPermissionConfig, NetworkPortConfig,
+    NetworkProtocol, NetworkRuleConfig,
+};
+use agena_process::sandbox::SandboxNetwork;
+use url::{Host, Url};
+
+use crate::error::TransportError;
 use crate::sdk::host_api::HostCallbackContext;
 use crate::sdk::{PluginError, PluginErrorKind};
+
+/// Compile a host-approved origin list to the native sandbox's exact TCP endpoints.
+pub(super) async fn provider_auth_network(
+    origins: &[Url],
+) -> Result<SandboxNetwork, TransportError> {
+    let mut endpoints = BTreeSet::new();
+    let mut needs_dns = false;
+    for origin in origins {
+        let port = origin
+            .port_or_known_default()
+            .expect("approved origin has a port");
+        let addresses = match origin.host().expect("approved origin has a host") {
+            Host::Ipv4(address) => vec![address.into()],
+            Host::Ipv6(address) => vec![IpAddr::V6(address).to_canonical()],
+            Host::Domain(host) => {
+                needs_dns |= host.trim_end_matches('.') != "localhost";
+                agena_process::pinned_dns::resolve_async(host, port)
+                    .await?
+                    .iter()
+                    .map(|address| address.ip().to_canonical())
+                    .filter(|address| origin.scheme() == "https" || address.is_loopback())
+                    .collect()
+            }
+        };
+        if addresses.is_empty() {
+            return Err(
+                denied("approved provider-auth origin resolved to no usable addresses").into(),
+            );
+        }
+        endpoints.extend(addresses.into_iter().map(|address| (address, port)));
+    }
+
+    let mut allow = endpoints
+        .into_iter()
+        .map(|(address, port)| endpoint_rule(address, port, &[NetworkProtocol::Tcp]))
+        .collect::<Vec<_>>();
+    if needs_dns {
+        let resolvers = super::SANDBOX_WORKERS
+            .run(resolver_addresses)
+            .await
+            .map_err(|error| {
+                TransportError::Io(format!("could not read DNS resolver settings: {error}"))
+            })?;
+        allow.extend(resolvers.into_iter().map(|address| {
+            endpoint_rule(address, 53, &[NetworkProtocol::Udp, NetworkProtocol::Tcp])
+        }));
+    }
+    let policy = NetworkPermissionConfig {
+        egress: Some(NetworkEgressConfig {
+            allow: Some(allow),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+    .resolved();
+    Ok(SandboxNetwork::Native { policy })
+}
+
+fn endpoint_rule(address: IpAddr, port: u16, protocols: &[NetworkProtocol]) -> NetworkRuleConfig {
+    let prefix = if address.is_ipv4() { 32 } else { 128 };
+    NetworkRuleConfig {
+        to: Some(vec![NetworkPeerConfig {
+            cidr: format!("{address}/{prefix}"),
+            except: vec![],
+        }]),
+        ports: Some(
+            protocols
+                .iter()
+                .map(|protocol| NetworkPortConfig {
+                    protocol: Some(*protocol),
+                    port: Some(port),
+                    end_port: None,
+                })
+                .collect(),
+        ),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn resolver_addresses() -> BTreeSet<IpAddr> {
+    let mut addresses: BTreeSet<_> = std::fs::read_to_string("/etc/resolv.conf")
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split(['#', ';']).next()?.split_whitespace();
+            if words.next() != Some("nameserver") {
+                return None;
+            }
+            Some(words.next()?.parse::<IpAddr>().ok()?.to_canonical())
+        })
+        .collect();
+    // MXC pins loopback-only resolver configurations to its DNS forwarder.
+    if !addresses.is_empty() && addresses.iter().all(IpAddr::is_loopback) {
+        return BTreeSet::from([[10, 0, 2, 3].into()]);
+    }
+    addresses.retain(|address| !address.is_loopback());
+    addresses
+}
+
+#[cfg(not(target_os = "linux"))]
+fn resolver_addresses() -> BTreeSet<IpAddr> {
+    BTreeSet::new()
+}
 
 #[derive(Clone, PartialEq, Eq)]
 struct BoundScope {
@@ -159,6 +271,49 @@ fn denied(message: &str) -> PluginError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agena_domain::{NetworkAction, NetworkIngressConfig};
+
+    #[tokio::test]
+    async fn provider_auth_network_allows_only_approved_tcp_addresses_and_ports() {
+        let origins = [
+            "https://192.0.2.12".parse().unwrap(),
+            "https://192.0.2.12:443/".parse().unwrap(),
+            "https://[2001:db8::1]:8443".parse().unwrap(),
+        ];
+        let SandboxNetwork::Native { policy } = provider_auth_network(&origins).await.unwrap()
+        else {
+            panic!("expected a native provider-auth policy");
+        };
+        assert_eq!(
+            policy.ingress,
+            Some(NetworkIngressConfig {
+                default: Some(NetworkAction::Deny),
+                host_loopback: Some(NetworkAction::Deny),
+            })
+        );
+        let egress = policy.egress.unwrap();
+        assert_eq!(egress.default, Some(NetworkAction::Deny));
+        let rules = egress.allow.unwrap();
+        let endpoints = rules
+            .iter()
+            .map(|rule| {
+                let [peer] = rule.to.as_deref().unwrap() else {
+                    panic!("expected one peer");
+                };
+                let [port] = rule.ports.as_deref().unwrap() else {
+                    panic!("expected one port");
+                };
+                assert!(peer.except.is_empty());
+                assert_eq!(port.protocol, Some(NetworkProtocol::Tcp));
+                assert_eq!(port.end_port, None);
+                (peer.cidr.as_str(), port.port.unwrap())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            endpoints,
+            [("192.0.2.12/32", 443), ("2001:db8::1/128", 8443)]
+        );
+    }
 
     fn context(token: &str) -> HostCallbackContext {
         HostCallbackContext {

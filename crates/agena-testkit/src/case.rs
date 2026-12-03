@@ -28,8 +28,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     config::{
-        CasePaths, ConfigFile, ConfigSnapshot, SettingsDriver, SettingsLayer, local_model_config,
-        owned_path, write_bytes,
+        CasePaths, ConfigFile, ConfigSnapshot, LOCAL_MODEL_API_KEY_ENV, SettingsDriver,
+        SettingsLayer, local_model_adapter, local_model_auth, local_model_config, owned_path,
+        write_bytes,
     },
     http::{TestHttpClient, validate_server_url},
     model::{ModelHandle, ModelOptions, ModelProtocol, ScriptedModel},
@@ -256,35 +257,21 @@ impl TestAgenaBuilder {
             } else {
                 model.base_url()
             };
-            config["providers"]["testkit"]["auth"] = match protocol {
-                ModelProtocol::Ollama => serde_json::json!({"mode":"none"}),
+            let provider = &mut config["providers"]["testkit"];
+            provider["endpoint"]["base_url"] = serde_json::json!(base);
+            provider["auth"] = match protocol {
+                ModelProtocol::Ollama => serde_json::json!({"method": "core.none"}),
                 ModelProtocol::BedrockAnthropic => serde_json::json!({
-                    "mode":"api", "subtype":"bedrock_sigv4", "base_url":base,
-                    "region":"us-east-1", "access_key_id":"agena-test-access-key",
-                    "secret_access_key":"agena-test-secret-key"
+                    "method": "builtin.aws_sigv4",
+                    "config": {"region": "us-east-1"}
                 }),
-                _ => serde_json::json!({
-                    "mode":"api", "subtype":"custom", "base_url":base,
-                    "api_key":{"kind":"inline","value":"agena-testkit"}
-                }),
+                _ => local_model_auth(),
             };
+            provider["adapters"] = serde_json::json!({
+                (adapter): local_model_adapter(model.model_id())
+            });
             config["providers"]["default_selection"]["adapter"] = serde_json::json!(adapter);
             config["providers"]["default_selection"]["model"] = serde_json::json!(model.model_id());
-            let mut definition = serde_json::json!({
-                "enabled":true,"model_discovery":"configured_only","models":{
-                    (model.model_id()):{
-                        "native_compaction":false,"context_window_tokens":131072,
-                        "max_output_tokens":8192,
-                        "agena_tools":{"mode":"provider_protocol"}
-                    }
-                }
-            });
-            if protocol == ModelProtocol::Ollama {
-                definition["base_url"] = serde_json::json!(base);
-            }
-            let mut adapters = serde_json::Map::new();
-            adapters.insert(adapter.to_owned(), definition);
-            config["providers"]["testkit"]["adapters"] = serde_json::Value::Object(adapters);
         })
     }
 
@@ -414,6 +401,23 @@ impl TestAgenaBuilder {
                 name,
                 Some(owned_path(&paths.root, &relative)?.into_os_string()),
             );
+        }
+        if self.preset || self.selected_protocol.is_some() {
+            environment
+                .entry(LOCAL_MODEL_API_KEY_ENV.into())
+                .or_insert_with(|| Some("agena-testkit".into()));
+        }
+        if self.selected_protocol == Some(ModelProtocol::BedrockAnthropic) {
+            // SigV4 reads static keys from the vault or the AWS credential chain.
+            for (name, value) in [
+                ("AWS_ACCESS_KEY_ID", "agena-test-access-key"),
+                ("AWS_SECRET_ACCESS_KEY", "agena-test-secret-key"),
+                ("AWS_EC2_METADATA_DISABLED", "true"),
+            ] {
+                environment
+                    .entry(name.into())
+                    .or_insert_with(|| Some(value.into()));
+            }
         }
         let environment = isolated_environment(&paths, self.password.as_deref(), &environment);
         let spec = ProcessSpec {
@@ -1850,6 +1854,8 @@ fn collect_task_result(
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
+
     use super::*;
 
     async fn prepared() -> Result<TestCase> {
@@ -1858,6 +1864,29 @@ mod tests {
             .shutdown_timeout(Duration::from_millis(100))
             .prepare()
             .await
+    }
+
+    #[tokio::test]
+    async fn default_model_fixture_uses_endpoint_and_case_local_api_key() -> Result<()> {
+        let case = TestAgena::builder(std::env::current_exe()?)
+            .prepare()
+            .await?;
+        let config: serde_json::Value =
+            serde_json::from_slice(&tokio::fs::read(&case.paths().global_config).await?)?;
+        let provider = &config["providers"]["testkit"];
+        assert_eq!(provider["endpoint"]["base_url"], case.model().base_url());
+        assert_eq!(
+            provider["auth"],
+            serde_json::json!({
+                "method": "core.api_key",
+                "config": {"env_var": "AGENA_TESTKIT_MODEL_API_KEY"}
+            })
+        );
+        assert_eq!(
+            case.inner.spec.read().await.environment[OsStr::new("AGENA_TESTKIT_MODEL_API_KEY")],
+            "agena-testkit"
+        );
+        case.finish().await
     }
 
     #[tokio::test]
@@ -1936,12 +1965,18 @@ mod tests {
             .await?;
         let config: serde_json::Value =
             serde_json::from_slice(&tokio::fs::read(&case.paths().global_config).await?)?;
-        let auth = &config["providers"]["testkit"]["auth"];
-        assert_eq!(auth["subtype"], "bedrock_sigv4");
-        assert_eq!(auth["access_key_id"], "agena-test-access-key");
-        assert_eq!(auth["secret_access_key"], "agena-test-secret-key");
-        let endpoint = url::Url::parse(auth["base_url"].as_str().context("local Bedrock URL")?)?;
+        let provider = &config["providers"]["testkit"];
+        assert_eq!(
+            provider["auth"],
+            serde_json::json!({"method": "builtin.aws_sigv4", "config": {"region": "us-east-1"}})
+        );
+        let endpoint = url::Url::parse(
+            provider["endpoint"]["base_url"]
+                .as_str()
+                .context("local Bedrock URL")?,
+        )?;
         assert_eq!(endpoint.host_str(), Some("127.0.0.1"));
+        assert_eq!(endpoint.path(), "/");
         assert_eq!(
             config["providers"]["default_selection"]["adapter"],
             "amazon_bedrock"
@@ -1950,6 +1985,26 @@ mod tests {
             config["providers"]["default_selection"]["model"],
             ModelProtocol::BedrockAnthropic.model_id()
         );
+        {
+            let spec = case.inner.spec.read().await;
+            assert_eq!(
+                spec.environment[OsStr::new("AWS_ACCESS_KEY_ID")],
+                "agena-test-access-key"
+            );
+            assert_eq!(
+                spec.environment[OsStr::new("AWS_SECRET_ACCESS_KEY")],
+                "agena-test-secret-key"
+            );
+            assert_eq!(
+                spec.environment[OsStr::new("AWS_EC2_METADATA_DISABLED")],
+                "true"
+            );
+            assert!(
+                !spec
+                    .environment
+                    .contains_key(OsStr::new("AWS_SESSION_TOKEN"))
+            );
+        }
         case.finish().await
     }
 

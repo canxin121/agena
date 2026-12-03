@@ -1,240 +1,90 @@
 use std::fmt;
 
 use super::{BTreeMap, Serialize};
+use crate::config::raw::ProviderKind;
 use agena_provider::{
-    BedrockSigv4AuthConfig, OpenAiResponsesBackendConfig, ProviderCapabilityFamilyConfig,
-    ProviderCredentialAuthConfig, ProviderGitlabApiAccessConfig, ProviderModelDiscoveryConfig,
-    ProviderProtocolPathsConfig, ProviderSecretSourceConfig, StreamTransportMode,
+    AdapterDialectPatch, AuthMethodId, CredentialId, OpenAiResponsesBackendConfig,
+    ProviderCapabilityFamilyConfig, ProviderEndpointConfig, ProviderModelDiscoveryConfig,
+    ProviderModelRouteKey, ProviderNetworkConfig, ResolvedProviderModelConfig, StreamTransportMode,
+    redact_auth_config_map,
 };
+use serde::ser::{SerializeMap, Serializer};
+use serde_json::Value;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "mode", rename_all = "snake_case")]
-/// Authentication configuration of a provider.
-pub enum ProviderAuthConfig {
-    None,
-    Api(ProviderApiAuthConfig),
-    Credential(ProviderCredentialAuthConfig),
-}
-
-/// Selects whether and how tools are exposed to a provider model.
-///
-/// This configured value is authoritative at request time. Capability data is
-/// used only when creating a new provider-model route; the runtime never
-/// changes this mode or falls back to another mode implicitly.
-
+/// Authentication method, vault reference, and method-specific settings.
 #[derive(Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "subtype", rename_all = "snake_case")]
-#[allow(clippy::large_enum_variant)]
-pub enum ProviderApiAuthConfig {
-    Custom {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        base_url: Option<String>,
-        #[serde(default, skip_serializing_if = "is_default")]
-        protocol_paths: ProviderProtocolPathsConfig,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        api_key: Option<ProviderSecretSourceConfig>,
-    },
-    #[serde(rename = "cline_api")]
-    ClineApi {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        api_key: Option<ProviderSecretSourceConfig>,
-    },
-    Gitlab {
-        access: ProviderGitlabApiAccessConfig,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        instance_url: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        ai_gateway_url: Option<String>,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        ai_gateway_headers: BTreeMap<String, String>,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        feature_flags: BTreeMap<String, bool>,
-    },
-    BedrockSigv4 {
-        base_url: String,
-        region: String,
-        profile: Option<String>,
-        access_key_id: Option<String>,
-        secret_access_key: Option<String>,
-        session_token: Option<String>,
-    },
-}
-
-impl ProviderApiAuthConfig {
-    pub fn custom(
-        base_url: Option<String>,
-        protocol_paths: ProviderProtocolPathsConfig,
-        api_key: Option<ProviderSecretSourceConfig>,
-    ) -> Self {
-        Self::Custom {
-            base_url,
-            protocol_paths,
-            api_key,
-        }
-    }
-
-    pub fn api_key_source(&self) -> Option<&ProviderSecretSourceConfig> {
-        match self {
-            Self::Custom { api_key, .. } | Self::ClineApi { api_key } => api_key.as_ref(),
-            Self::Gitlab { access, .. } => access.api_key_source(),
-            Self::BedrockSigv4 { .. } => None,
-        }
-    }
-
-    pub fn api_key(&self) -> Option<&str> {
-        self.api_key_source()
-            .and_then(ProviderSecretSourceConfig::inline)
-    }
-
-    pub fn api_key_env(&self) -> Option<&str> {
-        self.api_key_source()
-            .and_then(ProviderSecretSourceConfig::env)
-    }
-
-    pub fn custom_base_url(&self) -> Option<&str> {
-        match self {
-            Self::Custom { base_url, .. } => base_url.as_deref(),
-            _ => None,
-        }
-    }
-
-    pub fn custom_protocol_paths(&self) -> Option<&ProviderProtocolPathsConfig> {
-        match self {
-            Self::Custom { protocol_paths, .. } => Some(protocol_paths),
-            _ => None,
-        }
-    }
-
-    pub fn is_cline_api(&self) -> bool {
-        matches!(self, Self::ClineApi { .. })
-    }
-
-    pub fn gitlab(&self) -> Option<ProviderGitlabAuthConfig> {
-        match self {
-            Self::Gitlab {
-                access,
-                instance_url,
-                ai_gateway_url,
-                ai_gateway_headers,
-                feature_flags,
-            } => Some(ProviderGitlabAuthConfig {
-                access: access.clone(),
-                instance_url: instance_url.clone(),
-                ai_gateway_url: ai_gateway_url.clone(),
-                ai_gateway_headers: ai_gateway_headers.clone(),
-                feature_flags: feature_flags.clone(),
-            }),
-            _ => None,
-        }
-    }
-
-    pub fn bedrock_sigv4(&self) -> Option<BedrockSigv4AuthConfig> {
-        match self {
-            Self::BedrockSigv4 {
-                base_url,
-                region,
-                profile,
-                access_key_id,
-                secret_access_key,
-                session_token,
-            } => Some(BedrockSigv4AuthConfig {
-                base_url: base_url.clone(),
-                region: region.clone(),
-                profile: profile.clone(),
-                access_key_id: access_key_id.clone(),
-                secret_access_key: secret_access_key.clone(),
-                session_token: session_token.clone(),
-            }),
-            _ => None,
-        }
-    }
-}
-
-impl Default for ProviderApiAuthConfig {
-    fn default() -> Self {
-        Self::Custom {
-            base_url: None,
-            protocol_paths: ProviderProtocolPathsConfig::default(),
-            api_key: None,
-        }
-    }
-}
-
-impl fmt::Debug for ProviderApiAuthConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Custom {
-                base_url,
-                protocol_paths,
-                api_key,
-            } => f
-                .debug_struct("ProviderApiAuthConfig::Custom")
-                .field("base_url", base_url)
-                .field("protocol_paths", protocol_paths)
-                .field("api_key", api_key)
-                .finish(),
-            Self::ClineApi { api_key } => f
-                .debug_struct("ProviderApiAuthConfig::ClineApi")
-                .field("api_key", api_key)
-                .finish(),
-            Self::Gitlab {
-                access,
-                instance_url,
-                ai_gateway_url,
-                ai_gateway_headers,
-                feature_flags,
-            } => f
-                .debug_struct("ProviderApiAuthConfig::Gitlab")
-                .field("access", access)
-                .field("instance_url", instance_url)
-                .field("ai_gateway_url", ai_gateway_url)
-                .field("ai_gateway_headers", ai_gateway_headers)
-                .field("feature_flags", feature_flags)
-                .finish(),
-            Self::BedrockSigv4 {
-                base_url,
-                region,
-                profile,
-                access_key_id,
-                secret_access_key,
-                session_token,
-            } => f
-                .debug_struct("ProviderApiAuthConfig::BedrockSigv4")
-                .field("base_url", base_url)
-                .field("region", region)
-                .field("profile", profile)
-                .field("access_key_id", &redacted(access_key_id.as_deref()))
-                .field("secret_access_key", &redacted(secret_access_key.as_deref()))
-                .field("session_token", &redacted(session_token.as_deref()))
-                .finish(),
-        }
-    }
-}
-
-#[derive(Clone, PartialEq, Eq, Serialize)]
-/// GitLab-specific authentication configuration.
-pub struct ProviderGitlabAuthConfig {
-    pub access: ProviderGitlabApiAccessConfig,
+pub struct ResolvedProviderAuthConfig {
+    pub method: AuthMethodId,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub instance_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ai_gateway_url: Option<String>,
+    pub credential_id: Option<CredentialId>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub ai_gateway_headers: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub feature_flags: BTreeMap<String, bool>,
+    pub config: BTreeMap<String, Value>,
 }
 
-impl fmt::Debug for ProviderGitlabAuthConfig {
+impl fmt::Debug for ResolvedProviderAuthConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ProviderGitlabAuthConfig")
-            .field("access", &self.access)
-            .field("instance_url", &self.instance_url)
-            .field("ai_gateway_url", &self.ai_gateway_url)
-            .field("ai_gateway_headers", &self.ai_gateway_headers)
-            .field("feature_flags", &self.feature_flags)
+        f.debug_struct("ResolvedProviderAuthConfig")
+            .field("method", &self.method)
+            .field("credential_id", &self.credential_id)
+            .field("config", &redact_auth_config_map(&self.config))
             .finish()
     }
+}
+
+impl ResolvedProviderAuthConfig {
+    pub fn redacted(&self) -> Self {
+        Self {
+            method: self.method.clone(),
+            credential_id: self.credential_id.clone(),
+            config: redact_auth_config_map(&self.config),
+        }
+    }
+
+    pub fn config_str(&self, key: &str) -> Option<&str> {
+        self.config
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
+}
+
+/// Resolved configuration of one provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ResolvedProviderConfig {
+    pub enabled: bool,
+    pub endpoint: ProviderEndpointConfig,
+    pub auth: ResolvedProviderAuthConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialect: Option<AdapterDialectPatch>,
+    pub network: ProviderNetworkConfig,
+    pub adapters: BTreeMap<ProviderKind, ResolvedProviderAdapterConfig>,
+    #[serde(
+        serialize_with = "serialize_model_routes",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub models: BTreeMap<ProviderModelRouteKey, ResolvedProviderModelConfig>,
+}
+
+impl ResolvedProviderConfig {
+    pub fn redacted(&self) -> Self {
+        Self {
+            auth: self.auth.redacted(),
+            ..self.clone()
+        }
+    }
+}
+
+fn serialize_model_routes<S: Serializer>(
+    models: &BTreeMap<ProviderModelRouteKey, ResolvedProviderModelConfig>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    // Resolved JSON identifies each model by its adapter/model path.
+    let mut map = serializer.serialize_map(Some(models.len()))?;
+    for ((adapter_id, model_id), model) in models {
+        map.serialize_entry(&format!("{adapter_id}/{model_id}"), model)?;
+    }
+    map.end()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -283,13 +133,6 @@ impl<T: fmt::Debug> fmt::Debug for HttpProviderAdapterConfig<T> {
             .field("extra_headers", &self.extra_headers)
             .field("options", &self.options)
             .finish()
-    }
-}
-
-fn redacted(value: Option<&str>) -> &'static str {
-    match value {
-        Some(value) if !value.is_empty() => "***redacted***",
-        _ => "<none>",
     }
 }
 

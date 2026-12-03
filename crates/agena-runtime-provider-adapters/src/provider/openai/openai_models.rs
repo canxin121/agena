@@ -4,6 +4,7 @@ use super::{
     ProviderError, clamp_u64_to_u32, malformed_response, model_supports_input_modality, utils,
 };
 use agena_domain::{ReasoningEffort, ThinkingRequest};
+use agena_provider::ModelListFormat;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DashscopeReasoningProfile {
@@ -24,25 +25,47 @@ struct ClineRecommendedModels {
 pub(super) fn parse_model_page(
     provider_id: &str,
     models_url: Option<&str>,
+    format: Option<ModelListFormat>,
     mut page: serde_json::Value,
 ) -> Result<Vec<OpenAiListedModel>, ProviderError> {
     use serde_json::from_value;
 
+    let cline = ["recommended", "free", "clinePass"];
+    let expected = match format {
+        Some(ModelListFormat::Standard | ModelListFormat::CopilotFiltered) => {
+            page.is_array() || page.get("data").is_some()
+        }
+        Some(ModelListFormat::CodexModels) => page.get("models").is_some(),
+        Some(ModelListFormat::ClineRecommended) => cline.iter().any(|key| page.get(key).is_some()),
+        None => true,
+    };
+    if !expected {
+        return Err(malformed_response(
+            provider_id,
+            "unexpected OpenAI model list format",
+        ));
+    }
+
     let models = if let Some(fields) = page.as_object_mut() {
-        if let Some(data) = fields.remove("data") {
+        if let Some(data) = fields.remove("data").filter(|_| {
+            !matches!(
+                format,
+                Some(ModelListFormat::CodexModels | ModelListFormat::ClineRecommended)
+            )
+        }) {
             from_value::<Vec<OpenAiCompatibleModel>>(data).map(|models| {
                 models
                     .into_iter()
                     .map(OpenAiListedModel::Compatible)
                     .collect()
             })
-        } else if let Some(models) = fields.remove("models") {
+        } else if let Some(models) = fields
+            .remove("models")
+            .filter(|_| format != Some(ModelListFormat::ClineRecommended))
+        {
             from_value::<Vec<OpenAiCodexModel>>(models)
                 .map(|models| models.into_iter().map(OpenAiListedModel::Codex).collect())
-        } else if ["recommended", "free", "clinePass"]
-            .iter()
-            .any(|key| fields.contains_key(*key))
-        {
+        } else if cline.iter().any(|key| fields.contains_key(*key)) {
             from_value::<ClineRecommendedModels>(page).map(|models| {
                 cline_recommended_models_for_provider(
                     provider_id,
@@ -455,11 +478,11 @@ mod tests {
     #[test]
     fn malformed_data_takes_precedence_over_cline_keys() {
         let page = json!({"data": {"id":"wrong-shape"}, "free": [{"id": "free-model"}]});
-        assert!(parse_model_page("fixture", None, page).is_err());
+        assert!(parse_model_page("fixture", None, None, page).is_err());
 
         let page = json!({"free":[{"id":"free-model"}]});
         assert!(matches!(
-            parse_model_page("fixture", None, page).unwrap().as_slice(),
+            parse_model_page("fixture", None, None, page).unwrap().as_slice(),
             [OpenAiListedModel::Recommended(model)] if model.id == "free-model",
         ));
     }
@@ -470,7 +493,7 @@ mod tests {
             "slug":"gpt-fixture", "visibility":"hide", "context_window": 1000,
             "effective_context_window_percent": 95,
         }]});
-        let models = parse_model_page("fixture", None, page).unwrap();
+        let models = parse_model_page("fixture", None, None, page).unwrap();
         let [OpenAiListedModel::Codex(codex)] = models.as_slice() else {
             panic!("expected the Codex catalog");
         };

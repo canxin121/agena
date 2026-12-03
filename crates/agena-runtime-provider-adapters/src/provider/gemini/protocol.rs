@@ -14,6 +14,7 @@ use serde_json::Value;
 use url::Url;
 
 use super::{GeminiAuthMode, ManagedCredential, ProviderError, utils};
+use crate::provider::authenticated::{self, KeyPlacement};
 
 impl GeminiAuthMode {
     pub(in crate::provider) fn header_name(&self) -> Result<Option<HeaderName>, ProviderError> {
@@ -31,18 +32,10 @@ impl GeminiAuthMode {
         }
     }
 
-    pub(super) fn header_value(&self, secret: &str) -> Option<String> {
+    pub(in crate::provider) fn key_placement(&self) -> KeyPlacement<'_> {
         match self {
-            Self::QueryParameter { .. } => None,
-            Self::Header { scheme, .. } => {
-                Some(utils::auth_header_value(scheme.as_deref(), secret))
-            }
-        }
-    }
-
-    pub(super) fn authenticate_url(&self, endpoint: &mut Url, secret: &str) {
-        if let Self::QueryParameter { name } = self {
-            set_query_parameter(endpoint, name, secret);
+            Self::Header { name, scheme } => KeyPlacement::Header(name, scheme.as_deref()),
+            Self::QueryParameter { name } => KeyPlacement::Query(name),
         }
     }
 }
@@ -94,7 +87,6 @@ pub(in crate::provider) struct GoogleHttpRequest<'a> {
     pub adapter: &'a str,
     pub operation: &'a str,
     pub model: &'a str,
-    pub endpoint: &'a str,
     pub headers: &'a BTreeMap<String, String>,
     pub body: Option<&'a utils::PreparedJsonBody>,
     pub sse: bool,
@@ -106,9 +98,8 @@ impl GoogleHttpRequest<'_> {
         client: &reqwest::Client,
         credential: &ManagedCredential,
         auth: &GeminiAuthMode,
+        mut endpoint: impl FnMut(Option<&str>) -> Result<String, ProviderError>,
     ) -> Result<reqwest::Response, ProviderError> {
-        let endpoint = Url::parse(self.endpoint)
-            .map_err(|_| ProviderError::Config("invalid Google provider endpoint".into()))?;
         let credential_header = auth.header_name()?;
         let mut headers = google_header_map(self.headers, credential_header.as_ref())?;
         let method = if self.body.is_some() {
@@ -121,39 +112,31 @@ impl GoogleHttpRequest<'_> {
             headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
         }
         let protected = credential_header.as_ref().map(HeaderName::as_str);
-        let response = utils::send_with_credential_refresh_protected(
+        let response = authenticated::send(
             self.provider,
             credential,
+            auth.key_placement(),
             protected.as_slice(),
-            |secret| {
-                let mut endpoint = endpoint.clone();
-                auth.authenticate_url(&mut endpoint, secret);
-                let mut headers = headers.clone();
-                let mut request = client.request(method.clone(), endpoint.clone());
-                if let (Some(name), Some(value)) = (&credential_header, auth.header_value(secret)) {
-                    let Ok(mut value) = HeaderValue::from_str(&value) else {
-                        // Let reqwest report the invalid header without putting the secret in a diagnostic.
-                        return request.header(name, value);
-                    };
-                    value.set_sensitive(true);
-                    headers.insert(name.clone(), value);
-                }
+            |endpoint_override| {
+                let endpoint = endpoint(endpoint_override)?;
                 utils::adapter_log_http_request_prepared(
                     self.provider,
                     self.adapter,
                     self.operation,
                     method.as_str(),
-                    endpoint.as_str(),
+                    &endpoint,
                     headers
                         .iter()
                         .filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?))),
                     self.body,
                 );
-                request = request.headers(headers);
-                if let Some(body) = self.body {
-                    request = request.body(body.bytes());
-                }
-                request
+                let request = client
+                    .request(method.clone(), endpoint)
+                    .headers(headers.clone());
+                Ok(match self.body {
+                    Some(body) => request.body(body.bytes()),
+                    None => request,
+                })
             },
         )
         .await?;

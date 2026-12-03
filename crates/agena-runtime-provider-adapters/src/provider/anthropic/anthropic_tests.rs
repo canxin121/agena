@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use agena_domain::{AGENA_USER_AGENT, AttachmentItem};
 use agena_provider::{
-    AuthRefreshStrategy, AuthSecretSelector, CompletionFinishReason as Finish,
+    AuthFlowContinueRequest, AuthFlowStartRequest, AuthFlowStep, AuthMethodDescriptor,
+    AuthResolveRequest, AuthResolveResponse, CompletionFinishReason as Finish,
     CompletionInputProviderState, CompletionRequest, CompletionStreamEvent as Event,
     ProviderErrorKind as ErrorKind, ProviderNativeToolOutputBlock,
 };
@@ -14,6 +15,8 @@ use tokio::{
 };
 
 use super::*;
+use crate::test_support::TestAuth;
+use agena_runtime_provider::ProviderAuthMethod;
 
 const OPUS: &str = "claude-opus-5-5";
 const LEGACY: &str = "claude-3-haiku-20240307";
@@ -26,7 +29,7 @@ fn adapter(base: &str, options: AnthropicAdapterOptions) -> AnthropicAdapter {
             .timeout(Duration::from_secs(10))
             .build()
             .unwrap(),
-        ManagedCredential::static_value("fixture", "test-secret"),
+        crate::test_support::api_key("test-secret"),
         base,
         OPUS,
         options,
@@ -248,17 +251,57 @@ fn merges_configured_and_request_betas_and_keeps_singleton_headers() {
     assert!(!prepared.headers.contains_key("x-app"));
 }
 
+struct ProofAuth(AuthMethodDescriptor);
+
+#[async_trait::async_trait]
+impl ProviderAuthMethod for ProofAuth {
+    fn descriptor(&self) -> &AuthMethodDescriptor {
+        &self.0
+    }
+
+    async fn flow_start(&self, _: AuthFlowStartRequest) -> Result<AuthFlowStep, ProviderError> {
+        unreachable!("the fixture only resolves request credentials")
+    }
+
+    async fn flow_continue(
+        &self,
+        _: AuthFlowContinueRequest,
+    ) -> Result<AuthFlowStep, ProviderError> {
+        unreachable!("the fixture only resolves request credentials")
+    }
+
+    async fn resolve(&self, req: AuthResolveRequest) -> Result<AuthResolveResponse, ProviderError> {
+        let proof = if req.force_refresh { "second" } else { "first" };
+        Ok(AuthResolveResponse {
+            headers: BTreeMap::from([("x-vendor-proof".into(), proof.into())]),
+            query_params: BTreeMap::new(),
+            endpoint_override: None,
+            expires_at_ms: None,
+            principal_fingerprint: "fixture".into(),
+            updated_credential_payload: None,
+            updated_summary: None,
+        })
+    }
+}
+
 #[tokio::test]
 async fn post_reuses_body_and_noncredential_headers_after_401_with_protected_custom_key() {
-    let auth = Arc::new(Mutex::new(AuthData::Api {
-        key: "first".to_owned(),
-    }));
-    let credential = ManagedCredential::auth_data_shared(
-        "fixture",
-        "anthropic",
-        auth.clone(),
-        AuthSecretSelector::AccessOrApiKey,
-        AuthRefreshStrategy::ReloadFromStore,
+    let fixture = TestAuth::new();
+    let mut descriptor = fixture
+        .registry
+        .get(&agena_provider::AuthMethodId::core_none())
+        .unwrap()
+        .descriptor()
+        .clone();
+    descriptor.id = "test.proof".parse().unwrap();
+    descriptor.owner_plugin = Some("test".into());
+    descriptor.supports_refresh = true;
+    let credential = ManagedCredential::new(
+        Arc::new(ProofAuth(descriptor)),
+        fixture.vault.clone(),
+        None,
+        BTreeMap::new(),
+        None,
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!(
@@ -267,9 +310,6 @@ async fn post_reuses_body_and_noncredential_headers_after_401_with_protected_cus
     );
     let task = tokio::spawn(async move {
         let (socket, first) = read_request(&listener).await;
-        *auth.lock().await = AuthData::Api {
-            key: "second".to_owned(),
-        };
         let mut rejection = json_reply(json!({"error":{"type":"authentication_error"}}));
         rejection.status = "401 Unauthorized";
         write_reply(socket, rejection).await;
@@ -306,59 +346,6 @@ async fn post_reuses_body_and_noncredential_headers_after_401_with_protected_cus
     for observed in [first, second] {
         assert_eq!(observed.values("anthropic-version"), [ANTHROPIC_VERSION]);
     }
-}
-
-#[tokio::test]
-async fn copilot_endpoint_waits_for_auth_and_rechecks_mismatched_generation() {
-    let oauth = |token: &str, domain: Option<&str>| {
-        serde_json::from_value(json!({
-            "type":"oauth","issuer":"github_copilot","refresh":token,"access":"","expires_at_ms":0,
-            "enterprise_url":domain,
-        }))
-        .unwrap()
-    };
-    let auth = Arc::new(Mutex::new(oauth("public-token", None)));
-    let mut adapter = adapter(
-        DEFAULT_COPILOT_BASE_URL,
-        AnthropicAdapterOptions {
-            auth_data: Some(auth.clone()),
-            profile: AnthropicProfile::GithubCopilot,
-            ..Default::default()
-        },
-    );
-    adapter.api_key = ManagedCredential::auth_data_shared(
-        "fixture",
-        "copilot",
-        auth.clone(),
-        AuthSecretSelector::RefreshOrAccess,
-        AuthRefreshStrategy::ReloadFromStore,
-    );
-    let endpoint = format!("{DEFAULT_COPILOT_BASE_URL}/v1/messages?tenant=a");
-    let mut guard = auth.lock().await;
-    let target = adapter.copilot_request_target(&auth, "public-token".to_owned(), &endpoint);
-    tokio::pin!(target);
-    assert!(futures_util::poll!(&mut target).is_pending());
-    *guard = oauth("enterprise-token", Some("https://example.test/"));
-    drop(guard);
-    assert_eq!(
-        target.await.unwrap(),
-        (
-            "enterprise-token".to_owned(),
-            "https://copilot-api.example.test/v1/messages?tenant=a".to_owned()
-        )
-    );
-    *auth.lock().await = oauth(
-        "enterprise-token",
-        Some("https://malformed.test@other.test/path"),
-    );
-    assert!(matches!(
-        adapter
-            .copilot_request_target(&auth, "enterprise-token".to_owned(), &endpoint)
-            .await,
-        Err(ProviderError::Config(_))
-    ));
-    assert!(adapter.uses_credential_endpoint(None));
-    assert!(!adapter.uses_credential_endpoint(Some("https://configured.test/messages")));
 }
 
 #[test]

@@ -7,7 +7,7 @@ use std::{ffi::OsString, process::Stdio, time::Duration};
 use agena_testkit::{TestHttpClient, TestResult};
 use anyhow::{Context, ensure};
 use base64::Engine as _;
-use reqwest::{Method, header::HeaderName};
+use reqwest::{Method, RequestBuilder, header::HeaderName};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -15,6 +15,7 @@ use super::fixture;
 
 const DEFAULT_PASSWORD: &str = "isolated-shared-server-password";
 const PKCE_VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+const OAUTH_REDIRECT_URI: &str = "https://client.example.com/callback";
 
 fn pkce_challenge(verifier: &str) -> String {
     let digest = Sha256::digest(verifier.as_bytes());
@@ -41,7 +42,7 @@ async fn register_client(http: &TestHttpClient) -> anyhow::Result<(String, Vec<(
             "/register",
             &json!({
                 "client_name": "Isolated OAuth integration test",
-                "redirect_uris": ["https://client.example.com/callback"],
+                "redirect_uris": [OAUTH_REDIRECT_URI],
                 "token_endpoint_auth_method": "none"
             }),
         )
@@ -55,10 +56,7 @@ async fn register_client(http: &TestHttpClient) -> anyhow::Result<(String, Vec<(
     let params = vec![
         ("response_type".into(), "code".into()),
         ("client_id".into(), client_id.clone()),
-        (
-            "redirect_uri".into(),
-            "https://client.example.com/callback".into(),
-        ),
+        ("redirect_uri".into(), OAUTH_REDIRECT_URI.into()),
         ("state".into(), "integration-state".into()),
         ("code_challenge".into(), pkce_challenge(PKCE_VERIFIER)),
         ("code_challenge_method".into(), "S256".into()),
@@ -70,17 +68,21 @@ async fn authorize_oauth(http: &TestHttpClient, password: &str) -> anyhow::Resul
     authorize_oauth_with_issuer(http, password, http.base_url().trim_end_matches('/')).await
 }
 
-async fn authorize_oauth_with_issuer(
+async fn authorize_oauth_code(
     http: &TestHttpClient,
     password: &str,
     expected_issuer: &str,
-) -> anyhow::Result<(String, Value)> {
+    scope: Option<&str>,
+) -> anyhow::Result<(String, String)> {
     let anon = http.anonymous();
     let (client_id, params) = register_client(http).await?;
-    let pairs: Vec<(&str, &str)> = params
+    let mut pairs: Vec<(&str, &str)> = params
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
+    if let Some(scope) = scope {
+        pairs.push(("scope", scope));
+    }
     let query = form_encode(&pairs);
 
     let get_resp = anon.get(&format!("/oauth/authorize?{query}")).await?;
@@ -131,22 +133,45 @@ async fn authorize_oauth_with_issuer(
         qs.get("state").map(String::as_str),
         Some("integration-state")
     );
-    let code = qs.get("code").context("missing code")?.as_str();
+    let code = qs.get("code").context("missing code")?.clone();
+    Ok((client_id, code))
+}
 
-    let exchange = form_encode(&[
+fn oauth_token_request(
+    http: &TestHttpClient,
+    fields: &[(&str, &str)],
+) -> anyhow::Result<RequestBuilder> {
+    Ok(http
+        .request(Method::POST, "/oauth/token")?
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(form_encode(fields)))
+}
+
+fn exchange_code_request(
+    http: &TestHttpClient,
+    code: &str,
+    extra: &[(&str, &str)],
+) -> anyhow::Result<RequestBuilder> {
+    let mut fields = vec![
         ("grant_type", "authorization_code"),
-        ("client_id", &client_id),
-        ("redirect_uri", "https://client.example.com/callback"),
+        ("redirect_uri", OAUTH_REDIRECT_URI),
         ("code", code),
         ("code_verifier", PKCE_VERIFIER),
-    ]);
+    ];
+    fields.extend_from_slice(extra);
+    oauth_token_request(http, &fields)
+}
+
+async fn authorize_oauth_with_issuer(
+    http: &TestHttpClient,
+    password: &str,
+    expected_issuer: &str,
+) -> anyhow::Result<(String, Value)> {
+    let anon = http.anonymous();
+    let (client_id, code) = authorize_oauth_code(http, password, expected_issuer, None).await?;
+    let fields = [("client_id", client_id.as_str())];
     let token_resp = anon
-        .send_bytes(
-            Method::POST,
-            "/oauth/token",
-            Some("application/x-www-form-urlencoded"),
-            exchange.clone(),
-        )
+        .execute(exchange_code_request(&anon, &code, &fields)?)
         .await?;
     ensure!(
         token_resp.status == 200,
@@ -156,12 +181,7 @@ async fn authorize_oauth_with_issuer(
     let tokens: Value = token_resp.json()?;
     // Authorization codes are single-use.
     let replay = anon
-        .send_bytes(
-            Method::POST,
-            "/oauth/token",
-            Some("application/x-www-form-urlencoded"),
-            exchange,
-        )
+        .execute(exchange_code_request(&anon, &code, &fields)?)
         .await?;
     assert_eq!(replay.status, 400);
     Ok((client_id, tokens))
@@ -205,6 +225,424 @@ async fn assert_mcp_token_accepted(
         .is_some();
     assert_eq!(challenged, !expected, "body={body}");
     Ok(())
+}
+
+fn mcp_post_request(
+    http: &TestHttpClient,
+    version: Option<&str>,
+) -> anyhow::Result<RequestBuilder> {
+    let request = http.request(Method::POST, "/mcp")?;
+    Ok(match version {
+        Some(version) => request.header("mcp-protocol-version", version),
+        None => request,
+    })
+}
+
+fn assert_mcp_tool_list(result: &Value, includes_cache: bool) -> anyhow::Result<()> {
+    let tools = result["tools"].as_array().context("missing MCP tools")?;
+    let mut names: Vec<_> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap_or_default())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["plugins_list", "tools_call", "tools_help", "tools_list"]
+    );
+    assert!(result.get("nextCursor").is_none());
+    if includes_cache {
+        assert_eq!(result["ttlMs"], 30_000);
+        assert_eq!(result["cacheScope"], "private");
+    } else {
+        assert!(result.get("ttlMs").is_none(), "{result}");
+        assert!(result.get("cacheScope").is_none(), "{result}");
+    }
+    Ok(())
+}
+
+async fn assert_standard_streamable_http_handshake(
+    http: &TestHttpClient,
+    version: &str,
+    protected_call: &Value,
+    expected_output: &str,
+) -> anyhow::Result<()> {
+    let version_header = (version != "2025-03-26").then_some(version);
+    let initialized = http
+        .execute(mcp_post_request(http, None)?.json(&json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": version,
+                "capabilities": {},
+                "clientInfo": {"name": "agena-oauth-test", "version": "1"}
+            }
+        })))
+        .await?
+        .require_success()?;
+    assert_eq!(initialized.status, 200);
+    assert_eq!(initialized.headers["content-type"], "application/json");
+    assert!(!initialized.headers.contains_key("mcp-session-id"));
+    let initialized: Value = initialized.json()?;
+    assert_eq!(initialized["id"], 1);
+    assert_eq!(initialized["result"]["protocolVersion"], version);
+    assert_eq!(initialized["result"]["serverInfo"]["name"], "agena");
+    assert!(initialized["result"]["capabilities"]["tools"].is_object());
+
+    let notification = http
+        .execute(
+            mcp_post_request(http, version_header)?
+                .header("accept", "application/json")
+                .json(&json!({
+                    "jsonrpc": "2.0", "method": "notifications/initialized"
+                })),
+        )
+        .await?;
+    assert_eq!(notification.status, 202);
+    assert!(notification.body.is_empty());
+
+    let pong: Value = http
+        .execute(mcp_post_request(http, version_header)?.json(&json!({
+            "jsonrpc": "2.0", "id": 2, "method": "ping"
+        })))
+        .await?
+        .require_success()?
+        .json()?;
+    assert_eq!(pong["id"], 2);
+    assert_eq!(pong["result"], json!({}));
+
+    let list = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"});
+    let variants: &[(&[&str], &str)] = &[
+        (&["application/json"], "application/json"),
+        (&["*/*"], "application/json"),
+        (
+            &["text/event-stream", "application/json"],
+            "application/json",
+        ),
+        (&["Application/*;q=0.5"], "Application/JSON; charset=utf-8"),
+    ];
+    for &(accept, content_type) in variants {
+        let mut request = mcp_post_request(http, version_header)?
+            .header("content-type", content_type)
+            .body(list.to_string());
+        for value in accept {
+            request = request.header("accept", *value);
+        }
+        let reply = http.execute(request).await?.require_success()?;
+        assert_eq!(reply.headers["content-type"], "application/json");
+        let reply: Value = reply.json()?;
+        assert_eq!(reply["id"], 3);
+        assert_mcp_tool_list(&reply["result"], false)?;
+    }
+
+    let plugins: Value = http
+        .execute(mcp_post_request(http, version_header)?.json(&json!({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": {"name": "plugins_list"}
+        })))
+        .await?
+        .require_success()?
+        .json()?;
+    assert_eq!(plugins["id"], 4);
+    assert_ne!(plugins["result"]["isError"], true);
+    let text = plugins["result"]["content"][0]["text"]
+        .as_str()
+        .context("missing plugin list")?;
+    assert!(text.contains("Available plugins:"));
+
+    let call: Value = http
+        .execute(mcp_post_request(http, version_header)?.json(protected_call))
+        .await?
+        .require_success()?
+        .json()?;
+    assert_eq!(call["id"], protected_call["id"]);
+    assert_ne!(call["result"]["isError"], true, "{call}");
+    let text = call["result"]["content"][0]["text"]
+        .as_str()
+        .context("missing tool output")?;
+    assert!(text.contains(expected_output), "{call}");
+    Ok(())
+}
+
+async fn assert_modern_mcp_request_validation(http: &TestHttpClient) -> anyhow::Result<()> {
+    let version = "2026-07-28";
+    for method in ["server/discover", "tools/list"] {
+        let mut request = json!({
+            "jsonrpc": "2.0", "id": 6, "method": method,
+            "params": {"_meta": {
+                "io.modelcontextprotocol/protocolVersion": version,
+                "io.modelcontextprotocol/clientCapabilities": {}
+            }}
+        });
+        let result: Value = http
+            .execute(
+                mcp_post_request(http, Some(version))?
+                    .header("mcp-method", method)
+                    .json(&request),
+            )
+            .await?
+            .require_success()?
+            .json()?;
+        assert_eq!(result["id"], 6);
+        if method == "tools/list" {
+            assert_mcp_tool_list(&result["result"], true)?;
+        } else {
+            let versions = result["result"]["supportedVersions"]
+                .as_array()
+                .context("missing discovered versions")?;
+            assert!(versions.contains(&json!(version)));
+        }
+
+        let missing_method = http
+            .execute(mcp_post_request(http, Some(version))?.json(&request))
+            .await?;
+        assert_eq!(missing_method.status, 400);
+        assert_eq!(missing_method.json::<Value>()?["error"]["code"], -32020);
+
+        let missing_version = http
+            .execute(
+                mcp_post_request(http, None)?
+                    .header("mcp-method", method)
+                    .json(&request),
+            )
+            .await?;
+        assert_eq!(missing_version.status, 400);
+        assert_eq!(missing_version.json::<Value>()?["error"]["code"], -32020);
+
+        request["params"] = json!({});
+        let missing_meta = http
+            .execute(
+                mcp_post_request(http, Some(version))?
+                    .header("mcp-method", method)
+                    .json(&request),
+            )
+            .await?;
+        assert_eq!(missing_meta.status, 400);
+        assert_eq!(missing_meta.json::<Value>()?["error"]["code"], -32602);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_oauth_standard_streamable_http_handshake_and_token_compat() -> TestResult {
+    fixture()
+        .password(DEFAULT_PASSWORD)
+        .run(|case| async move {
+            let http = case.http().await;
+            let anon = http.anonymous();
+            let issuer = http.base_url().trim_end_matches('/');
+            let (client_id, code) =
+                authorize_oauth_code(&anon, DEFAULT_PASSWORD, issuer, None).await?;
+            let basic_id = urlencoding::encode(&client_id);
+            let issued: Value = anon
+                .execute(
+                    exchange_code_request(&anon, &code, &[("resource", ""), ("scope", "")])?
+                        .basic_auth(&basic_id, Some("")),
+                )
+                .await?
+                .require_success()?
+                .json()?;
+            assert_eq!(issued["token_type"], "Bearer");
+            assert_eq!(issued["scope"], "agena:tools offline_access");
+            let access = issued["access_token"]
+                .as_str()
+                .context("missing access token")?;
+            let refresh = issued["refresh_token"]
+                .as_str()
+                .context("missing refresh token")?;
+            let oauth = http.with_bearer_token(access);
+
+            let refresh_fields = [
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh),
+                ("resource", ""),
+                ("scope", "agena:tools"),
+                ("client_id", ""),
+            ];
+            let rejected = anon
+                .execute(
+                    oauth_token_request(&anon, &refresh_fields)?
+                        .basic_auth(&basic_id, Some("unexpected-secret")),
+                )
+                .await?;
+            assert_eq!(rejected.status, 401);
+            assert_eq!(
+                rejected.headers["www-authenticate"],
+                "Basic realm=\"Agena MCP OAuth\""
+            );
+            assert_eq!(rejected.json::<Value>()?["error"], "invalid_client");
+
+            let narrowed: Value = anon
+                .execute(
+                    oauth_token_request(&anon, &refresh_fields)?.basic_auth(&basic_id, Some("")),
+                )
+                .await?
+                .require_success()?
+                .json()?;
+            assert_eq!(narrowed["scope"], "agena:tools");
+            let rotated = narrowed["refresh_token"]
+                .as_str()
+                .context("missing rotated refresh token")?;
+            assert_ne!(rotated, refresh);
+            let refresh_rotated = |scope: &str| {
+                oauth_token_request(
+                    &anon,
+                    &[
+                        ("grant_type", "refresh_token"),
+                        ("refresh_token", rotated),
+                        ("resource", ""),
+                        ("client_id", &client_id),
+                        ("scope", scope),
+                    ],
+                )
+            };
+            let rejected = anon.execute(refresh_rotated("agena:tools admin")?).await?;
+            assert_eq!(rejected.status, 400);
+            assert_eq!(rejected.json::<Value>()?["error"], "invalid_scope");
+
+            let full: Value = anon
+                .execute(refresh_rotated(" \t ")?)
+                .await?
+                .require_success()?
+                .json()?;
+            assert_eq!(full["scope"], "agena:tools offline_access");
+            assert_ne!(
+                full["refresh_token"]
+                    .as_str()
+                    .context("missing full-scope refresh token")?,
+                rotated
+            );
+
+            let path = case.workspace().join("mcp-oauth-fixture.txt");
+            let expected_output = "protected MCP OAuth fixture content";
+            tokio::fs::write(&path, expected_output).await?;
+            let protected_call = json!({
+                "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                "params": {
+                    "name": "tools_call",
+                    "arguments": {"tool": "agena.fs.read", "input": {"file_path": path}}
+                }
+            });
+            let challenged = anon
+                .execute(mcp_post_request(&anon, Some("2025-11-25"))?.json(&protected_call))
+                .await?;
+            assert_eq!(challenged.status, 200);
+            let challenge: Value = challenged.json()?;
+            assert_eq!(challenge["id"], 5);
+            assert_eq!(challenge["result"]["isError"], true);
+            let authenticate = challenge["result"]["_meta"]["mcp/www_authenticate"][0]
+                .as_str()
+                .context("missing in-band challenge")?;
+            assert!(authenticate.contains("error=\"invalid_token\""));
+            assert!(!challenge.to_string().contains(expected_output));
+
+            for version in ["2025-06-18", "2025-11-25", "2025-03-26"] {
+                assert_standard_streamable_http_handshake(
+                    &oauth,
+                    version,
+                    &protected_call,
+                    expected_output,
+                )
+                .await
+                .with_context(|| format!("MCP {version} handshake"))?;
+            }
+            assert_modern_mcp_request_validation(&oauth).await?;
+
+            for accept in [
+                "text/html",
+                "text/event-stream",
+                "application/json;q=0",
+                "*/*, application/json;q=0",
+            ] {
+                let reply = oauth
+                    .execute(
+                        mcp_post_request(&oauth, None)?
+                            .header("accept", accept)
+                            .json(&json!({
+                                "jsonrpc": "2.0", "id": 7, "method": "tools/list"
+                            })),
+                    )
+                    .await?;
+                assert_eq!(reply.status, 406, "Accept={accept}");
+            }
+            let invalid_oauth = http.with_bearer_token("invalid-token");
+            let invalid_bearer_reply = invalid_oauth
+                .execute(
+                    mcp_post_request(&invalid_oauth, None)?
+                        .header("accept", "text/html")
+                        .json(&json!({
+                            "jsonrpc": "2.0",
+                            "method": "tools/call",
+                            "params": {
+                                "name": "tools_call",
+                                "arguments": {"tool": "agena.fs.read", "input": {"file_path": path}}
+                            }
+                        })),
+                )
+                .await?;
+            assert_eq!(invalid_bearer_reply.status, 401);
+            for method in [Method::GET, Method::DELETE] {
+                let reply = oauth.execute(oauth.request(method, "/mcp")?).await?;
+                assert_eq!(reply.status, 405);
+                assert_eq!(reply.headers["allow"], "POST");
+            }
+            assert_eq!(anon.get("/mcp").await?.status, 401);
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_oauth_code_exchange_supports_narrowing_and_consumes_rejected_codes() -> TestResult {
+    fixture()
+        .password(DEFAULT_PASSWORD)
+        .run(|case| async move {
+            let http = case.http().await;
+            let anon = http.anonymous();
+            let issuer = http.base_url().trim_end_matches('/');
+            let (client_id, code) =
+                authorize_oauth_code(&anon, DEFAULT_PASSWORD, issuer, None).await?;
+            let requested = [("client_id", client_id.as_str()), ("scope", "agena:tools")];
+            let mismatch = anon
+                .execute(
+                    exchange_code_request(&anon, &code, &requested)?
+                        .basic_auth("different-client", Some("")),
+                )
+                .await?;
+            assert_eq!(mismatch.status, 401);
+            assert_eq!(mismatch.json::<Value>()?["error"], "invalid_client");
+            let issued: Value = anon
+                .execute(exchange_code_request(&anon, &code, &requested)?)
+                .await?
+                .require_success()?
+                .json()?;
+            assert_eq!(issued["scope"], "agena:tools");
+            assert!(issued.get("refresh_token").is_none());
+
+            let (client_id, code) =
+                authorize_oauth_code(&anon, DEFAULT_PASSWORD, issuer, Some("agena:tools")).await?;
+            let rejected = anon
+                .execute(exchange_code_request(
+                    &anon,
+                    &code,
+                    &[
+                        ("client_id", &client_id),
+                        ("scope", "agena:tools offline_access"),
+                    ],
+                )?)
+                .await?;
+            assert_eq!(rejected.status, 400);
+            assert_eq!(rejected.json::<Value>()?["error"], "invalid_scope");
+            let retry = anon
+                .execute(exchange_code_request(
+                    &anon,
+                    &code,
+                    &[("client_id", &client_id)],
+                )?)
+                .await?;
+            assert_eq!(retry.status, 400);
+            assert_eq!(retry.json::<Value>()?["error"], "invalid_grant");
+            Ok(())
+        })
+        .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -721,13 +1159,14 @@ async fn mcp_oauth_browser_consent_xss_csp_denial_and_error_redirects() -> TestR
                 .await?
                 .require_success()?;
 
+            let redirect_uri = "https://client.example.com/callback";
             let client: Value = anon
                 .send_json(
                     Method::POST,
                     "/register",
                     &json!({
                         "client_name": "<script>alert(1)</script> {{SCRIPT}} & \"client\"",
-                        "redirect_uris": ["https://client.example.com/callback"],
+                        "redirect_uris": [redirect_uri],
                         "token_endpoint_auth_method": "none"
                     }),
                 )
@@ -739,7 +1178,7 @@ async fn mcp_oauth_browser_consent_xss_csp_denial_and_error_redirects() -> TestR
             let auth_pairs = vec![
                 ("response_type", "code"),
                 ("client_id", client_id),
-                ("redirect_uri", "https://client.example.com/callback"),
+                ("redirect_uri", redirect_uri),
                 ("state", "browser-state<&\""),
                 ("code_challenge_method", "S256"),
                 ("code_challenge", challenge.as_str()),
@@ -773,20 +1212,17 @@ async fn mcp_oauth_browser_consent_xss_csp_denial_and_error_redirects() -> TestR
             let inline_script = &html[script_start..script_end];
             let script_hash = base64::engine::general_purpose::STANDARD
                 .encode(Sha256::digest(inline_script.as_bytes()));
+            let script_directive = format!("script-src 'sha256-{script_hash}'");
             let csp = get_resp
                 .headers
                 .get("content-security-policy")
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("");
-            ensure!(
-                csp.contains(&format!("script-src 'sha256-{script_hash}'")),
-                "CSP={csp}"
-            );
-            ensure!(
-                csp.contains("form-action 'self' https://client.example.com"),
-                "CSP={csp}"
-            );
+            ensure!(csp.contains("default-src 'none'"), "CSP={csp}");
+            ensure!(csp.contains(&script_directive), "CSP={csp}");
+            ensure!(csp.contains("base-uri 'none'"), "CSP={csp}");
             ensure!(csp.contains("frame-ancestors 'none'"), "CSP={csp}");
+            ensure!(!csp.contains("form-action"), "CSP={csp}");
             assert_eq!(
                 get_resp
                     .headers
@@ -867,6 +1303,66 @@ async fn mcp_oauth_browser_consent_xss_csp_denial_and_error_redirects() -> TestR
             ensure!(wrong_html.contains(r#"role="alert""#));
             ensure!(wrong_html.contains(r#"aria-invalid="true""#));
             ensure!(!wrong_html.contains("do-not-echo-this-password"));
+            let retry_csp = wrong_resp.headers["content-security-policy"].to_str()?;
+            ensure!(retry_csp.contains(&script_directive), "CSP={retry_csp}");
+            ensure!(
+                retry_csp.contains("frame-ancestors 'none'"),
+                "CSP={retry_csp}"
+            );
+            ensure!(!retry_csp.contains("form-action"), "CSP={retry_csp}");
+
+            // A native same-origin form can send an opaque Origin under no-referrer.
+            let mut allow_pairs = auth_pairs.clone();
+            allow_pairs.push(("decision", "allow"));
+            allow_pairs.push(("password", DEFAULT_PASSWORD));
+            let allow_body = form_encode(&allow_pairs);
+            let opaque_authorize = |origin: &str| -> anyhow::Result<_> {
+                Ok(anon
+                    .request(Method::POST, "/oauth/authorize")?
+                    .header("origin", origin)
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(allow_body.clone()))
+            };
+            for origin in ["null", "NULL"] {
+                let allowed = anon
+                    .execute(
+                        opaque_authorize(origin)?
+                            .header("sec-fetch-site", "same-origin")
+                            .header("sec-fetch-mode", "navigate")
+                            .header("sec-fetch-dest", "document"),
+                    )
+                    .await?;
+                assert_eq!(allowed.status, 303, "Origin={origin}");
+                assert_eq!(allowed.headers["cache-control"], "no-store");
+                assert_eq!(allowed.headers["pragma"], "no-cache");
+                let mut callback = url::Url::parse(allowed.headers["location"].to_str()?)?;
+                ensure!(
+                    callback
+                        .query_pairs()
+                        .any(|(key, value)| key == "code" && !value.is_empty())
+                );
+                callback.set_query(None);
+                assert_eq!(callback.as_str(), redirect_uri);
+            }
+
+            for (origin, fetch_site) in
+                [("null", Some("cross-site")), ("null", None), ("NULL", None)]
+            {
+                let mut request = opaque_authorize(origin)?;
+                if let Some(site) = fetch_site {
+                    request = request
+                        .header("sec-fetch-site", site)
+                        .header("sec-fetch-mode", "navigate")
+                        .header("sec-fetch-dest", "document");
+                }
+                let rejected = anon.execute(request).await?;
+                assert_eq!(rejected.status, 403, "Origin={origin}, site={fetch_site:?}");
+                assert_eq!(
+                    rejected.json::<Value>()?["error"],
+                    "preview documents cannot access the Agena control origin"
+                );
+                ensure!(rejected.headers.get("location").is_none());
+            }
 
             // Untrusted redirect_uri stays local (HTML for browser, JSON for API);
             // invalid PKCE method on validated client still redirects with invalid_request.
@@ -884,6 +1380,12 @@ async fn mcp_oauth_browser_consent_xss_csp_denial_and_error_redirects() -> TestR
             assert_eq!(html_err.status, 400);
             ensure!(html_err.headers.get("location").is_none());
             ensure!(resp_text(&html_err).contains("redirect_uri is not registered"));
+            let error_csp = html_err.headers["content-security-policy"].to_str()?;
+            ensure!(error_csp.contains("form-action 'none'"), "CSP={error_csp}");
+            ensure!(
+                error_csp.contains("frame-ancestors 'none'"),
+                "CSP={error_csp}"
+            );
 
             let json_err = anon
                 .get(&format!("/oauth/authorize?{}", form_encode(&bad_redir)))

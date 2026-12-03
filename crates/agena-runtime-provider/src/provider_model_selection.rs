@@ -5,11 +5,10 @@
 //! the no-network route selection policy belongs to Runtime alongside
 //! the resolved provider configuration values.
 
-use std::collections::BTreeSet;
+use agena_domain::{AdapterId, Model};
+use agena_runtime_config::{ProviderKind, ResolvedProviderConfig};
 
-use agena_domain::{Model, ModelCapabilities, ModelId, ProviderId};
-
-use agena_runtime_config::ResolvedProviderConfig;
+use crate::provider::auth::registry::protocol_name;
 
 /// Project enabled configured routes without constructing a provider adapter
 /// or performing network discovery.
@@ -17,36 +16,20 @@ pub fn configured_local_models(
     provider_id: &str,
     configured: &ResolvedProviderConfig,
 ) -> Vec<Model> {
-    let mut seen = BTreeSet::new();
-    let mut models = Vec::new();
-    for route in configured.models.keys() {
-        let Some((adapter_id, model_id)) = route.split_once('/') else {
-            continue;
-        };
-        let adapter_id = adapter_id.trim();
-        let model_id = model_id.trim();
-        if adapter_id.is_empty()
-            || model_id.is_empty()
-            || !configured
-                .adapters
-                .get(adapter_id)
-                .map(|adapter| adapter.enabled)
-                .unwrap_or(false)
-        {
-            continue;
-        }
-        if !seen.insert((adapter_id.to_owned(), model_id.to_owned())) {
-            continue;
-        }
-        models.push(configured_model(
-            provider_id,
-            adapter_id,
-            model_id,
-            configured,
-        ));
-    }
-
-    models
+    configured
+        .models
+        .iter()
+        .filter_map(|((adapter_id, model_id), config)| {
+            let kind: ProviderKind = adapter_id.parse().ok()?;
+            if model_id.trim().is_empty() || !configured.adapters.get(&kind)?.enabled {
+                return None;
+            }
+            let mut model = Model::new(provider_id, model_id.as_str());
+            model.adapter_id = Some(AdapterId::new(adapter_id.as_str()));
+            model.native_compaction = config.native_compaction;
+            Some(model)
+        })
+        .collect()
 }
 
 /// Return enabled adapter IDs in stable order for catalog/provider adapters.
@@ -55,33 +38,8 @@ pub fn configured_enabled_adapter_ids(configured: &ResolvedProviderConfig) -> Ve
         .adapters
         .iter()
         .filter(|(_, adapter)| adapter.enabled)
-        .map(|(adapter_id, _)| adapter_id.clone())
+        .map(|(&kind, _)| protocol_name(kind).to_owned())
         .collect::<Vec<_>>();
     enabled_adapter_ids.sort();
     enabled_adapter_ids
-}
-
-fn configured_model(
-    provider_id: &str,
-    adapter_id: &str,
-    model_id: &str,
-    configured: &ResolvedProviderConfig,
-) -> Model {
-    let route = format!("{adapter_id}/{model_id}");
-    Model {
-        provider_id: ProviderId::new(provider_id),
-        adapter_id: Some(agena_domain::AdapterId::new(adapter_id)),
-        id: ModelId::new(model_id),
-        catalog_model_id: None,
-        display_name: None,
-        native_compaction: configured
-            .models
-            .get(route.as_str())
-            .map(|model| model.native_compaction)
-            .unwrap_or(true),
-        capabilities: ModelCapabilities::default(),
-        metadata: agena_domain::ModelMetadata::default(),
-        thinking_modes: Vec::new(),
-        speed_modes: std::collections::BTreeMap::new(),
-    }
 }

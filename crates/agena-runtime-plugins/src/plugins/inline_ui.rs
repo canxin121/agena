@@ -2,7 +2,7 @@
 //! private per-session record owns explicitly versioned updates. Atomic rename
 //! and the existing cross-process mutation lock protect compare-and-swap.
 use super::storage::{
-    PluginStorageError, StorageLocator, default_storage_root, namespace_path,
+    PluginStorageError, SecureFileCommit, StorageLocator, default_storage_root, namespace_path,
     write_secure_file_unlocked,
 };
 use agena_domain::{
@@ -92,24 +92,22 @@ impl InlineUiStore {
             ));
         }
         let path = self.path(session, reference)?;
-        let snapshot =
-            agena_runtime_tools::with_file_mutation_locks(std::slice::from_ref(&path), || {
-                if let Some(existing) = read(&path)? {
-                    return Ok(existing);
-                }
-                let snapshot = InlineSnapshot {
-                    reference: reference.into(),
-                    revision: 1,
-                    phase,
-                    updated_at_ms: chrono::Utc::now().timestamp_millis(),
-                    last_call_id: call_id,
-                    document,
-                };
-                write(&path, &snapshot)?;
-                Ok::<_, PluginStorageError>(snapshot)
-            })??;
-        publish(&path, snapshot.revision);
-        Ok(snapshot)
+        agena_runtime_tools::with_file_mutation_locks(std::slice::from_ref(&path), || {
+            if let Some(existing) = read(&path)? {
+                publish(&path, existing.revision);
+                return Ok(existing);
+            }
+            let snapshot = InlineSnapshot {
+                reference: reference.into(),
+                revision: 1,
+                phase,
+                updated_at_ms: chrono::Utc::now().timestamp_millis(),
+                last_call_id: call_id,
+                document,
+            };
+            write(&path, &snapshot)?;
+            Ok(snapshot)
+        })?
     }
     pub fn update(
         &self,
@@ -123,33 +121,27 @@ impl InlineUiStore {
             ));
         }
         let path = self.path(session, &update.reference)?;
-        let (snapshot, changed) =
-            agena_runtime_tools::with_file_mutation_locks(std::slice::from_ref(&path), || {
-                let current = read(&path)?.ok_or(InlineUiUpdateError::NotFound)?;
-                // An identical invocation can be retried, but never silently rebase
-                // an unrelated caller on the head's revision.
-                if !(current.last_call_id == call_id && call_id > 0)
-                    && update.expected_revision != current.revision
-                {
-                    return Err(InlineUiUpdateError::RevisionConflict {
-                        expected: update.expected_revision,
-                        current: current.revision,
-                    });
-                }
-                let next = current
-                    .apply(update, call_id, chrono::Utc::now().timestamp_millis())
-                    .map_err(InlineUiUpdateError::Invalid)?;
-                let changed = next != current;
-                if changed {
-                    write(&path, &next)?;
-                }
-                Ok::<_, InlineUiUpdateError>((next, changed))
-            })
-            .map_err(|error| InlineUiUpdateError::Storage(error.into()))??;
-        if changed {
-            publish(&path, snapshot.revision);
-        }
-        Ok(snapshot)
+        agena_runtime_tools::with_file_mutation_locks(std::slice::from_ref(&path), || {
+            let current = read(&path)?.ok_or(InlineUiUpdateError::NotFound)?;
+            // An identical invocation can be retried, but never silently rebase
+            // an unrelated caller on the head's revision.
+            if !(current.last_call_id == call_id && call_id > 0)
+                && update.expected_revision != current.revision
+            {
+                return Err(InlineUiUpdateError::RevisionConflict {
+                    expected: update.expected_revision,
+                    current: current.revision,
+                });
+            }
+            let next = current
+                .apply(update, call_id, chrono::Utc::now().timestamp_millis())
+                .map_err(InlineUiUpdateError::Invalid)?;
+            if next != current {
+                write(&path, &next)?;
+            }
+            Ok(next)
+        })
+        .map_err(|error| InlineUiUpdateError::Storage(error.into()))?
     }
     /// Subscribe before reading, so a concurrent commit cannot be missed.
     pub fn subscribe(
@@ -191,7 +183,13 @@ fn publish(path: &Path, revision: u64) {
         .get(path)
         .and_then(Weak::upgrade);
     if let Some(sender) = sender {
-        sender.send_replace(revision);
+        sender.send_if_modified(|visible| {
+            if revision <= *visible {
+                return false;
+            }
+            *visible = revision;
+            true
+        });
     }
 }
 fn read(path: &Path) -> Result<Option<InlineSnapshot>, PluginStorageError> {
@@ -218,12 +216,54 @@ fn write(path: &Path, snapshot: &InlineSnapshot) -> Result<(), PluginStorageErro
             "UI snapshot exceeds storage budget".into(),
         ));
     }
-    write_secure_file_unlocked(path, &bytes)
+    finish_write(
+        path,
+        snapshot.revision,
+        write_secure_file_unlocked(path, &bytes)?,
+    )
+}
+
+fn finish_write(
+    path: &Path,
+    revision: u64,
+    commit: SecureFileCommit,
+) -> Result<(), PluginStorageError> {
+    publish(path, revision);
+    commit.finish()
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[tokio::test]
+    async fn a_post_commit_error_still_announces_the_visible_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = InlineUiStore::new(dir.path());
+        let reference = "ui_7_0123456789abcdef0123456789abcdef";
+        let mut subscription = store.subscribe(1, reference).unwrap();
+        let path = store.path(1, reference).unwrap();
+        let snapshot = InlineSnapshot {
+            reference: reference.into(),
+            revision: 1,
+            phase: InlinePhase::Working,
+            updated_at_ms: 1,
+            last_call_id: 7,
+            document: InlineDocument::from_value(
+                json!({"version":1,"blocks":[{"type":"paragraph","id":"p","text":"First"}]}),
+            )
+            .unwrap(),
+        };
+        // The durable rename has happened, but the writer reports a cleanup error.
+        let mut commit =
+            write_secure_file_unlocked(&path, &serde_json::to_vec(&snapshot).unwrap()).unwrap();
+        let error = std::io::Error::other("staging name cleanup failed");
+        commit.cleanup = Err(error);
+        assert!(finish_write(&path, 1, commit).is_err());
+        assert!(subscription.receiver.has_changed().unwrap());
+        subscription.changed().await.unwrap();
+        assert_eq!(store.read(1, reference).unwrap(), Some(snapshot));
+    }
+
     #[tokio::test]
     async fn stateful_ui_store_is_atomic_revision_checked_scoped_and_live() {
         let dir = tempfile::tempdir().unwrap();

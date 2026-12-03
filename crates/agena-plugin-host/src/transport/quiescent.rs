@@ -18,7 +18,7 @@ use super::{PluginTransport, ToolStreamHandle};
 use crate::error::TransportError;
 use crate::sdk::host_api::HostClient;
 use crate::sdk::rpc::method;
-use crate::sdk::{PluginError, ToolInvokeInput};
+use crate::sdk::{PluginError, ToolInvokeInput, ToolInvokeOutput};
 
 struct ActivityState {
     accepting: AtomicBool,
@@ -210,6 +210,14 @@ impl PluginTransport for QuiescentTransport {
     ) -> Result<serde_json::Value, TransportError> {
         let _activity = self.state.enter()?;
         self.state.run(self.inner.dispatch(method, params)).await
+    }
+
+    async fn invoke_tool(
+        &self,
+        input: ToolInvokeInput,
+    ) -> Result<ToolInvokeOutput, TransportError> {
+        let _activity = self.state.enter()?;
+        self.state.run(self.inner.invoke_tool(input)).await
     }
 
     async fn notify(&self, method: &str, params: serde_json::Value) -> Result<(), TransportError> {

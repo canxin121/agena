@@ -101,7 +101,9 @@ impl HostHandle {
             callback_routes: Arc::new(super::callback_rpc::CallbackRoutes::default()),
             callback_base_url,
             tool_registry,
-            scoped_tools: Arc::new(ScopedRegistry::new()),
+            scoped_tools: Arc::new(ScopedRegistry::with_aliases(
+                crate::registry::compact_tool_call_name,
+            )),
             command_registry: Arc::new(ScopedRegistry::new()),
             command_generation: Arc::new(AtomicU64::new(0)),
             plugin_indices,

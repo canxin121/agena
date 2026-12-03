@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::cancellation::{RequestRegistry, RequestScope, run_with_cancellation};
 use crate::error::{PluginError, Result};
 use crate::hooks::*;
-use crate::host_api::HostClient;
+use crate::host_api::{self, HostCallbackContext, HostClient};
 use crate::plugin::{InitContext, Plugin, ToolStreamSink};
 use crate::rpc::method;
 
@@ -57,6 +57,27 @@ impl<P: Plugin> PluginDispatcher<P> {
 
     pub fn cancel_request(&self, id: &crate::rpc::RequestId) -> bool {
         self.requests.cancel(id)
+    }
+
+    /// Dispatch a unary tool directly. An enclosing driver request supplies
+    /// cancellation when present; standalone invocations get their own signal.
+    pub async fn dispatch_tool(&self, input: ToolInvokeInput) -> Result<ToolInvokeOutput> {
+        let invoke = self.invoke_tool(input);
+        if crate::current_cancellation_token().is_some() {
+            invoke.await
+        } else {
+            run_with_cancellation(crate::CancellationToken::new(), invoke).await
+        }
+    }
+
+    fn invoke_tool(
+        &self,
+        input: ToolInvokeInput,
+    ) -> impl Future<Output = Result<ToolInvokeOutput>> + '_ {
+        host_api::run_in_isolated_host_callback_context(
+            tool_callback_context(&input),
+            self.plugin.tool_invoke(input),
+        )
     }
 
     /// Single dispatch point: routes a method/params pair to the right `Plugin`
@@ -157,21 +178,8 @@ impl<P: Plugin> PluginDispatcher<P> {
                 )
             }
             method::HOOK_TOOL_INVOKE => {
-                let i: ToolInvokeInput = serde_json::from_value(params)?;
-                let ctx = crate::host_api::HostCallbackContext {
-                    caller: i.caller.clone(),
-                    session_id: Some(i.session_id),
-                    call_id: Some(i.call_id),
-                    workspace_root: Some(i.workspace_root.clone()),
-                    tool_name: Some(i.tool_name.clone()),
-                    ..crate::host_api::current_host_callback_context().unwrap_or_default()
-                };
-                let output = crate::host_api::run_in_isolated_host_callback_context(
-                    ctx,
-                    plugin.tool_invoke(i),
-                )
-                .await?;
-                ok_json(&output)
+                let input = serde_json::from_value(params)?;
+                ok_json(&self.invoke_tool(input).await?)
             }
             method::COMMAND_INVOKE => {
                 let i: CommandInvokeInput = serde_json::from_value(params)?;
@@ -436,6 +444,17 @@ fn ok_json<T: Serialize>(value: &T) -> Result<Value> {
     serde_json::to_value(value).map_err(|e| PluginError::invalid_params_error(&e))
 }
 
+fn tool_callback_context(input: &ToolInvokeInput) -> HostCallbackContext {
+    HostCallbackContext {
+        caller: input.caller.clone(),
+        session_id: Some(input.session_id),
+        call_id: Some(input.call_id),
+        workspace_root: Some(input.workspace_root.clone()),
+        tool_name: Some(input.tool_name.clone()),
+        ..host_api::current_host_callback_context().unwrap_or_default()
+    }
+}
+
 impl<P: Plugin> PluginDispatcher<P> {
     /// Run a streaming tool invocation. Returns a stream id immediately
     /// (the plugin's `tool_invoke_stream` runs in a background task) plus a
@@ -501,21 +520,13 @@ impl<P: Plugin> PluginDispatcher<P> {
         let (mut end_tx, end_rx) = tokio::sync::oneshot::channel::<Result<ToolStreamEnd>>();
         let sink = ToolStreamSink::new(stream_id.clone(), tx);
         let plugin = std::sync::Arc::clone(&self.plugin);
-        let inherited_context = crate::host_api::current_host_callback_context();
+        let context = tool_callback_context(&input);
         tokio::spawn(scope(Box::pin(async move {
             // Lifecycle owners wait until the plugin future itself is dropped,
             // including cancellation triggered by a closed terminal receiver.
             let _lifetime = lifetime;
-            let ctx = crate::host_api::HostCallbackContext {
-                caller: input.caller.clone(),
-                session_id: Some(input.session_id),
-                call_id: Some(input.call_id),
-                workspace_root: Some(input.workspace_root.clone()),
-                tool_name: Some(input.tool_name.clone()),
-                ..inherited_context.unwrap_or_default()
-            };
-            let invoke = crate::host_api::run_in_isolated_host_callback_context(
-                ctx,
+            let invoke = host_api::run_in_isolated_host_callback_context(
+                context,
                 plugin.tool_invoke_stream(input, sink),
             );
             let result = run_with_cancellation(cancellation, async {
@@ -607,6 +618,7 @@ mod cancellation_tests {
                     )
                     .await
                     .unwrap();
+                dispatcher.dispatch_tool(input.clone()).await.unwrap();
                 let stream = dispatcher.dispatch_stream(input);
                 stream.end.await.unwrap().unwrap();
             }

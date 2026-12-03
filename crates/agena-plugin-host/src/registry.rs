@@ -7,7 +7,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::effect_scope::PluginEffectScope;
 use crate::registration_owner::{RegistrationId, RegistrationOwner};
+use crate::scoped_registry::{AliasIndex, AmbiguousAlias};
 use crate::sdk::{PluginKey, ToolDefinition, ToolKey, ToolTag};
+
+pub(crate) fn compact_tool_call_name(key: &ToolKey) -> String {
+    let plugin = key.plugin().name();
+    let tool = key.name();
+    if plugin == tool {
+        plugin.to_owned()
+    } else {
+        format!("{plugin}.{tool}")
+    }
+}
 
 pub fn validate_tool_definition(
     plugin: &PluginKey,
@@ -195,6 +206,7 @@ mod contract_tests {
 pub struct PluginToolRegistry {
     by_key: BTreeMap<ToolKey, RegisteredTool>,
     by_canonical_name: BTreeMap<String, ToolKey>,
+    aliases: AliasIndex<ToolKey>,
     generation: u64,
     owners: BTreeMap<ToolKey, RegistrationOwner>,
 }
@@ -206,6 +218,7 @@ impl Clone for PluginToolRegistry {
         Self {
             by_key: self.by_key.clone(),
             by_canonical_name: self.by_canonical_name.clone(),
+            aliases: self.aliases.clone(),
             generation: self.generation,
             owners: BTreeMap::new(),
         }
@@ -418,6 +431,7 @@ impl PluginToolRegistry {
         Self {
             by_key: BTreeMap::new(),
             by_canonical_name: BTreeMap::new(),
+            aliases: AliasIndex::default(),
             generation: 0,
             owners: BTreeMap::new(),
         }
@@ -466,6 +480,8 @@ impl PluginToolRegistry {
         }
         self.by_canonical_name
             .insert(tool.canonical_name(), tool.key.clone());
+        self.aliases
+            .insert(compact_tool_call_name(&tool.key), tool.key.clone());
         self.by_key.insert(tool.key.clone(), tool.clone());
         self.generation += 1;
         tool
@@ -517,12 +533,7 @@ impl PluginToolRegistry {
                 return None;
             }
         };
-        let removed = self.by_key.remove(&key)?;
-        if let Some(owner) = self.owners.remove(&key) {
-            owner.release();
-        }
-        self.by_canonical_name
-            .remove(removed.canonical_name().as_str());
+        let removed = self.remove(&key)?;
         self.generation += 1;
         Some(removed)
     }
@@ -534,21 +545,29 @@ impl PluginToolRegistry {
             .filter(|key| key.plugin() == plugin_key)
             .cloned()
             .collect::<Vec<_>>();
-        let mut removed = Vec::with_capacity(keys.len());
-        for key in keys {
-            if let Some(tool) = self.by_key.remove(&key) {
-                if let Some(owner) = self.owners.remove(&key) {
-                    owner.release();
-                }
-                self.by_canonical_name
-                    .remove(tool.canonical_name().as_str());
-                removed.push(tool);
-            }
-        }
+        let removed: Vec<_> = keys.iter().filter_map(|key| self.remove(key)).collect();
         if !removed.is_empty() {
             self.generation += 1;
         }
         removed
+    }
+
+    fn remove(&mut self, key: &ToolKey) -> Option<RegisteredTool> {
+        let tool = self.by_key.remove(key)?;
+        if let Some(owner) = self.owners.remove(key) {
+            owner.release();
+        }
+        self.by_canonical_name
+            .remove(tool.canonical_name().as_str());
+        self.aliases.remove(&compact_tool_call_name(key), key);
+        Some(tool)
+    }
+
+    pub(crate) fn lookup_tool_by_alias(
+        &self,
+        alias: &str,
+    ) -> Result<Option<&RegisteredTool>, AmbiguousAlias> {
+        Ok(self.aliases.unique_key(alias)?.map(|key| &self.by_key[key]))
     }
 
     pub fn lookup_tool_by_canonical_name(&self, canonical_name: &str) -> Option<&RegisteredTool> {

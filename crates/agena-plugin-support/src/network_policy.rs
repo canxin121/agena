@@ -1,16 +1,20 @@
 //! Public hostnames support common Fake-IP DNS pools automatically. Operators
 //! can add exact custom synthetic subnets; tool inputs cannot change policy.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use agena_plugin_host::{
     PluginError,
-    sdk::{Result as SdkResult, host_api::HostClient},
+    sdk::{PluginErrorKind, Result as SdkResult, host_api::HostClient, permission_wait::Deadline},
 };
-use agena_web::network::{is_fake_ip, is_public_hostname, is_public_ip};
+use agena_web::{
+    WebHttpRoute,
+    network::{is_fake_ip, is_public_hostname, is_public_ip},
+};
 use ipnet::IpNet;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::net::{IpAddr, SocketAddr};
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -32,7 +36,31 @@ impl std::fmt::Debug for WebNetworkConfig {
     }
 }
 
-fn ranges(fake_ip_ranges: &[String]) -> SdkResult<Vec<IpNet>> {
+type FakeIpRangeCache = BTreeMap<Vec<String>, Arc<[IpNet]>>;
+static FAKE_IP_RANGES: OnceLock<Mutex<FakeIpRangeCache>> = OnceLock::new();
+
+fn compiled_fake_ip_ranges(fake_ip_ranges: &[String]) -> SdkResult<Option<Arc<[IpNet]>>> {
+    if fake_ip_ranges.is_empty() {
+        return Ok(None);
+    }
+    let mut cache = FAKE_IP_RANGES
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if let Some(compiled) = cache.get(fake_ip_ranges) {
+        return Ok(Some(Arc::clone(compiled)));
+    }
+    let compiled: Arc<[IpNet]> = parse_fake_ip_ranges(fake_ip_ranges)?.into();
+    // Settings can be reloaded repeatedly. Bound the number of old lists
+    // retained while using their exact contents as the cache key.
+    if cache.len() >= 64 {
+        cache.pop_first();
+    }
+    cache.insert(fake_ip_ranges.to_vec(), Arc::clone(&compiled));
+    Ok(Some(compiled))
+}
+
+fn parse_fake_ip_ranges(fake_ip_ranges: &[String]) -> SdkResult<Vec<IpNet>> {
     if fake_ip_ranges.len() > 16 {
         return Err(PluginError::invalid_params(
             "network.fake_ip_ranges accepts at most 16 synthetic CIDRs",
@@ -64,7 +92,7 @@ fn ranges(fake_ip_ranges: &[String]) -> SdkResult<Vec<IpNet>> {
 }
 
 pub fn validate_fake_ip_ranges(fake_ip_ranges: &[String]) -> SdkResult<()> {
-    ranges(fake_ip_ranges).map(|_| ())
+    compiled_fake_ip_ranges(fake_ip_ranges).map(|_| ())
 }
 
 pub fn validate_config(config: &WebNetworkConfig) -> SdkResult<()> {
@@ -95,24 +123,29 @@ pub fn validate_config(config: &WebNetworkConfig) -> SdkResult<()> {
 /// The explicitly configured proxy is trusted to route public domain names;
 /// literal private addresses and local hostnames still cannot enter this path.
 pub fn validate_proxy_target(url: &url::Url) -> SdkResult<()> {
+    validate_http_target(url)?;
     let public = match url.host() {
         Some(url::Host::Ipv4(ip)) => is_public_ip(ip.into()),
         Some(url::Host::Ipv6(ip)) => is_public_ip(ip.into()),
         Some(url::Host::Domain(_)) => public_hostname(url),
         None => false,
     };
+    if !public {
+        return Err(PluginError::from_kind(
+            PluginErrorKind::PolicyDenied,
+            "web proxy requests require a public destination hostname or IP address",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_http_target(url: &url::Url) -> SdkResult<()> {
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
         || url.password().is_some()
     {
         return Err(PluginError::invalid_params(
             "web requests require HTTP(S) without URL credentials",
-        ));
-    }
-    if !public {
-        return Err(PluginError::from_kind(
-            agena_plugin_host::sdk::PluginErrorKind::PolicyDenied,
-            "web proxy requests require a public destination hostname or IP address",
         ));
     }
     Ok(())
@@ -152,10 +185,11 @@ fn validate_addresses(
     fake_ip_ranges: &[String],
 ) -> SdkResult<()> {
     validate_proxy_target(url)?;
-    let ranges = ranges(fake_ip_ranges)?;
+    let ranges = compiled_fake_ip_ranges(fake_ip_ranges)?;
+    let ranges = ranges.as_deref().unwrap_or_default();
     let allow_fake = public_hostname(url);
     for address in addresses {
-        if !address_allowed(address.ip(), allow_fake, &ranges) {
+        if !address_allowed(address.ip(), allow_fake, ranges) {
             return Err(denied_address(url, address));
         }
     }
@@ -170,7 +204,8 @@ pub fn permitted_addresses(
     config: &WebNetworkConfig,
 ) -> SdkResult<Vec<SocketAddr>> {
     validate_proxy_target(url)?;
-    let ranges = ranges(&config.fake_ip_ranges)?;
+    let ranges = compiled_fake_ip_ranges(&config.fake_ip_ranges)?;
+    let ranges = ranges.as_deref().unwrap_or_default();
     let allow_fake = public_hostname(url);
     let first = addresses
         .first()
@@ -178,7 +213,7 @@ pub fn permitted_addresses(
         .ok_or_else(|| PluginError::internal("web URL DNS lookup returned no addresses"))?;
     let permitted: Vec<_> = addresses
         .into_iter()
-        .filter(|address| address_allowed(address.ip(), allow_fake, &ranges))
+        .filter(|address| address_allowed(address.ip(), allow_fake, ranges))
         .collect();
     if permitted.is_empty() {
         return Err(denied_address(url, first));
@@ -203,6 +238,7 @@ pub async fn resolve_browser_addresses(
     url: &url::Url,
     fake_ip_ranges: &[String],
 ) -> SdkResult<Vec<SocketAddr>> {
+    validate_proxy_target(url)?;
     let addresses = resolve_network_addresses(url, false).await?;
     validate_addresses(url, addresses.iter().copied(), fake_ip_ranges)?;
     Ok(addresses)
@@ -249,12 +285,56 @@ pub async fn resolve_public_network_target(
     url: &url::Url,
     network: &WebNetworkConfig,
 ) -> SdkResult<Vec<std::net::SocketAddr>> {
+    validate_proxy_target(url)?;
     let addresses = resolve_network_addresses(url, true).await?;
     permitted_addresses(url, addresses, network)
 }
 
+/// Prepare an HTTP(S) route pinned to addresses permitted for this call.
+/// The deadline covers preparation, excluding time spent in host permission
+/// review. Enable private endpoints only for operator-configured services.
+/// They still require hostname and resolved-address authorization.
+pub async fn prepare_pinned_http_route(
+    url: &url::Url,
+    network: &WebNetworkConfig,
+    host: &dyn HostClient,
+    deadline: &Deadline,
+    allow_private_endpoint: bool,
+) -> SdkResult<WebHttpRoute> {
+    let timed_out = || {
+        PluginError::from_kind(
+            PluginErrorKind::Timeout,
+            "pinned HTTP route preparation timed out",
+        )
+    };
+    if deadline.remaining().is_zero() {
+        return Err(timed_out());
+    }
+    deadline.run(async {
+        if allow_private_endpoint {
+            validate_http_target(url)?;
+        } else {
+            validate_proxy_target(url)?;
+        }
+        let route = WebHttpRoute::for_url(url, network.proxy.as_deref())
+            .map_err(|error| PluginError::invalid_params_error(&error))?;
+        if route.remote_dns() {
+            return Err(PluginError::from_kind(
+                PluginErrorKind::PolicyDenied,
+                "the HTTP proxy uses remote DNS, so approved destination addresses cannot be pinned",
+            ));
+        }
+        host.require_pinned_http_permission(url.to_string()).await?;
+        let mut addresses = resolve_network_addresses(url, true).await?;
+        if !allow_private_endpoint {
+            addresses = permitted_addresses(url, addresses, network)?;
+        }
+        let addresses = authorized_network_addresses(url, addresses, host, false).await?;
+        crate::sandbox_operations::http_route(host, url, route.with_addresses(addresses)).await
+    }).await.map_err(|_| timed_out())?
+}
+
 async fn resolve_network_addresses(url: &url::Url, pinned: bool) -> SdkResult<Vec<SocketAddr>> {
-    validate_proxy_target(url)?;
     let host = url
         .host_str()
         .ok_or_else(|| PluginError::invalid_params("web URL has no host"))?;
@@ -287,6 +367,14 @@ async fn resolve_network_addresses(url: &url::Url, pinned: bool) -> SdkResult<Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agena_plugin_host::sdk::{
+        EventEnvelope, EventFilter, NoopHostClient, ToolInvokeOutput,
+        host_api::{
+            EventSubscription, HostCallbackContext, LogLevel, PermissionQuery,
+            run_in_isolated_host_callback_context,
+        },
+    };
+    use std::time::Duration;
 
     #[test]
     fn proxy_dns_accepts_public_hosts_without_local_dns_but_preserves_private_url_denials() {
@@ -325,6 +413,137 @@ mod tests {
             proxy: None,
             fake_ip_ranges: vec!["198.18.0.0/16".into(), "fdab:1234:5678::/64".into()],
         }
+    }
+
+    #[test]
+    fn fake_ip_ranges_share_the_compiled_list_until_configuration_changes() {
+        let config = configured();
+        validate_config(&config).unwrap();
+        let initial = compiled_fake_ip_ranges(&config.fake_ip_ranges)
+            .unwrap()
+            .unwrap();
+        let duplicate = compiled_fake_ip_ranges(&config.clone().fake_ip_ranges)
+            .unwrap()
+            .unwrap();
+        assert!(Arc::ptr_eq(&initial, &duplicate));
+
+        let mut changed = config;
+        changed.fake_ip_ranges[1] = "fdab:1234:5679::/64".into();
+        let updated = compiled_fake_ip_ranges(&changed.fake_ip_ranges)
+            .unwrap()
+            .unwrap();
+        assert!(!Arc::ptr_eq(&initial, &updated));
+        let original: IpAddr = "fdab:1234:5678::59".parse().unwrap();
+        assert!(address_allowed(original, true, &initial));
+        assert!(!address_allowed(original, true, &updated));
+    }
+
+    struct RoutePermissions {
+        checks: Mutex<Vec<String>>,
+        allow_address: bool,
+    }
+
+    // Use a literal endpoint to exercise authorization and pinning without DNS
+    // or a live HTTP connection.
+    #[agena_plugin_host::sdk::async_trait]
+    impl HostClient for RoutePermissions {
+        async fn log(&self, _: LogLevel, _: String, _: serde_json::Value) {}
+
+        async fn publish_event(&self, event: EventEnvelope) -> SdkResult<()> {
+            NoopHostClient.publish_event(event).await
+        }
+
+        async fn subscribe_events(&self, filter: EventFilter) -> SdkResult<EventSubscription> {
+            NoopHostClient.subscribe_events(filter).await
+        }
+
+        async fn read_config(&self, path: Option<String>) -> SdkResult<serde_json::Value> {
+            NoopHostClient.read_config(path).await
+        }
+
+        async fn invoke_tool(
+            &self,
+            name: String,
+            input: serde_json::Value,
+        ) -> SdkResult<ToolInvokeOutput> {
+            NoopHostClient.invoke_tool(name, input).await
+        }
+
+        async fn require_pinned_http_permission(&self, target: String) -> SdkResult<()> {
+            self.checks.lock().unwrap().push(target);
+            Ok(())
+        }
+
+        async fn check_resolved_network_permission(
+            &self,
+            original: String,
+            resolved: String,
+        ) -> SdkResult<PermissionQuery> {
+            let mut checks = self.checks.lock().unwrap();
+            assert_eq!(checks.as_slice(), [original]);
+            checks.push(resolved);
+            Ok(if self.allow_address {
+                PermissionQuery::Allow {}
+            } else {
+                PermissionQuery::Deny {
+                    reason: "fixture denial".into(),
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn pinned_route_requires_explicit_private_policy_and_resolved_address_authority() {
+        let url = url::Url::parse("http://127.0.0.1:8123/fixture").unwrap();
+        let network = WebNetworkConfig {
+            proxy: Some(String::new()),
+            ..Default::default()
+        };
+        let host = RoutePermissions {
+            checks: Mutex::default(),
+            allow_address: true,
+        };
+        let deadline = Deadline::new(Duration::from_secs(2));
+        let error = prepare_pinned_http_route(&url, &network, &host, &deadline, false)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, PluginErrorKind::PolicyDenied);
+        assert!(host.checks.lock().unwrap().is_empty());
+
+        let expired = Deadline::new(Duration::ZERO);
+        let error = prepare_pinned_http_route(&url, &network, &host, &expired, true)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, PluginErrorKind::Timeout);
+        assert!(host.checks.lock().unwrap().is_empty());
+
+        let route = run_in_isolated_host_callback_context(
+            HostCallbackContext {
+                sandbox_enabled: Some(false),
+                ..Default::default()
+            },
+            prepare_pinned_http_route(&url, &network, &host, &deadline, true),
+        )
+        .await
+        .unwrap();
+        assert!(route.cache_key().contains("[127.0.0.1:8123]"));
+        assert_eq!(
+            host.checks.into_inner().unwrap(),
+            [url.as_str(), "127.0.0.1:8123"]
+        );
+
+        let denying_host = RoutePermissions {
+            checks: Mutex::default(),
+            allow_address: false,
+        };
+        let error = prepare_pinned_http_route(&url, &network, &denying_host, &deadline, true)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, PluginErrorKind::PolicyDenied);
+        assert_eq!(
+            denying_host.checks.into_inner().unwrap(),
+            [url.as_str(), "127.0.0.1:8123"]
+        );
     }
 
     fn check(raw: &str, ips: &[&str], config: &WebNetworkConfig) -> SdkResult<()> {

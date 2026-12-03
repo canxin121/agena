@@ -1,8 +1,52 @@
-//! One remote request lifetime, including the stream after its setup reply.
+//! Transport request lifetimes, including streams after their setup replies.
 
+use std::future::Future;
+use std::panic::AssertUnwindSafe;
+
+use agena_async::AbortOnDrop;
+use futures_util::FutureExt;
+
+use crate::error::TransportError;
+use crate::host::current_plugin_call_completion;
 use crate::sdk::PluginError;
+use crate::sdk::cancellation::RequestScope;
+use crate::sdk::host_api::{current_host_callback_context, run_in_isolated_host_callback_context};
 
 use super::ToolStreamHandle;
+
+pub(super) async fn run_inprocess_request<T: Send + 'static>(
+    request: RequestScope,
+    invoke: impl Future<Output = crate::sdk::Result<T>> + Send + 'static,
+) -> Result<T, TransportError> {
+    let context = current_host_callback_context();
+    let completion = current_plugin_call_completion();
+    // Tool callbacks can enter through deeply nested async layers. Poll the
+    // plugin on a fresh worker stack with the originating callback authority.
+    let task = tokio::spawn(async move {
+        AssertUnwindSafe(async move {
+            let invoke = Box::pin(request.run(invoke));
+            let invoke = async move {
+                match context {
+                    Some(context) => run_in_isolated_host_callback_context(context, invoke).await,
+                    None => invoke.await,
+                }
+            };
+            match completion {
+                Some(completion) => completion.scope(invoke).await,
+                None => invoke.await,
+            }
+        })
+        .catch_unwind()
+        .await
+    });
+    let _abort = AbortOnDrop::new(&task);
+    match task.await.map_err(|error| {
+        TransportError::disconnected_error("in-process plugin task stopped", &error)
+    })? {
+        Ok(result) => result.map_err(TransportError::Plugin),
+        Err(payload) => Err(TransportError::panicked(payload)),
+    }
+}
 
 pub(super) struct RemoteRequest {
     cancel: Option<Box<dyn FnOnce() + Send>>,

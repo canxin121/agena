@@ -3,6 +3,7 @@
 //! sequentially, deterministically.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::time::Duration;
 
 use serde::{Serialize, de::DeserializeOwned};
@@ -10,9 +11,9 @@ use tracing::Instrument;
 
 use crate::error::TransportError;
 use crate::host::{HookRunRecord, HookRunStatus, HostHandle, LoadedPlugin};
-use crate::sdk::HookSubscription;
 use crate::sdk::host_api::{self, HostCallbackContext};
 use crate::sdk::rpc::method;
+use crate::sdk::{HookSubscription, ToolInvokeInput, ToolInvokeOutput};
 
 /// Sequential `Option<Patch>` chain. Each plugin sees the latest mutated
 /// input; if it returns `Some(patch)`, the patch is merged in via `apply`.
@@ -176,13 +177,41 @@ pub async fn call_with_timeout(
     params: serde_json::Value,
     timeout: Duration,
 ) -> Result<serde_json::Value, TransportError> {
+    with_call_timeout(
+        plugin,
+        method_name,
+        timeout,
+        plugin.transport.dispatch(method_name, params),
+    )
+    .await
+}
+
+pub(crate) async fn invoke_tool_with_timeout(
+    plugin: &LoadedPlugin,
+    input: ToolInvokeInput,
+    timeout: Duration,
+) -> Result<ToolInvokeOutput, TransportError> {
+    with_call_timeout(
+        plugin,
+        method::HOOK_TOOL_INVOKE,
+        timeout,
+        plugin.transport.invoke_tool(input),
+    )
+    .await
+}
+
+async fn with_call_timeout<T>(
+    plugin: &LoadedPlugin,
+    method_name: &str,
+    timeout: Duration,
+    future: impl Future<Output = Result<T, TransportError>>,
+) -> Result<T, TransportError> {
     let hook_span = tracing::info_span!(
         "hook.call",
         plugin = %plugin.manifest.name,
         method = method_name,
     );
-    let fut = plugin.transport.dispatch(method_name, params);
-    match crate::sdk::permission_wait::timeout(timeout, fut)
+    match crate::sdk::permission_wait::timeout(timeout, future)
         .instrument(hook_span)
         .await
     {

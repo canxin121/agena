@@ -1,5 +1,4 @@
-//! Transport abstraction. Each transport implements one async method:
-//! `dispatch(method, params) -> Value`.
+//! Plugin transport abstraction with JSON dispatch and typed tool invocation.
 
 pub mod cdylib;
 pub mod http;
@@ -21,8 +20,8 @@ use async_trait::async_trait;
 
 use crate::error::TransportError;
 use crate::sdk::host_api::HostClient;
-use crate::sdk::rpc::ErrorObject;
-use crate::sdk::{PluginError, ToolInvokeInput, ToolStreamChunk, ToolStreamEnd};
+use crate::sdk::rpc::{ErrorObject, method};
+use crate::sdk::{PluginError, ToolInvokeInput, ToolInvokeOutput, ToolStreamChunk, ToolStreamEnd};
 
 pub(super) fn plugin_error_from_rpc(error: ErrorObject, context: &str) -> PluginError {
     PluginError::from_rpc_error(error, context)
@@ -50,6 +49,19 @@ pub trait PluginTransport: Send + Sync + 'static {
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, TransportError>;
+
+    /// Invoke a unary tool. Transports with a local dispatcher can pass the
+    /// typed input and output directly. RPC transports use the wire envelope.
+    async fn invoke_tool(
+        &self,
+        input: ToolInvokeInput,
+    ) -> Result<ToolInvokeOutput, TransportError> {
+        let params = serde_json::to_value(input)
+            .map_err(|error| TransportError::Plugin(PluginError::invalid_params_error(&error)))?;
+        let value = self.dispatch(method::HOOK_TOOL_INVOKE, params).await?;
+        serde_json::from_value(value)
+            .map_err(|error| TransportError::Plugin(crate::schema::output_contract_error(error)))
+    }
 
     async fn notify(&self, method: &str, params: serde_json::Value) -> Result<(), TransportError> {
         let _ = self.dispatch(method, params).await?;

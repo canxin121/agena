@@ -1,4 +1,7 @@
 use agena_domain::is_acp_session_id;
+use tokio::time::Instant;
+
+use crate::sdk::{PluginErrorKind, permission_wait::Deadline};
 
 fn parse_plugin_key_for_lookup(plugin_id: &str, command: &str) -> Option<PluginKey> {
     match plugin_id.parse() {
@@ -16,23 +19,6 @@ fn parse_plugin_key_for_lookup(plugin_id: &str, command: &str) -> Option<PluginK
             None
         }
     }
-}
-
-fn compact_tool_call_name(canonical_name: &str) -> String {
-    let mut parts = canonical_name.splitn(3, '.');
-    let _namespace = parts.next();
-    let plugin = parts.next();
-    let tool = parts.next();
-    match (plugin, tool) {
-        (Some(plugin), Some(tool)) if plugin == tool => plugin.to_string(),
-        (Some(plugin), Some(tool)) => format!("{plugin}.{tool}"),
-        _ => canonical_name.to_string(),
-    }
-}
-
-fn registered_tool_matches_name(tool: &RegisteredTool, name: &str) -> bool {
-    let canonical_name = tool.canonical_name();
-    canonical_name == name || compact_tool_call_name(canonical_name.as_str()) == name
 }
 
 fn plugin_tool_registry_read<'a>(
@@ -337,18 +323,19 @@ impl PluginHost {
         name: &str,
         scope: Option<&PluginScopeKey>,
     ) -> Option<RegisteredTool> {
-        if name.parse::<ToolKey>().is_ok()
-            && let Some(tool) = self.lookup_tool_for_scope(name, scope)
+        if let Ok(key) = name.parse::<ToolKey>()
+            && let Some(tool) = self.lookup_tool_by_key_for_scope(&key, scope)
         {
             return Some(tool);
         }
 
-        let mut matches = self
-            .registered_tools_for_scope(scope)
-            .into_iter()
-            .filter(|tool| registered_tool_matches_name(tool, name));
-        let first = matches.next()?;
-        matches.next().is_none().then_some(first)
+        let registry = plugin_tool_registry_read(&self.tool_registry, "look up compact tool name");
+        let fallback = registry.lookup_tool_by_alias(name).ok()?;
+        self._host_handle.scoped_tool_registry().resolve_alias(
+            scope,
+            name,
+            fallback.map(|tool| (tool.tool_key(), tool)),
+        )
     }
 
     pub fn lookup_tool_for_scope(
@@ -370,15 +357,19 @@ impl PluginHost {
                 return None;
             }
         };
-        if let Some(value) = self
-            ._host_handle
-            .scoped_tool_registry()
-            .resolve(scope, &key)
-        {
+        self.lookup_tool_by_key_for_scope(&key, scope)
+    }
+
+    fn lookup_tool_by_key_for_scope(
+        &self,
+        key: &ToolKey,
+        scope: Option<&PluginScopeKey>,
+    ) -> Option<RegisteredTool> {
+        if let Some(value) = self._host_handle.scoped_tool_registry().resolve(scope, key) {
             return Some(value.value);
         }
         plugin_tool_registry_read(&self.tool_registry, "look up plugin tool")
-            .lookup_tool_by_key(&key)
+            .lookup_tool_by_key(key)
             .cloned()
     }
 
@@ -898,63 +889,56 @@ impl PluginHost {
     pub async fn invoke_tool(
         &self,
         registered_tool: &RegisteredTool,
-        input: ToolInvokeInput,
+        mut input: ToolInvokeInput,
         cancellation: Option<tokio_util::sync::CancellationToken>,
     ) -> Result<ToolInvokeOutput, PluginError> {
+        let (plugin, context) = self.prepare_tool_invocation(registered_tool, &mut input)?;
+        let timeout = self.tool_invoke_timeout(registered_tool);
+        let invoke = Box::pin(self._host_handle.run_in_authorized_callback_context(
+            registered_tool.plugin_key(),
+            context,
+            dispatcher::invoke_tool_with_timeout(plugin, input, timeout),
+        ));
+        let mut output = await_transport_with_cancellation(cancellation, invoke)
+            .await
+            .map_err(transport_to_plugin_error)?;
+        validate_tool_payload(registered_tool, &mut output.payload)?;
+        Ok(output)
+    }
+
+    fn prepare_tool_invocation(
+        &self,
+        registered_tool: &RegisteredTool,
+        input: &mut ToolInvokeInput,
+    ) -> Result<(&LoadedPlugin, HostCallbackContext), PluginError> {
         registered_tool
             .validate_input(&input.input)
             .map_err(PluginError::invalid_params)?;
         let plugin = self
             .plugins_by_id
             .get(registered_tool.plugin_key())
-            .cloned()
             .ok_or_else(|| {
                 PluginError::internal(format!(
                     "plugin `{}` not loaded",
                     registered_tool.plugin_full_name()
                 ))
             })?;
-        let timeout = self.tool_invoke_timeout(registered_tool);
-        let mut input = input;
-        // ensure tool name is the plugin-original name (in case caller passed model name)
-        input.tool_name = registered_tool.tool_name().to_string();
-        let session_id = input.session_id;
-        let call_id = input.call_id;
-        let workspace_root = input.workspace_root.clone();
-        let tool_name = registered_tool.tool_name().to_string();
+        // Use the plugin's declared name even if the caller supplied an alias.
+        input.tool_name = registered_tool.tool_name().to_owned();
         let mcp_app =
-            host_api::mcp_app_request_binding(&registered_tool.plugin_full_name(), &input)?;
-        let params =
-            serde_json::to_value(&input).map_err(|e| PluginError::invalid_params_error(&e))?;
-        let plugin_key = plugin.key();
-        let invoke = Box::pin(self._host_handle.run_in_authorized_callback_context(
-            &plugin_key,
+            host_api::mcp_app_request_binding(&registered_tool.plugin_full_name(), input)?;
+        Ok((
+            plugin,
             HostCallbackContext {
                 mcp_app,
                 caller: input.caller.clone(),
-                session_id: Some(session_id),
-                call_id: Some(call_id),
-                workspace_root: Some(workspace_root),
-                tool_name: Some(tool_name),
+                session_id: Some(input.session_id),
+                call_id: Some(input.call_id),
+                workspace_root: Some(input.workspace_root.clone()),
+                tool_name: Some(input.tool_name.clone()),
                 ..Default::default()
             },
-            call_with_timeout(&plugin, method::HOOK_TOOL_INVOKE, params, timeout),
-        ));
-        let result = match cancellation {
-            Some(cancellation) => tokio::select! {
-                biased;
-                _ = cancellation.cancelled() => Err(TransportError::Cancelled),
-                result = invoke => result,
-            },
-            None => invoke.await,
-        };
-        let value = result.map_err(transport_to_plugin_error)?;
-        let output: ToolInvokeOutput =
-            serde_json::from_value(value).map_err(crate::schema::output_contract_error)?;
-        registered_tool
-            .validate_output(output.payload.as_ref())
-            .map_err(crate::schema::output_contract_error)?;
-        Ok(output)
+        ))
     }
 
     pub fn register_command_middleware<F, Fut>(
@@ -1111,55 +1095,55 @@ impl PluginHost {
         base
     }
 
-    /// Streaming variant: returns a receiver of [`ToolStreamChunk`]s plus a
-    /// oneshot for the terminal [`ToolStreamEnd`] (or error). Transports with
-    /// native stream support should surface it through `PluginTransport`;
-    /// others fall back to a single-chunk emulation built from the regular
-    /// `tool_invoke` response.
+    /// Invoke a tool as a stream using the configured tool execution budget.
+    /// Transports without native streaming return the unary output as the
+    /// terminal result.
     pub async fn invoke_tool_stream(
         &self,
         registered_tool: &RegisteredTool,
         input: ToolInvokeInput,
     ) -> Result<ToolInvokeStream, PluginError> {
-        registered_tool
-            .validate_input(&input.input)
-            .map_err(PluginError::invalid_params)?;
-        let plugin = self
-            .plugins_by_id
-            .get(registered_tool.plugin_key())
-            .cloned()
-            .ok_or_else(|| {
-                PluginError::internal(format!(
-                    "plugin `{}` not loaded",
-                    registered_tool.plugin_full_name()
-                ))
-            })?;
-        let mut input = input;
-        input.tool_name = registered_tool.tool_name().to_string();
+        self.invoke_tool_stream_with_deadline(registered_tool, input, None)
+            .await
+    }
 
-        let mut context = tool_hook_context(
-            &plugin,
-            &input.tool_name,
-            Some(input.session_id),
-            Some(input.call_id),
-            Some(input.workspace_root.clone()),
-        );
-        context.caller = input.caller.clone();
-        context.mcp_app =
-            host_api::mcp_app_request_binding(&registered_tool.plugin_full_name(), &input)?;
+    /// One permission-aware plugin budget covers setup through terminal
+    /// delivery. The optional caller deadline bounds the whole call, including
+    /// permission review. A timeout during setup fails this call; a timeout
+    /// after setup arrives on `end` and cancels the transport request.
+    /// Dropping the setup future or the terminal receiver cancels the call.
+    /// The chunk receiver can be dropped independently of the terminal result.
+    pub async fn invoke_tool_stream_with_deadline(
+        &self,
+        registered_tool: &RegisteredTool,
+        mut input: ToolInvokeInput,
+        caller_deadline: Option<Instant>,
+    ) -> Result<ToolInvokeStream, PluginError> {
+        let (plugin, context) = self.prepare_tool_invocation(registered_tool, &mut input)?;
+        let timeout = self.tool_invoke_timeout(registered_tool);
         let (context, callback_authority) = self
             ._host_handle
-            .issue_callback_authority(&plugin.key(), context);
-        if let Some(stream) = callback_authority
+            .issue_callback_authority(registered_tool.plugin_key(), context);
+        let (stream, deadline) = callback_authority
             .completion
             .completion
             .scope(host_api::run_in_isolated_host_callback_context(
                 context.clone(),
-                plugin.transport.invoke_stream(input.clone()),
+                async {
+                    let deadline = Deadline::new(timeout);
+                    let stream = within_tool_stream_deadline(&deadline, caller_deadline, async {
+                        plugin
+                            .transport
+                            .invoke_stream(input.clone())
+                            .await
+                            .map_err(transport_to_plugin_error)
+                    })
+                    .await?;
+                    Ok::<_, PluginError>((stream, deadline))
+                },
             ))
-            .await
-            .map_err(transport_to_plugin_error)?
-        {
+            .await?;
+        if let Some(stream) = stream {
             let stream_id = stream.stream_id;
             let chunks = stream.chunks;
             let native_end = stream.end;
@@ -1169,22 +1153,23 @@ impl PluginHost {
             tokio::spawn(async move {
                 // Keep callback authority until the transport reports a
                 // terminal stream result; chunk consumers may stop earlier.
-                let _callback_authority = callback_authority;
                 let result = tokio::select! {
                     biased;
                     _ = end_tx.closed() => return,
-                    result = native_end => result.unwrap_or_else(|error| {
-                        Err(PluginError::internal(format!(
-                            "plugin stream ended without a terminal result: {error}"
-                        )))
-                    }),
+                    result = host_api::run_in_isolated_host_callback_context(
+                        context,
+                        within_tool_stream_deadline(&deadline, caller_deadline, async move {
+                            native_end.await.map_err(|error| PluginError::internal(format!(
+                                "plugin stream ended without a terminal result: {error}"
+                            )))?
+                        }),
+                    ) => result,
                 };
-                let result = result.and_then(|output| {
-                    definition
-                        .validate_output(output.payload.as_ref())
-                        .map_err(crate::schema::output_contract_error)?;
+                let result = result.and_then(|mut output| {
+                    validate_tool_payload(&definition, &mut output.payload)?;
                     Ok(output)
                 });
+                drop(callback_authority);
                 if end_tx.send(result).is_err() {
                     tracing::debug!(
                         stream_id = %stream_id_for_task,
@@ -1199,38 +1184,28 @@ impl PluginHost {
             });
         }
 
-        let timeout = self.tool_invoke_timeout(registered_tool);
-        let params =
-            serde_json::to_value(&input).map_err(|e| PluginError::invalid_params_error(&e))?;
-        let invoke_result = callback_authority
+        let mut result = callback_authority
             .completion
             .completion
             .scope(host_api::run_in_isolated_host_callback_context(
                 context,
-                call_with_timeout(&plugin, method::HOOK_TOOL_INVOKE, params, timeout),
+                within_tool_stream_deadline(&deadline, caller_deadline, async {
+                    plugin
+                        .transport
+                        .invoke_tool(input)
+                        .await
+                        .map_err(transport_to_plugin_error)
+                }),
             ))
-            .await
-            .map_err(transport_to_plugin_error)?;
-        let result: ToolInvokeOutput =
-            serde_json::from_value(invoke_result).map_err(crate::schema::output_contract_error)?;
-        registered_tool
-            .validate_output(result.payload.as_ref())
-            .map_err(crate::schema::output_contract_error)?;
+            .await?;
+        validate_tool_payload(registered_tool, &mut result.payload)?;
 
         let (tx, rx) = tokio::sync::mpsc::channel::<ToolStreamChunk>(8);
         let (end_tx, end_rx) = tokio::sync::oneshot::channel();
         let stream_id = format!("emu-{}", uuid::Uuid::new_v4().simple());
         drop(tx);
         if end_tx
-            .send(Ok(ToolStreamEnd {
-                stream_id: stream_id.clone(),
-                title: result.title,
-                summary: result.summary,
-                output_text: result.output_text,
-                payload: result.payload,
-                metadata: result.metadata,
-                attachments: result.attachments,
-            }))
+            .send(Ok(ToolStreamEnd::from_output(stream_id.clone(), result)))
             .is_err()
         {
             tracing::debug!(
@@ -2833,6 +2808,49 @@ where
             result = future => result,
         },
         None => future.await,
+    }
+}
+
+fn validate_tool_payload(
+    definition: &RegisteredTool,
+    payload: &mut Option<serde_json::Value>,
+) -> Result<(), PluginError> {
+    // Keep the optional payload's wire semantics for existing callers.
+    if matches!(payload, Some(serde_json::Value::Null)) {
+        *payload = None;
+    }
+    definition
+        .validate_output(payload.as_ref())
+        .map_err(crate::schema::output_contract_error)
+}
+
+async fn within_tool_stream_deadline<T>(
+    deadline: &Deadline,
+    caller_deadline: Option<Instant>,
+    future: impl std::future::Future<Output = Result<T, PluginError>>,
+) -> Result<T, PluginError> {
+    let caller_elapsed = async move {
+        match caller_deadline {
+            Some(at) if at > Instant::now() => tokio::time::sleep_until(at).await,
+            Some(_) => (),
+            None => std::future::pending().await,
+        }
+    };
+    let plugin_timeout = || {
+        PluginError::from_kind(
+            PluginErrorKind::Timeout,
+            "plugin tool stream exceeded its execution budget",
+        )
+    };
+    tokio::select! {
+        biased;
+        _ = caller_elapsed => Err(PluginError::from_kind(PluginErrorKind::Timeout, "plugin tool stream exceeded the caller's deadline")),
+        result = async {
+            if deadline.remaining().is_zero() {
+                return Err(plugin_timeout());
+            }
+            deadline.run(future).await.map_err(|_| plugin_timeout())?
+        } => result,
     }
 }
 use super::{

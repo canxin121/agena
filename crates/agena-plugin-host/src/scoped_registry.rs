@@ -152,22 +152,73 @@ struct Entry<V> {
     effect: PluginEffectHandle,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct AliasIndex<K>(BTreeMap<String, BTreeSet<K>>);
+
+impl<K> Default for AliasIndex<K> {
+    fn default() -> Self {
+        Self(BTreeMap::new())
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct AmbiguousAlias;
+
+impl<K: Ord> AliasIndex<K> {
+    pub(crate) fn insert(&mut self, alias: String, key: K) {
+        self.0.entry(alias).or_default().insert(key);
+    }
+
+    pub(crate) fn remove(&mut self, alias: &str, key: &K) {
+        if let Some(keys) = self.0.get_mut(alias) {
+            keys.remove(key);
+            if keys.is_empty() {
+                self.0.remove(alias);
+            }
+        }
+    }
+
+    pub(crate) fn unique_key(&self, alias: &str) -> Result<Option<&K>, AmbiguousAlias> {
+        match self.0.get(alias) {
+            Some(keys) if keys.len() > 1 => Err(AmbiguousAlias),
+            Some(keys) => Ok(keys.first()),
+            None => Ok(None),
+        }
+    }
+}
+
+struct RegistryLayer<K, V> {
+    entries: BTreeMap<K, Entry<V>>,
+    aliases: AliasIndex<K>,
+}
+
+impl<K, V> Default for RegistryLayer<K, V> {
+    fn default() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            aliases: AliasIndex::default(),
+        }
+    }
+}
+
 struct RegistryData<K, V> {
-    global: BTreeMap<K, Entry<V>>,
-    overlays: BTreeMap<PluginScopeKey, BTreeMap<K, Entry<V>>>,
+    global: RegistryLayer<K, V>,
+    overlays: BTreeMap<PluginScopeKey, RegistryLayer<K, V>>,
     parents: BTreeMap<PluginScopeKey, PluginScopeKey>,
     known_scopes: BTreeSet<PluginScopeKey>,
     next_generation: u64,
+    alias_for_key: Option<fn(&K) -> String>,
 }
 
 impl<K, V> Default for RegistryData<K, V> {
     fn default() -> Self {
         Self {
-            global: BTreeMap::new(),
+            global: RegistryLayer::default(),
             overlays: BTreeMap::new(),
             parents: BTreeMap::new(),
             known_scopes: BTreeSet::new(),
             next_generation: 1,
+            alias_for_key: None,
         }
     }
 }
@@ -205,6 +256,15 @@ where
 {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn with_aliases(alias_for_key: fn(&K) -> String) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(RegistryData {
+                alias_for_key: Some(alias_for_key),
+                ..RegistryData::default()
+            })),
+        }
     }
 
     pub fn register(
@@ -374,8 +434,8 @@ where
             scopes.sort();
             let mut removed = Vec::new();
             for current in &scopes {
-                if let Some(entries) = data.overlays.remove(current) {
-                    removed.extend(entries.into_values().map(|entry| {
+                if let Some(layer) = data.overlays.remove(current) {
+                    removed.extend(layer.entries.into_values().map(|entry| {
                         (
                             entry,
                             ScopedRegistryLayer::Scope {
@@ -411,10 +471,15 @@ where
         let data = self.lock();
         let mut resolved = data
             .global
+            .entries
             .get(key)
             .map(|entry| scoped_value(entry, ScopedRegistryLayer::Global));
         for scope in scope_chain(&data, scope) {
-            if let Some(entry) = data.overlays.get(scope).and_then(|items| items.get(key)) {
+            if let Some(entry) = data
+                .overlays
+                .get(scope)
+                .and_then(|layer| layer.entries.get(key))
+            {
                 resolved = Some(scoped_value(
                     entry,
                     ScopedRegistryLayer::Scope {
@@ -426,10 +491,35 @@ where
         resolved
     }
 
+    /// Overlay the value of a matching key, rejecting an alias shared by two
+    /// distinct visible keys even when they come from different layers.
+    pub(crate) fn resolve_alias(
+        &self,
+        scope: Option<&PluginScopeKey>,
+        alias: &str,
+        fallback: Option<(&K, &V)>,
+    ) -> Option<V> {
+        let data = self.lock();
+        let mut candidate = fallback;
+        let overlays = scope_chain(&data, scope)
+            .into_iter()
+            .filter_map(|scope| data.overlays.get(scope));
+        for layer in std::iter::once(&data.global).chain(overlays) {
+            if let Some(key) = layer.aliases.unique_key(alias).ok()? {
+                if candidate.is_some_and(|(previous, _)| previous != key) {
+                    return None;
+                }
+                candidate = Some((key, &layer.entries[key].value));
+            }
+        }
+        candidate.map(|(_, value)| value.clone())
+    }
+
     pub fn visible(&self, scope: Option<&PluginScopeKey>) -> BTreeMap<K, ScopedRegistryValue<V>> {
         let data = self.lock();
         let mut visible = data
             .global
+            .entries
             .iter()
             .map(|(key, entry)| {
                 (
@@ -439,8 +529,8 @@ where
             })
             .collect::<BTreeMap<_, _>>();
         for scope in scope_chain(&data, scope) {
-            if let Some(entries) = data.overlays.get(scope) {
-                for (key, entry) in entries {
+            if let Some(layer) = data.overlays.get(scope) {
+                for (key, entry) in &layer.entries {
                     visible.insert(
                         key.clone(),
                         scoped_value(
@@ -460,6 +550,7 @@ where
         let data = self.lock();
         let mut entries = data
             .global
+            .entries
             .iter()
             .map(|(key, entry)| ScopedRegistryEntryDescriptor {
                 key: key.clone(),
@@ -469,18 +560,16 @@ where
             })
             .collect::<Vec<_>>();
         for (scope, layer) in &data.overlays {
-            entries.extend(
-                layer
-                    .iter()
-                    .map(|(key, entry)| ScopedRegistryEntryDescriptor {
-                        key: key.clone(),
-                        owner: entry.owner.clone(),
-                        generation: entry.generation,
-                        layer: ScopedRegistryLayer::Scope {
-                            scope: scope.clone(),
-                        },
-                    }),
-            );
+            entries.extend(layer.entries.iter().map(|(key, entry)| {
+                ScopedRegistryEntryDescriptor {
+                    key: key.clone(),
+                    owner: entry.owner.clone(),
+                    generation: entry.generation,
+                    layer: ScopedRegistryLayer::Scope {
+                        scope: scope.clone(),
+                    },
+                }
+            }));
         }
         entries.sort_by_key(|entry| entry.generation);
         entries
@@ -494,7 +583,7 @@ where
     ) -> Vec<(K, ScopedRegistryValue<V>)> {
         let data = self.lock();
         let mut entries = Vec::new();
-        for (key, entry) in &data.global {
+        for (key, entry) in &data.global.entries {
             if entry_owned_by(entry, owner) {
                 entries.push((
                     key.clone(),
@@ -503,7 +592,7 @@ where
             }
         }
         for (scope, layer) in &data.overlays {
-            for (key, entry) in layer {
+            for (key, entry) in &layer.entries {
                 if entry_owned_by(entry, owner) {
                     entries.push((
                         key.clone(),
@@ -630,8 +719,8 @@ where
     K: Ord,
 {
     match layer {
-        ScopedRegistryLayer::Global => data.global.get(key),
-        ScopedRegistryLayer::Scope { scope } => data.overlays.get(scope)?.get(key),
+        ScopedRegistryLayer::Global => data.global.entries.get(key),
+        ScopedRegistryLayer::Scope { scope } => data.overlays.get(scope)?.entries.get(key),
     }
 }
 
@@ -641,20 +730,20 @@ fn insert_entry<K, V>(
     key: K,
     entry: Entry<V>,
 ) where
-    K: Ord,
+    K: Clone + Ord,
 {
-    match layer {
-        ScopedRegistryLayer::Global => {
-            data.global.insert(key, entry);
-        }
+    let alias_for_key = data.alias_for_key;
+    let layer = match layer {
+        ScopedRegistryLayer::Global => &mut data.global,
         ScopedRegistryLayer::Scope { scope } => {
             data.known_scopes.insert(scope.clone());
-            data.overlays
-                .entry(scope.clone())
-                .or_default()
-                .insert(key, entry);
+            data.overlays.entry(scope.clone()).or_default()
         }
+    };
+    if let Some(alias) = alias_for_key {
+        layer.aliases.insert(alias(&key), key.clone());
     }
+    layer.entries.insert(key, entry);
 }
 
 fn scope_is_descendant_or_same(
@@ -688,40 +777,30 @@ fn remove_exact_inner<K, V>(
 where
     K: Clone + Ord,
 {
-    match layer {
-        ScopedRegistryLayer::Global => {
-            if data
-                .global
-                .get(key)
-                .is_some_and(|entry| entry.generation == generation)
-            {
-                data.global.remove(key);
-                true
-            } else {
-                false
-            }
-        }
-        ScopedRegistryLayer::Scope { scope } => {
-            let matches = data
-                .overlays
-                .get(scope)
-                .and_then(|items| items.get(key))
-                .is_some_and(|entry| entry.generation == generation);
-            if !matches {
-                return false;
-            }
-            let empty = if let Some(items) = data.overlays.get_mut(scope) {
-                items.remove(key);
-                items.is_empty()
-            } else {
-                false
-            };
-            if empty {
-                data.overlays.remove(scope);
-            }
-            true
-        }
+    let entries = match layer {
+        ScopedRegistryLayer::Global => Some(&mut data.global),
+        ScopedRegistryLayer::Scope { scope } => data.overlays.get_mut(scope),
+    };
+    let Some(entries) = entries else {
+        return false;
+    };
+    if !entries
+        .entries
+        .get(key)
+        .is_some_and(|entry| entry.generation == generation)
+    {
+        return false;
     }
+    entries.entries.remove(key);
+    if let Some(alias) = data.alias_for_key {
+        entries.aliases.remove(&alias(key), key);
+    }
+    if entries.entries.is_empty()
+        && let ScopedRegistryLayer::Scope { scope } = layer
+    {
+        data.overlays.remove(scope);
+    }
+    true
 }
 
 fn scope_chain<'a, K, V>(

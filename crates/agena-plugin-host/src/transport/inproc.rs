@@ -1,20 +1,21 @@
 //! In-process transport. Wraps a concrete `Plugin` impl through the SDK's
 //! `PluginDispatcher`, no serialization across process boundaries needed.
 
-use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
-use agena_async::AbortOnDrop;
 use async_trait::async_trait;
-use futures_util::FutureExt;
 
 use crate::error::TransportError;
 use crate::host::current_plugin_call_completion;
+use crate::sdk::cancellation::RequestScope;
 use crate::sdk::drivers::dispatch::PluginDispatcher;
-use crate::sdk::host_api::{current_host_callback_context, run_in_host_callback_context};
-use crate::sdk::{HostClient, InitOutcome, Plugin, PluginManifest, ToolInvokeInput};
+use crate::sdk::{
+    HostClient, InitOutcome, Plugin, PluginManifest, ToolInvokeInput, ToolInvokeOutput,
+};
 use crate::transport::{PluginTransport, ToolStreamHandle};
+
+use super::request::run_inprocess_request;
 
 type ManifestTransform = Arc<dyn Fn(&mut PluginManifest) + Send + Sync>;
 
@@ -74,6 +75,14 @@ impl<P: Plugin> InProcessTransport<P> {
     pub async fn set_host(&self, host: Arc<dyn HostClient>) {
         self.dispatcher.set_host(host).await;
     }
+
+    fn begin_request(&self) -> Result<RequestScope, TransportError> {
+        self.dispatcher
+            .begin_request(crate::sdk::rpc::RequestId::Num(
+                self.next_id.fetch_add(1, Ordering::Relaxed),
+            ))
+            .map_err(TransportError::from)
+    }
 }
 
 #[async_trait]
@@ -84,47 +93,23 @@ impl<P: Plugin> PluginTransport for InProcessTransport<P> {
         params: serde_json::Value,
     ) -> Result<serde_json::Value, TransportError> {
         let dispatcher = Arc::clone(&self.dispatcher);
-        let method_name = method.to_string();
-        let method = method_name.clone();
-        let context = current_host_callback_context();
-        let completion = current_plugin_call_completion();
-        let request = dispatcher
-            .begin_request(crate::sdk::rpc::RequestId::Num(
-                self.next_id.fetch_add(1, Ordering::Relaxed),
-            ))
-            .map_err(TransportError::from)?;
-        // A Tool API call may arrive through several nested async layers.
-        // Dispatch it on a fresh worker stack while preserving the callback
-        // context and its original completion, aborting the task if the caller
-        // cancels. This also keeps a large plugin callback from overflowing the
-        // initiating worker.
-        let task = tokio::spawn(async move {
-            AssertUnwindSafe(async move {
-                let fut = Box::pin(request.run(dispatcher.dispatch(&method, params)));
-                let invoke = async move {
-                    if let Some(context) = context {
-                        run_in_host_callback_context(context, fut).await
-                    } else {
-                        fut.await
-                    }
-                };
-                match completion {
-                    Some(completion) => completion.scope(invoke).await,
-                    None => invoke.await,
-                }
-            })
-            .catch_unwind()
-            .await
-        });
-        let _abort = AbortOnDrop::new(&task);
-        let dispatch = task.await.map_err(|error| {
-            TransportError::disconnected_error("in-process plugin task stopped", &error)
-        })?;
-        match dispatch {
-            Ok(Ok(value)) => self.transform_manifest_reply(&method_name, value),
-            Ok(Err(error)) => Err(TransportError::Plugin(error)),
-            Err(payload) => Err(TransportError::panicked(payload)),
-        }
+        let method_name = method.to_owned();
+        let value = run_inprocess_request(self.begin_request()?, async move {
+            dispatcher.dispatch(&method_name, params).await
+        })
+        .await?;
+        self.transform_manifest_reply(method, value)
+    }
+
+    async fn invoke_tool(
+        &self,
+        input: ToolInvokeInput,
+    ) -> Result<ToolInvokeOutput, TransportError> {
+        let dispatcher = Arc::clone(&self.dispatcher);
+        run_inprocess_request(self.begin_request()?, async move {
+            dispatcher.dispatch_tool(input).await
+        })
+        .await
     }
 
     async fn attach_host(&self, host: Arc<dyn HostClient>) -> Result<(), TransportError> {
@@ -136,13 +121,7 @@ impl<P: Plugin> PluginTransport for InProcessTransport<P> {
         &self,
         input: ToolInvokeInput,
     ) -> Result<Option<ToolStreamHandle>, TransportError> {
-        let request = self
-            .dispatcher
-            .begin_request(crate::sdk::rpc::RequestId::Num(
-                self.next_id.fetch_add(1, Ordering::Relaxed),
-            ))
-            .map_err(TransportError::from)?;
-        let request = Arc::new(request);
+        let request = Arc::new(self.begin_request()?);
         let completion = current_plugin_call_completion();
         let handle = self.dispatcher.dispatch_stream_request_with_scope(
             input,

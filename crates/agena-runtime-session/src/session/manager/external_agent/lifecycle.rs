@@ -11,7 +11,6 @@ use agena_domain::{
 use agena_storage::kernel::{ExternalAgentFork, ExternalAgentImport, ExternalAgentLink};
 
 use super::*;
-use crate::session::manager::session_prompt::external_agent_system_prompt;
 
 mod index;
 
@@ -319,14 +318,13 @@ impl SessionManager {
                 .await?;
             let executor = state.executor.for_session_context_async(&context).await;
             let directories = directories_for_agent(&executor, &cwd, directories).await?;
-            session_context(
-                agent.clone(),
+            self.external_agent_session_context(
+                &agent,
                 *id,
                 &executor,
                 &state,
                 &context,
                 directories,
-                None,
             )
             .await
         } else {
@@ -932,16 +930,16 @@ impl SessionManager {
                         }
                         None
                     };
-                    let mut fork_ctx = session_context(
-                        agent.clone(),
-                        session,
-                        &executor,
-                        &state,
-                        &context,
-                        native_directories,
-                        None,
-                    )
-                    .await;
+                    let mut fork_ctx = self
+                        .external_agent_session_context(
+                            &agent,
+                            session,
+                            &executor,
+                            &state,
+                            &context,
+                            native_directories,
+                        )
+                        .await;
                     fork_ctx
                         .selected_options
                         .clone_from(&configuration.external_agent_selection);
@@ -1115,7 +1113,7 @@ impl SessionManager {
                             AppError::Config("That message has no native rewind point. Reopen the native history to refresh available positions.".into())
                         })?;
                     let cursor = before.cursor_id.as_deref().ok_or_else(|| AppError::Internal("Missing native rewind cursor.".into()))?;
-                    let context = session_context(agent.clone(), session, &executor, &state, &context, native_directories, None).await;
+                    let context = self.external_agent_session_context(&agent, session, &executor, &state, &context, native_directories).await;
                     client.rewind_native(&cwd, &link.native_id, cursor, &context, &cancel).await?;
                     let rewind = agena_storage::kernel::ExternalAgentRewind {
                         expected_membership: snapshot.metadata.membership_generation,
@@ -1151,7 +1149,7 @@ impl SessionManager {
                         }
                         None
                     };
-                    let mut context = session_context(agent.clone(), session, &executor, &state, &context, native_directories, None).await;
+                    let mut context = self.external_agent_session_context(&agent, session, &executor, &state, &context, native_directories).await;
                     context.selected_options.clone_from(&configuration.external_agent_selection);
                     if capabilities.fork {
                         self.close_idle_external_agent(session).await;
@@ -1198,25 +1196,24 @@ impl SessionManager {
         }
         outcome
     }
-}
-
-pub(super) async fn session_context(
-    agent: ExternalAgent,
-    session: SessionId,
-    executor: &ToolExecutor,
-    state: &ExecutionState,
-    context: &crate::session::model::SessionExecutionContext,
-    additional_directories: Vec<PathBuf>,
-    system: Option<&str>,
-) -> acp::SessionContext {
-    let system_prompt =
-        external_agent_system_prompt(executor, state, context, agent, session, system)
+    pub(super) async fn external_agent_session_context(
+        &self,
+        agent: &ExternalAgent,
+        session: SessionId,
+        executor: &ToolExecutor,
+        state: &ExecutionState,
+        context: &crate::session::model::SessionExecutionContext,
+        additional_directories: Vec<PathBuf>,
+    ) -> acp::SessionContext {
+        let system_prompt = self
+            .external_agent_system_prompt(executor, state, context, agent, session, None)
             .await
             .text;
-    acp::SessionContext {
-        system_prompt,
-        additional_directories,
-        ..Default::default()
+        acp::SessionContext {
+            system_prompt,
+            additional_directories,
+            ..Default::default()
+        }
     }
 }
 

@@ -81,49 +81,7 @@ pub(crate) fn execute_tool(
     match tool_name {
         "apply_patch" => {
             let payload = parse_shape_input::<ApplyPatchToolInput>(input)?;
-            let result = apply_patch::execute(executor, &payload)?;
-            let output = ToolPayloadOutput::ApplyPatch {
-                operation_id: result.operation_id.clone(),
-                changes: result
-                    .files
-                    .iter()
-                    .map(|f| FileChangeRecord {
-                        path: f.path.clone(),
-                        kind: match f.kind {
-                            agena_tool::PatchOpKind::Add => FileChangeKind::Added,
-                            agena_tool::PatchOpKind::Update => FileChangeKind::Updated,
-                            agena_tool::PatchOpKind::Delete => FileChangeKind::Deleted,
-                            agena_tool::PatchOpKind::Move => FileChangeKind::Moved,
-                        },
-                        from_path: f.from_path.clone(),
-                    })
-                    .collect(),
-                diff: result.diff.clone(),
-                progress: result.progress.clone(),
-            };
-
-            let output_text = apply_patch_output_text(&result);
-            let changed_files = result.files.len();
-            let (additions, deletions) = patch_line_delta(result.diff.as_str());
-            let mut summary_parts = vec![format!("{changed_files} files changed")];
-            if additions > 0 {
-                summary_parts.push(format!("+{additions}"));
-            }
-            if deletions > 0 {
-                summary_parts.push(format!("−{deletions}"));
-            }
-            let mut view =
-                ToolExecutionView::simple("Apply patch", summary_parts.join(" · "), output_text);
-            view.metadata
-                .insert("operation_id".to_string(), result.operation_id.clone());
-            view.metadata
-                .insert("changed_files".to_string(), changed_files.to_string());
-
-            Ok(ToolPayloadExecution {
-                output,
-                view,
-                apply_patch: Some(result.clone()),
-            })
+            render_patch(apply_patch::execute(executor, &payload)?)
         }
         "read" => read::execute(executor, &parse_shape_input(input)?),
         "glob" => glob::execute(executor, &parse_shape_input(input)?),
@@ -143,15 +101,59 @@ pub(crate) fn execute_tool(
     }
 }
 
-fn patch_line_delta(diff: &str) -> (usize, usize) {
-    diff.lines().fold((0, 0), |(additions, deletions), line| {
-        if line.starts_with('+') && !line.starts_with("+++") {
-            (additions + 1, deletions)
-        } else if line.starts_with('-') && !line.starts_with("---") {
-            (additions, deletions + 1)
-        } else {
-            (additions, deletions)
-        }
+pub(crate) fn render_patch(
+    apply_patch::PatchResult {
+        execution: result,
+        additions,
+        deletions,
+        diff_truncated,
+    }: apply_patch::PatchResult,
+) -> Result<ToolPayloadExecution, ToolError> {
+    let output = ToolPayloadOutput::ApplyPatch {
+        operation_id: result.operation_id.clone(),
+        changes: result
+            .files
+            .iter()
+            .map(|f| FileChangeRecord {
+                path: f.path.clone(),
+                kind: match f.kind {
+                    agena_tool::PatchOpKind::Add => FileChangeKind::Added,
+                    agena_tool::PatchOpKind::Update => FileChangeKind::Updated,
+                    agena_tool::PatchOpKind::Delete => FileChangeKind::Deleted,
+                    agena_tool::PatchOpKind::Move => FileChangeKind::Moved,
+                },
+                from_path: f.from_path.clone(),
+            })
+            .collect(),
+        diff: result.diff.clone(),
+        progress: result.progress.clone(),
+    };
+
+    let output_text = apply_patch_output_text(&result);
+    let changed_files = result.files.len();
+    let mut summary_parts = vec![format!("{changed_files} files changed")];
+    if additions > 0 {
+        summary_parts.push(format!("+{additions}"));
+    }
+    if deletions > 0 {
+        summary_parts.push(format!("−{deletions}"));
+    }
+    let mut view = ToolExecutionView::simple("Apply patch", summary_parts.join(" · "), output_text);
+    view.metadata
+        .insert("operation_id".to_string(), result.operation_id.clone());
+    view.metadata
+        .insert("changed_files".to_string(), changed_files.to_string());
+
+    view.metadata
+        .insert("additions".into(), additions.to_string());
+    view.metadata
+        .insert("deletions".into(), deletions.to_string());
+    view.metadata
+        .insert("diff_truncated".into(), diff_truncated.to_string());
+    Ok(ToolPayloadExecution {
+        output,
+        view,
+        apply_patch: Some(result),
     })
 }
 

@@ -7,7 +7,6 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fs,
-    io::Read,
     path::{Path, PathBuf},
 };
 const MAX_DOCUMENT_BYTES: usize = 8192;
@@ -18,12 +17,15 @@ impl ToolExecutor {
     /// Root documents enter each model turn; file reads additionally surface
     /// relevant nested guidance before the model edits those files.
     pub fn project_instruction_section(&self, targets: &[PathBuf]) -> String {
-        if self.is_global() {
+        // Prompt assembly can call this before a session's stored rules have
+        // been bound. A missing snapshot cannot authorize an automatic read.
+        if self.is_global() || !self.has_guidance_permission_snapshot() {
             return String::new();
         }
         let Ok(root) = self.workspace_root().canonicalize() else {
             return String::new();
         };
+        let permissions = self.sandbox_permission_snapshot();
         let mut dirs = BTreeSet::from([root.clone()]);
         for target in targets.iter().take(32) {
             let target = crate::canonicalize_mutation_path(target);
@@ -47,7 +49,12 @@ impl ToolExecutor {
             }
         }
         let mut dirs = dirs.into_iter().collect::<Vec<_>>();
-        dirs.sort_by_key(|path| (path.components().count(), path.clone()));
+        dirs.sort_by(|left, right| {
+            left.components()
+                .count()
+                .cmp(&right.components().count())
+                .then_with(|| left.cmp(right))
+        });
         let mut text = String::new();
         let mut loaded = BTreeSet::new();
         let mut bytes = 0usize;
@@ -59,23 +66,17 @@ impl ToolExecutor {
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                     Err(_) => break,
                 }
-                let Ok(actual) = path.canonicalize() else {
-                    break;
-                };
-                if !actual.starts_with(&root)
-                    || !matches!(
-                        self.principal()
-                            .authorize_path_access(AccessKind::Read, &root, &actual),
-                        PermissionDecision::Allow
-                    )
-                {
+                if !matches!(
+                    permissions.authorize_path_access(AccessKind::Read, &path),
+                    PermissionDecision::Allow
+                ) {
                     text.push_str(&format!(
                         "\n[Project instructions skipped: {} is outside allowed read scope.]\n",
                         path.strip_prefix(&root).unwrap_or(&path).display()
                     ));
                     break;
                 }
-                if !loaded.insert(actual.clone()) {
+                if !loaded.insert(path.clone()) {
                     break;
                 }
                 if bytes >= MAX_TOTAL_BYTES {
@@ -85,7 +86,7 @@ impl ToolExecutor {
                     break;
                 }
                 let limit = MAX_DOCUMENT_BYTES.min(MAX_TOTAL_BYTES - bytes);
-                match read_guidance(&actual,limit) {
+                match read_guidance(&path, limit) {
                     Ok((content,truncated))=>{
                         let hash=hex::encode(Sha256::digest(content.as_bytes()));bytes+=content.len();
                         text.push_str(&format!("\nRepository guidance: {} (scope {}; displayed-content sha256 {hash}; truncated={truncated})\n{}\n",
@@ -108,14 +109,11 @@ impl ToolExecutor {
     }
 }
 fn read_guidance(path: &Path, limit: usize) -> Result<(String, bool), String> {
-    let file = agena_tool::file_io::open_regular_file(path).map_err(|e| e.to_string())?;
-    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
-        return Err("not a regular file".into());
-    }
     let mut bytes = Vec::new();
-    file.take(limit as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
+    use std::io::Read as _;
+    crate::fs_broker::open_regular_file(path)
+        .and_then(|file| file.take(limit as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|error| error.to_string())?;
     let truncated = bytes.len() > limit;
     if truncated {
         bytes.truncate(limit);
@@ -131,4 +129,58 @@ fn read_guidance(path: &Path, limit: usize) -> Result<(String, bool), String> {
         Err(_) => return Err("instructions are not UTF-8".into()),
     };
     Ok((content, truncated))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guidance_read_respects_a_persisted_denial() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let path = root.join("AGENTS.md");
+        fs::write(&path, "PRIVATE GUIDANCE").unwrap();
+        let executor = ToolExecutor::new(
+            &root,
+            crate::authorization::ExecutionPrincipal::new(
+                crate::permission::PermissionPolicy::allow_all(),
+                crate::permission::ToolPermissionPolicy::allow_all(),
+            ),
+            agena_plugin_host::PluginHost::new_empty(),
+            None,
+            None,
+        );
+        assert!(
+            executor
+                .project_instruction_section(&[])
+                .contains("PRIVATE GUIDANCE")
+        );
+        let action = agena_domain::PermissionAction::PathAccess {
+            access_kind: "read".into(),
+            workspace_root: root.to_string_lossy().replace('\\', "/"),
+            target_path: path.to_string_lossy().replace('\\', "/"),
+        };
+        let executor = executor
+            .with_sandbox_persisted_rules(vec![agena_storage::PersistedPermissionRule {
+                id: Some(1),
+                created_at_ms: Some(1),
+                updated_at_ms: Some(1),
+                action_key: serde_json::to_string(&action).unwrap(),
+                mode: agena_domain::PermissionMode::Deny,
+                scope: agena_domain::PermissionScope::Session,
+                session_id: None,
+                workspace_id: None,
+                source: "test".into(),
+                reason: None,
+                operator: None,
+                revoked_at_ms: None,
+                revoked_reason: None,
+                revoked_by: None,
+            }])
+            .unwrap();
+        let instructions = executor.project_instruction_section(&[]);
+        assert!(instructions.contains("Project instructions skipped"));
+        assert!(!instructions.contains("PRIVATE GUIDANCE"));
+    }
 }

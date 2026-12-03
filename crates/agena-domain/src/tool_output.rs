@@ -46,13 +46,18 @@ impl ToolOutput {
     }
 
     pub fn from_json_payload(payload: Option<&serde_json::Value>) -> Result<Self, String> {
+        Self::from_owned_json_payload(payload.cloned())
+    }
+
+    /// Move JSON into the tool contract without cloning its payload tree.
+    pub fn from_owned_json_payload(payload: Option<serde_json::Value>) -> Result<Self, String> {
         match payload {
-            None | Some(serde_json::Value::Null) => Ok(Self::default()),
+            None => Ok(Self::default()),
             Some(value @ serde_json::Value::Object(_)) => {
-                Ok(Self::from(StructuredObject::try_from(value.clone())?))
+                Ok(Self::from(StructuredObject::try_from(value)?))
             }
             Some(value) => Ok(Self {
-                non_object_payload: Some(StructuredValue::try_from(value.clone())?),
+                non_object_payload: Some(StructuredValue::try_from(value)?),
                 ..Self::default()
             }),
         }
@@ -61,8 +66,15 @@ impl ToolOutput {
     pub fn to_json_payload(&self) -> Option<serde_json::Value> {
         self.non_object_payload
             .as_ref()
-            .map(|value| value.clone().into())
-            .or_else(|| (!self.payload.is_empty()).then(|| self.payload.clone().into()))
+            .map(Into::into)
+            .or_else(|| (!self.payload.is_empty()).then(|| (&self.payload).into()))
+    }
+
+    /// Move the payload into plain JSON, retaining arrays and scalars.
+    pub fn into_json_payload(self) -> Option<serde_json::Value> {
+        self.non_object_payload
+            .map(Into::into)
+            .or_else(|| (!self.payload.is_empty()).then(|| self.payload.into()))
     }
 
     pub fn mark_truncated(&mut self, path: impl Into<String>) {

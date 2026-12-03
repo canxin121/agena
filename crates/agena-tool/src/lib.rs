@@ -18,6 +18,7 @@
 //! - **Value types** — [`ReadMode`],
 //!   [`ToolAvailability`], patch operations, and cron summaries.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -32,6 +33,7 @@ pub use agena_plugin_contracts::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 pub use tool_activity::{
     RenderContext, RenderError, ToolActivityEvent, ToolActivityResult, ToolHumanRenderer,
 };
@@ -82,73 +84,103 @@ pub fn is_tool_identity_title(title: &str, invocation: &ToolInvocation) -> bool 
 /// (for example `passed`, `36 matches`, or `1 file changed`) so it remains a
 /// scan label rather than becoming a second output dump.
 pub fn completed_tool_title(invocation: &ToolInvocation, output: &RawOutput) -> String {
+    let data = ToolResultData::new(output);
     complete_title(
         initial_tool_title(invocation).as_str(),
-        result_title_fragment_for_tool(invocation.name.as_str(), output),
+        invocation_result_fragment(invocation, &data),
     )
 }
 
-/// Render a terminal title when a tool has no raw output but still has a
-/// meaningful lifecycle result, such as a denied, cancelled, or empty
-/// successful operation.
-pub fn tool_title_for_state(invocation: &ToolInvocation, state: ToolResultState) -> String {
-    let result = match state {
+fn invocation_result_fragment(invocation: &ToolInvocation, data: &ToolResultData<'_>) -> String {
+    let command = invocation
+        .input
+        .get("command")
+        .and_then(|value| value.as_text());
+    data.result_fragment_for_identity(&normalized_tool_identity(&invocation.name), command)
+}
+
+fn terminal_state_fact(state: ToolResultState) -> Option<&'static str> {
+    Some(match state {
         ToolResultState::Completed => "completed",
         ToolResultState::PolicyDenied => "permission denied",
         ToolResultState::UserDeclined => "declined",
-        ToolResultState::CapabilityUnavailable => "unavailable",
-        ToolResultState::ToolUnavailable => "unavailable",
+        ToolResultState::CapabilityUnavailable | ToolResultState::ToolUnavailable => "unavailable",
         ToolResultState::Failed => "failed",
         ToolResultState::Cancelled => "cancelled",
-        ToolResultState::Pending | ToolResultState::Running => {
-            return initial_tool_title(invocation);
-        }
-    };
-    compose_tool_title(initial_tool_title(invocation), result)
+        ToolResultState::Pending | ToolResultState::Running => return None,
+    })
 }
 
-/// Render a terminal title when both lifecycle state and raw output are
-/// available. Raw result facts remain primary, while a failure/denial/
-/// cancellation state is appended when the payload did not describe it
-/// explicitly. This prevents a failed call with a partial payload from
-/// looking like a successful result.
+/// Render a lifecycle title when there is no result payload.
+pub fn tool_title_for_state(invocation: &ToolInvocation, state: ToolResultState) -> String {
+    let title = initial_tool_title(invocation);
+    match terminal_state_fact(state) {
+        Some(fact) => append_title_fact(&title, fact),
+        None => title,
+    }
+}
+
+/// Render a terminal title with lifecycle state taking precedence over partial
+/// payload outcomes. Evidence such as an error exit code or attached image
+/// remains useful on a failed call.
 pub fn completed_tool_title_for_state(
     invocation: &ToolInvocation,
     state: ToolResultState,
     output: &RawOutput,
 ) -> String {
-    // A partial/streaming raw output is not a terminal result. Keep the
-    // call-time title until the lifecycle itself reaches a terminal state;
-    // otherwise a checkpoint could briefly claim success from an incomplete
-    // payload.
-    if matches!(state, ToolResultState::Pending | ToolResultState::Running) {
-        return initial_tool_title(invocation);
-    }
-    let title = completed_tool_title(invocation, output);
-    let suffix = match state {
-        ToolResultState::PolicyDenied => Some("permission denied"),
-        ToolResultState::UserDeclined => Some("declined"),
-        ToolResultState::CapabilityUnavailable | ToolResultState::ToolUnavailable => {
-            Some("unavailable")
-        }
-        ToolResultState::Failed => Some("failed"),
-        ToolResultState::Cancelled => Some("cancelled"),
-        ToolResultState::Completed
-            if result_title_fragment_for_tool(invocation.name.as_str(), output).is_empty() =>
-        {
-            Some("completed")
-        }
-        ToolResultState::Pending | ToolResultState::Running | ToolResultState::Completed => None,
-    };
-    let Some(suffix) = suffix else {
+    let title = initial_tool_title(invocation);
+    let Some(state_fact) = terminal_state_fact(state) else {
         return title;
     };
-    let lower = title.to_ascii_lowercase();
-    if lower.contains(suffix) {
-        title
-    } else {
-        compose_tool_title(title, suffix)
+    if state == ToolResultState::Completed {
+        let fragment = invocation_result_fragment(invocation, &ToolResultData::new(output));
+        if !fragment.is_empty() {
+            return complete_title(&title, fragment);
+        }
     }
+    if state == ToolResultState::Failed {
+        let key = normalized_tool_identity(&invocation.name);
+        if (is_local_shell_identity(&key) || key == "chatgpt.shell")
+            && let Some(exit) = ToolResultData::new(output)
+                .result_object()
+                .and_then(|object| object.get("exit_code"))
+                .and_then(value_as_i64)
+            && exit != 0
+        {
+            return append_title_fact(&title, &format!("failed · exit {exit}"));
+        }
+        if !output.attachments.is_empty()
+            && (invocation.name == "image_generation"
+                || provider_tools::cloud_tool(&invocation.name)
+                    .is_some_and(|tool| tool.name.contains("image")))
+        {
+            return append_title_fact(
+                &title,
+                &format!(
+                    "{} · failed",
+                    format_count(output.attachments.len(), "images")
+                ),
+            );
+        }
+    }
+    append_title_fact(&title, state_fact)
+}
+
+/// Reserve room for the result when a long invocation subject consumes the
+/// title width. Callers use this for semantic facts and terminal outcomes.
+fn append_title_fact(title: &str, fact: &str) -> String {
+    let composed = compose_tool_title(title, fact);
+    if composed.ends_with(fact) {
+        return composed;
+    }
+    let mut prefix = title.trim_end_matches('…').to_owned();
+    while prefix.pop().is_some() {
+        let candidate = format!("{}… · {fact}", prefix.trim_end());
+        if normalize_tool_title(&candidate) == candidate {
+            return candidate;
+        }
+    }
+    normalize_tool_title(fact)
 }
 
 fn complete_title(action_title: &str, result: String) -> String {
@@ -160,7 +192,7 @@ fn complete_title(action_title: &str, result: String) -> String {
     if result.is_empty() {
         return action_title;
     }
-    compose_tool_title(action_title, result)
+    append_title_fact(&action_title, &result)
 }
 
 fn missing_result_facts(title: &str, result: &str) -> String {
@@ -174,6 +206,9 @@ fn missing_result_facts(title: &str, result: &str) -> String {
         .split('·')
         .map(str::trim)
         .filter(|result_part| {
+            if tool_title_locale::is_semantic_fact(result_part) {
+                return true;
+            }
             let result_part_lower = result_part.to_ascii_lowercase();
             !title_parts.iter().any(|title_part| {
                 *title_part == result_part_lower.as_str()
@@ -192,195 +227,246 @@ fn missing_result_facts(title: &str, result: &str) -> String {
     missing.join(" · ")
 }
 
-/// Extract the one result fact worth placing in a collapsed tool headline.
-///
-/// This function intentionally recognises facts rather than serialising the
-/// payload.  It keeps secrets, large text, schemas, and nested machine data
-/// out of the title while still covering the common tool result shapes.
-pub fn result_title_fragment(output: &RawOutput) -> String {
-    let mut candidates = Vec::new();
-    if let Some(object) = output
-        .payload
-        .as_ref()
-        .and_then(serde_json::Value::as_object)
-        && let Some(fragment) = result_title_fragment_from_object(object)
-    {
-        candidates.push(fragment);
-    }
-
-    if let Some(object) = serde_json::from_str::<serde_json::Value>(output.text_content().trim())
-        .ok()
-        .and_then(|value| value.as_object().cloned())
-        && let Some(fragment) = result_title_fragment_from_object(&object)
-    {
-        candidates.push(fragment);
-    }
-
-    if let Some(fragment) = choose_result_fragment(candidates) {
-        return finalize_result_fragment(fragment, output);
-    }
-
-    if !output.text_content().trim().is_empty()
-        && let Some(value) = compact_result_text(output.text_content())
-    {
-        return finalize_result_fragment(value, output);
-    }
-    if output.truncated {
-        return "output truncated".to_owned();
-    }
-    if !output.managed_outputs.is_empty() {
-        return format_count(output.managed_outputs.len(), "outputs saved");
-    }
-    if !output.attachments.is_empty() {
-        return format_count(output.attachments.len(), "attachments");
-    }
-    String::new()
+/// Borrow the durable payload and decode a legacy JSON text result once for a
+/// human projection. Structured payloads own their facts when both are present.
+pub struct ToolResultData<'a> {
+    raw: &'a RawOutput,
+    text_json: OnceCell<Option<Value>>,
+    json_text: bool,
 }
 
-/// Extract the compact result fact for a named tool without requiring a full
-/// invocation. Human renderers use this to keep their one-line summary and
-/// collapsed title aligned for tool-specific facts such as HTTP status,
-/// changed-file kind, and provider continuation calls.
-pub fn result_title_fragment_for_tool(tool_name: &str, output: &RawOutput) -> String {
-    let key = normalized_tool_identity(tool_name);
-
-    // Provider-native image calls persist binary results as attachments while
-    // keeping the provider envelope intentionally text-light. Surface the
-    // artifact count before inspecting the generic response envelope so a
-    // completed generation reads as `1 image`, not merely `response received`.
-    if (key == "image_generation"
-        || (is_provider_tool_identity(key.as_str()) && key.contains("image")))
-        && !output.attachments.is_empty()
-    {
-        return finalize_result_fragment(format_count(output.attachments.len(), "images"), output);
-    }
-
-    let mut candidates = Vec::new();
-    if let Some(object) = output
-        .payload
-        .as_ref()
-        .and_then(serde_json::Value::as_object)
-        && let Some(fragment) = tool_result_fragment(key.as_str(), object)
-    {
-        candidates.push(fragment);
-    }
-
-    if let Some(object) = serde_json::from_str::<serde_json::Value>(output.text_content().trim())
-        .ok()
-        .and_then(|value| value.as_object().cloned())
-        && let Some(fragment) = tool_result_fragment(key.as_str(), &object)
-    {
-        candidates.push(fragment);
-    }
-    if let Some(fragment) = tool_result_fragment_from_text(key.as_str(), output.text_content()) {
-        candidates.push(fragment);
-    }
-    if is_provider_tool_identity(key.as_str()) && !output.text_content().trim().is_empty() {
-        candidates.push("response received".to_owned());
-    }
-    if let Some(fragment) = choose_result_fragment(candidates) {
-        return finalize_result_fragment(fragment, output);
-    }
-    finalize_result_fragment(result_title_fragment(output), output)
-}
-
-/// Pick the most useful result fact from the structured payload and text.
-/// A bare lifecycle marker
-/// such as `completed` must not beat a concrete fact such as `passed`, `HTTP
-/// 200`, or `2 matches`; an explicit failure remains authoritative over any
-/// partial success marker.
-fn choose_result_fragment(candidates: Vec<String>) -> Option<String> {
-    let mut best: Option<(u8, String)> = None;
-    for candidate in candidates {
-        let candidate = candidate.trim();
-        if candidate.is_empty() {
-            continue;
+impl<'a> ToolResultData<'a> {
+    pub fn new(raw: &'a RawOutput) -> Self {
+        Self {
+            raw,
+            text_json: OnceCell::new(),
+            json_text: is_result_json_text(raw.text_content()),
         }
-        let candidate = candidate.to_owned();
-        let strength = result_fragment_strength(candidate.as_str());
-        if best
+    }
+
+    pub fn source_text(&self) -> &'a str {
+        self.raw.text_content()
+    }
+
+    pub fn text_json(&self) -> Option<&Value> {
+        if !self.json_text {
+            return None;
+        }
+        self.text_json
+            .get_or_init(|| parse_result_json(self.source_text()))
             .as_ref()
-            .is_none_or(|(best_strength, _)| strength > *best_strength)
+    }
+
+    pub fn plain_text(&self) -> &'a str {
+        if self.json_text {
+            ""
+        } else {
+            self.raw.text_content()
+        }
+    }
+
+    pub fn payload_object(&self) -> Option<&'a Map<String, Value>> {
+        self.raw.payload.as_ref().and_then(Value::as_object)
+    }
+
+    /// Prefer meaningful structured fields over a text wrapper. A legacy
+    /// payload with only a JSON text channel uses the decoded object directly.
+    pub fn result_object(&self) -> Option<&Map<String, Value>> {
+        self.payload_object()
+            .filter(|object| object.keys().any(|key| key != "text"))
+            .or_else(|| self.text_json().and_then(Value::as_object))
+            .or_else(|| self.payload_object())
+    }
+
+    pub fn specific_fragment(&self, tool_name: &str) -> Option<String> {
+        self.specific_fragment_for_identity(&normalized_tool_identity(tool_name), None)
+            .map(|fragment| self.finalize(fragment))
+    }
+
+    fn specific_fragment_for_identity(&self, key: &str, command: Option<&str>) -> Option<String> {
+        let object = self.result_object();
+        if let Some(failure) = object.and_then(terminal_failure) {
+            if failure == "failed"
+                && (is_local_shell_identity(key) || key == "chatgpt.shell")
+                && let Some(exit) = object
+                    .and_then(|object| object.get("exit_code"))
+                    .and_then(value_as_i64)
+                && exit != 0
+            {
+                return Some(format!("failed · exit {exit}"));
+            }
+            return Some(failure.to_owned());
+        }
+        if is_provider_tool_identity(key)
+            && let Some(failure) = object.and_then(provider_tools::receipt_failure)
         {
-            best = Some((strength, candidate));
+            return Some(failure.to_owned());
         }
+        if (key == "image_generation" || (is_provider_tool_identity(key) && key.contains("image")))
+            && !self.raw.attachments.is_empty()
+        {
+            return Some(format_count(self.raw.attachments.len(), "images"));
+        }
+        if let Some(fragment) = object.and_then(|object| tool_result_fragment(key, object, command))
+        {
+            return Some(fragment);
+        }
+        if let Some(code) = object
+            .and_then(|object| object.get("exit_code"))
+            .and_then(value_as_i64)
+        {
+            return Some(exit_code_fragment(code));
+        }
+        if let Some(fragment) = tool_result_fragment_from_text(key, self.plain_text()) {
+            return Some(fragment);
+        }
+        (is_provider_tool_identity(key) && !self.raw.text_content().trim().is_empty())
+            .then(|| "response received".to_owned())
     }
-    best.map(|(_, fragment)| fragment)
+
+    fn result_fragment_for_identity(&self, key: &str, command: Option<&str>) -> String {
+        self.specific_fragment_for_identity(key, command)
+            .map_or_else(
+                || self.generic_result_fragment(),
+                |fragment| self.finalize(fragment),
+            )
+    }
+
+    pub fn generic_result_fragment(&self) -> String {
+        let fragment = self
+            .result_object()
+            .and_then(result_title_fragment_from_object)
+            .or_else(|| compact_result_text(self.plain_text()))
+            .unwrap_or_default();
+        self.finalize(fragment)
+    }
+
+    fn finalize(&self, mut fragment: String) -> String {
+        let truncated = self.raw.truncated
+            || self.result_object().is_some_and(|object| {
+                object.get("truncated").and_then(Value::as_bool) == Some(true)
+            });
+        if fragment.is_empty()
+            || matches!(
+                fragment.as_str(),
+                "completed" | "response received" | "image response received"
+            )
+        {
+            if !self.raw.attachments.is_empty() {
+                fragment = format_count(self.raw.attachments.len(), "attachments");
+            } else if !self.raw.managed_outputs.is_empty() {
+                fragment = format_count(self.raw.managed_outputs.len(), "outputs saved");
+            } else if !self.raw.fields.is_empty() && fragment.is_empty() {
+                fragment = format_count(self.raw.fields.len(), "output fields");
+            }
+        }
+        if truncated {
+            if fragment.is_empty() {
+                return "output truncated".to_owned();
+            }
+            if !fragment.split(" · ").any(|part| part == "truncated") {
+                fragment.push_str(" · truncated");
+            }
+        }
+        fragment
+    }
 }
 
-fn result_fragment_strength(fragment: &str) -> u8 {
-    let lower = fragment.trim().to_ascii_lowercase();
-    if lower == "failed"
-        || lower.starts_with("failed ·")
-        || lower == "cancelled"
-        || lower == "timed out"
-        || lower.contains("permission denied")
-        || lower.contains("declined")
-    {
-        return 6;
-    }
-    if matches!(
-        lower.as_str(),
-        "completed" | "running" | "queued" | "response received" | "image response received"
-    ) {
-        return 1;
-    }
-    if lower.contains("passed")
-        || lower.contains("updated")
-        || lower.contains("created")
-        || lower.contains("saved")
-        || lower.contains("removed")
-        || lower.contains("connected")
-        || lower.contains("http ")
-        || lower.chars().any(|character| character.is_ascii_digit())
-    {
-        return 4;
-    }
-    3
+/// A JSON-shaped result should never become an unfiltered text preview. This
+/// also recognizes clipped objects and arrays, where decoding can fail.
+pub fn is_result_json_text(text: &str) -> bool {
+    let text = json_fence_body(text.trim());
+    text.starts_with('{')
+        || text.strip_prefix('[').is_some_and(|tail| {
+            tail.trim_start().starts_with([
+                '"', '{', '[', ']', '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+            ]) || ["true", "false", "null"]
+                .iter()
+                .any(|value| tail.trim_start().starts_with(value))
+        })
+        || (text.starts_with('"') && text.contains(r#"\""#) && text.contains('{'))
 }
 
-fn result_output_is_truncated(output: &RawOutput) -> bool {
-    if output.truncated {
-        return true;
+pub fn parse_result_json(text: &str) -> Option<Value> {
+    let value = serde_json::from_str(json_fence_body(text.trim())).ok()?;
+    if let Value::String(text) = &value
+        && is_result_json_text(text)
+    {
+        return serde_json::from_str(json_fence_body(text.trim())).ok();
     }
-    let reports_truncated = |value: &serde_json::Value| {
-        value
-            .as_object()
-            .and_then(|object| object.get("truncated"))
-            .and_then(serde_json::Value::as_bool)
-            == Some(true)
+    Some(value)
+}
+
+/// Position of an object embedded in an otherwise plain result message.
+pub fn embedded_result_json_offset(text: &str) -> Option<usize> {
+    text.match_indices('{').find_map(|(offset, _)| {
+        let contents = text[offset + 1..].trim_start();
+        (contents.starts_with('"') || contents.starts_with(r#"\""#)).then_some(offset)
+    })
+}
+
+fn json_fence_body(text: &str) -> &str {
+    let Some((start, rest)) = text.split_once('\n') else {
+        return text;
     };
-    output.payload.as_ref().is_some_and(reports_truncated)
-        || serde_json::from_str::<serde_json::Value>(output.text_content().trim())
-            .ok()
-            .is_some_and(|value| reports_truncated(&value))
+    if matches!(start.trim_end(), "```json" | "```" | "~~~json" | "~~~") {
+        return rest.trim_end_matches("```").trim_end_matches("~~~").trim();
+    }
+    text
 }
 
-fn finalize_result_fragment(mut fragment: String, output: &RawOutput) -> String {
-    if fragment.trim().is_empty() {
-        if !output.attachments.is_empty() {
-            return format_count(output.attachments.len(), "attachments");
+fn terminal_failure(object: &Map<String, Value>) -> Option<&'static str> {
+    for key in ["status", "state", "outcome"] {
+        if let Some(status) = object.get(key).and_then(Value::as_str).map(str::trim) {
+            let failure = match status.to_ascii_lowercase().as_str() {
+                "error" | "failed" | "failure" | "exception" => "failed",
+                "cancelled" | "canceled" => "cancelled",
+                "timed_out" | "timeout" | "timed out" => "timed out",
+                "permission_denied" | "permission denied" => "permission denied",
+                "declined" => "declined",
+                "outcome_unknown" | "outcome unknown" | "unconfirmed_hosted_execution" => {
+                    "outcome unknown"
+                }
+                "blocked_client_execution" => "blocked",
+                _ => continue,
+            };
+            return Some(failure);
         }
-        if !output.managed_outputs.is_empty() {
-            return format_count(output.managed_outputs.len(), "outputs saved");
-        }
-        return fragment;
     }
+    if object.get("timed_out").and_then(Value::as_bool) == Some(true) {
+        return Some("timed out");
+    }
+    (["is_error", "isError"]
+        .iter()
+        .any(|key| object.get(*key).and_then(Value::as_bool) == Some(true))
+        || ["ok", "success"]
+            .iter()
+            .any(|key| object.get(*key).and_then(Value::as_bool) == Some(false))
+        || ["error", "errors"]
+            .iter()
+            .any(|key| object.get(*key).is_some_and(has_error_value)))
+    .then_some("failed")
+}
 
-    // A generic `completed` marker carries no result detail. Prefer a concrete
-    // artifact count when that is all the output exposes.
-    if result_fragment_strength(fragment.as_str()) == 1 {
-        if !output.attachments.is_empty() {
-            fragment = format_count(output.attachments.len(), "attachments");
-        } else if !output.managed_outputs.is_empty() {
-            fragment = format_count(output.managed_outputs.len(), "outputs saved");
-        }
+fn has_error_value(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(false) => false,
+        Value::String(error) => !error.trim().is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(fields) => !fields.is_empty(),
+        _ => true,
     }
+}
 
-    if result_output_is_truncated(output) && !fragment.to_ascii_lowercase().contains("truncated") {
-        fragment.push_str(" · truncated");
-    }
-    fragment
+/// Extract the compact, redaction-safe result fact for an opaque result.
+pub fn result_title_fragment(output: &RawOutput) -> String {
+    ToolResultData::new(output).generic_result_fragment()
+}
+
+/// Extract the result fact for a named tool using its typed outcome when present.
+pub fn result_title_fragment_for_tool(tool_name: &str, output: &RawOutput) -> String {
+    ToolResultData::new(output)
+        .result_fragment_for_identity(&normalized_tool_identity(tool_name), None)
 }
 
 fn tool_result_fragment_from_text(key: &str, text: &str) -> Option<String> {
@@ -551,16 +637,15 @@ impl FileSearchResultFacts {
 
 fn tool_result_fragment(
     key: &str,
-    object: &serde_json::Map<String, serde_json::Value>,
+    object: &Map<String, Value>,
+    command: Option<&str>,
 ) -> Option<String> {
     // Shell payloads carry both a lifecycle status and the more useful exit
     // code/process facts. Prefer the latter so `shell.exec` ends as `passed`
     // or `failed · exit 1`, while list/logs/stop calls still report what they
     // actually returned.
-    if (key == "shell"
-        || (key.starts_with("shell.")
-            && agena_domain::ToolPermissionConfig::canonical_shell_tool_name(key).is_some()))
-        && let Some(fragment) = shell_result_fragment(key, object)
+    if is_local_shell_identity(key)
+        && let Some(fragment) = shell_result_fragment(key, object, command)
     {
         return Some(fragment);
     }
@@ -578,7 +663,7 @@ fn tool_result_fragment(
         .and_then(serde_json::Value::as_str)
         .and_then(normalize_result_status);
     if let Some(status) = terminal_status.as_deref()
-        && matches!(status, "failed" | "cancelled" | "timed out")
+        && matches!(status, "running" | "queued")
     {
         return Some(status.to_owned());
     }
@@ -618,7 +703,12 @@ fn tool_result_fragment(
                 return Some(fragment);
             }
         }
-        "session.get" | "session.rename" => {
+        "session.rename" => {
+            if object.contains_key("session") || object.contains_key("title") {
+                return Some("renamed".to_owned());
+            }
+        }
+        "session.get" => {
             if let Some(fragment) = session_result_fragment(object) {
                 return Some(fragment);
             }
@@ -749,14 +839,24 @@ fn tool_result_fragment(
             }
         }
         "browser.open" | "browser.snapshot" | "browser.click" | "browser.type" | "browser.wait"
-        | "browser.action" => {
+        | "browser.action" | "browser.upload" => {
             if let Some(fragment) = browser_result_fragment(key, object) {
                 return Some(fragment);
             }
         }
         "browser.close" => {
-            if object.get("closed").and_then(serde_json::Value::as_bool) == Some(true) {
-                return Some("closed".to_owned());
+            if let Some(closed) = object.get("closed").and_then(Value::as_bool) {
+                return Some(if closed { "closed" } else { "not closed" }.to_owned());
+            }
+        }
+        "browser.frames" => {
+            if let Some(frames) = first_array(object, &["frames"]) {
+                return Some(format_count(frames.len(), "frames"));
+            }
+        }
+        "browser.inspect" => {
+            if let Some(count) = object.get("match_count").and_then(value_as_u64) {
+                return Some(format_count(count as usize, "matches"));
             }
         }
         "browser.shutdown" => {
@@ -835,7 +935,42 @@ fn tool_result_fragment(
         }
         "fs.read_many" => {
             if let Some(files) = object.get("files").and_then(serde_json::Value::as_array) {
-                let count = format_count(files.len(), "files read");
+                let errors = object
+                    .get("error_count")
+                    .and_then(value_as_u64)
+                    .map_or_else(
+                        || {
+                            files
+                                .iter()
+                                .filter(|file| {
+                                    file.get("error").is_some_and(has_error_value)
+                                        || file["status"] == "error"
+                                })
+                                .count()
+                        },
+                        |errors| errors as usize,
+                    );
+                let read = object
+                    .get("success_count")
+                    .and_then(value_as_u64)
+                    .map_or_else(
+                        || {
+                            files
+                                .iter()
+                                .filter(|file| {
+                                    !file.get("error").is_some_and(has_error_value)
+                                        && file.get("status").and_then(Value::as_str).is_none_or(
+                                            |status| matches!(status, "read" | "ok" | "completed"),
+                                        )
+                                })
+                                .count()
+                        },
+                        |read| read as usize,
+                    );
+                let mut count = format_count(read, "files read");
+                if errors > 0 {
+                    count.push_str(&format!(" · {}", format_count(errors, "errors")));
+                }
                 return Some(
                     if object.get("truncated").and_then(serde_json::Value::as_bool) == Some(true) {
                         format!("{count} · truncated")
@@ -930,9 +1065,24 @@ fn tool_result_fragment(
     terminal_status
 }
 
+fn is_local_shell_identity(key: &str) -> bool {
+    matches!(key, "shell" | "bash" | "local_shell")
+        || (key.starts_with("shell.")
+            && agena_domain::ToolPermissionConfig::canonical_shell_tool_name(key).is_some())
+}
+
+fn exit_code_fragment(code: i64) -> String {
+    if code == 0 {
+        "passed".to_owned()
+    } else {
+        format!("failed · exit {code}")
+    }
+}
+
 fn shell_result_fragment(
     key: &str,
-    object: &serde_json::Map<String, serde_json::Value>,
+    object: &Map<String, Value>,
+    command: Option<&str>,
 ) -> Option<String> {
     match key {
         "shell.list" => object
@@ -971,11 +1121,37 @@ fn shell_result_fragment(
             {
                 return Some(status);
             }
-            if let Some(exit_code) = object.get("exit_code").and_then(value_as_i64) {
-                return Some(if exit_code == 0 {
-                    "passed".to_owned()
+            let interpretation = object
+                .get("exit_interpretation")
+                .or_else(|| {
+                    object
+                        .get("metadata")
+                        .and_then(|metadata| metadata.get("exit_interpretation"))
+                })
+                .and_then(Value::as_str);
+            let code = object.get("exit_code").and_then(value_as_i64);
+            let command = command.or_else(|| object.get("command").and_then(Value::as_str));
+            let interpretation = interpretation.or_else(|| {
+                let code = i32::try_from(code?).ok()?;
+                let is_bash =
+                    key == "bash" || object.get("shell").and_then(Value::as_str) == Some("bash");
+                is_bash.then_some(())?;
+                let analysis = shell_analysis::analyze_command(command?);
+                Some(shell_analysis::interpret_exit_code(&analysis, code, false).label())
+            });
+            if let Some(outcome) = match interpretation {
+                Some("no_matches") => Some("no matches"),
+                Some("differences_found") => Some("differences found"),
+                Some("success") => Some("passed"),
+                _ => None,
+            } {
+                return Some(outcome.to_owned());
+            }
+            if let Some(exit_code) = code {
+                return Some(if exit_code == 0 && interpretation == Some("error") {
+                    "failed".to_owned()
                 } else {
-                    format!("failed · exit {exit_code}")
+                    exit_code_fragment(exit_code)
                 });
             }
             object
@@ -1036,6 +1212,9 @@ fn provider_result_fragment(
     // channel and store only a bounded receipt/assistant-content envelope in
     // the structured payload. A stable fact is more useful in a collapsed row
     // than repeating the first sentence of an arbitrarily long answer.
+    if object.get("pending").and_then(Value::as_bool) == Some(true) {
+        return Some("pending".to_owned());
+    }
     let response_received = object
         .get("response_id")
         .filter(|value| !value.is_null())
@@ -1047,7 +1226,10 @@ fn provider_result_fragment(
         || object
             .get("response_receipt")
             .filter(|value| !value.is_null())
-            .is_some();
+            .is_some()
+        || ["response", "receipt_path"]
+            .iter()
+            .any(|key| object.get(*key).is_some_and(|value| !value.is_null()));
     if response_received {
         return Some(if key.contains("image") {
             "image response received".to_owned()
@@ -1062,9 +1244,7 @@ fn provider_operation_result_fragment(
     key: &str,
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Option<String> {
-    let count = |keys: &[&str], label: &str| {
-        provider_count_fact(&serde_json::Value::Object(object.clone()), keys, label)
-    };
+    let count = |keys: &[&str], label: &str| provider_count_fact(object, keys, label);
 
     match key {
         "chatgpt.file_search" | "gemini.file_search" => count(
@@ -1103,11 +1283,9 @@ fn provider_operation_result_fragment(
         .or_else(|| count(&["place_count", "result_count", "total"], "places"))
         .or_else(|| count(&["sources"], "places")),
         "gemini.url_context" | "claude.web_fetch" => {
-            if let Some(status) = provider_find_value(
-                &serde_json::Value::Object(object.clone()),
-                &["status", "http_status", "status_code"],
-            )
-            .and_then(value_as_u64)
+            if let Some(status) =
+                provider_find_value(object, &["status", "http_status", "status_code"])
+                    .and_then(value_as_u64)
             {
                 return Some(format!("HTTP {status}"));
             }
@@ -1121,19 +1299,19 @@ fn provider_operation_result_fragment(
         "chatgpt.code_interpreter" | "claude.code_execution" | "gemini.code_execution" => {
             provider_execution_result_fragment(object)
         }
-        "claude.advisor" => {
-            if provider_find_value(
-                &serde_json::Value::Object(object.clone()),
-                &["error", "errors"],
-            )
-            .is_some_and(|value| !value.is_null())
-            {
-                Some("error".to_owned())
+        "claude.advisor" => Some(
+            if provider_find_value(object, &["error", "errors"]).is_some_and(has_error_value) {
+                "failed"
             } else {
-                Some("response received".to_owned())
+                "response received"
             }
-        }
+            .to_owned(),
+        ),
         "chatgpt.shell" => provider_execution_result_fragment(object),
+        "chatgpt.count_tokens" | "claude.count_tokens" | "gemini.count_tokens" => count(
+            &["input_tokens", "total_tokens", "totalTokens", "inputTokens"],
+            "tokens",
+        ),
         "chatgpt.image_generate"
         | "chatgpt.responses_image_generation"
         | "chatgpt.image_edit"
@@ -1146,20 +1324,15 @@ fn provider_operation_result_fragment(
 fn provider_execution_result_fragment(
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Option<String> {
-    let root = serde_json::Value::Object(object.clone());
-    if let Some(exit_code) =
-        provider_find_value(&root, &["exit_code", "exitCode"]).and_then(value_as_i64)
-    {
-        return Some(if exit_code == 0 {
-            "passed".to_owned()
-        } else {
-            format!("failed · exit {exit_code}")
-        });
-    }
-    if provider_find_value(&root, &["error", "errors"]).is_some_and(|value| !value.is_null()) {
+    if provider_find_value(object, &["error", "errors"]).is_some_and(has_error_value) {
         return Some("failed".to_owned());
     }
-    if let Some(outcome) = provider_find_value(&root, &["outcome", "result_status"])
+    if let Some(exit_code) =
+        provider_find_value(object, &["exit_code", "exitCode"]).and_then(value_as_i64)
+    {
+        return Some(exit_code_fragment(exit_code));
+    }
+    if let Some(outcome) = provider_find_value(object, &["outcome", "result_status"])
         .and_then(serde_json::Value::as_str)
         .and_then(normalize_result_status)
     {
@@ -1169,7 +1342,7 @@ fn provider_execution_result_fragment(
             outcome
         });
     }
-    provider_find_value(&root, &["outputs", "results", "output_count"]).and_then(|value| {
+    provider_find_value(object, &["outputs", "results", "output_count"]).and_then(|value| {
         value
             .as_array()
             .map(|values| format_count(values.len(), "outputs"))
@@ -1177,7 +1350,7 @@ fn provider_execution_result_fragment(
     })
 }
 
-fn provider_count_fact(root: &serde_json::Value, keys: &[&str], label: &str) -> Option<String> {
+fn provider_count_fact(root: &Map<String, Value>, keys: &[&str], label: &str) -> Option<String> {
     let value = provider_find_value(root, keys)?;
     let count = value
         .as_array()
@@ -1186,46 +1359,34 @@ fn provider_count_fact(root: &serde_json::Value, keys: &[&str], label: &str) -> 
     Some(format_count(count, label))
 }
 
-fn provider_find_value<'a>(
-    value: &'a serde_json::Value,
-    keys: &[&str],
-) -> Option<&'a serde_json::Value> {
-    fn visit<'a>(
-        value: &'a serde_json::Value,
-        keys: &[&str],
-        depth: usize,
-    ) -> Option<&'a serde_json::Value> {
+fn provider_find_value<'a>(object: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a Value> {
+    fn visit<'a>(value: &'a Value, keys: &[&str], depth: usize) -> Option<&'a Value> {
         if depth > 6 {
             return None;
         }
         match value {
-            serde_json::Value::Object(object) => {
-                for key in keys {
-                    if let Some(value) = object.get(*key) {
-                        return Some(value);
-                    }
-                }
-                for (key, child) in object {
-                    if matches!(key.as_str(), "provider_raw" | "raw" | "trace") {
-                        continue;
-                    }
-                    if let Some(value) = visit(child, keys, depth + 1) {
-                        return Some(value);
-                    }
-                }
-            }
-            serde_json::Value::Array(values) => {
-                for child in values {
-                    if let Some(value) = visit(child, keys, depth + 1) {
-                        return Some(value);
-                    }
-                }
-            }
-            _ => {}
+            Value::Object(object) => visit_object(object, keys, depth),
+            Value::Array(values) => values
+                .iter()
+                .find_map(|child| visit(child, keys, depth + 1)),
+            _ => None,
         }
-        None
     }
-    visit(value, keys, 0)
+    fn visit_object<'a>(
+        object: &'a Map<String, Value>,
+        keys: &[&str],
+        depth: usize,
+    ) -> Option<&'a Value> {
+        keys.iter()
+            .find_map(|key| object.get(*key).filter(|value| !value.is_null()))
+            .or_else(|| {
+                object
+                    .iter()
+                    .filter(|(key, _)| !matches!(key.as_str(), "provider_raw" | "raw" | "trace"))
+                    .find_map(|(_, child)| visit(child, keys, depth + 1))
+            })
+    }
+    visit_object(object, keys, 0)
 }
 
 fn findings_result_fragment(object: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
@@ -1662,10 +1823,22 @@ fn lsp_result_fragment(
             })
             .map(|_| "hover returned".to_owned())
             .or_else(|| Some("no hover information".to_owned())),
-        "lsp.diagnostics" => object
-            .get("entries")
-            .and_then(serde_json::Value::as_array)
-            .map(|entries| format_count(entries.len(), "diagnostics")),
+        "lsp.diagnostics" => {
+            let state = object.get("state").and_then(Value::as_str);
+            let count = object
+                .get("total_diagnostics")
+                .and_then(value_as_u64)
+                .or_else(|| {
+                    object
+                        .get("entries")
+                        .and_then(Value::as_array)
+                        .map(|entries| entries.len() as u64)
+                });
+            if matches!(state, Some("unknown" | "unavailable")) && count.unwrap_or_default() == 0 {
+                return Some("diagnostics unavailable".to_owned());
+            }
+            count.map(|count| format_count(count as usize, "diagnostics"))
+        }
         _ => None,
     }
 }
@@ -2006,12 +2179,11 @@ fn first_array<'a>(
 fn result_title_fragment_from_object(
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Option<String> {
+    if let Some(failure) = terminal_failure(object) {
+        return Some(failure.to_owned());
+    }
     if let Some(exit_code) = object.get("exit_code").and_then(value_as_i64) {
-        return Some(if exit_code == 0 {
-            "passed".to_owned()
-        } else {
-            format!("failed · exit {exit_code}")
-        });
+        return Some(exit_code_fragment(exit_code));
     }
 
     // Grep returns both a numeric `matches` fact and a parallel `results`
@@ -2085,14 +2257,7 @@ fn result_title_fragment_from_object(
         return Some(status);
     }
 
-    for key in [
-        "summary",
-        "message",
-        "result",
-        "title",
-        "description",
-        "text",
-    ] {
+    for key in ["summary", "message", "result", "title", "description"] {
         if let Some(value) = object.get(key).and_then(serde_json::Value::as_str)
             && let Some(value) = compact_result_text(value)
         {
@@ -2155,7 +2320,9 @@ fn render_invocation_title(tool_name: &str, input: &serde_json::Value) -> String
     if subject.is_empty() {
         return normalize_tool_title(action);
     }
-    if action_is_noun_phrase_with_subject(action.as_str()) {
+    let compound_action = action_is_noun_phrase_with_subject(&action);
+    let subject = tool_title_locale::protect_subject(&subject, &action, compound_action);
+    if compound_action {
         normalize_tool_title(format!("{action} {subject}"))
     } else {
         compose_tool_title(action, subject)
@@ -2347,17 +2514,34 @@ fn tool_action_label(tool_name: &str) -> String {
 pub fn normalized_tool_identity(tool_name: &str) -> String {
     // Exact cloud identities retain underscores in the action portion of a
     // wire name; replacing every underscore would erase the cloud marker.
-    if let Some(tool) = provider_tools::cloud_tool(tool_name) {
+    let lowered = tool_name.trim().to_ascii_lowercase();
+    if let Some(tool) = provider_tools::cloud_tool(&lowered) {
         return tool.name.to_owned();
     }
 
-    let mut key = tool_name.trim().replace("__", ".").replace('/', ".");
+    let mut key = lowered.replace("__", ".").replace('/', ".");
+    if let Some(action) = key.strip_prefix("agena_fs_") {
+        return format!("fs.{action}");
+    }
+    if let Some(action) = key
+        .strip_prefix("agena_lsp_")
+        .or_else(|| key.strip_prefix("lsp_"))
+    {
+        return format!("lsp.{action}");
+    }
+    if let Some(action @ ("read" | "glob" | "grep" | "apply_patch")) =
+        key.strip_prefix("fs_").or(Some(key.as_str()))
+    {
+        return format!("fs.{action}");
+    }
+    if let Some(action @ ("fetch" | "search")) = key.strip_prefix("web_") {
+        return format!("web.{action}");
+    }
     if let Some(stripped) = key.strip_prefix("agena.") {
         key = stripped.to_owned();
     } else if let Some(stripped) = key.strip_prefix("agena_") {
         key = stripped.replace('_', ".");
     }
-    let key = key.to_ascii_lowercase();
     if let Some(operation) = key
         .strip_prefix("web.browser_")
         .or_else(|| key.strip_prefix("web.browser."))
@@ -2498,6 +2682,8 @@ pub fn invocation_title_subject(tool_name: &str, input: &serde_json::Value) -> S
         &["query"]
     } else if key.starts_with("memory.") {
         &["name", "path"]
+    } else if key == "session.rename" {
+        &["title"]
     } else if key.starts_with("session.") {
         &["title", "name", "session_id"]
     } else if key.starts_with("chatgpt.")
@@ -2804,59 +2990,81 @@ fn title_value_text(value: &serde_json::Value) -> Option<String> {
 }
 
 fn format_count(count: usize, label: &str) -> String {
-    let label = match (count, label) {
-        (1, "files changed") => "file changed",
-        (1, "files loaded") => "file loaded",
-        (1, "files read") => "file read",
-        (1, "files scanned") => "file scanned",
-        (1, "settings updated") => "setting updated",
-        (1, "settings") => "setting",
-        (1, "replacements") => "replacement",
-        (1, "matches") => "match",
-        (1, "results") => "result",
-        (1, "items") => "item",
-        (1, "tools") => "tool",
-        (1, "findings") => "finding",
-        (1, "cells") => "cell",
-        (1, "chunks") => "chunk",
-        (1, "interactive elements") => "interactive element",
-        (1, "tokens") => "token",
-        (1, "resource templates") => "resource template",
-        (1, "servers") => "server",
-        (1, "instances stopped") => "instance stopped",
-        (1, "definitions") => "definition",
-        (1, "references") => "reference",
-        (1, "diagnostics") => "diagnostic",
-        (1, "resources") => "resource",
-        (1, "prompts") => "prompt",
-        (1, "messages") => "message",
-        (1, "content blocks") => "content block",
-        (1, "tasks") => "task",
-        (1, "files") => "file",
-        (1, "entries") => "entry",
-        (1, "schedules") => "schedule",
-        (1, "records") => "record",
-        (1, "runs") => "run",
-        (1, "documents") => "document",
-        (1, "locations") => "location",
-        (1, "processes") => "process",
-        (1, "snapshots") => "snapshot",
-        (1, "pages") => "page",
-        (1, "places") => "place",
-        (1, "actions") => "action",
-        (1, "outputs") => "output",
-        (1, "questions") => "question",
-        (1, "sources") => "source",
-        (1, "images") => "image",
-        (1, "pending calls") => "pending call",
-        (1, "warnings") => "warning",
-        (1, "events") => "event",
-        (1, "memories") => "memory",
-        (1, "outputs saved") => "output saved",
-        (1, "attachments") => "attachment",
-        _ => label,
+    let label = if count == 1 {
+        singular_count_unit(label)
+    } else {
+        label
     };
     format!("{count} {label}")
+}
+
+fn singular_count_unit(label: &str) -> &str {
+    match label {
+        "files changed" => "file changed",
+        "files loaded" => "file loaded",
+        "files read" => "file read",
+        "files scanned" => "file scanned",
+        "settings updated" => "setting updated",
+        "settings" => "setting",
+        "replacements" => "replacement",
+        "matches" => "match",
+        "results" => "result",
+        "items" => "item",
+        "tools" => "tool",
+        "findings" => "finding",
+        "cells" => "cell",
+        "chunks" => "chunk",
+        "interactive elements" => "interactive element",
+        "tokens" => "token",
+        "resource templates" => "resource template",
+        "servers" => "server",
+        "instances stopped" => "instance stopped",
+        "definitions" => "definition",
+        "references" => "reference",
+        "diagnostics" => "diagnostic",
+        "resources" => "resource",
+        "prompts" => "prompt",
+        "messages" => "message",
+        "content blocks" => "content block",
+        "tasks" => "task",
+        "files" => "file",
+        "entries" => "entry",
+        "schedules" => "schedule",
+        "records" => "record",
+        "runs" => "run",
+        "documents" => "document",
+        "locations" => "location",
+        "processes" => "process",
+        "snapshots" => "snapshot",
+        "pages" => "page",
+        "places" => "place",
+        "actions" => "action",
+        "outputs" => "output",
+        "questions" => "question",
+        "sources" => "source",
+        "images" => "image",
+        "pending calls" => "pending call",
+        "warnings" => "warning",
+        "events" => "event",
+        "memories" => "memory",
+        "outputs saved" => "output saved",
+        "attachments" => "attachment",
+        "lines" => "line",
+        "paths" => "path",
+        "packages" => "package",
+        "steps" => "step",
+        "sessions" => "session",
+        "tools available" => "tool available",
+        "output fields" => "output field",
+        "matching files" => "matching file",
+        "symbols" => "symbol",
+        "implementations" => "implementation",
+        "errors" => "error",
+        "frames" => "frame",
+        "connections" => "connection",
+        "readable pages" => "readable page",
+        _ => label,
+    }
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -2875,10 +3083,7 @@ fn format_bytes(bytes: u64) -> String {
 }
 
 fn normalize_result_status(status: &str) -> Option<String> {
-    let status = status.trim().to_ascii_lowercase();
-    if status.is_empty() {
-        return None;
-    }
+    let status = compact_result_text(status)?.to_ascii_lowercase();
     Some(match status.as_str() {
         "ok" | "success" | "succeeded" | "complete" | "completed" | "done" => {
             "completed".to_owned()
@@ -2892,17 +3097,19 @@ fn normalize_result_status(status: &str) -> Option<String> {
     })
 }
 
-fn compact_result_text(value: &str) -> Option<String> {
+pub fn compact_result_text(value: &str) -> Option<String> {
+    if is_result_json_text(value) {
+        return None;
+    }
     let value = value
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
         .unwrap_or_default();
-    if value.is_empty() {
-        None
-    } else {
-        Some(normalize_tool_summary(value))
+    if value.is_empty() || embedded_result_json_offset(value).is_some() || value.contains("[\"") {
+        return None;
     }
+    Some(normalize_tool_summary(value))
 }
 
 /// Pick the single most informative string argument of a tool invocation to
@@ -3426,5 +3633,66 @@ mod file_search_result_tests {
             "12 matches"
         );
         assert_eq!(raw, original);
+    }
+}
+
+#[cfg(test)]
+mod headline_contract_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn terminal_failure_cannot_be_hidden_by_the_command_or_a_partial_success() {
+        let raw = RawOutput {
+            payload: Some(json!({"exit_code":0})),
+            ..Default::default()
+        };
+        for command in [
+            "echo failed".to_owned(),
+            format!("echo failed {}", "界".repeat(200)),
+        ] {
+            let invocation =
+                ToolInvocation::new("shell.exec", json!({"command":command}).try_into().unwrap());
+            let title = completed_tool_title_for_state(&invocation, ToolResultState::Failed, &raw);
+            assert!(title.ends_with(" · failed"), "{title}");
+            assert!(!title.contains("passed"), "{title}");
+            assert_eq!(
+                completed_tool_title_for_state(&invocation, ToolResultState::Running, &raw),
+                initial_tool_title(&invocation),
+            );
+        }
+    }
+
+    #[test]
+    fn historical_bash_exit_semantics_can_be_recovered_from_the_invocation() {
+        let raw = RawOutput {
+            payload: Some(json!({"exit_code":1,"status":"exited","text":"{\"exit_code\":99}"})),
+            ..Default::default()
+        };
+        let call = ToolInvocation::new(
+            "bash",
+            json!({"command":"diff old new"}).try_into().unwrap(),
+        );
+        assert!(completed_tool_title(&call, &raw).ends_with(" · differences found"));
+        assert!(
+            completed_tool_title_for_state(&call, ToolResultState::Failed, &raw)
+                .ends_with(" · failed · exit 1")
+        );
+    }
+
+    #[test]
+    fn a_tool_provided_durable_title_is_already_complete() {
+        let result = ToolActivityResult {
+            title: Some("shell.exec · passed".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            result.durable_title("shell.exec", "description"),
+            "shell.exec · passed"
+        );
+        assert_eq!(
+            ToolActivityResult::default().durable_title("shell.exec", "description"),
+            "shell.exec · description"
+        );
     }
 }

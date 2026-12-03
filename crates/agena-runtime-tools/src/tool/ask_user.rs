@@ -25,20 +25,35 @@ pub fn execution_from_answers(
     answers: BTreeMap<String, Vec<String>>,
 ) -> ToolPayloadExecution {
     let mut lines = vec!["Answers:".to_string()];
-    for (index, _question) in input.questions.iter().enumerate() {
-        if let Some(answer) = answers.get(index.to_string().as_str()) {
-            lines.push(format!("- {index}: {}", answer.join(", ")));
+    let mut answered = 0;
+    let mut selections = 0;
+    for (index, question) in input.questions.iter().enumerate() {
+        if let Some(answer) = answers
+            .get(&index.to_string())
+            .filter(|answer| !answer.is_empty())
+        {
+            answered += 1;
+            selections += answer.len();
+            let label = if question.header.is_empty() {
+                question.question.clone()
+            } else {
+                format!("{} · {}", question.header, question.question)
+            };
+            lines.push(format!("- {label} — {}", answer.join(", ")));
         }
     }
 
-    let selection_count: usize = answers.values().map(Vec::len).sum();
     let mut view = ToolExecutionView::simple(
         "Ask user",
-        format!("{selection_count} answers"),
+        format!("{answered} of {} questions answered", input.questions.len()),
         lines.join("\n"),
     );
     view.metadata
-        .insert("answer_count".to_string(), selection_count.to_string());
+        .insert("answer_count".into(), answered.to_string());
+    view.metadata
+        .insert("answered_question_count".into(), answered.to_string());
+    view.metadata
+        .insert("selection_count".into(), selections.to_string());
     view.metadata.insert(
         "question_count".to_string(),
         input.questions.len().to_string(),
@@ -72,4 +87,32 @@ pub fn execution_from_timeout(input: &AskUserToolInput) -> ToolPayloadExecution 
         },
         view,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multi_select_answers_one_question_and_labels_the_receipt() {
+        let input: AskUserToolInput = serde_json::from_value(serde_json::json!({"questions": [
+            {"header": "Colors", "question": "Which colors?", "multiple": true,
+             "options": [{"label":"Blue"}, {"label":"Red"}]},
+            {"header": "Size", "question": "Which size?", "options": [{"label":"Small"}]}
+        ]}))
+        .unwrap();
+        let response = execution_from_answers(
+            &input,
+            BTreeMap::from([("0".into(), vec!["Blue".into(), "Red".into()])]),
+        );
+        assert_eq!(response.view.metadata["answered_question_count"], "1");
+        assert_eq!(response.view.metadata["selection_count"], "2");
+        assert!(
+            response
+                .view
+                .output_text
+                .contains("Colors · Which colors? — Blue, Red")
+        );
+        assert!(!response.view.output_text.contains("Which size?"));
+    }
 }

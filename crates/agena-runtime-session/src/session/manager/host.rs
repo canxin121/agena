@@ -103,7 +103,7 @@ impl SessionManager {
             .for_session_context_async(&context)
             .await
             .with_cancellation_token(Some(cancel));
-        self.authorize_tool(&tool, &invocation, &executor, &control, &state)
+        self.authorize_tool(&tool, &invocation, &executor, &control, &state, None)
             .await
             .map_err(tool_error)
     }
@@ -648,6 +648,7 @@ impl SessionManager {
             &executor,
             &control,
             &state,
+            shell.as_ref(),
         ))
         .await
         .map_err(tool_error)?;

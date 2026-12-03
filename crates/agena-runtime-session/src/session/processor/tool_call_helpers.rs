@@ -2,11 +2,18 @@ use super::{AppError, StructuredObject};
 use agena_domain::{ToolApiCall, ToolApiFunction};
 use agena_provider::ToolApiDefinition;
 use agena_tool_api::{ToolApiError, normalize_tool_call_input};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::io::{self, Write};
+
+const DIAGNOSTIC_SCALARS: usize = 160;
 
 #[derive(Clone)]
 pub(crate) struct ParsedToolApiCall {
     pub call: ToolApiCall,
     pub error: Option<ToolApiError>,
+    pub wire_arguments: Value,
+    pub signature: String,
 }
 
 /// Decode only the model protocol. Executable plugin invocations are created
@@ -44,17 +51,45 @@ pub(crate) fn parse_tool_api_call_lossy(
             ))),
         }
     };
-    let arguments = parsed
+    let signature = tool_call_signature(name, parsed.as_ref().ok(), arguments_json);
+    let wire_arguments = parsed
         .ok()
-        .and_then(|value| StructuredObject::try_from(value).ok())
-        .unwrap_or_default();
+        .filter(Value::is_object)
+        .unwrap_or_else(|| Value::Object(Default::default()));
+    let arguments =
+        StructuredObject::try_from(wire_arguments.clone()).map_err(AppError::Internal)?;
     Ok(ParsedToolApiCall {
         call: ToolApiCall {
             function,
             arguments,
         },
         error,
+        wire_arguments,
+        signature,
     })
+}
+
+fn tool_call_signature(name: &str, parsed: Option<&Value>, original: &str) -> String {
+    struct HashWriter<'a>(&'a mut Sha256);
+    impl Write for HashWriter<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.update(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut digest = Sha256::new();
+    digest.update(name.as_bytes());
+    digest.update([0]);
+    if let Some(value) = parsed {
+        serde_json::to_writer(HashWriter(&mut digest), value)
+            .expect("JSON values serialize into a digest");
+    } else {
+        digest.update(original.as_bytes());
+    }
+    hex::encode(digest.finalize())
 }
 
 fn tools_call_arguments_diagnostic(
@@ -107,7 +142,15 @@ fn tools_call_arguments_diagnostic(
                 .map(str::trim)
                 .filter(|name| !name.is_empty())
                 .unwrap_or("<unknown>");
-            match normalize_tool_call_input(tool, input.clone()) {
+            let normalized = if input.is_string() {
+                normalize_tool_call_input(tool, input.clone())
+            } else {
+                Err(ToolApiError(format!(
+                    "tools_call `input` for tool `{tool}` must be a JSON object or a JSON string encoding an object; received a JSON {}",
+                    json_value_type_name(input),
+                )))
+            };
+            match normalized {
                 Ok(_) => None,
                 Err(error) => Some(format!(
                     "{error}. Received: {}",
@@ -130,8 +173,43 @@ fn json_value_type_name(value: &serde_json::Value) -> &'static str {
 }
 
 fn bounded_json_preview(value: &serde_json::Value) -> String {
-    match serde_json::to_string(value) {
-        Ok(value) => bounded_text_preview(&value),
+    struct Preview {
+        text: String,
+        remaining: usize,
+    }
+    impl Write for Preview {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let text = std::str::from_utf8(bytes).map_err(io::Error::other)?;
+            let mut scalars = text.char_indices();
+            if let Some((end, _)) = scalars.nth(self.remaining) {
+                self.text.push_str(&text[..end]);
+                return Err(io::ErrorKind::FileTooLarge.into());
+            }
+            self.remaining -= text.chars().count();
+            self.text.push_str(text);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut preview = Preview {
+        text: String::new(),
+        remaining: DIAGNOSTIC_SCALARS,
+    };
+    match serde_json::to_writer(&mut preview, value) {
+        Ok(()) => preview.text,
+        Err(error) if error.io_error_kind() == Some(io::ErrorKind::FileTooLarge) => {
+            let end = preview
+                .text
+                .char_indices()
+                .nth(DIAGNOSTIC_SCALARS - 3)
+                .expect("preview filled to its scalar limit")
+                .0;
+            preview.text.truncate(end);
+            preview.text.push_str("...");
+            preview.text
+        }
         Err(error) => {
             tracing::error!(
                 diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
@@ -146,9 +224,14 @@ fn bounded_json_preview(value: &serde_json::Value) -> String {
 }
 
 fn bounded_text_preview(text: &str) -> String {
-    const MAX: usize = 160;
     use agena_domain::text::{MarkerPlacement, truncate_scalars_with_marker};
-    truncate_scalars_with_marker(text, MAX, "...", MarkerPlacement::AfterContent).text
+    truncate_scalars_with_marker(
+        text,
+        DIAGNOSTIC_SCALARS,
+        "...",
+        MarkerPlacement::InsideBudget,
+    )
+    .text
 }
 
 pub(crate) fn parse_json_body<T>(arguments_json: &str) -> Result<T, AppError>
@@ -173,6 +256,30 @@ where
 #[cfg(test)]
 mod protocol_parsing_tests {
     use super::*;
+
+    #[test]
+    fn call_signature_and_persistence_use_the_validated_wire_object() {
+        let definitions = agena_tool_api::ToolApiRegistry.definitions();
+        let parse = |text| parse_tool_api_call_lossy("tools_call", text, &definitions).unwrap();
+        let first = parse(r#"{"tool":"fixture.run","input":{"b":2,"a":1}}"#);
+        let second = parse(r#"{ "tool":"fixture.run", "input": {"b":2, "a":1} }"#);
+        assert_eq!(first.signature, second.signature);
+        assert_eq!(
+            first.wire_arguments,
+            serde_json::json!({"tool":"fixture.run","input":{"a":1,"b":2}})
+        );
+        assert_ne!(parse("[}").signature, parse("{]").signature);
+    }
+
+    #[test]
+    fn malformed_json_diagnostic_caps_escaped_unicode_at_scalar_boundaries() {
+        let value = serde_json::json!([format!("{}tail-canary", "字\"".repeat(50_000))]);
+        let preview = bounded_json_preview(&value);
+        assert_eq!(preview.chars().count(), DIAGNOSTIC_SCALARS);
+        assert!(preview.starts_with(r#"["字\""#));
+        assert!(preview.ends_with("..."));
+        assert!(!preview.contains("tail-canary"));
+    }
 
     #[test]
     fn protocol_parsing_keeps_the_envelope_until_dispatch() {

@@ -94,7 +94,11 @@ for line in sys.stdin:
             assert params["systemPrompt"]["mode"] == "append", params
             assert len(params["systemPrompt"]["content"]) == 1, params
             instruction = params["systemPrompt"]["content"][0]["text"]
-            assert "ACP_PROJECT_GUIDANCE_FIXTURE" in instruction, instruction
+            if Path(".acp-startup-guidance-denied").exists():
+                assert "ACP_PROJECT_GUIDANCE_FIXTURE" not in instruction, instruction
+                assert "Project instructions skipped: AGENTS.md is outside allowed read scope." in instruction
+            else:
+                assert "ACP_PROJECT_GUIDANCE_FIXTURE" in instruction, instruction
             assert "ACP_PROFILE_SKILL_FIXTURE" in instruction, instruction
             assert "Prefer the `agena` MCP server's tools" in instruction, instruction
             assert "Use native tools when the server is unavailable or has no suitable tool." in instruction

@@ -62,6 +62,7 @@ impl SessionToolExecutionOutcome {
                     "status": "tool_unavailable",
                     "code": "tool_unavailable",
                     "retryable": unavailable.retryable,
+                    "suggestions": unavailable.suggestions,
                     "unavailable": unavailable,
                 })),
                 metadata: [("agena.outcome".to_string(), "tool_unavailable".to_string())]

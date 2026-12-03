@@ -5,14 +5,15 @@ use agena_tool::{CronJobSummary, CronRunSummary};
 use serde::{Deserialize, Serialize};
 use strum::Display;
 
+use super::CronListToolInput;
 use crate::part::{
     ApplyPatchToolInput, AskUserToolInput, AttachmentKind, CronCreateToolInput,
-    CronDeleteToolInput, CronHistoryToolInput, CronJobControlToolInput, CronListToolInput,
-    CronUpdateToolInput, GlobToolInput, GrepToolInput, LspDefinitionToolInput,
-    LspDiagnosticsManyToolInput, LspDiagnosticsToolInput, LspHoverToolInput, LspPositionToolInput,
-    LspReferencesToolInput, LspStartToolInput, LspStartToolOutput, LspStopToolInput,
-    LspStopToolOutput, LspSymbolsToolInput, ReadToolInput, ShellToolInput, ToolSearchToolInput,
-    WebFetchToolInput, WebSearchToolInput,
+    CronDeleteToolInput, CronHistoryToolInput, CronJobControlToolInput, CronUpdateToolInput,
+    GlobToolInput, GrepToolInput, LspDefinitionToolInput, LspDiagnosticsManyToolInput,
+    LspDiagnosticsToolInput, LspHoverToolInput, LspPositionToolInput, LspReferencesToolInput,
+    LspStartToolInput, LspStartToolOutput, LspStopToolInput, LspStopToolOutput,
+    LspSymbolsToolInput, ReadToolInput, ShellToolInput, ToolSearchToolInput, WebFetchToolInput,
+    WebSearchToolInput,
 };
 use agena_domain::{
     FileChangeRecord, StructuredObject, ToolInvocation, ToolOutput, WebSearchResult,
@@ -546,7 +547,17 @@ impl ToolPayloadOutput {
     /// persisted message parts. The tool name lives on [`ToolInvocation`],
     /// so the payload stores only the output fields.
     pub fn into_tool_output(self) -> ToolOutput {
-        let value = match serde_json::to_value(&self) {
+        match ToolOutput::from_owned_json_payload(self.json_payload()) {
+            Ok(output) => output,
+            Err(error) => {
+                tracing::error!(%error, "serialized tool output could not be converted to ToolOutput");
+                ToolOutput::default()
+            }
+        }
+    }
+
+    pub(super) fn json_payload(&self) -> Option<serde_json::Value> {
+        let value = match serde_json::to_value(self) {
             Ok(value) => value,
             Err(error) => {
                 tracing::error!(
@@ -556,36 +567,25 @@ impl ToolPayloadOutput {
                     ),
                     "typed tool output payload could not be serialized"
                 );
-                serde_json::Value::Object(Default::default())
+                return None;
             }
         };
-        let mut object = match value {
-            serde_json::Value::Object(map) => map,
-            _ => serde_json::Map::new(),
+        let serde_json::Value::Object(mut object) = value else {
+            return None;
         };
         object.remove("tool");
-        let payload = match StructuredObject::try_from(serde_json::Value::Object(object)) {
-            Ok(payload) => payload,
-            Err(error) => {
-                tracing::error!(
-                    error = %error,
-                    "serialized tool output object could not be converted to StructuredObject"
-                );
-                StructuredObject::default()
-            }
-        };
-        ToolOutput::from(payload)
+        (!object.is_empty()).then_some(serde_json::Value::Object(object))
     }
 
     /// Reverse of [`into_tool_output`]: try to decode a generic output
     /// payload for the named tool back into the execution-layer enum.
     pub fn from_tool_output(tool_name: &str, output: &ToolOutput) -> Option<Self> {
+        let payload_name = payload_name_for_output_tool(tool_name)?;
         let mut object = match output.to_json_payload() {
             Some(serde_json::Value::Object(map)) => map,
             None => serde_json::Map::new(),
             _ => return None,
         };
-        let payload_name = payload_name_for_output_tool(tool_name)?;
         if payload_name == "web_search" {
             // The web plugin reports its selected engine and descriptions;
             // the transcript's typed output uses backend and snippet. Adapt

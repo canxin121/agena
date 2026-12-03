@@ -1,13 +1,11 @@
 use std::net::Ipv4Addr;
 
-use agena_domain::{
-    AttachmentKind, ContentKind, RawOutput, ToolInvocation, text::truncate_utf8_prefix,
-};
+use agena_domain::{AttachmentSource, ToolInvocation, text::truncate_utf8_prefix};
 use agena_mcp_server::{
     CallToolParams, CallToolResult, ContentBlock, McpServerBackend, McpServerError, ToolApiAction,
     ToolDescriptor, dispatch_tool_api, text_error, text_result, tool_api_descriptors,
 };
-use agena_provider::CompletionInputAttachmentSource;
+use agena_provider::{CompletionInputAttachmentKind, CompletionInputAttachmentSource};
 use agena_tool_api::ToolApiCatalog;
 use axum::{
     Router,
@@ -25,12 +23,10 @@ use tokio::{
 use tokio_util::sync::DropGuard;
 
 use super::*;
-use crate::session::kernel::{media, run_read_budget};
+use crate::session::kernel::{input::tool_result, run_read_budget};
 
 mod sse;
 mod stdio;
-
-const RESULT_BYTES: usize = 50 * 1024;
 
 #[derive(Clone)]
 struct Scope {
@@ -646,132 +642,85 @@ impl ExternalTurn {
         input: Value,
         cancel: &CancellationToken,
     ) -> Result<CallToolResult, AppError> {
-        let (tool, result) = self.invoke_tool(invocation.clone(), input, cancel).await?;
-        if result.phase != ToolPhase::Succeeded {
-            let message = result
-                .value
-                .pointer("/failure/user/fallback")
-                .and_then(Value::as_str)
-                .unwrap_or("The Agena tool did not complete.");
-            return Ok(text_error(message));
-        }
-
-        let mut raw: RawOutput = serde_json::from_value(result.value["raw_output"].clone())?;
+        let (tool, result) = self.invoke_tool(invocation, input, cancel).await?;
         let reader = &self.manager.kernel().reader;
         let session = self.control.session;
         let stored = read_with_busy_retry(session, "external_agent_tool", || {
             reader.tool(session, tool.id())
         })
         .await?;
-        let mut streamed = Vec::new();
-        let mut remaining = 2 * 1024 * 1024;
+        let mut heads = Vec::with_capacity(stored.outputs.len());
         for output in &stored.outputs {
-            let head = match output.kind {
-                ContentKind::Text => read_with_busy_retry(session, "external_agent_text", || {
-                    reader.text_range(session, output.id, None, 1)
+            heads.push(
+                read_with_busy_retry(session, "external_agent_tool_content", || async {
+                    reader.watch_content(session, output.id).await?.head()
                 })
-                .await?
-                .stream
-                .clone(),
-                _ => read_with_busy_retry(session, "external_agent_events", || {
-                    reader.event_page(session, output.id, None, 1)
-                })
-                .await?
-                .stream
-                .clone(),
-            };
-            if output.kind == ContentKind::Text
-                && raw.fields.iter().any(|field| {
-                    field.pointer.is_empty()
-                        && field.resource.resource_id == output.id
-                        && field.format == agena_domain::ContentFormat::Json
-                })
-                && head.committed <= 512 * 1024
-            {
-                let json = read_text(reader, session, &head, &mut remaining, None)
-                    .await
-                    .map_err(kernel_error)?;
-                raw.payload = Some(serde_json::from_str(&json)?);
-                continue;
-            }
-            if remaining > 100 * 1024 {
-                let value = crate::session::kernel::input::tool_content(
-                    reader,
-                    session,
-                    &head,
-                    &mut remaining,
-                )
-                .await
-                .map_err(kernel_error)?;
-                streamed.push(value);
-            }
-        }
-        let attachments = std::mem::take(&mut raw.attachments);
-        let rendered = self.executor.render_tool_result(&invocation, &raw).await;
-        let mut message = rendered
-            .model
-            .or_else(|| raw.payload.map(|value| value.to_string()))
-            .filter(|text| !text.is_empty())
-            .unwrap_or_else(|| {
-                result.value["summary"]
-                    .as_str()
-                    .unwrap_or("Tool completed.")
-                    .to_owned()
-            });
-        for output in streamed {
-            message.push_str("\n\n");
-            message.push_str(&output.to_string());
+                .await?,
+            );
         }
         let model = self.agent.run_identity();
-        let mut images = Vec::new();
-        let mut leases = Vec::new();
-        let mut missing_images = false;
-        for attachment in attachments
-            .iter()
-            .filter(|item| item.kind == AttachmentKind::Image)
-        {
-            // Use the exact tool entry's published blob. URLs and standalone
-            // paths do not confer permission to load bytes in the MCP bridge.
-            let hydrated = media::hydrate_attachment(
-                reader,
-                session,
-                stored.entry_id,
-                attachment,
-                &model,
-                run_read_budget(),
-            )
+        let route = format!("acp:{}", self.agent.id());
+        let projection = tool_result::Projection {
+            reader,
+            session,
+            target: (&model, Some(&route)),
+            executor: Some(&self.executor),
+            budget: run_read_budget(),
+        };
+        let stored_tool = PromptTool {
+            id: stored.id,
+            execution_kind: stored.execution_kind,
+            call: stored.call.clone(),
+            phase: result.phase,
+            result: Some(result.value),
+        };
+        let heads = heads.iter().map(|head| &**head).collect::<Vec<_>>();
+        let projected = projection
+            .result(stored.entry_id, &stored_tool, &heads)
             .await
             .map_err(kernel_error)?;
-            if let Some(hydrated) = hydrated
-                && let CompletionInputAttachmentSource::ProviderData { data, .. } =
-                    hydrated.attachment.source
-                && hydrated.attachment.mime.starts_with("image/")
-            {
-                leases.extend(hydrated.lease);
-                images.push(ContentBlock::Image {
-                    data,
-                    mime_type: hydrated.attachment.mime,
-                    annotations: None,
-                    meta: None,
-                });
-            } else {
-                missing_images = true;
+        let mut images = Vec::new();
+        let mut notices = Vec::new();
+        for attachment in projected.attachments {
+            let label = attachment
+                .filename
+                .or(attachment.title)
+                .unwrap_or_else(|| "Tool attachment".into());
+            match attachment.source {
+                CompletionInputAttachmentSource::ProviderData { data, .. }
+                    if attachment.kind == CompletionInputAttachmentKind::Image
+                        && attachment.mime.starts_with("image/") =>
+                {
+                    images.push(ContentBlock::Image {
+                        data,
+                        mime_type: attachment.mime,
+                        annotations: None,
+                        meta: None,
+                    });
+                }
+                CompletionInputAttachmentSource::Unavailable { reason } => {
+                    notices.push(AttachmentSource::unavailable_notice(&label, &reason));
+                }
+                _ if attachment.kind == CompletionInputAttachmentKind::Image => {
+                    notices.push(AttachmentSource::unavailable_notice(
+                        &label,
+                        "the external agent needs inline image bytes",
+                    ));
+                }
+                _ => {}
             }
         }
-        if missing_images {
-            message.push_str(
-                "\n\n[Agena could not deliver some image attachments to the external agent.]",
-            );
-        }
-        if crate::tool::model_output_exceeds_boundary(&message, 2000, RESULT_BYTES) {
-            message = crate::tool::bounded_model_output_preview(
-                &message,
-                "[Agena tool result preview limited.]",
-                2000,
-                RESULT_BYTES,
-            );
-        }
-        let mut response = text_result(message);
+        let summary = stored_tool
+            .result
+            .as_ref()
+            .and_then(|result| result["summary"].as_str());
+        let message = tool_result::external_message(projected.json, notices, summary)
+            .map_err(kernel_error)?;
+        let mut response = if result.phase == ToolPhase::Succeeded {
+            text_result(message)
+        } else {
+            text_error(&message)
+        };
         response.content.extend(images);
         Ok(response)
     }

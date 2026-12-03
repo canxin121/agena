@@ -6,7 +6,7 @@ use agena_domain::{
     ExternalAgentOptionChange, ExternalAgentOptionKind as Kind, ExternalAgentSessionAction,
     ExternalAgentSessionResult, SkillReferenceActivity,
 };
-use agena_testkit::{TestAgenaBuilder, TestResult};
+use agena_testkit::{ModelFeedbackKind, Reply, RequestMatch, TestAgenaBuilder, TestResult};
 use anyhow::{Context as _, Result, ensure};
 use serde_json::{Value, json};
 
@@ -156,4 +156,143 @@ async fn external_agent_v1_applies_typed_configuration_and_appended_instructions
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn external_agent_v2_applies_startup_context_and_multiple_inline_skills() -> TestResult {
     startup("2").await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn persisted_workspace_denial_blocks_project_guidance_in_model_and_acp_prompts() -> TestResult
+{
+    const GUIDANCE: &str = "ACP_PROJECT_GUIDANCE_FIXTURE";
+    const SKIPPED: &str = "Project instructions skipped: AGENTS.md is outside allowed read scope.";
+
+    let (_bin, builder) = fixture("2")?;
+    builder
+        .seed_file("workspace/.acp-startup-guidance-denied", Vec::new())
+        .run(|case| async move {
+            let project = case.user().new_session().await?;
+            let workspace_id = project
+                .snapshot()
+                .await?
+                .session
+                .workspace_id
+                .context("workspace")?;
+            let client = project.client();
+            let native = client
+                .create_session_configured(CreateSessionParams {
+                    workspace_id,
+                    external_agent: Some(ExternalAgent::ClaudeCode),
+                    title: "ACP persisted guidance rule".into(),
+                    profile: Some("acp-startup".into()),
+                    parent_id: None,
+                    auto_title: false,
+                    prompts: None,
+                })
+                .await?;
+            client
+                .external_agent_session(
+                    native.id,
+                    ExternalAgentSessionAction::SetDirectories {
+                        directories: vec!["shared".into()],
+                    },
+                )
+                .await?;
+            for id in [project.id(), native.id] {
+                ensure!(
+                    client
+                        .session_prompt_preview(id)
+                        .await?
+                        .text
+                        .contains(GUIDANCE)
+                );
+            }
+
+            let root = case.workspace().canonicalize()?;
+            let path = root.join("AGENTS.md");
+            let before = tokio::fs::read(&path).await?;
+            let http = case.http().await;
+            let endpoint = "/api/v1/permission-rules";
+            let rule: Value = http
+                .send_json(
+                    reqwest::Method::POST,
+                    endpoint,
+                    &json!({
+                        "scope": "workspace",
+                        "workspace_id": workspace_id,
+                        "subject_kind": "path_access",
+                        "path_access_kind": "read",
+                        "workspace_root": root,
+                        "target_path": path,
+                        "mode": "deny",
+                    }),
+                )
+                .await?
+                .require_success()?
+                .json()?;
+            let rule_id = rule["id"].as_i64().context("persisted workspace rule id")?;
+            ensure!(rule["workspace_id"] == workspace_id);
+            for id in [project.id(), native.id] {
+                let prompt = client.session_prompt_preview(id).await?.text;
+                ensure!(prompt.contains(SKIPPED) && !prompt.contains(GUIDANCE));
+            }
+            project
+                .call_tool("fs.read", json!({"file_path": "AGENTS.md"}))
+                .await?
+                .assert_failure_kind(ModelFeedbackKind::PermissionDenied)?;
+
+            case.model()
+                .expect(RequestMatch::user_text("check denied project guidance"))
+                .check(|request| {
+                    let prompt = request.body["instructions"]
+                        .as_str()
+                        .context("model instructions")?;
+                    ensure!(prompt.contains(SKIPPED) && !prompt.contains(GUIDANCE));
+                    Ok(())
+                })
+                .reply(Reply::text("project guidance checked"));
+            project
+                .send("check denied project guidance")
+                .await?
+                .wait_settled()
+                .await?
+                .assert_succeeded()?;
+            for (kind, value) in [
+                (Kind::Model, "second"),
+                (Kind::Config("fast-native".into()), "true"),
+            ] {
+                client
+                    .external_agent_options(
+                        native.id,
+                        Some(ExternalAgentOptionChange {
+                            kind,
+                            value: Some(value.to_owned()),
+                        }),
+                    )
+                    .await?;
+            }
+            let native = case.user().attach_session(native.id).await?;
+            native
+                .send("/agent:status now")
+                .await?
+                .wait_settled()
+                .await?
+                .assert_succeeded()?;
+            let setup = records(case.workspace(), ".acp-startup-prompts.jsonl").await?;
+            ensure!(setup.len() == 1 && setup[0]["method"] == "session/new");
+            let prompt = setup[0]["text"].as_str().context("ACP instructions")?;
+            ensure!(prompt.contains(SKIPPED) && !prompt.contains(GUIDANCE));
+            ensure!(tokio::fs::read(&path).await? == before);
+
+            http.send_json(
+                reqwest::Method::POST,
+                &format!("{endpoint}/{rule_id}/revoke"),
+                &json!({}),
+            )
+            .await?
+            .require_success()?;
+            for id in [project.id(), native.id()] {
+                let prompt = client.session_prompt_preview(id).await?.text;
+                ensure!(prompt.contains(GUIDANCE) && !prompt.contains(SKIPPED));
+            }
+            Ok(())
+        })
+        .await
 }

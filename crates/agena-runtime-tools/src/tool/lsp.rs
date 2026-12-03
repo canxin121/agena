@@ -5,6 +5,7 @@ pub(super) use results::preview as result_preview;
 pub use results::{LspDiagnosticResult, LspHoverResult, LspLocationsResult, LspSource, LspSymbol};
 use results::{LspTarget, position_label, preview, take_budget};
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -82,7 +83,7 @@ where
     F: std::future::Future<Output = LspResult<T>> + Send,
 {
     let operation = async {
-        let path = lsp_target(executor, input.path.trim(), input.folder)?;
+        let path = resolve_lsp_target(executor, input.path.trim(), input.folder).await?;
         let registry = registry(executor)?;
         let document = load_document_text(executor, &path).await?;
         if let Some(position) = position
@@ -133,8 +134,7 @@ where
             .await
             .map_err(|_| ToolError::plugin("LSP query timed out after 20 seconds"))?
             .map_err(map_lsp_err)?;
-        let current = load_document_text(executor, &path).await?;
-        if current.revision != revision {
+        if document_revision(executor, &path).await? != revision {
             return Err(ToolError::invalid_input(
                 "stale_document: source changed during the LSP query",
             ));
@@ -169,9 +169,9 @@ pub(super) async fn execute_start_async(
     lsp_session(executor)?;
     let operation = async {
         let registry = registry(executor)?;
-        let path = lsp_target(executor, input.file_path.trim(), input.folder.as_deref())?;
-        // Reuse the query's guarded file lookup before authorizing the index root.
-        load_document_text(executor, &path).await?;
+        let path =
+            resolve_lsp_target(executor, input.file_path.trim(), input.folder.as_deref()).await?;
+        with_document_file(executor, &path, |_, _, _| Ok(())).await?;
         connection_for_target(
             executor,
             registry,
@@ -258,7 +258,9 @@ pub(super) async fn execute_definition_async(
         },
     )
     .await?;
-    let result = definition_locations(executor, response);
+    let result = executor
+        .run_permission_preflight(move |executor| Ok(definition_locations(&executor, response)))
+        .await?;
     Ok(locations_execution(
         "definition",
         result,
@@ -282,7 +284,9 @@ pub(super) async fn execute_implementation_async(
         },
     )
     .await?;
-    let result = definition_locations(executor, response);
+    let result = executor
+        .run_permission_preflight(move |executor| Ok(definition_locations(&executor, response)))
+        .await?;
     Ok(locations_execution(
         "implementation",
         result,
@@ -308,13 +312,20 @@ pub(super) async fn execute_references_async(
     .await?;
     let locations = response.value.unwrap_or_default();
     let total = locations.len();
-    let result = bounded_locations(
-        response.source,
-        total,
-        locations
-            .into_iter()
-            .map(|location| target_for_location(executor, location)),
-    );
+    let result = executor
+        .run_permission_preflight(move |executor| {
+            Ok(bounded_locations(
+                response.source,
+                total,
+                locations
+                    .into_iter()
+                    .take(MAX_RESULTS)
+                    .filter_map(|location| {
+                        target_for_location(&executor, &response.path, location)
+                    }),
+            ))
+        })
+        .await?;
     Ok(locations_execution(
         "reference",
         result,
@@ -428,6 +439,13 @@ pub(super) async fn execute_diagnostics_many_async(
     let deadline = tokio::time::Instant::now() + QUERY_TIMEOUT;
     let files: Vec<_> =
         futures_util::stream::iter(input.file_paths.iter().cloned().map(|path| async move {
+            if tokio::time::Instant::now() >= deadline {
+                return LspDiagnosticResult {
+                    file: path,
+                    state: "omitted".into(),
+                    ..Default::default()
+                };
+            }
             let file = LspDiagnosticsToolInput {
                 file_path: path.clone(),
                 folder: input.folder.clone(),
@@ -455,10 +473,24 @@ pub(super) async fn execute_diagnostics_many_async(
         .collect()
         .await;
     executor.ensure_not_cancelled()?;
-    let truncated = files.iter().any(|file| file.truncated);
-    let view = ToolExecutionView::simple(
+    let mut succeeded = 0;
+    let mut failed = 0;
+    let mut timed_out = 0;
+    let mut omitted = 0;
+    for file in &files {
+        match file.state.as_str() {
+            "current" | "unversioned" => succeeded += 1,
+            "timeout" => timed_out += 1,
+            "omitted" => omitted += 1,
+            _ => failed += 1,
+        }
+    }
+    let truncated = omitted > 0 || files.iter().any(|file| file.truncated);
+    let mut view = ToolExecutionView::simple(
         "LSP diagnostics",
-        format!("{} files checked", files.len()),
+        format!(
+            "{succeeded} succeeded · {failed} failed · {timed_out} timed out · {omitted} omitted"
+        ),
         files
             .iter()
             .map(|file| {
@@ -470,6 +502,14 @@ pub(super) async fn execute_diagnostics_many_async(
             .collect::<Vec<_>>()
             .join("\n"),
     );
+    for (key, value) in [
+        ("succeeded_files", succeeded),
+        ("failed_files", failed),
+        ("timed_out_files", timed_out),
+        ("omitted_files", omitted),
+    ] {
+        view.metadata.insert(key.into(), value.to_string());
+    }
     Ok(ToolPayloadExecution::new(
         ToolPayloadOutput::LspDiagnosticsMany { files, truncated },
         view,
@@ -488,6 +528,11 @@ pub(super) fn validate_diagnostic_paths(paths: &[String]) -> Result<(), ToolErro
         ));
     }
     Ok(())
+}
+
+enum SymbolResponse {
+    Workspace(Option<WorkspaceSymbolResponse>),
+    Document(Uri, Option<DocumentSymbolResponse>),
 }
 
 pub(super) async fn execute_symbols_async(
@@ -511,12 +556,12 @@ pub(super) async fn execute_symbols_async(
                 let symbols = client
                     .workspace_symbols(query.into(), receipt.status)
                     .await?;
-                Ok(workspace_symbols(executor, symbols))
+                Ok(SymbolResponse::Workspace(symbols))
             } else {
                 let symbols = client
                     .document_symbols_after_sync(uri.clone(), receipt.status)
                     .await?;
-                Ok(document_symbols(executor, &uri, symbols))
+                Ok(SymbolResponse::Document(uri, symbols))
             }
         },
     )
@@ -525,7 +570,18 @@ pub(super) async fn execute_symbols_async(
         items: symbols,
         total: total_symbols,
         ..
-    } = response.value;
+    } = executor
+        .run_permission_preflight(move |executor| {
+            Ok(match response.value {
+                SymbolResponse::Workspace(symbols) => {
+                    workspace_symbols(&executor, &response.path, symbols)
+                }
+                SymbolResponse::Document(uri, symbols) => {
+                    document_symbols(&executor, &response.path, &uri, symbols)
+                }
+            })
+        })
+        .await?;
     let truncated = symbols.len() < total_symbols;
     let view = ToolExecutionView::simple(
         "LSP symbols",
@@ -554,7 +610,7 @@ fn definition_locations(
     let mut targets = Vec::new();
     let total = match response.value {
         Some(GotoDefinitionResponse::Scalar(location)) => {
-            targets.push(target_for_location(executor, location));
+            targets.extend(target_for_location(executor, &response.path, location));
             1
         }
         Some(GotoDefinitionResponse::Array(locations)) => {
@@ -563,15 +619,16 @@ fn definition_locations(
                 locations
                     .into_iter()
                     .take(MAX_RESULTS)
-                    .map(|location| target_for_location(executor, location)),
+                    .filter_map(|location| target_for_location(executor, &response.path, location)),
             );
             total
         }
         Some(GotoDefinitionResponse::Link(links)) => {
             let total = links.len();
-            targets.extend(links.into_iter().take(MAX_RESULTS).map(|link| {
+            targets.extend(links.into_iter().take(MAX_RESULTS).filter_map(|link| {
                 LspTarget::new(
                     executor,
+                    &response.path,
                     &link.target_uri,
                     Some(link.target_range),
                     Some(link.target_selection_range),
@@ -584,8 +641,18 @@ fn definition_locations(
     bounded_locations(response.source, total, targets)
 }
 
-fn target_for_location(executor: &ToolExecutor, location: Location) -> LspTarget {
-    LspTarget::new(executor, &location.uri, Some(location.range), None)
+fn target_for_location(
+    executor: &ToolExecutor,
+    approved_document: &Path,
+    location: Location,
+) -> Option<LspTarget> {
+    LspTarget::new(
+        executor,
+        approved_document,
+        &location.uri,
+        Some(location.range),
+        None,
+    )
 }
 
 fn bounded_locations(
@@ -601,7 +668,7 @@ fn bounded_locations(
     let mut remaining = MAX_RESULT_BYTES;
     for target in targets.into_iter().take(MAX_RESULTS) {
         let label = target.label();
-        if !take_budget(&mut remaining, &(&target, &label)) {
+        if !take_budget(&mut remaining, &target) {
             break;
         }
         result.locations.push(label);
@@ -628,13 +695,17 @@ fn locations_execution(
     ToolPayloadExecution::new(output(result), view)
 }
 
-fn flat_symbol(executor: &ToolExecutor, symbol: SymbolInformation) -> LspSymbol {
-    LspSymbol {
+fn flat_symbol(
+    executor: &ToolExecutor,
+    approved_document: &Path,
+    symbol: SymbolInformation,
+) -> Option<LspSymbol> {
+    Some(LspSymbol {
         name: symbol.name,
         kind: symbol.kind,
         container: symbol.container_name,
-        target: target_for_location(executor, symbol.location),
-    }
+        target: target_for_location(executor, approved_document, symbol.location)?,
+    })
 }
 
 struct SymbolResults {
@@ -652,12 +723,12 @@ impl SymbolResults {
         }
     }
 
-    fn push(&mut self, symbol: impl FnOnce() -> LspSymbol) {
+    fn push(&mut self, symbol: impl FnOnce() -> Option<LspSymbol>) {
         self.total += 1;
-        if self.items.len() == MAX_RESULTS || self.remaining == 0 {
+        if self.total > MAX_RESULTS || self.remaining == 0 {
             return;
         }
-        let item = symbol();
+        let Some(item) = symbol() else { return };
         if take_budget(&mut self.remaining, &item) {
             self.items.push(item);
         } else {
@@ -668,6 +739,7 @@ impl SymbolResults {
 
 fn document_symbols(
     executor: &ToolExecutor,
+    approved_document: &Path,
     uri: &Uri,
     result: Option<DocumentSymbolResponse>,
 ) -> SymbolResults {
@@ -675,7 +747,7 @@ fn document_symbols(
     match result {
         Some(DocumentSymbolResponse::Flat(symbols)) => {
             for symbol in symbols {
-                output.push(|| flat_symbol(executor, symbol));
+                output.push(|| flat_symbol(executor, approved_document, symbol));
             }
         }
         Some(DocumentSymbolResponse::Nested(symbols)) => {
@@ -690,16 +762,19 @@ fn document_symbols(
                             .map(|child| (child, Some(symbol.name.as_str()))),
                     );
                 }
-                output.push(|| LspSymbol {
-                    name: symbol.name.clone(),
-                    kind: symbol.kind,
-                    container: container.map(str::to_owned),
-                    target: LspTarget::new(
-                        executor,
-                        uri,
-                        Some(symbol.range),
-                        Some(symbol.selection_range),
-                    ),
+                output.push(|| {
+                    Some(LspSymbol {
+                        name: symbol.name.clone(),
+                        kind: symbol.kind,
+                        container: container.map(str::to_owned),
+                        target: LspTarget::new(
+                            executor,
+                            approved_document,
+                            uri,
+                            Some(symbol.range),
+                            Some(symbol.selection_range),
+                        )?,
+                    })
                 });
             }
         }
@@ -710,30 +785,33 @@ fn document_symbols(
 
 fn workspace_symbols(
     executor: &ToolExecutor,
+    approved_document: &Path,
     result: Option<WorkspaceSymbolResponse>,
 ) -> SymbolResults {
     let mut output = SymbolResults::new();
     match result {
         Some(WorkspaceSymbolResponse::Flat(symbols)) => {
             for symbol in symbols {
-                output.push(|| flat_symbol(executor, symbol));
+                output.push(|| flat_symbol(executor, approved_document, symbol));
             }
         }
         Some(WorkspaceSymbolResponse::Nested(symbols)) => {
             for symbol in symbols {
                 output.push(|| {
                     let target = match symbol.location {
-                        OneOf::Left(location) => target_for_location(executor, location),
+                        OneOf::Left(location) => {
+                            target_for_location(executor, approved_document, location)
+                        }
                         OneOf::Right(location) => {
-                            LspTarget::new(executor, &location.uri, None, None)
+                            LspTarget::new(executor, approved_document, &location.uri, None, None)
                         }
                     };
-                    LspSymbol {
+                    Some(LspSymbol {
                         name: symbol.name,
                         kind: symbol.kind,
                         container: symbol.container_name,
-                        target,
-                    }
+                        target: target?,
+                    })
                 });
             }
         }
@@ -801,6 +879,18 @@ pub(super) fn lsp_target(
     Ok(executor.resolve_target_path_in_folder(raw, folder))
 }
 
+async fn resolve_lsp_target(
+    executor: &ToolExecutor,
+    raw: &str,
+    folder: Option<&str>,
+) -> Result<PathBuf, ToolError> {
+    let raw = raw.to_owned();
+    let folder = folder.map(str::to_owned);
+    executor
+        .run_permission_preflight(move |executor| lsp_target(&executor, &raw, folder.as_deref()))
+        .await
+}
+
 #[cfg(test)]
 pub(super) async fn client_for_target(
     executor: &ToolExecutor,
@@ -849,6 +939,25 @@ pub(super) async fn connection_for_target(
         access
             .finish(Ok(()))
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::PermissionDenied, error))?;
+        if !scoped.sandbox_enabled() {
+            let denied = || {
+                std::io::Error::new(std::io::ErrorKind::PermissionDenied, scoped.path_denial(
+                    agena_domain::AccessKind::Read, root,
+                    "the LSP index root contains read restrictions and requires native isolation".into(),
+                ))
+            };
+            let restrictions = scoped
+                .sandbox_permission_snapshot()
+                .filesystem_restrictions(&[root.to_path_buf()], &[])
+                .map_err(|_| denied())?;
+            if restrictions
+                .denied_paths
+                .iter()
+                .any(|path| path.starts_with(root) || root.starts_with(path))
+            {
+                return Err(denied());
+            }
+        }
         let mut sandbox =
             crate::shell_sandbox::policy_for_paths(&scoped, &[root.to_path_buf()], &[], &[])
                 .map_err(|error| {
@@ -936,23 +1045,77 @@ async fn load_document_text(
     executor: &ToolExecutor,
     path: &Path,
 ) -> Result<DocumentText, ToolError> {
+    with_document_file(executor, path, |executor, path, mut file| {
+        let mut bytes = Vec::new();
+        let revision = read_revision(executor, &mut file, |chunk| bytes.extend_from_slice(chunk))?;
+        let text = String::from_utf8(bytes).map_err(|_| {
+            ToolError::plugin(format!("document is not UTF-8 text: {}", path.display()))
+        })?;
+        Ok(DocumentText { text, revision })
+    })
+    .await
+}
+
+async fn document_revision(executor: &ToolExecutor, path: &Path) -> Result<String, ToolError> {
+    with_document_file(executor, path, |executor, _, mut file| {
+        read_revision(executor, &mut file, |_| {})
+    })
+    .await
+}
+
+fn read_revision(
+    executor: &ToolExecutor,
+    file: &mut std::fs::File,
+    mut on_chunk: impl FnMut(&[u8]),
+) -> Result<String, ToolError> {
+    let before = file.metadata()?;
+    let mut hash = Sha256::new();
+    let mut total = 0;
+    let mut buffer = [0; 32 * 1024];
+    loop {
+        executor.ensure_not_cancelled()?;
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        total += n;
+        if total > MAX_LSP_DOCUMENT_BYTES {
+            return Err(ToolError::invalid_input("LSP document exceeds 16 MiB"));
+        }
+        let data = &buffer[..n];
+        hash.update(data);
+        on_chunk(data);
+    }
+    let after = file.metadata()?;
+    if before.len() != total as u64
+        || after.len() != before.len()
+        || after.modified().ok() != before.modified().ok()
+    {
+        return Err(ToolError::invalid_input(
+            "stale_document: source changed while reading",
+        ));
+    }
+    Ok(hex::encode(hash.finalize()))
+}
+
+async fn with_document_file<T: Send + 'static>(
+    executor: &ToolExecutor,
+    path: &Path,
+    operation: impl FnOnce(&ToolExecutor, &Path, std::fs::File) -> Result<T, ToolError> + Send + 'static,
+) -> Result<T, ToolError> {
     let executor = executor.clone();
     let path = path.to_owned();
     LSP_DOCUMENT_READERS
         .run(move || {
-            // Reuse the invocation's concrete-path authorizer. In particular,
-            // permission to index a root does not override a denied child.
-            // Permission callbacks and filesystem work stay off Tokio workers.
             let access = executor.read_path_filter();
             access.predicate().allows(&path);
             access.finish(Ok(()))?;
-            let bytes = crate::read_regular_file_nofollow(&path, MAX_LSP_DOCUMENT_BYTES)?;
+            let file = crate::fs_broker::open_regular_file(&path)?;
+            if file.metadata()?.len() > MAX_LSP_DOCUMENT_BYTES as u64 {
+                return Err(ToolError::invalid_input("LSP document exceeds 16 MiB"));
+            }
             executor.ensure_not_cancelled()?;
-            let revision = hex::encode(Sha256::digest(&bytes));
-            let text = String::from_utf8(bytes).map_err(|_| {
-                ToolError::plugin(format!("document is not UTF-8 text: {}", path.display()))
-            })?;
-            Ok(DocumentText { text, revision })
+            operation(&executor, &path, file)
         })
         .await
         .map_err(|error| ToolError::plugin(format!("LSP document reader failed: {error}")))?
@@ -979,6 +1142,50 @@ mod tests {
     }
 
     #[test]
+    fn navigation_drops_a_denied_file_inside_an_allowed_index_root() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let allowed = root.join("public.rs");
+        let denied = root.join("private.rs");
+        std::fs::write(&allowed, "pub struct Public;").unwrap();
+        std::fs::write(&denied, "pub struct Private;").unwrap();
+        let executor = executor(&root).with_permission_config(
+            &serde_json::from_value(serde_json::json!({
+                "path":{"workspace":"readonly","rules":{"<workspace>/private.rs":"deny"}}
+            }))
+            .unwrap(),
+        );
+        let value = Some(GotoDefinitionResponse::Array(vec![
+            Location {
+                uri: path_to_uri(&denied).unwrap(),
+                range: Default::default(),
+            },
+            Location {
+                uri: path_to_uri(&allowed).unwrap(),
+                range: Default::default(),
+            },
+        ]));
+        let response = definition_locations(
+            &executor,
+            QueryResult {
+                path: allowed,
+                value,
+                source: LspSource::default(),
+            },
+        );
+        assert_eq!(response.total_locations, 2);
+        assert!(response.truncated);
+        assert_eq!(response.targets.len(), 1);
+        assert_eq!(response.targets[0].path, "public.rs");
+        assert!(
+            response
+                .locations
+                .iter()
+                .all(|label| !label.contains("private.rs"))
+        );
+    }
+
+    #[test]
     fn sandbox_lsp_cache_requires_persistent_allow_and_session_identity() {
         let directory = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(directory.path()).unwrap();
@@ -998,6 +1205,60 @@ mod tests {
             ToolPermissionPolicy::allow_all(),
         );
         assert_eq!(lsp_cache_scope(&allowed, &root), None);
+    }
+
+    #[test]
+    fn document_symbols_honor_one_call_read_approval_for_only_the_document() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let approved = root.join("approved.rs");
+        let other = root.join("other.rs");
+        let denied = root.join("denied.rs");
+        for path in [&approved, &other, &denied] {
+            std::fs::write(path, "pub struct Symbol;").unwrap();
+        }
+        let mut executor = executor(&root);
+        executor.principal = ExecutionPrincipal::new(
+            PermissionPolicy::new(
+                agena_domain::PermissionMode::Ask,
+                agena_domain::PermissionMode::Allow,
+            ),
+            ToolPermissionPolicy::allow_all(),
+        );
+        let executor = executor.with_permission_config(
+            &serde_json::from_value(serde_json::json!({
+                "path": {"rules": {"<workspace>/denied.rs": "deny"}}
+            }))
+            .unwrap(),
+        );
+        let snapshot = executor.sandbox_permission_snapshot();
+        assert!(matches!(
+            snapshot.authorize_path_access(agena_domain::AccessKind::Read, &approved),
+            agena_domain::PermissionDecision::Ask { .. }
+        ));
+        let uri = path_to_uri(&approved).unwrap();
+        let symbols = [&approved, &other, &denied].map(|path| {
+            serde_json::from_value(serde_json::json!({
+                "name": path.file_stem().unwrap().to_str().unwrap(), "kind": 23,
+                "location": {"uri": path_to_uri(path).unwrap(), "range": agena_lsp::lsp_types::Range::default()},
+            })).unwrap()
+        });
+        let response = Some(DocumentSymbolResponse::Flat(symbols.to_vec()));
+        assert!(
+            document_symbols(&executor, &approved, &uri, response.clone())
+                .items
+                .is_empty()
+        );
+        let executor = executor.with_path_effect_authorizer(Arc::new(|_, _| Ok(())));
+        let result = document_symbols(&executor, &approved, &uri, response.clone());
+        assert_eq!(result.total, 3);
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(result.items[0].target.path, "approved.rs");
+        assert!(
+            document_symbols(&executor, &denied, &uri, response)
+                .items
+                .is_empty()
+        );
     }
 
     #[tokio::test]

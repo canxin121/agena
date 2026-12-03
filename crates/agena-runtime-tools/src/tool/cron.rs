@@ -8,7 +8,7 @@ use agena_tool::CronRunSummary;
 
 use crate::part::{
     CronCreateToolInput, CronDeleteToolInput, CronHistoryToolInput, CronJobControlToolInput,
-    CronListToolInput, CronMisfirePolicyInput, CronRetryPolicyInput, CronUpdateToolInput,
+    CronMisfirePolicyInput, CronRetryPolicyInput, CronUpdateToolInput,
 };
 
 use super::{ToolError, ToolExecutionView, ToolExecutor, ToolPayloadExecution, ToolPayloadOutput};
@@ -83,11 +83,48 @@ pub(super) async fn execute_create_async(
     ))
 }
 
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+    agena_plugin_sdk::ToolInput,
+)]
+#[serde(default, deny_unknown_fields)]
+pub struct CronListToolInput {
+    /// Zero-based offset returned by the previous page.
+    offset: u32,
+    /// Maximum jobs on this page. The default is 20.
+    #[schemars(range(min = 1, max = 50))]
+    limit: Option<u32>,
+    /// Select a single job owned by this session.
+    id: Option<String>,
+    /// Include the full prompt for the selected job.
+    include_prompt: bool,
+}
+
+impl CronListToolInput {
+    fn validate(&self) -> Result<(), ToolError> {
+        if self.include_prompt && self.id.is_none() {
+            return Err(ToolError::invalid_input("include_prompt requires a job id"));
+        }
+        if self.limit.is_some_and(|limit| !(1..=50).contains(&limit)) {
+            return Err(ToolError::invalid_input("cron.list limit must be 1–50"));
+        }
+        Ok(())
+    }
+}
+
 pub(super) async fn execute_list_async(
     executor: &ToolExecutor,
-    _input: &CronListToolInput,
+    input: &CronListToolInput,
     context: &super::ToolRuntimeContext,
 ) -> Result<ToolPayloadExecution, ToolError> {
+    input.validate()?;
     let workspace = tokio::fs::canonicalize(executor.workspace_root())
         .await
         .map_err(ToolError::Io)?
@@ -98,26 +135,73 @@ pub(super) async fn execute_list_async(
         .list_owned(&workspace, context.session_id)
         .await
         .map_err(|error| ToolError::plugin(format!("cron_list: {error}")))?;
-    let summaries: Vec<CronJobSummary> = jobs.into_iter().map(summarize).collect();
-    let summary_text = if summaries.is_empty() {
-        "no scheduled jobs".to_string()
-    } else {
-        let mut s = format!("{} job(s):\n", summaries.len());
-        for j in &summaries {
-            use std::fmt::Write as _;
-            let _ = writeln!(
-                &mut s,
-                "  {} [{}] next={:?}: {}",
-                j.id, j.kind, j.next_fire_at, j.prompt
-            );
-        }
-        s
-    };
-    let view = ToolExecutionView::simple(
+    list_page(jobs, input)
+}
+
+fn list_page(
+    mut jobs: Vec<ScheduledJob>,
+    input: &CronListToolInput,
+) -> Result<ToolPayloadExecution, ToolError> {
+    if let Some(id) = &input.id {
+        let id = parse_job_id("cron_list", id)?;
+        jobs.retain(|job| job.id == id);
+    }
+    jobs.sort_unstable_by_key(|job| job.id);
+    let total = jobs.len();
+    let offset = input.offset as usize;
+    let limit = input.limit.unwrap_or(20) as usize;
+    let summaries = jobs
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .map(|job| summarize(job, input.include_prompt))
+        .collect::<Vec<_>>();
+    let returned = summaries.len();
+    let next = (returned > 0 && offset + returned < total).then_some(offset + returned);
+    let mut lines = Vec::new();
+    for job in &summaries {
+        let state = if job.completed {
+            "complete"
+        } else if job.paused {
+            "paused"
+        } else {
+            "active"
+        };
+        let next_run = job
+            .retry_at
+            .as_deref()
+            .or(job.next_fire_at.as_deref())
+            .unwrap_or("none");
+        lines.push(format!(
+            "{} · {} · {state} · next {next_run}",
+            job.id, job.kind
+        ));
+    }
+    if let Some(next) = next {
+        lines.push(format!(
+            "More schedules available. Continue with offset={next}."
+        ));
+    }
+    if lines.is_empty() {
+        lines.push(if total == 0 {
+            "No scheduled jobs.".into()
+        } else {
+            "No jobs on this page.".into()
+        });
+    }
+    let mut view = ToolExecutionView::simple(
         "List schedules",
-        format!("{} schedules", summaries.len()),
-        summary_text,
+        format!("{returned} of {total} schedules"),
+        lines.join("\n"),
     );
+    for (key, value) in [("total", total), ("offset", offset), ("returned", returned)] {
+        view.metadata.insert(key.into(), value.to_string());
+    }
+    view.metadata
+        .insert("has_more".into(), next.is_some().to_string());
+    if let Some(next) = next {
+        view.metadata.insert("next_offset".into(), next.to_string());
+    }
     Ok(ToolPayloadExecution::new(
         ToolPayloadOutput::CronList { jobs: summaries },
         view,
@@ -197,7 +281,7 @@ pub(super) async fn execute_update_async(
         .await
         .map_err(|error| ToolError::plugin(format!("cron_update: {error}")))?
         .ok_or_else(|| ToolError::plugin(format!("cron_update: job {id} was not found")))?;
-    let summary = summarize(updated);
+    let summary = summarize(updated, true);
     let view = ToolExecutionView::simple(
         "Update schedule",
         summary
@@ -230,7 +314,7 @@ pub(super) async fn execute_pause_async(
         .await
         .map_err(|error| ToolError::plugin(format!("cron_pause: {error}")))?
         .ok_or_else(|| ToolError::plugin(format!("cron_pause: job {id} was not found")))?;
-    let summary = summarize(job);
+    let summary = summarize(job, true);
     let view = ToolExecutionView::simple(
         "Pause schedule",
         if summary.paused {
@@ -263,7 +347,7 @@ pub(super) async fn execute_resume_async(
         .await
         .map_err(|error| ToolError::plugin(format!("cron_resume: {error}")))?
         .ok_or_else(|| ToolError::plugin(format!("cron_resume: job {id} was not found")))?;
-    let summary = summarize(job);
+    let summary = summarize(job, true);
     let view = ToolExecutionView::simple(
         "Resume schedule",
         if summary.completed {
@@ -360,7 +444,7 @@ fn normalized_optional(value: Option<String>) -> Option<String> {
     value.map(|value| value.trim().to_string())
 }
 
-fn summarize(j: ScheduledJob) -> CronJobSummary {
+fn summarize(j: ScheduledJob, include_prompt: bool) -> CronJobSummary {
     let timezone = matches!(&j.kind, JobKind::Cron { .. }).then(|| j.cron_timezone().to_owned());
     let (kind, expression, at) = match &j.kind {
         JobKind::Cron { expression, .. } => ("cron", Some(expression.clone()), None),
@@ -372,7 +456,11 @@ fn summarize(j: ScheduledJob) -> CronJobSummary {
         expression,
         timezone,
         at,
-        prompt: j.prompt,
+        prompt: if include_prompt {
+            j.prompt
+        } else {
+            String::new()
+        },
         next_fire_at: j.next_fire_at.map(|t| t.to_rfc3339()),
         last_fired_at: j.last_fired_at.map(|t| t.to_rfc3339()),
         paused: j.paused,
@@ -402,5 +490,88 @@ fn scheduler_retry_policy(input: &CronRetryPolicyInput) -> RetryPolicy {
         initial_delay_seconds: input.initial_delay_seconds,
         max_delay_seconds: input.max_delay_seconds,
         multiplier: input.multiplier,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cron_list_payload_and_schema_share_the_paging_fields() {
+        let params = serde_json::json!({"offset":2, "limit":3, "id":"job", "include_prompt":true});
+        let parsed = CronListToolInput::parse_input(params.clone()).unwrap();
+        let invocation =
+            agena_domain::ToolInvocation::new("agena.cron.list", params.try_into().unwrap());
+        let Some(super::super::ToolPayloadInput::CronList(input)) =
+            super::super::ToolPayloadInput::from_invocation(&invocation)
+        else {
+            panic!("expected cron list payload");
+        };
+        assert_eq!(input, parsed);
+        assert_eq!(input.offset, 2);
+        assert_eq!(input.limit, Some(3));
+        assert_eq!(input.id.as_deref(), Some("job"));
+        assert!(input.include_prompt);
+        assert!(input.validate().is_ok());
+        for field in ["offset", "limit", "id", "include_prompt"] {
+            assert!(
+                CronListToolInput::input_schema()["properties"]
+                    .get(field)
+                    .is_some()
+            );
+        }
+        assert!(CronListToolInput { id: None, ..input }.validate().is_err());
+    }
+
+    #[test]
+    fn list_is_paged_and_the_selected_prompt_is_opt_in() {
+        let mut jobs = (1..=3)
+            .map(|id| {
+                let mut job = ScheduledJob::new_once(chrono::Utc::now(), format!("prompt {id}"));
+                job.id = uuid::Uuid::from_u128(id);
+                job
+            })
+            .collect::<Vec<_>>();
+        jobs.reverse();
+        let first = list_page(
+            jobs.clone(),
+            &CronListToolInput {
+                limit: Some(2),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(first.view.metadata["next_offset"], "2");
+        let ToolPayloadOutput::CronList { jobs: page } = first.output else {
+            panic!("expected schedules")
+        };
+        assert_eq!(page.len(), 2);
+        assert_eq!(page[0].id, uuid::Uuid::from_u128(1).to_string());
+        assert!(page.iter().all(|job| job.prompt.is_empty()));
+        let tail = list_page(
+            jobs.clone(),
+            &CronListToolInput {
+                offset: 2,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(tail.view.metadata["returned"], "1");
+        assert_eq!(tail.view.metadata["has_more"], "false");
+        let selected = list_page(
+            jobs,
+            &CronListToolInput {
+                id: Some(uuid::Uuid::from_u128(2).to_string()),
+                include_prompt: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!selected.view.output_text.contains("prompt 2"));
+        let ToolPayloadOutput::CronList { jobs: page } = selected.output else {
+            panic!("expected schedules")
+        };
+        assert_eq!(page[0].prompt, "prompt 2");
     }
 }

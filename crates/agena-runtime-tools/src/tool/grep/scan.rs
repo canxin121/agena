@@ -23,7 +23,7 @@ pub(super) struct FileRequest<'a> {
 }
 #[derive(Debug, Default)]
 pub(super) struct FileResult {
-    pub records: Vec<GrepRecord>,
+    pub records: Vec<(GrepRecord, usize)>,
     pub returned_matches: usize,
     pub output_bytes: usize,
     pub bytes_read: u64,
@@ -105,7 +105,7 @@ impl Collector<'_> {
         ) {
             self.result.shortened_lines += 1;
         }
-        self.result.records.push(record);
+        self.result.records.push((record, bytes));
         true
     }
     fn line(&mut self, number: u64, bytes: &[u8], matched: bool) -> bool {
@@ -198,16 +198,8 @@ pub(super) fn search_file(
             ..FileResult::default()
         });
     }
-    // Nonblocking open closes the FIFO race. Explicit targets are resolved by
-    // the executor; directory discovery never follows final symlinks.
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-    }
-    let file = match options.open(request.path) {
+    // Refuse links at every component between file admission and opening.
+    let file = match crate::fs_broker::open_regular_file(request.path) {
         Ok(file) => file,
         Err(error) => {
             tracing::debug!(path = %request.path.display(), %error, "grep cannot open file");

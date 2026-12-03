@@ -21,10 +21,10 @@ fn check_access(executor: &ToolExecutor, cwd: &Path, cases: &[(&Path, &str)]) {
     }))
     .unwrap();
     assert!(input.reads.is_empty() && input.writes.is_empty() && input.network.is_empty());
-    let mut environment = HashMap::new();
-    if let Ok(path) = std::env::var("PATH") {
-        environment.insert("PATH".into(), path);
-    }
+    let mut environment = HashMap::from([
+        ("PATH".into(), "/usr/bin:/bin".into()),
+        ("HOME".into(), cwd.to_string_lossy().into_owned()),
+    ]);
     let mut argv = vec![
         "/bin/sh".into(),
         "-c".into(),
@@ -168,104 +168,94 @@ fn native_shell_exposes_user_path_toolchains_readonly_while_hiding_host_secrets(
             .expect("set AGENA_TEST_SANDBOX_LAUNCHER to an existing Agena executable"),
     );
     let _ = agena_process::sandbox::configure_launcher(&launcher);
-    let workspace = std::fs::canonicalize(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(Path::parent)
-            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR"))),
-    )
-    .unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // Keep toolchain and secret visibility assertions independent of the
+    // developer's home, registry caches and installed runtimes.
+    let fixture = tempfile::Builder::new()
+        .prefix("agena-toolchain-fixture-")
+        .tempdir_in(std::env::current_dir().unwrap())
+        .unwrap();
+    let fixture = fixture.path().canonicalize().unwrap();
+    let workspace = fixture.join("work");
+    std::fs::create_dir(&workspace).unwrap();
+    file(&workspace.join("Cargo.toml"));
+    file(&workspace.join("packages/agena-web/tests/acpParity.test.ts"));
+    let home = fixture.join("home");
+    let cargo_home = home.join(".cargo");
+    let bin = cargo_home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for name in [
+        "cargo", "rustc", "bun", "node", "npm", "uv", "rg", "ast-grep", "just",
+    ] {
+        let path = bin.join(name);
+        let script = match name {
+            "cargo" => {
+                "#!/bin/sh\nset -eu\ncase \"$1\" in metadata|test) [ -r Cargo.toml ];; --version) printf 'cargo fixture\\n';; *) exit 2;; esac\n"
+            }
+            "bun" => {
+                "#!/bin/sh\nset -eu\ncase \"$1\" in test) [ -r \"$2\" ];; --version) printf 'bun fixture\\n';; *) exit 2;; esac\n"
+            }
+            _ => "#!/bin/sh\nprintf 'fixture version\\n'\n",
+        };
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    file(&cargo_home.join("registry/index/entry"));
+    file(&cargo_home.join("credentials.toml"));
+    file(&home.join(".local/share/uv/credentials"));
+    file(&home.join(".ssh/id_fixture"));
     let executor = executor(
         &workspace,
         serde_json::json!({
-            "path": {
-                "workspace": "readonly",
-                "external": "deny"
-            },
+            "path": { "workspace": "readonly", "external": "deny" },
             "network": {"default": "deny"}
         }),
     );
     assert!(executor.sandbox_enabled());
-    let host_home = std::env::var("HOME").expect("HOME set on Unix");
     let script = r#"
 set -eu
 for tool in cargo rustc bun node npm uv rg ast-grep just; do
-    if command -v "$tool" >/dev/null 2>&1; then
-        printf 'found:%s=%s\n' "$tool" "$(command -v "$tool")"
-    fi
+    command -v "$tool" >/dev/null
+    "$tool" --version >/dev/null
+    printf 'found:%s\n' "$tool"
 done
-if command -v cargo >/dev/null 2>&1; then
-    cargo --version
-    rustc --version
-    if [ -e "$HOST_HOME_FOR_TEST/.cargo/credentials.toml" ]; then
-        printf 'LEAK:cargo-credentials\n'
-        exit 1
-    fi
-    if (touch "$HOST_HOME_FOR_TEST/.cargo/bin/mxc-write-probe") 2>/dev/null; then
-        printf 'LEAK:cargo-bin-writable\n'
-        exit 1
-    fi
-    if [ -d "$CARGO_HOME/registry" ]; then
-        printf 'cargo-registry:visible\n'
-        if (touch "$CARGO_HOME/registry/mxc-write-probe") 2>/dev/null; then
-            printf 'LEAK:cargo-registry-writable\n'
-            exit 1
-        fi
-    fi
-    cargo metadata --offline --locked --no-deps --format-version=1 >/dev/null
-    printf 'cargo-metadata:ok\n'
-    CARGO_TARGET_DIR="$TMPDIR/cargo-target" cargo test --offline --locked -p agena-failure >/dev/null
-    printf 'cargo-test-agena-failure:ok\n'
-fi
-if command -v bun >/dev/null 2>&1; then
-    bun --version
-    if [ -f packages/agena-web/tests/acpParity.test.ts ]; then
-        (cd packages/agena-web && bun test tests/acpParity.test.ts >/dev/null 2>&1)
-        printf 'bun-test-acp-parity:ok\n'
-    fi
-fi
-if command -v node >/dev/null 2>&1; then
-    node --version
-fi
-if command -v npm >/dev/null 2>&1; then
-    npm --version
-fi
-if command -v uv >/dev/null 2>&1; then
-    uv --version
-    if [ -e "$HOST_HOME_FOR_TEST/.local/share/uv/credentials" ]; then
-        printf 'LEAK:uv-credentials\n'
-        exit 1
-    fi
-fi
-if command -v rg >/dev/null 2>&1; then
-    rg --version | head -n 1
-fi
-if command -v ast-grep >/dev/null 2>&1; then
-    ast-grep --version
-fi
-if [ -d "$HOST_HOME_FOR_TEST/.ssh" ]; then
-    printf 'LEAK:ssh\n'
+fixture_home="$1"
+test ! -e "$fixture_home/.cargo/credentials.toml"
+test ! -e "$fixture_home/.local/share/uv/credentials"
+test ! -d "$fixture_home/.ssh"
+if (printf write > "$fixture_home/.cargo/bin/mxc-write-probe") 2>/dev/null; then
     exit 1
 fi
+test -r "$CARGO_HOME/registry/index/entry"
+if (printf write > "$CARGO_HOME/registry/mxc-write-probe") 2>/dev/null; then
+    exit 1
+fi
+cargo metadata --offline --locked --no-deps --format-version=1
+CARGO_TARGET_DIR="$TMPDIR/cargo-target" cargo test --offline --locked -p agena-failure
+(cd packages/agena-web && bun test tests/acpParity.test.ts)
 printf 'DONE\n'
 "#;
     let input: ShellCommandInput = serde_json::from_value(serde_json::json!({
-        "command": script,
-        "workdir": workspace,
-        "timeout_ms": 60_000
+        "command": script, "workdir": workspace, "timeout_ms": 20_000,
     }))
     .unwrap();
-    let mut environment: HashMap<String, String> = std::env::vars().collect();
-    environment.insert("HOST_HOME_FOR_TEST".into(), host_home.clone());
-    // `sanitize_environment` drops custom env vars, so pass HOST_HOME_FOR_TEST as $1.
+    let mut environment = HashMap::from([
+        ("HOME".into(), home.to_string_lossy().into_owned()),
+        (
+            "CARGO_HOME".into(),
+            cargo_home.to_string_lossy().into_owned(),
+        ),
+        ("PATH".into(), format!("{}:/usr/bin:/bin", bin.display())),
+    ]);
     let argv = protect(
         &executor,
         vec![
             "/bin/sh".into(),
             "-c".into(),
-            format!("HOST_HOME_FOR_TEST=\"$1\"\n{script}"),
+            script.into(),
             "agena-toolchain-probe".into(),
-            host_home,
+            home.to_string_lossy().into_owned(),
         ],
         &workspace,
         &input,
@@ -283,41 +273,17 @@ printf 'DONE\n'
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success(),
-        "native toolchain probe failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        "native toolchain probe failed:\n{stdout}\n{stderr}"
     );
-    eprintln!("=== native MXC toolchain probe output ===\n{stdout}");
-    assert!(
-        stdout.contains("DONE"),
-        "stdout:\n{stdout}\nstderr:\n{stderr}"
-    );
-    let host_has_tool = |name: &str| {
-        std::env::var_os("PATH")
-            .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
-    };
-    if host_has_tool("cargo") {
-        assert!(stdout.contains("found:cargo="), "{stdout}");
-        assert!(stdout.contains("cargo-metadata:ok"), "{stdout}");
-        assert!(stdout.contains("cargo-test-agena-failure:ok"), "{stdout}");
+    for tool in [
+        "cargo", "rustc", "bun", "node", "npm", "uv", "rg", "ast-grep", "just",
+    ] {
+        assert!(
+            stdout.lines().any(|line| line == format!("found:{tool}")),
+            "{stdout}"
+        );
     }
-    if host_has_tool("bun") {
-        assert!(stdout.contains("found:bun="), "{stdout}");
-        if workspace
-            .join("packages/agena-web/tests/acpParity.test.ts")
-            .is_file()
-        {
-            assert!(stdout.contains("bun-test-acp-parity:ok"), "{stdout}");
-        }
-    }
-    if host_has_tool("node") {
-        assert!(stdout.contains("found:node="), "{stdout}");
-    }
-    if host_has_tool("npm") {
-        assert!(stdout.contains("found:npm="), "{stdout}");
-    }
-    if host_has_tool("uv") {
-        assert!(stdout.contains("found:uv="), "{stdout}");
-    }
-    if host_has_tool("rg") {
-        assert!(stdout.contains("found:rg="), "{stdout}");
-    }
+    assert!(stdout.lines().any(|line| line == "DONE"), "{stdout}");
+    assert!(!bin.join("mxc-write-probe").exists());
+    assert!(!cargo_home.join("registry/mxc-write-probe").exists());
 }

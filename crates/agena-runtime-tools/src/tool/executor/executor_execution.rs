@@ -33,40 +33,29 @@ impl ToolExecutor {
         let process_input = match payload {
             ToolPayloadInput::Shell(input) => input
                 .launch_command()
-                .filter(|(shell, _)| *shell == agena_domain::ProcessShell::Bash)
-                .map(|(_, command)| command.clone()),
+                .map(|(shell, command)| (shell, command.clone())),
             _ => None,
         };
-        let Some(process_input) = process_input else {
+        let Some((shell, process_input)) = process_input else {
             return Ok((invocation.clone(), None));
         };
-        let prepared_shell = bash::prepare_command_async(
+        let (prepared_shell, changed) = crate::tool::shell_tools::prepare_command_async(
             self,
             &process_input,
-            session_id,
-            call_id,
+            (Some(session_id), Some(call_id)),
+            shell,
             &resolution.canonical_name(),
         )
         .await?;
-        let Some(prepared_shell) = prepared_shell.clone() else {
-            return Ok((invocation.clone(), None));
-        };
-        if prepared_shell.command == process_input.command
-            && prepared_shell.cwd
-                == crate::tool::shell_tools::resolve_workdir_in_folder(
-                    self,
-                    process_input.workdir.as_deref(),
-                    process_input.folder.as_deref(),
-                )?
-        {
+        if !changed {
             return Ok((invocation.clone(), Some(prepared_shell)));
         }
-        // Rewrite only the command, preserving the launch tool's exact schema
+        // Rewrite the command and cwd, preserving the launch tool's exact schema
         // and all terminal options. Preparation and permission hooks run once.
         let mut input_value = serde_json::Value::from(invocation.input.clone());
         input_value["command"] = serde_json::Value::String(prepared_shell.command.clone());
         input_value["workdir"] =
-            serde_json::Value::String(prepared_shell.cwd.to_string_lossy().into_owned());
+            serde_json::Value::String(prepared_shell.cwd.path().to_string_lossy().into_owned());
         let input = StructuredObject::try_from(input_value).map_err(ToolError::invalid_input)?;
         Ok((
             ToolInvocation {
@@ -119,9 +108,6 @@ impl ToolExecutor {
             });
         };
         self.require_plugin_enabled(&definition)?;
-        if self.is_global() {
-            self.collect_builtin_effect_checks(&mut Vec::new(), &definition, invocation)?;
-        }
         let plugin_name = definition.plugin_full_name();
         self.check_cloud_tool_adapter(&definition.canonical_name())?;
         let input_json = invocation_input_json(invocation)?;
@@ -174,6 +160,15 @@ impl ToolExecutor {
         invocation: &ToolInvocation,
         _session_id: Option<i64>,
     ) -> Result<Vec<ToolPermissionCheck>, ToolError> {
+        self.collect_permission_checks_for_prepared_invocation(invocation, None)
+            .await
+    }
+
+    pub async fn collect_permission_checks_for_prepared_invocation(
+        &self,
+        invocation: &ToolInvocation,
+        shell: Option<&PreparedShellCommand>,
+    ) -> Result<Vec<ToolPermissionCheck>, ToolError> {
         self.ensure_not_cancelled()?;
         self.verify_channel_access().await?;
         let (tool_name, decision) = self.authorize_invocation(invocation)?;
@@ -191,23 +186,27 @@ impl ToolExecutor {
         let mut checks = vec![ToolPermissionCheck { action, decision }];
 
         if let Some(resolution) = self.invocation_definition(invocation) {
-            let invocation = invocation.clone();
-            let effects = self
+            let owned = invocation.clone();
+            let shell_cwd = shell.map(|shell| shell.cwd.clone());
+            let (effects, plan) = self
                 .run_permission_preflight(move |executor| {
                     let mut effects = Vec::new();
-                    executor.collect_builtin_effect_checks(
+                    let plan = executor.collect_builtin_effect_checks(
                         &mut effects,
                         &resolution,
-                        &invocation,
+                        &owned,
+                        shell_cwd.as_ref(),
                     )?;
-                    Ok(effects)
+                    if let Some(inspector) = &executor.permission_inspector {
+                        effects.extend(inspector.additional_checks(&owned, &executor.principal)?);
+                    }
+                    Ok((effects, plan))
                 })
                 .await?;
+            if let Some(prepared) = &self.invocation_preflight {
+                *prepared.lock() = Some((invocation.clone(), plan));
+            }
             checks.extend(effects);
-        }
-
-        if let Some(inspector) = self.permission_inspector.as_ref() {
-            checks.extend(inspector.additional_checks(invocation, &self.principal)?);
         }
 
         Ok(checks)
@@ -304,11 +303,11 @@ impl ToolExecutor {
         // capture before model dispatch. Every subsequent lookup uses this view.
         let mut executor = self.clone().with_sandbox_enabled(self.sandbox_enabled());
         if executor.definition_catalog.is_none() {
-            executor.definition_catalog = Some(Arc::new(
+            executor.definition_catalog = Some(Arc::new(super::FrozenToolCatalog::new(
                 executor
                     .registered_tools_with_definition_overrides_async()
                     .await,
-            ));
+            )));
         }
         let writer = context.output.clone();
         let mut callback_context =
@@ -342,6 +341,21 @@ impl ToolExecutor {
         result
     }
 
+    async fn acquire_builtin_worker(
+        &self,
+    ) -> Result<tokio::sync::SemaphorePermit<'static>, ToolError> {
+        let admission = BUILTIN_BLOCKING_WORKERS.acquire();
+        let result = match self.cancellation_token() {
+            Some(cancel) => tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(ToolError::Cancelled),
+                permit = admission => permit,
+            },
+            None => admission.await,
+        };
+        result.map_err(|_| ToolError::plugin("builtin worker pool is unavailable"))
+    }
+
     async fn execute_invocation_inner(
         &self,
         invocation: &ToolInvocation,
@@ -360,27 +374,67 @@ impl ToolExecutor {
             .ok_or_else(|| self.unknown_tool_error(plugin_invocation.tool_name.as_str()))?;
         self.require_plugin_enabled(&resolution)?;
 
-        if self.is_global() {
-            self.collect_builtin_effect_checks(&mut Vec::new(), &resolution, invocation)?;
-        }
         resolution
             .validate_input(&serde_json::Value::from(invocation.input.clone()))
             .map_err(ToolError::invalid_input)?;
 
         self.check_cloud_tool_adapter(&resolution.canonical_name())?;
-
-        if self.sandbox_enabled()
-            && let Some(plan) = crate::sandbox_worker::plan(self, &resolution, invocation)?
+        let cached = self.invocation_preflight.as_ref().and_then(|slot| {
+            let mut slot = slot.lock();
+            if slot
+                .as_ref()
+                .is_some_and(|(prepared, _)| prepared == invocation)
+            {
+                slot.take().map(|(_, plan)| plan)
+            } else {
+                None
+            }
+        });
+        let plan = match cached {
+            Some(plan) => plan,
+            None if self.is_global()
+                || crate::sandbox_worker::file_operation(&resolution).is_some() =>
+            {
+                let definition = resolution.clone();
+                let invocation = invocation.clone();
+                let shell_cwd = context
+                    .prepared_shell_command
+                    .as_ref()
+                    .map(|shell| shell.cwd.clone());
+                self.run_permission_preflight(move |executor| {
+                    executor.collect_builtin_effect_checks(
+                        &mut Vec::new(),
+                        &definition,
+                        &invocation,
+                        shell_cwd.as_ref(),
+                    )
+                })
+                .await?
+            }
+            None => None,
+        };
+        let mut plan = plan;
+        if plan
+            .as_ref()
+            .is_some_and(|plan| plan.operation == "read_media")
         {
-            let execution = crate::sandbox_worker::execute(self, plan).await?;
-            self.ensure_not_cancelled()?;
-            self.verify_channel_access().await?;
+            let input = crate::part::ReadMediaInput::parse_input(
+                resolved_plugin_invocation_input_value(&resolution, &plugin_invocation),
+            )
+            .map_err(|error| self.plugin_error_or_cancelled(error))?;
+            let execution: ToolInvocationExecution = crate::tool::read_media::execute(
+                self,
+                input,
+                plan.take().expect("bound media plan"),
+            )
+            .await?
+            .into();
             let payload = serde_json::Value::from(execution.output.payload.clone());
             return self
                 .finalize_execution_async(
                     invocation,
                     session_id,
-                    resolution.canonical_name().as_str(),
+                    "agena.fs.read_media",
                     call_id,
                     execution,
                     Some(&payload),
@@ -388,16 +442,78 @@ impl ToolExecutor {
                 .await;
         }
 
-        if resolution.namespace() == "agena"
-            && resolution.plugin_name() == "fs"
-            && resolution.tool_name() == "read_media"
+        if let Some(mut plan) = plan
+            && (self.sandbox_enabled()
+                || matches!(
+                    plan.operation.as_str(),
+                    "read" | "glob" | "grep" | "apply_patch" | "fs.write" | "fs.replace"
+                ))
         {
-            let input = crate::part::ReadMediaInput::parse_input(
-                resolved_plugin_invocation_input_value(&resolution, &plugin_invocation),
-            )
-            .map_err(|error| self.plugin_error_or_cancelled(error))?;
-            let execution: ToolInvocationExecution =
-                crate::tool::read_media::execute(self, input).await?.into();
+            let mutation = !plan.writes.is_empty();
+            let execution = if self.sandbox_enabled()
+                || matches!(plan.operation.as_str(), "fs.write" | "fs.replace")
+            {
+                crate::sandbox_worker::execute(self, plan).await?
+            } else {
+                let cancel = self.cancellation_token().map_or_else(
+                    tokio_util::sync::CancellationToken::new,
+                    tokio_util::sync::CancellationToken::child_token,
+                );
+                let _cancel_on_drop = cancel.clone().drop_guard();
+                let executor = self.clone().with_cancellation_token(Some(cancel));
+                let invocation = invocation.clone();
+                let resolution = resolution.clone();
+                let permit = self.acquire_builtin_worker().await?;
+                let worker = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    plan.authorize(&executor)?;
+                    let execution = if let Some(ops) = plan.patch {
+                        crate::tool::apply_patch::execute_bound(
+                            &executor,
+                            ops,
+                            plan.labels,
+                            plan.capabilities,
+                        )
+                        .and_then(crate::tool::orchestrator::render_patch)?
+                    } else {
+                        let input = ToolPayloadInput::from_executor_backed_invocation(
+                            &resolution,
+                            &invocation,
+                        )
+                        .ok_or_else(|| ToolError::invalid_input("missing bound read payload"))?
+                        .map_err(|error| ToolError::invalid_input_error(&error))?;
+                        let path = &plan.reads[0];
+                        match input {
+                            ToolPayloadInput::Read(input) => crate::tool::read::execute_at(
+                                &executor,
+                                &input,
+                                path,
+                                plan.capabilities.get(path),
+                            )?,
+                            ToolPayloadInput::Glob(input) => {
+                                crate::tool::glob::execute_at(&executor, &input, path)?
+                            }
+                            ToolPayloadInput::Grep(input) => {
+                                crate::tool::grep::execute_at(&executor, &input, path)?
+                            }
+                            _ => {
+                                return Err(ToolError::invalid_input(
+                                    "unexpected bound filesystem tool",
+                                ));
+                            }
+                        }
+                    };
+                    Ok::<ToolInvocationExecution, ToolError>(execution.into())
+                });
+                let _abort = agena_async::AbortOnDrop::new(&worker);
+                worker.await.map_err(|error| {
+                    ToolError::plugin(format!("filesystem tool worker failed: {error}"))
+                })??
+            };
+            if !mutation {
+                self.ensure_not_cancelled()?;
+                self.verify_channel_access().await?;
+            }
             let payload = serde_json::Value::from(execution.output.payload.clone());
             return self
                 .finalize_execution_async(
@@ -479,10 +595,7 @@ impl ToolExecutor {
                             input.remove("tool");
                         }
                         let executor = self.clone();
-                        let worker_permit =
-                            BUILTIN_BLOCKING_WORKERS.acquire().await.map_err(|_| {
-                                ToolError::plugin("builtin worker pool is unavailable".to_string())
-                            })?;
+                        let worker_permit = self.acquire_builtin_worker().await?;
                         tokio::task::spawn_blocking(move || {
                             let _worker_permit = worker_permit;
                             crate::tool::orchestrator::execute_tool(
@@ -503,8 +616,10 @@ impl ToolExecutor {
                 Ok::<_, ToolError>(execution)
             })
             .await?;
-            self.ensure_not_cancelled()?;
-            self.verify_channel_access().await?;
+            if !execution.view.metadata.contains_key("input_acknowledged") {
+                self.ensure_not_cancelled()?;
+                self.verify_channel_access().await?;
+            }
             let execution: ToolInvocationExecution = execution.into();
             let payload = serde_json::Value::from(execution.output.payload.clone());
             return self
@@ -682,7 +797,7 @@ use super::{
     PluginToolBeforeInput, PluginToolInvokeInput, PreparedShellCommand, PreparedToolInvocation,
     SdkToolStreamingMode, ToolError, ToolExecutionView, ToolExecutor, ToolInvocation,
     ToolInvocationExecution, ToolOutput, ToolPayloadInput, ToolPermissionCheck,
-    apply_patch_execution_from_tool_output, bash, invocation_effective_tags, invocation_input_json,
+    apply_patch_execution_from_tool_output, invocation_effective_tags, invocation_input_json,
     invocation_name, parse_invocation_from_json, plugin_invocation_name,
     resolved_plugin_invocation_input_value, shell_command_from_invocation,
 };

@@ -13,27 +13,34 @@ fn path(value: &str) -> Result<String, ToolError> {
     Ok(value.to_owned())
 }
 
-pub(super) fn parse_patch(text: &str) -> Result<Vec<PatchOp>, ToolError> {
+pub(crate) fn parse_patch(text: &str) -> Result<Vec<PatchOp>, ToolError> {
     if text.len() as u64 > MAX_PATCH_FILE_BYTES {
         return Err(invalid("patch exceeds the 16 MiB byte limit"));
     }
     // Keep physical line endings for newly created file content. Structural
     // markers accept either LF or CRLF without normalizing payload bytes.
     let raw_lines: Vec<_> = text.split_terminator('\n').collect();
-    let lines: Vec<_> = raw_lines
-        .iter()
-        .map(|line| line.strip_suffix('\r').unwrap_or(line))
-        .collect();
-    if lines.first().copied() != Some("*** Begin Patch") {
+    let line = |index: usize| {
+        raw_lines[index]
+            .strip_suffix('\r')
+            .unwrap_or(raw_lines[index])
+    };
+    if raw_lines.first().map(|_| line(0)) != Some("*** Begin Patch") {
         return Err(invalid("patch must start with '*** Begin Patch'"));
     }
-    if lines.last().copied() != Some("*** End Patch") {
+    if raw_lines.last().map(|_| line(raw_lines.len() - 1)) != Some("*** End Patch") {
         return Err(invalid("patch must end with '*** End Patch'"));
     }
     let mut operations = Vec::new();
     let mut index = 1;
-    while index < lines.len() - 1 {
-        let header = lines[index];
+    while index < raw_lines.len() - 1 {
+        if operations.len() == super::MAX_PATCH_OPERATIONS {
+            return Err(invalid(format!(
+                "patch is limited to {} operations",
+                super::MAX_PATCH_OPERATIONS
+            )));
+        }
+        let header = line(index);
         index += 1;
         if header.is_empty() {
             continue;
@@ -42,10 +49,13 @@ pub(super) fn parse_patch(text: &str) -> Result<Vec<PatchOp>, ToolError> {
             let name = path(name)?;
             let mut content = String::new();
             let mut no_newline = false;
-            while index < lines.len() - 1 && !lines[index].starts_with("*** ") {
-                let line = lines[index];
+            while index < raw_lines.len() - 1 && !line(index).starts_with("*** ") {
+                let line = line(index);
                 if line == "\\ No newline at end of file" && !content.is_empty() && !no_newline {
                     content.pop();
+                    if content.ends_with('\r') {
+                        content.pop();
+                    }
                     no_newline = true;
                 } else if let Some(value) =
                     raw_lines[index].strip_prefix('+').filter(|_| !no_newline)
@@ -71,8 +81,8 @@ pub(super) fn parse_patch(text: &str) -> Result<Vec<PatchOp>, ToolError> {
             let mut hunks = Vec::new();
             let mut hunk = Hunk::default();
             let mut last_kind = None;
-            while index < lines.len() - 1 {
-                let line = lines[index];
+            while index < raw_lines.len() - 1 {
+                let line = line(index);
                 if line == "*** End of File" {
                     if hunk.old.is_empty() && hunk.new.is_empty() {
                         return Err(invalid("EOF marker requires a nonempty hunk"));
@@ -187,4 +197,18 @@ pub(super) fn parse_patch(text: &str) -> Result<Vec<PatchOp>, ToolError> {
         }
     }
     Ok(operations)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crlf_add_with_no_newline_drops_the_whole_final_ending() {
+        let ops = parse_patch("*** Begin Patch\r\n*** Add File: file\r\n+one\r\n+two\r\n\\ No newline at end of file\r\n*** End Patch\r\n").unwrap();
+        let [PatchOp::Add { content, .. }] = ops.as_slice() else {
+            panic!("expected add")
+        };
+        assert_eq!(content, "one\r\ntwo");
+    }
 }

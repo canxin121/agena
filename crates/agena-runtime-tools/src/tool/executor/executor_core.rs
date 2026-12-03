@@ -9,6 +9,7 @@ impl ToolExecutor {
         Self {
             read_path_authorizer: None,
             path_effect_authorizer: None,
+            invocation_preflight: None,
             dispatch_tool_after: true,
             session_relation_kind: agena_domain::SessionRelationKind::Root,
             session_kind: agena_domain::SessionKind::default(),
@@ -20,7 +21,7 @@ impl ToolExecutor {
             sandbox_enabled: true,
             configured_sandbox_enabled: true,
             configured_resource_guard: true,
-            sandbox_persisted_rules: Arc::new(Vec::new()),
+            sandbox_persisted_rules: None,
             allowed_tool_names: None,
             cloud_tool_adapter_gate: None,
             media_input_binder: None,
@@ -63,13 +64,13 @@ impl ToolExecutor {
         self
     }
 
-    /// Recheck resolved effects on a blocking worker immediately before use.
-    /// A path retargeted since preflight must pass this call's authority again.
+    /// Bind blocking path checks and their resolved plan to this invocation.
     pub fn with_path_effect_authorizer(
         mut self,
         check: Arc<super::super::PathEffectAuthorizer>,
     ) -> Self {
         self.path_effect_authorizer = Some(check);
+        self.invocation_preflight = Some(Arc::new(parking_lot::Mutex::new(None)));
         self
     }
 
@@ -132,9 +133,10 @@ impl ToolExecutor {
         let mut scoped = self.clone();
         // Persisted decisions belong to an invocation's owning session and
         // must never be inherited when selecting another session scope.
-        scoped.sandbox_persisted_rules = Arc::new(Vec::new());
+        scoped.sandbox_persisted_rules = None;
         scoped.read_path_authorizer = None;
         scoped.path_effect_authorizer = None;
+        scoped.invocation_preflight = None;
         scoped.session_relation_kind = session_context.relation_kind();
         scoped.session_kind = session_context.session_kind();
         scoped.conversation = session_context.conversation().cloned();
@@ -209,7 +211,7 @@ impl ToolExecutor {
     ) -> Self {
         let mut scoped = self.scope_session_principal(session_context);
         scoped.allowed_tool_names = Some(Default::default());
-        scoped.definition_catalog = Some(Arc::new(Vec::new()));
+        scoped.definition_catalog = Some(Arc::new(super::FrozenToolCatalog::new(Vec::new())));
         scoped
     }
 
@@ -222,7 +224,6 @@ impl ToolExecutor {
         let definition_catalog = scoped
             .registered_tools_with_definition_overrides_async()
             .await;
-        scoped.definition_catalog = Some(Arc::new(definition_catalog.clone()));
         if !session_context.capability_denied_tool_names().is_empty() {
             let denied = session_context.capability_denied_tool_names();
             let allowed_tools = definition_catalog
@@ -239,6 +240,8 @@ impl ToolExecutor {
                 None => scoped.allowed_tool_names = Some(allowed_tools),
             }
         }
+        scoped.definition_catalog =
+            Some(Arc::new(super::FrozenToolCatalog::new(definition_catalog)));
         scoped
     }
 
@@ -407,13 +410,15 @@ impl ToolExecutor {
 
     pub(crate) fn registered_tools_with_definition_overrides(&self) -> Vec<RegisteredTool> {
         if let Some(catalog) = self.definition_catalog.as_ref() {
-            return self.with_resource_mode_help(catalog.as_ref().clone());
+            return catalog
+                .entries
+                .iter()
+                .map(|entry| self.with_resource_mode_help(entry))
+                .collect();
         }
         let mut tools = self
             .plugins
-            .registered_tools_for_scope(self.plugin_scope.as_ref())
-            .into_iter()
-            .collect::<Vec<_>>();
+            .registered_tools_for_scope(self.plugin_scope.as_ref());
 
         tools.sort_by(|left, right| {
             left.canonical_name()
@@ -425,7 +430,10 @@ impl ToolExecutor {
         // running `tool.definition` hooks. A bare executor has no async
         // context and therefore exposes the immutable manifest snapshot here;
         // it must never enter a runtime through a synchronous hook bridge.
-        self.with_resource_mode_help(tools)
+        tools
+            .iter()
+            .map(|entry| self.with_resource_mode_help(entry))
+            .collect()
     }
 
     /// Build the definition-patched catalog without crossing the sync/async
@@ -434,7 +442,11 @@ impl ToolExecutor {
         &self,
     ) -> Vec<RegisteredTool> {
         if let Some(catalog) = self.definition_catalog.as_ref() {
-            return self.with_resource_mode_help(catalog.as_ref().clone());
+            return catalog
+                .entries
+                .iter()
+                .map(|entry| self.with_resource_mode_help(entry))
+                .collect();
         }
         let mut tools = self.registered_tools_with_definition_overrides();
 
@@ -460,34 +472,59 @@ impl ToolExecutor {
             tools = apply_definition_overrides(tools, patched);
         }
 
-        self.with_resource_mode_help(tools)
+        tools
+            .iter()
+            .map(|entry| self.with_resource_mode_help(entry))
+            .collect()
+    }
+
+    pub(super) fn with_tool_catalog<T>(
+        &self,
+        use_catalog: impl FnOnce(&super::FrozenToolCatalog) -> T,
+    ) -> T {
+        match self.definition_catalog.as_deref() {
+            Some(catalog) => use_catalog(catalog),
+            None => use_catalog(&super::FrozenToolCatalog::new(
+                self.registered_tools_with_definition_overrides(),
+            )),
+        }
     }
 
     pub(crate) fn available_registered_tools(&self) -> Vec<RegisteredTool> {
-        self.filter_tool_catalog(self.registered_tools_with_definition_overrides())
+        self.available_execution_tools()
+            .into_iter()
+            .map(crate::tool::ExecutionTool::into_registered)
+            .collect()
     }
 
     pub(crate) async fn available_registered_tools_async(&self) -> Vec<RegisteredTool> {
-        self.filter_tool_catalog(
-            self.registered_tools_with_definition_overrides_async()
-                .await,
-        )
+        self.available_execution_tools_async()
+            .await
+            .into_iter()
+            .map(crate::tool::ExecutionTool::into_registered)
+            .collect()
     }
 
-    fn filter_tool_catalog(&self, tools: Vec<RegisteredTool>) -> Vec<RegisteredTool> {
+    fn filter_tool_catalog(
+        &self,
+        catalog: &super::FrozenToolCatalog,
+    ) -> Vec<crate::tool::ExecutionTool> {
         let uses_role_permissions = self.session_relation_kind.is_subagent()
             || self
                 .channel_authority
                 .as_ref()
                 .is_some_and(|authority| authority.uses_profile_tool_permissions());
-        tools
-            .into_iter()
-            .filter(|entry| {
+        catalog
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| {
                 let check_permissions = uses_role_permissions
                     || (entry.namespace() == "agena" && entry.plugin_name() == "agent");
                 self.tool_is_within_capability(entry)
-                    && (!check_permissions || self.tool_is_discoverable_under_permission(entry))
+                    && (!check_permissions || self.tool_discoverable_in_catalog(catalog, entry))
             })
+            .map(|(index, entry)| catalog.named(index, self.with_resource_mode_help(entry)))
             .collect()
     }
 
@@ -572,30 +609,26 @@ impl ToolExecutor {
     }
 
     pub fn available_execution_tools(&self) -> Vec<crate::tool::ExecutionTool> {
-        self.available_registered_tools()
-            .into_iter()
-            .map(crate::tool::ExecutionTool::from_registered_tool)
-            .collect()
+        self.with_tool_catalog(|catalog| self.filter_tool_catalog(catalog))
     }
 
     pub async fn available_execution_tools_async(&self) -> Vec<crate::tool::ExecutionTool> {
-        self.available_registered_tools_async()
-            .await
-            .into_iter()
-            .map(crate::tool::ExecutionTool::from_registered_tool)
-            .collect()
+        if let Some(catalog) = self.definition_catalog.as_deref() {
+            return self.filter_tool_catalog(catalog);
+        }
+        let catalog = super::FrozenToolCatalog::new(
+            self.registered_tools_with_definition_overrides_async()
+                .await,
+        );
+        self.filter_tool_catalog(&catalog)
     }
 
     pub(crate) fn suggested_tool_names(&self, requested: &str) -> Vec<String> {
-        let tools = self
-            .available_registered_tools()
-            .into_iter()
-            .map(crate::tool::ExecutionTool::from_registered_tool)
-            .collect::<Vec<_>>();
-        let mut candidates = crate::tool::execution_tool_names(&tools);
-        candidates.sort();
-        candidates.dedup();
-        suggest_tool_names(requested, candidates, 1)
+        suggest_tool_names(
+            requested,
+            crate::tool::execution_tool_names(&self.available_execution_tools()),
+            1,
+        )
     }
 
     pub(crate) fn unknown_tool_error(&self, requested: &str) -> ToolError {

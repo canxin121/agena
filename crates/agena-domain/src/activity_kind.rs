@@ -48,55 +48,28 @@ pub const ACTIVITY_KIND_NOTICE: &str = "notice";
 /// Built-in text kind id.
 pub const ACTIVITY_KIND_TEXT: &str = "text";
 
+const BUILTIN_KINDS: &[(&str, &str)] = &[
+    (ACTIVITY_KIND_REASONING, "Reasoning"),
+    (ACTIVITY_KIND_OPERATION, "Operation"),
+    (ACTIVITY_KIND_RESOURCE, "Resource"),
+    (ACTIVITY_KIND_SKILL_REFERENCE, "Skill reference"),
+    (ACTIVITY_KIND_INTERACTION, "Interaction"),
+    (ACTIVITY_KIND_HOOK, "Hook"),
+    (ACTIVITY_KIND_ERROR, "Error"),
+    (ACTIVITY_KIND_NOTICE, "Notice"),
+    (ACTIVITY_KIND_TEXT, "Text"),
+];
+
 /// The nine built-in activity kinds every install exposes.
 pub fn builtin_activity_kinds() -> Vec<ActivityKind> {
-    vec![
-        ActivityKind {
-            id: ACTIVITY_KIND_REASONING.to_owned(),
+    BUILTIN_KINDS
+        .iter()
+        .map(|&(id, label)| ActivityKind {
+            id: id.to_owned(),
             category: ActivityKindCategory::Builtin,
-            label: "Reasoning".to_owned(),
-        },
-        ActivityKind {
-            id: ACTIVITY_KIND_OPERATION.to_owned(),
-            category: ActivityKindCategory::Builtin,
-            label: "Operation".to_owned(),
-        },
-        ActivityKind {
-            id: ACTIVITY_KIND_RESOURCE.to_owned(),
-            category: ActivityKindCategory::Builtin,
-            label: "Resource".to_owned(),
-        },
-        ActivityKind {
-            id: ACTIVITY_KIND_SKILL_REFERENCE.to_owned(),
-            category: ActivityKindCategory::Builtin,
-            label: "Skill reference".to_owned(),
-        },
-        ActivityKind {
-            id: ACTIVITY_KIND_INTERACTION.to_owned(),
-            category: ActivityKindCategory::Builtin,
-            label: "Interaction".to_owned(),
-        },
-        ActivityKind {
-            id: ACTIVITY_KIND_HOOK.to_owned(),
-            category: ActivityKindCategory::Builtin,
-            label: "Hook".to_owned(),
-        },
-        ActivityKind {
-            id: ACTIVITY_KIND_ERROR.to_owned(),
-            category: ActivityKindCategory::Builtin,
-            label: "Error".to_owned(),
-        },
-        ActivityKind {
-            id: ACTIVITY_KIND_NOTICE.to_owned(),
-            category: ActivityKindCategory::Builtin,
-            label: "Notice".to_owned(),
-        },
-        ActivityKind {
-            id: ACTIVITY_KIND_TEXT.to_owned(),
-            category: ActivityKindCategory::Builtin,
-            label: "Text".to_owned(),
-        },
-    ]
+            label: label.to_owned(),
+        })
+        .collect()
 }
 
 /// Built-in default expansion overrides applied before user configuration:

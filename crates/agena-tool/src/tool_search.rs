@@ -84,23 +84,45 @@ pub fn search_tools(
     // on one document. Keep ordinary prose on the ranked path below, but
     // recognize identifier-shaped chunks and union their exact matches.
     let identifier_chunks = query.split_whitespace().collect::<Vec<_>>();
-    if identifier_chunks.len() > 1
-        && identifier_chunks
-            .iter()
-            .all(|chunk| chunk.chars().any(|character| !character.is_alphanumeric()))
-    {
-        let mut matches = Vec::new();
-        for chunk in identifier_chunks {
-            for document in search_tools(documents, chunk, limit) {
-                if !matches
-                    .iter()
-                    .any(|matched: &ToolSearchDocument| matched.id == document.id)
-                {
-                    matches.push(document);
-                }
-            }
+    let identifier = |chunk: &str| {
+        chunk
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+            && chunk.bytes().any(|byte| matches!(byte, b'.' | b'_'))
+    };
+    if identifier_chunks.iter().all(|chunk| identifier(chunk)) {
+        let mut by_id = std::collections::HashMap::with_capacity(documents.len());
+        let mut by_name = std::collections::HashMap::with_capacity(documents.len());
+        for document in documents {
+            by_id.entry(document.id.as_str()).or_insert(document);
+            by_name.entry(document.name.as_str()).or_insert(document);
         }
-        return matches.into_iter().take(limit).collect();
+        let mut seen = std::collections::HashSet::new();
+        let exact = identifier_chunks
+            .iter()
+            .filter_map(|chunk| {
+                by_id
+                    .get(chunk)
+                    .or_else(|| by_name.get(chunk))
+                    .copied()
+                    .or_else(|| {
+                        let mut folded = documents.iter().filter(|document| {
+                            document.id.eq_ignore_ascii_case(chunk)
+                                || document.name.eq_ignore_ascii_case(chunk)
+                        });
+                        let first = folded.next()?;
+                        folded
+                            .all(|document| document.id == first.id)
+                            .then_some(first)
+                    })
+            })
+            .filter(|document| seen.insert(document.id.as_str()))
+            .take(limit)
+            .cloned()
+            .collect::<Vec<_>>();
+        if identifier_chunks.len() > 1 || !exact.is_empty() {
+            return exact;
+        }
     }
 
     let normalized_query = normalize_search_text(query);
@@ -495,4 +517,51 @@ fn normalize_search_text(text: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod exact_batch_tests {
+    use super::*;
+
+    #[test]
+    fn identifier_batch_is_exact_stable_and_deduplicates_aliases() {
+        let mut read = ToolSearchDocument::new("fs.read".into(), "Read file".into(), vec![], None);
+        read.id = "agena.fs.read".into();
+        let find = ToolSearchDocument::new("fs.grep".into(), "Find text".into(), vec![], None);
+        let result = search_tools(&[read, find], "fs.reed fs.read agena.fs.read fs.grep", 10);
+        assert_eq!(
+            result
+                .iter()
+                .map(|item| item.name.as_str())
+                .collect::<Vec<_>>(),
+            ["fs.read", "fs.grep"]
+        );
+    }
+
+    #[test]
+    fn identifier_batch_folds_case_only_for_unambiguous_matches() {
+        let mut read = ToolSearchDocument::new("fs.read".into(), String::new(), vec![], None);
+        read.id = "agena.fs.read".into();
+        let grep = ToolSearchDocument::new("fs.grep".into(), String::new(), vec![], None);
+        let documents = [read.clone(), grep.clone()];
+        assert_eq!(
+            search_tools(&documents, "FS.READ", 10),
+            std::slice::from_ref(&read)
+        );
+        assert_eq!(
+            search_tools(&documents, "FS.READ AGENA.FS.READ FS.GREP", 10),
+            [read.clone(), grep.clone()]
+        );
+
+        let other = ToolSearchDocument::new("Fs.Read".into(), String::new(), vec![], None);
+        let documents = [read.clone(), grep.clone(), other];
+        assert_eq!(
+            search_tools(&documents, "FS.READ FS.GREP", 10),
+            std::slice::from_ref(&grep)
+        );
+        assert_eq!(
+            search_tools(&documents, "fs.read FS.GREP", 10),
+            [read, grep]
+        );
+    }
 }

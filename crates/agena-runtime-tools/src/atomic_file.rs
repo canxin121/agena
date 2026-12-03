@@ -76,13 +76,41 @@ pub fn with_file_mutation_locks<T>(
     paths: &[PathBuf],
     operation: impl FnOnce() -> T,
 ) -> io::Result<T> {
-    let mut paths = paths
+    let paths = paths
         .iter()
         .map(|path| canonicalize_mutation_path(path))
         .collect::<Vec<_>>();
+    with_mutation_locks(&paths, None, operation)
+}
+
+pub(crate) fn with_bound_mutation_locks<T>(
+    paths: &[PathBuf],
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+    operation: impl FnOnce() -> Result<T, crate::tool::ToolError>,
+) -> Result<T, crate::tool::ToolError> {
+    with_mutation_locks(paths, cancel, operation).map_err(|error| {
+        if error.kind() == io::ErrorKind::Interrupted
+            && cancel.is_some_and(|token| token.is_cancelled())
+        {
+            crate::tool::ToolError::Cancelled
+        } else {
+            error.into()
+        }
+    })?
+}
+
+fn with_mutation_locks<T>(
+    paths: &[PathBuf],
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+    operation: impl FnOnce() -> T,
+) -> io::Result<T> {
+    if paths.is_empty() {
+        return Ok(operation());
+    }
+    let deadline = Instant::now() + FILE_LOCK_TIMEOUT;
+    let mut paths = paths.to_vec();
     paths.sort();
     paths.dedup();
-
     let locks = {
         let mut registry = FILE_LOCKS.lock();
         registry.retain(|_, lock| lock.strong_count() > 0);
@@ -100,42 +128,55 @@ pub fn with_file_mutation_locks<T>(
             })
             .collect::<Vec<_>>()
     };
-    let _guards = locks.iter().map(|lock| lock.lock()).collect::<Vec<_>>();
-    let _sidecar_locks = acquire_sidecar_locks(&paths, FILE_LOCK_TIMEOUT)?;
+    let mut guards = Vec::with_capacity(locks.len());
+    for (path, lock) in paths.iter().zip(&locks) {
+        loop {
+            let remaining = lock_budget(path, deadline, cancel)?;
+            if let Some(guard) = lock.try_lock_for(remaining.min(FILE_LOCK_RETRY_INTERVAL)) {
+                guards.push(guard);
+                break;
+            }
+        }
+    }
+    // Stable lock files serialize across processes even when a target inode is replaced.
+    let lock_root = mutation_lock_root()?;
+    let mut sidecar_locks = Vec::with_capacity(paths.len());
+    for path in &paths {
+        let file = open_lock_file(&mutation_lock_path(&lock_root, path))?;
+        loop {
+            let remaining = lock_budget(path, deadline, cancel)?;
+            if file.try_lock_exclusive()? {
+                sidecar_locks.push(file);
+                break;
+            }
+            thread::sleep(FILE_LOCK_RETRY_INTERVAL.min(remaining));
+        }
+    }
     Ok(operation())
 }
 
-/// Acquire stable advisory lock files instead of locking target inodes. Atomic
-/// replacement changes a target's inode, while a sidecar remains the same
-/// coordination point for every cooperating process.
-fn acquire_sidecar_locks(paths: &[PathBuf], timeout: Duration) -> io::Result<Vec<File>> {
-    let lock_root = mutation_lock_root()?;
-    let started = Instant::now();
-    let mut acquired = Vec::with_capacity(paths.len());
-
-    for path in paths {
-        let lock_path = mutation_lock_path(&lock_root, path);
-        let file = open_lock_file(&lock_path)?;
-        loop {
-            if file.try_lock_exclusive()? {
-                acquired.push(file);
-                break;
-            }
-            if started.elapsed() >= timeout {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!(
-                        "timed out after {}s waiting for file mutation lock: {}",
-                        timeout.as_secs_f64(),
-                        path.display()
-                    ),
-                ));
-            }
-            thread::sleep(FILE_LOCK_RETRY_INTERVAL.min(timeout));
-        }
+fn lock_budget(
+    path: &Path,
+    deadline: Instant,
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+) -> io::Result<Duration> {
+    if cancel.is_some_and(|cancel| cancel.is_cancelled()) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "file mutation lock cancelled",
+        ));
     }
-
-    Ok(acquired)
+    deadline
+        .checked_duration_since(Instant::now())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "timed out waiting for file mutation lock: {}",
+                    path.display()
+                ),
+            )
+        })
 }
 
 fn mutation_lock_root() -> io::Result<PathBuf> {

@@ -2,7 +2,10 @@
 //! whether a small page can be read; CPU/scan/output budgets remain explicit.
 use super::*;
 use std::{
-    io::BufRead,
+    collections::{BTreeMap, VecDeque},
+    io::{BufRead, SeekFrom},
+    path::PathBuf,
+    sync::LazyLock,
     time::{Duration, Instant},
 };
 const MAX_SCAN_BYTES: usize = 256 * 1024 * 1024;
@@ -14,17 +17,15 @@ const PREFIX_BYTES: usize = MAX_LINE_CHARS * 4 + 4;
 pub(super) fn read_bytes(
     executor: &ToolExecutor,
     input: &ReadToolInput,
-    path: &std::path::Path,
+    mut file: File,
     display_path: &str,
 ) -> Result<ToolPayloadExecution, ToolError> {
-    use std::io::{Seek, SeekFrom};
     executor.ensure_not_cancelled()?;
     let offset = input.byte_offset.unwrap_or(0);
     let limit = input.byte_limit.unwrap_or(8192) as usize;
     if !(4..=16384).contains(&limit) {
         return Err(ToolError::invalid_input("byte_limit must be 4–16384"));
     }
-    let mut file = agena_tool::file_io::open_regular_file(path)?;
     let before = file.metadata()?;
     if offset > before.len() {
         return Err(ToolError::invalid_input(
@@ -116,54 +117,164 @@ pub(super) struct Page {
     pub preview: String,
     pub returned: usize,
     pub next_offset: Option<usize>,
+    pub next_byte_offset: Option<u64>,
     pub total_lines: Option<usize>,
     pub truncated_lines: bool,
     pub scanned_bytes: usize,
+    pub checkpoint_line: Option<usize>,
+    pub checkpoint_byte: Option<u64>,
     pub source_bytes: u64,
     pub modified_ns: Option<u128>,
 }
+#[derive(Clone, PartialEq, Eq)]
+struct Revision {
+    len: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+    #[cfg(not(unix))]
+    created: std::time::SystemTime,
+}
+
+impl Revision {
+    fn from_metadata(metadata: &std::fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+        Some(Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok()?,
+            #[cfg(unix)]
+            identity: (
+                metadata.dev(),
+                metadata.ino(),
+                metadata.ctime(),
+                metadata.ctime_nsec(),
+            ),
+            #[cfg(not(unix))]
+            created: metadata.created().ok()?,
+        })
+    }
+}
+
+struct FileCheckpoints {
+    path: PathBuf,
+    revision: Revision,
+    offsets: BTreeMap<usize, u64>,
+}
+
+static CHECKPOINTS: LazyLock<parking_lot::Mutex<VecDeque<FileCheckpoints>>> =
+    LazyLock::new(|| parking_lot::Mutex::new(VecDeque::new()));
+
+fn checkpoint(path: &Path, revision: &Revision, offset: usize) -> Option<(usize, u64)> {
+    let checkpoints = CHECKPOINTS.lock();
+    let file = checkpoints
+        .iter()
+        .find(|file| file.path == path && &file.revision == revision)?;
+    file.offsets
+        .range(..=offset)
+        .next_back()
+        .map(|(&line, &byte)| (line, byte))
+}
+
+fn save_checkpoint(path: &Path, revision: Revision, line: usize, byte: u64) {
+    let mut checkpoints = CHECKPOINTS.lock();
+    let mut file = checkpoints
+        .iter()
+        .position(|entry| entry.path == path)
+        .and_then(|index| checkpoints.remove(index))
+        .filter(|entry| entry.revision == revision)
+        .unwrap_or_else(|| FileCheckpoints {
+            path: path.to_owned(),
+            revision,
+            offsets: BTreeMap::new(),
+        });
+    file.offsets.insert(line, byte);
+    if file.offsets.len() > 256 {
+        file.offsets.pop_first();
+    }
+    checkpoints.push_front(file);
+    checkpoints.truncate(64);
+}
+
 pub(super) fn read_page(
-    path: &std::path::Path,
+    file: File,
+    path: &Path,
     offset: usize,
     limit: usize,
     cancel: Option<&tokio_util::sync::CancellationToken>,
+    use_line_checkpoints: bool,
 ) -> Result<Page, ToolError> {
-    let file = agena_tool::file_io::open_regular_file(path)?;
+    read_page_with_scan_limit(
+        file,
+        path,
+        offset,
+        limit,
+        cancel,
+        use_line_checkpoints,
+        MAX_SCAN_BYTES,
+    )
+}
+
+fn read_page_with_scan_limit(
+    mut file: File,
+    path: &Path,
+    offset: usize,
+    limit: usize,
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+    use_line_checkpoints: bool,
+    scan_limit: usize,
+) -> Result<Page, ToolError> {
     let before = file.metadata()?;
-    if !before.is_file() {
-        return Err(ToolError::invalid_input(
-            "read target must be a regular file",
-        ));
-    }
+    let revision = Revision::from_metadata(&before);
+    let (mut line, start_byte) = revision
+        .as_ref()
+        .filter(|_| use_line_checkpoints)
+        .and_then(|revision| checkpoint(path, revision, offset))
+        .unwrap_or((1, 0));
+    file.seek(SeekFrom::Start(start_byte))?;
     let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
     let mut prefix = Vec::with_capacity(PREFIX_BYTES);
-    let mut line = 1usize;
     let mut line_bytes = 0usize;
     let mut preview = String::new();
     let mut returned = 0usize;
     let mut scanned = 0usize;
     let mut clipped = false;
+    let mut next_byte_offset = None;
     let deadline = Instant::now() + Duration::from_secs(5);
-    let (next, total) = loop {
+    let (next, total, resume) = loop {
         if cancel.is_some_and(|token| token.is_cancelled()) {
             return Err(ToolError::Cancelled);
         }
-        if Instant::now() >= deadline || scanned >= MAX_SCAN_BYTES {
-            return Err(ToolError::invalid_input(
-                "requested line range exceeds the 256 MiB / 5 second scan budget; narrow the range or use a byte-oriented tool",
-            ));
+        if Instant::now() >= deadline || scanned >= scan_limit {
+            let complete_bytes = scanned - line_bytes;
+            if !use_line_checkpoints {
+                // A one-shot worker loses its cache on exit. Resume from
+                // the last complete line boundary using a regular byte page.
+                next_byte_offset = Some(start_byte + complete_bytes as u64);
+                break (None, None, None);
+            }
+            if complete_bytes == 0 || revision.is_none() {
+                return Err(ToolError::invalid_input(
+                    "line scan reached the 256 MiB / 5 second limit without a reusable line boundary; use byte_offset",
+                ));
+            }
+            break (
+                Some(line.max(offset)),
+                None,
+                Some((line, start_byte + complete_bytes as u64)),
+            );
         }
         let buffer = reader.fill_buf()?;
         let eof = buffer.is_empty();
         if eof && line_bytes == 0 {
-            break (None, Some(line - 1));
+            break (None, Some(line - 1), None);
         }
         let length = buffer
             .iter()
             .position(|byte| *byte == b'\n')
             .map(|i| i + 1)
             .unwrap_or(buffer.len())
-            .min(MAX_SCAN_BYTES - scanned);
+            .min(scan_limit - scanned);
         let complete = eof || buffer.get(length.wrapping_sub(1)) == Some(&b'\n');
         if line >= offset {
             prefix.extend_from_slice(&buffer[..length.min(PREFIX_BYTES - prefix.len())]);
@@ -203,7 +314,11 @@ pub(super) fn read_page(
                 }
             );
             if !preview.is_empty() && preview.len() + row.len() + 1 > MAX_PAGE_BYTES {
-                break (Some(line), None);
+                break (
+                    Some(line),
+                    None,
+                    Some((line, start_byte + (scanned - line_bytes) as u64)),
+                );
             }
             if !preview.is_empty() {
                 preview.push('\n');
@@ -213,14 +328,18 @@ pub(super) fn read_page(
             clipped |= line_clipped;
             if returned >= limit.min(2000) {
                 let more = !reader.fill_buf()?.is_empty();
-                break (more.then_some(line + 1), (!more).then_some(line));
+                break (
+                    more.then_some(line + 1),
+                    (!more).then_some(line),
+                    more.then_some((line + 1, start_byte + scanned as u64)),
+                );
             }
         }
         line += 1;
         line_bytes = 0;
         prefix.clear();
         if eof {
-            break (None, Some(line - 1));
+            break (None, Some(line - 1), None);
         }
     };
     if returned == 0 && total.is_some_and(|count| count > 0 && offset > count) {
@@ -230,15 +349,31 @@ pub(super) fn read_page(
         )));
     }
     let after = reader.get_ref().metadata()?;
-    if before.len() != after.len() || before.modified().ok() != after.modified().ok() {
+    if before.len() != after.len()
+        || before.modified().ok() != after.modified().ok()
+        || revision != Revision::from_metadata(&after)
+    {
         return Err(ToolError::invalid_input(
             "file changed during read; retry for a consistent page",
         ));
     }
-    if let Some(next) = next {
+    if use_line_checkpoints && let (Some(revision), Some((line, byte))) = (revision, resume) {
+        save_checkpoint(path, revision, line, byte);
+    }
+    if let Some(next) = next_byte_offset {
         preview.push_str(&format!(
-            "\n[More content: continue fs.read with offset={next}.]"
+            "\n[Line scan reached its budget. Continue fs.read with byte_offset={next}; omit offset and limit.]"
         ));
+    } else if let Some(next) = next {
+        if returned == 0 {
+            preview.push_str(&format!(
+                "[Line scan paused before offset={next}. Repeat fs.read with offset={next} to continue scanning from the saved checkpoint.]"
+            ));
+        } else {
+            preview.push_str(&format!(
+                "\n[More content: continue fs.read with offset={next}.]"
+            ));
+        }
     }
     if clipped {
         preview.push_str(
@@ -249,9 +384,12 @@ pub(super) fn read_page(
         preview,
         returned,
         next_offset: next,
+        next_byte_offset,
         total_lines: total,
         truncated_lines: clipped,
         scanned_bytes: scanned,
+        checkpoint_line: resume.map(|(line, _)| line),
+        checkpoint_byte: resume.map(|(_, byte)| byte),
         source_bytes: before.len(),
         modified_ns: before
             .modified()
@@ -264,6 +402,72 @@ pub(super) fn read_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn line_checkpoints_advance_pages_and_are_scoped_to_the_source_revision() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("page.txt");
+        let contents = (1..=300)
+            .map(|line| format!("line {line}\n"))
+            .collect::<String>();
+        std::fs::write(&path, &contents).unwrap();
+        let read = |offset, limit| {
+            read_page(File::open(&path).unwrap(), &path, offset, limit, None, true).unwrap()
+        };
+        let first = read(1, 100);
+        assert_eq!(first.next_offset, Some(101));
+        assert_eq!(first.checkpoint_line, Some(101));
+        let second = read(101, 10);
+        assert!(second.preview.starts_with("101: line 101"));
+        assert!(second.scanned_bytes < first.scanned_bytes);
+        std::fs::write(&path, format!("new first line\n{contents}")).unwrap();
+        let changed = read(101, 10);
+        assert!(changed.preview.starts_with("101: line 100"));
+        assert!(changed.scanned_bytes > first.scanned_bytes);
+    }
+
+    #[test]
+    fn one_shot_line_scan_budget_returns_a_byte_continuation() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("page.txt");
+        std::fs::write(&path, "line one\nline two\nline three\n").unwrap();
+        let scan = |offset, budget| {
+            read_page_with_scan_limit(
+                File::open(&path).unwrap(),
+                &path,
+                offset,
+                1,
+                None,
+                false,
+                budget,
+            )
+            .unwrap()
+        };
+        let page = scan(3, 12);
+        assert_eq!(page.returned, 0);
+        assert_eq!(page.next_offset, None);
+        assert_eq!(page.checkpoint_byte, None);
+        assert_eq!(page.next_byte_offset, Some(9));
+        assert!(page.preview.contains("byte_offset=9"));
+        assert_eq!(scan(3, 4).next_byte_offset, Some(0));
+
+        let executor = ToolExecutor::new(
+            fixture.path(),
+            crate::authorization::ExecutionPrincipal::new(
+                crate::permission::PermissionPolicy::allow_all(),
+                crate::permission::ToolPermissionPolicy::allow_all(),
+            ),
+            agena_plugin_host::PluginHost::new_empty(),
+            None,
+            None,
+        );
+        let input = serde_json::from_value(serde_json::json!({
+            "file_path": path, "byte_offset": page.next_byte_offset, "byte_limit": 32
+        }))
+        .unwrap();
+        let bytes = read_bytes(&executor, &input, File::open(&path).unwrap(), "page.txt").unwrap();
+        assert_eq!(bytes.view.output_text, "line two\nline three\n");
+    }
 
     #[test]
     fn byte_page_rejects_an_incomplete_utf8_sequence_at_eof() {

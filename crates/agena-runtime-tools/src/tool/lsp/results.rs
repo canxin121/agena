@@ -35,20 +35,43 @@ pub struct LspTarget {
 impl LspTarget {
     pub(super) fn new(
         executor: &ToolExecutor,
+        approved_document: &Path,
         uri: &Uri,
         range: Option<Range>,
         selection_range: Option<Range>,
-    ) -> Self {
-        let path = url::Url::parse(uri.as_str())
-            .ok()
-            .and_then(|uri| uri.to_file_path().ok())
-            .map_or_else(|| uri.to_string(), |path| executor.display_path(&path));
-        Self {
+    ) -> Option<Self> {
+        let url = url::Url::parse(uri.as_str()).ok()?;
+        let path = if url.scheme() == "file" {
+            let path = url.to_file_path().ok()?;
+            let actual = crate::canonicalize_mutation_path(&path);
+            let permissions = executor.sandbox_permission_snapshot();
+            use agena_domain::{AccessKind, PermissionDecision};
+            let lexical = permissions.authorize_path_access(AccessKind::Read, &path);
+            let resolved = permissions.authorize_path_access(AccessKind::Read, &actual);
+            if matches!(lexical, PermissionDecision::Deny { .. })
+                || matches!(resolved, PermissionDecision::Deny { .. })
+            {
+                return None;
+            }
+            let allowed = (matches!(lexical, PermissionDecision::Allow)
+                && matches!(resolved, PermissionDecision::Allow))
+                || (actual == approved_document
+                    && executor
+                        .authorize_sandbox_paths(std::slice::from_ref(&actual), &[])
+                        .is_ok());
+            if !allowed {
+                return None;
+            }
+            executor.display_path(&path)
+        } else {
+            uri.to_string()
+        };
+        Some(Self {
             uri: uri.to_string(),
             path,
             range,
             selection_range,
-        }
+        })
     }
 
     pub(super) fn label(&self) -> String {
@@ -145,7 +168,7 @@ impl LspDiagnosticResult {
                 item.severity,
                 item.message,
             );
-            if !take_budget(&mut remaining, &(&item, &label)) {
+            if !take_budget(&mut remaining, &item) {
                 result.truncated = true;
                 break;
             }

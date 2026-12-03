@@ -9,7 +9,16 @@ impl ToolExecutor {
     pub fn sandbox_permission_snapshot(&self) -> SandboxPermissionSnapshot {
         self.principal
             .sandbox_permission_snapshot(self.workspace_root())
-            .with_persisted_rules(self.sandbox_persisted_rules.as_ref().clone())
+            .with_persisted_rules(
+                self.sandbox_persisted_rules
+                    .as_deref()
+                    .cloned()
+                    .unwrap_or_default(),
+            )
+    }
+
+    pub(crate) fn has_guidance_permission_snapshot(&self) -> bool {
+        self.session_id.is_none() || self.sandbox_persisted_rules.is_some()
     }
 
     /// Long-lived terminals accept new input only under their launch authority.
@@ -96,7 +105,7 @@ impl ToolExecutor {
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-        self.sandbox_persisted_rules = Arc::new(rules);
+        self.sandbox_persisted_rules = Some(Arc::new(rules));
         Ok(self)
     }
 }

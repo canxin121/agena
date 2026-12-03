@@ -717,7 +717,17 @@ impl SessionManager {
                 let context=self.execution_context_for_execution(control.session,&state,Some(control.execution)).await?;
                 let executor=state.executor.for_session_context_async(&context).await.with_cancellation_token(Some(control.cancel.clone()));
                 let native=state.providers.native_compaction_enabled(&options.model)?;
-                let mut prompt=self.prompt_hydrator.hydrate_with_executor(&self.kernel().reader,facts,&options.model,native,&executor,context.conversation.as_ref()).await.map_err(kernel_error)?;
+                let media_route=state.providers.media_route_binding(&options.model).ok();
+                let mut prompt=match self.prompt_hydrator.hydrate_with_route(&self.kernel().reader,facts,&options.model,native,(&executor,media_route.as_deref()),context.conversation.as_ref()).await{
+                    Ok(prompt)=>prompt,
+                    Err(error @ KernelError::Invalid(_)) if !resume_paused_turn&&effective_compaction.enabled&&compactions<4&&compaction_window_budget_error(&error)=>{
+                        let finish=RequestId::new();persist(||round.finish(finish,None,false)).await.map_err(kernel_error)?;
+                        compactions+=1;
+                        if self.perform_compaction(&attempt,&control,&options,&state,None,true).await?{continue;}
+                        return Err(kernel_error(error));
+                    }
+                    Err(error)=>return Err(kernel_error(error)),
+                };
                 let bindings=if state.providers.agena_tool_mode(&options.model)?.is_disabled(){Vec::new()}else{agena_tool_api::ToolApiRegistry.definitions()};
                 let request_layer=super::session_prompt::request_system_layer(options.system.as_deref());
                 let bot_prompt=self.bot_prompt_layer(&context).await?;
@@ -1083,7 +1093,7 @@ impl SessionManager {
             let prepared=executor.prepare_invocation(&invocation,key.0,key.1).await?;
             let (invocation,shell)=executor.prepare_shell_invocation(&prepared.invocation,key.0,key.1).await?;
             applied_invocation=invocation.clone();
-            self.authorize_tool(&tool,&invocation,&executor,&control,&state).await?;
+            self.authorize_tool(&tool,&invocation,&executor,&control,&state,shell.as_ref()).await?;
             let executor = self.sandbox_executor_for_session(&executor, key.0).await?;
             if cancel.is_cancelled(){return Err(ToolError::Cancelled);}
             let kind=executor.streaming_content_kind(&invocation)?;
@@ -1120,14 +1130,14 @@ impl SessionManager {
                     &state.providers,
                     &executor,
                     &applied_invocation,
-                    &execution,
+                    execution,
                 )
                 .await
             {
                 Ok((value, blobs)) => (ToolPhase::Succeeded, value, blobs),
                 Err(error) => {
                     let failure = error.failure();
-                    let mut value = failure_result_value(&failure, &applied_invocation);
+                    let mut value = failure_result_value(&failure, &applied_invocation, true, None);
                     value["capture_error"] = json!(
                         "the external effect completed, but its result could not be prepared"
                     );
@@ -1136,14 +1146,20 @@ impl SessionManager {
             },
             Err(error) => {
                 let cancelled = matches!(error, ToolError::Cancelled);
-                let failure = tool_error(error).failure();
+                let error = tool_error(error);
+                let failure = error.failure();
                 (
                     if cancelled {
                         ToolPhase::Cancelled
                     } else {
                         ToolPhase::Failed
                     },
-                    failure_result_value(&failure, &applied_invocation),
+                    failure_result_value(
+                        &failure,
+                        &applied_invocation,
+                        false,
+                        error.tool_availability(),
+                    ),
                     Vec::new(),
                 )
             }
@@ -1199,12 +1215,10 @@ impl SessionManager {
         executor: &ToolExecutor,
         control: &Arc<RunControl>,
         state: &ExecutionState,
+        shell: Option<&agena_runtime_tools::tool::PreparedShellCommand>,
     ) -> Result<(), ToolError> {
         let checks = executor
-            .collect_permission_checks_for_invocation_in_session(
-                invocation,
-                Some(control.session.get()),
-            )
+            .collect_permission_checks_for_prepared_invocation(invocation, shell)
             .await?;
         self.authorize_checks(tool, checks, executor, control, state)
             .await
@@ -2154,14 +2168,15 @@ impl SessionManager {
                 let Some(through) = through else {
                     return Ok(None);
                 };
+                let media_route = state.providers.media_route_binding(&options.model).ok();
                 let prompt = self
                     .prompt_hydrator
-                    .hydrate_with_executor(
+                    .hydrate_with_route(
                         &self.kernel().reader,
                         facts,
                         &options.model,
                         native,
-                        &executor,
+                        (&executor, media_route.as_deref()),
                         context.conversation.as_ref(),
                     )
                     .await?;
@@ -2745,7 +2760,12 @@ fn native_portable_summary(
     Ok((!text.trim().is_empty()).then_some(text))
 }
 
-fn failure_result_value(failure: &agena_failure::Failure, invocation: &ToolInvocation) -> Value {
+fn failure_result_value(
+    failure: &agena_failure::Failure,
+    invocation: &ToolInvocation,
+    effect_completed: bool,
+    availability: Option<crate::error::ToolAvailability<'_>>,
+) -> Value {
     let mut public_invocation = invocation.clone();
     let provider_tool = agena_tool::provider_tools::cloud_tool(&invocation.name).is_some()
         || invocation.plugin_name.as_ref().is_some_and(|plugin| {
@@ -2764,6 +2784,7 @@ fn failure_result_value(failure: &agena_failure::Failure, invocation: &ToolInvoc
     json!({
         "error": agena_failure::UserProblem::from(failure),
         "failure": failure,
+        "model_failure": crate::error::tool_model_failure(failure, effect_completed, availability),
         "invocation": public_invocation,
         "metadata": {},
     })

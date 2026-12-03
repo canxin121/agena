@@ -46,7 +46,7 @@ fn provider_failure_results_hide_query_values_without_changing_execution_input()
             // invocation metadata, rather than only the already-safe error.
             let result = ToolResult {
                 phase: ToolPhase::Failed,
-                value: failure_result_value(failure, &invocation),
+                value: failure_result_value(failure, &invocation, false, None),
             };
             let public = serde_json::to_string(&result).unwrap();
             assert!(!public.contains("query-secret-canary"), "{name}: {public}");
@@ -94,9 +94,48 @@ fn non_provider_failure_results_keep_the_existing_invocation_projection() {
         "agena.web.search",
         json!({"query": "public search terms"}).try_into().unwrap(),
     );
-    let value = failure_result_value(&network_denial(), &invocation);
+    let value = failure_result_value(&network_denial(), &invocation, false, None);
     assert_eq!(
         value["invocation"],
         serde_json::to_value(&invocation).unwrap()
     );
+}
+
+#[test]
+fn model_failure_retains_safe_text_effect_state_and_typed_availability() {
+    let unavailable = agena_domain::ToolUnavailableResult {
+        tool_name: "fixture.write".into(),
+        reason: "The write plugin is loading".into(),
+        suggestions: vec!["fs.read".into()],
+        source: "plugin_load".into(),
+        retryable: true,
+    };
+    let error = AppError::ToolUnavailable(Box::new(unavailable.clone()));
+    let mut failure = error.failure();
+    failure.model = Some(
+        agena_failure::ModelFeedback::tool_unavailable().with_text("Plugin setup has not finished"),
+    );
+    let result = failure_result_value(
+        &failure,
+        &ToolInvocation::new("fixture.write", Default::default()),
+        false,
+        error.tool_availability(),
+    );
+    let model = crate::error::replay_tool_failure(&result, ToolPhase::Failed).unwrap();
+    assert_eq!(model["code"], "tool.unavailable");
+    assert_eq!(model["suggestions"], json!(["fs.read"]));
+    assert_eq!(model["retryable"], true);
+    assert_eq!(model["model"]["text"], "Plugin setup has not finished");
+    assert!(model["next_step"].as_str().unwrap().contains("Refresh"));
+
+    let completed = crate::error::tool_model_failure(&failure, true, error.tool_availability());
+    assert_eq!(completed["effect_state"], "completed");
+    assert_eq!(completed["retry"], "never");
+    assert_eq!(completed["retryable"], false);
+
+    let summary =
+        crate::SessionToolExecutionOutcome::ToolUnavailable(Box::new(unavailable)).into_summary();
+    let payload = summary.payload.unwrap();
+    assert_eq!(payload["retryable"], true);
+    assert_eq!(payload["unavailable"]["suggestions"], json!(["fs.read"]));
 }

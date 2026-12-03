@@ -64,7 +64,7 @@ impl ToolActivityResult {
     /// (caller supplies name + invocation summary).
     pub fn durable_title(&self, tool_name: &str, fallback_summary: impl AsRef<str>) -> String {
         match self.title.as_deref() {
-            Some(title) if !title.trim().is_empty() => crate::compose_tool_title(tool_name, title),
+            Some(title) if !title.trim().is_empty() => crate::normalize_tool_title(title),
             _ => crate::compose_tool_title(tool_name, fallback_summary),
         }
     }

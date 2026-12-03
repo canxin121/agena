@@ -4,14 +4,24 @@ use agena_tool::ToolPermissionCheck;
 
 /// A registered plugin execution tool. Runtime protocol functions have an
 /// independent registry and are never registered as plugin tools.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct ExecutionTool {
     registered: RegisteredTool,
+    callable_name: Option<String>,
+}
+
+impl PartialEq for ExecutionTool {
+    fn eq(&self, other: &Self) -> bool {
+        self.registered == other.registered
+    }
 }
 
 impl ExecutionTool {
     pub fn from_registered_tool(registered: RegisteredTool) -> Self {
-        Self { registered }
+        Self {
+            registered,
+            callable_name: None,
+        }
     }
 
     pub fn registered(&self) -> &RegisteredTool {
@@ -58,29 +68,78 @@ pub fn compact_tool_call_name(name: &str) -> String {
 /// Compact `plugin.tool` names are preferred, but collisions retain the full
 /// registry key so every advertised name resolves to exactly one tool.
 pub fn execution_tool_names(tools: &[ExecutionTool]) -> Vec<String> {
-    let mut compact_name_counts = std::collections::HashMap::<String, usize>::new();
-    for tool in tools {
-        *compact_name_counts
-            .entry(compact_tool_call_name(tool.canonical_name().as_str()))
-            .or_default() += 1;
+    if tools.iter().all(|tool| tool.callable_name.is_some()) {
+        return tools
+            .iter()
+            .filter_map(|tool| tool.callable_name.clone())
+            .collect();
     }
-    tools
-        .iter()
-        .map(|tool| {
-            let canonical = tool.canonical_name();
-            let compact = compact_tool_call_name(canonical.as_str());
-            if compact_name_counts
-                .get(compact.as_str())
-                .copied()
-                .unwrap_or_default()
-                > 1
-            {
-                canonical
-            } else {
-                compact
-            }
-        })
-        .collect()
+    let catalog =
+        FrozenToolCatalog::new(tools.iter().map(|tool| tool.registered.clone()).collect());
+    catalog.names
+}
+
+pub(super) struct FrozenToolCatalog {
+    pub entries: Vec<RegisteredTool>,
+    canonical: std::collections::HashMap<String, usize>,
+    aliases: std::collections::HashMap<String, Option<usize>>,
+    short_counts: std::collections::HashMap<String, usize>,
+    names: Vec<String>,
+}
+
+impl FrozenToolCatalog {
+    pub fn new(entries: Vec<RegisteredTool>) -> Self {
+        let mut canonical = std::collections::HashMap::with_capacity(entries.len());
+        let mut aliases = std::collections::HashMap::with_capacity(entries.len());
+        let mut short_counts = std::collections::HashMap::new();
+        let mut keys = Vec::with_capacity(entries.len());
+        for (index, tool) in entries.iter().enumerate() {
+            let key = tool.canonical_name();
+            let alias = compact_tool_call_name(&key);
+            canonical.entry(key.clone()).or_insert(index);
+            aliases
+                .entry(alias.clone())
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(index));
+            *short_counts.entry(tool.tool_name().to_owned()).or_default() += 1;
+            keys.push((key, alias));
+        }
+        let names = keys
+            .into_iter()
+            .enumerate()
+            .map(|(index, (key, alias))| {
+                let resolved = canonical.get(&alias).copied().or_else(|| aliases[&alias]);
+                if resolved == Some(index) { alias } else { key }
+            })
+            .collect();
+        Self {
+            entries,
+            canonical,
+            aliases,
+            short_counts,
+            names,
+        }
+    }
+
+    pub fn lookup(&self, name: &str) -> Option<&RegisteredTool> {
+        let index = self
+            .canonical
+            .get(name)
+            .copied()
+            .or_else(|| self.aliases.get(name).copied().flatten())?;
+        self.entries.get(index)
+    }
+
+    pub fn short_is_unique(&self, name: &str) -> bool {
+        self.short_counts.get(name) == Some(&1)
+    }
+
+    pub fn named(&self, index: usize, registered: RegisteredTool) -> ExecutionTool {
+        ExecutionTool {
+            registered,
+            callable_name: Some(self.names[index].clone()),
+        }
+    }
 }
 
 pub fn suggest_tool_names<I, T>(requested: &str, candidates: I, limit: usize) -> Vec<String>
@@ -154,19 +213,14 @@ pub fn registered_tool_matches_name(registered_tool: &RegisteredTool, name: &str
         || compact_tool_call_name(registered_tool.canonical_name().as_str()) == name
 }
 
-pub(crate) fn unique_registered_tool_match(
+#[cfg(test)]
+fn unique_registered_tool_match(
     tools: impl IntoIterator<Item = RegisteredTool>,
     name: &str,
 ) -> Option<RegisteredTool> {
-    let tools = tools.into_iter().collect::<Vec<_>>();
-    if let Some(exact) = tools.iter().find(|tool| tool.canonical_name() == name) {
-        return Some(exact.clone());
-    }
-    let mut aliases = tools
-        .into_iter()
-        .filter(|tool| registered_tool_matches_name(tool, name));
-    let first = aliases.next()?;
-    aliases.next().is_none().then_some(first)
+    FrozenToolCatalog::new(tools.into_iter().collect())
+        .lookup(name)
+        .cloned()
 }
 
 #[derive(Clone, Default)]
@@ -329,6 +383,43 @@ impl ToolError {
 
     pub fn invalid_input_error(error: &(dyn std::error::Error + 'static)) -> Self {
         Self::invalid_input(agena_failure::diagnostic::format_error_chain(error))
+    }
+
+    pub(crate) fn invalid_input_with_fields(
+        message: String,
+        fields: Vec<agena_failure::FieldIssue>,
+    ) -> Self {
+        Self::InvalidInput {
+            diagnostic: ToolDiagnostic(message),
+            fields,
+        }
+    }
+
+    pub(crate) fn trusted_worker_failure(
+        public: agena_failure::Failure,
+        diagnostic: String,
+    ) -> Self {
+        Self::Plugin(Box::new(PluginToolFailure {
+            public,
+            diagnostic: ToolDiagnostic(bounded_plugin_diagnostic(diagnostic)),
+        }))
+    }
+
+    pub(crate) fn incomplete_rollback(message: String) -> Self {
+        use agena_failure::{
+            Failure, FailureCategory, FailureCode, FailureImpact, FailureResponsibility,
+            RecoveryDirective, RetryDirective, UserPresentation,
+        };
+        let public = Failure::new(
+            FailureCode::new("fs.rollback_incomplete"),
+            FailureCategory::DependencyUnavailable,
+            FailureResponsibility::Dependency,
+            RetryDirective::Never,
+            RecoveryDirective::None,
+            FailureImpact::PartialSuccess,
+            UserPresentation::validated_with_context("fs.rollback_incomplete", &message),
+        );
+        Self::trusted_worker_failure(public, message)
     }
 
     pub fn invalid_field(
@@ -606,11 +697,15 @@ pub(super) struct CloudToolAdapterGate {
     pub adapter: Option<agena_domain::AdapterId>,
 }
 
+pub(super) type PreparedEffects = (ToolInvocation, Option<crate::sandbox_worker::Plan>);
+pub(super) type InvocationPreflight = Arc<parking_lot::Mutex<Option<PreparedEffects>>>;
+
 #[derive(Clone)]
 /// Executor that runs tools with permissions.
 pub struct ToolExecutor {
     pub(super) read_path_authorizer: Option<Arc<ReadPathAuthorizer>>,
     pub(super) path_effect_authorizer: Option<Arc<PathEffectAuthorizer>>,
+    pub(super) invocation_preflight: Option<InvocationPreflight>,
     pub(super) dispatch_tool_after: bool,
     pub(super) session_relation_kind: agena_domain::SessionRelationKind,
     /// The conversation kind this executor serves, derived once from the
@@ -629,7 +724,7 @@ pub struct ToolExecutor {
     /// Persisted rules visible to this invocation's owning session. The
     /// static principal is projected afresh when constructing a sandbox.
     pub(super) sandbox_persisted_rules:
-        Arc<Vec<agena_runtime_contracts::authorization::SandboxPersistedRule>>,
+        Option<Arc<Vec<agena_runtime_contracts::authorization::SandboxPersistedRule>>>,
     pub(super) allowed_tool_names: Option<std::collections::HashSet<String>>,
     /// AI-call execution guard only. Never used to filter tool discovery.
     pub(super) cloud_tool_adapter_gate: Option<CloudToolAdapterGate>,
@@ -646,7 +741,7 @@ pub struct ToolExecutor {
     /// the same registry snapshot. Without this cache each lookup rebuilt the
     /// catalog and synchronously re-entered async `tool.definition` hooks,
     /// multiplying one slow plugin into many blocking waits per tool call.
-    pub(super) definition_catalog: Option<Arc<Vec<RegisteredTool>>>,
+    pub(super) definition_catalog: Option<Arc<FrozenToolCatalog>>,
     pub(super) monitor_registry: Option<Arc<dyn MonitorService>>,
     pub(super) plugins: Arc<PluginHost>,
     pub(super) scheduler: Option<Arc<agena_scheduler::Scheduler>>,
@@ -665,6 +760,7 @@ const _: fn(&ToolExecutor) = |executor| {
     let ToolExecutor {
         read_path_authorizer,
         path_effect_authorizer,
+        invocation_preflight,
         dispatch_tool_after,
         session_relation_kind,
         session_kind,
@@ -695,6 +791,7 @@ const _: fn(&ToolExecutor) = |executor| {
     } = executor;
     assert_send_sync(read_path_authorizer);
     assert_send_sync(path_effect_authorizer);
+    assert_send_sync(invocation_preflight);
     assert_send_sync(dispatch_tool_after);
     assert_send_sync(session_relation_kind);
     assert_send_sync(session_kind);
@@ -752,9 +849,8 @@ pub trait ExecutionPermissionInspector: Send + Sync {
 
 use super::{
     Arc, AskUserToolInput, Error, ExecutionPrincipal, MonitorService, PathBuf, PluginHost,
-    RegisteredTool, ShellError,
+    PreparedShellCommand, RegisteredTool, ShellError,
 };
-use agena_tool::PreparedShellCommand;
 
 #[cfg(test)]
 mod execution_namespace_tests {
@@ -777,6 +873,35 @@ mod execution_namespace_tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn discovery_keeps_canonical_name_when_an_unavailable_tool_owns_the_same_alias() {
+        let available = registered("custom", "fs", "read");
+        let hidden = registered("agena", "fs", "read");
+        let catalog = FrozenToolCatalog::new(vec![available.clone(), hidden]);
+        let names = execution_tool_names(&[catalog.named(0, available.clone())]);
+        assert_eq!(names, [available.canonical_name()]);
+        assert!(catalog.lookup("fs.read").is_none());
+        assert_eq!(catalog.lookup(&names[0]), Some(&available));
+        let tools = [
+            crate::tool::tool_search::SearchableTool::from_registered_tool(
+                available,
+                names[0].clone(),
+            ),
+        ];
+        let result = crate::tool::tool_search::execute_with_tools(
+            &tools,
+            &crate::part::ToolSearchToolInput {
+                query: "read".into(),
+                limit: Some(4),
+            },
+        )
+        .unwrap();
+        let crate::tool::ToolPayloadOutput::ToolSearch { results } = result.output else {
+            panic!("expected tool search")
+        };
+        assert_eq!(results, names);
     }
 
     #[test]

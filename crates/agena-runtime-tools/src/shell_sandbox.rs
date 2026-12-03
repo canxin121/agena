@@ -22,8 +22,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-static POLICY_WORKERS: agena_async::BlockingPool = agena_async::BlockingPool::new(8);
-
 /// Trusted process default; individual MCP invocations can also disable MXC.
 pub fn enabled() -> Result<bool, ToolError> {
     Ok(agena_process::sandbox::enabled())
@@ -52,26 +50,21 @@ pub(crate) async fn protect_with_overlay_async(
     if !executor.sandbox_enabled() {
         return Ok((command, env));
     }
-    let cancel = executor.cancellation_token().cloned();
     let deadline =
         std::time::Duration::from_millis(input.timeout_ms.unwrap_or(30_000).clamp(1, 30_000));
-    let executor = executor.clone();
     let input = input.clone();
     let cwd = cwd.to_path_buf();
-    let preparation = POLICY_WORKERS.run(move || {
+    let preparation = executor.run_permission_preflight(move |executor| {
         let mut env = env;
         let command =
             protect_with_overlay(&executor, command, &cwd, &input, &mut env, bridge_overlay)?;
         Ok((command, env))
     });
-    tokio::select! {
-        biased;
-        _ = async { match cancel { Some(token) => token.cancelled().await, None => std::future::pending::<()>().await } } => Err(ToolError::Cancelled),
-        result = tokio::time::timeout(deadline, preparation) => {
-            result.map_err(|_| ToolError::invalid_input("sandbox policy preparation or DNS lookup timed out"))?
-                .map_err(|error| ToolError::plugin(format!("sandbox policy worker failed: {error}")))?
-        }
-    }
+    tokio::time::timeout(deadline, preparation)
+        .await
+        .map_err(|_| {
+            ToolError::invalid_input("sandbox policy preparation or DNS lookup timed out")
+        })?
 }
 
 pub(crate) fn protect(

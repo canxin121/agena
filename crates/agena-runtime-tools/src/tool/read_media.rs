@@ -24,18 +24,16 @@ impl ToolExecutor {
 pub(super) async fn execute(
     executor: &ToolExecutor,
     input: ReadMediaInput,
+    plan: crate::sandbox_worker::Plan,
 ) -> Result<ToolPayloadExecution, ToolError> {
     executor.ensure_not_cancelled()?;
     let binder = executor.media_input_binder.clone().ok_or_else(|| {
         ToolError::invalid_input("fs.read_media requires an active conversation model route")
     })?;
-    // A global (Bot) session resolves relative paths against its named folder;
-    // a project session keeps its project root and ignores the folder.
-    let target = executor.resolve_target_path_in_folder(&input.path, input.folder.as_deref());
-    let display_path = executor.display_path(&target);
+    let target = plan.reads.first().expect("read_media has one bound source");
+    let display_path = executor.display_path(target);
     let prepared =
-        crate::sandbox_worker::read_media(executor, &target, input.expected_sha256.as_deref())
-            .await?;
+        crate::sandbox_worker::read_media(executor, plan, input.expected_sha256.as_deref()).await?;
     let (prepared, item) = MEDIA_READ_WORKERS
         .run(move || {
             let item = binder(prepared.attachment(None))?;

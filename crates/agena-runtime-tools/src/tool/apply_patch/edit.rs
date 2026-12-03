@@ -17,85 +17,129 @@ fn ending(line: &str) -> &str {
         ""
     }
 }
-fn unique(
-    mut values: impl Iterator<Item = usize>,
-    label: &str,
-    path: &str,
-) -> Result<usize, ToolError> {
-    let first = values.next().ok_or_else(|| {
-        ToolError::invalid_patch(format!("failed to locate {label} in target file: {path}"))
-    })?;
-    if values.next().is_some() {
-        return Err(ToolError::invalid_patch(format!(
-            "ambiguous {label} in {path}; include more exact context"
-        )));
-    }
-    Ok(first)
+pub(super) struct MatchBudget<'a> {
+    remaining: usize,
+    deadline: std::time::Instant,
+    cancel: Option<&'a tokio_util::sync::CancellationToken>,
 }
 
-pub(super) fn apply_hunks(path: &str, original: &str, hunks: &[Hunk]) -> Result<String, ToolError> {
-    let lines: Vec<_> = original.split_inclusive('\n').collect();
-    let mut offsets = Vec::with_capacity(lines.len() + 1);
-    offsets.push(0);
-    for line in &lines {
-        offsets.push(offsets.last().copied().unwrap() + line.len());
+impl<'a> MatchBudget<'a> {
+    pub fn new(cancel: Option<&'a tokio_util::sync::CancellationToken>) -> Self {
+        Self {
+            remaining: 256 * 1024 * 1024,
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
+            cancel,
+        }
     }
-    let default_eol = lines
-        .iter()
-        .map(|line| ending(line))
+
+    fn charge(&mut self, bytes: usize) -> Result<(), ToolError> {
+        if self.cancel.is_some_and(|token| token.is_cancelled()) {
+            return Err(ToolError::Cancelled);
+        }
+        if bytes > self.remaining || std::time::Instant::now() >= self.deadline {
+            return Err(ToolError::invalid_patch(
+                "patch hunk matching exceeded its work limit; add distinguishing context",
+            ));
+        }
+        self.remaining -= bytes;
+        Ok(())
+    }
+}
+
+fn unique(
+    values: impl Iterator<Item = usize>,
+    label: &str,
+    path: &str,
+    mut matches: impl FnMut(usize) -> Result<bool, ToolError>,
+) -> Result<usize, ToolError> {
+    let mut found = None;
+    for index in values {
+        if matches(index)? && found.replace(index).is_some() {
+            return Err(ToolError::invalid_patch(format!(
+                "ambiguous {label} in {path}; include more exact context"
+            )));
+        }
+    }
+    found.ok_or_else(|| {
+        ToolError::invalid_patch(format!("failed to locate {label} in target file: {path}"))
+    })
+}
+
+pub(super) fn apply_hunks(
+    path: &str,
+    original: &str,
+    hunks: &[Hunk],
+    budget: &mut MatchBudget<'_>,
+) -> Result<String, ToolError> {
+    budget.charge(original.len())?;
+    let mut offsets = vec![0];
+    let mut end = 0;
+    for line in original.split_inclusive('\n') {
+        end += line.len();
+        offsets.push(end);
+    }
+    let line_count = offsets.len() - 1;
+    let line_at = |index| &original[offsets[index]..offsets[index + 1]];
+    let default_eol = (0..line_count)
+        .map(|index| ending(line_at(index)))
         .find(|eol| !eol.is_empty())
         .unwrap_or("\n");
     let mut cursor = 0;
     let mut copied = 0;
     let mut output = String::new();
     for (index, hunk) in hunks.iter().enumerate() {
+        budget.charge(hunk.old.len() + hunk.new.len())?;
         for anchor in &hunk.contexts {
-            cursor = unique(
-                (cursor..lines.len()).filter(|&i| body(lines[i]) == anchor),
-                "context anchor",
-                path,
-            )? + 1;
+            cursor = unique(cursor..line_count, "context anchor", path, |i| {
+                budget.charge(1 + line_at(i).len().min(anchor.len()))?;
+                Ok(body(line_at(i)) == anchor)
+            })? + 1;
         }
         let old: Vec<_> = hunk.old.lines().collect();
         let new: Vec<_> = hunk.new.lines().collect();
         let label = format!("update hunk {}", index + 1);
         let start = if old.is_empty() {
             if hunk.contexts.is_empty() {
-                lines.len()
+                line_count
             } else {
                 cursor
             }
         } else {
             unique(
-                (cursor..=lines.len()).filter(|&start| {
-                    let end = start.saturating_add(old.len());
-                    end <= lines.len()
-                        && (!hunk.end_of_file || end == lines.len())
-                        && lines[start..end]
-                            .iter()
-                            .zip(&old)
-                            .all(|(actual, expected)| body(actual) == *expected)
-                }),
+                cursor..=line_count.saturating_sub(old.len()),
                 &label,
                 path,
+                |start| {
+                    let end = start.saturating_add(old.len());
+                    budget.charge(1)?;
+                    if end > line_count || (hunk.end_of_file && end != line_count) {
+                        return Ok(false);
+                    }
+                    for (actual, expected) in (start..end).map(line_at).zip(&old) {
+                        budget.charge(1 + actual.len().min(expected.len()))?;
+                        if body(actual) != *expected {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
+                },
             )?
         };
         let end = start + old.len();
-        if hunk.end_of_file && end != lines.len() {
+        if hunk.end_of_file && end != line_count {
             return Err(ToolError::invalid_patch(
                 "EOF hunk does not reach the end of the file",
             ));
         }
-        if (hunk.old_no_newline && (end != lines.len() || original.ends_with('\n')))
-            || (hunk.new_no_newline && end != lines.len())
+        if (hunk.old_no_newline && (end != line_count || original.ends_with('\n')))
+            || (hunk.new_no_newline && end != line_count)
         {
             return Err(ToolError::invalid_patch(
                 "no-newline marker does not describe a final file line",
             ));
         }
-        let local_eol = lines[start..end]
-            .iter()
-            .map(|line| ending(line))
+        let local_eol = (start..end)
+            .map(|index| ending(line_at(index)))
             .find(|s| !s.is_empty())
             .unwrap_or(default_eol);
         let replacement_budget = new.iter().try_fold(0usize, |total, line| {
@@ -112,18 +156,23 @@ pub(super) fn apply_hunks(path: &str, original: &str, hunks: &[Hunk]) -> Result<
             .collect();
         // Equal/context lines retain their original line endings, including
         // mixed LF/CRLF files. Only genuinely inserted lines choose an ending.
-        for change in TextDiff::from_lines(&hunk.old, &hunk.new).iter_all_changes() {
+        for change in TextDiff::configure()
+            .deadline(budget.deadline)
+            .diff_lines(&hunk.old, &hunk.new)
+            .iter_all_changes()
+        {
             if change.tag() == ChangeTag::Equal
                 && let (Some(old_index), Some(new_index)) = (change.old_index(), change.new_index())
             {
-                replacement[new_index] = lines[start + old_index].to_owned();
+                replacement[new_index] = line_at(start + old_index).to_owned();
             }
         }
+        budget.charge(0)?;
         let no_final_newline = hunk.new_no_newline
             || (!hunk.old_no_newline && !original.is_empty() && !original.ends_with('\n'));
         let replacement_len = replacement.len();
         for (i, line) in replacement.iter_mut().enumerate() {
-            if end == lines.len() && i + 1 == replacement_len && no_final_newline {
+            if end == line_count && i + 1 == replacement_len && no_final_newline {
                 let len = body(line).len();
                 line.truncate(len);
             } else if !line.ends_with('\n') {
@@ -132,7 +181,7 @@ pub(super) fn apply_hunks(path: &str, original: &str, hunks: &[Hunk]) -> Result<
         }
         output.push_str(&original[copied..offsets[start]]);
         if old.is_empty()
-            && start == lines.len()
+            && start == line_count
             && !original.is_empty()
             && !original.ends_with('\n')
             && !replacement.is_empty()

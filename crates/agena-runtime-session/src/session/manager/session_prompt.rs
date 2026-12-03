@@ -266,67 +266,70 @@ fn resolve_prompt_layers(
     Ok(resolution)
 }
 
-/// Assemble the additional instructions sent to the external agent.
-pub(super) async fn external_agent_system_prompt(
-    executor: &ToolExecutor,
-    state: &ExecutionState,
-    context: &crate::session::model::SessionExecutionContext,
-    agent: agena_domain::ExternalAgent,
-    session: agena_storage::kernel::SessionId,
-    system: Option<&str>,
-) -> PromptResolution {
-    let model = agent.run_identity();
-    let request_layer = request_system_layer(system);
-    let inputs = PromptInputs {
-        profile: &context.profile_prompts,
-        project_instructions_on_demand: context.project_instructions_on_demand,
-        preload_skills: &context.preload_skills,
-        assignment: &context.agent_assignment,
-        profile_from_bot: context.profile_from_bot,
-        session: &context.prompts,
-        bot: None,
-        request_layer: request_layer.as_ref(),
-        model: &model,
-        session_id: session.get(),
-        workspace: executor.workspace_root().to_string_lossy().into_owned(),
-        global: context.global,
-        tools_enabled: true,
-    };
-    let mut resolution = match resolve_prompt_layers(state, &inputs, &[]) {
-        Ok(resolution) => {
-            log_prompt_warnings(&resolution.warnings);
-            resolution
+impl SessionManager {
+    /// Assemble the additional instructions sent to the external agent.
+    pub(super) async fn external_agent_system_prompt(
+        &self,
+        executor: &ToolExecutor,
+        state: &ExecutionState,
+        context: &crate::session::model::SessionExecutionContext,
+        agent: &agena_domain::ExternalAgent,
+        session: agena_storage::kernel::SessionId,
+        system: Option<&str>,
+    ) -> PromptResolution {
+        let model = agent.run_identity();
+        let request_layer = request_system_layer(system);
+        let inputs = PromptInputs {
+            profile: &context.profile_prompts,
+            project_instructions_on_demand: context.project_instructions_on_demand,
+            preload_skills: &context.preload_skills,
+            assignment: &context.agent_assignment,
+            profile_from_bot: context.profile_from_bot,
+            session: &context.prompts,
+            bot: None,
+            request_layer: request_layer.as_ref(),
+            model: &model,
+            session_id: session.get(),
+            workspace: executor.workspace_root().to_string_lossy().into_owned(),
+            global: context.global,
+            tools_enabled: true,
+        };
+        let mut resolution = match resolve_prompt_layers(state, &inputs, &[]) {
+            Ok(resolution) => {
+                log_prompt_warnings(&resolution.warnings);
+                resolution
+            }
+            Err(error) => {
+                tracing::error!(%error, "prompt layers could not be assembled");
+                PromptResolution::from_fragments(
+                    vec![runtime_fragment(
+                        "agena.runtime.prompt-resolution",
+                        "Prompt resolution error",
+                        &format!("[Additional instructions could not be assembled: {error}]"),
+                    )],
+                    Vec::new(),
+                )
+            }
+        };
+        if !inputs.preload_skills.is_empty() {
+            append_profile_skills(&mut resolution, executor, inputs.preload_skills).await;
         }
-        Err(error) => {
-            tracing::error!(%error, "prompt layers could not be assembled");
-            PromptResolution::from_fragments(
-                vec![runtime_fragment(
-                    "agena.runtime.prompt-resolution",
-                    "Prompt resolution error",
-                    &format!("[Additional instructions could not be assembled: {error}]"),
-                )],
-                Vec::new(),
-            )
+        let project = self.project_instructions(executor, &inputs).await;
+        if !project.trim().is_empty() {
+            resolution.fragments.push(runtime_fragment(
+                "agena.runtime.project",
+                "Project instructions",
+                &project,
+            ));
         }
-    };
-    if !inputs.preload_skills.is_empty() {
-        append_profile_skills(&mut resolution, executor, inputs.preload_skills).await;
-    }
-    let project = project_instructions(executor, &inputs);
-    if !project.trim().is_empty() {
+        let mcp_guidance = external_agent_mcp_tools_instruction(executor, agent);
         resolution.fragments.push(runtime_fragment(
-            "agena.runtime.project",
-            "Project instructions",
-            &project,
+            "agena.runtime.acp-tools",
+            "Agena MCP tools",
+            &mcp_guidance,
         ));
+        PromptResolution::from_fragments(resolution.fragments, resolution.warnings)
     }
-    let mcp_guidance = external_agent_mcp_tools_instruction(executor, &agent);
-    resolution.fragments.push(runtime_fragment(
-        "agena.runtime.acp-tools",
-        "Agena MCP tools",
-        &mcp_guidance,
-    ));
-    PromptResolution::from_fragments(resolution.fragments, resolution.warnings)
 }
 
 fn external_agent_mcp_tools_instruction(
@@ -429,16 +432,6 @@ fn format_external_agent_mcp_tools_instruction(
             .to_owned(),
     );
     lines.join("\n")
-}
-
-fn project_instructions(executor: &ToolExecutor, inputs: &PromptInputs<'_>) -> String {
-    if !inputs.project_instructions_on_demand {
-        return executor.project_instruction_section(&[]);
-    }
-    if inputs.global {
-        return String::new();
-    }
-    "Project instructions are loaded on demand for this role. Read the repository guidance relevant to the directories in your assignment before using or changing them.".into()
 }
 
 fn log_prompt_warnings(warnings: &[PromptWarning]) {
@@ -868,6 +861,29 @@ fn finish_system_prompt(
 }
 
 impl SessionManager {
+    async fn project_instructions(
+        &self,
+        executor: &ToolExecutor,
+        inputs: &PromptInputs<'_>,
+    ) -> String {
+        if inputs.global {
+            return String::new();
+        }
+        if inputs.project_instructions_on_demand {
+            return "Project instructions are loaded on demand for this role. Read the repository guidance relevant to the directories in your assignment before using or changing them.".into();
+        }
+        match self
+            .sandbox_executor_for_session(executor, inputs.session_id)
+            .await
+        {
+            Ok(executor) => executor.project_instruction_section(&[]),
+            Err(error) => {
+                tracing::warn!(session_id = inputs.session_id, %error, "project guidance permissions unavailable");
+                String::new()
+            }
+        }
+    }
+
     pub(super) async fn session_system_prompt(
         &self,
         executor: &ToolExecutor,
@@ -941,7 +957,7 @@ impl SessionManager {
                 &assignment,
             ));
         }
-        let project = project_instructions(executor, inputs);
+        let project = self.project_instructions(executor, inputs).await;
         let profile_text = profile_context_section(
             &AgentProfilePromptContext {
                 config: &state.config,

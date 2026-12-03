@@ -1,5 +1,7 @@
 //! Media preparation inside a standalone, network-free native worker.
 use super::*;
+
+static MEDIA_WORKERS: agena_async::BlockingPool = agena_async::BlockingPool::new(8);
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 use crate::media_input::{MAX_MEDIA_BYTES, PreparedMedia, PreparedMediaTransfer};
@@ -14,7 +16,7 @@ struct InspectInput {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum InspectResult {
-    Media { media: PreparedMediaTransfer },
+    Media { media: PreparedMedia },
     Unsupported,
 }
 
@@ -92,7 +94,7 @@ pub async fn read_media_with_policy(
     let target = path.to_path_buf();
     let expected = expected.map(str::to_owned);
     if policy.disabled {
-        return WORKERS
+        return MEDIA_WORKERS
             .run(move || {
                 crate::media_input::read_local(
                     Path::new(""),
@@ -147,14 +149,14 @@ pub async fn inspect_media_bytes_with_policy(
         ));
     }
     if policy.disabled {
-        return WORKERS
+        return MEDIA_WORKERS
             .run(move || Ok(crate::media_input::from_bytes(&filename, bytes, None).ok()))
             .await
             .map_err(|error| ToolError::plugin(format!("media inspection failed: {error}")))?;
     }
     let input = InspectInput {
-        filename,
-        bytes_base64: STANDARD.encode(bytes),
+        filename: filename.clone(),
+        bytes_base64: STANDARD.encode(&bytes),
     };
     let output = isolated(
         "media_inspect",
@@ -163,20 +165,31 @@ pub async fn inspect_media_bytes_with_policy(
         Vec::new(),
     )
     .await?;
-    decode_inspection(output.payload)
+    decode_inspection(output.payload, &filename, bytes)
 }
 
-fn decode_inspection(payload: Option<Value>) -> Result<Option<PreparedMedia>, ToolError> {
+fn decode_inspection(
+    payload: Option<Value>,
+    filename: &str,
+    bytes: Vec<u8>,
+) -> Result<Option<PreparedMedia>, ToolError> {
     let response: InspectResult = serde_json::from_value(
         payload.ok_or_else(|| ToolError::plugin("media inspection response has no payload"))?,
     )
     .map_err(|error| ToolError::plugin(format!("invalid media inspection response: {error}")))?;
     match response {
         InspectResult::Unsupported => Ok(None),
-        InspectResult::Media { media } => media
-            .into_prepared()
-            .map(Some)
-            .map_err(ToolError::invalid_input),
+        InspectResult::Media { media } => {
+            if media.filename != filename {
+                return Err(ToolError::invalid_input(
+                    "media inspection returned the wrong filename",
+                ));
+            }
+            media
+                .validate_worker_bytes(bytes)
+                .map(Some)
+                .map_err(ToolError::invalid_input)
+        }
     }
 }
 
@@ -201,9 +214,7 @@ pub(super) fn inspect_in_worker(input: Value) -> Result<ToolInvokeOutput, ToolEr
         .map_err(|_| ToolError::invalid_input("media inspection input is not valid base64"))?;
     validate_size(bytes.len())?;
     let response = match crate::media_input::from_bytes(&input.filename, bytes, None) {
-        Ok(media) => InspectResult::Media {
-            media: media.into(),
-        },
+        Ok(media) => InspectResult::Media { media },
         Err(_) => InspectResult::Unsupported,
     };
     let mut output = ToolInvokeOutput::text("Media inspected in MXC sandbox");
@@ -256,15 +267,19 @@ mod tests {
             "filename":"image.png", "bytes_base64":STANDARD.encode(b"not an image"),
         }))
         .unwrap();
-        assert!(decode_inspection(unsupported.payload).unwrap().is_none());
+        assert!(
+            decode_inspection(unsupported.payload, "image.png", b"not an image".to_vec())
+                .unwrap()
+                .is_none()
+        );
         assert!(
             inspect_in_worker(serde_json::json!({
                 "filename":"image.png", "bytes_base64":"%%%invalid",
             }))
             .is_err()
         );
-        assert!(decode_inspection(None).is_err());
-        assert!(decode_inspection(Some(serde_json::json!({}))).is_err());
+        assert!(decode_inspection(None, "image.png", Vec::new()).is_err());
+        assert!(decode_inspection(Some(serde_json::json!({})), "image.png", Vec::new()).is_err());
     }
 
     #[test]
@@ -274,11 +289,15 @@ mod tests {
         }))
         .unwrap();
         let mut payload = output.payload.unwrap();
-        let prepared = decode_inspection(Some(payload.clone())).unwrap().unwrap();
+        assert!(payload["media"].get("bytes_base64").is_none());
+        let bytes = b"%PDF-1.7\n".to_vec();
+        let prepared = decode_inspection(Some(payload.clone()), "document.pdf", bytes.clone())
+            .unwrap()
+            .unwrap();
         assert_eq!(prepared.filename, "document.pdf");
         assert_eq!(prepared.bytes, b"%PDF-1.7\n");
         payload["media"]["sha256"] = Value::String("0".repeat(64));
-        assert!(decode_inspection(Some(payload)).is_err());
+        assert!(decode_inspection(Some(payload), "document.pdf", bytes).is_err());
     }
 
     #[tokio::test]

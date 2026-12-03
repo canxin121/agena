@@ -31,10 +31,7 @@ async fn launch_worker_permit(
 use crate::part::{ShellToolInput, ShellWatchInput, ShellWatchPolicy};
 use agena_domain::{ProcessEvent, ProcessShell, ProcessStatus, ProcessStream, ProcessSummary};
 
-use super::shell_tools::{
-    inherited_environment, prepare_posix_launch, resolve_workdir_in_folder, shell_settings,
-    validate_declared_filesystem_effects,
-};
+use super::shell_tools::validate_declared_filesystem_effects;
 use super::{
     PreparedShellCommand, ToolError, ToolExecutionView, ToolExecutor, ToolPayloadExecution,
     ToolPayloadOutput, ToolRuntimeContext, bash, powershell,
@@ -223,7 +220,8 @@ pub(crate) async fn execute_async(
                     .await?,
                 )
             };
-            super::terminal_tool::blocking(executor, move |cancel| {
+            let write = matches!(input, ShellToolInput::Write { .. });
+            super::terminal_tool::blocking(executor, write, move |cancel| {
                 let _worker_permit = worker_permit;
                 execute(&worker_executor, &input, context, &cancel)
             })
@@ -317,11 +315,6 @@ async fn execute_managed_launch_async(
     let effects = command.filesystem_effects();
     let tool_name = mode.tool_name();
     validate_declared_filesystem_effects(executor, tool_name, command.command.as_str(), &effects)?;
-    let cwd = resolve_workdir_in_folder(
-        executor,
-        command.workdir.as_deref(),
-        command.folder.as_deref(),
-    )?;
     let activity_kind = if matches!(&mode, ManagedLaunch::Open(_)) {
         agena_storage::kernel::BackgroundActivityKind::Terminal
     } else {
@@ -342,40 +335,26 @@ async fn execute_managed_launch_async(
     let reserved_process_id = session_id
         .zip(call_id)
         .map(|(session_id, call_id)| crate::managed_process_id(session_id, call_id));
-    let prepared = match shell {
-        ProcessShell::Bash => match prepared_shell_command {
-            Some(prepared) => Some(prepared),
-            None => match (session_id, call_id) {
-                (Some(session_id), Some(call_id)) => {
-                    bash::prepare_command_async(executor, command, session_id, call_id, tool_name)
-                        .await?
-                }
-                _ => None,
-            },
-        },
-        ProcessShell::Powershell => None,
-    };
-    let prepared_env = prepared.as_ref().map(|prepared| prepared.env.clone());
-    let prepared_launch = prepared
-        .as_ref()
-        .and_then(|prepared| prepared.launch.clone());
-    let (final_command, final_cwd) = finalize_background_command(shell, command, cwd, prepared)?;
-    let (env, launch) = match prepared_env {
-        Some(env) => (env, prepared_launch),
+    let prepared = match prepared_shell_command {
+        Some(prepared) => prepared,
         None => {
-            let mut env = inherited_environment();
-            let launch = match shell {
-                ProcessShell::Bash => Some(prepare_posix_launch(shell_settings(), &mut env).await?),
-                ProcessShell::Powershell => None,
-            };
-            env.extend(
-                executor
-                    .shell_env_overrides_async(&final_cwd, session_id, call_id)
-                    .await?,
-            );
-            (env, launch)
+            super::shell_tools::prepare_command_async(
+                executor,
+                command,
+                (session_id, call_id),
+                shell,
+                tool_name,
+            )
+            .await?
+            .0
         }
     };
+    let PreparedShellCommand {
+        command: final_command,
+        cwd: final_cwd,
+        env,
+        launch,
+    } = prepared;
 
     let worker_executor = executor.clone();
     let worker_command = command.clone();
@@ -388,16 +367,17 @@ async fn execute_managed_launch_async(
         )
         .await?;
     let launch_output = output.clone();
-    let result = super::terminal_tool::blocking(executor, move |cancel| {
+    let result = super::terminal_tool::blocking(executor, false, move |cancel| {
         let _worker_permit = worker_permit;
         let process_owner = super::terminal_tool::owner(&worker_executor, session_id)?;
         if let ManagedLaunch::Open(terminal_input) = mode {
+            final_cwd.verify_path()?;
             return super::terminal_tool::start_prepared(
                 &worker_executor,
                 shell,
                 &terminal_input,
                 final_command,
-                final_cwd,
+                final_cwd.path().to_owned(),
                 env,
                 launch.as_ref(),
                 reserved_process_id,
@@ -473,10 +453,11 @@ fn execute_spawn_prepared(
             }
             None => agena_tool::shell::shell_command_for_platform(&final_command),
         },
-        &final_cwd,
+        final_cwd.path(),
         command,
         &mut env,
     )?;
+    final_cwd.verify_path()?;
     let registry = process_registry(executor)?;
     let started = registry
         .start_confirmed(
@@ -487,7 +468,7 @@ fn execute_spawn_prepared(
                 process_id: reserved_process_id,
                 command: final_command,
                 description: command.description.clone(),
-                workdir: final_cwd,
+                workdir: final_cwd.path().to_owned(),
                 timeout_ms: command.timeout_ms,
                 persistent: command.timeout_ms.is_none(),
                 monitored: watch.is_some(),
@@ -647,10 +628,10 @@ fn render_monitor_wait(snapshot: crate::MonitorWaitSnapshot) -> ToolPayloadExecu
             .map(|reason| format!(", reason={reason}"))
             .unwrap_or_default(),
     );
-    if snapshot.omitted_events > 0 {
+    if let Some(since_seq) = snapshot.recovery_since_seq {
         body.push_str(&format!(
-            "\n[showing the latest tail; {} earlier unread event(s) omitted from this preview — use shell.read(since_seq=...) or output_resource to inspect earlier logs]",
-            snapshot.omitted_events
+            "\n{} unread event(s) omitted from this tail. Read retained output with shell.read(since_seq={since_seq}, event_offset={}).",
+            snapshot.omitted_events, snapshot.recovery_event_offset
         ));
     }
     if !events.is_empty() {
@@ -727,6 +708,19 @@ fn render_monitor_wait(snapshot: crate::MonitorWaitSnapshot) -> ToolPayloadExecu
             .insert("completion_reason".to_string(), reason.clone());
     }
 
+    if let Some(since_seq) = snapshot.recovery_since_seq {
+        view.metadata
+            .insert("recovery_since_seq".into(), since_seq.to_string());
+        view.metadata.insert(
+            "recovery_event_offset".into(),
+            snapshot.recovery_event_offset.to_string(),
+        );
+    }
+    view.metadata.insert(
+        "watch_split_records".into(),
+        snapshot.watch_split_records.to_string(),
+    );
+
     let output = ToolPayloadOutput::Shell {
         terminal: None,
         dropped_bytes: 0,
@@ -799,27 +793,6 @@ fn render_watch_update(summary: ProcessSummary, enabled: bool) -> ToolPayloadExe
         completion_reason: summary.completion_reason,
     };
     ToolPayloadExecution::new(output, view)
-}
-
-fn finalize_background_command(
-    shell: ProcessShell,
-    command: &crate::part::ShellCommandInput,
-    cwd: std::path::PathBuf,
-    prepared: Option<PreparedShellCommand>,
-) -> Result<(String, std::path::PathBuf), ToolError> {
-    match shell {
-        ProcessShell::Bash => Ok(prepared
-            .map(|prepared| (prepared.command, prepared.cwd))
-            .unwrap_or_else(|| (command.command.clone(), cwd))),
-        ProcessShell::Powershell => {
-            if !cfg!(windows) {
-                return Err(ToolError::invalid_input(
-                    "powershell tool is only available on Windows".to_string(),
-                ));
-            }
-            Ok((command.command.clone(), cwd))
-        }
-    }
 }
 
 fn process_registry(executor: &ToolExecutor) -> Result<&dyn MonitorService, ToolError> {

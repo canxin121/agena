@@ -194,11 +194,27 @@ pub async fn persist_generated_image_artifact_scoped(
     filename_hint: Option<&str>,
     uri: &str,
 ) -> Result<Option<ManagedGeneratedImageArtifact>, ManagedGeneratedImageError> {
+    let Some((decoded_mime, encoded)) = borrowed_image_data_url(uri) else {
+        return Ok(None);
+    };
+    let mime_type = if decoded_mime.is_empty() {
+        mime_type.trim()
+    } else {
+        decoded_mime
+    };
+    if !mime_type.starts_with("image/") {
+        return Ok(None);
+    }
+    if encoded.len() > 4 * MAX_GENERATED_IMAGE_BYTES.div_ceil(3) {
+        return Err(ManagedGeneratedImageError::TooLarge {
+            limit_mib: MAX_GENERATED_IMAGE_BYTES / (1024 * 1024),
+        });
+    }
     let workspace = workspace_root.map(Path::to_path_buf);
     let artifact_id = artifact_id.to_owned();
     let mime_type = mime_type.to_owned();
-    let filename_hint = filename_hint.map(ToOwned::to_owned);
-    let uri = uri.to_owned();
+    let encoded = encoded.to_owned();
+    let _ = filename_hint;
     GENERATED_IMAGE_WORKERS
         .run(move || {
             persist_generated_image_artifact_sync(
@@ -207,8 +223,7 @@ pub async fn persist_generated_image_artifact_scoped(
                 &artifact_id,
                 media_index,
                 &mime_type,
-                filename_hint.as_deref(),
-                &uri,
+                &encoded,
             )
         })
         .await
@@ -220,30 +235,9 @@ fn persist_generated_image_artifact_sync(
     session_id: i64,
     artifact_id: &str,
     media_index: usize,
-    mime_type: &str,
-    filename_hint: Option<&str>,
-    uri: &str,
+    effective_mime: &str,
+    encoded: &str,
 ) -> Result<Option<ManagedGeneratedImageArtifact>, ManagedGeneratedImageError> {
-    let Some((decoded_mime, encoded)) = parse_base64_image_data_url(uri) else {
-        return Ok(None);
-    };
-    let effective_mime = if decoded_mime.is_empty() {
-        mime_type.trim()
-    } else {
-        decoded_mime.as_str()
-    };
-    if !effective_mime.starts_with("image/") {
-        return Ok(None);
-    }
-
-    // Base64 expands a payload by roughly 4/3. Reject before decoding when
-    // the lower-bound decoded size already exceeds the artifact limit.
-    let max_encoded = 4 * MAX_GENERATED_IMAGE_BYTES.div_ceil(3);
-    if encoded.len() > max_encoded {
-        return Err(ManagedGeneratedImageError::TooLarge {
-            limit_mib: MAX_GENERATED_IMAGE_BYTES / (1024 * 1024),
-        });
-    }
     let bytes = STANDARD.decode(encoded.as_bytes())?;
     if bytes.len() > MAX_GENERATED_IMAGE_BYTES {
         return Err(ManagedGeneratedImageError::TooLarge {
@@ -252,7 +246,6 @@ fn persist_generated_image_artifact_sync(
     }
     validate_generated_image(&bytes, effective_mime)?;
     // Provider filenames are hints, never authority for the stored format.
-    let _ = filename_hint;
     let extension = generated_media_extension(None, effective_mime);
     let artifact_id = if media_index == 0 {
         artifact_id.to_owned()
@@ -316,51 +309,16 @@ fn validate_generated_image(
     bytes: &[u8],
     declared_mime: &str,
 ) -> Result<(), ManagedGeneratedImageError> {
-    let invalid = |message: &str| ManagedGeneratedImageError::InvalidImage(message.into());
-    let format = image::guess_format(bytes).map_err(|_| invalid("unrecognized raster image"))?;
-    let actual = match format {
-        image::ImageFormat::Png => "image/png",
-        image::ImageFormat::Jpeg => "image/jpeg",
-        image::ImageFormat::Gif => "image/gif",
-        image::ImageFormat::WebP => "image/webp",
-        _ => return Err(invalid("unsupported generated raster format")),
-    };
-    let declared = if declared_mime == "image/jpg" {
-        "image/jpeg"
-    } else {
-        declared_mime
-    };
-    if declared != actual {
-        return Err(invalid("declared MIME does not match image bytes"));
-    }
-    let size = imagesize::blob_size(bytes).map_err(|_| invalid("invalid image dimensions"))?;
-    if size.width == 0
-        || size.height == 0
-        || size.width > 16384
-        || size.height > 16384
-        || (size.width as u64).saturating_mul(size.height as u64)
-            > crate::media_input::MAX_IMAGE_PIXELS
-    {
-        return Err(invalid("image exceeds the 40 megapixel/16384 pixel limit"));
-    }
-    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(16384);
-    limits.max_image_height = Some(16384);
-    limits.max_alloc = Some(crate::media_input::MAX_IMAGE_PIXELS * 4);
-    reader.limits(limits);
-    let decoded = reader
-        .decode()
-        .map_err(|_| invalid("corrupt image or decoded-memory limit exceeded"))?;
-    if u64::from(decoded.width()) * u64::from(decoded.height())
-        > crate::media_input::MAX_IMAGE_PIXELS
-    {
-        return Err(invalid("image exceeds the 40 megapixel limit"));
-    }
-    Ok(())
+    crate::media_input::validate_raster(bytes, declared_mime)
+        .map(|_| ())
+        .map_err(ManagedGeneratedImageError::InvalidImage)
 }
 
 pub fn parse_base64_image_data_url(url: &str) -> Option<(String, String)> {
+    borrowed_image_data_url(url).map(|(mime, encoded)| (mime.to_owned(), encoded.to_owned()))
+}
+
+fn borrowed_image_data_url(url: &str) -> Option<(&str, &str)> {
     let payload = url.trim().strip_prefix("data:")?;
     let (metadata, encoded) = payload.split_once(',')?;
     let mime = metadata.trim().strip_suffix(";base64")?.trim();
@@ -368,7 +326,7 @@ pub fn parse_base64_image_data_url(url: &str) -> Option<(String, String)> {
     if encoded.is_empty() {
         return None;
     }
-    Some((mime.to_owned(), encoded.to_owned()))
+    Some((mime, encoded))
 }
 
 pub fn generated_media_extension(filename_hint: Option<&str>, mime_type: &str) -> String {

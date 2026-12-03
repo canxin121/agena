@@ -165,6 +165,23 @@ fn parse<T: DeserializeOwned>(call: &ToolApiCall) -> Result<T, ToolApiError> {
         .map_err(|error| ToolApiError(format!("invalid {} arguments: {error}", call.function)))
 }
 
+fn page_rows<T>(
+    rows: impl Iterator<Item = T>,
+    offset: usize,
+    limit: usize,
+    render: impl Fn(T) -> String,
+) -> (usize, Vec<String>) {
+    let mut total = 0;
+    let mut page = Vec::new();
+    for row in rows {
+        if total >= offset && page.len() < limit {
+            page.push(render(row));
+        }
+        total += 1;
+    }
+    (total, page)
+}
+
 impl ToolApiCatalog {
     pub fn dispatch(&self, call: &ToolApiCall) -> Result<ToolApiAction, ToolApiError> {
         match call.function {
@@ -199,48 +216,40 @@ impl ToolApiCatalog {
                         })
                     })
                 };
-                let (kind, rows) = if call.function == ToolApiFunction::List {
-                    (
-                        "tools",
-                        self.tools
-                            .iter()
-                            .filter(|tool| matches(&tool.plugin_id))
-                            .map(|tool| {
-                                format!(
-                                    "- {} [{}] ({}): {}",
-                                    tool.name,
-                                    tool.tags.join(", "),
-                                    tool.plugin_id,
-                                    compact(&tool.summary)
-                                )
-                            })
-                            .collect::<Vec<_>>(),
-                    )
+                let (kind, total, page) = if call.function == ToolApiFunction::List {
+                    let (total, page) = page_rows(
+                        self.tools.iter().filter(|tool| matches(&tool.plugin_id)),
+                        offset,
+                        limit,
+                        |tool| {
+                            format!(
+                                "- {} [{}] ({}): {}",
+                                tool.name,
+                                tool.tags.join(", "),
+                                tool.plugin_id,
+                                compact(&tool.summary)
+                            )
+                        },
+                    );
+                    ("tools", total, page)
                 } else {
-                    (
-                        "plugins",
-                        self.plugins
-                            .iter()
-                            .filter(|plugin| matches(&plugin.id))
-                            .map(|plugin| {
-                                format!(
-                                    "- {} [{}] (v{}): {} · {} tool(s)",
-                                    plugin.id,
-                                    plugin.tags.join(", "),
-                                    plugin.version,
-                                    compact(&plugin.summary),
-                                    plugin.tool_count
-                                )
-                            })
-                            .collect::<Vec<_>>(),
-                    )
+                    let (total, page) = page_rows(
+                        self.plugins.iter().filter(|plugin| matches(&plugin.id)),
+                        offset,
+                        limit,
+                        |plugin| {
+                            format!(
+                                "- {} [{}] (v{}): {} · {} tool(s)",
+                                plugin.id,
+                                plugin.tags.join(", "),
+                                plugin.version,
+                                compact(&plugin.summary),
+                                plugin.tool_count
+                            )
+                        },
+                    );
+                    ("plugins", total, page)
                 };
-                let total = rows.len();
-                let page = rows
-                    .into_iter()
-                    .skip(offset)
-                    .take(limit)
-                    .collect::<Vec<_>>();
                 let returned = page.len();
                 let mut text = format!(
                     "Available {kind}: returned {returned} of {total} starting at offset {offset}.\n{}",
@@ -269,13 +278,24 @@ impl ToolApiCatalog {
             }
             ToolApiFunction::Help => {
                 let input: HelpInput = parse(call)?;
-                let names = input.tool.values()?;
+                let mut requested = std::collections::HashSet::new();
+                let names = input
+                    .tool
+                    .values()?
+                    .iter()
+                    .map(|name| name.trim())
+                    .filter(|name| requested.insert(*name))
+                    .collect::<Vec<_>>();
                 let mut outputs = Vec::new();
                 let mut helped = Vec::new();
                 let mut failures = 0usize;
-                for name in names {
+                let mut resolved = std::collections::HashSet::new();
+                for name in &names {
                     match self.resolve_tool(name) {
                         Some(tool) => {
+                            if !resolved.insert(tool.canonical_name.as_str()) {
+                                continue;
+                            }
                             outputs.push(self.render_help(tool));
                             // Record the callable name the model must use, so a
                             // later tools_call that names the compact or
@@ -300,10 +320,10 @@ impl ToolApiCatalog {
                 helped.sort();
                 helped.dedup();
                 Ok(ToolApiAction::Respond(ToolApiResponse {
-                    title: format!("Inspect {} tools", names.len()),
+                    title: format!("Inspect {} tools", outputs.len()),
                     summary: format!(
                         "{} tool contracts returned · {failures} unavailable",
-                        names.len() - failures
+                        resolved.len()
                     ),
                     output_text: outputs.join("\n\n---\n\n"),
                     helped_tools: helped,

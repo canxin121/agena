@@ -13,10 +13,17 @@ use tokio_util::sync::CancellationToken;
 /// across later turns rather than inheriting the launch turn's cancellation.
 pub(super) async fn blocking<T: Send + 'static>(
     executor: &ToolExecutor,
+    retain_write_acknowledgement: bool,
     operation: impl FnOnce(CancellationToken) -> Result<T, ToolError> + Send + 'static,
 ) -> Result<T, ToolError> {
     executor.ensure_not_cancelled()?;
-    let cancel = CancellationToken::new();
+    let cancel = if retain_write_acknowledgement {
+        executor
+            .cancellation_token()
+            .map_or_else(CancellationToken::new, CancellationToken::child_token)
+    } else {
+        CancellationToken::new()
+    };
     let guard = cancel.clone().drop_guard();
     let worker = tokio::task::spawn_blocking(move || operation(cancel));
     let cancelled = async {
@@ -25,14 +32,21 @@ pub(super) async fn blocking<T: Send + 'static>(
             None => std::future::pending::<()>().await,
         }
     };
-    let result = tokio::select! {
-        biased;
-        _ = cancelled => Err(ToolError::Cancelled),
-        result = worker => result.map_err(|error| ToolError::plugin(
-            format!("terminal worker failed: {error}")
-        ))?,
-    };
-    executor.ensure_not_cancelled()?;
+    let result = if retain_write_acknowledgement {
+        // The worker observes the child token during delivery and the optional
+        // read. Once it acknowledges input, return that receipt even on cancel.
+        worker.await
+    } else {
+        tokio::select! {
+            biased;
+            _ = cancelled => return Err(ToolError::Cancelled),
+            result = worker => result,
+        }
+    }
+    .map_err(|error| ToolError::plugin(format!("terminal worker failed: {error}")))?;
+    if !retain_write_acknowledgement {
+        executor.ensure_not_cancelled()?;
+    }
     if result.is_ok() {
         guard.disarm();
     }
@@ -172,6 +186,9 @@ pub(super) fn execute(
                     "shell.write requires nonempty chars; use shell.read without input",
                 ));
             }
+            if !executor.sandbox_enabled() {
+                super::shell_tools::validate_terminal_effect_paths(&input.reads, &input.writes)?;
+            }
             super::shell_tools::validate_declared_filesystem_effects(
                 executor,
                 "shell.write",
@@ -246,6 +263,12 @@ pub(super) fn render(
     if let Some(reason) = &summary.completion_reason {
         body.push_str(&format!(" Completion: {reason}."));
     }
+    if action == "write" {
+        body.push_str("\nTerminal input accepted.");
+    }
+    if let Some(since_seq) = read.output_gap_since_seq {
+        body.push_str(&format!("\nEarlier output was evicted. The oldest retained output starts at shell.read(since_seq={since_seq}, event_offset=0)."));
+    }
     if !read.output.is_empty() {
         body.push_str("\nIncremental output (control sequences escaped):\n");
         body.push_str(&display_output(&read.output));
@@ -287,6 +310,17 @@ pub(super) fn render(
         .insert("last_seq".into(), read.last_seq.to_string());
     view.metadata
         .insert("has_more".into(), read.has_more.to_string());
+    if action == "write" {
+        view.metadata
+            .insert("input_acknowledged".into(), "true".into());
+    }
+    if let Some(since_seq) = read.output_gap_since_seq {
+        view.metadata.insert("output_gap".into(), "true".into());
+        view.metadata
+            .insert("recovery_since_seq".into(), since_seq.to_string());
+        view.metadata
+            .insert("recovery_event_offset".into(), "0".into());
+    }
     let output = ToolPayloadOutput::Shell {
         output_resource: summary.output_resource.clone(),
         action: action.into(),
@@ -340,10 +374,10 @@ pub(super) fn render_wait(
     if let Some(reason) = &summary.completion_reason {
         body.push_str(&format!(" Completion: {reason}."));
     }
-    if snapshot.omitted_events > 0 {
+    if let Some(since_seq) = snapshot.recovery_since_seq {
         body.push_str(&format!(
-            "\n[showing the latest tail; {} earlier unread event(s) omitted from this preview — inspect output_resource for earlier bytes]",
-            snapshot.omitted_events
+            "\n{} unread event(s) omitted from this tail. Read retained output with shell.read(since_seq={since_seq}, event_offset={}).",
+            snapshot.omitted_events, snapshot.recovery_event_offset
         ));
     }
     if !read.output.is_empty() {
@@ -421,6 +455,14 @@ pub(super) fn render_wait(
     if let Some(code) = summary.exit_code {
         view.metadata.insert("exit_code".into(), code.to_string());
     }
+    if let Some(since_seq) = snapshot.recovery_since_seq {
+        view.metadata
+            .insert("recovery_since_seq".into(), since_seq.to_string());
+        view.metadata.insert(
+            "recovery_event_offset".into(),
+            snapshot.recovery_event_offset.to_string(),
+        );
+    }
     let output = ToolPayloadOutput::Shell {
         output_resource: summary.output_resource.clone(),
         action: "wait".into(),
@@ -459,4 +501,37 @@ pub(super) fn display_output(output: &str) -> String {
 }
 fn error(error: crate::MonitorError) -> ToolError {
     ToolError::invalid_input_error(&error)
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+    use crate::authorization::ExecutionPrincipal;
+    use crate::permission::{PermissionPolicy, ToolPermissionPolicy};
+
+    #[tokio::test]
+    async fn completed_terminal_launch_outlives_its_turn_but_write_keeps_parent_cancellation() {
+        let directory = tempfile::tempdir().unwrap();
+        let executor = ToolExecutor::new(
+            directory.path(),
+            ExecutionPrincipal::new(
+                PermissionPolicy::allow_all(),
+                ToolPermissionPolicy::allow_all(),
+            ),
+            agena_plugin_host::PluginHost::new_empty(),
+            None,
+            None,
+        );
+        let turn = CancellationToken::new();
+        let launching = executor.clone().with_cancellation_token(Some(turn.clone()));
+        let driver = blocking(&launching, false, Ok).await.unwrap();
+        turn.cancel();
+        assert!(!driver.is_cancelled());
+
+        let turn = CancellationToken::new();
+        let writing = executor.with_cancellation_token(Some(turn.clone()));
+        let writer = blocking(&writing, true, Ok).await.unwrap();
+        turn.cancel();
+        assert!(writer.is_cancelled());
+    }
 }

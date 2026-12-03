@@ -8,6 +8,7 @@ use crate::tool::payload::ReadAttachmentOutput;
 
 use super::{ToolError, ToolExecutionView, ToolExecutor, ToolPayloadExecution, ToolPayloadOutput};
 
+const HEADER_BYTES: u64 = 64 * 1024;
 const MAX_FILE_BYTES: usize = 50 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,8 +51,9 @@ pub(super) fn execute_for_read_attachment_at(
     executor: &ToolExecutor,
     target: &Path,
     path: &str,
+    file: std::fs::File,
 ) -> Result<ToolPayloadExecution, ToolError> {
-    let prepared = prepare_file_attachment(executor, target, path)?;
+    let prepared = prepare_file_attachment(executor, target, path, file)?;
     let output = ToolPayloadOutput::Read {
         read_info: None,
         preview: None,
@@ -80,56 +82,30 @@ fn prepare_file_attachment(
     executor: &ToolExecutor,
     target: &Path,
     input_path: &str,
+    file: std::fs::File,
 ) -> Result<PreparedFileAttachment, ToolError> {
-    if !target.exists() {
+    let size = file.metadata()?.len();
+    if size == 0 {
         return Err(ToolError::invalid_input(format!(
-            "file attachment target does not exist: {}",
-            input_path
+            "file attachment target is empty: {input_path}"
         )));
     }
-
-    if !target.is_file() {
+    if size > MAX_FILE_BYTES as u64 {
         return Err(ToolError::invalid_input(format!(
-            "file attachment target is not a file: {}",
-            input_path
+            "file attachment mode supports files up to {MAX_FILE_BYTES} bytes: {}",
+            target.display(),
         )));
     }
-
-    let bytes = read_bounded(target, MAX_FILE_BYTES)?;
-    if bytes.is_empty() {
-        return Err(ToolError::invalid_input(format!(
-            "file attachment target is empty: {}",
-            input_path
-        )));
-    }
-
-    Ok(build_file_attachment(executor, target, &bytes))
-}
-
-fn read_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, ToolError> {
-    let file = agena_tool::file_io::open_regular_file(path)?;
-    let mut bytes = Vec::with_capacity(
-        file.metadata()
-            .ok()
-            .and_then(|metadata| usize::try_from(metadata.len()).ok())
-            .unwrap_or_default()
-            .min(max_bytes),
-    );
-    file.take((max_bytes as u64).saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > max_bytes {
-        return Err(ToolError::invalid_input(format!(
-            "file attachment mode supports files up to {max_bytes} bytes: {}",
-            path.display()
-        )));
-    }
-    Ok(bytes)
+    let mut header = Vec::with_capacity(size.min(HEADER_BYTES) as usize);
+    file.take(HEADER_BYTES).read_to_end(&mut header)?;
+    Ok(build_file_attachment(executor, target, &header, size))
 }
 
 fn build_file_attachment(
     executor: &ToolExecutor,
     target: &Path,
     bytes: &[u8],
+    size_bytes: u64,
 ) -> PreparedFileAttachment {
     let display_path = executor.display_path(target);
     let filename = target
@@ -148,7 +124,7 @@ fn build_file_attachment(
         display_path.as_str(),
         kind,
         mime.as_str(),
-        bytes.len(),
+        size_bytes,
         width,
         height,
     );
@@ -158,7 +134,7 @@ fn build_file_attachment(
         path: display_path.clone(),
         kind,
         mime: mime.clone(),
-        size_bytes: bytes.len() as u64,
+        size_bytes,
         filename: Some(filename.clone()),
         width,
         height,
@@ -173,7 +149,7 @@ fn build_file_attachment(
             },
             filename: Some(filename),
             title: None,
-            size_bytes: Some(bytes.len() as u64),
+            size_bytes: Some(size_bytes),
             sha256: None,
             width,
             height,
@@ -209,7 +185,7 @@ fn render_summary(
     path: &str,
     kind: AttachmentKind,
     mime: &str,
-    size_bytes: usize,
+    size_bytes: u64,
     width: Option<u32>,
     height: Option<u32>,
 ) -> String {

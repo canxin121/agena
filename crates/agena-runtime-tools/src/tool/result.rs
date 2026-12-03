@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
 use crate::part::AttachmentItem;
-use agena_domain::ToolOutput;
 use agena_domain::mcp_connections::{APP_METADATA_KEY, APP_RESULT_METADATA_KEY};
+use agena_domain::{RawOutput, ToolManagedOutput, ToolOutput};
+use serde_json::Value;
 
 use super::ToolPayloadOutput;
 use agena_tool::ApplyPatchExecution;
@@ -35,11 +36,22 @@ impl ToolExecutionView {
     /// Project the core presentation view into the runtime-neutral tool
     /// execution contract. Runtime-private attachments intentionally stay on this type.
     pub fn summary(&self) -> agena_tool::ToolExecutionSummary {
+        self.summary_with_payload(None)
+    }
+
+    fn summary_with_payload(&self, payload: Option<Value>) -> agena_tool::ToolExecutionSummary {
         agena_tool::ToolExecutionSummary {
             title: self.title.clone(),
             summary: self.summary.clone(),
-            output_text: self.output_text.clone(),
-            payload: None,
+            output_text: if payload
+                .as_ref()
+                .is_some_and(|value| is_serialized_json(&self.output_text, value))
+            {
+                String::new()
+            } else {
+                self.output_text.clone()
+            },
+            payload,
             metadata: self
                 .public_metadata()
                 .map(|(key, value)| (key.clone(), value.clone()))
@@ -64,54 +76,89 @@ impl ToolExecutionView {
             .filter(|(key, _)| !matches!(key.as_str(), APP_METADATA_KEY | APP_RESULT_METADATA_KEY))
     }
 
-    pub fn raw_output(&self, output: &ToolOutput) -> agena_domain::RawOutput {
-        let mut payload: serde_json::Map<String, serde_json::Value> = output
-            .payload
-            .fields
-            .iter()
-            .map(|field| {
-                (
-                    field.name.clone(),
-                    serde_json::Value::from(field.value.clone()),
-                )
-            })
-            .collect();
-        // Presentation metadata is string-valued. Keeping it out of the
-        // result's field namespace also preserves typed defaults that serde
-        // omits, such as Read::truncated=false. Tool-owned metadata wins.
-        if let Some(report) = self.metadata.get(super::POST_EDIT_VALIDATION)
-            && let Ok(report) = serde_json::from_str(report)
-        {
-            payload
-                .entry(super::POST_EDIT_VALIDATION.to_owned())
-                .or_insert(report);
-        }
-        let mut public_metadata = self
-            .public_metadata()
-            .filter(|(key, _)| key.as_str() != super::POST_EDIT_VALIDATION)
-            .peekable();
-        if public_metadata.peek().is_some()
-            && let serde_json::Value::Object(metadata) = payload
-                .entry("metadata".to_owned())
-                .or_insert_with(|| serde_json::Value::Object(Default::default()))
-        {
-            for (key, value) in public_metadata {
-                metadata
-                    .entry(key.clone())
-                    .or_insert_with(|| serde_json::Value::String(value.clone()));
-            }
-        }
-        if output.payload.is_empty() && !self.output_text.is_empty() {
-            payload
-                .entry("text".to_owned())
-                .or_insert_with(|| serde_json::Value::String(self.output_text.clone()));
-        }
-        agena_domain::RawOutput::from_parts(
-            (!payload.is_empty()).then_some(serde_json::Value::Object(payload)),
-            self.output_text.clone(),
+    pub fn raw_output(&self, output: &ToolOutput) -> RawOutput {
+        self.raw_output_with_payload(
+            output.to_json_payload(),
             self.attachments.clone(),
             output.managed_outputs.clone(),
             output.truncated,
+        )
+    }
+
+    /// Move the execution payload and attachments into their durable representation.
+    pub fn take_raw_output(&mut self, mut output: ToolOutput) -> RawOutput {
+        let attachments = std::mem::take(&mut self.attachments);
+        let managed_outputs = std::mem::take(&mut output.managed_outputs);
+        let truncated = output.truncated;
+        self.raw_output_with_payload(
+            output.into_json_payload(),
+            attachments,
+            managed_outputs,
+            truncated,
+        )
+    }
+
+    fn raw_output_with_payload(
+        &self,
+        payload: Option<Value>,
+        attachments: Vec<AttachmentItem>,
+        managed_outputs: Vec<ToolManagedOutput>,
+        truncated: bool,
+    ) -> RawOutput {
+        let mut object = match payload {
+            Some(Value::Object(fields)) => fields,
+            Some(value) => {
+                return RawOutput::from_parts(
+                    Some(value),
+                    "",
+                    attachments,
+                    managed_outputs,
+                    truncated,
+                );
+            }
+            None if self.output_text.is_empty() => serde_json::Map::new(),
+            None => serde_json::Map::from_iter([(
+                "text".into(),
+                Value::String(self.output_text.clone()),
+            )]),
+        };
+        if let Some(report) = self.metadata.get(super::POST_EDIT_VALIDATION)
+            && let Ok(report) = serde_json::from_str(report)
+        {
+            object
+                .entry(super::POST_EDIT_VALIDATION.to_owned())
+                .or_insert(report);
+        }
+        // Typed execution facts and tool-owned metadata are authoritative.
+        let additional = self
+            .public_metadata()
+            .filter(|(key, _)| {
+                !matches!(key.as_str(), super::POST_EDIT_VALIDATION | "metadata")
+                    && !object.contains_key(*key)
+                    && object
+                        .get("read_info")
+                        .and_then(|info| info.get(*key))
+                        .is_none()
+                    && object
+                        .get("metadata")
+                        .and_then(|metadata| metadata.get(*key))
+                        .is_none()
+            })
+            .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+            .collect::<Vec<_>>();
+        if !additional.is_empty()
+            && let Value::Object(metadata) = object
+                .entry("metadata".to_owned())
+                .or_insert_with(|| Value::Object(Default::default()))
+        {
+            metadata.extend(additional);
+        }
+        RawOutput::from_parts(
+            (!object.is_empty()).then_some(Value::Object(object)),
+            "",
+            attachments,
+            managed_outputs,
+            truncated,
         )
     }
 
@@ -148,6 +195,24 @@ impl ToolExecutionView {
     }
 }
 
+fn is_serialized_json(text: &str, value: &Value) -> bool {
+    struct MatchBytes<'a>(&'a [u8]);
+    impl std::io::Write for MatchBytes<'_> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .strip_prefix(bytes)
+                .ok_or(std::io::ErrorKind::InvalidData)?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut matched = MatchBytes(text.as_bytes());
+    serde_json::to_writer(&mut matched, value).is_ok() && matched.0.is_empty()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// Result of a payload-based tool execution.
 pub struct ToolPayloadExecution {
@@ -167,9 +232,7 @@ impl ToolPayloadExecution {
 
     /// Project the executor result into the runtime-neutral summary contract.
     pub fn summary(&self) -> agena_tool::ToolExecutionSummary {
-        let mut summary = self.view.summary();
-        summary.payload = self.output.clone().into_tool_output().to_json_payload();
-        summary
+        self.view.summary_with_payload(self.output.json_payload())
     }
 }
 
@@ -205,9 +268,8 @@ impl From<ToolPayloadExecution> for ToolInvocationExecution {
 impl ToolInvocationExecution {
     /// Project the executor result into the runtime-neutral summary contract.
     pub fn summary(&self) -> agena_tool::ToolExecutionSummary {
-        let mut summary = self.view.summary();
-        summary.payload = self.output.to_json_payload();
-        summary
+        self.view
+            .summary_with_payload(self.output.to_json_payload())
     }
 }
 
@@ -227,5 +289,45 @@ mod tests {
         let empty = ToolOutput::default();
         let plain = view.raw_output(&empty);
         assert_eq!(plain.text_content(), "Human summary");
+    }
+
+    #[test]
+    fn raw_output_preserves_array_and_scalar_payloads() {
+        let mut view = ToolExecutionView::simple("Fetch", "Completed", "fallback text");
+        view.metadata.insert("presentation".into(), "label".into());
+        for payload in [
+            json!([{"id":7}]),
+            json!(false),
+            json!(42),
+            json!("value"),
+            Value::Null,
+        ] {
+            let output = ToolOutput::from_json_payload(Some(&payload)).unwrap();
+            assert_eq!(view.raw_output(&output).payload.as_ref(), Some(&payload));
+            assert_eq!(view.take_raw_output(output).payload, Some(payload));
+        }
+    }
+
+    #[test]
+    fn typed_read_facts_and_serialized_payload_are_reported_once() {
+        let payload = json!({"read_info":{"next_offset":10,"truncated":false},"text":"content"});
+        let output = ToolOutput::from_json_payload(Some(&payload)).unwrap();
+        let mut view = ToolExecutionView::simple("Read", "Completed", payload.to_string());
+        view.metadata.extend([
+            ("next_offset".into(), "10".into()),
+            ("truncated".into(), "false".into()),
+            ("display_hint".into(), "read".into()),
+        ]);
+        let raw = view.raw_output(&output);
+        assert_eq!(
+            raw.payload,
+            Some(json!({
+                "read_info": {"next_offset":10,"truncated":false},
+                "text":"content", "metadata":{"display_hint":"read"}
+            }))
+        );
+        let summary = ToolInvocationExecution::new(output, view).summary();
+        assert_eq!(summary.payload, Some(payload));
+        assert!(summary.output_text.is_empty());
     }
 }

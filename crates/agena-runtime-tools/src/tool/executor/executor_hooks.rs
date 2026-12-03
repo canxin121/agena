@@ -44,21 +44,23 @@ impl ToolExecutor {
                 ))
             })?;
         execution.view.normalize_presentation();
-        let raw_execution = execution.clone();
-        if let Err(error) = self
-            .apply_after_hooks_async(
-                &definition,
-                session_id,
-                call_id,
-                &mut execution,
-                original_payload,
-            )
-            .await
+        if self.dispatch_tool_after
+            && self
+                .plugins
+                .has_subscription(agena_plugin_host::HookSubscription::TOOL_AFTER)
+            && let Err(error) = self
+                .apply_after_hooks_async(
+                    &definition,
+                    session_id,
+                    call_id,
+                    &mut execution,
+                    original_payload,
+                )
+                .await
         {
             // The tool has already returned. A post-hook failure cannot undo
             // its side effects and must not induce an automatic mutation retry.
             tracing::warn!(tool=%model_tool_name,diagnostic=%error,"post-execution hook failed after a tool returned; preserving raw receipt");
-            execution = raw_execution;
             let warning = "Post-execution processing failed after the tool returned. Its side effects may already be committed. Inspect the recorded result; do not repeat the operation automatically.";
             execution
                 .view
@@ -92,24 +94,22 @@ impl ToolExecutor {
             "fs.read" | "agena.fs.read" | "fs.read_many" | "agena.fs.read_many"
         ) {
             let input = serde_json::Value::from(invocation.input.clone());
-            let paths = input
-                .get("paths")
-                .and_then(serde_json::Value::as_array)
-                .map(|paths| {
-                    paths
-                        .iter()
+            let instructions = self
+                .run_permission_preflight(move |executor| {
+                    let folder = input.get("folder").and_then(serde_json::Value::as_str);
+                    let paths = input
+                        .get("paths")
+                        .and_then(serde_json::Value::as_array)
+                        .into_iter()
+                        .flatten()
                         .filter_map(serde_json::Value::as_str)
-                        .map(|path| self.resolve_target_path(path))
-                        .collect::<Vec<_>>()
+                        .chain(input.get("file_path").and_then(serde_json::Value::as_str))
+                        .map(|path| executor.resolve_target_path_in_folder(path, folder))
+                        .collect::<Vec<_>>();
+                    Ok(executor.project_instruction_section(&paths))
                 })
-                .unwrap_or_else(|| {
-                    input
-                        .get("file_path")
-                        .and_then(serde_json::Value::as_str)
-                        .map(|path| vec![self.resolve_target_path(path)])
-                        .unwrap_or_default()
-                });
-            let instructions = self.project_instruction_section(&paths);
+                .await
+                .unwrap_or_default();
             if !instructions.is_empty() {
                 execution
                     .view
@@ -138,10 +138,14 @@ impl ToolExecutor {
         execution: &mut ToolInvocationExecution,
         original_payload: Option<&serde_json::Value>,
     ) -> Result<(), ToolError> {
-        if !self.dispatch_tool_after {
+        if !self.dispatch_tool_after
+            || !self
+                .plugins
+                .has_subscription(agena_plugin_host::HookSubscription::TOOL_AFTER)
+        {
             return Ok(());
         }
-        let summary = execution.summary();
+        let summary = execution.view.summary();
         let after_in = PluginToolAfterInput {
             tool: definition.tool_key().clone(),
             session_id,
@@ -160,12 +164,6 @@ impl ToolExecutor {
             .await
             .map_err(|err| self.plugin_error_or_cancelled(err))?;
 
-        execution.view.apply_neutral_fields(
-            hooked.title,
-            hooked.summary,
-            hooked.output_text,
-            hooked.metadata,
-        );
         if let Some(payload_value) = hooked.payload {
             definition
                 .validate_output(Some(&payload_value))
@@ -181,6 +179,12 @@ impl ToolExecutor {
                     ))
                 })?;
         }
+        execution.view.apply_neutral_fields(
+            hooked.title,
+            hooked.summary,
+            hooked.output_text,
+            hooked.metadata,
+        );
         Ok(())
     }
 
@@ -240,6 +244,28 @@ impl ToolExecutor {
         self.plugins.broadcast_tool_failure(failure_input).await;
     }
 
+    /// Ask the result's owning plugin for its presentation.
+    pub async fn render_plugin_tool_result(
+        &self,
+        invocation: &ToolInvocation,
+        output: &agena_domain::RawOutput,
+    ) -> Result<Option<agena_plugin_host::sdk::ToolRenderOutput>, agena_plugin_host::PluginError>
+    {
+        let Some(registered) = self.invocation_definition(invocation) else {
+            return Ok(None);
+        };
+        let input = agena_plugin_host::sdk::ToolRenderInput {
+            tool_name: invocation.name.clone(),
+            input: serde_json::Value::from(invocation.input.clone()),
+            output: output.clone(),
+        };
+        self.plugins.render_tool(&registered, input).await
+    }
+
+    pub fn has_registered_tool(&self, invocation: &ToolInvocation) -> bool {
+        self.invocation_definition(invocation).is_some()
+    }
+
     /// Render a durable raw result without writing the projection back to the
     /// session. The owning plugin gets first refusal; built-in tool rendering
     /// and the generic system projection fill only the sides it delegates.
@@ -248,27 +274,16 @@ impl ToolExecutor {
         invocation: &ToolInvocation,
         output: &agena_domain::RawOutput,
     ) -> agena_plugin_host::sdk::ToolRenderOutput {
-        let input = agena_plugin_host::sdk::ToolRenderInput {
-            tool_name: invocation.name.clone(),
-            input: serde_json::Value::from(invocation.input.clone()),
-            output: output.clone(),
-        };
-        let registered = self.invocation_definition(invocation);
-        let mut rendered = if let Some(registered) = registered.as_ref() {
-            match self.plugins.render_tool(registered, input).await {
-                Ok(Some(rendered)) => rendered,
-                Ok(None) => Default::default(),
-                Err(error) => {
-                    tracing::warn!(
-                        target: "agena::tool_render",
-                        tool = %invocation.name,
-                        "plugin tool renderer failed; using runtime fallback: {error}"
-                    );
-                    Default::default()
-                }
+        let mut rendered = match self.render_plugin_tool_result(invocation, output).await {
+            Ok(rendered) => rendered.unwrap_or_default(),
+            Err(error) => {
+                tracing::warn!(
+                    target: "agena::tool_render",
+                    tool = %invocation.name,
+                    "plugin tool renderer failed; using runtime fallback: {error}"
+                );
+                Default::default()
             }
-        } else {
-            Default::default()
         };
 
         rendered.model.get_or_insert_with(|| {
@@ -444,7 +459,10 @@ mod output_contract_tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    struct PresentationHook(Arc<AtomicUsize>);
+    struct PresentationHook {
+        calls: Arc<AtomicUsize>,
+        expected_payload: Option<serde_json::Value>,
+    }
 
     #[agena_plugin_host::sdk::async_trait]
     impl agena_plugin_host::sdk::Plugin for PresentationHook {
@@ -460,8 +478,12 @@ mod output_contract_tests {
             input: agena_plugin_host::sdk::ToolAfterInput,
         ) -> agena_plugin_host::sdk::Result<Option<agena_plugin_host::sdk::ToolAfterPatch>>
         {
-            assert!(input.payload.is_none());
-            self.0.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(input.payload, self.expected_payload);
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            if let Some(payload) = input.payload {
+                assert_eq!(input.output_text, payload.to_string());
+                return Ok(None);
+            }
             Ok(Some(agena_plugin_host::sdk::ToolAfterPatch {
                 summary: Some("Presentation updated".into()),
                 ..Default::default()
@@ -496,7 +518,9 @@ mod output_contract_tests {
             None,
             None,
         );
-        executor.definition_catalog = Some(Arc::new(vec![tool]));
+        executor.definition_catalog = Some(Arc::new(
+            crate::tool::tool_registry::FrozenToolCatalog::new(vec![tool]),
+        ));
         (executor, invocation)
     }
 
@@ -602,14 +626,11 @@ mod output_contract_tests {
         );
     }
 
-    #[tokio::test]
-    async fn absent_output_survives_a_hook_that_only_changes_presentation() {
-        let calls = Arc::new(AtomicUsize::new(0));
+    async fn presentation_host(hook: PresentationHook) -> Arc<PluginHost> {
         let hook_key = "test.after".parse().unwrap();
-        let host = PluginHost::new(agena_plugin_host::PluginHostBuildConfig {
+        PluginHost::new(agena_plugin_host::PluginHostBuildConfig {
             static_plugins: vec![agena_plugin_host::StaticPluginRegistration::new(
-                hook_key,
-                PresentationHook(calls.clone()),
+                hook_key, hook,
             )],
             config: agena_plugin_host::PluginsConfig {
                 list: [("test.after".into(), Default::default())].into(),
@@ -623,15 +644,61 @@ mod output_contract_tests {
             previous_plugins: Default::default(),
         })
         .await
-        .unwrap();
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn absent_output_survives_a_hook_that_only_changes_presentation() {
+        let calls = Arc::new(AtomicUsize::new(0));
         let (mut executor, invocation) = executor(json!({"type":"null"}));
-        executor.plugins = host;
+        executor.plugins = presentation_host(PresentationHook {
+            calls: calls.clone(),
+            expected_payload: None,
+        })
+        .await;
         let execution = executor
             .finalize_execution_async(&invocation, 1, &invocation.name, 1, execution(), None)
             .await
             .unwrap();
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert_eq!(execution.view.summary, "Presentation updated");
+        assert!(
+            !execution
+                .view
+                .metadata
+                .contains_key("postprocessing_warning")
+        );
+    }
+
+    #[tokio::test]
+    async fn no_op_after_hook_preserves_text_duplicated_in_the_structured_payload() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let payload = json!({"answer":42});
+        let text = payload.to_string();
+        let (mut executor, invocation) = executor(json!({"type":"object"}));
+        executor.plugins = presentation_host(PresentationHook {
+            calls: calls.clone(),
+            expected_payload: Some(payload.clone()),
+        })
+        .await;
+        let execution = ToolInvocationExecution::new(
+            ToolOutput::from_json_payload(Some(&payload)).unwrap(),
+            crate::tool::ToolExecutionView::simple("Run", "Completed", &text),
+        );
+        let execution = executor
+            .finalize_execution_async(
+                &invocation,
+                1,
+                &invocation.name,
+                1,
+                execution,
+                Some(&payload),
+            )
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(execution.view.output_text, text);
+        assert!(execution.summary().output_text.is_empty());
         assert!(
             !execution
                 .view

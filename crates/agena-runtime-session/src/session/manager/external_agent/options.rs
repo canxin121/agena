@@ -86,16 +86,16 @@ impl SessionManager {
             let session_context = if preview {
                 None
             } else {
-                let mut session_context = super::lifecycle::session_context(
-                    agent.clone(),
-                    session,
-                    &executor,
-                    &state,
-                    &context,
-                    additional_directories,
-                    None,
-                )
-                .await;
+                let mut session_context = self
+                    .external_agent_session_context(
+                        &agent,
+                        session,
+                        &executor,
+                        &state,
+                        &context,
+                        additional_directories,
+                    )
+                    .await;
                 session_context.overridden_option_kinds = selection.keys().cloned().collect();
                 Some(session_context)
             };
@@ -201,16 +201,16 @@ impl SessionManager {
                 if preview {
                     return Ok((Vec::new(), Vec::new(), None));
                 }
-                let mut session_context = super::lifecycle::session_context(
-                    agent.clone(),
-                    session,
-                    &executor,
-                    &state,
-                    &context,
-                    additional_directories,
-                    None,
-                )
-                .await;
+                let mut session_context = self
+                    .external_agent_session_context(
+                        &agent,
+                        session,
+                        &executor,
+                        &state,
+                        &context,
+                        additional_directories,
+                    )
+                    .await;
                 session_context.overridden_option_kinds = selection.keys().cloned().collect();
                 let mut opened = client
                     .start_with_context(

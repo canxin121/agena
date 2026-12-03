@@ -64,6 +64,7 @@ pub struct TerminalRead {
     pub next_event_offset: u32,
     pub has_more: bool,
     pub dropped_bytes: u64,
+    pub output_gap_since_seq: Option<u64>,
     pub screen: TerminalScreen,
 }
 
@@ -76,6 +77,8 @@ pub struct TerminalWaitSnapshot {
     pub idle_ms: u64,
     pub omitted_events: usize,
     pub total_unread_events: usize,
+    pub recovery_since_seq: Option<u64>,
+    pub recovery_event_offset: u32,
 }
 
 pub struct TerminalWaitHandle {
@@ -283,6 +286,9 @@ impl TerminalRegistry {
                 }
             }
             if let Some(output) = &params.output {
+                if self.runtime.is_none() {
+                    return Err(MonitorError::RuntimeMissing);
+                }
                 output
                     .register_external_launch()
                     .map_err(|error| invalid(error.to_string()))?;
@@ -294,6 +300,9 @@ impl TerminalRegistry {
                 self.listener.clone(),
                 execution_policy,
             ));
+            if let Some(runtime) = &self.runtime {
+                state.start_archive(runtime);
+            }
             sessions.insert(id, Arc::clone(&state));
         }
         let worker_state = Arc::clone(&state);
@@ -486,13 +495,12 @@ impl TerminalRegistry {
                 "terminal execution settings or permissions changed; stop this terminal and open a new one before sending input",
             ));
         }
-        // Validate the output cursor before delivering any input. A malformed
-        // read request must never report failure after executing a command.
         state.validate_options_cursor(&options)?;
-        if !chars.is_empty() {
-            state.control_cancellable(Control::Write(chars.as_bytes().to_vec()), cancel)?;
+        if chars.is_empty() {
+            return state.read_selected_locked(options, include_screen, cancel, selection);
         }
-        state.read_selected_locked(options, include_screen, cancel, selection)
+        state.control_cancellable(Control::Write(chars.as_bytes().to_vec()), cancel)?;
+        state.read_after_write(options, include_screen, cancel, selection)
     }
 
     pub fn wait_handle(
@@ -632,6 +640,238 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod execution_policy_tests {
     use super::*;
+
+    #[test]
+    fn evicted_output_cursor_does_not_discard_the_write_acknowledgement() {
+        let registry = TerminalRegistry::default();
+        let workspace = tempfile::tempdir().unwrap();
+        let owner = TerminalOwner {
+            workspace: workspace.path().to_owned(),
+            session_id: Some(1),
+        };
+        let params = TerminalStartParams {
+            output: None,
+            process_id: None,
+            owner: owner.clone(),
+            command: vec!["fixture".into()],
+            display_command: "fixture".into(),
+            description: String::new(),
+            workdir: owner.workspace.clone(),
+            env: HashMap::new(),
+            rows: 24,
+            cols: 80,
+            timeout_ms: None,
+        };
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let state = Arc::new(State::new(
+            "terminal".into(),
+            &params,
+            sender,
+            None,
+            Some("policy".into()),
+        ));
+        lock(&registry.sessions).insert(state.id.clone(), Arc::clone(&state));
+        state.append(b"first");
+        let writer = std::thread::spawn(move || {
+            let request = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert!(matches!(request.control, Control::Write(ref chars) if chars == b"input"));
+            // Evict the partial event after validation but before acknowledging the write.
+            for _ in 0..MAX_BUFFER_EVENTS {
+                state.append(b"next");
+            }
+            request.reply.send(Ok(())).unwrap();
+        });
+        let result = registry
+            .write_with_output(
+                "terminal",
+                &owner,
+                "input",
+                crate::ProcessReadOptions {
+                    since_seq: Some(0),
+                    event_offset: 1,
+                    ..Default::default()
+                },
+                false,
+                &CancellationToken::new(),
+                "policy",
+            )
+            .unwrap();
+        writer.join().unwrap();
+        assert_eq!(result.output_gap_since_seq, Some(1));
+        assert!(result.output.starts_with("next"));
+        assert!(result.last_seq > 1);
+    }
+
+    #[tokio::test]
+    async fn terminal_completion_is_retained_without_waiters() {
+        let workspace = tempfile::tempdir().unwrap();
+        let owner = TerminalOwner {
+            workspace: workspace.path().to_owned(),
+            session_id: None,
+        };
+        let params = TerminalStartParams {
+            output: None,
+            process_id: None,
+            owner,
+            command: Vec::new(),
+            display_command: String::new(),
+            description: String::new(),
+            workdir: workspace.path().to_owned(),
+            env: HashMap::new(),
+            rows: 24,
+            cols: 80,
+            timeout_ms: None,
+        };
+        let (sender, _) = mpsc::sync_channel(1);
+        let state = State::new("terminal".into(), &params, sender, None, None);
+        state.finish(ProcessStatus::Exited, Some(0), "process_exit");
+        let mut completed = state.subscribe_finished();
+        tokio::time::timeout(Duration::from_millis(100), completed.wait_for(|done| *done))
+            .await
+            .expect("late subscriber wakes immediately")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn evicted_terminal_archives_queued_logs_final_screen_and_completion() {
+        use agena_domain::{ComposerDocument, ComposerNode, ContentKind};
+        use agena_storage::kernel::{
+            BackgroundActivityKind, BackgroundActivityOutcome, EventPayload, RequestId, ToolStart,
+        };
+
+        let fixture = tempfile::tempdir().unwrap();
+        let database = agena_storage_sqlite::open_kernel_runtime("sqlite::memory:")
+            .await
+            .unwrap();
+        let session = database
+            .ports
+            .sessions
+            .create_global(
+                RequestId::new(),
+                "Terminal archive".into(),
+                Default::default(),
+            )
+            .await
+            .unwrap()
+            .value
+            .id;
+        let execution = database
+            .ports
+            .sessions
+            .send(
+                RequestId::new(),
+                session,
+                ComposerDocument(vec![ComposerNode::Text {
+                    text: "Open terminal".into(),
+                }]),
+            )
+            .await
+            .unwrap()
+            .value
+            .id;
+        let attempt = database
+            .ports
+            .executor
+            .claim_next(RequestId::new(), session, execution)
+            .await
+            .unwrap()
+            .value;
+        let round = attempt
+            .begin_current_round(RequestId::new())
+            .await
+            .unwrap()
+            .value;
+        let tool = round
+            .begin_tool(
+                RequestId::new(),
+                ToolStart {
+                    call_id: "terminal-archive".into(),
+                    name: "shell.open".into(),
+                    input: serde_json::json!({}),
+                },
+            )
+            .await
+            .unwrap()
+            .value;
+        round.finish(RequestId::new(), None, true).await.unwrap();
+        let output = crate::tool::ToolOutputStreams::begin_activity(
+            &tool,
+            BackgroundActivityKind::Terminal,
+            "Archive test".into(),
+            ContentKind::Terminal,
+        )
+        .await
+        .unwrap();
+        output.register_external_launch().unwrap();
+        let params = TerminalStartParams {
+            output: Some(output),
+            process_id: None,
+            owner: TerminalOwner {
+                workspace: fixture.path().to_owned(),
+                session_id: Some(session.get()),
+            },
+            command: Vec::new(),
+            display_command: String::new(),
+            description: String::new(),
+            workdir: fixture.path().to_owned(),
+            env: HashMap::new(),
+            rows: 24,
+            cols: 80,
+            timeout_ms: None,
+        };
+        let (sender, _) = mpsc::sync_channel(1);
+        let state = Arc::new(State::new("evicted".into(), &params, sender, None, None));
+        state.start_archive(&tokio::runtime::Handle::current());
+        state.append(b"final screen and log");
+        state.finish(ProcessStatus::Exited, Some(0), "process_exit");
+        // A completed terminal can be evicted before its archive task is polled.
+        drop(state);
+
+        let reader = &database.ports.reader;
+        let detail = reader.tool(session, tool.id()).await.unwrap();
+        let activity_id = detail.activities[0];
+        let activity = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let activity = reader.activity(session, activity_id).await.unwrap();
+                if activity.outcome.is_some() {
+                    break activity;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            matches!(&activity.outcome, Some(BackgroundActivityOutcome::Succeeded { value })
+            if value["completion_reason"] == "process_exit" && value["exit_code"] == 0)
+        );
+        let log = detail
+            .outputs
+            .iter()
+            .find(|source| source.kind == ContentKind::Log)
+            .unwrap();
+        let log = reader.event_page(session, log.id, None, 8).await.unwrap();
+        assert!(log.records.iter().any(
+            |event| matches!(&event.payload, EventPayload::Log { text, .. }
+            if text == "final screen and log")
+        ));
+        let screen = detail
+            .outputs
+            .iter()
+            .find(|source| source.kind == ContentKind::Terminal)
+            .unwrap();
+        let screen = reader.event_snapshot(session, screen.id).await.unwrap();
+        assert!(
+            screen
+                .terminal
+                .as_ref()
+                .unwrap()
+                .cells
+                .iter()
+                .any(|cell| cell.text.contains("final screen and log"))
+        );
+        database.ports.clone().shutdown().await.unwrap();
+    }
 
     #[test]
     fn changed_policy_rejects_terminal_input_before_sending_and_preserves_cleanup_ownership() {

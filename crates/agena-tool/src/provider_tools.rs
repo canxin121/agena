@@ -1,6 +1,8 @@
 //! Model-visible vendor capabilities are hosted services, not a second local
 //! executor. Only the current public cloud-tool identities are represented.
 
+use serde_json::{Map, Value};
+
 /// Public names make execution location explicit. API operation names stay
 /// separate so renaming an Agena tool never renames a vendor protocol field.
 #[derive(Debug, Clone, Copy)]
@@ -616,4 +618,57 @@ pub fn cloud_operation(provider: &str, operation: &str) -> Option<&'static Cloud
 /// Normalize any current registered identity spelling to the compact public name.
 pub fn canonical_cloud_identity(name: &str) -> &str {
     cloud_tool(name).map(|tool| tool.name).unwrap_or(name)
+}
+
+/// The resource API stores the vendor result inside a shared receipt. Some
+/// receipts also wrap the HTTP response in a second `response` field.
+pub fn vendor_response(receipt: &Map<String, Value>) -> Option<&Value> {
+    let response = receipt.get("response")?;
+    response
+        .get("response")
+        .or(Some(response))
+        .filter(|value| !value.is_null())
+}
+
+pub fn receipt_error(receipt: &Map<String, Value>) -> Option<&Value> {
+    let response = receipt.get("response");
+    [
+        Some(receipt),
+        response.and_then(Value::as_object),
+        vendor_response(receipt).and_then(Value::as_object),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|object| {
+        ["error", "errors"].iter().find_map(|key| {
+            object
+                .get(*key)
+                .filter(|error| super::has_error_value(error))
+        })
+    })
+}
+
+pub fn receipt_failure(receipt: &Map<String, Value>) -> Option<&'static str> {
+    if let Some(status) = receipt
+        .get("provider_status")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            vendor_response(receipt)
+                .and_then(|response| response.get("status").and_then(Value::as_str))
+        })
+    {
+        match status.trim().to_ascii_lowercase().as_str() {
+            "failed" | "error" | "expired" | "errored" => return Some("failed"),
+            "cancelled" | "canceled" => return Some("cancelled"),
+            "timed_out" | "timeout" => return Some("timed out"),
+            _ => {}
+        }
+    }
+    if let Some(failure) = vendor_response(receipt)
+        .and_then(Value::as_object)
+        .and_then(super::terminal_failure)
+    {
+        return Some(failure);
+    }
+    receipt_error(receipt).map(|_| "failed")
 }

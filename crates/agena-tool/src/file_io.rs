@@ -23,7 +23,11 @@ pub fn open_regular_file(path: &Path) -> io::Result<File> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NONBLOCK);
     }
-    let file = options.open(path)?;
+    verify_regular_handle(options.open(path)?)
+}
+
+/// Confirm the type after opening, including for capability-relative readers.
+pub fn verify_regular_handle(file: File) -> io::Result<File> {
     if !file.metadata()?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

@@ -403,6 +403,7 @@ pub(super) fn display(v: &Value) -> String {
     match v {
         Value::Null => "—".into(),
         Value::String(s) => s.clone(),
+        Value::Number(n) if n.is_i64() || n.is_u64() => n.to_string(),
         Value::Number(n) => n
             .as_f64()
             .map(|v| v.to_string())

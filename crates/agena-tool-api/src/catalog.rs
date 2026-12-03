@@ -34,10 +34,11 @@ pub struct ToolApiCatalog {
 
 impl ToolApiCatalog {
     pub fn resolve_tool(&self, name: &str) -> Option<&CatalogTool> {
-        let mut candidates = self
-            .tools
-            .iter()
-            .filter(|tool| tool.name == name || tool.canonical_name == name);
+        let mut canonical = self.tools.iter().filter(|tool| tool.canonical_name == name);
+        if let Some(tool) = canonical.next() {
+            return canonical.next().is_none().then_some(tool);
+        }
+        let mut candidates = self.tools.iter().filter(|tool| tool.name == name);
         let tool = candidates.next()?;
         candidates.next().is_none().then_some(tool)
     }

@@ -670,22 +670,25 @@ fn render_external_agent_tool_presentation(
     let title = append_status_suffix(base_title, content.state);
 
     if let Some(range) = &line_range {
-        let mut updated_location = false;
-        for block in &mut output_blocks {
-            if let ViewBlock::Table { id, rows, .. } = block
-                && id.as_deref() == Some("acp-locations")
-                && rows.len() == 1
-                && rows[0].get(1).is_some_and(serde_json::Value::is_null)
-            {
-                rows[0][1] = serde_json::Value::String(range.clone());
-                updated_location = true;
+        let locations = output_blocks
+            .iter_mut()
+            .find(|block| block.block_id() == Some("acp-locations"));
+        if let Some(ViewBlock::Table { columns, rows, .. }) = locations {
+            if let [row] = rows.as_mut_slice() {
+                match row.as_mut_slice() {
+                    [_, line] if line.is_null() => {
+                        *line = serde_json::Value::String(range.clone());
+                    }
+                    [_] if columns == &["Path"] => {
+                        // The result renderer removes an empty Line column.
+                        columns.push("Line".into());
+                        row.push(serde_json::Value::String(range.clone()));
+                    }
+                    _ => {}
+                }
             }
-        }
-        if !updated_location
+        } else if locations.is_none()
             && let Some(path) = raw_path
-            && !output_blocks
-                .iter()
-                .any(|block| block.block_id() == Some("acp-locations"))
         {
             output_blocks.push(ViewBlock::Table {
                 id: Some("acp-locations".into()),

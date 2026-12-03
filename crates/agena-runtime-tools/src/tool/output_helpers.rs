@@ -11,7 +11,7 @@ pub(super) fn canonicalize_path_for_execution(path: &Path) -> PathBuf {
 }
 
 pub fn model_output_exceeds_boundary(value: &str, max_lines: usize, max_bytes: usize) -> bool {
-    line_count(value) > max_lines || value.len() > max_bytes
+    value.len() > max_bytes || line_count(value) > max_lines
 }
 
 pub fn line_count(value: &str) -> usize {
@@ -31,32 +31,31 @@ pub fn bounded_model_output_preview(
     let content_bytes = max_bytes.saturating_sub(marker_overhead);
     let content_lines = max_lines.saturating_sub(3);
     if content_bytes == 0 || content_lines == 0 {
-        return truncate_to_utf8_bytes(marker, max_bytes);
+        return agena_domain::text::truncate_utf8_prefix(marker, max_bytes)
+            .text
+            .to_owned();
     }
 
-    let lines = value.lines().collect::<Vec<_>>();
-    if lines.is_empty() {
+    let mut lines = value.lines();
+    let head = lines
+        .by_ref()
+        .take(content_lines.div_ceil(2))
+        .collect::<Vec<_>>();
+    if head.is_empty() {
         return marker.to_string();
     }
-    let head_line_count = content_lines.div_ceil(2).min(lines.len());
-    let tail_line_count = content_lines
-        .saturating_sub(head_line_count)
-        .min(lines.len().saturating_sub(head_line_count));
-    let head = lines[..head_line_count].join("\n");
-    let tail = if tail_line_count == 0 {
-        String::new()
-    } else {
-        lines[lines.len().saturating_sub(tail_line_count)..].join("\n")
-    };
-
-    let head_budget = if tail.is_empty() {
+    let tail = lines
+        .rev()
+        .take(content_lines - head.len())
+        .collect::<Vec<_>>();
+    let head_budget = if tail.is_empty() || tail == [""] {
         content_bytes
     } else {
         content_bytes.div_ceil(2)
     };
     let tail_budget = content_bytes.saturating_sub(head_budget);
-    let head = truncate_to_utf8_bytes(head.as_str(), head_budget);
-    let tail = truncate_tail_to_utf8_bytes(tail.as_str(), tail_budget);
+    let head = join_preview_lines(head, head_budget, false);
+    let tail = join_preview_lines(tail, tail_budget, true);
     if head.trim().is_empty() && tail.trim().is_empty() {
         return marker.to_string();
     }
@@ -66,16 +65,33 @@ pub fn bounded_model_output_preview(
     format!("{head}{separator}{marker}{separator}{tail}")
 }
 
-pub(super) fn truncate_to_utf8_bytes(value: &str, max_bytes: usize) -> String {
-    agena_domain::text::truncate_utf8_prefix(value, max_bytes)
-        .text
-        .to_owned()
-}
-
-pub(super) fn truncate_tail_to_utf8_bytes(value: &str, max_bytes: usize) -> String {
-    agena_domain::text::truncate_utf8_suffix(value, max_bytes)
-        .text
-        .to_owned()
+fn join_preview_lines(mut lines: Vec<&str>, mut remaining: usize, reverse: bool) -> String {
+    use agena_domain::text::{truncate_utf8_prefix, truncate_utf8_suffix};
+    let mut used = 0;
+    for line in &mut lines {
+        if used > 0 {
+            let Some(available) = remaining.checked_sub(1) else {
+                break;
+            };
+            remaining = available;
+        }
+        let slice = if reverse {
+            truncate_utf8_suffix(line, remaining)
+        } else {
+            truncate_utf8_prefix(line, remaining)
+        };
+        *line = slice.text;
+        used += 1;
+        if slice.truncated {
+            break;
+        }
+        remaining -= slice.retained_bytes;
+    }
+    lines.truncate(used);
+    if reverse {
+        lines.reverse();
+    }
+    lines.join("\n")
 }
 
 pub(super) fn access_kind_name(access: AccessKind) -> &'static str {
@@ -151,8 +167,21 @@ pub(super) fn invocation_effective_tags(
 pub(super) fn apply_patch_execution_from_tool_output(
     output: &ToolOutput,
 ) -> Option<ApplyPatchExecution> {
-    let payload = output.to_json_payload()?;
-    ApplyPatchExecution::from_tool_payload(&payload)
+    let fields = &output.payload;
+    let operation_id = fields.get("operation_id")?.as_text()?;
+    let mut payload = serde_json::json!({"operation_id": operation_id});
+    for key in ["changes", "progress"] {
+        if let Some(value) = fields.get(key) {
+            payload[key] = value.into();
+        }
+    }
+    let mut execution = ApplyPatchExecution::from_tool_payload(&payload)?;
+    execution.diff = fields
+        .get("diff")
+        .and_then(|diff| diff.as_text())
+        .unwrap_or_default()
+        .to_owned();
+    Some(execution)
 }
 
 pub(super) fn invocation_input_json(invocation: &ToolInvocation) -> Result<String, ToolError> {

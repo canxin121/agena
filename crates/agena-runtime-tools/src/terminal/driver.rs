@@ -27,7 +27,6 @@ pub(super) fn run(
         }
     };
     state.mark_spawned();
-    state.publish_screen(true);
     let deadline = params
         .timeout_ms
         .and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms)));
@@ -62,7 +61,28 @@ pub(super) fn run(
             );
             return;
         }
-        if let Err(error) = drain(state, &mut process) {
+        let mut control = None;
+        let stopping = || {
+            launch_cancel.is_cancelled()
+                || state.stopping.load(Ordering::Acquire) != 0
+                || deadline.is_some_and(|deadline| Instant::now() >= deadline)
+        };
+        if let Err(error) = drain_until(state, &mut process, || {
+            if stopping() {
+                return true;
+            }
+            match controls.try_recv() {
+                Ok(request) => {
+                    control = Some(Ok(request));
+                    true
+                }
+                Err(mpsc::TryRecvError::Empty) => false,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    control = Some(Err(mpsc::RecvTimeoutError::Disconnected));
+                    true
+                }
+            }
+        }) {
             state.append(format!("Terminal output failed: {error}\r\n").as_bytes());
             cleanup(
                 state,
@@ -73,7 +93,9 @@ pub(super) fn run(
             );
             return;
         }
-        state.publish_screen(false);
+        if stopping() {
+            continue;
+        }
         let replies = match state.take_protocol_replies() {
             Ok(replies) => replies,
             Err(error) => {
@@ -149,7 +171,7 @@ pub(super) fn run(
             }
             Ok(None) => {}
         }
-        match controls.recv_timeout(Duration::from_millis(10)) {
+        match control.unwrap_or_else(|| controls.recv_timeout(Duration::from_millis(10))) {
             Ok(request) => {
                 let result = if request.cancel.is_cancelled() || Instant::now() >= request.deadline
                 {
@@ -185,9 +207,20 @@ pub(super) fn run(
 }
 
 fn drain(state: &State, process: &mut PtyProcess) -> io::Result<bool> {
+    drain_until(state, process, || false)
+}
+
+fn drain_until(
+    state: &State,
+    process: &mut PtyProcess,
+    mut should_stop: impl FnMut() -> bool,
+) -> io::Result<bool> {
     let mut bytes = [0; 4096];
     // A noisy process cannot starve input, cancellation or the exit check.
-    for _ in 0..64 {
+    for _ in 0..16 {
+        if should_stop() {
+            return Ok(false);
+        }
         match process.read(&mut bytes) {
             Ok(0) => return Ok(true),
             Ok(n) => state.append(&bytes[..n]),
@@ -222,7 +255,11 @@ fn write(
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(n) => offset += n,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    drain(state, process)?;
+                    drain_until(state, process, || {
+                        cancel.is_cancelled()
+                            || state.stopping.load(Ordering::Acquire) != 0
+                            || Instant::now() >= deadline
+                    })?;
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,

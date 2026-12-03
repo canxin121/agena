@@ -33,7 +33,7 @@ const WORKER_ARGUMENT: &str = "--agena-tool-worker";
 const MAX_TRANSFER: usize = 96 * 1024 * 1024;
 const MAX_FILE: usize = 16 * 1024 * 1024;
 const MAX_TRANSACTION: usize = 64 * 1024 * 1024;
-static WORKERS: agena_async::BlockingPool = agena_async::BlockingPool::new(8);
+static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
 pub type BundledWorker = fn(&str, Value, &Path) -> agena_plugin_sdk::Result<ToolInvokeOutput>;
 
@@ -58,19 +58,114 @@ enum Response {
         denial: agena_domain::PolicyDeniedResult,
     },
     Error {
-        message: String,
+        failure: WorkerFailure,
     },
 }
 
-#[derive(Clone)]
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "code", rename_all = "snake_case")]
+enum WorkerFailure {
+    Cancelled,
+    InvalidInput {
+        message: String,
+        fields: Vec<agena_failure::FieldIssue>,
+    },
+    InvalidPatch {
+        message: String,
+    },
+    Io {
+        kind: WorkerIoKind,
+        message: String,
+    },
+    Tool {
+        public: Box<agena_failure::Failure>,
+        diagnostic: String,
+    },
+}
+
+macro_rules! worker_io_kinds {
+    ($($kind:ident),+ $(,)?) => {
+        #[derive(Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum WorkerIoKind { $($kind,)+ Other }
+
+        impl From<std::io::ErrorKind> for WorkerIoKind {
+            fn from(kind: std::io::ErrorKind) -> Self {
+                match kind {
+                    $(std::io::ErrorKind::$kind => Self::$kind,)+
+                    _ => Self::Other,
+                }
+            }
+        }
+
+        impl From<WorkerIoKind> for std::io::ErrorKind {
+            fn from(kind: WorkerIoKind) -> Self {
+                match kind {
+                    $(WorkerIoKind::$kind => Self::$kind,)+
+                    WorkerIoKind::Other => Self::Other,
+                }
+            }
+        }
+    };
+}
+
+worker_io_kinds!(
+    NotFound,
+    PermissionDenied,
+    AlreadyExists,
+    InvalidInput,
+    InvalidData,
+    TimedOut,
+    WouldBlock,
+    Interrupted,
+    UnexpectedEof,
+    NotADirectory,
+    IsADirectory,
+    DirectoryNotEmpty,
+    ReadOnlyFilesystem,
+    StorageFull,
+    WriteZero,
+    BrokenPipe,
+    Unsupported,
+);
+
+impl WorkerFailure {
+    fn into_tool_error(self) -> ToolError {
+        match self {
+            Self::Cancelled => ToolError::Cancelled,
+            Self::InvalidInput { message, fields } => {
+                ToolError::invalid_input_with_fields(message, fields)
+            }
+            Self::InvalidPatch { message } => ToolError::invalid_patch(message),
+            Self::Io { kind, message } => ToolError::Io(std::io::Error::new(kind.into(), message)),
+            Self::Tool { public, diagnostic } => {
+                ToolError::trusted_worker_failure(*public, diagnostic)
+            }
+        }
+    }
+}
+
 pub(crate) struct Plan {
-    operation: String,
+    pub(crate) operation: String,
     input: Value,
     workspace_root: PathBuf,
     pub(crate) reads: Vec<PathBuf>,
     pub(crate) writes: Vec<PathBuf>,
-    labels: Vec<(String, PathBuf)>,
+    pub(crate) labels: BTreeMap<String, PathBuf>,
+    pub(crate) capabilities: BTreeMap<PathBuf, FileCapability>,
+    capability_error: Option<std::io::Error>,
+    pub(crate) patch: Option<Vec<crate::tool::apply_patch::PatchOp>>,
     moves: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Plan {
+    pub(crate) fn authorize(&mut self, executor: &ToolExecutor) -> Result<(), ToolError> {
+        executor.authorize_sandbox_paths(&self.reads, &self.writes)?;
+        if let Some(error) = self.capability_error.take() {
+            return Err(error.into());
+        }
+        Ok(())
+    }
 }
 
 fn required_string<'a>(input: &'a Value, name: &str) -> Result<&'a str, ToolError> {
@@ -81,16 +176,13 @@ fn required_string<'a>(input: &'a Value, name: &str) -> Result<&'a str, ToolErro
         .ok_or_else(|| ToolError::invalid_input(format!("sandbox tool requires {name}")))
 }
 
-pub(crate) fn plan(
-    executor: &ToolExecutor,
-    resolution: &RegisteredTool,
-    invocation: &ToolInvocation,
-) -> Result<Option<Plan>, ToolError> {
+pub(crate) fn file_operation(resolution: &RegisteredTool) -> Option<&'static str> {
     if resolution.namespace() != "agena" {
-        return Ok(None);
+        return None;
     }
-    let operation = match (resolution.plugin_name(), resolution.tool_name()) {
+    Some(match (resolution.plugin_name(), resolution.tool_name()) {
         ("fs", "read") => "read",
+        ("fs", "read_media") => "read_media",
         ("fs", "glob") => "glob",
         ("fs", "grep") => "grep",
         ("fs", "apply_patch") => "apply_patch",
@@ -98,7 +190,17 @@ pub(crate) fn plan(
         ("fs", "replace") => "fs.replace",
         ("fs", "read_many") => "fs.read_many",
         ("fs", "stat") => "fs.stat",
-        _ => return Ok(None),
+        _ => return None,
+    })
+}
+
+pub(crate) fn plan(
+    executor: &ToolExecutor,
+    resolution: &RegisteredTool,
+    invocation: &ToolInvocation,
+) -> Result<Option<Plan>, ToolError> {
+    let Some(operation) = file_operation(resolution) else {
+        return Ok(None);
     };
     let mut input = Value::from(invocation.input.clone());
     let folder = input
@@ -125,24 +227,37 @@ pub(crate) fn plan(
         }
         Ok(path)
     };
-    let mut labels = Vec::new();
+    let mut labels = BTreeMap::new();
     let mut reads = Vec::new();
     let mut writes = Vec::new();
     let mut moves = Vec::new();
+    let mut patch = None;
     match operation {
         "apply_patch" => {
-            for (source, target) in
-                crate::tool::apply_patch::planned_moves(required_string(&input, "patch")?)?
-            {
-                moves.push((resolve(&source)?, resolve(&target)?));
+            let operations =
+                crate::tool::apply_patch::parse_patch(required_string(&input, "patch")?)?;
+            if operations.is_empty() {
+                return Err(ToolError::invalid_patch("no operations in patch"));
             }
-            for label in crate::tool::apply_patch::planned_paths(required_string(&input, "patch")?)?
-            {
-                let path = resolve(&label)?;
-                reads.push(path.clone());
-                writes.push(path.clone());
-                labels.push((label, path));
+            for op in &operations {
+                executor.ensure_not_cancelled()?;
+                let (source, target) = op.paths();
+                let mut bind = |label: &str| -> Result<PathBuf, ToolError> {
+                    if let Some(path) = labels.get(label) {
+                        return Ok(PathBuf::clone(path));
+                    }
+                    let path = resolve(label)?;
+                    reads.push(path.clone());
+                    writes.push(path.clone());
+                    labels.insert(label.to_owned(), path.clone());
+                    Ok(path)
+                };
+                let source = bind(source)?;
+                if let Some(target) = target {
+                    moves.push((source, bind(target)?));
+                }
             }
+            patch = Some(operations);
         }
         "fs.read_many" => {
             let paths = input
@@ -156,7 +271,7 @@ pub(crate) fn plan(
                     .ok_or_else(|| ToolError::invalid_input("paths must contain strings"))?;
                 let path = resolve(label)?;
                 reads.push(path.clone());
-                labels.push((label.to_owned(), path.clone()));
+                labels.insert(label.to_owned(), path.clone());
                 absolute.push(Value::String(path.to_string_lossy().into_owned()));
             }
             input["paths"] = Value::Array(absolute);
@@ -189,13 +304,49 @@ pub(crate) fn plan(
             if matches!(operation, "fs.write" | "fs.replace") {
                 writes.push(path.clone());
             }
-            labels.push((label, path));
+            labels.insert(label, path);
         }
     }
     reads.sort();
     reads.dedup();
     writes.sort();
     writes.dedup();
+    if writes.iter().any(|path| path.file_name().is_none()) {
+        let reason = "mutation target must have a file name";
+        return Err(if operation == "apply_patch" {
+            ToolError::invalid_patch(reason)
+        } else {
+            ToolError::invalid_input(reason)
+        });
+    }
+    // Bind existing ancestors before approval so renaming a workspace or
+    // replacing a parent with a symlink cannot retarget the approved effect.
+    let create_parents = operation == "apply_patch"
+        || (operation == "fs.write"
+            && input
+                .get("create_parents")
+                .and_then(Value::as_bool)
+                .unwrap_or(false));
+    let pinned = if matches!(operation, "read" | "read_media") {
+        &reads
+    } else {
+        &writes
+    };
+    let mut capabilities = BTreeMap::new();
+    let mut capability_error = None;
+    for path in pinned.iter().filter(|path| path.file_name().is_some()) {
+        match FileCapability::open(path, create_parents) {
+            Ok(capability) => {
+                capabilities.insert(path.clone(), capability);
+            }
+            Err(error) => {
+                // The open still pins existing ancestors before approval,
+                // but its error may reveal the denied path's structure.
+                capability_error = Some(error);
+                break;
+            }
+        }
+    }
     Ok(Some(Plan {
         operation: operation.into(),
         input,
@@ -203,6 +354,9 @@ pub(crate) fn plan(
         reads,
         writes,
         labels,
+        capabilities,
+        capability_error,
+        patch,
         moves,
     }))
 }
@@ -211,88 +365,112 @@ pub(crate) async fn execute(
     executor: &ToolExecutor,
     plan: Plan,
 ) -> Result<ToolInvocationExecution, ToolError> {
-    executor.ensure_not_cancelled()?;
-    let executor = executor.clone();
+    let cancel = executor.cancellation_token().map_or_else(
+        tokio_util::sync::CancellationToken::new,
+        tokio_util::sync::CancellationToken::child_token,
+    );
+    let _cancel_on_drop = cancel.clone().drop_guard();
+    let worker_executor = executor.clone().with_cancellation_token(Some(cancel));
     let runtime = tokio::runtime::Handle::current();
-    WORKERS
-        .run(move || {
-            let targets = plan.writes.clone();
-            if targets.is_empty() {
-                execute_locked(&executor, plan, &runtime)
-            } else {
-                crate::with_file_mutation_locks(&targets, || {
-                    execute_locked(&executor, plan, &runtime)
-                })?
-            }
-        })
+    run_blocking(executor, move || {
+        execute_staged(&worker_executor, plan, &runtime)
+    })
+    .await
+}
+
+async fn run_blocking<T: Send + 'static>(
+    executor: &ToolExecutor,
+    operation: impl FnOnce() -> Result<T, ToolError> + Send + 'static,
+) -> Result<T, ToolError> {
+    executor.ensure_not_cancelled()?;
+    let admission = WORKERS.acquire();
+    let permit = match executor.cancellation_token() {
+        Some(cancel) => tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(ToolError::Cancelled),
+            permit = admission => permit,
+        },
+        None => admission.await,
+    }
+    .map_err(|error| ToolError::plugin(format!("sandbox tool worker admission failed: {error}")))?;
+    let worker = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        operation()
+    });
+    let _abort = agena_async::AbortOnDrop::new(&worker);
+    worker
         .await
         .map_err(|error| ToolError::plugin(format!("sandbox tool worker failed: {error}")))?
 }
 
 pub(crate) async fn read_media(
     executor: &ToolExecutor,
-    target: &Path,
+    mut plan: Plan,
     expected_sha256: Option<&str>,
 ) -> Result<crate::media_input::PreparedMedia, ToolError> {
     executor.ensure_not_cancelled()?;
-    let executor = executor.clone();
-    let target = target.to_path_buf();
+    let worker = executor.clone();
     let expected_sha256 = expected_sha256.map(str::to_owned);
     let runtime = tokio::runtime::Handle::current();
-    WORKERS
-        .run(move || {
-            executor.authorize_sandbox_paths(std::slice::from_ref(&target), &[])?;
-            if !executor.sandbox_enabled() {
-                return crate::media_input::read_local(
-                    Path::new(""),
-                    &target.to_string_lossy(),
-                    expected_sha256.as_deref(),
-                )
-                .map_err(ToolError::invalid_input);
-            }
-            let mut policy = crate::shell_sandbox::policy_for_paths(
-                &executor,
-                std::slice::from_ref(&target),
-                &[],
-                &[],
-            )?;
-            let authorized_reads = policy.readonly_paths.clone();
-            let authorized_writes = policy.readwrite_paths.clone();
-            let scratch = tempfile::Builder::new()
-                .prefix("agena-media-worker-")
-                .tempdir()?;
-            let scratch_path = fs::canonicalize(scratch.path())?;
-            policy.readwrite_paths.push(scratch_path.clone());
-            policy.private_paths.push(scratch_path.clone());
-            let request = Request {
-                operation: "media_read".into(),
-                input: serde_json::json!({"path": target, "expected_sha256": expected_sha256}),
-                workspace_root: executor.workspace_root().to_path_buf(),
-                snapshot: executor.sandbox_permission_snapshot(),
-                read_paths: authorized_reads,
-                write_paths: authorized_writes,
+    run_blocking(executor, move || {
+        let executor = worker;
+        plan.authorize(&executor)?;
+        let target = plan.reads.pop().expect("read_media has one bound source");
+        if !executor.sandbox_enabled() {
+            let file = match plan.capabilities.remove(&target) {
+                Some(capability) => capability.open_regular()?.ok_or_else(|| {
+                    ToolError::invalid_field(
+                        "path",
+                        agena_failure::FieldIssueKind::NotFound,
+                        "media input no longer exists",
+                    )
+                })?,
+                None => crate::fs_broker::open_regular_file(&target)?,
             };
-            let result =
-                runtime.block_on(run_worker(&executor, &request, &scratch_path, &policy))?;
-            executor.ensure_not_cancelled()?;
-            let transfer: crate::media_input::PreparedMediaTransfer = serde_json::from_value(
-                result
-                    .payload
-                    .ok_or_else(|| ToolError::plugin("sandbox media response has no payload"))?,
-            )
-            .map_err(|error| ToolError::invalid_input_error(&error))?;
-            let prepared = transfer.into_prepared().map_err(ToolError::invalid_input)?;
-            if let Some(expected) = expected_sha256.as_ref()
-                && !prepared.sha256.eq_ignore_ascii_case(expected)
-            {
-                return Err(ToolError::invalid_input(
-                    "media revision changed before sandbox result delivery",
-                ));
-            }
-            Ok(prepared)
-        })
-        .await
-        .map_err(|error| ToolError::plugin(format!("sandbox media worker failed: {error}")))?
+            return crate::media_input::read_open_media(file, &target, expected_sha256.as_deref())
+                .map_err(ToolError::invalid_input);
+        }
+        let mut policy = crate::shell_sandbox::policy_for_paths(
+            &executor,
+            std::slice::from_ref(&target),
+            &[],
+            &[],
+        )?;
+        let authorized_reads = policy.readonly_paths.clone();
+        let authorized_writes = policy.readwrite_paths.clone();
+        let scratch = tempfile::Builder::new()
+            .prefix("agena-media-worker-")
+            .tempdir()?;
+        let scratch_path = fs::canonicalize(scratch.path())?;
+        policy.readwrite_paths.push(scratch_path.clone());
+        policy.private_paths.push(scratch_path.clone());
+        let request = Request {
+            operation: "media_read".into(),
+            input: serde_json::json!({"path": target, "expected_sha256": expected_sha256}),
+            workspace_root: executor.workspace_root().to_path_buf(),
+            snapshot: executor.sandbox_permission_snapshot(),
+            read_paths: authorized_reads,
+            write_paths: authorized_writes,
+        };
+        let result = runtime.block_on(run_worker(&executor, &request, &scratch_path, &policy))?;
+        executor.ensure_not_cancelled()?;
+        let transfer: crate::media_input::PreparedMediaTransfer = serde_json::from_value(
+            result
+                .payload
+                .ok_or_else(|| ToolError::plugin("sandbox media response has no payload"))?,
+        )
+        .map_err(|error| ToolError::invalid_input_error(&error))?;
+        let prepared = transfer.into_prepared().map_err(ToolError::invalid_input)?;
+        if let Some(expected) = expected_sha256.as_ref()
+            && !prepared.sha256.eq_ignore_ascii_case(expected)
+        {
+            return Err(ToolError::invalid_input(
+                "media revision changed before sandbox result delivery",
+            ));
+        }
+        Ok(prepared)
+    })
+    .await
 }
 
 struct StagedFile {
@@ -300,24 +478,83 @@ struct StagedFile {
     actual: PathBuf,
     staged: PathBuf,
     original: Option<Vec<u8>>,
+    identity: Option<crate::fs_broker::FileIdentity>,
     permissions: Option<fs::Permissions>,
     capability: FileCapability,
     output_capability: FileCapability,
 }
 
-fn execute_locked(
+fn stage_mutation_inputs(
+    executor: &ToolExecutor,
+    plan: &mut Plan,
+    scratch_path: &Path,
+) -> Result<Vec<StagedFile>, ToolError> {
+    let mut staged = Vec::new();
+    let mut total = 0_usize;
+    let mut unique = BTreeMap::new();
+    for (label, path) in &plan.labels {
+        unique.entry(path.clone()).or_insert(label.clone());
+    }
+    for (index, (path, label)) in unique.into_iter().enumerate() {
+        executor.ensure_not_cancelled()?;
+        let capability = plan
+            .capabilities
+            .remove(&path)
+            .ok_or_else(|| ToolError::invalid_input("mutation target has no file capability"))?;
+        let snapshot = capability.snapshot(MAX_FILE, executor.cancellation_token());
+        executor.ensure_not_cancelled()?;
+        let (original, permissions, identity) = match snapshot? {
+            Some(snapshot) => (
+                Some(snapshot.bytes),
+                Some(snapshot.permissions),
+                Some(snapshot.identity),
+            ),
+            None => (None, None, None),
+        };
+        total = total
+            .checked_add(original.as_ref().map_or(0, Vec::len))
+            .ok_or_else(|| ToolError::invalid_input("sandbox staging size overflow"))?;
+        if total > MAX_TRANSACTION {
+            return Err(ToolError::invalid_input(
+                "sandbox transaction exceeds 64 MiB",
+            ));
+        }
+        let stage = scratch_path.join(format!("file-{index}"));
+        if let Some(bytes) = &original {
+            let mut file = fs::File::create(&stage)?;
+            for chunk in bytes.chunks(64 * 1024) {
+                executor.ensure_not_cancelled()?;
+                file.write_all(chunk)?;
+            }
+        }
+        let output_capability = FileCapability::open(&stage, false)?;
+        staged.push(StagedFile {
+            label,
+            actual: path,
+            staged: stage,
+            original,
+            identity,
+            permissions,
+            capability,
+            output_capability,
+        });
+    }
+    Ok(staged)
+}
+
+fn execute_staged(
     executor: &ToolExecutor,
     mut plan: Plan,
     runtime: &tokio::runtime::Handle,
 ) -> Result<ToolInvocationExecution, ToolError> {
     executor.ensure_not_cancelled()?;
-    executor.authorize_sandbox_paths(&plan.reads, &plan.writes)?;
+    plan.authorize(executor)?;
     let mut policy =
         crate::shell_sandbox::policy_for_paths(executor, &plan.reads, &plan.writes, &[])?;
     // Kernel mount policies resolve symlinks. Preserve lstat's lexical-link
     // contract in the trusted metadata broker; no target bytes are read here.
     if plan.operation == "fs.stat" {
-        let label = &plan.labels[0].0;
+        let label = plan.labels.first_key_value().expect("bound stat").0;
         let raw = if Path::new(label).is_absolute() {
             PathBuf::from(label)
         } else {
@@ -354,88 +591,31 @@ fn execute_locked(
         .tempdir()?;
     let scratch_path = fs::canonicalize(scratch.path())?;
     policy.private_paths.push(scratch_path.clone());
-    let mut staged = Vec::new();
-    if !plan.writes.is_empty() {
-        let mut total = 0_usize;
-        let mut unique = BTreeMap::new();
-        for (label, path) in &plan.labels {
-            unique.entry(path.clone()).or_insert(label.clone());
-        }
-        let create_parents = plan.operation == "apply_patch"
-            || (plan.operation == "fs.write"
-                && plan
-                    .input
-                    .get("create_parents")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false));
-        for (index, (path, label)) in unique.into_iter().enumerate() {
-            // Keep the same directory object from the initial read through
-            // publication and rollback, even if its ambient path is replaced.
-            let capability = FileCapability::open(&path, create_parents)?;
-            let (original, permissions) = match capability.read_existing(MAX_FILE)? {
-                Some((bytes, permissions)) => (Some(bytes), Some(permissions)),
-                None => (None, None),
-            };
-            total = total
-                .checked_add(original.as_ref().map_or(0, Vec::len))
-                .ok_or_else(|| ToolError::invalid_input("sandbox staging size overflow"))?;
-            if total > MAX_TRANSACTION {
-                return Err(ToolError::invalid_input(
-                    "sandbox transaction exceeds 64 MiB",
-                ));
-            }
-            let filename = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("file");
-            let stage = scratch_path.join(format!("{index:04}-{filename}"));
-            if let Some(bytes) = &original {
-                fs::write(&stage, bytes)?;
-            }
-            let output_capability = FileCapability::open(&stage, false)?;
-            staged.push(StagedFile {
-                label,
-                actual: path,
-                staged: stage,
-                original,
-                permissions,
-                capability,
-                output_capability,
-            });
-        }
-        if plan.operation == "apply_patch" {
-            let text = required_string(&plan.input, "patch")?;
-            let rewritten = text
-                .split_inclusive('\n')
-                .map(|line| {
-                    for prefix in [
-                        "*** Add File: ",
-                        "*** Update File: ",
-                        "*** Delete File: ",
-                        "*** Move to: ",
-                    ] {
-                        if let Some(raw) = line.strip_prefix(prefix) {
-                            let raw_path = raw.trim_end_matches(['\r', '\n']);
-                            if let Some((_, actual)) =
-                                plan.labels.iter().find(|(label, _)| label == raw_path)
-                                && let Some(file) =
-                                    staged.iter().find(|file| &file.actual == actual)
-                            {
-                                let ending = if line.ends_with("\r\n") {
-                                    "\r\n"
-                                } else if line.ends_with('\n') {
-                                    "\n"
-                                } else {
-                                    ""
-                                };
-                                return format!("{prefix}{}{ending}", file.staged.display());
-                            }
-                        }
-                    }
-                    line.to_owned()
+    let staged = if plan.writes.is_empty() {
+        Vec::new()
+    } else {
+        stage_mutation_inputs(executor, &mut plan, &scratch_path)?
+    };
+    if !staged.is_empty() {
+        if let Some(mut ops) = plan.patch.take() {
+            let stages = staged
+                .iter()
+                .map(|file| {
+                    (
+                        &file.actual,
+                        file.staged.to_str().expect("UTF-8 staging path"),
+                    )
                 })
-                .collect::<String>();
-            plan.input["patch"] = Value::String(rewritten);
+                .collect::<BTreeMap<_, _>>();
+            let labels = plan
+                .labels
+                .iter()
+                .map(|(label, actual)| (label.as_str(), stages[actual]))
+                .collect::<BTreeMap<_, _>>();
+            for op in &mut ops {
+                op.remap_paths(&labels)?;
+            }
+            plan.input = serde_json::json!({"parsed_patch": ops});
         } else {
             plan.input["path"] = Value::String(staged[0].staged.to_string_lossy().into_owned());
         }
@@ -470,72 +650,79 @@ fn execute_locked(
     };
     let mut response = runtime.block_on(run_worker(executor, &request, &scratch_path, &policy))?;
     executor.ensure_not_cancelled()?;
-    if !staged.is_empty() {
-        let mut changes = Vec::new();
-        let mut total = 0;
-        for file in &staged {
-            let updated = file
-                .output_capability
-                .read_existing(MAX_FILE)?
-                .map(|(bytes, _)| bytes);
-            if plan.operation != "apply_patch" && updated.is_none() {
-                return Err(ToolError::invalid_input(
-                    "sandbox mutation removed its output file",
-                ));
-            }
-            total += updated.as_ref().map_or(0, Vec::len);
-            if total > MAX_TRANSACTION {
-                return Err(ToolError::invalid_input("sandbox output exceeds 64 MiB"));
-            }
-            changes.push(crate::tool::apply_patch::SandboxFileChange {
-                path: file.actual.clone(),
-                original: file.original.clone(),
-                updated,
-                permissions: file.permissions.clone(),
-            });
-        }
-        // Permission is rechecked against the captured authority before any
-        // host publication. A cancelled or failed worker never reaches here.
-        executor
-            .sandbox_permission_snapshot()
-            .filesystem_restrictions(&plan.reads, &plan.writes)
-            .map_err(|error| {
-                ToolError::invalid_input(format!("sandbox publication denied: {error}"))
-            })?;
+    response.metadata.insert(
+        "sandbox".into(),
+        if policy.disabled { "disabled" } else { "mxc" }.into(),
+    );
+    if staged.is_empty() {
+        return from_response(response);
+    }
+    response
+        .metadata
+        .insert("sandbox_publication".into(), "approved_paths_only".into());
+    let labels = staged
+        .iter()
+        .map(|file| {
+            (
+                file.staged.to_string_lossy().into_owned(),
+                file.label.clone(),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    translate_mutation_receipt(&mut response, &plan.operation, &labels);
+    let receipt = from_response(response)?;
+    let modes = plan
+        .moves
+        .iter()
+        .filter_map(|(source, target)| {
+            staged
+                .iter()
+                .find(|file| &file.actual == source)
+                .and_then(|file| file.permissions.clone())
+                .map(|mode| (target.clone(), mode))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut total = 0;
+    let mut changes = Vec::new();
+    for file in staged {
         executor.ensure_not_cancelled()?;
-        if plan.operation == "apply_patch" {
-            // A move keeps the trusted source mode, including executable bits.
-            for (source_path, target_path) in &plan.moves {
-                if let Some(source) = staged.iter().find(|file| &file.actual == source_path)
-                    && let Some(change) = changes
-                        .iter_mut()
-                        .find(|change| &change.path == target_path)
-                {
-                    change.permissions = source.permissions.clone();
-                }
-            }
+        let snapshot = file
+            .output_capability
+            .snapshot(MAX_FILE, executor.cancellation_token());
+        executor.ensure_not_cancelled()?;
+        let updated = snapshot?.map(|snapshot| snapshot.bytes);
+        if plan.operation != "apply_patch" && updated.is_none() {
+            return Err(ToolError::invalid_input(
+                "sandbox mutation removed its output file",
+            ));
         }
-        let changes = staged
-            .iter()
-            .map(|file| file.capability.clone())
-            .zip(changes)
-            .collect();
-        crate::fs_broker::commit(changes)?;
-        let mut value = serde_json::to_value(response)
-            .map_err(|error| ToolError::invalid_input_error(&error))?;
-        for file in &staged {
-            replace_strings(&mut value, &file.staged.to_string_lossy(), &file.label);
+        total += updated.as_ref().map_or(0, Vec::len);
+        if total > MAX_TRANSACTION {
+            return Err(ToolError::invalid_input("sandbox output exceeds 64 MiB"));
         }
-        response = serde_json::from_value(value)
-            .map_err(|error| ToolError::invalid_input_error(&error))?;
+        let permissions = modes.get(&file.actual).cloned().or(file.permissions);
+        changes.push((
+            file.capability,
+            crate::tool::apply_patch::SandboxFileChange {
+                path: file.actual,
+                original: file.original,
+                identity: file.identity,
+                updated,
+                permissions,
+            },
+        ));
     }
-    response.metadata.insert("sandbox".into(), "mxc".into());
-    if !plan.writes.is_empty() {
-        response
-            .metadata
-            .insert("sandbox_publication".into(), "approved_paths_only".into());
-    }
-    from_response(response)
+    executor
+        .sandbox_permission_snapshot()
+        .filesystem_restrictions(&plan.reads, &plan.writes)
+        .map_err(|error| {
+            ToolError::invalid_input(format!("sandbox publication denied: {error}"))
+        })?;
+    let cancel = executor.cancellation_token();
+    crate::atomic_file::with_bound_mutation_locks(&plan.writes, cancel, || {
+        crate::fs_broker::commit_cancellable(changes, cancel)
+    })?;
+    Ok(receipt)
 }
 
 fn prepare_worker_request_paths(
@@ -569,22 +756,126 @@ fn prepare_worker_request_paths(
     (authorized_reads, authorized_writes)
 }
 
-fn replace_strings(value: &mut Value, source: &str, target: &str) {
-    match value {
-        Value::String(value) => {
-            *value = value.replace(source, target);
+fn translate_mutation_receipt(
+    response: &mut ToolInvokeOutput,
+    operation: &str,
+    labels: &BTreeMap<String, String>,
+) {
+    let Some(payload) = response.payload.as_mut() else {
+        return;
+    };
+    let translate = |path: &mut Value| {
+        if let Some(label) = path.as_str().and_then(|value| labels.get(value)) {
+            *path = Value::String(label.clone());
         }
-        Value::Array(values) => {
-            for value in values {
-                replace_strings(value, source, target);
+    };
+    if operation != "apply_patch" {
+        if let Some(path) = payload.get_mut("path") {
+            translate(path);
+        }
+        if let Some(label) = labels.values().next() {
+            let text = |field| {
+                payload
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+            };
+            let number = |field| {
+                payload
+                    .get(field)
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default()
+            };
+            if operation == "fs.write" {
+                let kind = if text("kind") == "created" {
+                    "Created"
+                } else {
+                    "Updated"
+                };
+                response.title = format!("{kind} {label}");
+                response.output_text = format!(
+                    "{kind} '{label}' ({} bytes, sha256={}).",
+                    number("bytes"),
+                    text("sha256")
+                );
+            } else {
+                response.title = format!("Replaced text in {label}");
+                response.output_text = format!(
+                    "Replaced {} occurrence(s) in '{label}' (sha256 {} -> {}).",
+                    number("replacements"),
+                    text("before_sha256"),
+                    text("after_sha256")
+                );
+            }
+            if response.metadata.contains_key("path") {
+                response.metadata.insert("path".into(), label.clone());
             }
         }
-        Value::Object(values) => {
-            for value in values.values_mut() {
-                replace_strings(value, source, target);
+    }
+    if let Some(changes) = payload.get_mut("changes").and_then(Value::as_array_mut) {
+        for change in changes.iter_mut() {
+            for field in ["path", "from_path"] {
+                if let Some(path) = change.get_mut(field) {
+                    translate(path);
+                }
             }
         }
-        _ => {}
+        response.output_text = format!("Applied patch to {} file(s).", changes.len());
+    }
+    if let Some(progress) = payload.get_mut("progress").and_then(Value::as_array_mut) {
+        for entry in progress {
+            let line = entry.as_str().unwrap_or_default();
+            if let Some(paths) = line.strip_prefix("applied move ")
+                && let Some((from, to)) = paths.split_once(" -> ")
+                && let (Some(from), Some(to)) = (labels.get(from), labels.get(to))
+            {
+                *entry = Value::String(format!("applied move {from} -> {to}"));
+            } else {
+                for prefix in ["applied add ", "applied delete ", "applied update "] {
+                    if let Some(label) = line.strip_prefix(prefix).and_then(|path| labels.get(path))
+                    {
+                        *entry = Value::String(format!("{prefix}{label}"));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if let Some(diff) = payload.get_mut("diff")
+        && let Some(text) = diff.as_str()
+    {
+        let mut translated = String::with_capacity(text.len());
+        let mut in_hunk = false;
+        let label = |path: &str| {
+            labels
+                .get(path)
+                .map_or_else(|| path.to_owned(), String::clone)
+        };
+        for line in text.split_inclusive('\n') {
+            if let Some(header) = line.strip_prefix("diff --git a/")
+                && let Some((from, to)) = header.trim_end_matches('\n').split_once(" b/")
+            {
+                in_hunk = false;
+                translated.push_str(&format!("diff --git a/{} b/{}\n", label(from), label(to)));
+            } else if !in_hunk
+                && let Some((prefix, path)) = [
+                    "rename from ",
+                    "rename to ",
+                    "--- a/",
+                    "+++ b/",
+                    "--- ",
+                    "+++ ",
+                ]
+                .iter()
+                .find_map(|prefix| line.strip_prefix(prefix).map(|path| (prefix, path)))
+            {
+                translated.push_str(&format!("{prefix}{}\n", label(path.trim_end_matches('\n'))));
+            } else {
+                in_hunk |= line.starts_with("@@");
+                translated.push_str(line);
+            }
+        }
+        *diff = Value::String(translated);
     }
 }
 
@@ -616,7 +907,7 @@ async fn run_worker_request(
         ));
     }
     let executable = agena_process::sandbox::launcher_executable()?;
-    let command = agena_process::sandbox::command(
+    let mut command = agena_process::sandbox::command(
         executable
             .to_str()
             .ok_or_else(|| ToolError::invalid_input("sandbox worker executable is not UTF-8"))?,
@@ -625,6 +916,10 @@ async fn run_worker_request(
         &std::env::vars().collect(),
         policy,
     )?;
+    if policy.disabled {
+        let environment = agena_process::sandbox::sanitize_environment(&std::env::vars().collect());
+        command.env_clear().envs(environment);
+    }
     let result =
         agena_process::output_with_input(command, &bytes, Duration::from_secs(120), MAX_TRANSFER);
     let output = match cancel {
@@ -645,7 +940,7 @@ async fn run_worker_request(
     {
         Response::Ok { result } => Ok(result),
         Response::PolicyDenied { denial } => Err(ToolError::PolicyDenied(Box::new(denial))),
-        Response::Error { message } => Err(ToolError::invalid_input(message)),
+        Response::Error { failure } => Err(failure.into_tool_error()),
     }
 }
 
@@ -734,10 +1029,44 @@ fn execute_worker_request(
         }
     } else if request.operation == "media_inspect" {
         media::inspect_in_worker(request.input)
-    } else if matches!(
-        request.operation.as_str(),
-        "read" | "glob" | "grep" | "apply_patch"
-    ) {
+    } else if request.operation == "apply_patch" {
+        let ops: Vec<crate::tool::apply_patch::PatchOp> = serde_json::from_value(
+            request
+                .input
+                .get("parsed_patch")
+                .cloned()
+                .unwrap_or(Value::Null),
+        )
+        .map_err(|error| ToolError::invalid_patch(error.to_string()))?;
+        let mut labels = BTreeMap::new();
+        let mut capabilities = BTreeMap::new();
+        for op in &ops {
+            let (source, target) = op.paths();
+            for path in std::iter::once(source).chain(target) {
+                let actual = PathBuf::from(path);
+                if !predicate.allows(&actual) || !actual.starts_with(&request.workspace_root) {
+                    return Err(ToolError::invalid_patch(
+                        "stage path is outside the patch workspace",
+                    ));
+                }
+                labels.insert(path.to_owned(), actual.clone());
+                capabilities.insert(actual.clone(), FileCapability::open(&actual, false)?);
+            }
+        }
+        crate::tool::apply_patch::execute_bound(&executor, ops, labels, capabilities)
+            .and_then(crate::tool::orchestrator::render_patch)
+            .map(crate::tool::router::tool_execution_to_invoke_output)
+    } else if request.operation == "read" {
+        let input = crate::part::ReadToolInput::parse_input(request.input)
+            .map_err(ToolError::from_plugin_error)?;
+        if !predicate.allows(Path::new(&input.file_path)) {
+            return filter.finish(Err(ToolError::invalid_input(
+                "sandbox read is outside approved paths",
+            )));
+        }
+        crate::tool::read::execute_in_worker(&executor, &input)
+            .map(crate::tool::router::tool_execution_to_invoke_output)
+    } else if matches!(request.operation.as_str(), "glob" | "grep") {
         crate::tool::orchestrator::execute_tool(
             &executor,
             &request.operation,
@@ -753,16 +1082,38 @@ fn execute_worker_request(
 }
 
 fn encode_worker_response(result: Result<ToolInvokeOutput, ToolError>) -> Response {
-    match result {
-        Ok(result) => Response::Ok { result },
-        Err(ToolError::PolicyDenied(denial)) => Response::PolicyDenied { denial: *denial },
-        Err(ToolError::InvalidInput { diagnostic, .. }) => Response::Error {
+    let failure = match result {
+        Ok(result) => return Response::Ok { result },
+        Err(ToolError::PolicyDenied(denial)) => return Response::PolicyDenied { denial: *denial },
+        Err(ToolError::Cancelled) => WorkerFailure::Cancelled,
+        Err(ToolError::InvalidInput { diagnostic, fields }) => WorkerFailure::InvalidInput {
+            message: diagnostic.to_string(),
+            fields,
+        },
+        Err(ToolError::InvalidPatch(diagnostic)) => WorkerFailure::InvalidPatch {
             message: diagnostic.to_string(),
         },
-        Err(error) => Response::Error {
+        Err(ToolError::Io(error)) => WorkerFailure::Io {
+            kind: error.kind().into(),
             message: error.to_string(),
         },
-    }
+        Err(ToolError::Plugin(failure)) => {
+            let diagnostic = failure.to_string();
+            WorkerFailure::Tool {
+                public: Box::new(failure.public),
+                diagnostic,
+            }
+        }
+        Err(error) => {
+            let diagnostic = error.to_string();
+            let plugin = error.into_plugin_error();
+            WorkerFailure::Tool {
+                public: plugin.failure,
+                diagnostic,
+            }
+        }
+    };
+    Response::Error { failure }
 }
 
 fn from_response(response: ToolInvokeOutput) -> Result<ToolInvocationExecution, ToolError> {
@@ -829,6 +1180,149 @@ pub fn try_run_worker(bundled: BundledWorker) -> Option<i32> {
 mod tests {
     use super::*;
 
+    fn filesystem_tool(name: &str) -> RegisteredTool {
+        RegisteredTool::new(
+            "agena.fs".parse().unwrap(),
+            agena_plugin_host::sdk::ToolDefinition {
+                name: name.into(),
+                contract: Default::default(),
+                docs: Default::default(),
+                runtime: Default::default(),
+                tags: vec![],
+                applies_to: Default::default(),
+            },
+        )
+        .unwrap()
+    }
+
+    fn executor(root: &Path) -> ToolExecutor {
+        ToolExecutor::new(
+            root,
+            ExecutionPrincipal::new(
+                PermissionPolicy::allow_all(),
+                ToolPermissionPolicy::allow_all(),
+            ),
+            PluginHost::new_empty(),
+            None,
+            None,
+        )
+        .with_sandbox_enabled(false)
+    }
+
+    #[test]
+    fn capability_open_error_is_disclosed_only_after_path_authorization() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let private = root.join("private");
+        fs::write(&private, "fixture").unwrap();
+        let allowed = executor(&root);
+        let denied = allowed.clone().with_permission_config(
+            &serde_json::from_value(serde_json::json!({
+                "path": {"workspace":"readwrite", "rules":{"<workspace>/private":"deny"}}
+            }))
+            .unwrap(),
+        );
+        let tool = filesystem_tool("read");
+        let invocation = ToolInvocation::new(
+            "fs.read",
+            serde_json::json!({
+                "file_path": "private/descendant"
+            })
+            .try_into()
+            .unwrap(),
+        );
+        let mut checks = Vec::new();
+        let mut denied_plan = denied
+            .collect_builtin_effect_checks(&mut checks, &tool, &invocation, None)
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(checks.as_slice(), [check] if matches!(check.decision, PermissionDecision::Deny { .. }))
+        );
+        assert!(matches!(
+            denied_plan.authorize(&denied),
+            Err(ToolError::PolicyDenied(_))
+        ));
+        assert_eq!(fs::read_to_string(&private).unwrap(), "fixture");
+        let mut allowed_plan = plan(&allowed, &tool, &invocation).unwrap().unwrap();
+        assert!(
+            matches!(allowed_plan.authorize(&allowed), Err(ToolError::Io(error))
+            if error.kind() == std::io::ErrorKind::NotADirectory)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn patch_planning_and_unbound_execution_reject_root_as_an_invalid_patch() {
+        let fixture = tempfile::tempdir().unwrap();
+        let executor = executor(fixture.path());
+        let patch = "*** Begin Patch\n*** Add File: /\n+fixture\n*** End Patch";
+        let invocation = ToolInvocation::new(
+            "fs.apply_patch",
+            serde_json::json!({"patch":patch}).try_into().unwrap(),
+        );
+        let error = plan(&executor, &filesystem_tool("apply_patch"), &invocation)
+            .err()
+            .unwrap();
+        assert!(matches!(error, ToolError::InvalidPatch(_)));
+        let result = crate::tool::apply_patch::execute_bound(
+            &executor,
+            crate::tool::apply_patch::parse_patch(patch).unwrap(),
+            BTreeMap::from([("/".into(), PathBuf::from("/"))]),
+            BTreeMap::new(),
+        );
+        assert!(matches!(result, Err(ToolError::InvalidPatch(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_accepts_long_file_names_and_keeps_the_receipt_path() {
+        let fixture = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let name = format!("{}.txt", "a".repeat(251));
+        let path = root.join(&name);
+        fs::write(&path, b"original").unwrap();
+        let executor = executor(&root);
+        let invocation = ToolInvocation::new(
+            "fs.write",
+            serde_json::json!({
+                "path": name, "content": "changed"
+            })
+            .try_into()
+            .unwrap(),
+        );
+        let mut plan = plan(&executor, &filesystem_tool("write"), &invocation)
+            .unwrap()
+            .unwrap();
+        plan.authorize(&executor).unwrap();
+        let files = stage_mutation_inputs(
+            &executor,
+            &mut plan,
+            &scratch.path().canonicalize().unwrap(),
+        )
+        .unwrap();
+        let [file] = files.as_slice() else {
+            panic!("expected one staged file")
+        };
+        assert_eq!(file.actual, path);
+        assert_eq!(fs::read(&file.staged).unwrap(), b"original");
+        let mut response = ToolInvokeOutput::text("Staged result");
+        response.payload =
+            Some(serde_json::json!({"path": file.staged, "kind": "updated", "bytes": 7}));
+        translate_mutation_receipt(
+            &mut response,
+            "fs.write",
+            &BTreeMap::from([(
+                file.staged.to_string_lossy().into_owned(),
+                file.label.clone(),
+            )]),
+        );
+        assert_eq!(response.payload.unwrap()["path"], name);
+        assert!(response.output_text.contains(&name));
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+    }
+
     #[cfg(unix)]
     #[test]
     #[ignore = "requires AGENA_TEST_SANDBOX_LAUNCHER and native MXC prerequisites"]
@@ -877,7 +1371,13 @@ mod tests {
                 workspace_root: root.clone(),
                 reads: vec![path.clone()],
                 writes: vec![path.clone()],
-                labels: vec![("output/result.txt".into(), path.clone())],
+                labels: BTreeMap::from([("output/result.txt".into(), path.clone())]),
+                capabilities: BTreeMap::from([(
+                    path.clone(),
+                    FileCapability::open(&path, true).unwrap(),
+                )]),
+                capability_error: None,
+                patch: None,
                 moves: vec![],
             };
             let result = runtime.block_on(execute(&executor, plan)).unwrap();
@@ -899,7 +1399,13 @@ mod tests {
             workspace_root: root,
             reads: vec![readonly.clone()],
             writes: vec![readonly.clone()],
-            labels: vec![("readonly.txt".into(), readonly.clone())],
+            labels: BTreeMap::from([("readonly.txt".into(), readonly.clone())]),
+            capabilities: BTreeMap::from([(
+                readonly.clone(),
+                FileCapability::open(&readonly, true).unwrap(),
+            )]),
+            capability_error: None,
+            patch: None,
             moves: vec![],
         };
         assert!(runtime.block_on(execute(&executor, denied)).is_err());
@@ -940,14 +1446,20 @@ mod tests {
             workspace_root: root,
             reads: vec![path.clone()],
             writes: vec![path.clone()],
-            labels: vec![("input.txt".into(), path.clone())],
+            labels: BTreeMap::from([("input.txt".into(), path.clone())]),
+            capabilities: BTreeMap::from([(
+                path.clone(),
+                FileCapability::open(&path, true).unwrap(),
+            )]),
+            capability_error: None,
+            patch: None,
             moves: vec![],
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
-        let error = execute_locked(&executor, plan, runtime.handle()).unwrap_err();
+        let error = execute_staged(&executor, plan, runtime.handle()).unwrap_err();
         assert!(error.to_string().contains("current invocation approval"));
         assert_eq!(fs::read(&path).unwrap(), b"original");
         assert_eq!(
@@ -957,11 +1469,59 @@ mod tests {
     }
 
     #[test]
+    fn worker_keeps_field_issues_and_partial_publication_disposition() {
+        let roundtrip = |error| {
+            let json = serde_json::to_vec(&encode_worker_response(Err(error))).unwrap();
+            let Response::Error { failure } = serde_json::from_slice(&json).unwrap() else {
+                panic!("expected worker failure")
+            };
+            failure.into_tool_error()
+        };
+        let error = roundtrip(ToolError::invalid_field(
+            "file_path",
+            agena_failure::FieldIssueKind::NotFound,
+            "missing",
+        ));
+        assert_eq!(
+            error.field_issues(),
+            &[agena_failure::FieldIssue::new(
+                "file_path",
+                agena_failure::FieldIssueKind::NotFound
+            )]
+        );
+        let error = roundtrip(ToolError::incomplete_rollback(
+            "publication failed and rollback failed for two files".into(),
+        ));
+        let ToolError::Plugin(problem) = error else {
+            panic!("expected partial publication problem")
+        };
+        assert_eq!(problem.public.code.as_str(), "fs.rollback_incomplete");
+        assert_eq!(
+            problem.public.impact,
+            agena_failure::FailureImpact::PartialSuccess
+        );
+        assert_eq!(problem.public.retry, agena_failure::RetryDirective::Never);
+    }
+
+    #[test]
     fn output_path_rewrite_preserves_structured_types() {
-        let mut value = serde_json::json!({"path":"/private/stage/a","diff":"--- /private/stage/a\n+x","count":2,"ok":true});
-        replace_strings(&mut value, "/private/stage/a", "src/a.rs");
-        assert_eq!(value["path"], "src/a.rs");
-        assert_eq!(value["diff"], "--- src/a.rs\n+x");
+        let mut response = ToolInvokeOutput::text("fixture");
+        response.payload = Some(serde_json::json!({
+            "changes": [{"path": "/private/stage/a"}],
+            "diff": "--- /private/stage/a\n@@ -1 +1 @@\n+literal /private/stage/a\n",
+            "count": 2, "ok": true
+        }));
+        translate_mutation_receipt(
+            &mut response,
+            "apply_patch",
+            &BTreeMap::from([("/private/stage/a".into(), "src/a.rs".into())]),
+        );
+        let value = response.payload.unwrap();
+        assert_eq!(value["changes"][0]["path"], "src/a.rs");
+        assert_eq!(
+            value["diff"],
+            "--- src/a.rs\n@@ -1 +1 @@\n+literal /private/stage/a\n"
+        );
         assert_eq!(value["count"], 2);
         assert_eq!(value["ok"], true);
     }

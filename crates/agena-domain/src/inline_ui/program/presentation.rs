@@ -131,6 +131,11 @@ fn md(s: &str) -> String {
     }
     out
 }
+fn md_cell(value: &str) -> String {
+    md(value)
+        .replace("\r\n", " / ")
+        .replace(['\r', '\n'], " / ")
+}
 fn text(node: &UiResolvedNode, key: &str) -> String {
     node.props.get(key).map(display).unwrap_or_default()
 }
@@ -143,6 +148,12 @@ impl UiView {
 impl UiResolvedNode {
     fn to_markdown(&self, depth: usize) -> String {
         let p = |key| text(self, key);
+        let list = |key| {
+            self.props
+                .get(key)
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice)
+        };
         let label = p("label");
         let mut parts = Vec::new();
         let title = p("title");
@@ -224,55 +235,52 @@ impl UiResolvedNode {
                     }
                 )
             }
+            UiKind::Table
+                if list("rows").is_empty()
+                    && self.props.get("empty").is_some_and(Value::is_string) =>
+            {
+                md(&p("empty"))
+            }
             UiKind::Table => {
-                let columns = self
-                    .props
-                    .get("columns")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                let rows = self
-                    .props
-                    .get("rows")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
+                let columns = list("columns");
                 let mut lines = vec![
                     format!(
                         "| {} |",
                         columns
                             .iter()
-                            .map(|c| md(c["label"].as_str().unwrap_or("")))
+                            .map(|c| md_cell(c["label"].as_str().unwrap_or("")))
                             .collect::<Vec<_>>()
                             .join(" | ")
                     ),
                     format!("| {} |", vec!["---"; columns.len()].join(" | ")),
                 ];
-                for row in rows {
+                for row in list("rows") {
                     lines.push(format!(
                         "| {} |",
                         columns
                             .iter()
-                            .map(|c| md(&display(
-                                row.get(c["key"].as_str().unwrap_or(""))
-                                    .unwrap_or(&Value::Null)
-                            ))
-                            .replace('\n', " / "))
+                            .map(|c| {
+                                md_cell(&display(
+                                    row.get(c["key"].as_str().unwrap_or(""))
+                                        .unwrap_or(&Value::Null),
+                                ))
+                            })
                             .collect::<Vec<_>>()
                             .join(" | ")
                     ));
                 }
                 lines.join("\n")
             }
+            UiKind::Tasks
+                if list("items").is_empty()
+                    && self.props.get("empty").is_some_and(Value::is_string) =>
+            {
+                md(&p("empty"))
+            }
             UiKind::Tasks | UiKind::Timeline => {
-                let rows = self
-                    .props
-                    .get("items")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                let selected = self.value.as_array().cloned().unwrap_or_default();
-                rows.iter()
+                let selected = self.value.as_array().map_or(&[][..], Vec::as_slice);
+                list("items")
+                    .iter()
                     .map(|row| {
                         format!(
                             "- {}**{}**{}",
@@ -300,28 +308,22 @@ impl UiResolvedNode {
             UiKind::Callout => format!("> {}", md(&p("text")).replace('\n', "\n> ")),
             UiKind::Details => String::new(),
             UiKind::Chart => {
-                let labels = self
-                    .props
-                    .get("labels")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                let series = self
-                    .props
-                    .get("series")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                let columns = std::iter::once(md(&p("x_label")))
-                    .chain(series.iter().map(|s| md(s["name"].as_str().unwrap_or(""))))
+                let labels = list("labels");
+                let series = list("series");
+                let columns = std::iter::once(md_cell(&p("x_label")))
+                    .chain(
+                        series
+                            .iter()
+                            .map(|s| md_cell(s["name"].as_str().unwrap_or(""))),
+                    )
                     .collect::<Vec<_>>();
                 let mut lines = vec![
                     format!("| {} |", columns.join(" | ")),
                     format!("| {} |", vec!["---"; columns.len()].join(" | ")),
                 ];
                 for (i, label) in labels.iter().enumerate() {
-                    let cells = std::iter::once(md(&display(label)))
-                        .chain(series.iter().map(|s| md(&display(&s["values"][i]))))
+                    let cells = std::iter::once(md_cell(&display(label)))
+                        .chain(series.iter().map(|s| md_cell(&display(&s["values"][i]))))
                         .collect::<Vec<_>>();
                     lines.push(format!("| {} |", cells.join(" | ")));
                 }

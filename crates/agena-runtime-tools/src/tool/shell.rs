@@ -91,10 +91,11 @@ pub(crate) async fn acquire_worker_permit() -> Result<tokio::sync::OwnedSemaphor
 /// produces while it is still running. Capture facts travel with the result.
 pub(crate) async fn execute_with_sink(
     request: &ShellRequest,
+    cwd: &super::shell_tools::ShellWorkingDirectory,
     cancellation: Option<&CancellationToken>,
     live: Option<crate::tool::ToolOutputStreams>,
 ) -> Result<ForegroundShellOutput, ShellError> {
-    validate(request).await?;
+    validate(request)?;
 
     let env = sanitize_env(&request.env);
     let (program, args) = request
@@ -105,12 +106,12 @@ pub(crate) async fn execute_with_sink(
     let mut command = Command::new(program);
     command
         .args(args)
-        .current_dir(&request.cwd)
         .env_clear()
         .envs(env.iter())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    cwd.bind(&mut command);
 
     let started = Instant::now();
     let mut child = agena_process::spawn(command).map_err(ShellError::Spawn)?;
@@ -237,7 +238,7 @@ pub(crate) async fn execute_with_sink(
     })
 }
 
-async fn validate(request: &ShellRequest) -> Result<(), ShellError> {
+fn validate(request: &ShellRequest) -> Result<(), ShellError> {
     if request.command.is_empty() {
         return Err(ShellError::InvalidRequest(
             "command must contain at least one token".to_string(),
@@ -247,18 +248,6 @@ async fn validate(request: &ShellRequest) -> Result<(), ShellError> {
         return Err(ShellError::InvalidRequest(
             "command executable must not be empty".to_string(),
         ));
-    }
-    let metadata = tokio::fs::metadata(&request.cwd).await.map_err(|_| {
-        ShellError::InvalidRequest(format!(
-            "shell cwd does not exist: {}",
-            request.cwd.display()
-        ))
-    })?;
-    if !metadata.is_dir() {
-        return Err(ShellError::InvalidRequest(format!(
-            "shell cwd is not a directory: {}",
-            request.cwd.display()
-        )));
     }
     Ok(())
 }
@@ -399,112 +388,53 @@ impl<R: AsyncRead + Unpin> AsyncRead for LiveOutputReader<R> {
 }
 
 async fn collect_drains(
-    mut stdout_handle: Option<tokio::task::JoinHandle<io::Result<CapturedStream>>>,
-    mut stderr_handle: Option<tokio::task::JoinHandle<io::Result<CapturedStream>>>,
+    stdout: Option<tokio::task::JoinHandle<io::Result<CapturedStream>>>,
+    stderr: Option<tokio::task::JoinHandle<io::Result<CapturedStream>>>,
 ) -> Result<(CapturedStream, CapturedStream), ShellError> {
-    let stdout_abort = stdout_handle
-        .as_ref()
-        .map(tokio::task::JoinHandle::abort_handle);
-    let stderr_abort = stderr_handle
-        .as_ref()
-        .map(tokio::task::JoinHandle::abort_handle);
-    match tokio::time::timeout(Duration::from_secs(2), async {
-        let stdout = async {
-            match stdout_handle.as_mut() {
-                Some(handle) => handle.await,
-                None => Ok(Ok(CapturedStream::default())),
-            }
-        };
-        let stderr = async {
-            match stderr_handle.as_mut() {
-                Some(handle) => handle.await,
-                None => Ok(Ok(CapturedStream::default())),
-            }
-        };
-        tokio::join!(stdout, stderr)
-    })
-    .await
-    {
-        Ok((stdout, stderr)) => {
-            let mut failures = Vec::new();
-            let stdout = match stdout {
-                Ok(Ok(output)) => Some(output),
-                Ok(Err(error)) => {
-                    failures.push(agena_failure::diagnostic::format_error_chain_with_context(
-                        "failed to drain shell stdout",
-                        &error,
-                    ));
-                    None
-                }
-                Err(error) => {
-                    failures.push(agena_failure::diagnostic::format_error_chain_with_context(
-                        "shell stdout drain task failed",
-                        &error,
-                    ));
-                    None
-                }
-            };
-            let stderr = match stderr {
-                Ok(Ok(output)) => Some(output),
-                Ok(Err(error)) => {
-                    failures.push(agena_failure::diagnostic::format_error_chain_with_context(
-                        "failed to drain shell stderr",
-                        &error,
-                    ));
-                    None
-                }
-                Err(error) => {
-                    failures.push(agena_failure::diagnostic::format_error_chain_with_context(
-                        "shell stderr drain task failed",
-                        &error,
-                    ));
-                    None
-                }
-            };
-            if failures.is_empty() {
-                Ok((
-                    stdout.expect("stdout is present when no drain failure was recorded"),
-                    stderr.expect("stderr is present when no drain failure was recorded"),
-                ))
-            } else {
-                Err(ShellError::Wait(io::Error::other(
-                    failures.join("; additionally, "),
-                )))
-            }
+    let (timed_out, [stdout, stderr]) =
+        crate::process_output::drain_streams([stdout, stderr], Duration::from_secs(2)).await;
+    let mut failures = Vec::new();
+    if timed_out {
+        failures.push(
+            "shell output drains did not stop within 2 seconds after process termination"
+                .to_owned(),
+        );
+    }
+    let mut finished = |stream, result| match result {
+        None => CapturedStream::default(),
+        Some(Ok(Ok(output))) => output,
+        Some(Ok(Err(error))) => {
+            failures.push(agena_failure::diagnostic::format_error_chain_with_context(
+                format!("failed to drain shell {stream}"),
+                &error,
+            ));
+            CapturedStream::default()
         }
-        Err(timeout_error) => {
-            if let Some(abort) = stdout_abort {
-                abort.abort();
+        Some(Err(error)) => {
+            let error: tokio::task::JoinError = error;
+            if !(timed_out && error.is_cancelled()) {
+                failures.push(agena_failure::diagnostic::format_error_chain_with_context(
+                    format!("shell {stream} drain task failed"),
+                    &error,
+                ));
             }
-            if let Some(abort) = stderr_abort {
-                abort.abort();
-            }
-            let mut diagnostic = agena_failure::diagnostic::format_error_chain_with_context(
-                "shell output drains did not stop within 2 seconds after process termination",
-                &timeout_error,
-            );
-            for (stream, task) in [
-                ("stdout", stdout_handle.take()),
-                ("stderr", stderr_handle.take()),
-            ] {
-                if let Some(task) = task
-                    && let Err(error) = task.await
-                    && !error.is_cancelled()
-                {
-                    diagnostic.push_str("; additionally, ");
-                    diagnostic.push_str(
-                        &agena_failure::diagnostic::format_error_chain_with_context(
-                            format!("shell {stream} drain did not stop cleanly after abort"),
-                            &error,
-                        ),
-                    );
-                }
-            }
-            Err(ShellError::Wait(io::Error::new(
-                io::ErrorKind::TimedOut,
-                diagnostic,
-            )))
+            CapturedStream::default()
         }
+    };
+    let stdout = finished("stdout", stdout);
+    let stderr = finished("stderr", stderr);
+    if failures.is_empty() {
+        Ok((stdout, stderr))
+    } else {
+        let kind = if timed_out {
+            io::ErrorKind::TimedOut
+        } else {
+            io::ErrorKind::Other
+        };
+        Err(ShellError::Wait(io::Error::new(
+            kind,
+            failures.join("; additionally, "),
+        )))
     }
 }
 

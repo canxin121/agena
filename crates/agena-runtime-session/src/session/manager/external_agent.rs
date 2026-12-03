@@ -163,10 +163,9 @@ impl SessionManager {
                 }],
             ));
         }
-        Ok(super::session_prompt::external_agent_system_prompt(
-            &executor, &state, &context, agent, session, None,
-        )
-        .await)
+        Ok(self
+            .external_agent_system_prompt(&executor, &state, &context, &agent, session, None)
+            .await)
     }
 
     pub(super) async fn default_external_agent_cwd(&self) -> Result<std::path::PathBuf, AppError> {
@@ -264,16 +263,21 @@ impl SessionManager {
             &configuration.external_agent_directories,
         )
         .await?;
-        let mut session_context = lifecycle::session_context(
-            agent.clone(),
-            control.session,
-            &executor,
-            &state,
-            &context,
-            directories,
-            system,
-        )
-        .await;
+        let mut session_context = acp::SessionContext {
+            system_prompt: self
+                .external_agent_system_prompt(
+                    &executor,
+                    &state,
+                    &context,
+                    &agent,
+                    control.session,
+                    system,
+                )
+                .await
+                .text,
+            additional_directories: directories,
+            ..Default::default()
+        };
 
         let command = RequestId::new();
         let opened = persist(|| attempt.begin_external_agent_round(command))

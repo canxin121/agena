@@ -37,7 +37,7 @@ pub fn truncate_shell_output_with_observed_bytes(
             "\n\n[output truncated: stream capture kept the beginning and end of oversized streams. Observed {bytes} bytes across stdout and stderr.]\n\n"
         ),
         None => format!(
-            "\n\n[output truncated: preview keeps beginning and end of {line_count} lines / {} bytes. The output resource retains content independently of this preview.]\n\n",
+            "\n\n[output truncated: preview keeps beginning and end of {line_count} lines / {} bytes.]\n\n",
             output.len(),
         ),
     };

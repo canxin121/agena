@@ -181,3 +181,37 @@ fn stateful_ui_rejects_small_expressions_with_explosive_resolved_output() {
     }
     assert!(program.validate().unwrap_err().contains("result budget"));
 }
+
+#[test]
+fn stateful_markdown_keeps_multiline_headers_exact_integers_and_empty_copy() {
+    let mut program: UiProgram = serde_json::from_value(json!({
+        "root":"root",
+        "nodes":[
+            {"id":"scores","kind":"table","props":{
+                "columns":[{"key":"id","label":"Exact\nID | total"},{"key":"note","label":"Note"}],
+                "rows":[{"id":9_007_199_254_740_993_u64,"note":"first\nsecond"}],
+                "empty":"No scores | add a row"
+            }},
+            {"id":"root","kind":"stack","children":["scores","tasks"]},
+            {"id":"tasks","kind":"tasks","bind":"selected","props":{"items":[],"empty":"Nothing to do"}}
+        ],
+        "state":{"selected":{"kind":"selection","initial":[]}}
+    })).unwrap();
+    program.validate().unwrap();
+    let markdown = program.render(&UiState::new()).unwrap().to_markdown();
+    assert!(markdown.contains("| Exact / ID \\| total | Note |"));
+    assert!(markdown.contains("| 9007199254740993 | first / second |"));
+    assert!(markdown.contains("Nothing to do"));
+    assert!(!markdown.contains("No scores"));
+
+    program.nodes[0].props.insert("rows".into(), json!([]));
+    let markdown = program.render(&UiState::new()).unwrap().to_markdown();
+    assert!(markdown.contains("No scores \\| add a row"));
+    assert!(!markdown.contains("| --- |"));
+
+    program.nodes[0].props.insert("rows".into(), json!(false));
+    assert_eq!(
+        program.render(&UiState::new()).unwrap_err(),
+        "nodes[0].props: rows must be up to 256 objects"
+    );
+}

@@ -2,9 +2,7 @@ use crate::part::ShellCommandInput;
 use agena_domain::{ProcessShell, ProcessStatus};
 
 use super::shell::ForegroundShellOutput;
-use super::shell_tools::{
-    inherited_environment, resolve_workdir_in_folder, validate_declared_filesystem_effects,
-};
+use super::shell_tools::{prepare_command_async, validate_declared_filesystem_effects};
 use super::{
     ToolError, ToolExecutionView, ToolExecutor, ToolPayloadExecution, ToolPayloadOutput,
     ToolRuntimeContext,
@@ -31,14 +29,22 @@ pub(super) async fn execute_async(
     }
     let effects = input.filesystem_effects();
     validate_declared_filesystem_effects(executor, "powershell", input.command.as_str(), &effects)?;
-    let cwd =
-        resolve_workdir_in_folder(executor, input.workdir.as_deref(), input.folder.as_deref())?;
-    let mut env = inherited_environment();
-    env.extend(
-        executor
-            .shell_env_overrides_async(&cwd, context.session_id, context.call_id)
-            .await?,
-    );
+    let super::PreparedShellCommand {
+        command, cwd, env, ..
+    } = match context.prepared_shell_command {
+        Some(prepared) => prepared,
+        None => {
+            prepare_command_async(
+                executor,
+                input,
+                (context.session_id, context.call_id),
+                ProcessShell::Powershell,
+                "agena.shell.exec",
+            )
+            .await?
+            .0
+        }
+    };
     let permission_key = context.session_id.zip(context.call_id);
     let bridge = match executor.shell_tool_bridge() {
         Some(backend) => Some(crate::shell_tool_bridge::ActiveShellToolBridge::start(
@@ -49,8 +55,8 @@ pub(super) async fn execute_async(
         None => None,
     };
     let mut request = ShellRequest {
-        command: powershell_command_for_windows(&input.command),
-        cwd,
+        command: powershell_command_for_windows(&command),
+        cwd: cwd.path().to_owned(),
         env,
         timeout_ms: Some(input.timeout_ms.unwrap_or(DEFAULT_SHELL_TIMEOUT_MS)),
     };
@@ -71,7 +77,7 @@ pub(super) async fn execute_async(
     let _worker_permit = super::shell::acquire_worker_permit().await?;
     let execution = agena_async::permission_wait::scope(
         permission_key,
-        executor.execute_shell_command_with_live(&request, context.output.clone()),
+        executor.execute_shell_command_with_live(&request, &cwd, context.output.clone()),
     )
     .await?;
     let bridge_receipts = bridge

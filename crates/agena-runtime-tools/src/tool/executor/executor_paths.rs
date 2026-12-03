@@ -34,61 +34,88 @@ impl ToolExecutor {
 
     pub(crate) fn read_path_filter(&self) -> agena_tool::path_filter::PathFilter<ToolError> {
         let executor = self.clone();
+        let snapshot = self.sandbox_permission_snapshot();
         agena_tool::path_filter::PathFilter::new(move |path| {
             executor.ensure_not_cancelled()?;
-            if let Some(check) = executor.read_path_authorizer.as_ref() {
-                return check(path);
+            let target = canonicalize_path_for_execution(path);
+            if path != target
+                && let agena_domain::PermissionDecision::Deny { reason } =
+                    snapshot.authorize_path_access(AccessKind::Read, path)
+            {
+                return Err(executor.path_denial(AccessKind::Read, path, reason));
             }
-            if let Some(check) = executor.path_effect_authorizer.as_ref() {
-                return check(AccessKind::Read, path);
-            }
-            let check = executor.path_permission_check(AccessKind::Read, &path.to_string_lossy());
-            match check.decision {
-                agena_domain::PermissionDecision::Allow => Ok(()),
-                agena_domain::PermissionDecision::Deny { reason }
-                | agena_domain::PermissionDecision::Ask { reason }
-                | agena_domain::PermissionDecision::Auto { reason } => Err(
-                    ToolError::PolicyDenied(Box::new(agena_domain::PolicyDeniedResult {
-                        action: check.action.clone(),
-                        related_actions: vec![],
-                        denied_actions: vec![check.action],
-                        explanation: reason.clone(),
-                        reason,
-                        source: Some("static_policy".into()),
-                        scope: None,
-                        operator: None,
-                        authority: agena_domain::PermissionAuthorityKind::StaticPolicy,
-                        rule_id: None,
-                        rule_revision_ms: None,
-                        trace: vec![],
-                    })),
-                ),
-            }
+            executor.authorize_bound_path(&snapshot, AccessKind::Read, &target)
         })
     }
-    /// Called only on blocking workers; callbacks may await the host's
-    /// existing approval pipeline. Repeated approved effects reuse its cache.
+
+    fn authorize_bound_path(
+        &self,
+        snapshot: &crate::authorization::SandboxPermissionSnapshot,
+        access: AccessKind,
+        path: &Path,
+    ) -> Result<(), ToolError> {
+        self.ensure_not_cancelled()?;
+        let decision = snapshot.authorize_path_access(access, path);
+        if let agena_domain::PermissionDecision::Deny { reason } = decision {
+            return Err(self.path_denial(access, path, reason));
+        }
+        if access == AccessKind::Read
+            && let Some(check) = self.read_path_authorizer.as_ref()
+        {
+            return check(path);
+        }
+        if let Some(check) = self.path_effect_authorizer.as_ref() {
+            return check(access, path);
+        }
+        match decision {
+            agena_domain::PermissionDecision::Allow => Ok(()),
+            agena_domain::PermissionDecision::Ask { reason }
+            | agena_domain::PermissionDecision::Auto { reason } => {
+                Err(self.path_denial(access, path, reason))
+            }
+            agena_domain::PermissionDecision::Deny { .. } => {
+                unreachable!("denial handled before callbacks")
+            }
+        }
+    }
+
+    pub(crate) fn path_denial(&self, access: AccessKind, path: &Path, reason: String) -> ToolError {
+        let action = PermissionAction::PathAccess {
+            access_kind: access_kind_name(access).to_owned(),
+            workspace_root: normalize_path_for_display(self.workspace_root()),
+            target_path: normalize_path_for_display(path),
+        };
+        ToolError::PolicyDenied(Box::new(agena_domain::PolicyDeniedResult {
+            action: action.clone(),
+            related_actions: vec![],
+            denied_actions: vec![action],
+            explanation: reason.clone(),
+            reason,
+            source: Some("effective_path_policy".into()),
+            scope: None,
+            operator: None,
+            authority: agena_domain::PermissionAuthorityKind::StaticPolicy,
+            rule_id: None,
+            rule_revision_ms: None,
+            trace: vec![],
+        }))
+    }
+
+    /// Called on blocking workers before opening data or taking mutation locks.
     pub(crate) fn authorize_sandbox_paths(
         &self,
         reads: &[PathBuf],
         writes: &[PathBuf],
     ) -> Result<(), ToolError> {
+        let snapshot = self.sandbox_permission_snapshot();
         let mut all_reads = reads.iter().chain(writes).collect::<Vec<_>>();
-        all_reads.sort();
+        all_reads.sort_unstable();
         all_reads.dedup();
         for path in all_reads {
-            self.ensure_not_cancelled()?;
-            if let Some(check) = &self.path_effect_authorizer {
-                check(AccessKind::Read, path)?;
-            } else if let Some(check) = &self.read_path_authorizer {
-                check(path)?;
-            }
+            self.authorize_bound_path(&snapshot, AccessKind::Read, path)?;
         }
-        if let Some(check) = &self.path_effect_authorizer {
-            for path in writes {
-                self.ensure_not_cancelled()?;
-                check(AccessKind::Write, path)?;
-            }
+        for path in writes {
+            self.authorize_bound_path(&snapshot, AccessKind::Write, path)?;
         }
         Ok(())
     }
@@ -235,9 +262,13 @@ impl ToolExecutor {
     pub(crate) async fn execute_shell_command_with_live(
         &self,
         request: &ShellRequest,
+        cwd: &crate::tool::shell_tools::ShellWorkingDirectory,
         live: Option<crate::tool::ToolOutputStreams>,
     ) -> Result<shell::ForegroundShellOutput, ToolError> {
-        match shell::execute_with_sink(request, self.cancellation_token(), live).await {
+        if self.sandbox_enabled() || cfg!(not(unix)) {
+            cwd.verify_path()?;
+        }
+        match shell::execute_with_sink(request, cwd, self.cancellation_token(), live).await {
             Err(agena_tool::ShellError::Cancelled) => Err(ToolError::Cancelled),
             result => result.map_err(ToolError::from),
         }
@@ -310,16 +341,30 @@ impl ToolExecutor {
             canonicalize_path_for_execution(self.workspace_root())
         };
         let canonical_target_path = canonicalize_path_for_execution(target_path);
-        let workspace_root = normalize_path_for_display(&canonical_workspace_root);
-        let target = normalize_path_for_display(&canonical_target_path);
+        self.bound_path_check(
+            access,
+            &canonical_workspace_root,
+            &canonical_target_path,
+            decide,
+        )
+    }
 
+    pub(super) fn bound_path_check(
+        &self,
+        access: AccessKind,
+        canonical_workspace_root: &Path,
+        canonical_target_path: &Path,
+        decide: impl FnOnce(&Path, &Path) -> agena_domain::PermissionDecision,
+    ) -> ToolPermissionCheck {
+        let workspace_root = normalize_path_for_display(canonical_workspace_root);
+        let target = normalize_path_for_display(canonical_target_path);
         ToolPermissionCheck {
             action: PermissionAction::PathAccess {
                 access_kind: access_kind_name(access).to_string(),
                 workspace_root,
                 target_path: target,
             },
-            decision: decide(&canonical_workspace_root, &canonical_target_path),
+            decision: decide(canonical_workspace_root, canonical_target_path),
         }
     }
 

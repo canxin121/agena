@@ -4,6 +4,40 @@ use crate::MonitorError;
 use agena_domain::ProcessEvent;
 use agena_domain::text::{json_escaped_len, json_escaped_prefix_end, json_escaped_suffix_start};
 
+type StreamTask<T> = tokio::task::JoinHandle<T>;
+type StreamResult<T> = Result<T, tokio::task::JoinError>;
+
+/// Retire each handle in the same poll that records its result. Dropping the
+/// deadline future therefore leaves only unjoined handles for abort and join.
+pub(crate) async fn drain_streams<T>(
+    [mut stdout, mut stderr]: [Option<StreamTask<T>>; 2],
+    deadline: std::time::Duration,
+) -> (bool, [Option<StreamResult<T>>; 2]) {
+    async fn finish<T>(task: &mut Option<StreamTask<T>>, result: &mut Option<StreamResult<T>>) {
+        if let Some(handle) = task {
+            *result = Some(handle.await);
+            *task = None;
+        }
+    }
+
+    let mut out = None;
+    let mut err = None;
+    let timed_out = tokio::time::timeout(deadline, async {
+        tokio::join!(finish(&mut stdout, &mut out), finish(&mut stderr, &mut err));
+    })
+    .await
+    .is_err();
+    if timed_out {
+        for task in [&stdout, &stderr].into_iter().flatten() {
+            if !task.is_finished() {
+                task.abort();
+            }
+        }
+        tokio::join!(finish(&mut stdout, &mut out), finish(&mut stderr, &mut err));
+    }
+    (timed_out, [out, err])
+}
+
 pub(crate) const DEFAULT_OUTPUT_BYTES: usize = 16 * 1024;
 
 pub(crate) fn output_budget(requested: Option<u32>) -> usize {
@@ -51,12 +85,20 @@ pub(crate) fn validate_cursor(since: Option<u64>, offset: u32) -> Result<(), Mon
     Ok(())
 }
 
+pub(crate) fn oldest_cursor(first_retained: Option<u64>, last: u64) -> OutputCursor {
+    OutputCursor {
+        seq: first_retained.map_or(last, |seq| seq.saturating_sub(1)),
+        offset: 0,
+    }
+}
+
 pub(crate) struct TailOutputSlice {
     pub events: Vec<ProcessEvent>,
     pub output: String,
     pub cursor: OutputCursor,
     pub omitted_events: usize,
     pub total_unread_events: usize,
+    pub recovery_cursor: Option<OutputCursor>,
 }
 
 /// Collect unread events after `cursor`, keeping the latest tail within
@@ -72,24 +114,26 @@ pub(crate) fn select_tail_events<'a>(
     byte_budget: usize,
     event_metadata: bool,
 ) -> TailOutputSlice {
-    let mut unread: Vec<ProcessEvent> = Vec::new();
-    for event in events {
-        if event.seq <= cursor.seq {
-            continue;
-        }
-        let mut piece = event.clone();
-        if cursor.offset != 0 && event.seq == cursor.seq.saturating_add(1) {
-            let start = cursor.offset as usize;
-            if start < piece.line.len() && piece.line.is_char_boundary(start) {
-                piece.line = piece.line[start..].to_owned();
-            } else if start >= piece.line.len() {
-                continue;
+    let mut events = events.peekable();
+    let oldest = oldest_cursor(events.peek().map(|event| event.seq), global_last);
+    let evicted = oldest.seq.saturating_sub(cursor.seq) as usize;
+    let unread = events
+        .filter(|event| event.seq > cursor.seq)
+        .filter_map(|event| {
+            let mut line = event.line.as_str();
+            if cursor.offset != 0 && event.seq == cursor.seq.saturating_add(1) {
+                let start = cursor.offset as usize;
+                if start >= line.len() {
+                    return None;
+                }
+                if line.is_char_boundary(start) {
+                    line = &line[start..];
+                }
             }
-        }
-        unread.push(piece);
-    }
-
-    let total_unread_events = unread.len();
+            Some((event, line))
+        })
+        .collect::<Vec<_>>();
+    let total_unread_events = unread.len().saturating_add(evicted);
     let final_cursor = OutputCursor {
         seq: global_last.max(cursor.seq),
         offset: 0,
@@ -99,8 +143,9 @@ pub(crate) fn select_tail_events<'a>(
             events: Vec::new(),
             output: String::new(),
             cursor: final_cursor,
-            omitted_events: 0,
-            total_unread_events: 0,
+            omitted_events: evicted,
+            total_unread_events,
+            recovery_cursor: (evicted != 0).then_some(oldest),
         };
     }
 
@@ -108,7 +153,7 @@ pub(crate) fn select_tail_events<'a>(
     let mut used = 0usize;
     let mut lines = 0usize;
     let mut truncated_first = false;
-    for mut event in unread.into_iter().rev() {
+    for (event, line) in unread.into_iter().rev() {
         let overhead = if event_metadata {
             let empty = ProcessEvent {
                 seq: event.seq,
@@ -130,18 +175,17 @@ pub(crate) fn select_tail_events<'a>(
         if available == 0 {
             break;
         }
-        let line_bytes = json_escaped_len(&event.line);
-        let line_newlines = event.line.bytes().filter(|b| *b == b'\n').count();
+        let line_bytes = json_escaped_len(line);
+        let line_newlines = line.bytes().filter(|b| *b == b'\n').count();
         if line_bytes <= available && lines + line_newlines <= 1000 {
             used += overhead + line_bytes;
             lines += line_newlines;
-            kept_rev.push(event);
+            kept_rev.push(event_fragment(event, line));
         } else if kept_rev.is_empty() {
             // Keep the UTF-8-safe suffix of the very latest event so callers
             // still see the most recent line/error even for huge chunks.
-            let start = json_escaped_suffix_start(&event.line, available);
-            event.line = event.line[start..].to_owned();
-            kept_rev.push(event);
+            let start = json_escaped_suffix_start(line, available);
+            kept_rev.push(event_fragment(event, &line[start..]));
             truncated_first = true;
             break;
         } else {
@@ -151,9 +195,7 @@ pub(crate) fn select_tail_events<'a>(
     kept_rev.reverse();
     let omitted_events = total_unread_events
         .saturating_sub(kept_rev.len())
-        .saturating_add(usize::from(
-            truncated_first && total_unread_events == kept_rev.len(),
-        ));
+        .saturating_add(usize::from(truncated_first));
     let mut output = String::new();
     for event in &kept_rev {
         output.push_str(&event.line);
@@ -164,6 +206,23 @@ pub(crate) fn select_tail_events<'a>(
         cursor: final_cursor,
         omitted_events,
         total_unread_events,
+        recovery_cursor: (omitted_events != 0).then_some(if evicted == 0 {
+            cursor
+        } else {
+            oldest
+        }),
+    }
+}
+
+fn event_fragment(event: &ProcessEvent, line: &str) -> ProcessEvent {
+    ProcessEvent {
+        seq: event.seq,
+        stream: event.stream,
+        ts_ms: event.ts_ms,
+        line: line.to_owned(),
+        chunk: event.chunk,
+        notification: event.notification.clone(),
+        notification_seq: event.notification_seq,
     }
 }
 
@@ -176,7 +235,7 @@ pub(crate) fn render_notification_tail<'a>(
     if max_bytes == 0 {
         return None;
     }
-    let slice = select_tail_events(events, OutputCursor::default(), u64::MAX, max_bytes, false);
+    let slice = select_tail_events(events, OutputCursor::default(), 0, max_bytes, false);
     let mut text = String::new();
     for event in &slice.events {
         if !text.is_empty() && !text.ends_with('\n') && !event.chunk {
@@ -278,8 +337,7 @@ pub(crate) fn select_events<'a>(
         if end == start && start < event.line.len() {
             break;
         }
-        let mut piece = event.clone();
-        piece.line = event.line[start..end].to_owned();
+        let piece = event_fragment(event, &event.line[start..end]);
         used += overhead + json_escaped_len(&piece.line);
         lines += piece.line.bytes().filter(|byte| *byte == b'\n').count();
         output.push_str(&piece.line);
@@ -303,4 +361,26 @@ pub(crate) fn select_events<'a>(
         has_more: global_last > cursor.seq || cursor.offset != 0,
         cursor,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn drain_streams_keeps_completed_task_after_other_times_out() {
+        let done = tokio::spawn(async { "complete" });
+        let pending = tokio::spawn(std::future::pending::<&str>());
+        while !done.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        let (timed_out, [first, second]) = drain_streams(
+            [Some(done), Some(pending)],
+            std::time::Duration::from_millis(10),
+        )
+        .await;
+        assert!(timed_out);
+        assert_eq!(first.unwrap().unwrap(), "complete");
+        assert!(second.unwrap().unwrap_err().is_cancelled());
+    }
 }

@@ -141,19 +141,50 @@ impl From<StructuredObject> for serde_json::Value {
     }
 }
 
+impl From<&StructuredObject> for serde_json::Value {
+    fn from(value: &StructuredObject) -> Self {
+        json_fields(&value.fields)
+    }
+}
+
+fn json_fields(fields: &[StructuredField]) -> serde_json::Value {
+    serde_json::Value::Object(
+        fields
+            .iter()
+            .map(|field| (field.name.clone(), serde_json::Value::from(&field.value)))
+            .collect(),
+    )
+}
+
+fn json_number(value: &str) -> Option<serde_json::Value> {
+    serde_json::from_str::<serde_json::Number>(value)
+        .ok()
+        .map(serde_json::Value::Number)
+}
+
+impl From<&StructuredValue> for serde_json::Value {
+    fn from(value: &StructuredValue) -> Self {
+        match value {
+            StructuredValue::Null => Self::Null,
+            StructuredValue::Boolean { value } => Self::Bool(*value),
+            StructuredValue::Integer { value } => Self::from(*value),
+            StructuredValue::Number { value } => {
+                json_number(value).unwrap_or_else(|| Self::String(value.clone()))
+            }
+            StructuredValue::Text { value } => Self::String(value.clone()),
+            StructuredValue::Array { items } => Self::Array(items.iter().map(Into::into).collect()),
+            StructuredValue::Object { fields } => json_fields(fields),
+        }
+    }
+}
+
 impl From<StructuredValue> for serde_json::Value {
     fn from(value: StructuredValue) -> Self {
         match value {
             StructuredValue::Null => serde_json::Value::Null,
             StructuredValue::Boolean { value } => serde_json::Value::Bool(value),
-            StructuredValue::Integer { value } => serde_json::json!(value),
-            StructuredValue::Number { value } => serde_json::from_str::<serde_json::Value>(&value)
-                .ok()
-                .and_then(|parsed| match parsed {
-                    serde_json::Value::Number(number) => Some(serde_json::Value::Number(number)),
-                    _ => None,
-                })
-                .unwrap_or(serde_json::Value::String(value)),
+            StructuredValue::Integer { value } => Self::from(value),
+            StructuredValue::Number { value } => json_number(&value).unwrap_or(Self::String(value)),
             StructuredValue::Text { value } => serde_json::Value::String(value),
             StructuredValue::Array { items } => {
                 serde_json::Value::Array(items.into_iter().map(Into::into).collect())

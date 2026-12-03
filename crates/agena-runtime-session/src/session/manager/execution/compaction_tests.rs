@@ -303,9 +303,8 @@ async fn oversized_compaction_prefix_fails_with_budget_error_without_changing_co
         .unwrap();
 }
 
-// Uninjectable low-level seam: crafts a dense JSON array that fits storage
-// while exceeding the prompt hydrator's internal modeled byte budget so
-// prefix halving can be verified deterministically without bypassing live API caps.
+// The frozen manifest fits admission, but its assistant stream exceeds the
+// hydration budget. Compaction must retry using a smaller prefix.
 #[tokio::test]
 async fn compaction_shrinks_a_prefix_that_exceeds_the_hydration_budget() {
     let (manager, session, events) = fixture().await;
@@ -338,30 +337,16 @@ async fn compaction_shrinks_a_prefix_that_exceeds_the_hydration_budget() {
         .await
         .unwrap()
         .value;
-    let tool = round
-        .begin_tool(
-            RequestId::new(),
-            ToolStart {
-                call_id: "dense-result".into(),
-                name: "test.tool".into(),
-                input: json!({}),
-            },
-        )
+    let source = round
+        .begin_text(RequestId::new(), false)
         .await
         .unwrap()
         .value;
+    let chunk = "x".repeat(256 * 1024);
+    for _ in 0..64 {
+        persist(|| source.append(&chunk)).await.unwrap();
+    }
     round.finish(RequestId::new(), None, true).await.unwrap();
-    // A compact JSON encoding fits storage, while the modeled allocations for
-    // its individual nodes exceed the prompt hydrator's budget.
-    tool.complete(
-        RequestId::new(),
-        ToolResult {
-            phase: ToolPhase::Succeeded,
-            value: json!({"dense": vec![0_u8; 270_000]}),
-        },
-    )
-    .await
-    .unwrap();
 
     let model = ModelRef::new("compaction-budget-test", "tiny");
     let oversized = attempt

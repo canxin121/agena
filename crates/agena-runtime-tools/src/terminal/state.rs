@@ -26,6 +26,17 @@ pub(super) struct Request {
     pub reply: mpsc::SyncSender<Result<(), String>>,
 }
 
+struct ArchiveCompletion {
+    summary: ProcessSummary,
+    screen: agena_domain::TerminalSnapshot,
+}
+
+struct Archive {
+    logs: tokio::sync::mpsc::Sender<String>,
+    finished: Mutex<Option<tokio::sync::oneshot::Sender<ArchiveCompletion>>>,
+    dropped_bytes: Arc<std::sync::atomic::AtomicU64>,
+}
+
 pub(super) struct State {
     pub id: String,
     pub owner: TerminalOwner,
@@ -37,6 +48,7 @@ pub(super) struct State {
     pub interaction: Mutex<()>,
     pub stopping: AtomicU8,
     output: Option<crate::tool::ToolOutputStreams>,
+    archive: std::sync::OnceLock<Archive>,
     inner: Mutex<Inner>,
     changed: Condvar,
     finished_tx: tokio::sync::watch::Sender<bool>,
@@ -61,7 +73,6 @@ struct Inner {
     parser: vt100::Parser<super::protocol::Protocol>,
     osc_guard: super::osc_guard::OscGuard,
     screen_dirty: bool,
-    last_screen_at: Instant,
     emitted_screen: Option<(
         agena_storage::kernel::EventCursor,
         agena_domain::TerminalSnapshot,
@@ -104,6 +115,7 @@ impl State {
         let (finished_tx, _finished_rx) = tokio::sync::watch::channel(false);
         Self {
             output: params.output.clone(),
+            archive: std::sync::OnceLock::new(),
             id,
             owner: params.owner.clone(),
             execution_policy,
@@ -139,7 +151,6 @@ impl State {
                 ),
                 osc_guard: super::osc_guard::OscGuard::default(),
                 screen_dirty: true,
-                last_screen_at: Instant::now(),
                 emitted_screen: None,
                 last_snapshot_at: Instant::now(),
                 bytes_since_snapshot: 0,
@@ -282,19 +293,96 @@ impl State {
     }
 
     fn publish_log(&self, text: &str) {
-        let Some(writer) = &self.output else { return };
-        // This runs on the native PTY worker. Busy means no bytes were
-        // admitted, so a short bounded retry is safe and keeps a transient
-        // registry lock/commit gate from turning ordinary output into loss.
-        let deadline = Instant::now() + Duration::from_millis(50);
+        if let Some(archive) = self.archive.get()
+            && let Err(error) = archive.logs.try_send(text.to_owned())
+        {
+            archive
+                .dropped_bytes
+                .fetch_add(error.into_inner().len() as u64, Ordering::Relaxed);
+        }
+    }
+
+    pub fn start_archive(self: &Arc<Self>, runtime: &tokio::runtime::Handle) {
+        let Some(output) = self.output.clone() else {
+            return;
+        };
+        let (logs, mut pending) = tokio::sync::mpsc::channel(128);
+        let (finished, mut completion) = tokio::sync::oneshot::channel();
+        let dropped_bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        self.archive.get_or_init(|| Archive {
+            logs,
+            finished: Mutex::new(Some(finished)),
+            dropped_bytes: Arc::clone(&dropped_bytes),
+        });
+        let state = Arc::downgrade(self);
+        runtime.spawn(async move {
+            let mut frames = tokio::time::interval(Duration::from_millis(50));
+            frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut first_frame = true;
+            let summary = loop {
+                tokio::select! {
+                    biased;
+                    _ = frames.tick() => {
+                        if let Some(state) = state.upgrade() {
+                            state.publish_screen(first_frame);
+                            first_frame = false;
+                            Self::archive_loss(&output, &dropped_bytes);
+                        } else {
+                            // History eviction drops the live state. The
+                            // completion and queued logs still belong to the activity.
+                            break completion.await;
+                        }
+                    }
+                    result = &mut completion => break result,
+                    Some(text) = pending.recv() => Self::archive_log(&output, text).await,
+                }
+            };
+            pending.close();
+            while let Some(text) = pending.recv().await {
+                Self::archive_log(&output, text).await;
+            }
+            Self::archive_loss(&output, &dropped_bytes);
+            if let Ok(ArchiveCompletion { summary, screen }) = summary {
+                let append = async {
+                    loop {
+                        match output
+                            .append(agena_domain::ContentInput::Terminal {
+                                screen: screen.clone(),
+                            })
+                            .await
+                        {
+                            Err(agena_storage::kernel::KernelError::Busy) => {
+                                tokio::time::sleep(Duration::from_millis(10)).await
+                            }
+                            result => break result,
+                        }
+                    }
+                };
+                let failure = match tokio::time::timeout(Duration::from_secs(10), append).await {
+                    Ok(Ok(())) => None,
+                    Ok(Err(error)) => Some(error.to_string()),
+                    Err(_) => Some("terminal final screen archive timed out".into()),
+                };
+                if let Some(reason) = failure {
+                    output.record_loss(agena_domain::ContentKind::Terminal, 0, &reason);
+                }
+                output.finish_activity(&summary).await;
+            }
+        });
+    }
+
+    async fn archive_log(output: &crate::tool::ToolOutputStreams, text: String) {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(50);
         loop {
-            match writer.try_log(agena_domain::CommandOutputStream::Stdout, text) {
+            match output.try_log(agena_domain::CommandOutputStream::Stdout, &text) {
                 Ok(_) => return,
-                Err(agena_storage::kernel::KernelError::Busy) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(1));
+                Err(agena_storage::kernel::KernelError::Busy)
+                    if tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
                 }
                 Err(error) => {
-                    writer.record_loss(
+                    output.record_loss(
                         agena_domain::ContentKind::Log,
                         text.len(),
                         &error.to_string(),
@@ -302,6 +390,20 @@ impl State {
                     return;
                 }
             }
+        }
+    }
+
+    fn archive_loss(
+        output: &crate::tool::ToolOutputStreams,
+        dropped: &std::sync::atomic::AtomicU64,
+    ) {
+        let bytes = dropped.swap(0, Ordering::Relaxed);
+        if bytes != 0 {
+            output.record_loss(
+                agena_domain::ContentKind::Log,
+                bytes as usize,
+                "terminal archive queue was full",
+            );
         }
     }
 
@@ -329,22 +431,17 @@ impl State {
         event
     }
 
-    /// The PTY driver publishes at most one changed screen per frame, after
-    /// draining a burst. Raw capture and process control keep their own pace.
-    pub fn publish_screen(&self, force: bool) {
-        let Some(writer) = &self.output else {
-            return;
-        };
-        let (snapshot, payload, is_snapshot, patch_bytes) = {
+    /// Capture under the lock, then compute and serialize the frame in the
+    /// archive worker while the PTY continues processing input and output.
+    fn publish_screen(&self, force: bool) {
+        let Some(writer) = &self.output else { return };
+        let (snapshot, previous, force_snapshot, bytes_since_snapshot) = {
             let mut inner = lock(&self.inner);
-            if (!inner.screen_dirty && !force)
-                || (!force && inner.last_screen_at.elapsed() < Duration::from_millis(50))
-            {
+            if !inner.screen_dirty && !force {
                 return;
             }
             let snapshot = super::screen::snapshot(inner.parser.screen());
             inner.screen_dirty = false;
-            inner.last_screen_at = Instant::now();
             if inner
                 .emitted_screen
                 .as_ref()
@@ -353,52 +450,53 @@ impl State {
             {
                 return;
             }
-            let mut is_snapshot = force
+            let force_snapshot = force
                 || inner.last_snapshot_at.elapsed() >= Duration::from_secs(1)
-                || inner.patches_since_snapshot >= 31
-                || inner.emitted_screen.as_ref().is_none_or(|(_, previous)| {
-                    (previous.rows, previous.cols, previous.alternate_screen)
-                        != (snapshot.rows, snapshot.cols, snapshot.alternate_screen)
-                });
-            let mut payload = if is_snapshot {
-                ScreenInput::Snapshot {
-                    screen: snapshot.clone(),
-                }
-            } else {
-                let (base_cursor, previous) = inner
-                    .emitted_screen
-                    .as_ref()
-                    .expect("initial terminal snapshot");
-                let mut previous_rows =
-                    std::collections::BTreeMap::<u16, Vec<&agena_domain::TerminalCellRun>>::new();
-                let mut next_rows =
-                    std::collections::BTreeMap::<u16, Vec<&agena_domain::TerminalCellRun>>::new();
-                for run in &previous.cells {
-                    previous_rows.entry(run.row).or_default().push(run);
-                }
-                for run in &snapshot.cells {
-                    next_rows.entry(run.row).or_default().push(run);
-                }
-                let rows_changed = (0..snapshot.rows)
-                    .filter(|row| previous_rows.get(row) != next_rows.get(row))
-                    .collect::<Vec<_>>();
-                let mut patch = snapshot.clone();
-                patch.cells.retain(|run| rows_changed.contains(&run.row));
-                ScreenInput::Patch {
-                    base_cursor: *base_cursor,
-                    screen: patch,
-                    rows_changed,
-                }
-            };
-            let patch_bytes = payload.byte_len();
-            if !is_snapshot && inner.bytes_since_snapshot.saturating_add(patch_bytes) >= 64 * 1024 {
-                is_snapshot = true;
-                payload = ScreenInput::Snapshot {
-                    screen: snapshot.clone(),
-                };
-            }
-            (snapshot, payload, is_snapshot, patch_bytes)
+                || inner.patches_since_snapshot >= 31;
+            (
+                snapshot,
+                inner.emitted_screen.clone(),
+                force_snapshot,
+                inner.bytes_since_snapshot,
+            )
         };
+
+        let mut is_snapshot = true;
+        let mut patch_bytes = 0;
+        let mut payload = ScreenInput::Snapshot {
+            screen: snapshot.clone(),
+        };
+        if let Some((base_cursor, previous)) = previous
+            && !force_snapshot
+            && (previous.rows, previous.cols, previous.alternate_screen)
+                == (snapshot.rows, snapshot.cols, snapshot.alternate_screen)
+        {
+            let mut previous_rows =
+                std::collections::BTreeMap::<u16, Vec<&agena_domain::TerminalCellRun>>::new();
+            let mut next_rows =
+                std::collections::BTreeMap::<u16, Vec<&agena_domain::TerminalCellRun>>::new();
+            for run in &previous.cells {
+                previous_rows.entry(run.row).or_default().push(run);
+            }
+            for run in &snapshot.cells {
+                next_rows.entry(run.row).or_default().push(run);
+            }
+            let rows_changed = (0..snapshot.rows)
+                .filter(|row| previous_rows.get(row) != next_rows.get(row))
+                .collect::<Vec<_>>();
+            let mut patch = snapshot.clone();
+            patch.cells.retain(|run| rows_changed.contains(&run.row));
+            let candidate = ScreenInput::Patch {
+                base_cursor,
+                screen: patch,
+                rows_changed,
+            };
+            patch_bytes = candidate.byte_len();
+            if bytes_since_snapshot.saturating_add(patch_bytes) < 64 * 1024 {
+                payload = candidate;
+                is_snapshot = false;
+            }
+        }
         match match payload {
             ScreenInput::Snapshot { screen } => writer.try_snapshot(screen),
             ScreenInput::Patch {
@@ -444,7 +542,6 @@ impl State {
             inner.parser.screen_mut().set_size(rows, cols);
             inner.screen_dirty = true;
         }
-        self.publish_screen(true);
         self.changed.notify_all();
     }
 
@@ -468,52 +565,19 @@ impl State {
             inner.ended_at_ms = Some(Utc::now().timestamp_millis());
             final_text
         };
-        if let Some(writer) = &self.output {
-            if let Some(text) = final_text {
-                self.publish_log(&text);
-            }
-            // The driver is about to exit. Persist a complete final frame
-            // with bounded admission retries before sealing activity output;
-            // a failed synchronous try must not permanently drop the tail.
-            let screen = super::screen::snapshot(lock(&self.inner).parser.screen());
-            let output = writer.clone();
-            let summary = self.summary();
-            match tokio::runtime::Handle::try_current() {
-                Ok(runtime) => {
-                    runtime.spawn(async move {
-                        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-                        loop {
-                            match output
-                                .append(agena_domain::ContentInput::Terminal {
-                                    screen: screen.clone(),
-                                })
-                                .await
-                            {
-                                Ok(()) => break,
-                                Err(agena_storage::kernel::KernelError::Busy)
-                                    if tokio::time::Instant::now() < deadline =>
-                                {
-                                    tokio::time::sleep(Duration::from_millis(10)).await;
-                                }
-                                Err(error) => {
-                                    output.record_loss(
-                                        agena_domain::ContentKind::Terminal,
-                                        0,
-                                        &error.to_string(),
-                                    );
-                                    break;
-                                }
-                            }
-                        }
-                        output.finish_activity(&summary).await;
-                    });
-                }
-                Err(error) => {
-                    tracing::error!(%error, "terminal activity outcome has no runtime supervisor");
-                }
-            }
+        if let Some(text) = final_text {
+            self.publish_log(&text);
         }
-        let _ = self.finished_tx.send(true);
+        if let Some(archive) = self.archive.get()
+            && let Some(finished) = lock(&archive.finished).take()
+        {
+            let inner = lock(&self.inner);
+            let _ = finished.send(ArchiveCompletion {
+                summary: self.summary_locked(&inner),
+                screen: super::screen::snapshot(inner.parser.screen()),
+            });
+        }
+        self.finished_tx.send_replace(true);
         self.changed.notify_all();
         if let Some(listener) = &self.listener {
             let summary = self.summary();
@@ -581,6 +645,7 @@ impl State {
                 next_event_offset: slice.cursor.offset,
                 has_more: false,
                 dropped_bytes,
+                output_gap_since_seq: None,
                 screen: TerminalScreen {
                     rows,
                     cols,
@@ -600,6 +665,8 @@ impl State {
             idle_ms,
             omitted_events: slice.omitted_events,
             total_unread_events: slice.total_unread_events,
+            recovery_since_seq: slice.recovery_cursor.map(|cursor| cursor.seq),
+            recovery_event_offset: slice.recovery_cursor.map_or(0, |cursor| cursor.offset),
         }
     }
 
@@ -655,16 +722,17 @@ impl State {
         if options.event_offset != 0 {
             let inner = lock(&self.inner);
             let seq = options.since_seq.expect("validated cursor");
-            let event = inner
+            if let Some(event) = inner
                 .events
                 .iter()
                 .find(|event| event.seq == seq.saturating_add(1))
-                .ok_or_else(|| {
-                    invalid("partially read event was evicted; inspect output_resource")
-                })?;
-            let offset = options.event_offset as usize;
-            if offset > event.line.len() || !event.line.is_char_boundary(offset) {
-                return Err(invalid("event_offset is outside the event or splits UTF-8"));
+            {
+                let offset = options.event_offset as usize;
+                if offset > event.line.len() || !event.line.is_char_boundary(offset) {
+                    return Err(invalid("event_offset is outside the event or splits UTF-8"));
+                }
+            } else if seq == inner.seq {
+                return Err(invalid("event_offset requires an existing event"));
             }
         }
         Ok(())
@@ -714,6 +782,27 @@ impl State {
         cancel: &CancellationToken,
         selection: OutputSelection,
     ) -> Result<TerminalRead, MonitorError> {
+        self.read_output(options, include_screen, cancel, selection, false)
+    }
+
+    pub fn read_after_write(
+        &self,
+        options: ProcessReadOptions,
+        include_screen: bool,
+        cancel: &CancellationToken,
+        selection: OutputSelection,
+    ) -> Result<TerminalRead, MonitorError> {
+        self.read_output(options, include_screen, cancel, selection, true)
+    }
+
+    fn read_output(
+        &self,
+        options: ProcessReadOptions,
+        include_screen: bool,
+        cancel: &CancellationToken,
+        selection: OutputSelection,
+        acknowledged: bool,
+    ) -> Result<TerminalRead, MonitorError> {
         let ProcessReadOptions {
             since_seq: since,
             event_offset,
@@ -722,7 +811,9 @@ impl State {
             max_output_bytes,
         } = options;
         crate::process_output::validate_cursor(since, event_offset)?;
-        call::check(cancel)?;
+        if !acknowledged {
+            call::check(cancel)?;
+        }
         validate_wait(wait_ms)?;
         let deadline = Instant::now() + Duration::from_millis(wait_ms);
         let mut inner = lock(&self.inner);
@@ -737,7 +828,9 @@ impl State {
             return Err(invalid("output cursor is ahead of this terminal"));
         }
         while inner.seq <= since_seq && inner.status == ProcessStatus::Running && wait_ms > 0 {
-            call::check(cancel)?;
+            if cancel.is_cancelled() {
+                break;
+            }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 break;
@@ -750,7 +843,8 @@ impl State {
         }
         // Coalesce a short burst (for example echo + REPL response), bounded
         // by the original deadline. This is not an idle-completion heuristic.
-        if inner.status == ProcessStatus::Running && inner.seq > since_seq {
+        if !cancel.is_cancelled() && inner.status == ProcessStatus::Running && inner.seq > since_seq
+        {
             let remaining = deadline
                 .saturating_duration_since(Instant::now())
                 .min(Duration::from_millis(20));
@@ -762,10 +856,17 @@ impl State {
                     .0;
             }
         }
-        call::check(cancel)?;
+        if !acknowledged {
+            call::check(cancel)?;
+        }
+        let oldest = crate::process_output::oldest_cursor(
+            inner.events.front().map(|event| event.seq),
+            inner.seq,
+        );
+        let gap = acknowledged && cursor.seq < oldest.seq;
         let slice = select_events(
             inner.events.iter(),
-            cursor,
+            if gap { oldest } else { cursor },
             inner.seq,
             limit.unwrap_or(200).clamp(1, 2000) as usize,
             text_budget(max_output_bytes, include_screen),
@@ -795,6 +896,7 @@ impl State {
             next_event_offset: slice.cursor.offset,
             has_more: slice.has_more,
             dropped_bytes: inner.dropped_bytes,
+            output_gap_since_seq: gap.then_some(oldest.seq),
             screen: TerminalScreen {
                 rows,
                 cols,

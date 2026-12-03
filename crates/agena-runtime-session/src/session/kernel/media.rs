@@ -29,6 +29,14 @@ pub(crate) struct MediaBinding {
     pub blob: BlobId,
     pub attachment: AttachmentItem,
 }
+
+/// Provider file IDs are opaque to Agena. Their authority comes from the
+/// originating route recorded on the tool result.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct AttachmentRoute {
+    pub model: ModelRef,
+    pub route: String,
+}
 /// One hydrated model input. `lease` is absent exactly when the attachment
 /// degraded to an unavailable notice and no bytes were admitted.
 pub(in crate::session) struct HydratedMedia {
@@ -49,6 +57,8 @@ fn degraded(item: AttachmentItem, reason: impl Into<String>) -> HydratedMedia {
     item.source = AttachmentSource::Unavailable {
         reason: reason.into(),
     };
+    item.sha256 = None;
+    item.size_bytes = None;
     let attachment = completion_attachment(&item);
     let modeled = modeled_read_bytes(&attachment).unwrap_or(0);
     HydratedMedia {
@@ -106,10 +116,22 @@ pub(in crate::session) async fn hydrate_attachment(
     session: SessionId,
     entry: EntryId,
     item: &AttachmentItem,
-    model: &ModelRef,
+    target: (&ModelRef, Option<&str>),
+    file_id_route: Option<&AttachmentRoute>,
     budget: &ReadBudget,
 ) -> Result<Option<HydratedMedia>> {
+    let (model, route) = target;
     match &item.source {
+        AttachmentSource::FileId { .. }
+            if !file_id_route.is_some_and(|binding| {
+                binding.model == *model && route == Some(binding.route.as_str())
+            }) =>
+        {
+            Ok(Some(degraded(
+                item.clone(),
+                "its provider file ID belongs to another or unrecorded route",
+            )))
+        }
         AttachmentSource::Url { url } if url.starts_with(PREFIX) => {
             let Some(hash) = item.sha256.as_deref() else {
                 return Ok(Some(degraded(
@@ -130,6 +152,13 @@ pub(in crate::session) async fn hydrate_attachment(
             .await
             .map(Some)
         }
+        AttachmentSource::LocalPath { .. }
+        | AttachmentSource::Base64 { .. }
+        | AttachmentSource::DataUrl { .. }
+        | AttachmentSource::ProviderData { .. } => Ok(Some(degraded(
+            item.clone(),
+            "it has no stored, route-bound media snapshot",
+        ))),
         _ => Ok(None),
     }
 }
@@ -414,6 +443,60 @@ mod attachment_download_tests {
         ComposerDocument(vec![ComposerNode::Text {
             text: "attached".into(),
         }])
+    }
+
+    #[tokio::test]
+    async fn provider_file_ids_are_usable_only_on_the_originating_route() {
+        let (kernel, session, _, _, binding, _) = fixture().await;
+        let mut item = binding.attachment;
+        item.source = AttachmentSource::FileId {
+            file_id: "hosted-file".into(),
+        };
+        let route = AttachmentRoute {
+            model: binding.model,
+            route: binding.route,
+        };
+        let budget = ReadBudget::default();
+        let reader = &kernel.ports.reader;
+        let entry = EntryId::try_from(1).unwrap();
+        assert!(
+            hydrate_attachment(
+                reader,
+                session,
+                entry,
+                &item,
+                (&route.model, Some(&route.route)),
+                Some(&route),
+                &budget
+            )
+            .await
+            .unwrap()
+            .is_none()
+        );
+        let other_model = ModelRef::new("test", "other-model");
+        for (model, selected, stored) in [
+            (&route.model, Some("different-endpoint"), Some(&route)),
+            (&other_model, Some(route.route.as_str()), Some(&route)),
+            (&route.model, Some(route.route.as_str()), None),
+        ] {
+            let hydrated = hydrate_attachment(
+                reader,
+                session,
+                entry,
+                &item,
+                (model, selected),
+                stored,
+                &budget,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(matches!(
+                hydrated.attachment.source,
+                CompletionInputAttachmentSource::Unavailable { .. }
+            ));
+            assert!(hydrated.lease.is_none());
+        }
     }
 
     #[tokio::test]

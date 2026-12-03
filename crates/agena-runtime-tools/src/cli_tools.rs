@@ -4,7 +4,7 @@
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -12,13 +12,12 @@ use agena_tool::cli_catalog::{CLI_CATALOG, CliToolSpec};
 use serde::Serialize;
 
 static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
-static CACHE: Mutex<Option<CachedInventory>> = Mutex::new(None);
+static CACHE: Mutex<Option<Arc<CachedInventory>>> = Mutex::new(None);
 const CACHE_TTL: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SearchEnvironment {
-    workspace: PathBuf,
-    path: Option<OsString>,
+    directories: Vec<PathBuf>,
     path_ext: OsString,
 }
 
@@ -111,18 +110,9 @@ fn executable_names(name: &str, path_ext: &std::ffi::OsStr, windows: bool) -> Ve
 }
 
 fn resolve(spec: &CliToolSpec, environment: &SearchEnvironment) -> Option<PathBuf> {
-    let path = environment.path.as_ref()?;
     for name in spec.executables {
         let names = executable_names(name, &environment.path_ext, cfg!(windows));
-        for directory in std::env::split_paths(path) {
-            if !directory.is_absolute() && !environment.workspace.is_absolute() {
-                continue;
-            }
-            let directory = if directory.is_absolute() {
-                directory
-            } else {
-                environment.workspace.join(directory)
-            };
+        for directory in &environment.directories {
             for name in &names {
                 let candidate = directory.join(name);
                 if executable(&candidate) {
@@ -163,11 +153,12 @@ fn detect(environment: &SearchEnvironment) -> CliInventory {
 }
 
 fn cached_detect(environment: SearchEnvironment, refresh: bool) -> CliInventory {
-    let mut cache = CACHE
+    let cached = CACHE
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
     if !refresh
-        && let Some(cached) = cache.as_ref()
+        && let Some(cached) = cached.as_ref()
         && cached.environment == environment
         && cached.checked.elapsed() < CACHE_TTL
         && cached
@@ -182,11 +173,13 @@ fn cached_detect(environment: SearchEnvironment, refresh: bool) -> CliInventory 
         return inventory;
     }
     let inventory = detect(&environment);
-    *cache = Some(CachedInventory {
+    *CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(CachedInventory {
         environment,
         checked: Instant::now(),
         inventory: inventory.clone(),
-    });
+    }));
     inventory
 }
 
@@ -195,10 +188,27 @@ fn cached_detect(environment: SearchEnvironment, refresh: bool) -> CliInventory 
 /// An unset PATH reports no candidates; it never implies the workspace or
 /// guesses a platform/shell-specific fallback path.
 pub async fn discover(workspace: &Path, refresh: bool) -> std::io::Result<CliInventory> {
+    let path = std::env::var_os("PATH");
+    let directories = path
+        .iter()
+        .flat_map(std::env::split_paths)
+        .filter_map(|path| {
+            if path.is_absolute() {
+                Some(path)
+            } else if workspace.is_absolute() {
+                Some(workspace.join(path))
+            } else {
+                None
+            }
+        })
+        .collect();
     let environment = SearchEnvironment {
-        workspace: workspace.to_path_buf(),
-        path: std::env::var_os("PATH"),
-        path_ext: std::env::var_os("PATHEXT").unwrap_or_default(),
+        directories,
+        path_ext: if cfg!(windows) {
+            std::env::var_os("PATHEXT").unwrap_or_default()
+        } else {
+            OsString::new()
+        },
     };
     let permit = WORKERS
         .acquire()

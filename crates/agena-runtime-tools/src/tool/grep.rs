@@ -151,6 +151,14 @@ pub(super) fn execute(
         .as_deref()
         .map(|path| executor.resolve_target_path_in_folder(path, input.folder.as_deref()))
         .unwrap_or_else(|| executor.resolve_folder_base(input.folder.as_deref()));
+    execute_at(executor, input, &base_path)
+}
+
+pub(super) fn execute_at(
+    executor: &ToolExecutor,
+    input: &GrepToolInput,
+    base_path: &std::path::Path,
+) -> Result<ToolPayloadExecution, ToolError> {
     let limits = SearchLimits {
         max_results: input.max_results.unwrap_or(MAX_MATCHES as u32) as usize,
         ..SearchLimits::default()
@@ -162,7 +170,7 @@ pub(super) fn execute(
         stats,
         returned_matches,
     } = access.finish(collect_matches(
-        &base_path,
+        base_path,
         executor.workspace_root(),
         input,
         executor.cancellation_token(),
@@ -214,7 +222,7 @@ pub(super) fn execute(
     );
     for (key, value) in [
         ("pattern", input.pattern.clone()),
-        ("base_path", executor.display_path(&base_path)),
+        ("base_path", executor.display_path(base_path)),
         ("visited_entries", stats.visited_entries.to_string()),
         ("searched_files", stats.searched_files.to_string()),
         ("searched_bytes", stats.searched_bytes.to_string()),

@@ -205,7 +205,7 @@ impl SessionManager {
             .prepare_shell_invocation(&prepared.invocation, OPERATOR_SESSION, call)
             .await?;
         let checks = executor
-            .collect_permission_checks_for_invocation_in_session(&invocation, None)
+            .collect_permission_checks_for_prepared_invocation(&invocation, shell.as_ref())
             .await?;
         self.authorize_operator_checks(&authority, checks).await?;
         let rules = self

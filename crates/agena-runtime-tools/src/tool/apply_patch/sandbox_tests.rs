@@ -9,6 +9,7 @@ fn change(path: PathBuf, original: Option<&[u8]>, updated: Option<&[u8]>) -> San
     SandboxFileChange {
         path,
         original: original.map(ToOwned::to_owned),
+        identity: None,
         updated: updated.map(ToOwned::to_owned),
         permissions,
     }

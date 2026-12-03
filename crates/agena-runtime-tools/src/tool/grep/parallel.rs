@@ -210,7 +210,7 @@ impl Collected {
         self.stats.skipped_io_errors += usize::from(result.io_error);
         self.stats.skipped_changed_files += usize::from(result.changed);
         self.stats.binary_files += usize::from(result.binary);
-        for record in result.records {
+        for (record, bytes) in result.records {
             let is_match = !matches!(record, GrepRecord::Line { matched: false, .. });
             if is_match && self.returned >= plan.limits.max_results {
                 self.stats.stop_reason = Some(StopReason::Results);
@@ -229,10 +229,6 @@ impl Collected {
                     continue;
                 }
             }
-            let bytes = serde_json::to_vec(&record)
-                .expect("grep record serializes")
-                .len()
-                + 1;
             if self.bytes + bytes > plan.limits.max_output_bytes {
                 self.stats.stop_reason = Some(StopReason::Output);
                 return;
@@ -267,7 +263,14 @@ pub(super) fn collect(plan: Plan<'_>) -> Result<SearchResult, ToolError> {
         let mut jobs = Vec::new();
         let mut reserved = 0;
         let mut exhausted = false;
-        while jobs.len() < BATCH_FILES {
+        // A budget that can only admit a few records should speculate over
+        // only a few files. Always leave one slot to prove EOF or truncation.
+        let remaining_results = plan.limits.max_results.saturating_sub(collected.returned);
+        let remaining_output = plan.limits.max_output_bytes.saturating_sub(collected.bytes);
+        let batch_files = BATCH_FILES
+            .min(remaining_results.saturating_add(1))
+            .min((remaining_output / (2 * MAX_LINE_BYTES)).max(1));
+        while jobs.len() < batch_files {
             let job = if let Some(job) = pending.take() {
                 Some(job)
             } else {
@@ -296,8 +299,8 @@ pub(super) fn collect(plan: Plan<'_>) -> Result<SearchResult, ToolError> {
         let discovery_stop = collected.stats.stop_reason.take();
         let files = plan.scan_batch(
             &jobs,
-            plan.limits.max_results - collected.returned,
-            plan.limits.max_output_bytes - collected.bytes,
+            remaining_results,
+            remaining_output,
             deadline
                 + plan
                     .access

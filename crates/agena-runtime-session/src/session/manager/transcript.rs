@@ -1,6 +1,6 @@
 use super::discovery_cursor::{continuation, resume};
 use super::*;
-use agena_domain::ContentId;
+use agena_domain::{ContentField, ContentId, ContentKind};
 use agena_plugin_host::sdk::host_api::{
     HostSessionReadDirection, HostSessionReadRequest, HostSessionSearchRequest,
 };
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 const SEARCH_SCAN_BYTES: usize = 512 * 1024;
 const SEARCH_CHUNK_BYTES: usize = 32 * 1024;
 const SEARCH_MAX_SESSIONS: usize = 8;
-const READ_ENTRY_BYTES: usize = 2048;
+pub(super) const READ_ENTRY_BYTES: usize = 2048;
 const MAX_QUERY_BYTES: usize = 256;
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -418,47 +418,11 @@ impl SessionManager {
         let mut output = identify(entry);
         let (text, start, has_more) = match &entry.payload {
             EntryPayload::User { document, .. } => {
-                let text = document.text();
-                let offset = usize::try_from(offset.unwrap_or_default())
-                    .ok()
-                    .filter(|offset| *offset <= text.len() && text.is_char_boundary(*offset))
-                    .ok_or_else(|| {
-                        AppError::Config(
-                            "byte_offset must be a UTF-8 boundary within the text".into(),
-                        )
-                    })?;
-                let end = floor_boundary(&text, (offset + READ_ENTRY_BYTES).min(text.len()));
-                (
-                    text[offset..end].to_owned(),
-                    offset as u64,
-                    end < text.len(),
-                )
+                text_page(&document.text(), offset.unwrap_or_default())?
             }
             EntryPayload::Text { content_id } => {
-                let cursor = if let Some(offset) = offset.filter(|offset| *offset > 0) {
-                    let head = self.transcript_range(session, *content_id, None, 1).await?;
-                    Some(TextCursor {
-                        offset,
-                        ..head.next
-                    })
-                } else {
-                    None
-                };
-                let range = self
-                    .transcript_range(session, *content_id, cursor, READ_ENTRY_BYTES)
-                    .await?;
-                if offset.is_some_and(|offset| range.start != offset) {
-                    return Err(AppError::Config(format!(
-                        "text is retained from byte offset {}",
-                        range.start
-                    )));
-                }
-                let text = utf8_prefix(&range.bytes)?;
-                (
-                    text.to_owned(),
-                    range.start,
-                    range.has_more || text.len() < range.bytes.len(),
-                )
+                self.read_transcript_content(session, *content_id, offset)
+                    .await?
             }
             _ => {
                 return Err(AppError::Internal(
@@ -470,6 +434,183 @@ impl SessionManager {
         output["next_byte_offset"] = json!(has_more.then_some(start + text.len() as u64));
         output["text"] = json!(text);
         Ok(output)
+    }
+
+    async fn read_transcript_content(
+        &self,
+        session: SessionId,
+        content: ContentId,
+        offset: Option<u64>,
+    ) -> Result<(String, u64, bool), AppError> {
+        let cursor = if let Some(offset) = offset.filter(|offset| *offset > 0) {
+            let reader = &self.kernel().reader;
+            let head = read_with_busy_retry(session, "transcript content head", || async {
+                reader.watch_content(session, content).await?.head()
+            })
+            .await?;
+            Some(TextCursor {
+                content,
+                epoch: head.epoch,
+                offset,
+            })
+        } else {
+            None
+        };
+        let range = self
+            .transcript_range(session, content, cursor, READ_ENTRY_BYTES)
+            .await?;
+        if offset.is_some_and(|offset| range.start != offset) {
+            return Err(AppError::Config(format!(
+                "text is retained from byte offset {}",
+                range.start
+            )));
+        }
+        let text = utf8_prefix(&range.bytes)?;
+        Ok((
+            text.to_owned(),
+            range.start,
+            range.has_more || text.len() < range.bytes.len(),
+        ))
+    }
+
+    async fn read_transcript_tool_result(
+        &self,
+        session: SessionId,
+        entry: &EntryView,
+        tool_id: ToolId,
+        offset: u64,
+    ) -> Result<Value, AppError> {
+        use crate::session::kernel::input::tool_result::{
+            model_invocation, model_raw_output, root_json_field, shell_result,
+        };
+
+        let reader = &self.kernel().reader;
+        let tool = read_with_busy_retry(session, "transcript tool result", || async {
+            reader
+                .tool(session, tool_id)
+                .await
+                .map_err(transcript_error)
+        })
+        .await?;
+        let result = tool.result.as_ref().ok_or_else(unreadable_result)?;
+        if result.get("capture_error").is_some() {
+            return Err(unreadable_result());
+        }
+        let raw = result.get("raw_output");
+        let root = raw
+            .and_then(|raw| raw.get("fields"))
+            .map(Vec::<ContentField>::deserialize)
+            .transpose()?
+            .unwrap_or_default()
+            .into_iter()
+            .find(root_json_field);
+        let protocol = result.get("tool_api_response");
+        let text = protocol
+            .and_then(|response| response.get("output_text"))
+            .and_then(Value::as_str)
+            .or_else(|| result.get("output_text").and_then(Value::as_str));
+        let source = if let Some(root) = &root {
+            Some(root.resource.resource_id)
+        } else if protocol.is_some() && text.is_none_or(str::is_empty) {
+            result
+                .get("tool_api_content")
+                .map(ContentId::deserialize)
+                .transpose()?
+                .or_else(|| sole_tool_text(&tool))
+        } else if raw.is_none()
+            && protocol.is_none()
+            && text.is_none()
+            && !shell_result(result, &tool.call)
+        {
+            sole_tool_text(&tool)
+        } else {
+            None
+        };
+        // Check both the explicit tool reference and session history
+        // membership. Raw shell Log captures are never eligible here.
+        if let Some(content) = source
+            && !tool.outputs.iter().any(|output| {
+                output.id == content && output.entry == entry.id && output.kind == ContentKind::Text
+            })
+        {
+            return Err(unreadable_result());
+        }
+        let mut projection = None;
+        if let Some(raw) = raw
+            && let Some(invocation) = model_invocation(result, &tool.call).map_err(kernel_error)?
+        {
+            let state = self.state_for_session(session).await?;
+            let context = self.execution_context_with_state(session, &state).await?;
+            let executor = state.executor.for_session_context_async(&context).await;
+            if executor.has_registered_tool(&invocation) {
+                let head = if let Some(root) = &root {
+                    let content = root.resource.resource_id;
+                    Some(
+                        read_with_busy_retry(session, "tool result head", || async {
+                            reader.watch_content(session, content).await?.head()
+                        })
+                        .await?,
+                    )
+                } else {
+                    None
+                };
+                let (mut raw, _) = model_raw_output(
+                    reader,
+                    session,
+                    raw,
+                    head.as_deref(),
+                    shell_result(result, &tool.call),
+                )
+                .await
+                .map_err(kernel_error)?;
+                raw.attachments.clear();
+                projection = executor
+                    .render_plugin_tool_result(&invocation, &raw)
+                    .await
+                    .map_err(|error| {
+                        tracing::warn!(%error, "tool result projection is unavailable");
+                        unreadable_result()
+                    })?
+                    .and_then(|rendered| rendered.model);
+            }
+        }
+        let (text, start, has_more, format) = if let Some(text) = &projection {
+            let (text, start, more) = text_page(text, offset)?;
+            (text, start, more, "plain")
+        } else if let Some(content) = source {
+            let (text, start, more) = self
+                .read_transcript_content(session, content, Some(offset))
+                .await?;
+            (
+                text,
+                start,
+                more,
+                if root.is_some() { "json" } else { "plain" },
+            )
+        } else if let Some(payload) = raw.and_then(|raw| raw.get("payload")) {
+            let (text, start, more) = text_page(&serde_json::to_string(payload)?, offset)?;
+            (text, start, more, "json")
+        } else if let Some(text) = text.filter(|text| !text.is_empty()) {
+            let (text, start, more) = text_page(text, offset)?;
+            (text, start, more, "plain")
+        } else if raw.is_none()
+            && protocol.is_none()
+            && tool.execution_kind == ToolExecutionKind::Runtime
+            && tool.phase == ToolPhase::Succeeded
+        {
+            let (text, start, more) = text_page(&serde_json::to_string(result)?, offset)?;
+            (text, start, more, "json")
+        } else {
+            return Err(unreadable_result());
+        };
+        let mut page = identify(entry);
+        page["content_id"] = json!(source.filter(|_| projection.is_none()));
+        page["format"] = json!(format);
+        page["byte_offset"] = json!(start);
+        page["has_more"] = json!(has_more);
+        page["next_byte_offset"] = json!(has_more.then_some(start + text.len() as u64));
+        page["text"] = json!(text);
+        Ok(page)
     }
 
     pub fn read_session_transcript(
@@ -510,18 +651,34 @@ impl SessionManager {
                 .ok_or_else(|| {
                     AppError::Config("byte_offset requires entry_id and direction around".into())
                 })?;
-            let page = self
+            let window = self
                 .transcript_page(session, TranscriptPosition::AtOrBefore(anchor), 1)
                 .await?;
-            let row = page
-                .entries
-                .first()
-                .filter(|row| row.id == anchor)
-                .ok_or_else(|| AppError::Config("entry has no readable transcript text".into()))?;
-            entries.push(
+            let page = if let Some(row) = window.entries.first().filter(|row| row.id == anchor) {
                 self.read_transcript_entry(session, row, Some(offset))
-                    .await?,
-            );
+                    .await?
+            } else {
+                if source != session {
+                    return Err(unreadable_result());
+                }
+                let row = read_with_busy_retry(session, "transcript tool entry", || async {
+                    self.kernel()
+                        .reader
+                        .entry(session, anchor)
+                        .await
+                        .map_err(transcript_error)
+                })
+                .await?;
+                if row.origin_session_id != source {
+                    return Err(unreadable_result());
+                }
+                let EntryPayload::Tool { tool_id } = row.payload else {
+                    return Err(unreadable_result());
+                };
+                self.read_transcript_tool_result(session, &row, tool_id, offset)
+                    .await?
+            };
+            entries.push(page);
         } else {
             let (position, count) = match (request.direction, entry) {
                 (Around, None) => (TranscriptPosition::Latest, limit),
@@ -569,4 +726,28 @@ impl SessionManager {
             "untrusted_data": true,
         }))
     }
+}
+
+fn text_page(text: &str, offset: u64) -> Result<(String, u64, bool), AppError> {
+    let start = usize::try_from(offset)
+        .ok()
+        .filter(|offset| text.is_char_boundary(*offset))
+        .ok_or_else(|| {
+            AppError::Config("byte_offset must be a UTF-8 boundary within the text".into())
+        })?;
+    let end = floor_boundary(text, start.saturating_add(READ_ENTRY_BYTES));
+    Ok((text[start..end].to_owned(), offset, end < text.len()))
+}
+
+fn unreadable_result() -> AppError {
+    AppError::Config("entry has no readable transcript text".into())
+}
+
+fn sole_tool_text(tool: &ToolView) -> Option<ContentId> {
+    let mut outputs = tool
+        .outputs
+        .iter()
+        .filter(|output| output.kind == ContentKind::Text);
+    let first = outputs.next()?;
+    outputs.next().is_none().then_some(first.id)
 }

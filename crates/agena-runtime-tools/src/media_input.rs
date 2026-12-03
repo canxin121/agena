@@ -6,7 +6,6 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    fs,
     io::Read,
     path::{Path, PathBuf},
 };
@@ -19,7 +18,8 @@ pub const MAX_MEDIA_BATCH_BYTES: usize = 40 * 1024 * 1024;
 pub const MAX_MEDIA_INPUTS: usize = 8;
 pub const MAX_IMAGE_PIXELS: u64 = 40_000_000;
 pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PreparedMedia {
     pub filename: String,
     pub mime: String,
@@ -73,6 +73,28 @@ impl PreparedMediaTransfer {
         {
             return Err("sandbox media payload exceeds the 20 MiB limit or is empty".into());
         }
+        let bytes = STANDARD
+            .decode(self.bytes_base64)
+            .map_err(|_| "sandbox media returned invalid base64".to_owned())?;
+        PreparedMedia {
+            filename: self.filename,
+            mime: self.mime,
+            kind: self.kind,
+            size_bytes: self.size_bytes,
+            sha256: self.sha256,
+            width: self.width,
+            height: self.height,
+            bytes: Vec::new(),
+        }
+        .validate_worker_bytes(bytes)
+    }
+}
+
+impl PreparedMedia {
+    pub(crate) fn validate_worker_bytes(mut self, bytes: Vec<u8>) -> Result<Self, String> {
+        if bytes.is_empty() || bytes.len() > MAX_MEDIA_BYTES {
+            return Err("sandbox media payload exceeds the 20 MiB limit or is empty".into());
+        }
         if self.filename.is_empty()
             || self.filename.len() > 1024
             || agena_domain::safe_attachment_filename(&self.filename) != self.filename
@@ -121,9 +143,6 @@ impl PreparedMediaTransfer {
                 );
             }
         }
-        let bytes = STANDARD
-            .decode(self.bytes_base64)
-            .map_err(|_| "sandbox media returned invalid base64".to_owned())?;
         if bytes.len() as u64 != self.size_bytes {
             return Err("sandbox media byte count does not match its metadata".into());
         }
@@ -141,20 +160,11 @@ impl PreparedMediaTransfer {
                 return Err("sandbox text input contains binary NUL bytes".into());
             }
         }
-        Ok(PreparedMedia {
-            filename: self.filename,
-            mime: self.mime,
-            kind: self.kind,
-            size_bytes: self.size_bytes,
-            sha256,
-            width: self.width,
-            height: self.height,
-            bytes,
-        })
+        self.sha256 = sha256;
+        self.bytes = bytes;
+        Ok(self)
     }
-}
 
-impl PreparedMedia {
     pub fn attachment(&self, route: Option<&str>) -> AttachmentItem {
         let data = STANDARD.encode(&self.bytes);
         AttachmentItem {
@@ -191,18 +201,17 @@ pub fn read_local(
     } else {
         root.join(path)
     };
-    // Caller must authorize the canonical target. Refuse final symlinks and
-    // special files, and read/validate the same open descriptor throughout.
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = options
-        .open(&target)
+    let target = std::path::absolute(&target).map_err(|error| error.to_string())?;
+    let file = crate::fs_broker::open_regular_file(&target)
         .map_err(|error| format!("cannot open media input: {error}"))?;
+    read_open_media(file, &target, expected_sha256)
+}
+
+pub(crate) fn read_open_media(
+    file: std::fs::File,
+    target: &Path,
+    expected_sha256: Option<&str>,
+) -> Result<PreparedMedia, String> {
     let before = file.metadata().map_err(|e| e.to_string())?;
     if !before.is_file() {
         return Err("media input must be a regular file, not a directory/device/pipe".into());
@@ -258,39 +267,12 @@ pub fn from_bytes(
         None
     };
     let (kind, mime, width, height) = if let Some(mime) = raster {
-        let size = imagesize::blob_size(&bytes)
-            .map_err(|_| "image has invalid or incomplete dimensions")?;
-        if size.width == 0
-            || size.height == 0
-            || size.width > 16384
-            || size.height > 16384
-            || size.width as u64 * size.height as u64 > MAX_IMAGE_PIXELS
-        {
-            return Err("image dimensions exceed the 40 megapixel/16384 pixel safety limit".into());
-        }
-        // Header dimensions are a cheap first gate, not proof that the image
-        // decodes. Bound decompression too, then drop decoded pixels before
-        // retaining only the original, unmodified input bytes.
-        let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
-            .with_guessed_format()
-            .map_err(|_| "invalid image format")?;
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(16384);
-        limits.max_image_height = Some(16384);
-        limits.max_alloc = Some(MAX_IMAGE_PIXELS * 4);
-        reader.limits(limits);
-        let decoded = reader
-            .decode()
-            .map_err(|_| "image content is corrupt or exceeds decoded-memory limits")?;
-        if decoded.width() as usize != size.width || decoded.height() as usize != size.height {
-            return Err("image dimensions changed during decoding".into());
-        }
-        drop(decoded);
+        let (width, height) = validate_raster(&bytes, mime)?;
         (
             AttachmentKind::Image,
             mime.to_owned(),
-            Some(size.width as u32),
-            Some(size.height as u32),
+            Some(width),
+            Some(height),
         )
     } else if bytes.starts_with(b"%PDF-") {
         (AttachmentKind::Pdf, "application/pdf".into(), None, None)
@@ -373,4 +355,49 @@ pub fn from_bytes(
         height,
         bytes,
     })
+}
+
+/// Verify the declared format, header dimensions and bounded decode for both
+/// incoming media and generated raster artifacts.
+pub(crate) fn validate_raster(bytes: &[u8], declared_mime: &str) -> Result<(u32, u32), String> {
+    use image::ImageFormat;
+    let format = image::guess_format(bytes).map_err(|_| "unrecognized raster image")?;
+    let mime = match format {
+        ImageFormat::Png => "image/png",
+        ImageFormat::Jpeg => "image/jpeg",
+        ImageFormat::Gif => "image/gif",
+        ImageFormat::WebP => "image/webp",
+        _ => return Err("unsupported raster format".into()),
+    };
+    let declared = if declared_mime == "image/jpg" {
+        "image/jpeg"
+    } else {
+        declared_mime
+    };
+    if declared != mime {
+        return Err("declared MIME does not match image bytes".into());
+    }
+    let size =
+        imagesize::blob_size(bytes).map_err(|_| "image has invalid or incomplete dimensions")?;
+    if size.width == 0
+        || size.height == 0
+        || size.width > 16384
+        || size.height > 16384
+        || size.width as u64 * size.height as u64 > MAX_IMAGE_PIXELS
+    {
+        return Err("image dimensions exceed the 40 megapixel/16384 pixel limit".into());
+    }
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16384);
+    limits.max_image_height = Some(16384);
+    limits.max_alloc = Some(MAX_IMAGE_PIXELS * 4);
+    reader.limits(limits);
+    let decoded = reader
+        .decode()
+        .map_err(|_| "image content is corrupt or exceeds decoded-memory limits")?;
+    if decoded.width() as usize != size.width || decoded.height() as usize != size.height {
+        return Err("image dimensions changed during decoding".into());
+    }
+    Ok((decoded.width(), decoded.height()))
 }

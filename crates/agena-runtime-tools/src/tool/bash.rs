@@ -1,7 +1,6 @@
 use super::shell::ForegroundShellOutput;
 use super::shell_tools::{
-    ExitInterpretation, analyze_command, inherited_environment, prepare_posix_launch,
-    resolve_workdir_in_folder, shell_settings, validate_declared_filesystem_effects,
+    ExitInterpretation, analyze_command, validate_declared_filesystem_effects,
 };
 use agena_tool::{
     ShellRequest,
@@ -11,109 +10,12 @@ use agena_tool::{
 
 use crate::part::ShellCommandInput;
 use agena_domain::{ProcessShell, ProcessStatus};
-use agena_plugin_host::{CommandAfterInput, CommandBeforeInput, CommandBeforeOutcome};
+use agena_plugin_host::CommandAfterInput;
 
 use super::{
-    PreparedShellCommand, ToolError, ToolExecutionView, ToolExecutor, ToolPayloadExecution,
-    ToolPayloadOutput, ToolRuntimeContext,
+    ToolError, ToolExecutionView, ToolExecutor, ToolPayloadExecution, ToolPayloadOutput,
+    ToolRuntimeContext,
 };
-
-pub(super) async fn prepare_command_async(
-    executor: &ToolExecutor,
-    input: &ShellCommandInput,
-    session_id: i64,
-    call_id: i64,
-    tool_name: &str,
-) -> Result<Option<PreparedShellCommand>, ToolError> {
-    let cwd =
-        resolve_workdir_in_folder(executor, input.workdir.as_deref(), input.folder.as_deref())?;
-    let mut env = inherited_environment();
-    // Resolved before plugin overrides so the precedence is
-    // inherited < snapshot < plugin `shell.env`/`command.before` values.
-    let launch = prepare_posix_launch(shell_settings(), &mut env).await?;
-    env.extend(
-        executor
-            .shell_env_overrides_async(&cwd, Some(session_id), Some(call_id))
-            .await?,
-    );
-    let fallback_env = env.clone();
-    let hook_input = CommandBeforeInput {
-        session_id: Some(session_id),
-        call_id: Some(call_id),
-        workspace_root: (!executor.is_global())
-            .then(|| executor.workspace_root().to_string_lossy().to_string()),
-        command: "sh".to_string(),
-        args: vec!["-c".to_string(), input.command.clone()],
-        cwd: cwd.clone(),
-        env: env.into_iter().collect(),
-    };
-    match executor
-        .plugin_manager()
-        .dispatch_command_before(hook_input)
-        .await
-    {
-        Ok(CommandBeforeOutcome::Continue(updated)) => {
-            if executor.is_global() && !updated.cwd.is_absolute() {
-                return Err(ToolError::invalid_input(
-                    "global shell execution requires an explicit absolute workdir",
-                ));
-            }
-            let command =
-                if updated.args.len() >= 2 && updated.args[0] == "-c" && updated.command == "sh" {
-                    updated.args[1].clone()
-                } else {
-                    input.command.clone()
-                };
-            Ok(Some(PreparedShellCommand {
-                command,
-                cwd: updated.cwd,
-                env: updated.env.into_iter().collect(),
-                launch: Some(launch),
-            }))
-        }
-        Ok(CommandBeforeOutcome::Abort(reason)) => {
-            let action = agena_domain::PermissionAction::Tool {
-                tool_name: tool_name.to_string(),
-                qualifier: Some(input.command.clone()),
-            };
-            Err(ToolError::PolicyDenied(Box::new(
-                agena_domain::PolicyDeniedResult {
-                    action: action.clone(),
-                    related_actions: vec![action.clone()],
-                    denied_actions: vec![action],
-                    reason: format!("command aborted by plugin: {reason}"),
-                    explanation: "a trusted command-before policy hook denied execution"
-                        .to_string(),
-                    source: Some("command_before_hook".to_string()),
-                    scope: None,
-                    operator: None,
-                    authority: agena_domain::PermissionAuthorityKind::PluginPolicy,
-                    rule_id: None,
-                    rule_revision_ms: None,
-                    trace: vec![agena_domain::DecisionTraceStep {
-                        source_kind: agena_domain::PolicySourceKind::PluginAdvice,
-                        summary: format!("command-before hook denied execution: {reason}"),
-                        source: Some("command_before_hook".to_string()),
-                        scope: None,
-                        operator: None,
-                    }],
-                },
-            )))
-        }
-        Err(err) => {
-            tracing::warn!(
-                target: "agena_plugin_host::command_before",
-                "shell.before hook failed (continuing): {err}"
-            );
-            Ok(Some(PreparedShellCommand {
-                command: input.command.clone(),
-                cwd,
-                env: fallback_env,
-                launch: Some(launch),
-            }))
-        }
-    }
-}
 
 pub(super) async fn execute_async(
     executor: &ToolExecutor,
@@ -128,34 +30,23 @@ pub(super) async fn execute_async(
     let analysis = analyze_command(input.command.as_str());
     let effects = input.filesystem_effects();
     validate_declared_filesystem_effects(executor, "bash", input.command.as_str(), &effects)?;
-    let cwd =
-        resolve_workdir_in_folder(executor, input.workdir.as_deref(), input.folder.as_deref())?;
-    let prepared = match context.prepared_shell_command {
-        Some(prepared) => Some(prepared),
-        None => match (context.session_id, context.call_id) {
-            (Some(session_id), Some(call_id)) => {
-                prepare_command_async(executor, input, session_id, call_id, "agena.shell.exec")
-                    .await?
-            }
-            _ => None,
-        },
-    };
-    let (final_command, final_cwd, env, launch) = match prepared {
-        Some(prepared) => (
-            prepared.command,
-            prepared.cwd,
-            prepared.env,
-            prepared.launch,
-        ),
+    let super::PreparedShellCommand {
+        command: final_command,
+        cwd: final_cwd,
+        env,
+        launch,
+    } = match context.prepared_shell_command {
+        Some(prepared) => prepared,
         None => {
-            let mut env = inherited_environment();
-            let launch = prepare_posix_launch(shell_settings(), &mut env).await?;
-            env.extend(
-                executor
-                    .shell_env_overrides_async(&cwd, context.session_id, context.call_id)
-                    .await?,
-            );
-            (input.command.clone(), cwd, env, Some(launch))
+            super::shell_tools::prepare_command_async(
+                executor,
+                input,
+                (context.session_id, context.call_id),
+                ProcessShell::Bash,
+                "agena.shell.exec",
+            )
+            .await?
+            .0
         }
     };
     let final_analysis = analyze_command(final_command.as_str());
@@ -176,7 +67,7 @@ pub(super) async fn execute_async(
             Some(spec) => spec.argv(final_command.as_str()),
             None => shell_command_for_platform(&final_command),
         },
-        cwd: final_cwd,
+        cwd: final_cwd.path().to_owned(),
         env,
         timeout_ms: Some(input.timeout_ms.unwrap_or(DEFAULT_SHELL_TIMEOUT_MS)),
     };
@@ -197,7 +88,7 @@ pub(super) async fn execute_async(
     let _worker_permit = super::shell::acquire_worker_permit().await?;
     let execution = agena_async::permission_wait::scope(
         permission_key,
-        executor.execute_shell_command_with_live(&request, context.output.clone()),
+        executor.execute_shell_command_with_live(&request, &final_cwd, context.output.clone()),
     )
     .await?;
     let bridge_receipts = bridge

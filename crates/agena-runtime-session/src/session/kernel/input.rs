@@ -13,17 +13,25 @@ use agena_provider::{
 };
 use agena_storage::kernel::{
     ContentStreamView, EntryId, EntryPayload, EventCursor, EventPayload, KernelError, KernelReader,
-    PromptView, ProviderRoundPhase, ReadBudget, ReadBudgetSnapshot, ReadLease, ReadView, Result,
-    RoundId, SessionId, TextCursor, ToolPhase, modeled_read_bytes,
+    PromptTool, PromptView, ProviderRoundPhase, ReadBudget, ReadBudgetSnapshot, ReadLease,
+    ReadView, Result, RoundId, SessionId, TextCursor, ToolPhase, modeled_read_bytes,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::json as bounded_json;
 use super::replay::{KernelProviderState, restore_replay_text};
 
+pub(in crate::session) mod tool_result;
+
 const MAX_MODEL_BYTES: usize = 32 * 1024 * 1024;
-const TOOL_PREVIEW_BYTES: usize = 512 * 1024;
+pub(in crate::session) const TOOL_PREVIEW_BYTES: usize = 512 * 1024;
 static PROMPT_BUDGET: OnceLock<ReadBudget> = OnceLock::new();
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEXT_READ_COUNT: (ContentId, std::sync::Arc<std::sync::atomic::AtomicUsize>);
+}
 
 /// One request's hydrated model input. The projection's lifetime retains its
 /// admission lease, independently of the immutable kernel facts it borrows.
@@ -34,7 +42,6 @@ pub struct KernelPrompt {
     model: ModelRef,
     _lease: ReadLease,
     _media_leases: Vec<ReadLease>,
-    media_modeled: usize,
 }
 
 impl KernelPrompt {
@@ -72,20 +79,7 @@ impl KernelPrompt {
 }
 
 fn json_bytes(value: &impl Serialize) -> Result<usize> {
-    #[derive(Default)]
-    struct Counter(usize);
-    impl std::io::Write for Counter {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 = self.0.saturating_add(bytes.len());
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut count = Counter::default();
-    serde_json::to_writer(&mut count, value).map_err(|e| invalid(e.to_string()))?;
-    Ok(count.0)
+    bounded_json::size(value, usize::MAX).map_err(|e| invalid(e.to_string()))
 }
 fn estimate_request_tokens(
     turns: &[CompletionInputRun],
@@ -112,14 +106,12 @@ fn estimate_request_tokens(
                 CompletionInputPart::ToolResult {
                     tool_call_id,
                     function,
-                    arguments_json,
                     output_json,
                     attachments,
                     ..
                 } => tool_call_id
                     .len()
                     .saturating_add(function.function_name().len())
-                    .saturating_add(arguments_json.len())
                     .saturating_add(output_json.len())
                     .saturating_add(attachments.len().saturating_mul(64)),
                 other => json_bytes(other)?,
@@ -159,146 +151,35 @@ impl KernelPromptHydrator {
         executor: &crate::tool::ToolExecutor,
         conversation: Option<&agena_domain::SessionConversation>,
     ) -> Result<KernelPrompt> {
-        let (mut prompt, result_entries) = self
-            .hydrate_conversation(reader, facts, model, native_compaction, conversation)
-            .await?;
-        let results = prompt
-            .turns
-            .iter_mut()
-            .flat_map(|turn| turn.parts.iter_mut())
-            .filter_map(|part| match part {
-                CompletionInputPart::ToolResult {
-                    output_json,
-                    attachments,
-                    ..
-                } => Some((output_json, attachments)),
-                _ => None,
-            });
-        // Each position addresses the exact entry in the frozen round input.
-        // Several rounds can reuse the same provider call ID.
-        for ((output_json, attachments), entry_index) in results.zip(result_entries) {
-            let entry = &prompt.facts.entries[entry_index];
-            let tool = entry.tool.as_ref().expect("projected tool result");
-            if let Some(response) = tool
-                .result
-                .as_ref()
-                .and_then(|result| result.get("tool_api_response"))
-            {
-                let response: agena_tool_api::ToolApiResponse =
-                    serde_json::from_value(response.clone())
-                        .map_err(|error| invalid(format!("invalid Tool API response: {error}")))?;
-                if !response.output_text.is_empty() {
-                    *output_json = serde_json::to_string(&response.output_text)
-                        .map_err(|error| invalid(error.to_string()))?;
-                }
-                continue;
-            }
-            let Some(value) = tool.result.as_ref().and_then(|r| r.get("raw_output")) else {
-                continue;
-            };
-            let mut raw: agena_domain::RawOutput = serde_json::from_value(value.clone())
-                .map_err(|e| invalid(format!("invalid raw tool output: {e}")))?;
-            // Rendering is an execution concern. The stored protocol envelope
-            // is never passed to a plugin renderer as an executable target.
-            let invocation = if let Some(value) = tool
-                .result
-                .as_ref()
-                .and_then(|result| result.get("invocation"))
-            {
-                serde_json::from_value(value.clone())
-                    .map_err(|error| invalid(format!("invalid execution invocation: {error}")))?
-            } else if tool.call.name == agena_domain::ToolApiFunction::Call.function_name() {
-                let arguments = agena_domain::StructuredObject::try_from(tool.call.input.clone())
-                    .map_err(invalid)?;
-                let call = agena_domain::ToolApiCall {
-                    function: agena_domain::ToolApiFunction::Call,
-                    arguments,
-                };
-                let action = agena_tool_api::ToolApiCatalog::default()
-                    .dispatch(&call)
-                    .map_err(|error| invalid(error.to_string()))?;
-                let agena_tool_api::ToolApiAction::Execute(request) = action else {
-                    continue;
-                };
-                agena_domain::ToolInvocation::new(request.tool, request.input)
-            } else {
-                continue;
-            };
-            for item in &raw.attachments {
-                if let Some(hydrated) = super::media::hydrate_attachment(
-                    reader,
-                    prompt.facts.metadata.id,
-                    entry.entry.id,
-                    item,
-                    model,
-                    &self.budget,
-                )
-                .await?
-                {
-                    prompt.media_modeled = prompt.media_modeled.saturating_add(hydrated.modeled);
-                    prompt._media_leases.extend(hydrated.lease);
-                    attachments.push(hydrated.attachment);
-                } else if matches!(
-                    item.source,
-                    agena_domain::AttachmentSource::Url { .. }
-                        | agena_domain::AttachmentSource::FileId { .. }
-                        // A degraded attachment still has to reach the model as
-                        // an explicit notice, otherwise the historical tool
-                        // result silently loses what it once delivered.
-                        | agena_domain::AttachmentSource::Unavailable { .. }
-                ) {
-                    attachments.push(super::media::completion_attachment(item));
-                }
-            }
-            for field in &raw.fields {
-                if field.pointer.is_empty()
-                    && field.format == agena_domain::ContentFormat::Json
-                    && let Some(head) = prompt
-                        .facts
-                        .sources
-                        .iter()
-                        .find(|source| source.id == field.resource.resource_id)
-                    && head.committed <= 512 * 1024
-                {
-                    let mut allowance = 2 * 1024 * 1024;
-                    let text =
-                        read_text(reader, prompt.facts.metadata.id, head, &mut allowance, None)
-                            .await?;
-                    raw.payload =
-                        Some(serde_json::from_str(&text).map_err(|e| invalid(e.to_string()))?);
-                }
-            }
-            // Attachments are delivered through provider media blocks; their
-            // base64 bytes never appear in the model-facing text renderer.
-            raw.attachments.clear();
-            let rendered = executor.render_tool_result(&invocation, &raw).await;
-            if let Some(text) = rendered.model {
-                // Bound only what actually exceeds the budget: the marker is a
-                // statement about truncation, so appending it to a result that
-                // was kept whole would misreport the result and break a client
-                // that parses the text as JSON.
-                let marker = "[Tool result preview limited.]";
-                let text = if crate::tool::model_output_exceeds_boundary(&text, 2000, 50 * 1024) {
-                    crate::tool::bounded_model_output_preview(&text, marker, 2000, 50 * 1024)
-                } else {
-                    text
-                };
-                let mut envelope: Value =
-                    serde_json::from_str(output_json).map_err(|e| invalid(e.to_string()))?;
-                envelope["result"] = json!({"model":text});
-                let next = serde_json::to_string(&envelope).map_err(|e| invalid(e.to_string()))?;
-                *output_json = next;
-            }
-        }
-        if modeled_read_bytes(&prompt.turns)?
-            .saturating_add(modeled_read_bytes(&prompt.compaction)?)
-            > MAX_MODEL_BYTES.saturating_add(prompt.media_modeled)
-        {
-            return Err(invalid(
-                "rendered tool inputs exceed the provider input budget",
-            ));
-        }
-        Ok(prompt)
+        self.hydrate_with_route(
+            reader,
+            facts,
+            model,
+            native_compaction,
+            (executor, None),
+            conversation,
+        )
+        .await
+    }
+
+    pub(crate) async fn hydrate_with_route(
+        &self,
+        reader: &KernelReader,
+        facts: ReadView<PromptView>,
+        model: &ModelRef,
+        native_compaction: bool,
+        (executor, route): (&crate::tool::ToolExecutor, Option<&str>),
+        conversation: Option<&agena_domain::SessionConversation>,
+    ) -> Result<KernelPrompt> {
+        self.hydrate_conversation(
+            reader,
+            facts,
+            model,
+            native_compaction,
+            conversation,
+            (Some(executor), route),
+        )
+        .await
     }
 
     pub fn budget(&self) -> ReadBudgetSnapshot {
@@ -312,9 +193,8 @@ impl KernelPromptHydrator {
         model: &ModelRef,
         native_compaction: bool,
     ) -> Result<KernelPrompt> {
-        self.hydrate_conversation(reader, facts, model, native_compaction, None)
+        self.hydrate_conversation(reader, facts, model, native_compaction, None, (None, None))
             .await
-            .map(|(prompt, _)| prompt)
     }
 
     async fn hydrate_conversation(
@@ -324,14 +204,23 @@ impl KernelPromptHydrator {
         model: &ModelRef,
         native_compaction: bool,
         conversation: Option<&agena_domain::SessionConversation>,
-    ) -> Result<(KernelPrompt, Vec<usize>)> {
+        (executor, route): (Option<&crate::tool::ToolExecutor>, Option<&str>),
+    ) -> Result<KernelPrompt> {
         let _lease = self
             .budget
             .reserve_view(facts.metadata.id, MAX_MODEL_BYTES)?;
         let mut remaining = MAX_MODEL_BYTES;
         let mut media_leases = Vec::new();
         let mut media_modeled = 0usize;
-        charge(&mut remaining, modeled_read_bytes(&*facts)?)?;
+        // The frozen facts retain their own storage lease. Charge the separate
+        // prompt lease for the provider projection.
+        let tool_projection = tool_result::Projection {
+            reader,
+            session: facts.metadata.id,
+            target: (model, route),
+            executor,
+            budget: &self.budget,
+        };
         let sources = facts
             .sources
             .iter()
@@ -351,16 +240,15 @@ impl KernelPromptHydrator {
             BTreeMap::<RoundId, BTreeMap<ContentId, (ContentStreamView, String)>>::new();
         let mut turns = Vec::<CompletionInputRun>::new();
         let mut run_rounds = Vec::<Option<RoundId>>::new();
-        let mut result_entries = Vec::new();
-        let mut hosted_replay = BTreeMap::<RoundId, Vec<&Value>>::new();
+        let mut hosted_tools = BTreeMap::<RoundId, Vec<(EntryId, &PromptTool)>>::new();
         let mut active_round = None;
         let mut compaction = None;
         let mut boundary = conversation.map(agena_domain::SessionConversation::boundary_notice);
         // Admission can append the next user message before the current reply
         // finishes. Provider turns follow message ownership, with each reply
         // before the next user input, regardless of physical append order.
-        let mut entries = facts.entries.iter().enumerate().collect::<Vec<_>>();
-        entries.sort_by_key(|(_, item)| {
+        let mut entries = facts.entries.iter().collect::<Vec<_>>();
+        entries.sort_by_key(|item| {
             (
                 !matches!(
                     item.entry.payload,
@@ -370,7 +258,7 @@ impl KernelPromptHydrator {
                 item.entry.id,
             )
         });
-        for (entry_index, item) in entries {
+        for item in entries {
             if item.entry.origin_session_id == facts.metadata.id
                 && matches!(item.entry.payload, EntryPayload::User { .. })
                 && let Some(text) = boundary.take()
@@ -489,14 +377,11 @@ impl KernelPromptHydrator {
                     if tool.execution_kind
                         == agena_storage::kernel::ToolExecutionKind::ProviderHosted
                     {
-                        if let Some(round) = item.round_id
-                            && let Some(raw) = tool.result.as_ref().and_then(|result| {
-                                result
-                                    .get("provider_metadata")
-                                    .filter(|raw| raw.is_object())
-                            })
-                        {
-                            hosted_replay.entry(round).or_default().push(raw);
+                        if let Some(round) = item.round_id {
+                            hosted_tools
+                                .entry(round)
+                                .or_default()
+                                .push((item.entry.id, tool));
                         }
                         if item.round_id != active_round || turns.is_empty() {
                             turns.push(CompletionInputRun {
@@ -506,36 +391,54 @@ impl KernelPromptHydrator {
                             });
                             run_rounds.push(item.round_id);
                         }
+                        if item.round_id.is_none() {
+                            let part = tool_result::hosted_outcome(item.entry.id, tool);
+                            charge(&mut remaining, modeled_read_bytes(&part)?)?;
+                            turns.last_mut().expect("hosted run").parts.push(part);
+                        }
                         active_round = item.round_id;
                         continue;
                     }
-                    let (function, arguments) = if let Some(function) =
+                    let (function, arguments_json) = if let Some(function) =
                         agena_domain::ToolApiFunction::from_function_name(&tool.call.name)
                     {
-                        (ModelToolFunction::from(function), tool.call.input.clone())
+                        (
+                            ModelToolFunction::from(function),
+                            encoded_json(&tool.call.input, &mut remaining)?,
+                        )
                     } else {
                         // Operator-initiated execution has no provider envelope.
-                        // Its history projection constructs one explicitly,
-                        // keeping the execution name inside protocol arguments.
+                        #[derive(Serialize)]
+                        struct Arguments<'a> {
+                            tool: &'a str,
+                            input: &'a Value,
+                        }
                         (
                             ModelToolFunction::from(agena_domain::ToolApiFunction::Call),
-                            json!({"tool": tool.call.name, "input": tool.call.input}),
+                            encoded_json(
+                                &Arguments {
+                                    tool: &tool.call.name,
+                                    input: &tool.call.input,
+                                },
+                                &mut remaining,
+                            )?,
                         )
                     };
-                    let arguments_json = encoded_json(&arguments, &mut remaining)?;
                     parts.push(CompletionInputPart::ToolCall {
                         id: tool.call.call_id.clone(),
                         function: function.clone(),
                         arguments_json: arguments_json.clone(),
                     });
-                    let mut bodies = Vec::new();
-                    for head in by_entry.get(&item.entry.id).into_iter().flatten() {
-                        bodies.push(
-                            tool_content(reader, facts.metadata.id, head, &mut remaining).await?,
-                        );
-                    }
-                    let result = json!({"phase":tool.phase,"result":tool.result,"sources":bodies});
-                    let output_json = encoded_json(&result, &mut remaining)?;
+                    let output = tool_projection
+                        .result(
+                            item.entry.id,
+                            tool,
+                            by_entry.get(&item.entry.id).map_or(&[], Vec::as_slice),
+                        )
+                        .await?;
+                    let output_json = encoded_json(&output.json, &mut remaining)?;
+                    media_leases.extend(output.media_leases);
+                    media_modeled = media_modeled.saturating_add(output.media_modeled);
                     let status = match tool.phase {
                         ToolPhase::Succeeded => CompletionInputToolResultStatus::Completed,
                         ToolPhase::Cancelled => CompletionInputToolResultStatus::Cancelled,
@@ -547,9 +450,8 @@ impl KernelPromptHydrator {
                         arguments_json,
                         status,
                         output_json,
-                        attachments: Vec::new(),
+                        attachments: output.attachments,
                     });
-                    result_entries.push(entry_index);
                     Role::Assistant
                 }
                 EntryPayload::Interaction { .. } => continue,
@@ -662,51 +564,59 @@ impl KernelPromptHydrator {
         }
         let mut restored = BTreeSet::new();
         for (run, round) in turns.iter_mut().zip(run_rounds) {
+            if let Some(round) = round.filter(|round| restored.insert(*round)) {
+                // Native replay is valid only on the recorded route. Even when
+                // native replay cannot be restored, the tool outcome is history.
+                let state = replays
+                    .get(&round)
+                    .and_then(|state| *state)
+                    .and_then(KernelProviderState::decode_lossy)
+                    .filter(|state| state.model == *model);
+                let native = if let Some(state) = state {
+                    let empty = BTreeMap::new();
+                    match restore_replay_text(
+                        &state.replay,
+                        reasoning.get(&round).unwrap_or(&empty),
+                        &mut remaining,
+                    ) {
+                        Ok(value) => match serde_json::from_value(value) {
+                            Ok(state) => {
+                                run.provider_state = state;
+                                true
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, "skipping malformed provider replay");
+                                false
+                            }
+                        },
+                        Err(KernelError::ContentReset) => return Err(KernelError::ContentReset),
+                        Err(error) => {
+                            tracing::warn!(%error, "skipping unreplayable provider state");
+                            false
+                        }
+                    }
+                } else {
+                    false
+                };
+                for (entry_id, tool) in hosted_tools.remove(&round).into_iter().flatten() {
+                    if native
+                        && let Some(item) = tool
+                            .result
+                            .as_ref()
+                            .and_then(|result| result.get("provider_metadata"))
+                        && restore_hosted_replay(&mut run.provider_state, item, &mut remaining)?
+                    {
+                        continue;
+                    }
+                    let part = tool_result::hosted_outcome(entry_id, tool);
+                    charge(&mut remaining, modeled_read_bytes(&part)?)?;
+                    run.parts.push(part);
+                }
+            }
             if run.role == Role::Assistant {
-                // Tool results are a separate protocol turn. Keep the relative
-                // order of assistant parts and of the results within each round.
+                // Tool results are sent separately from assistant parts.
                 run.parts
                     .sort_by_key(|part| matches!(part, CompletionInputPart::ToolResult { .. }));
-            }
-            let Some(round) = round else { continue };
-            if !restored.insert(round) {
-                continue;
-            }
-            let Some(raw) = replays.get(&round).and_then(|state| *state) else {
-                continue;
-            };
-            // Replay belongs to the route that produced it. A round captured by
-            // a different model is replayed as plain history, and a round whose
-            // state cannot be interpreted loses only its replay fidelity.
-            let Some(state) = KernelProviderState::decode_lossy(raw) else {
-                continue;
-            };
-            if state.model != *model {
-                continue;
-            }
-            let empty = BTreeMap::new();
-            let value = match restore_replay_text(
-                &state.replay,
-                reasoning.get(&round).unwrap_or(&empty),
-                &mut remaining,
-            ) {
-                Ok(value) => value,
-                // A content epoch reset invalidates the whole replay tree, not
-                // one round; it is a structural condition of the session.
-                Err(KernelError::ContentReset) => return Err(KernelError::ContentReset),
-                Err(error) => {
-                    tracing::warn!(%error, "skipping unreplayable provider state");
-                    continue;
-                }
-            };
-            match serde_json::from_value(value) {
-                Ok(state) => run.provider_state = state,
-                Err(error) => {
-                    tracing::warn!(%error, "skipping malformed provider replay");
-                }
-            }
-            if let Some(items) = hosted_replay.remove(&round) {
-                restore_hosted_replay(&mut run.provider_state, items, &mut remaining)?;
             }
         }
         turns.retain(|turn| !turn.parts.is_empty() || !turn.provider_state.is_empty());
@@ -717,57 +627,49 @@ impl KernelPromptHydrator {
                 "hydrated provider input exceeds its byte budget; compact a smaller prefix",
             ));
         }
-        Ok((
-            KernelPrompt {
-                facts,
-                turns,
-                compaction,
-                model: model.clone(),
-                _lease,
-                _media_leases: media_leases,
-                media_modeled,
-            },
-            result_entries,
-        ))
+        Ok(KernelPrompt {
+            facts,
+            turns,
+            compaction,
+            model: model.clone(),
+            _lease,
+            _media_leases: media_leases,
+        })
     }
 }
 
 fn restore_hosted_replay(
     state: &mut CompletionInputProviderState,
-    items: Vec<&Value>,
+    item: &Value,
     remaining: &mut usize,
-) -> Result<()> {
-    for item in items {
-        let target = match item.get("type").and_then(Value::as_str) {
-            Some(
-                "server_tool_use"
-                | "web_search_tool_result"
-                | "web_fetch_tool_result"
-                | "code_execution_tool_result"
-                | "bash_code_execution_tool_result"
-                | "text_editor_code_execution_tool_result"
-                | "tool_search_tool_result"
-                | "mcp_tool_use"
-                | "mcp_tool_result",
-            ) => &mut state.anthropic_thinking_blocks,
-            Some("compaction") if item.get("content").is_some() => {
-                &mut state.anthropic_thinking_blocks
-            }
-            Some(
-                "code_interpreter_call"
-                | "file_search_call"
-                | "web_search_call"
-                | "image_generation_call"
-                | "compaction",
-            ) => &mut state.openai_reasoning_items,
-            _ => continue,
-        };
-        if !target.contains(item) {
-            charge(remaining, modeled_read_bytes(item)?)?;
-            target.push(item.clone());
-        }
+) -> Result<bool> {
+    let target = match item.get("type").and_then(Value::as_str) {
+        Some(
+            "server_tool_use"
+            | "web_search_tool_result"
+            | "web_fetch_tool_result"
+            | "code_execution_tool_result"
+            | "bash_code_execution_tool_result"
+            | "text_editor_code_execution_tool_result"
+            | "tool_search_tool_result"
+            | "mcp_tool_use"
+            | "mcp_tool_result",
+        ) => &mut state.anthropic_thinking_blocks,
+        Some("compaction") if item.get("content").is_some() => &mut state.anthropic_thinking_blocks,
+        Some(
+            "code_interpreter_call"
+            | "file_search_call"
+            | "web_search_call"
+            | "image_generation_call"
+            | "compaction",
+        ) => &mut state.openai_reasoning_items,
+        _ => return Ok(false),
+    };
+    if !target.contains(item) {
+        charge(remaining, modeled_read_bytes(item)?)?;
+        target.push(item.clone());
     }
-    Ok(())
+    Ok(true)
 }
 
 pub(super) fn charge(remaining: &mut usize, bytes: usize) -> Result<()> {
@@ -901,29 +803,16 @@ fn invalid(message: impl Into<String>) -> KernelError {
 }
 
 fn encoded_json(value: &impl Serialize, remaining: &mut usize) -> Result<String> {
-    struct Count {
-        bytes: usize,
-        limit: usize,
-    }
-    impl std::io::Write for Count {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.bytes = self.bytes.saturating_add(buf.len());
-            if self.bytes > self.limit {
-                return Err(std::io::Error::other("provider JSON exceeds byte budget"));
-            }
-            Ok(buf.len())
+    let limit = remaining.saturating_sub(256) / 2;
+    let text = bounded_json::encode(value, limit).map_err(|e| {
+        if e.io_error_kind() == Some(std::io::ErrorKind::FileTooLarge) {
+            invalid("hydrated provider input exceeds its byte budget; compact a smaller prefix")
+        } else {
+            invalid(e.to_string())
         }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut count = Count {
-        bytes: 0,
-        limit: *remaining / 2,
-    };
-    serde_json::to_writer(&mut count, value).map_err(|e| invalid(e.to_string()))?;
-    charge(remaining, count.bytes.saturating_mul(2) + 256)?;
-    serde_json::to_string(value).map_err(|e| invalid(e.to_string()))
+    })?;
+    charge(remaining, text.len().saturating_mul(2).saturating_add(256))?;
+    Ok(text)
 }
 
 #[derive(Clone, Copy)]
@@ -954,6 +843,12 @@ pub(crate) async fn read_text(
     remaining: &mut usize,
     preview: Option<(usize, TextPreviewContext)>,
 ) -> Result<String> {
+    #[cfg(test)]
+    let _ = TEXT_READ_COUNT.try_with(|(content, reads)| {
+        if *content == head.id {
+            reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
     if head.kind == ContentKind::Structured {
         let view = reader.event_snapshot_at(session, head).await?;
         let text = view
@@ -995,7 +890,7 @@ pub(crate) async fn read_text(
                 session,
                 head,
                 Some(cursor),
-                (count - bytes.len()).clamp(1, 64 * 1024),
+                (count - bytes.len()).clamp(1, 256 * 1024),
             )
             .await?;
         if count == 0 {
@@ -1027,23 +922,23 @@ pub(crate) async fn read_text(
     Ok(text)
 }
 
-pub(crate) async fn tool_content(
+async fn tool_content(
     reader: &KernelReader,
     session: SessionId,
     head: &ContentStreamView,
-    remaining: &mut usize,
 ) -> Result<Value> {
     let body = match head.kind {
         ContentKind::Text => {
+            let mut allowance = TOOL_PREVIEW_BYTES * 2 + 512;
             let text = read_text(
                 reader,
                 session,
                 head,
-                remaining,
+                &mut allowance,
                 Some((TOOL_PREVIEW_BYTES, TextPreviewContext::ToolOutput)),
             )
             .await?;
-            json!({"text": text})
+            json!({"text":text,"preview_limited":head.committed.saturating_sub(head.retained_start) > TOOL_PREVIEW_BYTES as u64})
         }
         ContentKind::Log => {
             let mut cursor = EventCursor {
@@ -1073,7 +968,6 @@ pub(crate) async fn tool_content(
                     };
                     let prefix = truncate_utf8_prefix(text, preview);
                     let end = prefix.retained_bytes;
-                    charge(remaining, end.saturating_mul(2) + 512)?;
                     records.push(json!({"sequence":record.sequence,"timestamp_ms":record.timestamp_ms,"channel":channel,"text":prefix.text}));
                     preview -= end;
                     if !prefix.truncated {
@@ -1095,9 +989,6 @@ pub(crate) async fn tool_content(
         ContentKind::Terminal => {
             let snapshot = reader.event_snapshot_at(session, head).await?;
             if let Some(screen) = &snapshot.terminal {
-                let bytes = screen.cells.iter().map(|run| run.text.len()).sum::<usize>()
-                    + usize::from(screen.rows) * (usize::from(screen.cols) + 1);
-                charge(remaining, bytes.saturating_mul(2) + 1024)?;
                 let text = screen.plain_text();
                 let prefix = truncate_utf8_prefix(&text, TOOL_PREVIEW_BYTES);
                 json!({"terminal":{"rows":screen.rows,"cols":screen.cols,"cursor_row":screen.cursor_row,"cursor_col":screen.cursor_col,"text":prefix.text,"preview_limited":prefix.truncated}})
@@ -1126,6 +1017,16 @@ pub(crate) async fn tool_content(
                     let EventPayload::Mixed { input, .. } = &record.payload else {
                         return Err(invalid("mixed output contains an unexpected event"));
                     };
+                    // The checkpoint already includes these mutations. Cursor
+                    // progress still includes every committed record.
+                    if !matches!(
+                        &**input,
+                        agena_domain::ContentInput::Text { .. }
+                            | agena_domain::ContentInput::Log { .. }
+                    ) {
+                        cursor.sequence = record.sequence;
+                        continue;
+                    }
                     let bytes = modeled_read_bytes(&**input)?;
                     if bytes > preview {
                         let available = preview.saturating_sub(1024) / 2;
@@ -1140,20 +1041,16 @@ pub(crate) async fn tool_content(
                                     }
                                     _ => json!({"type":"text","text":prefix.text}),
                                 };
-                                charge(remaining, end.saturating_mul(2) + 1024)?;
                                 events.push(json!({"sequence":record.sequence,"timestamp_ms":record.timestamp_ms,"input":value,"preview_limited":true}));
                                 partial = Some(
                                     json!({"sequence":record.sequence,"offset_bytes":end,"resume":"read this event at next_cursor and skip offset_bytes of its text"}),
                                 );
                             }
-                            _ => {
-                                events.push(json!({"sequence":record.sequence,"timestamp_ms":record.timestamp_ms,"preview_limited":true,"note":"This event exceeds the preview budget. Read the retained event using next_cursor; the latest structured checkpoint is included below."}));
-                            }
+                            _ => unreachable!("only text and log events are projected"),
                         }
                         limited = true;
                         break;
                     }
-                    charge(remaining, bytes)?;
                     preview -= bytes;
                     events.push(json!({"sequence":record.sequence,"timestamp_ms":record.timestamp_ms,"input":input}));
                     cursor.sequence = record.sequence;
@@ -1167,12 +1064,10 @@ pub(crate) async fn tool_content(
                 }
             }
             let snapshot = reader.event_snapshot_at(session, head).await?;
-            charge(remaining, modeled_read_bytes(&snapshot.document)?)?;
             json!({"events":events,"document":snapshot.document,"retained_start":head.retained_start,"next_cursor":cursor,"partial_event":partial,"preview_limited":limited||cursor.sequence<head.committed})
         }
         ContentKind::Structured => {
             let snapshot = reader.event_snapshot_at(session, head).await?;
-            charge(remaining, modeled_read_bytes(&*snapshot)?)?;
             json!({"document":snapshot.document,"terminal":snapshot.terminal})
         }
     };
@@ -1185,6 +1080,47 @@ pub(crate) async fn tool_content(
 mod replay_tests {
     use super::*;
     use agena_storage::kernel::{RequestId, ToolResult, ToolStart};
+
+    #[test]
+    fn inline_ui_prepare_arguments_are_counted_at_the_tool_call() {
+        let arguments_json =
+            json!({"tool":"inline_ui.prepare","input":{"document":"x".repeat(60 * 1024)}})
+                .to_string();
+        let function = ModelToolFunction::from(agena_domain::ToolApiFunction::Call);
+        let mut turns = vec![CompletionInputRun {
+            role: Role::Assistant,
+            parts: vec![
+                CompletionInputPart::ToolCall {
+                    id: "prepare".into(),
+                    function: function.clone(),
+                    arguments_json: arguments_json.clone(),
+                },
+                CompletionInputPart::ToolResult {
+                    tool_call_id: "prepare".into(),
+                    function,
+                    arguments_json,
+                    output_json: "receipt".into(),
+                    status: CompletionInputToolResultStatus::Completed,
+                    attachments: Vec::new(),
+                },
+            ],
+            provider_state: Default::default(),
+        }];
+        let full = estimate_request_tokens(&turns, None, None, &[]).unwrap();
+        let CompletionInputPart::ToolResult { arguments_json, .. } = &mut turns[0].parts[1] else {
+            unreachable!()
+        };
+        arguments_json.clear();
+        assert_eq!(
+            full,
+            estimate_request_tokens(&turns, None, None, &[]).unwrap()
+        );
+        let CompletionInputPart::ToolCall { arguments_json, .. } = &mut turns[0].parts[0] else {
+            unreachable!()
+        };
+        arguments_json.clear();
+        assert!(full > estimate_request_tokens(&turns, None, None, &[]).unwrap());
+    }
 
     #[tokio::test]
     async fn parallel_results_keep_their_source_entries_when_call_ids_repeat() {
@@ -1246,7 +1182,12 @@ mod replay_tests {
                     RequestId::new(),
                     ToolResult {
                         phase: ToolPhase::Succeeded,
-                        value: json!({"provider_metadata": hosted}),
+                        value: json!({
+                            "provider_metadata": hosted,
+                            "summary":"The hosted code run completed",
+                            "output_text":"Durable interpreter output",
+                            "outcome_facts":{"exit_code":0},
+                        }),
                     },
                 )
                 .await
@@ -1265,7 +1206,7 @@ mod replay_tests {
                     .await
                     .unwrap()
                     .value;
-                let result = json!({"round": round.id().get()});
+                let result = json!({"round": round.id(), "tool_id":tool.id()});
                 tool.complete(
                     RequestId::new(),
                     ToolResult {
@@ -1275,7 +1216,7 @@ mod replay_tests {
                 )
                 .await
                 .unwrap();
-                expected_entries.push((Some(round.id()), tool.id()));
+                expected_entries.push((round.id(), tool.id()));
             }
             let state = KernelProviderState::new(model.clone(), json!({}));
             round
@@ -1294,26 +1235,37 @@ mod replay_tests {
             .unwrap()
             .value;
         let hydrator = KernelPromptHydrator::default();
-        let (prompt, result_entries) = hydrator
+        let prompt = hydrator
             .hydrate_conversation(
                 &kernel.ports.reader,
                 round.prompt().await.unwrap(),
                 &model,
                 false,
                 None,
+                (None, None),
             )
             .await
             .unwrap();
-        assert_eq!(
-            result_entries
-                .into_iter()
-                .map(|index| {
-                    let entry = &prompt.facts().entries[index];
-                    (entry.round_id, entry.tool.as_ref().unwrap().id)
-                })
-                .collect::<Vec<_>>(),
-            expected_entries
-        );
+        let actual_entries = prompt
+            .turns()
+            .iter()
+            .flat_map(|turn| &turn.parts)
+            .filter_map(|part| {
+                let CompletionInputPart::ToolResult { output_json, .. } = part else {
+                    return None;
+                };
+                let response: Value = serde_json::from_str(output_json).unwrap();
+                let facts = &response["result"];
+                Some((
+                    serde_json::from_value::<RoundId>(facts["round"].clone()).unwrap(),
+                    serde_json::from_value::<agena_storage::kernel::ToolId>(
+                        facts["tool_id"].clone(),
+                    )
+                    .unwrap(),
+                ))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(actual_entries, expected_entries);
         assert_eq!(
             prompt.turns()[1].provider_state.openai_reasoning_items,
             [hosted]
@@ -1352,6 +1304,23 @@ mod replay_tests {
                 .turns()
                 .iter()
                 .all(|turn| turn.provider_state.is_empty())
+        );
+        let fallback = prompt
+            .turns()
+            .iter()
+            .flat_map(|turn| &turn.parts)
+            .find_map(|part| match part {
+                CompletionInputPart::Text { text } => {
+                    text.strip_prefix("[Historical provider tool outcome]\n")
+                }
+                _ => None,
+            })
+            .expect("the hosted tool remains visible after a route switch");
+        let fallback: Value = serde_json::from_str(fallback).unwrap();
+        assert_eq!(
+            fallback,
+            json!({"provider_tool":"code_execution","phase":"succeeded",
+            "summary":"The hosted code run completed","output":"Durable interpreter output","facts":{"exit_code":0}})
         );
     }
 }

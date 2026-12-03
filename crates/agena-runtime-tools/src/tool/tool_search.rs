@@ -10,6 +10,7 @@ const DEFAULT_LIMIT: usize = 8;
 #[derive(Debug, Clone)]
 pub(crate) struct SearchableTool {
     pub name: String,
+    pub canonical_name: String,
     pub description: String,
     pub tags: Vec<ToolTag>,
 }
@@ -23,6 +24,7 @@ impl SearchableTool {
         let tags = registered_tool.effective_tags();
         Self {
             name: tool_name,
+            canonical_name: registered_tool.canonical_name(),
             description,
             tags,
         }
@@ -56,13 +58,12 @@ pub(crate) fn execute_with_tools(
     let limit = input.limit.unwrap_or(DEFAULT_LIMIT as u32).max(1) as usize;
     let documents = available_tools
         .iter()
-        .map(|tool| {
-            ToolSearchDocument::new(
-                tool.name.clone(),
-                tool.description.clone(),
-                tool.tags.iter().map(ToString::to_string).collect(),
-                None,
-            )
+        .map(|tool| ToolSearchDocument {
+            id: tool.canonical_name.clone(),
+            name: tool.name.clone(),
+            description: tool.description.clone(),
+            tags: tool.tags.iter().map(ToString::to_string).collect(),
+            plugin_id: None,
         })
         .collect::<Vec<_>>();
     let results = search_tools(&documents, input.query.as_str(), limit);

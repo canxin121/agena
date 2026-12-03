@@ -49,6 +49,10 @@ const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CONCURRENT_REQUESTS: usize = 8;
 const MAX_TOTAL_CALLS: usize = 100;
 const MAX_TOTAL_METADATA_REQUESTS: usize = 400;
+const MAX_RECEIPT_BYTES: usize = 16 * 1024;
+const MAX_RECEIPT_NAME_BYTES: usize = 256;
+const MAX_RECEIPT_CODE_BYTES: usize = 128;
+const RESPONSE_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const CALL_MCP_APP_TOOL: &str = agena_domain::mcp_app_tools::CALL_MCP_APP_TOOL;
 
@@ -219,6 +223,29 @@ pub enum BridgeCallStatus {
     Failed,
 }
 
+#[derive(Default)]
+struct BridgeReceipts {
+    calls: Vec<BridgeCallReceipt>,
+    encoded_bytes: usize,
+}
+
+impl BridgeReceipts {
+    fn push(&mut self, receipt: BridgeCallReceipt) {
+        let bytes = serde_json::to_vec(&receipt)
+            .expect("bridge receipt serializes")
+            .len();
+        let total = self.encoded_bytes + bytes + 1;
+        if total < MAX_RECEIPT_BYTES {
+            self.calls.push(receipt);
+            self.encoded_bytes = total;
+        }
+    }
+}
+
+fn receipt_field(text: &str, limit: usize) -> String {
+    text[..text.floor_char_boundary(limit)].to_owned()
+}
+
 /// Host-provided backend attached to a `ToolExecutor` for live shell calls.
 pub trait ShellToolBridgeBackend: Send + Sync {
     fn handle<'a>(
@@ -269,7 +296,7 @@ pub struct ActiveShellToolBridge {
     token: String,
     cancel: CancellationToken,
     server: tokio::task::JoinHandle<()>,
-    receipts: Arc<Mutex<Vec<BridgeCallReceipt>>>,
+    receipts: Arc<Mutex<BridgeReceipts>>,
 }
 
 impl ActiveShellToolBridge {
@@ -340,7 +367,7 @@ impl ActiveShellToolBridge {
             (bin_dir, name.clone(), Listener::Pipe { name, server })
         };
 
-        let receipts = Arc::new(Mutex::new(Vec::new()));
+        let receipts = Arc::new(Mutex::new(BridgeReceipts::default()));
         let server_cancel = cancel.clone();
         let server_token = token.clone();
         let server_receipts = receipts.clone();
@@ -406,7 +433,7 @@ impl ActiveShellToolBridge {
         self.cancel.cancel();
         self.server.abort();
 
-        std::mem::take(&mut *self.receipts.lock())
+        std::mem::take(&mut self.receipts.lock().calls)
     }
 }
 
@@ -472,7 +499,7 @@ async fn serve(
     token: String,
     cancel: CancellationToken,
     permission_key: Option<(i64, i64)>,
-    receipts: Arc<Mutex<Vec<BridgeCallReceipt>>>,
+    receipts: Arc<Mutex<BridgeReceipts>>,
 ) {
     let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS));
     let counters = Arc::new(BridgeRequestCounters::new());
@@ -486,9 +513,12 @@ async fn serve(
                 return;
             }
             _ = connections.join_next(), if !connections.is_empty() => {}
-            accepted = listener.accept() => {
-                let stream = match accepted {
-                    Ok(stream) => stream,
+            accepted = async {
+                let permit = semaphore.clone().acquire_owned().await.expect("bridge semaphore is never closed");
+                listener.accept().await.map(|stream| (stream, permit))
+            } => {
+                let (stream, permit) = match accepted {
+                    Ok(accepted) => accepted,
                     Err(error) => {
                         tracing::debug!(%error, "shell tool bridge accept error");
                         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -498,18 +528,11 @@ async fn serve(
                 let backend = backend.clone();
                 let token = token.clone();
                 let cancel = cancel.child_token();
-                let semaphore = semaphore.clone();
                 let counters = counters.clone();
                 let receipts = receipts.clone();
                 connections.spawn(async move {
                     let fut = async move {
-                        let Ok(_permit) = tokio::select!(
-                            biased;
-                            _ = cancel.cancelled() => return,
-                            permit = semaphore.acquire_owned() => permit,
-                        ) else {
-                            return;
-                        };
+                        let _permit = permit;
                         match stream {
                             #[cfg(unix)]
                             Stream::Unix(socket) => {
@@ -534,7 +557,7 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
     expected_token: &str,
     cancel: CancellationToken,
     counters: &BridgeRequestCounters,
-    receipts: &Mutex<Vec<BridgeCallReceipt>>,
+    receipts: &Mutex<BridgeReceipts>,
 ) {
     let mut received_token = [0u8; TOKEN_BYTES];
     let handshake = tokio::select! {
@@ -558,6 +581,7 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
             Err(error) => {
                 let _ = write_response_async(
                     &mut stream,
+                    &cancel,
                     &BridgeResponse::Error(BridgeError::invalid_input(
                         "tool_bridge.invalid_request",
                         format!("Invalid bridge request: {error}"),
@@ -586,7 +610,7 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
     };
     if count >= limit {
         let _ = write_response_async(
-            &mut stream,
+            &mut stream, &cancel,
             &BridgeResponse::Error(BridgeError::failed(
                 "tool_bridge.request_limit",
                 format!(
@@ -599,7 +623,7 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
     }
 
     let call_name = match &request {
-        BridgeRequest::Call { tool, .. } => Some(tool.clone()),
+        BridgeRequest::Call { tool, .. } => Some(receipt_field(tool, MAX_RECEIPT_NAME_BYTES)),
         _ => None,
     };
 
@@ -626,7 +650,7 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
                 } else {
                     BridgeCallStatus::Failed
                 },
-                error_code: Some(err.code.clone()),
+                error_code: Some(receipt_field(&err.code, MAX_RECEIPT_CODE_BYTES)),
             },
             _ => BridgeCallReceipt {
                 name,
@@ -637,7 +661,7 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
         receipts.lock().push(receipt);
     }
 
-    let _ = write_response_async(&mut stream, &response).await;
+    let _ = write_response_async(&mut stream, &cancel, &response).await;
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -664,25 +688,54 @@ async fn read_frame_async<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Ve
     Ok(buf)
 }
 
+struct FrameBuffer(Vec<u8>);
+
+impl Write for FrameBuffer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > MAX_FRAME_BYTES.saturating_sub(self.0.len()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "bridge frame exceeds size limit",
+            ));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encode_frame(value: &impl Serialize) -> io::Result<Vec<u8>> {
+    let mut frame = FrameBuffer(Vec::new());
+    serde_json::to_writer(&mut frame, value).map_err(io::Error::other)?;
+    Ok(frame.0)
+}
+
 async fn write_response_async<W: AsyncWrite + Unpin>(
     writer: &mut W,
+    cancel: &CancellationToken,
     response: &BridgeResponse,
 ) -> io::Result<()> {
-    let bytes = serde_json::to_vec(response).map_err(io::Error::other)?;
-    if bytes.len() > MAX_FRAME_BYTES {
-        let fallback = BridgeResponse::Error(BridgeError::failed(
-            "tool_bridge.response_too_large",
-            "Tool response exceeded the bridge frame limit.",
-        ));
-        let bytes = serde_json::to_vec(&fallback).map_err(io::Error::other)?;
+    let write = async {
+        let bytes = encode_frame(response).or_else(|_| {
+            encode_frame(&BridgeResponse::Error(BridgeError::failed(
+                "tool_bridge.response_too_large",
+                "Tool response exceeded the bridge frame limit.",
+            )))
+        })?;
         writer.write_u32(bytes.len() as u32).await?;
         writer.write_all(&bytes).await?;
-        writer.flush().await?;
-        return Ok(());
+        writer.flush().await
+    };
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "shell bridge cancelled")),
+        result = tokio::time::timeout(RESPONSE_WRITE_TIMEOUT, write) => {
+            result.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "bridge response write timed out"))?
+        }
     }
-    writer.write_u32(bytes.len() as u32).await?;
-    writer.write_all(&bytes).await?;
-    writer.flush().await
 }
 
 // ---------------------------------------------------------------------------
@@ -705,29 +758,38 @@ pub fn try_run_cli() -> Option<i32> {
     let socket = std::env::var(SOCKET_ENV).ok().filter(|s| !s.is_empty())?;
     let token = std::env::var(TOKEN_ENV).ok().filter(|s| !s.is_empty())?;
 
-    // Explicit standalone server/session targeting bypasses the active bridge.
-    for arg in &args[2..] {
-        if let Some(s) = arg.to_str()
-            && (s == "--server"
-                || s.starts_with("--server=")
-                || s == "--server-token"
-                || s.starts_with("--server-token=")
-                || s == "--server-password"
-                || s.starts_with("--server-password=")
-                || s == "--session"
-                || s.starts_with("--session=")
-                || s == "--workspace"
-                || s.starts_with("--workspace="))
-        {
-            return None;
-        }
-    }
-
     let str_args: Vec<String> = args[2..]
         .iter()
         .map(|s| s.to_string_lossy().into_owned())
         .collect();
+    if explicitly_targets_server(&str_args) {
+        return None;
+    }
     Some(run_bridge_cli(&socket, &token, &str_args))
+}
+
+fn explicitly_targets_server(args: &[String]) -> bool {
+    // A transport option belongs to the wrapper before a tool identifier.
+    // After that point the selected tool owns the tokens and their values.
+    let mut args = args.iter().peekable();
+    if args.peek().is_some_and(|arg| arg.as_str() == "call") {
+        args.next();
+    }
+    while let Some(arg) = args.next() {
+        let (flag, inline) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), false), |(key, _)| (key, true));
+        match flag {
+            "--server" | "--server-token" | "--server-password" | "--session" | "--workspace"
+            | "--data-dir" => return true,
+            "--input" | "-i" | "--input-file" | "-f" if !inline => {
+                args.next();
+            }
+            "--input" | "--input-file" | "--json" | "--envelope" | "--text" => {}
+            _ => break,
+        }
+    }
+    false
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2094,19 +2156,21 @@ pub fn parse_call_input(
     if raw_input.is_some() && input_file.is_some() {
         return Err("provide either inline JSON arguments or --input-file, not both".to_owned());
     }
+    let owned;
     let text = if let Some(path) = input_file {
-        if path == "-" {
-            let mut buf = String::new();
-            io::stdin()
-                .read_to_string(&mut buf)
-                .map_err(|error| format!("read stdin: {error}"))?;
-            buf
+        owned = if path == "-" {
+            read_cli_input(io::stdin().lock()).map_err(|error| format!("read stdin: {error}"))?
         } else {
-            std::fs::read_to_string(path)
-                .map_err(|error| format!("read input file `{path}`: {error}"))?
-        }
+            let file = std::fs::File::open(path)
+                .map_err(|error| format!("open input file `{path}`: {error}"))?;
+            read_cli_input(file).map_err(|error| format!("read input file `{path}`: {error}"))?
+        };
+        owned.as_str()
     } else if let Some(raw) = raw_input {
-        raw.to_owned()
+        if raw.len() > MAX_FRAME_BYTES {
+            return Err("tool input exceeds the bridge frame limit".into());
+        }
+        raw
     } else {
         return Ok(Value::Object(Default::default()));
     };
@@ -2120,6 +2184,20 @@ pub fn parse_call_input(
         return Err("tool input must be a JSON object".to_owned());
     }
     Ok(value)
+}
+
+fn read_cli_input(reader: impl Read) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_FRAME_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_FRAME_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "tool input exceeds the bridge frame limit",
+        ));
+    }
+    String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 pub fn print_plugins(plugins: &[BridgePluginInfo], json_mode: bool) {
@@ -2540,13 +2618,7 @@ fn send_bridge_request(
             "invalid AGENA_TOOL_TOKEN length",
         ));
     }
-    let payload = serde_json::to_vec(request).map_err(io::Error::other)?;
-    if payload.len() > MAX_FRAME_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "bridge request exceeds size limit",
-        ));
-    }
+    let payload = encode_frame(request)?;
 
     #[cfg(unix)]
     let mut stream = std::os::unix::net::UnixStream::connect(socket)?;
@@ -2579,6 +2651,32 @@ fn send_bridge_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrapper_transport_flags_stop_at_the_tool_identifier() {
+        assert!(explicitly_targets_server(&s(&[
+            "call",
+            "--server=x",
+            "fs.stat"
+        ])));
+        assert!(!explicitly_targets_server(&s(&[
+            "call",
+            "tool.name",
+            "--server",
+            "schema value"
+        ])));
+        assert!(!explicitly_targets_server(&s(&[
+            "--input",
+            "--workspace",
+            "tool.name"
+        ])));
+    }
+
+    #[test]
+    fn input_reader_stops_at_frame_limit() {
+        let error = read_cli_input(io::repeat(b' ')).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
 
     #[test]
     fn parse_call_input_handles_empty_and_objects() {

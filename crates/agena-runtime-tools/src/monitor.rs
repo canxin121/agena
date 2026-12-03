@@ -161,6 +161,9 @@ pub struct MonitorWaitSnapshot {
     pub idle_ms: u64,
     pub omitted_events: usize,
     pub total_unread_events: usize,
+    pub recovery_since_seq: Option<u64>,
+    pub recovery_event_offset: u32,
+    pub watch_split_records: u64,
 }
 
 /// Active waiter registration for a background process.
@@ -240,12 +243,14 @@ impl MonitorWaitHandle {
         } else {
             requested_wake
         };
-        let ready = self
-            .state
-            .watch
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .ready;
+        let (ready, watch_split_records) = {
+            let watch = self
+                .state
+                .watch
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (watch.ready, watch.split_records)
+        };
         MonitorWaitSnapshot {
             read: MonitorRead {
                 monitor_id: self.state.monitor_id.clone(),
@@ -271,6 +276,9 @@ impl MonitorWaitHandle {
             idle_ms,
             omitted_events: slice.omitted_events,
             total_unread_events: slice.total_unread_events,
+            recovery_since_seq: slice.recovery_cursor.map(|cursor| cursor.seq),
+            recovery_event_offset: slice.recovery_cursor.map_or(0, |cursor| cursor.offset),
+            watch_split_records,
         }
     }
 }
@@ -879,14 +887,7 @@ impl MonitorService for MonitorRegistry {
             next.configured_at = Instant::now();
             *watch = next;
             since_seq
-                .map(|since| {
-                    inner
-                        .buffer
-                        .iter()
-                        .filter(|event| event.seq > since)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                })
+                .map(|_| inner.buffer.iter().cloned().collect::<Vec<_>>())
                 .unwrap_or_default()
         };
         state.watch_changed.notify_waiters();
@@ -894,12 +895,19 @@ impl MonitorService for MonitorRegistry {
             listener.on_watch_changed(&state.snapshot());
         }
         drop(delivery);
-        let mut stdout = OutputMatcher::default();
-        let mut stderr = OutputMatcher::default();
-        for event in &retained {
+        let matcher = || {
+            if retained.first().is_some_and(|event| event.seq > 1) {
+                OutputMatcher::after_replay_gap()
+            } else {
+                OutputMatcher::default()
+            }
+        };
+        let mut stdout = matcher();
+        let mut stderr = matcher();
+        for event in retained.iter().filter(|event| event.chunk) {
             match event.stream {
-                ProcessStream::Stdout => stdout.push(&state, event, false),
-                ProcessStream::Stderr => stderr.push(&state, event, false),
+                ProcessStream::Stdout => stdout.push(&state, event),
+                ProcessStream::Stderr => stderr.push(&state, event),
             }
         }
         Ok(state.snapshot())
@@ -1275,9 +1283,7 @@ async fn run_monitor(
     };
     cmd.current_dir(&workdir);
     cmd.env_clear();
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
+    cmd.envs(crate::tool::shell::sanitize_env(&env));
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
     if capture_stderr {
@@ -1494,7 +1500,7 @@ async fn run_monitor(
             false
         }
     };
-    let _ = state.finished_tx.send(true);
+    state.finished_tx.send_replace(true);
     if let Some(output) = &state.launch.output {
         output.finish_activity(&state.snapshot()).await;
     }
@@ -1532,93 +1538,40 @@ async fn terminate_monitored_child(
 
 async fn join_stream_tasks(
     state: &MonitorState,
-    mut stdout_task: Option<tokio::task::JoinHandle<()>>,
-    mut stderr_task: Option<tokio::task::JoinHandle<()>>,
+    stdout: Option<tokio::task::JoinHandle<()>>,
+    stderr: Option<tokio::task::JoinHandle<()>>,
 ) {
-    let stdout_abort = stdout_task
-        .as_ref()
-        .map(tokio::task::JoinHandle::abort_handle);
-    let stderr_abort = stderr_task
-        .as_ref()
-        .map(tokio::task::JoinHandle::abort_handle);
-    let joined = async {
-        let stdout = async {
-            match stdout_task.as_mut() {
-                Some(handle) => handle.await,
-                None => Ok(()),
-            }
-        };
-        let stderr = async {
-            match stderr_task.as_mut() {
-                Some(handle) => handle.await,
-                None => Ok(()),
-            }
-        };
-        tokio::join!(stdout, stderr)
-    };
-    match tokio::time::timeout(Duration::from_secs(2), joined).await {
-        Ok((stdout_result, stderr_result)) => {
-            for (stream, result) in [("stdout", stdout_result), ("stderr", stderr_result)] {
-                if let Err(error) = result {
-                    if let Some(output) = &state.launch.output {
-                        output.record_loss(
-                            agena_domain::ContentKind::Log,
-                            0,
-                            &format!("background {stream} reader task failed: {error}"),
-                        );
-                    }
-                    tracing::error!(
-                        target: "agena_runtime::monitor",
-                        stream,
-                        diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
-                            format!("background process {stream} reader task failed"),
-                            &error,
-                        ),
-                        "background process reader task failed"
-                    );
-                }
-            }
+    let (timed_out, [stdout, stderr]) =
+        crate::process_output::drain_streams([stdout, stderr], Duration::from_secs(2)).await;
+    if timed_out {
+        if let Some(output) = &state.launch.output {
+            output.record_loss(
+                agena_domain::ContentKind::Log,
+                0,
+                "background output pipes did not close before capture deadline",
+            );
         }
-        Err(timeout_error) => {
+        tracing::warn!(
+            target: "agena_runtime::monitor",
+            "background process output readers exceeded the 2 second capture deadline"
+        );
+    }
+    for (stream, result) in [("stdout", stdout), ("stderr", stderr)] {
+        if let Some(Err(error)) = result
+            && !(timed_out && error.is_cancelled())
+        {
             if let Some(output) = &state.launch.output {
                 output.record_loss(
                     agena_domain::ContentKind::Log,
                     0,
-                    "background output pipes did not close before capture deadline",
+                    &format!("background {stream} reader task failed: {error}"),
                 );
             }
-            if let Some(abort) = stdout_abort {
-                abort.abort();
-            }
-            if let Some(abort) = stderr_abort {
-                abort.abort();
-            }
-            for (stream, task) in [
-                ("stdout", stdout_task.take()),
-                ("stderr", stderr_task.take()),
-            ] {
-                if let Some(task) = task
-                    && let Err(error) = task.await
-                    && !error.is_cancelled()
-                {
-                    tracing::error!(
-                        target: "agena_runtime::monitor",
-                        stream,
-                        diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
-                            format!("background process {stream} reader did not stop cleanly after abort"),
-                            &error,
-                        ),
-                        "background process reader abort failed"
-                    );
-                }
-            }
-            tracing::warn!(
+            tracing::error!(
                 target: "agena_runtime::monitor",
-                diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
-                    "background process pipes did not close after 2 seconds",
-                    &timeout_error,
-                ),
-                "background process reader tasks were aborted"
+                stream,
+                %error,
+                "background process reader task failed"
             );
         }
     }
@@ -1672,7 +1625,7 @@ fn mark_failed(state: &MonitorState, reason: String) {
             false
         }
     };
-    let _ = state.finished_tx.send(true);
+    state.finished_tx.send_replace(true);
     if let Some(output) = state.launch.output.clone() {
         let summary = state.snapshot();
         tokio::spawn(async move {
@@ -1749,7 +1702,7 @@ where
                         }
                     }
                     let event = push_output_event(&state, stream, text, true);
-                    matcher.push(&state, &event, count == 0);
+                    matcher.push(&state, &event);
                 }
                 if count == 0 {
                     matcher.finish(&state);
@@ -1846,39 +1799,85 @@ mod waiter_replay_tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn cancelled_waiter_replays_suppressed_completion_notification() {
-        let dir = tempfile::tempdir().unwrap();
-        let listener = Arc::new(RecordingListener::default());
-        let registry = MonitorRegistry::from_handle(tokio::runtime::Handle::current())
-            .with_monitor_listener(listener.clone());
-        let pid = registry
-            .start(MonitorStartParams {
+    #[tokio::test]
+    async fn watch_ignores_overflowed_records_until_the_next_line() {
+        let directory = tempfile::tempdir().unwrap();
+        let registry = MonitorRegistry::from_handle(tokio::runtime::Handle::current());
+        for (tail, expected) in [
+            ("SUCCESS", "process_exit"),
+            ("SUCCESS\\n", "process_exit"),
+            ("continuation\\nSUCCESS", "success_pattern"),
+        ] {
+            let command = format!("printf '%070000d{tail}' 0");
+            let params = MonitorStartParams {
                 output: None,
-                argv: None,
-                owner: Some(TerminalOwner {
-                    workspace: dir.path().to_path_buf(),
-                    session_id: Some(1),
-                }),
+                argv: Some(vec!["/bin/sh".into(), "-c".into(), command.clone()]),
+                owner: None,
                 process_id: None,
-                command: "sleep 0.1; echo hello_after_cancel".to_owned(),
-                description: "cancelled waiter replay".to_owned(),
-                workdir: dir.path().to_path_buf(),
-                timeout_ms: Some(20_000),
+                command,
+                description: "watch line framing".into(),
+                workdir: directory.path().to_owned(),
+                timeout_ms: Some(5000),
                 persistent: false,
-                monitored: false,
-                watch: None,
+                monitored: true,
+                watch: Some(ShellWatchPolicy {
+                    success_pattern: Some("SUCCESS$".into()),
+                    pattern_kind: ShellMonitorPatternKind::Regex,
+                    ..Default::default()
+                }),
                 include_pattern: None,
                 success_pattern: None,
                 failure_pattern: None,
                 quiet_period_ms: None,
                 max_buffered_lines: None,
                 capture_stderr: true,
-                env: std::env::vars().collect(),
-            })
-            .unwrap()
-            .summary
-            .process_id;
+                env: HashMap::new(),
+            };
+            let id = registry.start(params).unwrap().summary.process_id;
+            let mut handle = registry.wait_handle(&id).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), handle.wait_exited())
+                .await
+                .unwrap();
+            let result = handle.collect_snapshot(ShellWakeReason::Timeout, None, 0);
+            assert_eq!(result.read.completion_reason.as_deref(), Some(expected));
+            assert_eq!(result.watch_split_records, 1);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_waiter_replays_suppressed_completion_notification() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = Arc::new(RecordingListener::default());
+        let registry = MonitorRegistry::from_handle(tokio::runtime::Handle::current())
+            .with_monitor_listener(listener.clone());
+        let params = MonitorStartParams {
+            output: None,
+            argv: Some(vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "sleep 0.1; echo hello_after_cancel".into(),
+            ]),
+            owner: Some(TerminalOwner {
+                workspace: dir.path().to_path_buf(),
+                session_id: Some(1),
+            }),
+            process_id: None,
+            command: "sleep 0.1; echo hello_after_cancel".to_owned(),
+            description: "cancelled waiter replay".to_owned(),
+            workdir: dir.path().to_path_buf(),
+            timeout_ms: Some(20_000),
+            persistent: false,
+            monitored: false,
+            watch: None,
+            include_pattern: None,
+            success_pattern: None,
+            failure_pattern: None,
+            quiet_period_ms: None,
+            max_buffered_lines: None,
+            capture_stderr: true,
+            env: HashMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
+        };
+        let pid = registry.start(params.clone()).unwrap().summary.process_id;
 
         let mut handle = registry.wait_handle(&pid).unwrap();
         tokio::time::timeout(Duration::from_secs(5), handle.wait_exited())
@@ -1894,5 +1893,32 @@ mod waiter_replay_tests {
             tail.contains("hello_after_cancel"),
             "expected recent_output_tail to contain output, got: {tail}"
         );
+
+        let mut params = params;
+        params.command = "printf '%070000d' 0".into();
+        params.argv = Some(vec!["/bin/sh".into(), "-c".into(), params.command.clone()]);
+        params.watch = Some(ShellWatchPolicy {
+            failure_pattern: Some("watch record split".into()),
+            ..Default::default()
+        });
+        let late_pid = registry.start(params).unwrap().summary.process_id;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while listener.notify_count.load(Ordering::SeqCst) < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("second process should finish without a completion subscriber");
+        let mut late = registry.wait_handle(&late_pid).unwrap();
+        tokio::time::timeout(Duration::from_millis(100), late.wait_exited())
+            .await
+            .expect("a late subscriber should see completion immediately");
+        let result = late.collect_snapshot(ShellWakeReason::Timeout, None, 0);
+        assert_eq!(result.wake_reason, ShellWakeReason::Exited);
+        assert_eq!(
+            result.read.completion_reason.as_deref(),
+            Some("process_exit")
+        );
+        assert!(result.watch_split_records > 0);
     }
 }

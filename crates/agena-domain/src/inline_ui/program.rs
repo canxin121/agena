@@ -574,11 +574,12 @@ impl UiProgram {
         let nodes = self
             .nodes
             .iter()
-            .map(|n| (n.id.as_str(), n))
+            .enumerate()
+            .map(|(index, node)| (node.id.as_str(), (index, node)))
             .collect::<BTreeMap<_, _>>();
         fn resolve(
             id: &str,
-            nodes: &BTreeMap<&str, &UiNode>,
+            nodes: &BTreeMap<&str, (usize, &UiNode)>,
             e: &mut expression::Evaluator<'_>,
             state: &UiState,
             depth: usize,
@@ -586,8 +587,7 @@ impl UiProgram {
             if depth > 12 {
                 return Err("render depth exceeded".into());
             }
-            let node = nodes.get(id).ok_or_else(|| format!("missing node {id}"))?;
-            let index = e.program.nodes.iter().position(|n| n.id == id).unwrap_or(0);
+            let &(index, node) = nodes.get(id).ok_or_else(|| format!("missing node {id}"))?;
             if let Some(visible) = &node.visible {
                 let value = e
                     .eval(visible, &Value::Null)
@@ -607,10 +607,8 @@ impl UiProgram {
                         .map_err(|error| format!("nodes[{index}].props.{k}: {error}"))?,
                 );
             }
-            presentation::validate_props(node.kind, &props).map_err(|err| {
-                let index = e.program.nodes.iter().position(|n| n.id == id).unwrap_or(0);
-                format!("nodes[{index}].props: {err}")
-            })?;
+            presentation::validate_props(node.kind, &props)
+                .map_err(|err| format!("nodes[{index}].props: {err}"))?;
             let mut children = Vec::new();
             for child in &node.children {
                 if let Some(view) = resolve(child, nodes, e, state, depth + 1)? {

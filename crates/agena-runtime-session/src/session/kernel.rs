@@ -2,6 +2,7 @@
 //! contain one recorded provider input and never a mutable full Session.
 
 pub(crate) mod input;
+pub(crate) mod json;
 pub(crate) mod media;
 mod processor;
 mod replay;

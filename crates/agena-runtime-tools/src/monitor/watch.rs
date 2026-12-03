@@ -9,6 +9,7 @@ pub(super) struct WatchState {
     pub since_seq: u64,
     pub ready: bool,
     pub outcome: u8,
+    pub split_records: u64,
     pub(super) configured_at: Instant,
     ready_pattern: Option<Regex>,
     include: Option<Regex>,
@@ -76,6 +77,7 @@ impl WatchState {
             since_seq,
             ready: false,
             outcome: 0,
+            split_records: 0,
             configured_at: Instant::now(),
             notified: false,
             last_notification: None,
@@ -89,6 +91,7 @@ impl WatchState {
         event: &ProcessEvent,
         line: &str,
         complete: bool,
+        split: bool,
     ) -> (Option<&'static str>, bool) {
         let Some(policy) = &self.policy else {
             return (None, false);
@@ -98,6 +101,7 @@ impl WatchState {
         }
         let previous = self.outcome;
         if complete
+            && !split
             && self
                 .failure
                 .as_ref()
@@ -105,6 +109,7 @@ impl WatchState {
         {
             self.outcome = 2;
         } else if complete
+            && !split
             && self
                 .success
                 .as_ref()
@@ -160,7 +165,7 @@ impl WatchState {
                 return (None, false);
             }
             let mut pending = event.clone();
-            pending.line = line.into();
+            pending.line = notification_preview(line, split);
             self.pending = Some((pending, fingerprint));
             return (None, true);
         }
@@ -176,65 +181,87 @@ impl WatchState {
 pub(super) struct OutputMatcher {
     revision: u64,
     pending: String,
+    record_bytes: usize,
     last: Option<ProcessEvent>,
 }
 
 impl OutputMatcher {
-    pub fn push(&mut self, state: &MonitorState, event: &ProcessEvent, eof: bool) {
+    pub fn after_replay_gap() -> Self {
+        // A retained chunk may begin in the middle of an overflowed record.
+        // Its next newline restores a known boundary for this stream.
+        Self {
+            record_bytes: READER_LINE_BYTE_CAP + 1,
+            ..Self::default()
+        }
+    }
+
+    pub fn push(&mut self, state: &MonitorState, event: &ProcessEvent) {
         let (revision, enabled, since_seq) = {
             let watch = state.watch.lock().unwrap();
             (watch.revision, watch.policy.is_some(), watch.since_seq)
         };
-        if self.revision != revision || !enabled || event.seq <= since_seq {
+        let enabled = enabled && event.seq > since_seq;
+        if self.revision != revision || !enabled {
             self.pending.clear();
             self.revision = revision;
         }
-        if !enabled || event.seq <= since_seq {
-            self.last = None;
-            return;
-        }
-        self.last = Some(event.clone());
+        self.last = enabled.then(|| event.clone());
         for part in event.line.split_inclusive('\n') {
-            self.pending.push_str(part);
-            if part.ends_with('\n') {
-                let line = self.pending.trim_end_matches(['\r', '\n']);
-                self.publish(state, event, line, true);
-                self.pending.clear();
-            } else if self.pending.len() >= READER_LINE_BYTE_CAP {
-                // Bound pattern scanning without dropping the raw captured
-                // chunk. The notification explicitly identifies the cut.
-                let line = format!(
-                    "{}\n[watch record split after {} bytes; full raw text is in shell.read/output_resource]",
-                    self.pending,
-                    self.pending.len()
-                );
-                self.publish(state, event, &line, true);
-                self.pending.clear();
-            } else {
+            let complete = part.ends_with('\n');
+            let was_split = self.record_bytes > READER_LINE_BYTE_CAP;
+            self.record_bytes = self
+                .record_bytes
+                .saturating_add(part.len() - usize::from(complete));
+            let split = self.record_bytes > READER_LINE_BYTE_CAP;
+            if enabled {
+                self.pending.push_str(part);
+                if split && !was_split {
+                    let mut watch = state.watch.lock().unwrap();
+                    if watch.revision == self.revision {
+                        watch.split_records = watch.split_records.saturating_add(1);
+                    }
+                }
                 // A service may report readiness without a newline. Terminal
-                // and recurring include matches require a completed record.
-                self.publish(state, event, &self.pending, false);
+                // conditions require an entire record, even after a buffer split.
+                let flush = complete || self.pending.len() > READER_LINE_BYTE_CAP;
+                self.publish(
+                    state,
+                    event,
+                    self.pending.trim_end_matches(['\r', '\n']),
+                    flush,
+                    split,
+                );
+                if flush {
+                    self.pending.clear();
+                }
             }
-        }
-        if eof {
-            self.finish(state);
+            if complete {
+                self.record_bytes = 0;
+            }
         }
     }
 
-    fn publish(&self, state: &MonitorState, event: &ProcessEvent, line: &str, complete: bool) {
+    fn publish(
+        &self,
+        state: &MonitorState,
+        event: &ProcessEvent,
+        line: &str,
+        complete: bool,
+        split: bool,
+    ) {
         let (notification, changed) = {
             let mut watch = state.watch.lock().unwrap();
             if watch.revision != self.revision {
                 return;
             }
-            watch.observe(event, line, complete)
+            watch.observe(event, line, complete, split)
         };
         if changed {
             state.watch_changed.notify_waiters();
         }
         if let Some(kind) = notification {
             let mut event = event.clone();
-            event.line = line.to_owned();
+            event.line = notification_preview(line, split);
             emit_notification(state, event, kind, self.revision);
         }
     }
@@ -243,10 +270,25 @@ impl OutputMatcher {
         if let Some(last) = &self.last
             && !self.pending.is_empty()
         {
-            self.publish(state, last, &self.pending, true);
+            self.publish(
+                state,
+                last,
+                &self.pending,
+                true,
+                self.record_bytes > READER_LINE_BYTE_CAP,
+            );
         }
         self.pending.clear();
+        self.record_bytes = 0;
         self.last = None;
+    }
+}
+
+fn notification_preview(line: &str, split: bool) -> String {
+    if split {
+        format!("{line}\n[watch output record split; use shell.read for the raw text]")
+    } else {
+        line.to_owned()
     }
 }
 

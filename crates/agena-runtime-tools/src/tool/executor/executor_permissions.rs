@@ -14,10 +14,7 @@ impl ToolExecutor {
         // filtered catalog. The caller must be able to distinguish a tool that
         // does not exist (`ToolUnavailable`) from a registered tool excluded by
         // the current execution context (`CapabilityUnavailable`).
-        unique_registered_tool_match(
-            self.registered_tools_with_definition_overrides(),
-            invocation.tool_name.as_str(),
-        )
+        self.with_tool_catalog(|catalog| catalog.lookup(invocation.tool_name.as_str()).cloned())
     }
 
     pub(crate) fn invocation_streaming_mode(
@@ -116,7 +113,8 @@ impl ToolExecutor {
             }
         }
         let command = shell_command_from_invocation(invocation);
-        let names = self.tool_permission_names(&definition);
+        let names =
+            self.with_tool_catalog(|catalog| self.tool_permission_names(catalog, &definition));
         Ok((
             tool_name,
             self.principal.authorize_tool_names(
@@ -128,14 +126,26 @@ impl ToolExecutor {
     }
 
     pub(super) fn tool_is_discoverable_under_permission(&self, entry: &RegisteredTool) -> bool {
-        let names = self.tool_permission_names(entry);
+        self.with_tool_catalog(|catalog| self.tool_discoverable_in_catalog(catalog, entry))
+    }
+
+    pub(super) fn tool_discoverable_in_catalog(
+        &self,
+        catalog: &super::FrozenToolCatalog,
+        entry: &RegisteredTool,
+    ) -> bool {
+        let names = self.tool_permission_names(catalog, entry);
         self.principal.tool_is_discoverable(
             &names.iter().map(String::as_str).collect::<Vec<_>>(),
             &entry.effective_tags(),
         )
     }
 
-    fn tool_permission_names(&self, entry: &RegisteredTool) -> Vec<String> {
+    fn tool_permission_names(
+        &self,
+        catalog: &super::FrozenToolCatalog,
+        entry: &RegisteredTool,
+    ) -> Vec<String> {
         let canonical = entry.canonical_name();
         let compact = crate::tool::compact_tool_call_name(&canonical);
         let mut names = vec![canonical];
@@ -143,20 +153,7 @@ impl ToolExecutor {
             names.push(compact);
         }
         let short = entry.tool_name();
-        let unambiguous = |tools: &[RegisteredTool]| {
-            tools
-                .iter()
-                .filter(|tool| tool.tool_name() == short)
-                .take(2)
-                .count()
-                == 1
-        };
-        if !names.iter().any(|name| name == short)
-            && self.definition_catalog.as_deref().map_or_else(
-                || unambiguous(&self.registered_tools_with_definition_overrides()),
-                |catalog| unambiguous(catalog),
-            )
-        {
+        if !names.iter().any(|name| name == short) && catalog.short_is_unique(short) {
             names.push(short.to_owned());
         }
         names
@@ -176,41 +173,32 @@ impl ToolExecutor {
         checks: &mut Vec<ToolPermissionCheck>,
         resolution: &agena_plugin_host::registry::RegisteredTool,
         invocation: &ToolInvocation,
-    ) -> Result<(), ToolError> {
+        shell_cwd: Option<&crate::tool::shell_tools::ShellWorkingDirectory>,
+    ) -> Result<Option<crate::sandbox_worker::Plan>, ToolError> {
         if let Some(plan) = crate::sandbox_worker::plan(self, resolution, invocation)? {
-            for path in &plan.reads {
-                self.push_path_checks(checks, AccessKind::Read, path);
+            let workspace = if self.is_global() {
+                PathBuf::new()
+            } else {
+                canonicalize_path_for_execution(self.workspace_root())
+            };
+            for (paths, access) in [
+                (&plan.reads, AccessKind::Read),
+                (&plan.writes, AccessKind::Write),
+            ] {
+                for path in paths {
+                    checks.push(
+                        self.bound_path_check(access, &workspace, path, |root, target| {
+                            self.principal.authorize_path_access(access, root, target)
+                        }),
+                    );
+                }
             }
-            for path in &plan.writes {
-                self.push_path_checks(checks, AccessKind::Write, path);
-            }
-            return Ok(());
-        }
-        if resolution.namespace() == "agena"
-            && resolution.plugin_name() == "fs"
-            && resolution.tool_name() == "read_media"
-        {
-            let input = crate::part::ReadMediaInput::parse_input(serde_json::Value::from(
-                invocation.input.clone(),
-            ))
-            .map_err(|error| self.plugin_error_or_cancelled(error))?;
-            let folder = input.folder.as_deref();
-            if self.is_global()
-                && !std::path::Path::new(&input.path).is_absolute()
-                && !has_folder(folder)
-            {
-                return Err(ToolError::invalid_input(
-                    "global sessions require an explicit absolute path",
-                ));
-            }
-            let target = self.resolve_target_path_in_folder(&input.path, folder);
-            self.push_path_checks(checks, AccessKind::Read, target.as_path());
-            return Ok(());
+            return Ok(Some(plan));
         }
         let Some(payload) =
             ToolPayloadInput::from_executor_backed_invocation(resolution, invocation)
         else {
-            return Ok(());
+            return Ok(None);
         };
         let payload = payload.map_err(|error| ToolError::invalid_input_error(&error))?;
         if self.is_global() {
@@ -240,11 +228,6 @@ impl ToolExecutor {
                 }
                 ToolPayloadInput::Grep(input) => {
                     require_path(input.path.as_deref(), input.folder.as_deref())?
-                }
-                ToolPayloadInput::ApplyPatch(input) => {
-                    for path in crate::tool::apply_patch::planned_paths(&input.patch)? {
-                        require_path(Some(&path), input.folder.as_deref())?;
-                    }
                 }
                 ToolPayloadInput::LspStart(input) => {
                     require_path(Some(input.file_path.trim()), input.folder.as_deref())?;
@@ -281,7 +264,7 @@ impl ToolExecutor {
                 }
                 ToolPayloadInput::Shell(input) => {
                     if let Some((_, command)) = input.launch_command() {
-                        crate::tool::shell_tools::resolve_workdir_in_folder(
+                        crate::tool::shell_tools::validate_workdir_in_folder(
                             self,
                             command.workdir.as_deref(),
                             command.folder.as_deref(),
@@ -314,17 +297,6 @@ impl ToolExecutor {
                     input.path.as_deref(),
                     input.folder.as_deref(),
                 );
-            }
-            ToolPayloadInput::ApplyPatch(input) => {
-                let folder = input.folder.as_deref();
-                for path in crate::tool::apply_patch::planned_paths(input.patch.as_str())? {
-                    self.push_folder_resolved_path_check(
-                        checks,
-                        AccessKind::Write,
-                        path.as_str(),
-                        folder,
-                    );
-                }
             }
             ToolPayloadInput::LspStart(input) => {
                 self.push_folder_resolved_path_check(
@@ -394,11 +366,11 @@ impl ToolExecutor {
                 }
             }
             ToolPayloadInput::Shell(input) => {
-                self.collect_shell_effect_checks(checks, &input)?;
+                self.collect_shell_effect_checks(checks, &input, shell_cwd)?;
             }
             _ => {}
         }
-        Ok(())
+        Ok(None)
     }
 
     fn push_optional_read_path_check(
@@ -437,7 +409,13 @@ impl ToolExecutor {
         &self,
         checks: &mut Vec<ToolPermissionCheck>,
         input: &crate::part::ShellToolInput,
+        shell_cwd: Option<&crate::tool::shell_tools::ShellWorkingDirectory>,
     ) -> Result<(), ToolError> {
+        if !self.sandbox_enabled()
+            && let crate::part::ShellToolInput::Write { input } = input
+        {
+            crate::tool::shell_tools::validate_terminal_effect_paths(&input.reads, &input.writes)?;
+        }
         // MXC receives the configured resource policy. Model declarations are
         // an optional fallback for commands running without native isolation.
         if !self.resource_guard_enabled() {
@@ -477,24 +455,34 @@ impl ToolExecutor {
             self.push_declared_network_checks(checks, command, network)?;
         }
         let base = if input.launch_command().is_some() {
-            let base = crate::tool::shell_tools::resolve_workdir_in_folder(self, workdir, folder)?;
-            self.push_path_checks(checks, AccessKind::Read, &base);
-            base
+            if let Some(bound) = shell_cwd {
+                bound.verify_path()?;
+                let workspace = if self.is_global() {
+                    PathBuf::new()
+                } else {
+                    canonicalize_path_for_execution(self.workspace_root())
+                };
+                checks.push(self.bound_path_check(
+                    AccessKind::Read,
+                    &workspace,
+                    bound.path(),
+                    |root, target| {
+                        self.principal
+                            .authorize_path_access(AccessKind::Read, root, target)
+                    },
+                ));
+                bound.path().to_owned()
+            } else {
+                let base =
+                    crate::tool::shell_tools::resolve_workdir_in_folder(self, workdir, folder)?;
+                self.push_path_checks(checks, AccessKind::Read, &base);
+                base
+            }
         } else {
             self.shell_effect_base_path_in_folder(workdir, folder)
         };
-        if input.launch_command().is_none() {
-            if self.is_global()
-                && effects
-                    .to_effects()
-                    .iter()
-                    .any(|effect| !std::path::Path::new(&effect.path).is_absolute())
-            {
-                return Err(ToolError::invalid_input(
-                    "global shell input effects require absolute paths",
-                ));
-            }
-        } else if self.is_global()
+        if input.launch_command().is_some()
+            && self.is_global()
             && effects
                 .to_effects()
                 .iter()
@@ -536,9 +524,9 @@ impl ToolExecutor {
     }
 }
 use super::{
-    AccessKind, PermissionDecision, RegisteredTool, SdkToolStreamingMode, ToolError, ToolExecutor,
-    ToolInvocation, ToolPayloadInput, ToolPermissionCheck, invocation_name,
-    shell_command_from_invocation, unique_registered_tool_match,
+    AccessKind, PathBuf, PermissionDecision, RegisteredTool, SdkToolStreamingMode, ToolError,
+    ToolExecutor, ToolInvocation, ToolPayloadInput, ToolPermissionCheck,
+    canonicalize_path_for_execution, invocation_name, shell_command_from_invocation,
 };
 use agena_domain::PluginInvocation;
 
@@ -847,7 +835,9 @@ mod snapshot_contract_tests {
             None,
             None,
         );
-        executor.definition_catalog = Some(Arc::new(vec![original.clone()]));
+        executor.definition_catalog = Some(Arc::new(
+            crate::tool::tool_registry::FrozenToolCatalog::new(vec![original.clone()]),
+        ));
 
         let mut replacement = original.definition().clone();
         replacement.contract.input_schema = json!({"type":"object","required":["replacement"]});
@@ -957,7 +947,9 @@ mod session_role_tests {
             None,
             None,
         );
-        executor.definition_catalog = Some(Arc::new(tools));
+        executor.definition_catalog = Some(Arc::new(
+            crate::tool::tool_registry::FrozenToolCatalog::new(tools),
+        ));
         executor
     }
 

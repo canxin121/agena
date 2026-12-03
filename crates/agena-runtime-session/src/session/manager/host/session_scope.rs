@@ -132,7 +132,7 @@ impl SessionManager {
         // Before-hooks may rewrite the command or widen declared effects, so
         // authorize the final shape exactly as an interactive call would.
         let checks = executor
-            .collect_permission_checks_for_invocation_in_session(&invocation, Some(session))
+            .collect_permission_checks_for_prepared_invocation(&invocation, shell.as_ref())
             .await
             .map_err(tool_error)?;
         self.authorize_session_scoped_checks(session, &executor, checks)

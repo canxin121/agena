@@ -40,6 +40,26 @@ pub fn read_regular_file_nofollow(path: &Path, max_bytes: usize) -> io::Result<V
         })
 }
 
+pub(crate) fn open_regular_file(path: &Path) -> io::Result<std::fs::File> {
+    FileCapability::open(path, false)?
+        .open_regular()?
+        .ok_or_else(|| missing(path))
+}
+
+fn missing(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("target does not exist: {}", path.display()),
+    )
+}
+
+pub(crate) fn open_directory(path: &Path) -> io::Result<Option<Dir>> {
+    if path.is_absolute() && path.parent().is_none() {
+        return Dir::open_ambient_dir(path, cap_std::ambient_authority()).map(Some);
+    }
+    FileCapability::open(path, false)?.open_dir()
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct FileCapability {
     inner: Arc<FileCapabilityInner>,
@@ -58,6 +78,56 @@ struct FileCapabilityInner {
 struct ParentState {
     directory: Arc<Dir>,
     remaining: VecDeque<OsString>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileIdentity {
+    #[cfg(unix)]
+    device_and_inode: (u64, u64),
+    #[cfg(not(unix))]
+    created: Option<std::time::SystemTime>,
+}
+
+impl FileIdentity {
+    pub(crate) fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+        Self {
+            #[cfg(unix)]
+            device_and_inode: (metadata.dev(), metadata.ino()),
+            #[cfg(not(unix))]
+            created: metadata.created().ok(),
+        }
+    }
+}
+
+pub(crate) struct FileSnapshot {
+    pub bytes: Vec<u8>,
+    pub permissions: Permissions,
+    pub identity: FileIdentity,
+}
+
+fn check_cancel(cancel: Option<&tokio_util::sync::CancellationToken>) -> io::Result<()> {
+    if cancel.is_some_and(|token| token.is_cancelled()) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "filesystem staging cancelled",
+        ));
+    }
+    Ok(())
+}
+
+fn staging_error(
+    error: io::Error,
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+) -> ToolError {
+    if error.kind() == io::ErrorKind::Interrupted
+        && cancel.is_some_and(|token| token.is_cancelled())
+    {
+        ToolError::Cancelled
+    } else {
+        error.into()
+    }
 }
 
 impl FileCapability {
@@ -89,33 +159,64 @@ impl FileCapability {
         &self,
         max_bytes: usize,
     ) -> io::Result<Option<(Vec<u8>, Permissions)>> {
+        self.snapshot(max_bytes, None)
+            .map(|snapshot| snapshot.map(|snapshot| (snapshot.bytes, snapshot.permissions)))
+    }
+
+    pub(crate) fn snapshot(
+        &self,
+        max_bytes: usize,
+        cancel: Option<&tokio_util::sync::CancellationToken>,
+    ) -> io::Result<Option<FileSnapshot>> {
         let Some(parent) = self.parent(false)? else {
             return Ok(None);
         };
-        self.read_from(&parent, max_bytes)
+        self.read_from(&parent, max_bytes, cancel)
     }
 
+    #[cfg(test)]
     pub(crate) fn verify(&self, expected: Option<&[u8]>) -> io::Result<()> {
-        self.verify_with_permissions(expected).map(|_| ())
+        self.verify_with_permissions(expected, None, None)
+            .map(|_| ())
     }
 
     /// Publish one revision relative to its pinned parent. Success means the
     /// target mutation completed; temporary-name cleanup cannot turn a completed
     /// mutation into an error that would be missed by transaction rollback.
+    #[cfg(test)]
     pub(crate) fn publish(
         &self,
         expected: Option<&[u8]>,
         updated: Option<&[u8]>,
         permissions: Option<Permissions>,
     ) -> io::Result<()> {
-        let original_permissions = self.verify_with_permissions(expected)?;
+        self.publish_with_identity(expected, updated, permissions, None)
+            .map(|_| ())
+    }
+
+    fn publish_with_identity(
+        &self,
+        expected: Option<&[u8]>,
+        updated: Option<&[u8]>,
+        permissions: Option<Permissions>,
+        identity: Option<FileIdentity>,
+    ) -> io::Result<Option<FileIdentity>> {
         if expected == updated {
-            return Ok(());
+            self.verify_with_permissions(expected, identity, None)?;
+            return Ok(identity);
         }
         let Some(updated) = updated else {
+            self.verify_with_permissions(expected, identity, None)?;
             let parent = self.parent(false)?.ok_or_else(|| self.changed())?;
             // remove_file unlinks the directory entry, never a symlink target.
-            return parent.remove_file(&self.inner.leaf);
+            parent.remove_file(&self.inner.leaf)?;
+            return Ok(None);
+        };
+        let original_permissions = if expected.is_some() {
+            let file = self.open_regular()?.ok_or_else(|| self.changed())?;
+            Some(file.metadata()?.permissions())
+        } else {
+            None
         };
         if original_permissions
             .as_ref()
@@ -136,15 +237,18 @@ impl FileCapability {
             PendingFile::create(parent.clone(), use_default_create_permissions)?;
         file.write_all(updated)?;
         file.flush()?;
-        if let Some(permissions) = permissions.or(original_permissions) {
+        if let Some(permissions) = permissions.or_else(|| original_permissions.clone()) {
             file.set_permissions(permissions)?;
         }
         file.sync_all()?;
+        let published = FileIdentity::from_metadata(&file.metadata()?);
         drop(file);
 
         // Recheck after writing the temporary file. The final rename/unlink is
         // still relative to the same parent even if its ambient path changed.
-        self.verify(expected)?;
+        if self.verify_with_permissions(expected, identity, None)? != original_permissions {
+            return Err(self.changed());
+        }
         if expected.is_some() {
             parent.rename(&pending.name, &parent, &self.inner.leaf)?;
             pending.active = false;
@@ -154,7 +258,7 @@ impl FileCapability {
             parent.hard_link(&pending.name, &parent, &self.inner.leaf)?;
             pending.cleanup_after_publish();
         }
-        Ok(())
+        Ok(Some(published))
     }
 
     fn parent(&self, create: bool) -> io::Result<Option<Arc<Dir>>> {
@@ -186,11 +290,28 @@ impl FileCapability {
         Ok(Some(state.directory.clone()))
     }
 
-    fn read_from(
-        &self,
-        parent: &Dir,
-        max_bytes: usize,
-    ) -> io::Result<Option<(Vec<u8>, Permissions)>> {
+    pub(crate) fn open_regular(&self) -> io::Result<Option<std::fs::File>> {
+        let Some(parent) = self.parent(false)? else {
+            return Ok(None);
+        };
+        self.open_regular_from(&parent)
+    }
+
+    pub(crate) fn open_dir(&self) -> io::Result<Option<Dir>> {
+        let Some(parent) = self.parent(false)? else {
+            return Ok(None);
+        };
+        match parent.symlink_metadata(&self.inner.leaf) {
+            Ok(metadata) if metadata.is_dir() => {
+                parent.open_dir_nofollow(&self.inner.leaf).map(Some)
+            }
+            Ok(_) => Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn open_regular_from(&self, parent: &Dir) -> io::Result<Option<std::fs::File>> {
         match parent.symlink_metadata(&self.inner.leaf) {
             Ok(metadata) if !metadata.is_file() => return Err(self.not_regular()),
             Ok(_) => {}
@@ -199,24 +320,38 @@ impl FileCapability {
         }
         let mut options = OpenOptions::new();
         options.read(true).follow(FollowSymlinks::No).nonblock(true);
-        let mut file = match parent.open_with(&self.inner.leaf, &options) {
-            Ok(file) => file.into_std(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
+        match parent.open_with(&self.inner.leaf, &options) {
+            Ok(file) => agena_tool::file_io::verify_regular_handle(file.into_std()).map(Some),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn read_from(
+        &self,
+        parent: &Dir,
+        max_bytes: usize,
+        cancel: Option<&tokio_util::sync::CancellationToken>,
+    ) -> io::Result<Option<FileSnapshot>> {
+        let Some(mut file) = self.open_regular_from(parent)? else {
+            return Ok(None);
         };
         let before = file.metadata()?;
-        if !before.is_file() {
-            return Err(self.not_regular());
-        }
         if before.len() > max_bytes as u64 {
             return Err(self.too_large(max_bytes));
         }
         let mut bytes = Vec::with_capacity(before.len() as usize);
-        Read::by_ref(&mut file)
-            .take((max_bytes as u64).saturating_add(1))
-            .read_to_end(&mut bytes)?;
-        if bytes.len() > max_bytes {
-            return Err(self.too_large(max_bytes));
+        let mut buffer = [0_u8; 32 * 1024];
+        loop {
+            check_cancel(cancel)?;
+            let n = file.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            if n > max_bytes.saturating_sub(bytes.len()) {
+                return Err(self.too_large(max_bytes));
+            }
+            bytes.extend_from_slice(&buffer[..n]);
         }
         let after = file.metadata()?;
         if before.len() != after.len()
@@ -225,10 +360,19 @@ impl FileCapability {
         {
             return Err(self.changed());
         }
-        Ok(Some((bytes, after.permissions())))
+        Ok(Some(FileSnapshot {
+            bytes,
+            permissions: after.permissions(),
+            identity: FileIdentity::from_metadata(&after),
+        }))
     }
 
-    fn verify_with_permissions(&self, expected: Option<&[u8]>) -> io::Result<Option<Permissions>> {
+    fn verify_with_permissions(
+        &self,
+        expected: Option<&[u8]>,
+        identity: Option<FileIdentity>,
+        cancel: Option<&tokio_util::sync::CancellationToken>,
+    ) -> io::Result<Option<Permissions>> {
         let Some(parent) = self.parent(false)? else {
             return if expected.is_none() {
                 Ok(None)
@@ -237,10 +381,35 @@ impl FileCapability {
             };
         };
         if let Some(expected) = expected {
-            return match self.read_from(&parent, expected.len())? {
-                Some((bytes, permissions)) if bytes == expected => Ok(Some(permissions)),
-                _ => Err(self.changed()),
+            let Some(mut file) = self.open_regular_from(&parent)? else {
+                return Err(self.changed());
             };
+            let before = file.metadata()?;
+            if before.len() != expected.len() as u64
+                || identity.is_some_and(|identity| identity != FileIdentity::from_metadata(&before))
+            {
+                return Err(self.changed());
+            }
+            let mut buffer = [0_u8; 16 * 1024];
+            for chunk in expected.chunks(buffer.len()) {
+                check_cancel(cancel)?;
+                let data = &mut buffer[..chunk.len()];
+                file.read_exact(data).map_err(|error| {
+                    if error.kind() == io::ErrorKind::UnexpectedEof {
+                        self.changed()
+                    } else {
+                        error
+                    }
+                })?;
+                if data != chunk {
+                    return Err(self.changed());
+                }
+            }
+            let after = file.metadata()?;
+            if before.len() != after.len() || before.modified().ok() != after.modified().ok() {
+                return Err(self.changed());
+            }
+            return Ok(Some(after.permissions()));
         }
         match parent.symlink_metadata(&self.inner.leaf) {
             Ok(_) => Err(io::Error::new(
@@ -406,7 +575,23 @@ impl Drop for PendingFile {
 
 /// Verify all snapshots before mutation, publish destinations before deletes,
 /// and restore every completed mutation if a later publication fails.
+#[cfg(test)]
 pub(crate) fn commit(changes: Vec<(FileCapability, SandboxFileChange)>) -> Result<(), ToolError> {
+    commit_cancellable(changes, None)
+}
+
+pub(crate) fn commit_cancellable(
+    changes: Vec<(FileCapability, SandboxFileChange)>,
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+) -> Result<(), ToolError> {
+    let check_cancel = || {
+        if cancel.is_some_and(|token| token.is_cancelled()) {
+            Err(ToolError::Cancelled)
+        } else {
+            Ok(())
+        }
+    };
+    check_cancel()?;
     if changes.len() > MAX_PATCH_OPERATIONS * 2 {
         return Err(ToolError::invalid_patch(format!(
             "sandbox transaction exceeds {} file targets",
@@ -417,6 +602,7 @@ pub(crate) fn commit(changes: Vec<(FileCapability, SandboxFileChange)>) -> Resul
     let mut transaction_bytes = 0_usize;
     let mut rollback_permissions = Vec::with_capacity(changes.len());
     for (capability, change) in &changes {
+        check_cancel()?;
         if capability.inner.path.as_os_str() != change.path.as_os_str() {
             return Err(ToolError::invalid_patch(
                 "sandbox target does not match its retained file capability",
@@ -444,30 +630,45 @@ pub(crate) fn commit(changes: Vec<(FileCapability, SandboxFileChange)>) -> Resul
                 MAX_PATCH_TRANSACTION_BYTES / 1024 / 1024
             )));
         }
-        rollback_permissions.push(capability.verify_with_permissions(change.original.as_deref())?);
+        rollback_permissions.push(
+            capability
+                .verify_with_permissions(change.original.as_deref(), change.identity, cancel)
+                .map_err(|error| staging_error(error, cancel))?,
+        );
     }
 
     let order = (0..changes.len())
         .filter(|&index| changes[index].1.updated.is_some())
         .chain((0..changes.len()).filter(|&index| changes[index].1.updated.is_none()));
-    let mut completed: Vec<usize> = Vec::new();
+    // Once publication begins, always complete or roll back the transaction.
+    check_cancel()?;
+    let mut completed: Vec<(usize, Option<FileIdentity>)> = Vec::new();
     for index in order {
         let (capability, change) = &changes[index];
         if change.original == change.updated {
             continue;
         }
-        if let Err(error) = capability.publish(
+        let error = match capability.publish_with_identity(
             change.original.as_deref(),
             change.updated.as_deref(),
             change.permissions.clone(),
+            change.identity,
         ) {
+            Ok(identity) => {
+                completed.push((index, identity));
+                continue;
+            }
+            Err(error) => error,
+        };
+        {
             let mut failures = Vec::new();
-            for &completed_index in completed.iter().rev() {
+            for &(completed_index, identity) in completed.iter().rev() {
                 let (capability, change) = &changes[completed_index];
-                if let Err(rollback_error) = capability.publish(
+                if let Err(rollback_error) = capability.publish_with_identity(
                     change.updated.as_deref(),
                     change.original.as_deref(),
                     rollback_permissions[completed_index].clone(),
+                    identity,
                 ) {
                     failures.push(format!("{}: {rollback_error}", change.path.display()));
                 }
@@ -479,10 +680,13 @@ pub(crate) fn commit(changes: Vec<(FileCapability, SandboxFileChange)>) -> Resul
             if !failures.is_empty() {
                 message.push_str("; rollback failed for ");
                 message.push_str(&failures.join("; "));
+                return Err(ToolError::incomplete_rollback(message));
+            }
+            if !completed.is_empty() {
+                message.push_str("; prior changes rolled back");
             }
             return Err(ToolError::Io(io::Error::new(error.kind(), message)));
         }
-        completed.push(index);
     }
     Ok(())
 }
@@ -513,6 +717,7 @@ mod tests {
             original: original.map(Vec::from),
             updated: updated.map(Vec::from),
             permissions: None,
+            identity: None,
         }
     }
 
@@ -617,6 +822,34 @@ mod tests {
         assert_eq!(std::fs::read(stale).unwrap(), b"external");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn commit_rejects_a_replaced_inode_even_when_its_content_matches() {
+        let directory = tempdir();
+        let target = canonical(&directory.path().join("target"));
+        let replacement = canonical(&directory.path().join("replacement"));
+        std::fs::write(&target, "before").unwrap();
+        std::fs::write(&replacement, "before").unwrap();
+        let capability = FileCapability::open(&target, false).unwrap();
+        let snapshot = capability.snapshot(32, None).unwrap().unwrap();
+        std::fs::rename(replacement, &target).unwrap();
+        let error = commit(vec![(
+            capability,
+            SandboxFileChange {
+                path: target.clone(),
+                original: Some(snapshot.bytes),
+                updated: Some(b"after".to_vec()),
+                permissions: Some(snapshot.permissions),
+                identity: Some(snapshot.identity),
+            },
+        )])
+        .unwrap_err();
+        assert!(
+            matches!(error, ToolError::Io(error) if error.kind() == io::ErrorKind::InvalidData)
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "before");
+    }
+
     #[test]
     fn fs_broker_rejects_oversized_files() {
         let directory = tempdir();
@@ -629,6 +862,7 @@ mod tests {
                 original: Some(b"before".to_vec()),
                 updated: Some(vec![b'x'; MAX_PATCH_FILE_BYTES as usize + 1]),
                 permissions: None,
+                identity: None,
             },
         )])
         .unwrap_err();

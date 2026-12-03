@@ -357,3 +357,18 @@ fn shell_help_retains_the_visible_shell_family_without_plugin_handles() {
     assert!(response.output_text.contains("`shell.spawn`"));
     assert!(!response.output_text.contains("`shell.stop`"));
 }
+
+#[test]
+fn help_renders_each_contract_once_across_compact_and_canonical_names() {
+    let ToolApiAction::Respond(response) = catalog()
+        .dispatch(&call(
+            ToolApiFunction::Help,
+            json!({"tool":["fs.read","agena.fs.read","fs.read"]}),
+        ))
+        .unwrap()
+    else {
+        panic!("expected help response")
+    };
+    assert_eq!(response.output_text.matches("Tool: fs.read").count(), 1);
+    assert_eq!(response.helped_tools, ["agena.fs.read", "fs.read"]);
+}

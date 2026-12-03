@@ -1,19 +1,23 @@
 use std::collections::BTreeMap;
-use std::fs::{self, Permissions};
-use std::io::Read as _;
+#[cfg(test)]
+use std::fs;
+use std::fs::Permissions;
 use std::path::{Path, PathBuf};
 
-use similar::TextDiff;
+use serde::{Deserialize, Serialize};
 
 mod edit;
 mod format;
 #[cfg(test)]
 mod sandbox_tests;
-use edit::apply_hunks;
-use format::parse_patch;
+use edit::{MatchBudget, apply_hunks};
+pub(crate) use format::parse_patch;
 use uuid::Uuid;
 
-use crate::part::ApplyPatchToolInput;
+use crate::{
+    fs_broker::{FileCapability, FileIdentity},
+    part::ApplyPatchToolInput,
+};
 
 use super::{ToolError, ToolExecutor};
 use agena_tool::{AppliedFileChange, ApplyPatchExecution, PatchOpKind};
@@ -22,8 +26,8 @@ pub(crate) const MAX_PATCH_FILE_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) const MAX_PATCH_OPERATIONS: usize = 256;
 pub(crate) const MAX_PATCH_TRANSACTION_BYTES: usize = 64 * 1024 * 1024;
 
-#[derive(Debug, Clone)]
-enum PatchOp {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) enum PatchOp {
     Add {
         path: String,
         content: String,
@@ -38,8 +42,8 @@ enum PatchOp {
     },
 }
 
-#[derive(Debug, Clone, Default)]
-struct Hunk {
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct Hunk {
     old: String,
     new: String,
     contexts: Vec<String>,
@@ -59,12 +63,14 @@ enum PreparedPatchOp {
         path: String,
         absolute: PathBuf,
         original: String,
+        identity: FileIdentity,
         permissions: Permissions,
     },
     Update {
         path: String,
         absolute: PathBuf,
         original: String,
+        identity: FileIdentity,
         updated: String,
     },
     Move {
@@ -73,6 +79,7 @@ enum PreparedPatchOp {
         source: PathBuf,
         target: PathBuf,
         original: String,
+        identity: FileIdentity,
         updated: String,
         permissions: Permissions,
     },
@@ -85,6 +92,7 @@ enum PreparedPatchOp {
 pub(crate) struct SandboxFileChange {
     pub path: PathBuf,
     pub original: Option<Vec<u8>>,
+    pub identity: Option<FileIdentity>,
     pub updated: Option<Vec<u8>>,
     pub permissions: Option<Permissions>,
 }
@@ -104,147 +112,279 @@ fn commit_sandbox_changes(changes: Vec<SandboxFileChange>) -> Result<(), ToolErr
     crate::fs_broker::commit(changes)
 }
 
-pub fn execute(
-    executor: &ToolExecutor,
-    input: &ApplyPatchToolInput,
-) -> Result<ApplyPatchExecution, ToolError> {
-    let ops = parse_patch(&input.patch)?;
-    if ops.is_empty() {
-        return Err(ToolError::invalid_patch(
-            "no operations in patch".to_string(),
-        ));
-    }
-    if ops.len() > MAX_PATCH_OPERATIONS {
-        return Err(ToolError::invalid_patch(format!(
-            "patch contains {} operations; the limit is {MAX_PATCH_OPERATIONS}",
-            ops.len()
-        )));
-    }
-
-    let folder = input.folder.as_deref();
-    let lock_paths = ops
-        .iter()
-        .flat_map(|op| match op {
-            PatchOp::Add { path, .. } | PatchOp::Delete { path } => {
-                vec![executor.resolve_target_path_in_folder(path, folder)]
-            }
-            PatchOp::Update { path, move_to, .. } => {
-                let mut paths = vec![executor.resolve_target_path_in_folder(path, folder)];
-                if let Some(target) = move_to {
-                    paths.push(executor.resolve_target_path_in_folder(target, folder));
-                }
-                paths
-            }
-        })
-        .collect::<Vec<_>>();
-
-    crate::with_file_mutation_locks(lock_paths.as_slice(), || {
-        execute_locked(executor, ops, folder)
-    })?
-}
-
-fn execute_locked(
-    executor: &ToolExecutor,
-    ops: Vec<PatchOp>,
-    folder: Option<&str>,
-) -> Result<ApplyPatchExecution, ToolError> {
-    // Resolve every hunk and validate every source/target before the first
-    // mutation so a deterministic validation failure cannot partially apply.
-    let prepared = prepare_operations(ops, |path| {
-        executor.resolve_target_path_in_folder(path, folder)
-    })?;
-
-    let mut changed_files = Vec::new();
-    let mut diff_sections = Vec::new();
-    let mut progress = prepared
-        .iter()
-        .map(describe_prepared_op)
-        .collect::<Vec<_>>();
-
-    for op in &prepared {
-        match op {
-            PreparedPatchOp::Add { path, content, .. } => {
-                diff_sections.push(render_add_diff(path, content));
-                changed_files.push(AppliedFileChange {
-                    path: path.clone(),
-                    kind: PatchOpKind::Add,
-                    from_path: None,
-                });
-            }
-            PreparedPatchOp::Delete { path, original, .. } => {
-                diff_sections.push(render_delete_diff(path, original));
-                changed_files.push(AppliedFileChange {
-                    path: path.clone(),
-                    kind: PatchOpKind::Delete,
-                    from_path: None,
-                });
-            }
-            PreparedPatchOp::Update {
-                path,
-                original,
-                updated,
-                ..
-            } => {
-                diff_sections.push(render_update_diff(path, None, original, updated));
-                changed_files.push(AppliedFileChange {
-                    path: path.clone(),
-                    kind: PatchOpKind::Update,
-                    from_path: None,
-                });
-            }
-            PreparedPatchOp::Move {
-                path,
-                target_path,
-                original,
-                updated,
-                ..
-            } => {
-                diff_sections.push(render_update_diff(
-                    path,
-                    Some(target_path),
-                    original,
-                    updated,
-                ));
-                changed_files.push(AppliedFileChange {
-                    path: target_path.clone(),
-                    kind: PatchOpKind::Move,
-                    from_path: Some(path.clone()),
-                });
-            }
+impl PatchOp {
+    pub(crate) fn paths(&self) -> (&str, Option<&str>) {
+        match self {
+            Self::Add { path, .. } | Self::Delete { path } => (path, None),
+            Self::Update { path, move_to, .. } => (path, move_to.as_deref()),
         }
     }
 
-    commit_operations(&prepared)?;
-    progress.extend(prepared.iter().map(describe_applied_op));
+    pub(crate) fn remap_paths(&mut self, map: &BTreeMap<&str, &str>) -> Result<(), ToolError> {
+        let resolve = |path: &mut String| -> Result<(), ToolError> {
+            *path = map
+                .get(path.as_str())
+                .ok_or_else(|| ToolError::invalid_patch("patch path was not bound"))?
+                .to_string();
+            Ok(())
+        };
+        match self {
+            Self::Add { path, .. } | Self::Delete { path } => resolve(path),
+            Self::Update { path, move_to, .. } => {
+                resolve(path)?;
+                if let Some(target) = move_to {
+                    resolve(target)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
 
-    let operation_id = Uuid::new_v4().to_string();
-    Ok(ApplyPatchExecution {
-        operation_id,
-        files: changed_files,
-        diff: diff_sections.join("\n"),
-        progress,
+pub(crate) struct PatchResult {
+    pub execution: ApplyPatchExecution,
+    pub additions: usize,
+    pub deletions: usize,
+    pub diff_truncated: bool,
+}
+
+pub(crate) fn execute(
+    executor: &ToolExecutor,
+    input: &ApplyPatchToolInput,
+) -> Result<PatchResult, ToolError> {
+    let ops = parse_patch(&input.patch)?;
+    let labels = ops
+        .iter()
+        .flat_map(|op| {
+            let (source, target) = op.paths();
+            std::iter::once(source).chain(target)
+        })
+        .map(|label| {
+            (
+                label.to_owned(),
+                executor.resolve_target_path_in_folder(label, input.folder.as_deref()),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let capabilities = labels
+        .values()
+        .map(|path| {
+            if path.file_name().is_none() {
+                return Err(ToolError::invalid_patch(
+                    "mutation target must have a file name",
+                ));
+            }
+            Ok((path.clone(), FileCapability::open(path, true)?))
+        })
+        .collect::<Result<BTreeMap<_, _>, ToolError>>()?;
+    execute_bound(executor, ops, labels, capabilities)
+}
+
+pub(crate) fn execute_bound(
+    executor: &ToolExecutor,
+    ops: Vec<PatchOp>,
+    labels: BTreeMap<String, PathBuf>,
+    capabilities: BTreeMap<PathBuf, FileCapability>,
+) -> Result<PatchResult, ToolError> {
+    if ops.is_empty() || ops.len() > MAX_PATCH_OPERATIONS {
+        return Err(ToolError::invalid_patch(format!(
+            "patch must contain 1–{MAX_PATCH_OPERATIONS} operations"
+        )));
+    }
+    let lock_paths = capabilities.keys().cloned().collect::<Vec<_>>();
+    executor.authorize_sandbox_paths(&lock_paths, &lock_paths)?;
+    let prepared = prepare_operations(executor, ops, &labels, &capabilities)?;
+    let mut files = Vec::with_capacity(prepared.len());
+    let mut progress = Vec::with_capacity(prepared.len());
+    let mut diff = String::new();
+    let mut additions = 0;
+    let mut deletions = 0;
+    let mut diff_truncated = false;
+    let mut changes = Vec::with_capacity(prepared.len());
+    for op in prepared {
+        executor.ensure_not_cancelled()?;
+        progress.push(describe_applied_op(&op));
+        let (path, from_path, kind) = match &op {
+            PreparedPatchOp::Add { path, .. } => (path, None, PatchOpKind::Add),
+            PreparedPatchOp::Delete { path, .. } => (path, None, PatchOpKind::Delete),
+            PreparedPatchOp::Update { path, .. } => (path, None, PatchOpKind::Update),
+            PreparedPatchOp::Move {
+                path, target_path, ..
+            } => (target_path, Some(path.clone()), PatchOpKind::Move),
+        };
+        let source = from_path.as_deref().unwrap_or(path);
+        let (before, after, mode_header) = match &op {
+            PreparedPatchOp::Add { content, .. } => (
+                None,
+                Some(content.as_str()),
+                "new file mode 100644\n".to_owned(),
+            ),
+            PreparedPatchOp::Delete { original, .. } => (
+                Some(original.as_str()),
+                None,
+                "deleted file mode 100644\n".to_owned(),
+            ),
+            PreparedPatchOp::Update {
+                original, updated, ..
+            } => (
+                Some(original.as_str()),
+                Some(updated.as_str()),
+                String::new(),
+            ),
+            PreparedPatchOp::Move {
+                original, updated, ..
+            } => (
+                Some(original.as_str()),
+                Some(updated.as_str()),
+                format!("rename from {source}\nrename to {path}\n"),
+            ),
+        };
+        let header = format!("diff --git a/{source} b/{path}\n{mode_header}");
+        let old_path = before.map_or_else(|| "/dev/null".into(), |_| format!("a/{source}"));
+        let new_path = after.map_or_else(|| "/dev/null".into(), |_| format!("b/{path}"));
+        let remaining = crate::file_diff::MAX_DIFF_BYTES.saturating_sub(diff.len());
+        let preview = crate::file_diff::bounded_diff(
+            &old_path,
+            &new_path,
+            before,
+            after,
+            remaining.saturating_sub(header.len()),
+        );
+        additions += preview.additions;
+        deletions += preview.deletions;
+        if header.len() <= remaining {
+            diff.push_str(&header);
+            diff.push_str(&preview.diff);
+        } else {
+            diff_truncated = true;
+        }
+        diff_truncated |= preview.diff_truncated;
+        files.push(AppliedFileChange {
+            path: path.clone(),
+            kind,
+            from_path,
+        });
+        let mut push = |path: PathBuf,
+                        original: Option<String>,
+                        updated: Option<String>,
+                        permissions,
+                        identity|
+         -> Result<(), ToolError> {
+            let capability = patch_capability(&capabilities, &path)?.clone();
+            changes.push((
+                capability,
+                SandboxFileChange {
+                    path,
+                    original: original.map(String::into_bytes),
+                    identity,
+                    updated: updated.map(String::into_bytes),
+                    permissions,
+                },
+            ));
+            Ok(())
+        };
+        match op {
+            PreparedPatchOp::Add {
+                absolute, content, ..
+            } => push(absolute, None, Some(content), None, None),
+            PreparedPatchOp::Delete {
+                absolute,
+                original,
+                identity,
+                permissions,
+                ..
+            } => push(
+                absolute,
+                Some(original),
+                None,
+                Some(permissions),
+                Some(identity),
+            ),
+            PreparedPatchOp::Update {
+                absolute,
+                original,
+                identity,
+                updated,
+                ..
+            } => push(
+                absolute,
+                Some(original),
+                Some(updated),
+                None,
+                Some(identity),
+            ),
+            PreparedPatchOp::Move {
+                source,
+                target,
+                original,
+                identity,
+                updated,
+                permissions,
+                ..
+            } => {
+                if source == target {
+                    push(source, Some(original), Some(updated), None, Some(identity))
+                } else {
+                    push(target, None, Some(updated), Some(permissions.clone()), None)?;
+                    push(
+                        source,
+                        Some(original),
+                        None,
+                        Some(permissions),
+                        Some(identity),
+                    )
+                }
+            }
+        }?;
+    }
+    let cancel = executor.cancellation_token();
+    crate::atomic_file::with_bound_mutation_locks(&lock_paths, cancel, || {
+        crate::fs_broker::commit_cancellable(changes, cancel)
+    })?;
+    Ok(PatchResult {
+        execution: ApplyPatchExecution {
+            operation_id: Uuid::new_v4().to_string(),
+            files,
+            diff,
+            progress,
+        },
+        additions,
+        deletions,
+        diff_truncated,
     })
 }
 
 fn prepare_operations(
+    executor: &ToolExecutor,
     ops: Vec<PatchOp>,
-    resolve: impl Fn(&str) -> PathBuf,
+    labels: &BTreeMap<String, PathBuf>,
+    capabilities: &BTreeMap<PathBuf, FileCapability>,
 ) -> Result<Vec<PreparedPatchOp>, ToolError> {
     let mut prepared = Vec::with_capacity(ops.len());
     let mut claimed_paths = BTreeMap::<PathBuf, String>::new();
     let mut transaction_bytes = 0_usize;
 
+    let resolve = |path: &str| {
+        labels
+            .get(path)
+            .cloned()
+            .ok_or_else(|| ToolError::invalid_patch("patch path was not bound"))
+    };
+    let mut budget = MatchBudget::new(executor.cancellation_token());
     for op in ops {
+        executor.ensure_not_cancelled()?;
         match op {
             PatchOp::Add { path, content } => {
-                let absolute = resolve(path.as_str());
+                let absolute = resolve(path.as_str())?;
                 claim_path(&mut claimed_paths, &absolute, path.as_str())?;
-                if absolute.exists() {
+                if patch_capability(capabilities, &absolute)?
+                    .open_regular()?
+                    .is_some()
+                {
                     return Err(ToolError::invalid_patch(format!(
                         "add file target already exists: {path}"
                     )));
                 }
-                validate_parent_chain(&absolute)?;
                 add_transaction_bytes(&mut transaction_bytes, content.len())?;
                 prepared.push(PreparedPatchOp::Add {
                     path,
@@ -253,14 +393,17 @@ fn prepare_operations(
                 });
             }
             PatchOp::Delete { path } => {
-                let absolute = resolve(path.as_str());
+                let absolute = resolve(path.as_str())?;
                 claim_path(&mut claimed_paths, &absolute, path.as_str())?;
-                let (original, permissions) = read_existing_patch_file(&absolute, path.as_str())?;
+                let capability = patch_capability(capabilities, &absolute)?;
+                let (original, permissions, identity) =
+                    read_existing_patch_file(executor, capability, path.as_str())?;
                 add_transaction_bytes(&mut transaction_bytes, original.len())?;
                 prepared.push(PreparedPatchOp::Delete {
                     path,
                     absolute,
                     original,
+                    identity,
                     permissions,
                 });
             }
@@ -269,25 +412,29 @@ fn prepare_operations(
                 move_to,
                 hunks,
             } => {
-                let source = resolve(path.as_str());
+                let source = resolve(path.as_str())?;
                 claim_path(&mut claimed_paths, &source, path.as_str())?;
-                let (original, permissions) = read_existing_patch_file(&source, path.as_str())?;
-                let updated = apply_hunks(path.as_str(), &original, &hunks)?;
+                let capability = patch_capability(capabilities, &source)?;
+                let (original, permissions, identity) =
+                    read_existing_patch_file(executor, capability, path.as_str())?;
+                let updated = apply_hunks(path.as_str(), &original, &hunks, &mut budget)?;
                 add_transaction_bytes(
                     &mut transaction_bytes,
                     original.len().saturating_add(updated.len()),
                 )?;
 
                 if let Some(target_path) = move_to {
-                    let target = resolve(target_path.as_str());
+                    let target = resolve(target_path.as_str())?;
                     if source != target {
                         claim_path(&mut claimed_paths, &target, target_path.as_str())?;
-                        if target.exists() {
+                        if patch_capability(capabilities, &target)?
+                            .open_regular()?
+                            .is_some()
+                        {
                             return Err(ToolError::invalid_patch(format!(
                                 "move target already exists: {target_path}"
                             )));
                         }
-                        validate_parent_chain(&target)?;
                     }
                     prepared.push(PreparedPatchOp::Move {
                         path,
@@ -295,6 +442,7 @@ fn prepare_operations(
                         source,
                         target,
                         original,
+                        identity,
                         updated,
                         permissions,
                     });
@@ -303,6 +451,7 @@ fn prepare_operations(
                         path,
                         absolute: source,
                         original,
+                        identity,
                         updated,
                     });
                 }
@@ -310,6 +459,15 @@ fn prepare_operations(
         }
     }
     Ok(prepared)
+}
+
+fn patch_capability<'a>(
+    capabilities: &'a BTreeMap<PathBuf, FileCapability>,
+    path: &Path,
+) -> Result<&'a FileCapability, ToolError> {
+    capabilities
+        .get(path)
+        .ok_or_else(|| ToolError::invalid_patch("patch target has no bound file capability"))
 }
 
 fn claim_path(
@@ -326,43 +484,20 @@ fn claim_path(
 }
 
 fn read_existing_patch_file(
-    absolute: &Path,
+    executor: &ToolExecutor,
+    capability: &FileCapability,
     display: &str,
-) -> Result<(String, Permissions), ToolError> {
-    let metadata = fs::metadata(absolute).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            ToolError::invalid_patch(format!("patch target does not exist: {display}"))
-        } else {
-            ToolError::Io(error)
-        }
+) -> Result<(String, Permissions, FileIdentity), ToolError> {
+    let snapshot =
+        capability.snapshot(MAX_PATCH_FILE_BYTES as usize, executor.cancellation_token());
+    executor.ensure_not_cancelled()?;
+    let snapshot = snapshot?.ok_or_else(|| {
+        ToolError::invalid_patch(format!("patch target does not exist: {display}"))
     })?;
-    if !metadata.is_file() {
-        return Err(ToolError::invalid_patch(format!(
-            "patch target is not a regular file: {display}"
-        )));
-    }
-    Ok((read_patch_target(absolute)?, metadata.permissions()))
-}
-
-fn validate_parent_chain(path: &Path) -> Result<(), ToolError> {
-    let mut current = path.parent().ok_or_else(|| {
-        ToolError::invalid_patch(format!("patch target has no parent: {}", path.display()))
+    let text = String::from_utf8(snapshot.bytes).map_err(|_| {
+        ToolError::invalid_patch(format!("patch target is not UTF-8 text: {display}"))
     })?;
-    while !current.exists() {
-        current = current.parent().ok_or_else(|| {
-            ToolError::invalid_patch(format!(
-                "patch target has no existing parent: {}",
-                path.display()
-            ))
-        })?;
-    }
-    if !current.is_dir() {
-        return Err(ToolError::invalid_patch(format!(
-            "patch target parent is not a directory: {}",
-            current.display()
-        )));
-    }
-    Ok(())
+    Ok((text, snapshot.permissions, snapshot.identity))
 }
 
 fn add_transaction_bytes(total: &mut usize, bytes: usize) -> Result<(), ToolError> {
@@ -378,224 +513,6 @@ fn add_transaction_bytes(total: &mut usize, bytes: usize) -> Result<(), ToolErro
     Ok(())
 }
 
-fn commit_operations(ops: &[PreparedPatchOp]) -> Result<(), ToolError> {
-    // Best-effort cleanup of a failed tool invocation, not a durable undo
-    // history. Recovery after a successful edit belongs to the Git workflow.
-    let mut committed = Vec::with_capacity(ops.len());
-    for (index, op) in ops.iter().enumerate() {
-        if let Err(commit_error) = commit_operation(op) {
-            let rollback_errors = rollback_operations(ops, committed.as_slice());
-            if rollback_errors.is_empty() {
-                return Err(ToolError::Io(commit_error));
-            }
-            return Err(ToolError::Io(std::io::Error::other(format!(
-                "patch commit failed: {commit_error}; rollback was incomplete: {}",
-                rollback_errors.join("; ")
-            ))));
-        }
-        committed.push(index);
-    }
-    Ok(())
-}
-
-fn commit_operation(op: &PreparedPatchOp) -> std::io::Result<()> {
-    match op {
-        PreparedPatchOp::Add {
-            absolute, content, ..
-        } => {
-            ensure_parent(absolute)?;
-            crate::atomic_create_file(absolute, content.as_bytes(), None)
-        }
-        PreparedPatchOp::Delete {
-            absolute, original, ..
-        } => remove_revision(absolute, original),
-        PreparedPatchOp::Update {
-            absolute,
-            updated,
-            original,
-            ..
-        } => replace_revision(absolute, updated, original),
-        PreparedPatchOp::Move {
-            source,
-            target,
-            updated,
-            original,
-            ..
-        } if source == target => replace_revision(source, updated, original),
-        PreparedPatchOp::Move {
-            source,
-            target,
-            updated,
-            original,
-            permissions,
-            ..
-        } => {
-            ensure_parent(target)?;
-            crate::verify_file_contents(source, original.as_bytes())?;
-            crate::atomic_create_file(target, updated.as_bytes(), Some(permissions.clone()))?;
-            if let Err(error) = remove_revision(source, original) {
-                return match remove_revision(target, updated) {
-                    Ok(()) => Err(error),
-                    Err(cleanup_error) => Err(std::io::Error::other(format!(
-                        "could not remove move source ({error}) and could not clean up staged target ({cleanup_error})"
-                    ))),
-                };
-            }
-            Ok(())
-        }
-    }
-}
-
-fn replace_revision(path: &Path, updated: &str, expected: &str) -> std::io::Result<()> {
-    crate::atomic_replace_file_with_check(path, updated.as_bytes(), || {
-        crate::verify_file_contents(path, expected.as_bytes())
-    })
-}
-
-fn remove_revision(path: &Path, expected: &str) -> std::io::Result<()> {
-    crate::verify_file_contents(path, expected.as_bytes())?;
-    fs::remove_file(path)
-}
-
-fn rollback_operations(ops: &[PreparedPatchOp], committed: &[usize]) -> Vec<String> {
-    let mut errors = Vec::new();
-    for index in committed.iter().rev().copied() {
-        if let Err(error) = rollback_operation(&ops[index]) {
-            errors.push(format!("{}: {error}", describe_prepared_op(&ops[index])));
-        }
-    }
-    errors
-}
-
-fn rollback_operation(op: &PreparedPatchOp) -> std::io::Result<()> {
-    match op {
-        PreparedPatchOp::Add {
-            absolute, content, ..
-        } => remove_revision(absolute, content),
-        PreparedPatchOp::Delete {
-            absolute,
-            original,
-            permissions,
-            ..
-        } => {
-            ensure_parent(absolute)?;
-            crate::atomic_create_file(absolute, original.as_bytes(), Some(permissions.clone()))
-        }
-        PreparedPatchOp::Update {
-            absolute,
-            original,
-            updated,
-            ..
-        } => replace_revision(absolute, original, updated),
-        PreparedPatchOp::Move {
-            source,
-            target,
-            original,
-            updated,
-            ..
-        } if source == target => replace_revision(source, original, updated),
-        PreparedPatchOp::Move {
-            source,
-            target,
-            original,
-            updated,
-            permissions,
-            ..
-        } => {
-            ensure_parent(source)?;
-            crate::verify_file_contents(target, updated.as_bytes())?;
-            crate::atomic_create_file(source, original.as_bytes(), Some(permissions.clone()))?;
-            remove_revision(target, updated)
-        }
-    }
-}
-
-/// Every path a patch will touch, in patch order. Used by the host's own
-/// permission preflight for `apply_patch`, which resolves the paths of the
-/// patch text it is about to apply.
-pub(crate) fn planned_paths(text: &str) -> Result<Vec<String>, ToolError> {
-    let ops = parse_patch(text)?;
-    if ops.len() > MAX_PATCH_OPERATIONS {
-        return Err(ToolError::invalid_patch(format!(
-            "patch contains {} operations; the limit is {MAX_PATCH_OPERATIONS}",
-            ops.len()
-        )));
-    }
-    let mut paths = Vec::new();
-    for op in ops {
-        match op {
-            PatchOp::Add { path, .. } | PatchOp::Delete { path } => paths.push(path),
-            PatchOp::Update { path, move_to, .. } => {
-                paths.push(path);
-                if let Some(target) = move_to {
-                    paths.push(target);
-                }
-            }
-        }
-    }
-    Ok(paths)
-}
-
-/// Trusted move identities for preserving source permissions when publishing
-/// a sandboxed patch. Reuses the same parser as planning and application.
-pub(crate) fn planned_moves(text: &str) -> Result<Vec<(String, String)>, ToolError> {
-    Ok(parse_patch(text)?
-        .into_iter()
-        .filter_map(|op| match op {
-            PatchOp::Update {
-                path,
-                move_to: Some(target),
-                ..
-            } => Some((path, target)),
-            _ => None,
-        })
-        .collect())
-}
-
-fn render_add_diff(path: &str, content: &str) -> String {
-    format!(
-        "diff --git a/{path} b/{path}\nnew file mode 100644\n{}",
-        TextDiff::from_lines("", content)
-            .unified_diff()
-            .header("/dev/null", &format!("b/{path}"))
-    )
-}
-
-fn render_delete_diff(path: &str, content: &str) -> String {
-    format!(
-        "diff --git a/{path} b/{path}\ndeleted file mode 100644\n{}",
-        TextDiff::from_lines(content, "")
-            .unified_diff()
-            .header(&format!("a/{path}"), "/dev/null")
-    )
-}
-
-fn render_update_diff(path: &str, move_to: Option<&str>, original: &str, updated: &str) -> String {
-    let target = move_to.unwrap_or(path);
-    let mut output = format!("diff --git a/{path} b/{target}\n");
-    if move_to.is_some() {
-        output.push_str(&format!("rename from {path}\nrename to {target}\n"));
-    }
-    output.push_str(
-        &TextDiff::from_lines(original, updated)
-            .unified_diff()
-            .header(&format!("a/{path}"), &format!("b/{target}"))
-            .to_string(),
-    );
-    output
-}
-
-fn describe_prepared_op(op: &PreparedPatchOp) -> String {
-    match op {
-        PreparedPatchOp::Add { path, .. } => format!("prepared add {path}"),
-        PreparedPatchOp::Delete { path, .. } => format!("prepared delete {path}"),
-        PreparedPatchOp::Update { path, .. } => format!("prepared update {path}"),
-        PreparedPatchOp::Move {
-            path, target_path, ..
-        } => format!("prepared move {path} -> {target_path}"),
-    }
-}
-
 fn describe_applied_op(op: &PreparedPatchOp) -> String {
     match op {
         PreparedPatchOp::Add { path, .. } => format!("applied add {path}"),
@@ -607,34 +524,36 @@ fn describe_applied_op(op: &PreparedPatchOp) -> String {
     }
 }
 
-fn ensure_parent(path: &Path) -> Result<(), std::io::Error> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    Ok(())
-}
+#[cfg(test)]
+mod patch_receipt_tests {
+    use super::*;
 
-fn read_patch_target(path: &Path) -> Result<String, ToolError> {
-    let file = agena_tool::file_io::open_regular_file(path)?;
-    let mut bytes = Vec::with_capacity(
-        file.metadata()
-            .ok()
-            .and_then(|metadata| usize::try_from(metadata.len().min(MAX_PATCH_FILE_BYTES)).ok())
-            .unwrap_or_default(),
-    );
-    file.take(MAX_PATCH_FILE_BYTES.saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_PATCH_FILE_BYTES {
-        return Err(ToolError::invalid_patch(format!(
-            "patch target exceeds the {} MiB limit: {}",
-            MAX_PATCH_FILE_BYTES / 1024 / 1024,
-            path.display()
-        )));
+    #[test]
+    fn patch_counts_code_lines_with_double_signs_and_emits_one_receipt_per_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let target = root.join("content");
+        fs::write(&target, "--old\n").unwrap();
+        let executor = ToolExecutor::new(
+            &root,
+            crate::authorization::ExecutionPrincipal::new(
+                crate::permission::PermissionPolicy::allow_all(),
+                crate::permission::ToolPermissionPolicy::allow_all(),
+            ),
+            agena_plugin_host::PluginHost::new_empty(),
+            None,
+            None,
+        );
+        let patch = ApplyPatchToolInput {
+            patch: "*** Begin Patch\n*** Update File: content\n@@\n---old\n+++new\n*** End Patch\n"
+                .into(),
+            folder: None,
+        };
+        let result = execute(&executor, &patch).unwrap();
+        assert_eq!(result.additions, 1);
+        assert_eq!(result.deletions, 1);
+        assert!(result.execution.diff.contains("\n---old\n+++new\n"));
+        assert_eq!(result.execution.progress, ["applied update content"]);
+        assert_eq!(fs::read_to_string(target).unwrap(), "++new\n");
     }
-    String::from_utf8(bytes).map_err(|_| {
-        ToolError::invalid_patch(format!(
-            "patch target is not UTF-8 text: {}",
-            path.display()
-        ))
-    })
 }

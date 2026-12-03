@@ -50,9 +50,7 @@ use agena_plugin_host::{
     registry::RegisteredTool,
     sdk::{ShellEnvInput as PluginShellEnvInput, ToolStreamingMode as SdkToolStreamingMode},
 };
-use agena_tool::{
-    PreparedShellCommand, PreparedToolInvocation, ShellError, ShellRequest, ToolPermissionCheck,
-};
+use agena_tool::{PreparedToolInvocation, ShellError, ShellRequest, ToolPermissionCheck};
 
 // Model-facing tool results are bounded in one place, at the session layer
 // that builds a request's runs (`agena-runtime-session`'s
@@ -61,9 +59,11 @@ use self::output_helpers::*;
 pub use self::tool_registry::*;
 
 pub use crate::{MonitorError, MonitorRead, MonitorReadParams, MonitorService, MonitorStartParams};
+pub use cron::CronListToolInput;
 pub use output_helpers::{bounded_model_output_preview, line_count, model_output_exceeds_boundary};
 pub use output_streams::ToolOutputStreams;
 pub use payload::{ToolPayloadInput, ToolPayloadOutput};
 pub use post_edit::POST_EDIT_VALIDATION;
 pub use result::{ToolExecutionView, ToolInvocationExecution, ToolPayloadExecution};
+pub use shell_tools::PreparedShellCommand;
 pub use tool_registry::{ExecutionPermissionInspector, ExecutionTool, ToolError, ToolExecutor};

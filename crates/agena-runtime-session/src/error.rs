@@ -9,6 +9,183 @@ pub(crate) fn is_database_busy(error: &sea_orm::DbErr) -> bool {
         || agena_storage_sqlite::is_write_admission_busy(error)
 }
 
+pub(crate) struct ToolAvailability<'a> {
+    pub reason: &'a str,
+    pub suggestions: &'a [String],
+    pub retryable: bool,
+    code: &'static str,
+    kind: agena_plugin_host::sdk::PluginErrorKind,
+}
+
+impl<'a> ToolAvailability<'a> {
+    fn capability(value: &'a agena_domain::CapabilityUnavailableResult) -> Self {
+        Self {
+            code: "tool.capability_unavailable",
+            kind: agena_plugin_host::sdk::PluginErrorKind::CapabilityUnavailable,
+            reason: &value.reason,
+            suggestions: &[],
+            retryable: value.retryable,
+        }
+    }
+
+    fn tool(value: &'a agena_domain::ToolUnavailableResult) -> Self {
+        Self {
+            code: "tool.unavailable",
+            kind: agena_plugin_host::sdk::PluginErrorKind::ToolUnavailable,
+            reason: &value.reason,
+            suggestions: &value.suggestions,
+            retryable: value.retryable,
+        }
+    }
+}
+
+impl AppError {
+    pub(crate) fn tool_availability(&self) -> Option<ToolAvailability<'_>> {
+        match self {
+            Self::CapabilityUnavailable(value) => Some(ToolAvailability::capability(value)),
+            Self::ToolUnavailable(value) => Some(ToolAvailability::tool(value)),
+            Self::Tool(error) => match error.as_ref() {
+                crate::tool::ToolError::CapabilityUnavailable(value) => {
+                    Some(ToolAvailability::capability(value))
+                }
+                crate::tool::ToolError::ToolUnavailable(value) => {
+                    Some(ToolAvailability::tool(value))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn tool_model_failure(
+    failure: &agena_failure::Failure,
+    effect_completed: bool,
+    availability: Option<ToolAvailability<'_>>,
+) -> serde_json::Value {
+    use agena_failure::{FailureImpact, RetryDirective as Retry};
+    use serde_json::{Value, json};
+
+    let retry = if effect_completed {
+        Retry::Never
+    } else {
+        failure.retry
+    };
+    let effect_state = if effect_completed {
+        "completed"
+    } else {
+        match failure.impact {
+            FailureImpact::RequestRejected => "not_started",
+            FailureImpact::PartialSuccess => "partially_completed",
+            FailureImpact::OperationPaused => "paused",
+            _ => "unknown",
+        }
+    };
+    let retryable = !effect_completed
+        && availability.as_ref().map_or_else(
+            || {
+                matches!(
+                    retry,
+                    Retry::CorrectInput
+                        | Retry::AfterUserAction
+                        | Retry::AfterRefresh
+                        | Retry::ImmediateOnce
+                        | Retry::Backoff
+                )
+            },
+            |unavailable| unavailable.retryable,
+        );
+    let next_step = if effect_completed {
+        "Inspect the recorded outcome before taking another action."
+    } else {
+        match retry {
+            Retry::CorrectInput => {
+                "Correct the arguments using the tool contract and any field hints, then retry."
+            }
+            Retry::AfterUserAction => "Wait for the required user action before retrying.",
+            Retry::AfterRefresh => {
+                "Refresh the affected configuration or capability before retrying."
+            }
+            Retry::ImmediateOnce => "Retry once.",
+            Retry::Backoff => "Wait before retrying.",
+            Retry::UseAlternative => "Choose an available alternative.",
+            Retry::Never | Retry::Unknown => {
+                "Check the reported outcome before considering another action."
+            }
+        }
+    };
+    // Keep the typed failure contract for consumers of model tool results.
+    // The public problem is already available through the transcript.
+    let mut model = json!({
+        "id": failure.id, "code": failure.code, "category": failure.category,
+        "responsibility": failure.responsibility, "impact": failure.impact,
+        "retry": retry, "retryable": retryable, "effect_state": effect_state,
+        "recovery": failure.recovery, "next_step": next_step, "user": failure.user,
+    });
+    if let Some(feedback) = &failure.model {
+        let mut feedback_value = json!(feedback);
+        if let Some(text) = feedback
+            .text()
+            .filter(|text| *text != failure.user.fallback)
+        {
+            feedback_value["text"] = Value::String(text.to_owned());
+        }
+        model["model"] = feedback_value;
+    }
+    if let Some(unavailable) = availability {
+        let suggestions = unavailable
+            .suggestions
+            .iter()
+            .take(8)
+            .filter_map(|suggestion| {
+                let text = agena_failure::diagnostic::user_message_default(suggestion);
+                (!text.is_empty()).then_some(text)
+            })
+            .collect::<Vec<_>>();
+        if !suggestions.is_empty() {
+            model["suggestions"] = json!(suggestions);
+        }
+    }
+    model
+}
+
+pub(crate) fn replay_tool_failure(
+    stored: &serde_json::Value,
+    phase: agena_storage::kernel::ToolPhase,
+) -> Option<serde_json::Value> {
+    use serde::Deserialize as _;
+    if let Some(failure) = stored
+        .get("model_failure")
+        .filter(|failure| failure.is_object())
+    {
+        return Some(failure.clone());
+    }
+    let failure = stored
+        .get("failure")
+        .and_then(|value| agena_failure::Failure::deserialize(value).ok())
+        .or_else(|| {
+            agena_failure::UserProblem::deserialize(stored.get("error")?)
+                .ok()
+                .map(Into::into)
+        });
+    let effect_completed = stored.get("capture_error").is_some();
+    failure
+        .map(|failure| tool_model_failure(&failure, effect_completed, None))
+        .or_else(|| {
+            use agena_storage::kernel::ToolPhase;
+            matches!(
+                phase,
+                ToolPhase::Failed | ToolPhase::Cancelled | ToolPhase::Interrupted
+            )
+            .then(|| {
+                serde_json::json!({
+                    "code": "tool.outcome_unavailable", "effect_state":"unknown", "retryable":false,
+                    "next_step": "Check the tool outcome before retrying.",
+                })
+            })
+        })
+}
+
 #[derive(Debug, Error)]
 /// Top-level application error of the session runtime.
 pub enum AppError {
@@ -306,43 +483,20 @@ impl AppError {
         {
             return problem.public.clone();
         }
-        let unavailable = match self {
-            Self::CapabilityUnavailable(value) => Some((
-                "tool.capability_unavailable",
-                agena_plugin_host::sdk::PluginErrorKind::CapabilityUnavailable,
-                value.reason.as_str(),
-            )),
-            Self::ToolUnavailable(value) => Some((
-                "tool.unavailable",
-                agena_plugin_host::sdk::PluginErrorKind::ToolUnavailable,
-                value.reason.as_str(),
-            )),
-            Self::Tool(error) => match error.as_ref() {
-                crate::tool::ToolError::CapabilityUnavailable(value) => Some((
-                    "tool.capability_unavailable",
-                    agena_plugin_host::sdk::PluginErrorKind::CapabilityUnavailable,
-                    value.reason.as_str(),
-                )),
-                crate::tool::ToolError::ToolUnavailable(value) => Some((
-                    "tool.unavailable",
-                    agena_plugin_host::sdk::PluginErrorKind::ToolUnavailable,
-                    value.reason.as_str(),
-                )),
-                _ => None,
-            },
-            _ => None,
-        };
-        if let Some((code, kind, reason)) = unavailable {
-            // Availability is a typed expected outcome. Reuse the SDK's
-            // host-owned policy, keeping its specific safe reason instead of
-            // converting an unknown tool into an unexplained internal fault.
-            let mut failure = *agena_plugin_host::sdk::PluginError::from_kind(kind, "").failure;
+        if let Some(unavailable) = self.tool_availability() {
+            let code = unavailable.code;
+            let mut failure =
+                *agena_plugin_host::sdk::PluginError::from_kind(unavailable.kind, "").failure;
             failure.code = FailureCode::new(code);
-            failure.user.key = code.into();
-            if !reason.trim().is_empty() {
-                failure.user = agena_failure::UserPresentation::validated(code, reason);
+            if unavailable.retryable {
+                failure.retry = Retry::AfterRefresh;
+            } else {
+                failure.retry = Retry::UseAlternative;
             }
-            return failure.with_model_feedback(agena_failure::ModelFeedback::tool_unavailable());
+            failure.user = agena_failure::UserPresentation::validated(code, unavailable.reason);
+            return failure.with_model_feedback(
+                agena_failure::ModelFeedback::tool_unavailable().with_text(unavailable.reason),
+            );
         }
         let access_failure = match self {
             Self::PolicyDenied(denial) => Some((
@@ -885,7 +1039,9 @@ impl AppError {
             }
             Self::Http(err) => err.is_timeout() || err.is_connect(),
             Self::ExternalAgentResumeUnavailable => true,
-            _ => false,
+            _ => self
+                .tool_availability()
+                .is_some_and(|unavailable| unavailable.retryable),
         }
     }
 

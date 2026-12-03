@@ -166,6 +166,29 @@ impl ViewBlock {
         }
     }
 
+    /// Replace a projection's merge key while preserving the block contents.
+    pub fn set_block_id(&mut self, new_id: String) {
+        match self {
+            Self::Text { id, .. }
+            | Self::Markdown { id, .. }
+            | Self::Json { id, .. }
+            | Self::Table { id, .. }
+            | Self::Log { id, .. }
+            | Self::Command { id, .. }
+            | Self::FileChanges { id, .. }
+            | Self::Diff { id, .. }
+            | Self::SearchResults { id, .. }
+            | Self::Media { id, .. }
+            | Self::Custom { id, .. } => *id = Some(new_id),
+            Self::Content { id, .. }
+            | Self::ShellProcess { id, .. }
+            | Self::MonitorSubscription { id, .. }
+            | Self::AgentSession { id, .. }
+            | Self::BrowserPage { id, .. }
+            | Self::Progress { id, .. } => *id = new_id,
+        }
+    }
+
     /// 纯文本值（Text/Markdown/Log/Diff 的正文），对应旧 `OperationBlock::text_value`。
     pub fn text_value(&self) -> Option<&str> {
         match self {
@@ -274,11 +297,12 @@ impl RawOutput {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.payload.is_none()
-            && self.fields.is_empty()
-            && self.attachments.is_empty()
-            && self.managed_outputs.is_empty()
-            && !self.truncated
+        self.payload.is_none() && !self.has_resources() && !self.truncated
+    }
+
+    /// Includes values spilled out of the inline payload into content resources.
+    pub fn has_resources(&self) -> bool {
+        !self.fields.is_empty() || !self.attachments.is_empty() || !self.managed_outputs.is_empty()
     }
 
     /// A structured tool result is authoritative; formatted previews are not

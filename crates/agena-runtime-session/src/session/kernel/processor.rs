@@ -114,23 +114,6 @@ pub struct KernelRoundOutcome {
     pub tools: Vec<KernelToolApiCall>,
 }
 
-/// Stable identity of a provider tool call for the no-progress guard. It is
-/// computed from the raw provider arguments before lossy parsing, so two
-/// distinct malformed `tools_call` payloads retain distinct signatures.
-fn tool_call_dedupe_signature(name: &str, arguments_json: &str) -> String {
-    use sha2::Digest as _;
-
-    let normalized = serde_json::from_str::<Value>(arguments_json)
-        .ok()
-        .and_then(|value| serde_json::to_string(&value).ok())
-        .unwrap_or_else(|| arguments_json.to_owned());
-    let mut digest = sha2::Sha256::new();
-    digest.update(name.as_bytes());
-    digest.update([0]);
-    digest.update(normalized.as_bytes());
-    hex::encode(digest.finalize())
-}
-
 struct TextStream {
     reasoning: bool,
     output: Option<TextOutput>,
@@ -140,7 +123,6 @@ struct Draft {
     handle: Option<ToolDraftHandle>,
     ready: Option<ToolHandle>,
     protocol: Option<ParsedToolApiCall>,
-    signature: Option<String>,
 }
 enum ToolArguments {
     Delta(String),
@@ -611,10 +593,17 @@ impl KernelRoundRun {
                 } else {
                     ToolPhase::Succeeded
                 };
-                let result = ToolResult {
+                let mut result = ToolResult {
                     phase,
                     value: json!({"title":title,"summary":summary,"failure":failure,"output_text":output_text,"details":details}),
                 };
+                if let Some(facts) = super::input::tool_result::hosted_outcome_facts(&details) {
+                    result.value["outcome_facts"] = facts;
+                }
+                if let Some(failure) = failure.as_deref() {
+                    result.value["model_failure"] =
+                        crate::error::tool_model_failure(failure, false, None);
+                }
                 self.hosted_update(stream_key, id, invocation, raw, Some((result, blocks)))?;
             }
             CompletionStreamEvent::Completed {
@@ -703,7 +692,6 @@ impl KernelRoundRun {
                 handle: None,
                 ready: None,
                 protocol: None,
-                signature: None,
             });
             call.call_id = Some(slot as i64);
             self.steps.push_back(Step::new(Action::OpenDraft {
@@ -933,8 +921,6 @@ impl KernelRoundRun {
                 &call.arguments_json,
                 &self.definitions,
             )?);
-            self.drafts[slot as usize].signature =
-                Some(tool_call_dedupe_signature(name, &call.arguments_json));
         }
         Ok(())
     }
@@ -1001,18 +987,11 @@ impl KernelRoundRun {
         if self.failure.is_none() && !self.incomplete_tool_batch {
             for call in self.calls.values() {
                 let slot = call.call_id.expect("validated draft") as usize;
-                let input = match serde_json::from_str::<Value>(&call.arguments_json) {
-                    Ok(value) if value.is_object() => value,
-                    _ => serde_json::to_value(
-                        &self.drafts[slot]
-                            .protocol
-                            .as_ref()
-                            .expect("validated protocol call")
-                            .call
-                            .arguments,
-                    )
-                    .map_err(|error| KernelError::Invalid(error.to_string()))?,
-                };
+                let parsed = self.drafts[slot]
+                    .protocol
+                    .as_mut()
+                    .expect("validated protocol call");
+                let input = std::mem::take(&mut parsed.wire_arguments);
                 self.steps
                     .push_back(Step::new(Action::Finalize { slot, input }));
             }
@@ -1041,13 +1020,14 @@ impl KernelRoundRun {
             Applied::Finish => {
                 let tools = if self.failure.is_none() {
                     self.drafts
-                        .iter()
+                        .iter_mut()
                         .filter_map(|draft| {
+                            let protocol = draft.protocol.take()?;
                             Some(KernelToolApiCall {
-                                tool: draft.ready.clone()?,
-                                call: draft.protocol.as_ref()?.call.clone(),
-                                error: draft.protocol.as_ref()?.error.clone(),
-                                signature: draft.signature.clone()?,
+                                tool: draft.ready.take()?,
+                                call: protocol.call,
+                                error: protocol.error,
+                                signature: protocol.signature,
                             })
                         })
                         .collect()

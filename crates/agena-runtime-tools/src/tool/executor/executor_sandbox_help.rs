@@ -5,10 +5,17 @@ use super::{RegisteredTool, ToolExecutor};
 const MODE_PREFIX: &str = "Execution resource mode: ";
 
 impl ToolExecutor {
-    pub(super) fn with_resource_mode_help(
-        &self,
-        tools: Vec<RegisteredTool>,
-    ) -> Vec<RegisteredTool> {
+    pub(super) fn with_resource_mode_help(&self, tool: &RegisteredTool) -> RegisteredTool {
+        if !matches!(
+            (tool.namespace(), tool.plugin_name(), tool.tool_name()),
+            (
+                "agena",
+                "shell",
+                "exec" | "spawn" | "watch" | "open" | "write"
+            )
+        ) {
+            return tool.clone();
+        }
         let mode = if self.sandbox_enabled() {
             "MXC is enabled. Omit reads, writes and network. The sandbox enforces configured path and network permissions, including authority ceilings; command keyword prompts for declarations are disabled."
         } else if self.resource_guard_enabled() {
@@ -17,24 +24,15 @@ impl ToolExecutor {
             "MXC and resource_guard are disabled. Omit reads, writes and network. Tool and command approval rules still apply."
         };
 
-        tools
-            .into_iter()
-            .map(|tool| {
-                if !matches!(
-                    (tool.namespace(), tool.plugin_name(), tool.tool_name()),
-                    (
-                        "agena",
-                        "shell",
-                        "exec" | "spawn" | "watch" | "open" | "write"
-                    )
-                ) {
-                    return tool;
-                }
-                let mut definition = tool.definition().clone();
-                definition.docs.help = Some(mode_help(definition.docs.help.as_deref(), mode));
-                tool.with_definition(definition).unwrap_or(tool)
-            })
-            .collect()
+        let current = tool.definition().docs.help.as_deref();
+        let help = mode_help(current, mode);
+        if current == Some(help.as_str()) {
+            return tool.clone();
+        }
+        let mut definition = tool.definition().clone();
+        definition.docs.help = Some(help);
+        tool.with_definition(definition)
+            .unwrap_or_else(|_| tool.clone())
     }
 }
 

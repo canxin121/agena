@@ -82,19 +82,17 @@ impl App {
         let session_id = self.current_or_selected_session_id();
         self.dispatch_backend_operation(
             move |application| async move {
-                let (config, catalog, plugins, providers, aws_profiles, mcp) = tokio::join!(
+                let (config, catalog, plugins, providers, mcp) = tokio::join!(
                     application.refresh_config_sources(),
                     application.refresh_model_catalog_cache("", 0, 1),
                     application.refresh_plugin_presentation_snapshot(),
                     application.refresh_provider_runtime_snapshot(),
-                    application.refresh_aws_profiles(),
                     application.refresh_mcp_server_control(),
                 );
                 config?;
                 catalog?;
                 plugins?;
                 providers?;
-                aws_profiles?;
                 let _ = mcp;
                 let permission = match session_id {
                     Some(session_id) => Some(

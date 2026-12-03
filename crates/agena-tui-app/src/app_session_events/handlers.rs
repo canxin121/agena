@@ -554,19 +554,19 @@ impl App {
 
     pub(crate) fn handle_provider_studio_adapter_models_loaded(
         &mut self,
-        request_key: String,
+        request_id: uuid::Uuid,
         result: UiResult<ProviderAdapterModelsResponse>,
     ) {
         let Some((host, mut dialog)) = self.take_provider_studio_dialog() else {
             return;
         };
-        if dialog.pending_adapter_models_key.as_deref() != Some(request_key.as_str()) {
+        if dialog.pending_adapter_models != Some(request_id) {
             self.restore_provider_studio_dialog(host, dialog);
             return;
         }
 
         dialog.listing_adapter_models = false;
-        dialog.pending_adapter_models_key = None;
+        dialog.pending_adapter_models = None;
         match result {
             Ok(response) => {
                 let preserved_model_keys = dialog.selected_model_keys.clone();
@@ -597,74 +597,12 @@ impl App {
         self.restore_provider_studio_dialog(host, dialog);
     }
 
-    pub(crate) fn handle_provider_studio_auth_completed(
-        &mut self,
-        request_key: String,
-        result: std::result::Result<
-            agena_provider::draft::ProviderDraftAuthActionResult,
-            agena_provider::draft::ProviderDraftAuthError,
-        >,
-    ) {
-        let Some((host, mut dialog)) = self.take_provider_studio_dialog() else {
-            match result {
-                Ok(action) => {
-                    if !provider_draft_auth_message_is_pending(&action.message) {
-                        self.flash_success(provider_draft_auth_action_message(
-                            &self.i18n,
-                            &action.message,
-                        ));
-                    }
-                }
-                Err(error) => {
-                    self.flash_error(provider_draft_auth_error_message(&self.i18n, &error))
-                }
-            }
-            return;
-        };
-        if dialog.pending_auth_key.as_deref() != Some(request_key.as_str()) {
-            self.restore_provider_studio_dialog(host, dialog);
-            return;
-        }
-
-        dialog.pending_auth_key = None;
-        match result {
-            Ok(action) => {
-                let mut draft = action.draft;
-                draft.adapter_user_agents = std::mem::take(&mut dialog.draft.adapter_user_agents);
-                dialog.draft = draft;
-                self.sync_provider_studio_shape(&mut dialog);
-                self.sync_provider_studio_auth_poll_deadline(&mut dialog, Instant::now(), true);
-                let preferred_detail_field = provider_studio_preferred_detail_field_index(&dialog);
-                if let Some(detail_page) = dialog.detail_page.as_mut() {
-                    detail_page.selection.selected = preferred_detail_field;
-                }
-                if let Some(text) = action.clipboard_text {
-                    self.request_clipboard_copy(
-                        text,
-                        "Copied provider authorization value.".to_string(),
-                    );
-                }
-                if !provider_draft_auth_message_is_pending(&action.message) {
-                    self.flash_success(provider_draft_auth_action_message(
-                        &self.i18n,
-                        &action.message,
-                    ));
-                }
-            }
-            Err(error) => {
-                self.sync_provider_studio_auth_poll_deadline(&mut dialog, Instant::now(), true);
-                self.flash_error(provider_draft_auth_error_message(&self.i18n, &error));
-            }
-        }
-        self.restore_provider_studio_dialog(host, dialog);
-    }
-
     pub(crate) fn handle_provider_studio_saved(
         &mut self,
         request_id: uuid::Uuid,
         provider_id: String,
         result: std::result::Result<
-            agena_provider::draft::ProviderStudioSaveResult,
+            ProviderStudioSaveResult,
             crate::app_backend::ProviderStudioSaveFailure,
         >,
     ) {
@@ -703,9 +641,12 @@ impl App {
             let mut preserved_selected_adapter_ids = dialog.selected_adapter_ids.clone();
             let mut preserved_selected_adapter_id = provider_studio_selected_adapter_id(&dialog);
             let mut preserved_selected_model_keys = dialog.selected_model_keys.clone();
-            let mut user_agent_edits = std::mem::take(&mut dialog.draft.adapter_user_agents);
+            let mut adapter_edits = std::mem::take(&mut dialog.draft.adapters);
+            adapter_edits.retain(|_, adapter| {
+                adapter.user_agent_edit.is_some() || adapter.settings != Default::default()
+            });
             match &message {
-                agena_provider::draft::ProviderStudioSaveResult::ModelDeleted {
+                ProviderStudioSaveResult::ModelDeleted {
                     adapter_id,
                     model_id,
                     ..
@@ -713,11 +654,8 @@ impl App {
                     preserved_selected_model_keys
                         .remove(provider_studio_model_key(adapter_id, model_id).as_str());
                 }
-                agena_provider::draft::ProviderStudioSaveResult::AdapterDeleted {
-                    adapter_id,
-                    ..
-                } => {
-                    user_agent_edits.remove(adapter_id);
+                ProviderStudioSaveResult::AdapterDeleted { adapter_id, .. } => {
+                    adapter_edits.remove(adapter_id);
                     preserved_selected_adapter_ids.remove(adapter_id.as_str());
                     if preserved_selected_adapter_id.as_deref() == Some(adapter_id.as_str()) {
                         preserved_selected_adapter_id = None;
@@ -725,25 +663,31 @@ impl App {
                     let prefix = format!("{adapter_id}\u{1f}");
                     preserved_selected_model_keys.retain(|key| !key.starts_with(prefix.as_str()));
                 }
-                agena_provider::draft::ProviderStudioSaveResult::ProviderDraftSaved { .. } => {
-                    user_agent_edits.clear();
-                }
-                agena_provider::draft::ProviderStudioSaveResult::AdapterMatchesSaved {
-                    adapter_id,
-                    ..
+                ProviderStudioSaveResult::ProviderDraftSaved {
+                    provider_id,
+                    promoted_credential_id,
                 } => {
-                    user_agent_edits.remove(adapter_id);
+                    adapter_edits.clear();
+                    if let Some(id) = promoted_credential_id
+                        && let Some(credential) = dialog
+                            .auth_credentials
+                            .iter_mut()
+                            .find(|credential| &credential.credential_id == id)
+                    {
+                        credential.state = agena_provider::CredentialLifecycleState::Active;
+                        if !credential.bound_providers.contains(provider_id) {
+                            credential.bound_providers.push(provider_id.clone());
+                        }
+                    }
+                }
+                ProviderStudioSaveResult::AdapterSaved { adapter_id, .. } => {
+                    adapter_edits.remove(adapter_id);
                     preserved_selected_adapter_ids.insert(adapter_id.clone());
                 }
-                agena_provider::draft::ProviderStudioSaveResult::ProviderDeleted { .. }
-                | agena_provider::draft::ProviderStudioSaveResult::ConfiguredModelSaved {
-                    ..
-                } => {}
+                ProviderStudioSaveResult::ProviderDeleted { .. }
+                | ProviderStudioSaveResult::ModelSaved { .. } => {}
             }
-            if matches!(
-                &message,
-                agena_provider::draft::ProviderStudioSaveResult::ProviderDeleted { .. }
-            ) {
+            if matches!(&message, ProviderStudioSaveResult::ProviderDeleted { .. }) {
                 if let Some(index) = suspended_index {
                     self.route_stack.remove(index);
                 } else {
@@ -759,7 +703,12 @@ impl App {
                 .unwrap_or(0);
             dialog.providers = SelectableListState::new(provider_rows, selected_provider);
             self.load_provider_studio_draft(&mut dialog, Some(provider_id.as_str()), None);
-            dialog.draft.adapter_user_agents = user_agent_edits;
+            for (id, mut edit) in adapter_edits {
+                let saved = dialog.draft.adapters.entry(id).or_default();
+                edit.configured_user_agent = saved.configured_user_agent.take();
+                *saved = edit;
+                dialog.dirty = true;
+            }
             restore_provider_studio_adapter_selection(
                 &mut dialog,
                 &preserved_selected_adapter_ids,
@@ -767,10 +716,10 @@ impl App {
             );
             dialog.selected_model_keys = preserved_selected_model_keys;
             match &message {
-                agena_provider::draft::ProviderStudioSaveResult::AdapterDeleted { .. } => {
+                ProviderStudioSaveResult::AdapterDeleted { .. } => {
                     dialog.selection.set_focus(ProviderStudioFocus::Adapters);
                 }
-                agena_provider::draft::ProviderStudioSaveResult::ModelDeleted { .. } => {
+                ProviderStudioSaveResult::ModelDeleted { .. } => {
                     dialog.selection.set_focus(ProviderStudioFocus::Models);
                 }
                 _ => {}
@@ -1022,17 +971,15 @@ fn session_state_priority(state: &agena_api::resource::SessionState) -> u8 {
 }
 use crate::view::model_catalog_presentation_item;
 use crate::{
-    App, BTreeMap, ComposerDraft, CurrentLineageState, DialogHost, DraftSlot, Instant,
+    App, BTreeMap, ComposerDraft, CurrentLineageState, DialogHost, DraftSlot,
     ModelCatalogListResponse, Overlay, PaginatedResponse, PermissionReplyKind,
     ProviderAdapterModelsResponse, ProviderPickerPurpose, ProviderStudioFocus,
     ProviderSummaryResource, Route, RunActivityTarget, RunOperation, SelectableListState,
     SelectionPickerCommand, SelectionPickerQuery, SessionExecutionResource,
     SessionNavigationCommand, SessionNavigationQuery, SessionResource, UiResult,
-    build_timeline_item, i18n_provider_list_detail, provider_draft_auth_action_message,
-    provider_draft_auth_error_message, provider_draft_auth_message_is_pending,
-    provider_list_create_item, provider_studio_available_model_keys,
-    provider_studio_merge_refreshed_adapter_models, provider_studio_model_key,
-    provider_studio_new_selected_model_keys, provider_studio_preferred_detail_field_index,
+    build_timeline_item, i18n_provider_list_detail, provider_list_create_item,
+    provider_studio_available_model_keys, provider_studio_merge_refreshed_adapter_models,
+    provider_studio_model_key, provider_studio_new_selected_model_keys,
     provider_studio_provider_rows, provider_studio_restore_model_selection,
     provider_studio_save_error_message, provider_studio_save_result_message,
     provider_studio_selected_adapter_id, restore_provider_studio_adapter_selection, ui_text,
@@ -1040,3 +987,5 @@ use crate::{
 use agena_tui::main_focus::Focus;
 use agena_tui::permission_prompt::PermissionPromptAutoApproveStatus;
 use agena_tui_session::session_view::SessionViewMode;
+
+use agena_api::management::provider::ProviderStudioSaveResult;

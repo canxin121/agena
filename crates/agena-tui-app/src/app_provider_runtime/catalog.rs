@@ -187,7 +187,22 @@ impl App {
                     .any(|provider| provider.provider_id == *provider_id)
             })
             .map(str::to_owned);
-        let mut overlay = ProviderStudioOverlay {
+        let mut overlay = self.build_provider_studio_overlay(selected_provider, provider_rows);
+        let selected_id = overlay
+            .providers
+            .selected_item()
+            .and_then(|row| row.provider_id.clone());
+        self.load_provider_studio_draft(&mut overlay, selected_id.as_deref(), draft_prefill);
+        self.request_provider_studio_auth_catalog(&mut overlay);
+        self.current_route = Route::ProviderStudio(Box::new(overlay));
+    }
+
+    pub(crate) fn build_provider_studio_overlay(
+        &self,
+        selected_provider: usize,
+        provider_rows: Vec<crate::ProviderStudioProviderRow>,
+    ) -> ProviderStudioOverlay {
+        ProviderStudioOverlay {
             title: ui_text::t(&self.i18n, "overlay-provider-studio-title"),
             footer: ui_text::t(&self.i18n, "overlay-provider-studio-footer"),
             show_provider_list: false,
@@ -203,10 +218,14 @@ impl App {
                 0,
                 0,
             ),
-            draft: self
-                .application
-                .provider_config_draft(None)
-                .unwrap_or_else(|_| ProviderConfigDraft::new_empty()),
+            draft: ProviderConfigDraft::new_empty(),
+            dirty: false,
+            availability: Default::default(),
+            auth_methods: Vec::new(),
+            auth_credentials: Vec::new(),
+            auth_catalog_request: None,
+            credential_request: None,
+            auth_flow: None,
             adapter_models: Vec::new(),
             catalog_matches: BTreeMap::new(),
             catalog_selections: BTreeMap::new(),
@@ -219,19 +238,11 @@ impl App {
             selected_model_keys: BTreeSet::new(),
             listing_adapter_models: false,
             save_request: None,
-            pending_adapter_models_key: None,
-            pending_auth_key: None,
-            next_auth_poll_at: None,
+            pending_adapter_models: None,
             detail_page: None,
             model_page: None,
             editor: None,
-        };
-        let selected_id = overlay
-            .providers
-            .selected_item()
-            .and_then(|row| row.provider_id.clone());
-        self.load_provider_studio_draft(&mut overlay, selected_id.as_deref(), draft_prefill);
-        self.current_route = Route::ProviderStudio(Box::new(overlay));
+        }
     }
 
     pub(crate) fn load_provider_studio_draft(
@@ -240,15 +251,25 @@ impl App {
         provider_id: Option<&str>,
         prefill_new_id: Option<String>,
     ) {
+        let provider = provider_id.and_then(|id| {
+            self.application
+                .provider_summaries()
+                .into_iter()
+                .find(|provider| provider.provider_id == id)
+        });
+        dialog.availability = provider
+            .as_ref()
+            .map(|provider| provider.availability.clone())
+            .unwrap_or_default();
         match self.application.provider_config_draft(provider_id) {
             Ok(mut draft) => {
                 if provider_id.is_none()
                     && let Some(prefill) = prefill_new_id
                 {
                     draft.provider_id = prefill;
-                    draft.normalize_shape();
                 }
                 dialog.draft = draft;
+                dialog.dirty = false;
                 dialog.selection.set_top_selected(0);
                 dialog.adapter_models =
                     crate::app_backend::provider_mappings::configured_provider_adapter_models(
@@ -259,29 +280,29 @@ impl App {
                 dialog.catalog_selections.clear();
                 dialog.catalog_matches_loading = false;
                 dialog.catalog_match_error = None;
-                let configured_adapters = provider_id
-                    .and_then(|id| {
-                        self.application
-                            .provider_summaries()
-                            .into_iter()
-                            .find(|provider| provider.provider_id == id)
-                    })
+                let configured_adapters = provider
                     .map(|provider| provider.adapters)
                     .unwrap_or_default();
                 let configured_adapter_ids = configured_adapters
                     .iter()
                     .map(|adapter| adapter.adapter_id.clone())
+                    .chain(
+                        dialog
+                            .adapter_models
+                            .iter()
+                            .map(|adapter| adapter.adapter_id.clone()),
+                    )
+                    .chain(dialog.draft.adapters.keys().cloned())
                     .collect::<BTreeSet<_>>();
                 let enabled_adapter_ids = configured_adapters
                     .into_iter()
                     .filter(|adapter| adapter.enabled)
                     .map(|adapter| adapter.adapter_id)
                     .collect::<BTreeSet<_>>();
-                dialog.configured_adapter_ids = configured_adapter_ids.clone();
+                dialog.configured_adapter_ids = configured_adapter_ids;
                 dialog.selection.set_left_selected(0);
                 dialog.selection.set_right_selected(0);
-                dialog.pending_adapter_models_key = None;
-                dialog.pending_auth_key = None;
+                dialog.pending_adapter_models = None;
                 dialog.detail_page = None;
                 dialog.model_page = None;
                 dialog.listing_adapter_models = false;
@@ -458,126 +479,36 @@ impl App {
             ));
             return;
         }
-        if !provider_studio_can_request_adapter_models(dialog) {
-            self.flash_warning(provider_studio_live_listing_unavailable_message(
-                &self.i18n,
-                &dialog.draft.auth_kind,
-            ));
+        if provider_studio_auth_method(dialog).is_some_and(|method| method.requires_credential)
+            && dialog.draft.auth.credential_id.is_none()
+        {
+            self.flash_warning(
+                self.i18n
+                    .text("overlay-provider-studio-credential-required"),
+            );
             return;
         }
-
-        if dialog.draft.auth_kind.supports_draft_model_listing() {
-            let unsupported = adapter_ids
-                .iter()
-                .filter(|adapter_id| {
-                    provider_studio_adapter_rule(dialog, adapter_id.as_str())
-                        .map(|rule| !rule.supports_draft_model_listing)
-                        .unwrap_or(true)
-                })
-                .cloned()
-                .collect::<Vec<_>>();
-            if !unsupported.is_empty() {
-                self.flash_error(provider_studio_draft_listing_unsupported_message(
-                    &self.i18n,
-                    unsupported.as_slice(),
-                ));
-                return;
-            }
-        }
-
-        let request_key = provider_studio_request_key(&dialog.draft, &adapter_ids);
-        dialog.pending_adapter_models_key = Some(request_key.clone());
+        let request_id = uuid::Uuid::new_v4();
+        dialog.pending_adapter_models = Some(request_id);
         dialog.listing_adapter_models = true;
         let application = self.application.clone();
         let i18n = self.i18n.clone();
         let tx = self.tx.clone();
-        let draft = dialog.draft.clone();
+        let draft = crate::provider_studio_request_draft(dialog);
         tokio::spawn(async move {
-            let result = if draft.auth_kind.supports_draft_model_listing() {
-                application
-                    .list_draft_provider_adapter_models(&draft, &adapter_ids)
-                    .await
-                    .map_err(|error| match error {
-                        ProviderStudioSaveFailure::Validation(problem) => {
-                            crate::UiFailure::message(provider_studio_save_validation_message(
-                                &i18n, &problem,
-                            ))
-                        }
-                        ProviderStudioSaveFailure::Other(problem) => {
-                            crate::UiFailure::from_failure(problem.into())
-                        }
-                    })
-            } else if let Some(provider_id) = draft.source_provider_id.as_deref() {
-                application
-                    .list_saved_provider_adapter_models(provider_id, &adapter_ids)
-                    .await
-                    .map_err(crate::UiFailure::internal)
-            } else {
-                Err(crate::UiFailure::message(
-                    provider_studio_listing_auth_required_message(&i18n, &draft.auth_kind),
-                ))
-            };
+            let result = application
+                .list_draft_provider_adapter_models(&draft, &adapter_ids)
+                .await
+                .map_err(|error| match error {
+                    ProviderStudioSaveFailure::Validation(problem) => crate::UiFailure::message(
+                        provider_studio_save_validation_message(&i18n, &problem),
+                    ),
+                    ProviderStudioSaveFailure::Other(problem) => {
+                        crate::UiFailure::from_failure(problem.into())
+                    }
+                });
             let _ = tx
-                .send(AppMessage::ProviderStudioAdapterModelsLoaded {
-                    request_key,
-                    result,
-                })
-                .await;
-        });
-    }
-
-    pub(crate) fn request_provider_studio_start_auth(
-        &mut self,
-        dialog: &mut ProviderStudioOverlay,
-    ) {
-        if dialog.pending_auth_key.is_some() {
-            return;
-        }
-        let request_key = provider_studio_auth_request_key(&dialog.draft, "start");
-        dialog.pending_auth_key = Some(request_key.clone());
-        let application = self.application.clone();
-        let tx = self.tx.clone();
-        let mut draft = dialog.draft.clone();
-        draft.adapter_user_agents.clear();
-        tokio::spawn(async move {
-            let result = crate::provider_studio::provider_auth::start_provider_draft_auth(
-                &application,
-                draft,
-            )
-            .await;
-            let _ = tx
-                .send(AppMessage::ProviderStudioAuthCompleted {
-                    request_key,
-                    result,
-                })
-                .await;
-        });
-    }
-
-    pub(crate) fn request_provider_studio_continue_auth(
-        &mut self,
-        dialog: &mut ProviderStudioOverlay,
-    ) {
-        if dialog.pending_auth_key.is_some() {
-            return;
-        }
-        let request_key = provider_studio_auth_request_key(&dialog.draft, "continue");
-        dialog.pending_auth_key = Some(request_key.clone());
-        let application = self.application.clone();
-        let tx = self.tx.clone();
-        let mut draft = dialog.draft.clone();
-        draft.adapter_user_agents.clear();
-        tokio::spawn(async move {
-            let result = crate::provider_studio::provider_auth::continue_provider_draft_auth(
-                &application,
-                draft,
-            )
-            .await;
-            let _ = tx
-                .send(AppMessage::ProviderStudioAuthCompleted {
-                    request_key,
-                    result,
-                })
+                .send(AppMessage::ProviderStudioAdapterModelsLoaded { request_id, result })
                 .await;
         });
     }
@@ -590,11 +521,7 @@ use crate::{
     ProviderStudioOverlay, Route, SelectableListState, SelectionPickerCommand,
     SelectionPickerOverlay, SelectionPickerQuery, SessionModelChooserPurpose,
     i18n_provider_list_detail, mark_current_session_model_choice, provider_list_create_item,
-    provider_studio_adapter_rule, provider_studio_auth_request_key,
-    provider_studio_can_request_adapter_models, provider_studio_draft_listing_unsupported_message,
-    provider_studio_listing_auth_required_message,
-    provider_studio_live_listing_unavailable_message, provider_studio_model_key,
-    provider_studio_provider_rows, provider_studio_request_adapter_ids,
-    provider_studio_request_key, ui_text,
+    provider_studio_auth_method, provider_studio_model_key, provider_studio_provider_rows,
+    provider_studio_request_adapter_ids, ui_text,
 };
 use agena_tui::model_catalog::ModelCatalogPresentation;

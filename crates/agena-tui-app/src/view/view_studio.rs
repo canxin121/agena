@@ -8,26 +8,34 @@ impl App {
     ) {
         let draft_fields = provider_studio_visible_fields(dialog);
         let detail_text_spec = provider_studio_detail_text_spec();
-        let draft_text = build_detail_text(
-            draft_fields.iter().enumerate().map(|(index, field)| {
-                let display = provider_studio_main_field_display(&self.i18n, dialog, *field);
-                let selected = dialog.detail_page.is_none()
-                    && dialog.selection.focus() == ProviderStudioFocus::Fields
-                    && dialog.selection.top_selected() == index;
-                let label_style = if selected {
-                    selection_highlight_style()
-                } else {
-                    Style::default()
-                };
-                DetailTextLine::labeled(
-                    provider_studio_field_label(&self.i18n, *field),
-                    sanitize_display_text(display),
-                    label_style,
-                    label_style,
+        let availability =
+            provider_studio_availability(&self.i18n, &dialog.availability).map(|status| {
+                DetailTextLine::plain(
+                    sanitize_display_text(status),
+                    Style::default().fg(agena_tui_components::theme::muted_color()),
                 )
-            }),
-            &detail_text_spec,
-        );
+            });
+        let draft_lines = draft_fields.iter().enumerate().map(|(index, field)| {
+            let selected = dialog.detail_page.is_none()
+                && dialog.auth_flow.is_none()
+                && dialog.selection.focus() == ProviderStudioFocus::Fields
+                && dialog.selection.top_selected() == index;
+            let style = if selected {
+                selection_highlight_style()
+            } else {
+                Style::default()
+            };
+            DetailTextLine::labeled(
+                provider_studio_field_label(&self.i18n, dialog, *field),
+                sanitize_display_text(provider_studio_main_field_display(
+                    &self.i18n, dialog, *field,
+                )),
+                style,
+                style,
+            )
+        });
+        let draft_text =
+            build_detail_text(draft_lines.chain(availability.clone()), &detail_text_spec);
         let provider_items = dialog
             .providers
             .items
@@ -167,7 +175,12 @@ impl App {
             )
         });
         let dashboard_spec = DashboardWorkbenchSpec::new(
-            sanitize_display_text(dialog.title.as_str()).into(),
+            sanitize_display_text(if dialog.dirty {
+                format!("{} *", dialog.title)
+            } else {
+                dialog.title.clone()
+            })
+            .into(),
             sanitize_display_text(dialog.footer.as_str()).into(),
             122,
             lead_panel,
@@ -238,123 +251,122 @@ impl App {
             ),
         );
 
-        let detail_overlay = if let Some(model_page) = dialog.model_page.as_ref() {
-            let catalog_selected = dialog.editor.is_none() && model_page.selection.selected == 0;
-            let catalog_style = if catalog_selected {
-                selection_highlight_style()
-            } else {
-                Style::default().fg(agena_tui_components::theme::accent_color())
-            };
-            let catalog_value = model_page
-                .selected_catalog
-                .as_ref()
-                .map(|catalog| {
-                    let label = catalog
-                        .display_name
-                        .as_deref()
-                        .unwrap_or(catalog.model_id.as_str());
-                    let display = if label == catalog.model_id {
-                        label.to_owned()
-                    } else {
-                        format!("{} ({})", label, catalog.model_id)
-                    };
-                    self.i18n.text_args(
-                        if model_page.catalog_selection_manual {
-                            "overlay-provider-studio-catalog-selected"
+        let detail_overlay =
+            if let Some(model_page) = dialog.model_page.as_ref() {
+                let catalog_selected =
+                    dialog.editor.is_none() && model_page.selection.selected == 0;
+                let catalog_style = if catalog_selected {
+                    selection_highlight_style()
+                } else {
+                    Style::default().fg(agena_tui_components::theme::accent_color())
+                };
+                let catalog_value = model_page
+                    .selected_catalog
+                    .as_ref()
+                    .map(|catalog| {
+                        let label = catalog
+                            .display_name
+                            .as_deref()
+                            .unwrap_or(catalog.model_id.as_str());
+                        let display = if label == catalog.model_id {
+                            label.to_owned()
                         } else {
-                            "overlay-provider-studio-catalog-match"
-                        },
-                        &agena_tui::fl_args!("model" => display),
-                    )
-                })
-                .or_else(|| dialog.catalog_match_error.clone())
-                .unwrap_or_else(|| {
-                    ui_text::t(
-                        &self.i18n,
-                        if dialog.catalog_matches_loading {
-                            "overlay-provider-studio-catalog-loading"
-                        } else {
-                            "overlay-provider-studio-catalog-no-match"
-                        },
-                    )
-                });
-            let mut lines = vec![DetailTextLine::labeled(
-                ui_text::t(&self.i18n, "provider-model-field-catalog-template"),
-                sanitize_display_text(catalog_value),
-                catalog_style,
-                catalog_style,
-            )];
-            lines.push(DetailTextLine::plain(
-                ui_text::t(&self.i18n, "provider-model-catalog-selection-note"),
-                Style::default().fg(agena_tui_components::theme::muted_color()),
-            ));
-            lines.extend(
-                provider_model_config_fields()
-                    .iter()
-                    .enumerate()
-                    .map(|(field_index, field)| {
-                        let field = *field;
-                        let selected = dialog.editor.is_none()
-                            && model_page.selection.selected == field_index + 1;
-                        let editable = provider_model_config_field_editable(field);
-                        let label_style = if selected {
-                            selection_highlight_style()
-                        } else if editable {
-                            Style::default().add_modifier(Modifier::BOLD)
-                        } else {
-                            Style::default().fg(agena_tui_components::theme::muted_color())
+                            format!("{} ({})", label, catalog.model_id)
                         };
-                        let value_style = if selected {
-                            selection_highlight_style()
-                        } else if editable {
-                            Style::default()
-                        } else {
-                            Style::default().fg(agena_tui_components::theme::muted_color())
-                        };
-                        DetailTextLine::labeled(
-                            provider_model_config_field_label(&self.i18n, field),
-                            sanitize_display_text(provider_model_config_field_display(
-                                &self.i18n,
-                                &model_page.draft,
-                                field,
-                            )),
-                            label_style,
-                            value_style,
+                        self.i18n.text_args(
+                            if model_page.catalog_selection_manual {
+                                "overlay-provider-studio-catalog-selected"
+                            } else {
+                                "overlay-provider-studio-catalog-match"
+                            },
+                            &agena_tui::fl_args!("model" => display),
                         )
                     })
-                    .collect::<Vec<_>>(),
-            );
-            Some(DashboardDetailOverlaySpec::new(
-                DetailTextDialogSpec::new(
-                    sanitize_display_text(model_page.title.as_str()).into(),
-                    Some(sanitize_display_text(model_page.footer.as_str()).into()),
-                    96,
-                    DetailTextSpec::label_width(18),
-                    (6, 20),
-                    (1, 2),
-                    None,
-                    Style::default(),
-                ),
-                lines,
-            ))
-        } else if let Some(detail_page) = dialog.detail_page.as_ref() {
-            let detail_fields = provider_studio_detail_fields(dialog);
-            let auth_state_lines = provider_studio_auth_state_lines(&self.i18n, dialog);
-            let mut lines = Vec::with_capacity(auth_state_lines.len() + detail_fields.len());
-            lines.extend(auth_state_lines.into_iter().map(|line| {
-                DetailTextLine::plain(
-                    sanitize_display_text(line),
+                    .or_else(|| dialog.catalog_match_error.clone())
+                    .unwrap_or_else(|| {
+                        ui_text::t(
+                            &self.i18n,
+                            if dialog.catalog_matches_loading {
+                                "overlay-provider-studio-catalog-loading"
+                            } else {
+                                "overlay-provider-studio-catalog-no-match"
+                            },
+                        )
+                    });
+                let mut lines = vec![DetailTextLine::labeled(
+                    ui_text::t(&self.i18n, "provider-model-field-catalog-template"),
+                    sanitize_display_text(catalog_value),
+                    catalog_style,
+                    catalog_style,
+                )];
+                lines.push(DetailTextLine::plain(
+                    ui_text::t(&self.i18n, "provider-model-catalog-selection-note"),
                     Style::default().fg(agena_tui_components::theme::muted_color()),
-                )
-            }));
-            lines.extend(
-                detail_fields
-                    .iter()
-                    .enumerate()
-                    .map(|(field_index, field)| {
+                ));
+                lines.extend(
+                    provider_model_config_fields()
+                        .iter()
+                        .enumerate()
+                        .map(|(field_index, field)| {
+                            let field = *field;
+                            let selected = dialog.editor.is_none()
+                                && model_page.selection.selected == field_index + 1;
+                            let editable = provider_model_config_field_editable(field);
+                            let label_style = if selected {
+                                selection_highlight_style()
+                            } else if editable {
+                                Style::default().add_modifier(Modifier::BOLD)
+                            } else {
+                                Style::default().fg(agena_tui_components::theme::muted_color())
+                            };
+                            let value_style = if selected {
+                                selection_highlight_style()
+                            } else if editable {
+                                Style::default()
+                            } else {
+                                Style::default().fg(agena_tui_components::theme::muted_color())
+                            };
+                            DetailTextLine::labeled(
+                                provider_model_config_field_label(&self.i18n, field),
+                                sanitize_display_text(provider_model_config_field_display(
+                                    &self.i18n,
+                                    &model_page.draft,
+                                    field,
+                                )),
+                                label_style,
+                                value_style,
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                );
+                Some(DashboardDetailOverlaySpec::new(
+                    DetailTextDialogSpec::new(
+                        sanitize_display_text(model_page.title.as_str()).into(),
+                        Some(sanitize_display_text(model_page.footer.as_str()).into()),
+                        96,
+                        DetailTextSpec::label_width(18),
+                        (6, 20),
+                        (1, 2),
+                        None,
+                        Style::default(),
+                    ),
+                    lines,
+                ))
+            } else if let Some(detail_page) = dialog.detail_page.as_ref() {
+                let detail_fields = provider_studio_detail_fields(dialog);
+                let mut lines = availability.into_iter().collect::<Vec<_>>();
+                let window = provider_studio_field_window(
+                    detail_fields.len(),
+                    detail_page.selection.selected,
+                    area.height,
+                    lines.len(),
+                );
+                let first = window.start;
+                lines.extend(detail_fields[window].iter().enumerate().map(
+                    |(field_index, field)| {
                         let field = *field;
                         let selected = dialog.editor.is_none()
-                            && detail_page.selection.selected == field_index;
+                            && detail_page.selection.selected == first + field_index;
                         let label_style = if selected {
                             selection_highlight_style()
                         } else if provider_studio_field_editable(dialog, field) {
@@ -370,32 +382,49 @@ impl App {
                             Style::default().fg(agena_tui_components::theme::muted_color())
                         };
                         DetailTextLine::labeled(
-                            provider_studio_field_label(&self.i18n, field),
+                            provider_studio_field_label(&self.i18n, dialog, field),
                             sanitize_display_text(provider_studio_main_field_display(
                                 &self.i18n, dialog, field,
                             )),
                             label_style,
                             value_style,
                         )
-                    }),
-            );
-            Some(DashboardDetailOverlaySpec::new(
-                DetailTextDialogSpec::new(
-                    sanitize_display_text(detail_page.title.as_str()).into(),
-                    Some(sanitize_display_text(detail_page.footer.as_str()).into()),
-                    92,
-                    detail_text_spec,
-                    (4, 20),
-                    (1, 2),
-                    None,
-                    Style::default(),
-                ),
-                lines,
-            ))
-        } else {
-            None
-        };
-
+                    },
+                ));
+                Some(DashboardDetailOverlaySpec::new(
+                    DetailTextDialogSpec::new(
+                        sanitize_display_text(detail_page.title.as_str()).into(),
+                        Some(sanitize_display_text(detail_page.footer.as_str()).into()),
+                        92,
+                        detail_text_spec,
+                        (4, 20),
+                        (1, 2),
+                        None,
+                        Style::default(),
+                    ),
+                    lines,
+                ))
+            } else {
+                None
+            };
+        let detail_overlay = dialog
+            .auth_flow
+            .as_ref()
+            .map(|flow| self.provider_studio_auth_flow_detail(flow, area.height))
+            .or(detail_overlay);
+        let masked_editor = dialog.editor.as_ref().filter(|editor| match editor.action {
+            ProviderStudioEditorAction::AuthCallback => true,
+            ProviderStudioEditorAction::AuthFormField(index) => dialog
+                .auth_flow
+                .as_ref()
+                .and_then(ProviderStudioAuthFlow::form_schema)
+                .and_then(|schema| auth_schema_fields(schema).get(index))
+                .is_some_and(masked_setting),
+            ProviderStudioEditorAction::Field(crate::ProviderStudioField::AuthConfig(index)) => {
+                provider_studio_config_field(dialog, index).is_some_and(masked_setting)
+            }
+            _ => false,
+        });
         render_dashboard_workbench_dialog(
             frame,
             area,
@@ -403,9 +432,156 @@ impl App {
             &dashboard_spec,
             Some(DashboardWorkbenchOverlaySpec::from_sources(
                 detail_overlay,
-                dialog.editor.as_ref(),
+                dialog.editor.as_ref().filter(|_| masked_editor.is_none()),
             )),
         );
+        if let Some(editor) = masked_editor {
+            agena_tui_components::render_overlay_masked_line_input_dialog(
+                frame,
+                area,
+                SurfaceMode::Overlay,
+                sanitize_display_text(&editor.title).into(),
+                sanitize_display_text(&editor.prompt).into(),
+                sanitize_display_text(&editor.footer).into(),
+                &editor.input,
+            );
+        }
+    }
+
+    fn provider_studio_auth_flow_detail(
+        &self,
+        flow: &ProviderStudioAuthFlow,
+        height: u16,
+    ) -> DashboardDetailOverlaySpec<'static> {
+        let i18n = &self.i18n;
+        let muted = Style::default().fg(agena_tui_components::theme::muted_color());
+        let mut lines = Vec::new();
+        let text_line = |text: &str| DetailTextLine::plain(sanitize_display_text(text), muted);
+        if flow.pending.is_some() {
+            lines.push(text_line(&i18n.text("overlay-picker-loading")));
+        }
+        if let Some(error) = &flow.error {
+            lines.push(text_line(error));
+        }
+        let mut title = flow.label.as_str();
+        let footer = if let Some(schema) = flow.form_schema() {
+            if let Some(PublicAuthFlowStep::PromptForm {
+                title: step_title,
+                description,
+                ..
+            }) = &flow.progress.step
+            {
+                title = step_title;
+                if let Some(description) = description {
+                    lines.push(text_line(description));
+                }
+            } else if !schema.root.description.is_empty() {
+                lines.push(text_line(&schema.root.description));
+            }
+            let fields = auth_schema_fields(schema);
+            let window = provider_studio_field_window(
+                fields.len(),
+                flow.selection.selected,
+                height,
+                lines.len(),
+            );
+            for index in window {
+                let node = &fields[index];
+                let style = if index == flow.selection.selected {
+                    selection_highlight_style()
+                } else {
+                    Style::default()
+                };
+                lines.push(DetailTextLine::labeled(
+                    sanitize_display_text(&node.title),
+                    sanitize_display_text(auth_setting_display(i18n, &flow.form_values, node)),
+                    style,
+                    style,
+                ));
+            }
+            "overlay-provider-studio-auth-form-footer"
+        } else {
+            match &flow.progress.step {
+                Some(PublicAuthFlowStep::OpenBrowser {
+                    authorize_url,
+                    instructions,
+                    callback_mode,
+                    ..
+                }) => {
+                    lines.push(DetailTextLine::plain(
+                        sanitize_display_text(authorize_url),
+                        Style::default(),
+                    ));
+                    if let Some(instructions) = instructions {
+                        lines.push(text_line(instructions));
+                    }
+                    if *callback_mode == OAuthCallbackMode::Loopback {
+                        lines.push(text_line(
+                            &i18n.text("overlay-provider-studio-auth-loopback"),
+                        ));
+                    }
+                    "overlay-provider-studio-auth-browser-footer"
+                }
+                Some(
+                    PublicAuthFlowStep::ShowDeviceCode { .. } | PublicAuthFlowStep::Pending { .. },
+                ) => {
+                    if let Some(device) = &flow.progress.device {
+                        lines.push(DetailTextLine::labeled(
+                            i18n.text("overlay-provider-studio-device-code"),
+                            sanitize_display_text(&device.user_code),
+                            Style::default(),
+                            Style::default().add_modifier(Modifier::BOLD),
+                        ));
+                        lines.push(DetailTextLine::plain(
+                            sanitize_display_text(&device.verification_uri),
+                            Style::default(),
+                        ));
+                        if let Some(url) = &device.verification_uri_complete
+                            && url != &device.verification_uri
+                        {
+                            lines.push(text_line(url));
+                        }
+                    }
+                    if let Some(PublicAuthFlowStep::Pending {
+                        message: Some(message),
+                        ..
+                    }) = &flow.progress.step
+                    {
+                        lines.push(text_line(message));
+                    } else {
+                        lines.push(text_line(
+                            &i18n.text("overlay-provider-studio-auth-waiting"),
+                        ));
+                    }
+                    if flow.error.is_some() {
+                        "overlay-provider-studio-auth-retry-footer"
+                    } else if flow.progress.device.is_some() {
+                        "overlay-provider-studio-auth-device-footer"
+                    } else {
+                        "overlay-provider-studio-auth-cancel-footer"
+                    }
+                }
+                Some(PublicAuthFlowStep::Failed { message, .. }) => {
+                    lines.push(text_line(message));
+                    "overlay-provider-studio-auth-cancel-footer"
+                }
+                _ if flow.error.is_some() => "overlay-provider-studio-auth-retry-footer",
+                _ => "overlay-provider-studio-auth-cancel-footer",
+            }
+        };
+        DashboardDetailOverlaySpec::new(
+            DetailTextDialogSpec::new(
+                sanitize_display_text(title).into(),
+                Some(i18n.text(footer).into()),
+                92,
+                DetailTextSpec::label_width(18),
+                (4, 20),
+                (1, 2),
+                None,
+                Style::default(),
+            ),
+            lines,
+        )
     }
 
     pub(crate) fn render_model_catalog_studio_overlay(
@@ -528,14 +704,35 @@ use super::{
     build_detail_two_line_list_item, panel_highlight_style, provider_model_config_field_display,
     provider_model_config_field_editable, provider_model_config_field_label,
     provider_model_config_fields, provider_studio_adapter_list_detail,
-    provider_studio_adapter_selectable, provider_studio_auth_state_lines,
-    provider_studio_detail_fields, provider_studio_detail_text_spec,
-    provider_studio_field_editable, provider_studio_field_label,
-    provider_studio_main_field_display, provider_studio_model_list_detail,
-    provider_studio_model_selected, provider_studio_selected_adapter_models,
-    provider_studio_visible_fields, render_dashboard_workbench_dialog,
-    render_list_workbench_dialog, sanitize_display_text, selection_highlight_style,
-    truncate_display_text,
+    provider_studio_adapter_selectable, provider_studio_detail_fields,
+    provider_studio_detail_text_spec, provider_studio_field_editable, provider_studio_field_label,
+    provider_studio_model_list_detail, provider_studio_model_selected,
+    provider_studio_selected_adapter_models, provider_studio_visible_fields,
+    render_dashboard_workbench_dialog, render_list_workbench_dialog, sanitize_display_text,
+    selection_highlight_style, truncate_display_text,
 };
-use crate::app_provider_text::provider_studio_adapter_user_agent_display;
 use crate::ui_text;
+use crate::{
+    ProviderStudioAuthFlow, ProviderStudioEditorAction, auth_schema_fields, auth_setting_display,
+    masked_setting, provider_studio_adapter_user_agent_display, provider_studio_availability,
+    provider_studio_config_field, provider_studio_main_field_display,
+};
+use agena_provider::{OAuthCallbackMode, PublicAuthFlowStep};
+
+// Keep the selected input visible when a plugin supplies a long form or the terminal is short.
+fn provider_studio_field_window(
+    len: usize,
+    selected: usize,
+    height: u16,
+    header: usize,
+) -> std::ops::Range<usize> {
+    let visible = usize::from(height.saturating_sub(6))
+        .min(16)
+        .saturating_sub(header)
+        .max(1);
+    let first = selected
+        .saturating_add(1)
+        .saturating_sub(visible)
+        .min(len.saturating_sub(visible));
+    first..(first + visible).min(len)
+}

@@ -35,12 +35,9 @@ impl App {
         &mut self,
         dialog: &mut ProviderStudioOverlay,
     ) {
-        // Convert at the adapter boundary; the feature crate never sees the
-        // concrete backend draft or authentication types.
-        let _protocol_draft = provider_studio_snapshot(dialog);
         let application = self.application.clone();
         let adapter_ids = provider_studio_request_adapter_ids(dialog);
-        let draft = dialog.draft.clone();
+        let draft = crate::provider_studio_request_draft(dialog);
         let adapter_models = dialog.adapter_models.clone();
         let selected_model_keys = dialog.selected_model_keys.clone();
         self.spawn_provider_studio_save(dialog, draft.provider_id.clone(), async move {
@@ -68,9 +65,9 @@ impl App {
             return;
         };
         let application = self.application.clone();
-        let mut draft = dialog.draft.clone();
+        let mut draft = crate::provider_studio_request_draft(dialog);
         draft
-            .adapter_user_agents
+            .adapters
             .retain(|adapter_id, _| adapter_id == &adapter_models.adapter_id);
         self.spawn_provider_studio_save(dialog, draft.provider_id.clone(), async move {
             application
@@ -86,7 +83,7 @@ impl App {
         model_id: String,
     ) {
         let application = self.application.clone();
-        let draft = dialog.draft.clone();
+        let draft = crate::provider_studio_request_draft(dialog);
         self.spawn_provider_studio_save(dialog, draft.provider_id.clone(), async move {
             application
                 .delete_provider_model(draft, &adapter_id, &model_id)
@@ -111,7 +108,7 @@ impl App {
         adapter_id: String,
     ) {
         let application = self.application.clone();
-        let draft = dialog.draft.clone();
+        let draft = crate::provider_studio_request_draft(dialog);
         self.spawn_provider_studio_save(dialog, draft.provider_id.clone(), async move {
             application
                 .delete_provider_adapter(draft, &adapter_id)
@@ -173,51 +170,12 @@ impl App {
     }
 
     pub(crate) fn open_provider_studio_detail_page(&mut self, dialog: &mut ProviderStudioOverlay) {
-        if provider_studio_detail_fields(dialog).is_empty() {
-            self.flash_warning(provider_studio_no_auth_details_message(&self.i18n));
-            return;
-        }
         dialog.model_page = None;
         dialog.detail_page = Some(ProviderStudioDetailPage {
             title: ui_text::t(&self.i18n, "overlay-provider-studio-detail"),
-            footer: ui_text::t(&self.i18n, "overlay-provider-studio-detail-footer"),
-            selection: SelectionCursor::new(provider_studio_preferred_detail_field_index(dialog)),
+            footer: ui_text::t(&self.i18n, "overlay-provider-studio-settings-footer"),
+            selection: SelectionCursor::default(),
         });
-    }
-
-    pub(crate) fn guide_provider_studio_auth_field(
-        &mut self,
-        dialog: &mut ProviderStudioOverlay,
-        field: ProviderStudioField,
-    ) -> bool {
-        if provider_studio_detail_field_index(dialog, field).is_none() {
-            return false;
-        }
-        dialog.detail_page = None;
-        self.activate_provider_studio_field_editor(dialog, field);
-        true
-    }
-
-    pub(crate) fn activate_provider_studio_start_auth(
-        &mut self,
-        dialog: &mut ProviderStudioOverlay,
-    ) {
-        if let Some(field) = provider_studio_missing_start_auth_field(dialog) {
-            let _ = self.guide_provider_studio_auth_field(dialog, field);
-            return;
-        }
-        self.request_provider_studio_start_auth(dialog);
-    }
-
-    pub(crate) fn activate_provider_studio_continue_auth(
-        &mut self,
-        dialog: &mut ProviderStudioOverlay,
-    ) {
-        if let Some(field) = provider_studio_missing_continue_auth_field(dialog) {
-            let _ = self.guide_provider_studio_auth_field(dialog, field);
-            return;
-        }
-        self.request_provider_studio_continue_auth(dialog);
     }
 
     pub(crate) fn activate_provider_studio_field_editor(
@@ -229,8 +187,13 @@ impl App {
             return;
         }
         if let Some(all_items) = self.provider_studio_field_choice_items(dialog, field) {
-            let allow_clear = provider_studio_field_allows_clear(field);
-            let current_value = provider_studio_field_value(&dialog.draft, field);
+            let allow_clear = match field {
+                ProviderStudioField::AuthConfig(index) => {
+                    provider_studio_config_field(dialog, index).is_some_and(|node| !node.required)
+                }
+                _ => false,
+            };
+            let current_value = provider_studio_field_value(dialog, field);
             let current_value = if allow_clear && current_value.trim().is_empty() {
                 None
             } else {
@@ -238,21 +201,25 @@ impl App {
             };
             self.open_choice_overlay(self.build_choice_overlay(
                 ui_text::t(&self.i18n, "overlay-provider-studio-edit-title"),
-                provider_studio_field_prompt(&self.i18n, field),
+                provider_studio_field_prompt(&self.i18n, dialog, field),
                 current_value,
                 all_items,
                 ChoiceOverlayAction::ProviderStudioField(field),
                 allow_clear,
-                Self::provider_studio_field_choice_overlay_style(field),
+                if field == ProviderStudioField::AuthMethod {
+                    agena_tui::choice::ChoicePresentationStyle::Searchable
+                } else {
+                    agena_tui::choice::ChoicePresentationStyle::SelectOnly
+                },
             ));
             return;
         }
         dialog.editor = Some(ProviderStudioEditor::new(
             ui_text::t(&self.i18n, "overlay-provider-studio-edit-title"),
-            provider_studio_field_prompt(&self.i18n, field),
+            provider_studio_field_prompt(&self.i18n, dialog, field),
             ui_text::t(&self.i18n, "overlay-provider-studio-edit-footer"),
-            false,
-            Editor::from_text(provider_studio_field_value(&dialog.draft, field)),
+            matches!(field, ProviderStudioField::Dialect),
+            Editor::from_text(provider_studio_field_value(dialog, field)),
             ProviderStudioEditorAction::Field(field),
         ));
     }
@@ -526,25 +493,21 @@ impl App {
 }
 use std::future::Future;
 
-use agena_provider::draft::ProviderStudioSaveResult;
+use agena_api::management::provider::ProviderStudioSaveResult;
 
 use crate::app_backend::ProviderStudioSaveFailure;
-use crate::provider_studio::provider_studio_snapshot;
 use crate::{
     App, AppMessage, ChoiceOverlayAction, ConfirmAction, Editor, KeyEvent, Overlay,
     ProviderStudioDetailPage, ProviderStudioEditor, ProviderStudioEditorAction,
     ProviderStudioField, ProviderStudioFocus, ProviderStudioModelPage, ProviderStudioOverlay,
     SelectionCursor, SessionModelChoiceItem, UiResult, apply_provider_model_config_supported_modes,
     provider_model_config_draft_from_value, provider_studio_adapter_selectable,
-    provider_studio_detail_field_index, provider_studio_detail_fields,
-    provider_studio_field_allows_clear, provider_studio_field_editable,
-    provider_studio_field_prompt, provider_studio_field_value,
-    provider_studio_missing_continue_auth_field, provider_studio_missing_start_auth_field,
-    provider_studio_model_key, provider_studio_no_auth_details_message,
-    provider_studio_preferred_detail_field_index, provider_studio_request_adapter_ids,
-    provider_studio_selected_adapter_id, provider_studio_selected_adapter_models,
-    provider_studio_selected_adapter_models_for_save, provider_studio_selected_model_target,
-    provider_studio_visible_fields, session_model_choice_item, ui_text,
+    provider_studio_config_field, provider_studio_detail_fields, provider_studio_field_editable,
+    provider_studio_field_prompt, provider_studio_field_value, provider_studio_model_key,
+    provider_studio_request_adapter_ids, provider_studio_selected_adapter_id,
+    provider_studio_selected_adapter_models, provider_studio_selected_adapter_models_for_save,
+    provider_studio_selected_model_target, provider_studio_visible_fields,
+    session_model_choice_item, ui_text,
 };
 use agena_api::resource::ProviderModelResource;
 use agena_tui::keymap::{KeyAction, KeyContext, resolve as resolve_tui_key};

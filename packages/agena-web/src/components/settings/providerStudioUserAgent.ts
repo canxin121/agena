@@ -8,9 +8,8 @@ export interface ProviderConfiguredAdapterUserAgent {
 export type ProviderDraftUserAgentEdit = { mode: 'default' } | { mode: 'custom'; user_agent: string }
 
 export interface ProviderDraftValidation {
-  code: string
   field: string
-  adapter_id?: string
+  path?: string
   message: string
 }
 
@@ -37,9 +36,19 @@ export function providerDraftValidation(reason: unknown): ProviderDraftValidatio
   if (!(reason instanceof ApiError) || reason.status !== 400) return null
   const validation = apiErrorBodyRecord(reason)?.validation
   if (!validation || typeof validation !== 'object' || Array.isArray(validation)) return null
-  const { code, field, adapter_id, message } = validation
-  if (typeof code !== 'string' || typeof field !== 'string' || typeof message !== 'string' || !message.trim()) {
+  const { field, path, message } = validation
+  if (typeof field !== 'string' || typeof message !== 'string' || !message.trim()) {
     return null
   }
-  return { code, field, adapter_id: typeof adapter_id === 'string' ? adapter_id : undefined, message }
+  return { field, path: typeof path === 'string' ? path : undefined, message }
+}
+
+export function validationAdapterId(validation: ProviderDraftValidation): string | undefined {
+  const { field, path } = validation
+  if (!path || !['adapter', 'user_agent'].includes(field)) return undefined
+  const segments = path.split('/')
+  if (segments[0] === '' && segments[1] === 'adapters') {
+    return segments[2]?.replaceAll('~1', '/').replaceAll('~0', '~')
+  }
+  return /^adapters\.([^.]+)/.exec(path)?.[1] ?? path
 }

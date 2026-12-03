@@ -208,8 +208,10 @@ impl App {
         };
         let adapter_id = page.adapter_id.clone();
         let application = self.application.clone();
-        let mut draft = dialog.draft.clone();
-        draft.adapter_user_agents.clear();
+        let mut draft = crate::provider_studio_request_draft(dialog);
+        for adapter in draft.adapters.values_mut() {
+            adapter.user_agent_edit = None;
+        }
         self.spawn_provider_studio_save(dialog, draft.provider_id.clone(), async move {
             application
                 .save_provider_model_value(draft, &adapter_id, &model_id, model_value)

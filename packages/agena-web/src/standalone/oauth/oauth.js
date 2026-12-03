@@ -113,6 +113,17 @@
       })
     }
     if (form) {
+      let resetTimer
+      function resetFormState(clearPassword) {
+        window.clearTimeout(resetTimer)
+        resetTimer = undefined
+        form.removeAttribute('aria-busy')
+        form.querySelector('[value="allow"] span').dataset.i18n = 'authorize'
+        form.querySelector('[value="deny"] span').dataset.i18n = 'cancel'
+        if (clearPassword) password.value = ''
+        translate()
+      }
+
       form.addEventListener('submit', (event) => {
         if (form.getAttribute('aria-busy') === 'true') {
           event.preventDefault()
@@ -126,14 +137,17 @@
           label.dataset.i18n = event.submitter.value === 'deny' ? 'cancelling' : 'authorizing'
           label.textContent = catalogs[locale][label.dataset.i18n]
         }
+        resetTimer = window.setTimeout(() => resetFormState(false), 15000)
+      })
+      window.addEventListener('pagehide', () => {
+        window.clearTimeout(resetTimer)
+        resetTimer = undefined
       })
       window.addEventListener('pageshow', (event) => {
-        if (!event.persisted) return
-        form.removeAttribute('aria-busy')
-        password.value = ''
-        form.querySelector('[value="allow"] span').dataset.i18n = 'authorize'
-        form.querySelector('[value="deny"] span').dataset.i18n = 'cancel'
-        translate()
+        if (event.persisted) resetFormState(true)
+      })
+      document.addEventListener('securitypolicyviolation', () => {
+        if (form.getAttribute('aria-busy') === 'true') resetFormState(false)
       })
     }
   })

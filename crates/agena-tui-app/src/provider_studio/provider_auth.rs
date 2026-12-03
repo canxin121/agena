@@ -1,5 +1,3 @@
-//! Provider authentication summaries and field presentation helpers.
-
 mod fields;
 mod flow;
 mod summary;

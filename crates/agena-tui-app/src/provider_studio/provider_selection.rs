@@ -1,68 +1,52 @@
-pub(crate) fn provider_studio_request_key(
-    draft: &ProviderConfigDraft,
-    adapter_ids: &[String],
-) -> String {
-    draft.request_fingerprint(adapter_ids)
-}
-
-pub(crate) fn provider_studio_auth_request_key(
-    draft: &ProviderConfigDraft,
-    action: &str,
-) -> String {
-    format!("{action}:{}", provider_studio_request_key(draft, &[]))
-}
-
-pub(crate) fn provider_studio_candidate_adapter_ids(
-    draft: &ProviderConfigDraft,
-    configured_adapter_ids: BTreeSet<String>,
-) -> Vec<String> {
-    let mut adapter_ids = draft
-        .auth_kind
-        .adapter_rules()
-        .iter()
-        .map(|rule| rule.adapter_id.to_owned())
-        .collect::<Vec<_>>();
-    let mut configured_extras = configured_adapter_ids.into_iter().collect::<Vec<_>>();
-    configured_extras.sort();
-    for adapter_id in configured_extras {
-        if !adapter_ids.iter().any(|candidate| candidate == &adapter_id) {
-            adapter_ids.push(adapter_id);
+pub(crate) fn provider_studio_candidate_adapter_ids(dialog: &ProviderStudioOverlay) -> Vec<String> {
+    let mut ids = provider_studio_auth_method(dialog)
+        .map(agena_tui_provider_studio::compatible_adapters)
+        .unwrap_or_default();
+    // Saved routes remain visible for inspection and deletion, even when their
+    // auth method is missing or the selected method cannot use them.
+    for id in &dialog.configured_adapter_ids {
+        if !ids.contains(id) {
+            ids.push(id.clone());
         }
     }
-    adapter_ids
-}
-
-pub(crate) fn provider_studio_effective_adapter_ids(
-    dialog: &ProviderStudioOverlay,
-) -> BTreeSet<String> {
-    dialog.selected_adapter_ids.clone()
+    ids
 }
 
 pub(crate) fn provider_studio_adapter_selectable(
     dialog: &ProviderStudioOverlay,
     adapter_id: &str,
 ) -> bool {
-    provider_studio_adapter_rule(dialog, adapter_id).is_some()
+    provider_studio_auth_method(dialog).is_some_and(|method| method.supports_protocol(adapter_id))
 }
 
 pub(crate) fn provider_studio_custom_user_agent<'a>(
     draft: &'a ProviderConfigDraft,
     adapter_id: &str,
 ) -> Option<&'a str> {
-    match draft.adapter_user_agents.get(adapter_id) {
+    let adapter = draft.adapters.get(adapter_id)?;
+    match &adapter.user_agent_edit {
         Some(edit) => edit.user_agent(),
-        None => draft
-            .configured_adapter_user_agents
-            .get(adapter_id)
-            .and_then(|configured| configured.user_agent.as_deref()),
+        None => adapter
+            .configured_user_agent
+            .as_ref()?
+            .user_agent
+            .as_deref(),
     }
+}
+
+pub(crate) fn provider_studio_request_draft(dialog: &ProviderStudioOverlay) -> ProviderConfigDraft {
+    let mut draft = dialog.draft.clone();
+    if let Some(method) = provider_studio_auth_method(dialog) {
+        draft.adapters.retain(|id, _| method.supports_protocol(id));
+    }
+    draft
 }
 
 pub(crate) fn provider_studio_request_adapter_ids(dialog: &ProviderStudioOverlay) -> Vec<String> {
     dialog
         .selected_adapter_ids
         .iter()
-        .filter(|adapter_id| provider_studio_adapter_selectable(dialog, adapter_id.as_str()))
+        .filter(|adapter_id| provider_studio_adapter_selectable(dialog, adapter_id))
         .cloned()
         .collect()
 }
@@ -74,13 +58,7 @@ pub(crate) fn restore_provider_studio_adapter_selection(
 ) {
     dialog.selected_adapter_ids = selected_adapter_ids
         .iter()
-        .filter(|adapter_id| {
-            dialog
-                .adapter_candidate_ids
-                .iter()
-                .any(|candidate| candidate == *adapter_id)
-                && provider_studio_adapter_selectable(dialog, adapter_id.as_str())
-        })
+        .filter(|adapter_id| provider_studio_adapter_selectable(dialog, adapter_id))
         .cloned()
         .collect();
     if let Some(adapter_id) = selected_adapter_id
@@ -90,47 +68,6 @@ pub(crate) fn restore_provider_studio_adapter_selection(
             .position(|candidate| candidate == adapter_id)
     {
         dialog.selection.set_left_selected(index);
-    }
-}
-
-pub(crate) fn provider_studio_adapter_rule(
-    dialog: &ProviderStudioOverlay,
-    adapter_id: &str,
-) -> Option<&'static ProviderDraftAdapterRule> {
-    dialog.draft.auth_kind.adapter_rule(adapter_id)
-}
-
-pub(crate) fn provider_studio_base_url_visible(dialog: &ProviderStudioOverlay) -> bool {
-    if !dialog.draft.auth.base_url.trim().is_empty() {
-        return true;
-    }
-    match dialog.draft.auth_kind {
-        ProviderDraftAuthKind::Unset => false,
-        ProviderDraftAuthKind::ApiPending => false,
-        ProviderDraftAuthKind::Api => {
-            let effective = provider_studio_effective_adapter_ids(dialog);
-            if effective.is_empty() {
-                dialog
-                    .draft
-                    .auth_kind
-                    .adapter_rules()
-                    .iter()
-                    .any(|rule| rule.requires_base_url)
-            } else {
-                effective
-                    .iter()
-                    .filter_map(|adapter_id| {
-                        provider_studio_adapter_rule(dialog, adapter_id.as_str())
-                    })
-                    .any(|rule| rule.requires_base_url)
-            }
-        }
-        ProviderDraftAuthKind::ClineApi => false,
-        ProviderDraftAuthKind::Gitlab => false,
-        ProviderDraftAuthKind::Credential(Some(issuer)) => issuer.uses_http_endpoint(),
-        ProviderDraftAuthKind::Credential(None) => false,
-        ProviderDraftAuthKind::BedrockSigv4 => true,
-        ProviderDraftAuthKind::None => false,
     }
 }
 
@@ -173,12 +110,18 @@ pub(crate) fn provider_studio_selected_model_target(
 pub(crate) fn provider_studio_selected_adapter_models_for_save(
     dialog: &ProviderStudioOverlay,
 ) -> Option<ProviderAdapterModelsResource> {
+    let adapter_id = provider_studio_selected_adapter_id(dialog)?;
+    if !provider_studio_adapter_selectable(dialog, &adapter_id) {
+        return None;
+    }
     let Some(adapter_models) = provider_studio_selected_adapter_models(dialog) else {
-        let adapter_id = provider_studio_selected_adapter_id(dialog)?;
         // A new route with a User-Agent edit can be saved before model discovery.
         return (!dialog.configured_adapter_ids.contains(&adapter_id)
-            && dialog.draft.adapter_user_agents.contains_key(&adapter_id)
-            && provider_studio_adapter_selectable(dialog, &adapter_id))
+            && dialog
+                .draft
+                .adapters
+                .get(&adapter_id)
+                .is_some_and(|adapter| adapter.user_agent_edit.is_some()))
         .then_some(ProviderAdapterModelsResource {
             adapter_id,
             enabled: true,
@@ -303,35 +246,7 @@ pub(crate) fn provider_studio_restore_model_selection(dialog: &mut ProviderStudi
     }
 }
 
-pub(crate) fn provider_studio_supports_saved_model_listing(draft: &ProviderConfigDraft) -> bool {
-    draft.supports_saved_model_listing()
-}
-
-pub(crate) fn provider_studio_can_request_adapter_models(dialog: &ProviderStudioOverlay) -> bool {
-    if dialog.draft.auth_kind.supports_draft_model_listing() {
-        return true;
-    }
-    dialog.draft.source_provider_id.is_some()
-        && provider_studio_supports_saved_model_listing(&dialog.draft)
-}
-
-pub(crate) fn provider_studio_summary_value(value: &str, max_width: usize) -> Option<String> {
-    let value = value.trim();
-    (!value.is_empty()).then(|| truncate_display_width(value, max_width))
-}
-
-pub(crate) enum ProviderStudioAuthStatus {
-    Pending,
-    Unset,
-    None,
-    SelectSubtype,
-    SelectIssuer,
-    Configured,
-    Partial,
-}
-use super::{
-    BTreeSet, ProviderAdapterModelsResource, ProviderConfigDraft, ProviderDraftAdapterRule,
-    ProviderDraftAuthKind, ProviderStudioOverlay, provider_studio_model_key,
+use crate::{
+    BTreeSet, ProviderAdapterModelsResource, ProviderConfigDraft, ProviderModelResource,
+    ProviderStudioOverlay, provider_studio_auth_method, provider_studio_model_key,
 };
-use agena_api::resource::ProviderModelResource;
-use agena_tui_components::text::truncate_display_width;

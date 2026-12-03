@@ -81,36 +81,6 @@ pub(super) const REFRESH_STALL_TIMEOUT_MS: u64 = 30_000;
 pub(super) const DRAFT_PERSIST_INTERVAL_MS: u64 = 250;
 pub(super) const MAX_FILE_MENTION_SUGGESTIONS: usize = 100;
 pub(super) const MAX_PROMPT_HISTORY_ENTRIES: usize = 200;
-pub(super) const AWS_REGION_CHOICES: &[&str] = &[
-    "us-east-1",
-    "us-east-2",
-    "us-west-1",
-    "us-west-2",
-    "ca-central-1",
-    "sa-east-1",
-    "eu-west-1",
-    "eu-west-2",
-    "eu-west-3",
-    "eu-central-1",
-    "eu-central-2",
-    "eu-north-1",
-    "eu-south-1",
-    "eu-south-2",
-    "ap-south-1",
-    "ap-south-2",
-    "ap-east-1",
-    "ap-southeast-1",
-    "ap-southeast-2",
-    "ap-southeast-3",
-    "ap-southeast-4",
-    "ap-northeast-1",
-    "ap-northeast-2",
-    "ap-northeast-3",
-    "me-south-1",
-    "me-central-1",
-    "af-south-1",
-];
-
 pub(super) fn settings_fields() -> Vec<SettingsFieldSpec> {
     vec![
         SettingsFieldSpec {
@@ -810,21 +780,32 @@ pub(super) enum AppMessage {
         result: UiResult<Vec<agena_api::resource::CatalogModelMatchResource>>,
     },
     ProviderStudioAdapterModelsLoaded {
-        request_key: String,
+        request_id: uuid::Uuid,
         result: UiResult<ProviderAdapterModelsResponse>,
     },
-    ProviderStudioAuthCompleted {
-        request_key: String,
-        result: std::result::Result<
-            agena_provider::draft::ProviderDraftAuthActionResult,
-            agena_provider::draft::ProviderDraftAuthError,
-        >,
+    ProviderStudioAuthCatalogLoaded {
+        request_id: uuid::Uuid,
+        methods: UiResult<agena_api::management::provider::ProviderAuthMethodsResponse>,
+        credentials: UiResult<agena_api::management::provider::ProviderAuthCredentialsResponse>,
+    },
+    ProviderStudioAuthFlowAdvanced {
+        request_id: uuid::Uuid,
+        result: UiResult<Box<agena_api::management::provider::ProviderAuthFlowResponse>>,
+    },
+    ProviderStudioAuthFlowCancelled {
+        request_id: uuid::Uuid,
+        result: UiResult<()>,
+    },
+    ProviderStudioCredentialChanged {
+        request_id: uuid::Uuid,
+        credential_id: agena_provider::CredentialId,
+        result: UiResult<Option<agena_api::management::provider::ProviderAuthCredentialResource>>,
     },
     ProviderStudioSaved {
         request_id: uuid::Uuid,
         provider_id: String,
         result: std::result::Result<
-            agena_provider::draft::ProviderStudioSaveResult,
+            agena_api::management::provider::ProviderStudioSaveResult,
             crate::app_backend::ProviderStudioSaveFailure,
         >,
     },

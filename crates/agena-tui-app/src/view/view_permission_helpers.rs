@@ -219,60 +219,14 @@ pub(crate) fn compact_permission_path_pattern(pattern: &str, max_width: usize) -
     truncate_display_text_tail(&format!("…{basename}"), max_width, "…")
 }
 
-pub(crate) fn provider_studio_main_field_display(
-    i18n: &I18n,
-    dialog: &ProviderStudioOverlay,
-    field: ProviderStudioField,
-) -> String {
-    let value = match field {
-        ProviderStudioField::AuthMode => {
-            provider_draft_auth_mode_label(i18n, &dialog.draft.auth_kind)
-        }
-        ProviderStudioField::AuthLoginMethod => dialog
-            .draft
-            .interactive_login_kind()
-            .map(|kind| provider_studio_auth_login_kind_label(i18n, kind))
-            .unwrap_or_else(|| provider_studio_main_field_value(i18n, dialog, field)),
-        ProviderStudioField::AuthSubtype => {
-            provider_draft_auth_subtype_label(i18n, &dialog.draft.auth_kind)
-        }
-        _ => provider_studio_main_field_value(i18n, dialog, field),
-    };
-    match field {
-        ProviderStudioField::ApiKeyValue
-            if matches!(
-                dialog.draft.auth.secret_source_kind,
-                ProviderDraftSecretSourceKind::Inline
-            ) && !value.trim().is_empty() =>
-        {
-            "********".to_owned()
-        }
-        ProviderStudioField::ApiKeyValue
-        | ProviderStudioField::RefreshToken
-        | ProviderStudioField::AccessToken
-        | ProviderStudioField::AccessKeyId
-        | ProviderStudioField::SecretAccessKey
-        | ProviderStudioField::SessionToken
-            if !value.trim().is_empty() =>
-        {
-            "********".to_owned()
-        }
-        _ if value.trim().is_empty() => ui_text::t(i18n, "value-unset"),
-        _ => value,
-    }
-}
-
 pub(crate) fn provider_studio_detail_text_spec() -> DetailTextSpec<'static> {
     DetailTextSpec::label_width(16)
 }
 
 use super::{
     DetailTextSpec, I18n, PermissionStudioAction, PermissionStudioItem, PermissionStudioModeTarget,
-    PermissionStudioSectionId, ProviderDraftSecretSourceKind, ProviderStudioField,
-    ProviderStudioOverlay, provider_draft_auth_mode_label, provider_draft_auth_subtype_label,
-    provider_studio_auth_login_kind_label, provider_studio_main_field_value,
+    PermissionStudioSectionId,
 };
-use crate::ui_text;
 
 #[cfg(test)]
 mod inheritance_render_tests {

@@ -1,111 +1,207 @@
-use super::provider_selection::*;
-use agena_api::resource::ProviderModelResource;
-use agena_provider::{AgenaToolMode, AgenaToolsConfig, ResolvedProviderModelConfig};
+//! Field presentation for the provider and model editors.
 
-pub(crate) fn provider_studio_field_label_key(field: ProviderStudioField) -> &'static str {
-    match field {
-        ProviderStudioField::ProviderId => "provider-field-provider-id",
-        ProviderStudioField::AuthMode => "provider-field-auth-mode",
-        ProviderStudioField::AuthSubtype => "provider-field-auth-subtype",
-        ProviderStudioField::AuthLoginMethod => "provider-field-auth-login-method",
-        ProviderStudioField::StartAuthAction => "provider-field-start-auth",
-        ProviderStudioField::ContinueAuthAction => "provider-field-continue-auth",
-        ProviderStudioField::EditAuthDetailsAction => "provider-field-auth-details",
-        ProviderStudioField::BaseUrl => "provider-field-base-url",
-        ProviderStudioField::InstanceUrl => "provider-field-instance-url",
-        ProviderStudioField::ApiKeySource => "provider-field-api-key-source",
-        ProviderStudioField::ApiKeyValue => "provider-field-api-key-value",
-        ProviderStudioField::RedirectUri => "provider-field-redirect-uri",
-        ProviderStudioField::CallbackUrl => "provider-field-callback-url",
-        ProviderStudioField::RefreshToken => "provider-field-refresh-token",
-        ProviderStudioField::AccessToken => "provider-field-access-token",
-        ProviderStudioField::ExpiresAtMs => "provider-field-expires-at-ms",
-        ProviderStudioField::AccountId => "provider-field-account-id",
-        ProviderStudioField::EnterpriseDomain => "provider-field-enterprise-domain",
-        ProviderStudioField::Region => "provider-field-region",
-        ProviderStudioField::Profile => "provider-field-profile",
-        ProviderStudioField::AccessKeyId => "provider-field-access-key-id",
-        ProviderStudioField::SecretAccessKey => "provider-field-secret-access-key",
-        ProviderStudioField::SessionToken => "provider-field-session-token",
-        ProviderStudioField::ServiceKeyEnv => "provider-field-service-key-env",
-        ProviderStudioField::RequestTimeoutSecs => "provider-field-request-timeout",
-        ProviderStudioField::ConnectTimeoutSecs => "provider-field-connect-timeout",
+use agena_plugin_contracts::SettingsNode;
+use agena_provider::{
+    AdapterDialectPatch, AgenaToolMode, AgenaToolsConfig, ResolvedProviderModelConfig,
+};
+
+use crate::provider_studio::provider_auth::{
+    auth_method_label, auth_schema_fields, auth_setting_display, auth_setting_input,
+    auth_setting_prompt, provider_studio_auth_method, provider_studio_credential_display,
+    secret_setting,
+};
+
+pub(crate) fn provider_studio_visible_fields(
+    dialog: &ProviderStudioOverlay,
+) -> Vec<ProviderStudioField> {
+    use ProviderStudioField::*;
+    let mut fields = vec![ProviderId, Enabled, AuthMethod];
+    if provider_studio_auth_method(dialog).is_some_and(|method| {
+        !method.login_flows.is_empty()
+            || dialog
+                .auth_credentials
+                .iter()
+                .any(|credential| credential.method_id == method.id)
+    }) || dialog.draft.auth.credential_id.is_some()
+    {
+        fields.push(Credentials);
+    }
+    fields.push(Settings);
+    fields
+}
+
+pub(crate) fn provider_studio_detail_fields(
+    dialog: &ProviderStudioOverlay,
+) -> Vec<ProviderStudioField> {
+    use ProviderStudioField::*;
+    let mut fields = vec![
+        BaseUrl,
+        OpenAiPath,
+        AnthropicPath,
+        GeminiPath,
+        RequestTimeoutSecs,
+        ConnectTimeoutSecs,
+        Dialect,
+    ];
+    if let Some(method) = provider_studio_auth_method(dialog)
+        && !secret_setting(&method.config_schema.root)
+    {
+        fields.extend(
+            auth_schema_fields(&method.config_schema)
+                .iter()
+                .enumerate()
+                .filter(|(_, node)| !secret_setting(node))
+                .map(|(index, _)| AuthConfig(index)),
+        );
+    }
+    fields
+}
+
+pub(crate) fn provider_studio_config_field(
+    dialog: &ProviderStudioOverlay,
+    index: usize,
+) -> Option<&SettingsNode> {
+    let schema = &provider_studio_auth_method(dialog)?.config_schema;
+    if secret_setting(&schema.root) {
+        return None;
+    }
+    auth_schema_fields(schema)
+        .get(index)
+        .filter(|node| !secret_setting(node))
+}
+
+pub(crate) fn provider_studio_effective_dialect(
+    dialog: &ProviderStudioOverlay,
+) -> AdapterDialectPatch {
+    match (
+        provider_studio_auth_method(dialog).and_then(|method| method.dialect.as_ref()),
+        &dialog.draft.dialect,
+    ) {
+        (Some(default), Some(patch)) => default.merge_over(patch),
+        (default, patch) => patch.as_ref().or(default).cloned().unwrap_or_default(),
     }
 }
 
-pub(crate) fn provider_studio_field_label(i18n: &I18n, field: ProviderStudioField) -> String {
-    ui_text::t(i18n, provider_studio_field_label_key(field))
+pub(crate) fn provider_studio_field_label(
+    i18n: &I18n,
+    dialog: &ProviderStudioOverlay,
+    field: ProviderStudioField,
+) -> String {
+    use ProviderStudioField::*;
+    i18n.text(match field {
+        ProviderId => "provider-field-provider-id",
+        Enabled => "provider-model-field-enabled",
+        AuthMethod => "provider-field-auth-method",
+        Credentials => "provider-field-credentials",
+        Settings => "provider-field-endpoint-settings",
+        BaseUrl => "provider-field-base-url",
+        OpenAiPath => "provider-field-openai-path",
+        AnthropicPath => "provider-field-anthropic-path",
+        GeminiPath => "provider-field-gemini-path",
+        Dialect => "provider-field-dialect",
+        RequestTimeoutSecs => "provider-field-request-timeout",
+        ConnectTimeoutSecs => "provider-field-connect-timeout",
+        AuthConfig(index) => {
+            return provider_studio_config_field(dialog, index)
+                .map(|node| node.title.clone())
+                .unwrap_or_default();
+        }
+    })
 }
 
-pub(crate) fn provider_studio_field_prompt(i18n: &I18n, field: ProviderStudioField) -> String {
+pub(crate) fn provider_studio_field_prompt(
+    i18n: &I18n,
+    dialog: &ProviderStudioOverlay,
+    field: ProviderStudioField,
+) -> String {
     match field {
-        ProviderStudioField::AuthMode => {
-            ui_text::t(i18n, "overlay-provider-studio-edit-auth-mode-prompt")
-        }
-        ProviderStudioField::AuthSubtype => {
-            ui_text::t(i18n, "overlay-provider-studio-edit-auth-subtype-prompt")
-        }
-        ProviderStudioField::AuthLoginMethod => ui_text::t(
-            i18n,
-            "overlay-provider-studio-edit-auth-login-method-prompt",
-        ),
-        ProviderStudioField::StartAuthAction
-        | ProviderStudioField::ContinueAuthAction
-        | ProviderStudioField::EditAuthDetailsAction => String::new(),
+        ProviderStudioField::Dialect => i18n.text("overlay-provider-studio-dialect-input"),
+        ProviderStudioField::AuthConfig(index) => provider_studio_config_field(dialog, index)
+            .map(|node| auth_setting_prompt(i18n, node))
+            .unwrap_or_default(),
         _ => i18n.text_args(
             "overlay-provider-studio-edit-prompt",
-            &agena_tui::fl_args!("field" => provider_studio_field_label(i18n, field)),
+            &agena_tui::fl_args!("field" => provider_studio_field_label(i18n, dialog, field)),
         ),
     }
 }
 
 pub(crate) fn provider_studio_field_value(
-    draft: &ProviderConfigDraft,
+    dialog: &ProviderStudioOverlay,
     field: ProviderStudioField,
 ) -> String {
+    use ProviderStudioField::*;
+    let draft = &dialog.draft;
     match field {
-        ProviderStudioField::ProviderId => draft.provider_id.clone(),
-        ProviderStudioField::AuthMode => draft.auth_kind.mode_label().to_owned(),
-        ProviderStudioField::AuthSubtype => draft.auth_kind.subtype_label().to_owned(),
-        ProviderStudioField::AuthLoginMethod => draft
-            .interactive_login_kind()
-            .map(|kind| kind.token().to_owned())
+        ProviderId => draft.provider_id.clone(),
+        Enabled => draft.enabled.to_string(),
+        AuthMethod => draft.auth.method.to_string(),
+        Credentials | Settings => String::new(),
+        BaseUrl => draft.endpoint.base_url.clone().unwrap_or_default(),
+        OpenAiPath => draft.endpoint.protocol_paths.openai.clone(),
+        AnthropicPath => draft.endpoint.protocol_paths.anthropic.clone(),
+        GeminiPath => draft.endpoint.protocol_paths.gemini.clone(),
+        Dialect => draft
+            .dialect
+            .as_ref()
+            .and_then(|dialect| serde_json::to_string_pretty(dialect).ok())
             .unwrap_or_default(),
-        ProviderStudioField::StartAuthAction
-        | ProviderStudioField::ContinueAuthAction
-        | ProviderStudioField::EditAuthDetailsAction => String::new(),
-        ProviderStudioField::BaseUrl => draft.auth.base_url.clone(),
-        ProviderStudioField::InstanceUrl => draft.auth.instance_url.clone(),
-        ProviderStudioField::ApiKeySource => draft.auth.secret_source_kind.token().to_owned(),
-        ProviderStudioField::ApiKeyValue => draft.auth.secret_source_value.clone(),
-        ProviderStudioField::RedirectUri => draft.redirect_uri().unwrap_or_default().to_owned(),
-        ProviderStudioField::CallbackUrl => draft.callback_url().unwrap_or_default().to_owned(),
-        ProviderStudioField::RefreshToken => draft
-            .active_tokens()
-            .map(|tokens| tokens.refresh_token.clone())
+        RequestTimeoutSecs => draft.network.request_timeout_secs.to_string(),
+        ConnectTimeoutSecs => draft.network.connect_timeout_secs.to_string(),
+        AuthConfig(index) => provider_studio_config_field(dialog, index)
+            .map(|node| auth_setting_input(&draft.auth.config, node))
             .unwrap_or_default(),
-        ProviderStudioField::AccessToken => draft
-            .active_tokens()
-            .map(|tokens| tokens.access_token.clone())
+    }
+}
+
+pub(crate) fn provider_studio_main_field_display(
+    i18n: &I18n,
+    dialog: &ProviderStudioOverlay,
+    field: ProviderStudioField,
+) -> String {
+    use ProviderStudioField::*;
+    let draft = &dialog.draft;
+    let value = match field {
+        AuthMethod if dialog.auth_catalog_request.is_some() && dialog.auth_methods.is_empty() => {
+            i18n.text("overlay-picker-loading")
+        }
+        AuthMethod => provider_studio_auth_method(dialog)
+            .map(auth_method_label)
+            .unwrap_or_else(|| draft.auth.method.to_string()),
+        Credentials => provider_studio_credential_display(i18n, dialog),
+        Settings => i18n.text("overlay-provider-studio-settings-hint"),
+        Enabled => i18n.text(if draft.enabled {
+            "value-yes"
+        } else {
+            "value-no"
+        }),
+        AuthConfig(index) => provider_studio_config_field(dialog, index)
+            .map(|node| auth_setting_display(i18n, &draft.auth.config, node))
             .unwrap_or_default(),
-        ProviderStudioField::ExpiresAtMs => draft
-            .active_tokens()
-            .map(|tokens| tokens.expires_at_ms.clone())
-            .unwrap_or_default(),
-        ProviderStudioField::AccountId => draft.account_id().unwrap_or_default().to_owned(),
-        ProviderStudioField::EnterpriseDomain => draft
-            .credential_drafts
-            .github_copilot
-            .enterprise_domain
-            .clone(),
-        ProviderStudioField::Region => draft.auth.region.clone(),
-        ProviderStudioField::Profile => draft.auth.profile.clone(),
-        ProviderStudioField::AccessKeyId => draft.auth.access_key_id.clone(),
-        ProviderStudioField::SecretAccessKey => draft.auth.secret_access_key.clone(),
-        ProviderStudioField::SessionToken => draft.auth.session_token.clone(),
-        ProviderStudioField::ServiceKeyEnv => draft.auth.service_key_env.clone(),
-        ProviderStudioField::RequestTimeoutSecs => draft.request_timeout_secs.to_string(),
-        ProviderStudioField::ConnectTimeoutSecs => draft.connect_timeout_secs.to_string(),
+        BaseUrl => {
+            let dialect = provider_studio_effective_dialect(dialog);
+            if dialect.lock_base_url == Some(true) {
+                dialect.default_base_url.unwrap_or_default()
+            } else {
+                draft
+                    .endpoint
+                    .base_url
+                    .clone()
+                    .or(dialect.default_base_url)
+                    .unwrap_or_default()
+            }
+        }
+        Dialect => i18n.text(if draft.dialect.is_some() {
+            "overlay-provider-studio-dialect-custom"
+        } else {
+            "value-default"
+        }),
+        _ => provider_studio_field_value(dialog, field),
+    };
+    if value.is_empty() && !matches!(field, OpenAiPath | AnthropicPath | GeminiPath) {
+        i18n.text("value-unset")
+    } else {
+        value
     }
 }
 
@@ -114,99 +210,11 @@ pub(crate) fn provider_studio_field_editable(
     field: ProviderStudioField,
 ) -> bool {
     match field {
-        ProviderStudioField::ProviderId => true,
-        ProviderStudioField::AuthMode => true,
-        ProviderStudioField::AuthSubtype => matches!(
-            dialog.draft.auth_kind,
-            ProviderDraftAuthKind::ApiPending
-                | ProviderDraftAuthKind::Api
-                | ProviderDraftAuthKind::ClineApi
-                | ProviderDraftAuthKind::Gitlab
-                | ProviderDraftAuthKind::BedrockSigv4
-                | ProviderDraftAuthKind::Credential(_)
-        ),
-        ProviderStudioField::AuthLoginMethod => {
-            provider_studio_available_login_kinds(dialog).len() > 1
+        ProviderStudioField::AuthMethod => !dialog.auth_methods.is_empty(),
+        ProviderStudioField::BaseUrl => {
+            provider_studio_effective_dialect(dialog).lock_base_url != Some(true)
         }
-        ProviderStudioField::StartAuthAction | ProviderStudioField::ContinueAuthAction => {
-            dialog.draft.supports_interactive_auth()
-        }
-        ProviderStudioField::EditAuthDetailsAction => {
-            !provider_studio_detail_fields(dialog).is_empty()
-        }
-        ProviderStudioField::BaseUrl => match dialog.draft.auth_kind {
-            ProviderDraftAuthKind::Unset => false,
-            ProviderDraftAuthKind::ApiPending => false,
-            ProviderDraftAuthKind::Api | ProviderDraftAuthKind::BedrockSigv4 => {
-                provider_studio_base_url_visible(dialog)
-            }
-            ProviderDraftAuthKind::ClineApi => false,
-            ProviderDraftAuthKind::Credential(_) => provider_studio_base_url_visible(dialog),
-            ProviderDraftAuthKind::Gitlab | ProviderDraftAuthKind::None => false,
-        },
-        ProviderStudioField::InstanceUrl => matches!(
-            dialog.draft.auth_kind,
-            ProviderDraftAuthKind::Gitlab
-                | ProviderDraftAuthKind::Credential(Some(CredentialIssuer::Gitlab))
-        ),
-        ProviderStudioField::ApiKeySource | ProviderStudioField::ApiKeyValue => {
-            matches!(
-                dialog.draft.auth_kind,
-                ProviderDraftAuthKind::Api
-                    | ProviderDraftAuthKind::ClineApi
-                    | ProviderDraftAuthKind::Gitlab
-            )
-        }
-        ProviderStudioField::RedirectUri => {
-            matches!(
-                dialog.draft.auth_kind,
-                ProviderDraftAuthKind::Credential(Some(CredentialIssuer::Gitlab))
-            ) || matches!(
-                dialog.draft.auth_kind,
-                ProviderDraftAuthKind::Credential(Some(CredentialIssuer::OpenaiChatgpt))
-            ) && provider_studio_auth_login_kind(dialog)
-                == Some(ProviderDraftInteractiveLoginKind::Browser)
-        }
-        ProviderStudioField::CallbackUrl => {
-            matches!(
-                dialog.draft.auth_kind,
-                ProviderDraftAuthKind::Credential(Some(CredentialIssuer::Gitlab))
-            ) || matches!(
-                dialog.draft.auth_kind,
-                ProviderDraftAuthKind::Credential(Some(CredentialIssuer::OpenaiChatgpt))
-            ) && provider_studio_auth_login_kind(dialog)
-                == Some(ProviderDraftInteractiveLoginKind::Browser)
-        }
-        ProviderStudioField::RefreshToken
-        | ProviderStudioField::AccessToken
-        | ProviderStudioField::ExpiresAtMs => matches!(
-            dialog.draft.auth_kind,
-            ProviderDraftAuthKind::Credential(Some(
-                CredentialIssuer::OpenaiChatgpt
-                    | CredentialIssuer::GithubCopilot
-                    | CredentialIssuer::Gitlab
-            ))
-        ),
-        ProviderStudioField::AccountId => matches!(
-            dialog.draft.auth_kind,
-            ProviderDraftAuthKind::Credential(Some(CredentialIssuer::OpenaiChatgpt))
-        ),
-        ProviderStudioField::EnterpriseDomain => matches!(
-            dialog.draft.auth_kind,
-            ProviderDraftAuthKind::Credential(Some(CredentialIssuer::GithubCopilot))
-        ),
-        ProviderStudioField::Region
-        | ProviderStudioField::Profile
-        | ProviderStudioField::AccessKeyId
-        | ProviderStudioField::SecretAccessKey
-        | ProviderStudioField::SessionToken => {
-            matches!(dialog.draft.auth_kind, ProviderDraftAuthKind::BedrockSigv4)
-        }
-        ProviderStudioField::ServiceKeyEnv => matches!(
-            dialog.draft.auth_kind,
-            ProviderDraftAuthKind::Credential(Some(issuer)) if issuer.requires_service_key_env()
-        ),
-        ProviderStudioField::RequestTimeoutSecs | ProviderStudioField::ConnectTimeoutSecs => true,
+        _ => true,
     }
 }
 
@@ -252,11 +260,7 @@ pub(crate) fn remove_provider_studio_adapter_from_dialog(
         .retain(|adapter_models| adapter_models.adapter_id != adapter_id);
     dialog.configured_adapter_ids.remove(adapter_id);
     dialog.selected_adapter_ids.remove(adapter_id);
-    dialog.draft.adapter_user_agents.remove(adapter_id);
-    dialog
-        .draft
-        .configured_adapter_user_agents
-        .remove(adapter_id);
+    dialog.draft.adapters.remove(adapter_id);
     let prefix = format!("{adapter_id}\u{1f}");
     dialog
         .selected_model_keys
@@ -643,14 +647,8 @@ pub(crate) fn commit_provider_model_config_field(
     }
     Ok(())
 }
-use super::{
-    CredentialIssuer, I18n, JsonValue, ProviderConfigDraft, ProviderDraftAuthKind,
-    ProviderDraftInteractiveLoginKind, ProviderModelConfigDraft, ProviderModelConfigField,
-    ProviderStudioField, ProviderStudioOverlay, model_lifecycle_token, parse_bool_token,
-    parse_model_capability_feature, parse_model_capability_feature_set, parse_model_input_modality,
-    parse_model_input_modality_set, parse_optional_model_lifecycle, parse_optional_u32_field,
-    provider_model_config_field_label_key, provider_model_overlay_to_json_local,
-    provider_studio_auth_login_kind, provider_studio_available_login_kinds,
-    provider_studio_detail_fields, split_csv_tokens, trimmed_owned_local,
+use crate::{
+    I18n, JsonValue, ProviderModelConfigDraft, ProviderModelConfigField, ProviderModelResource,
+    ProviderStudioField, ProviderStudioOverlay, provider_studio_selected_adapter_models, ui_text,
 };
-use crate::ui_text;
+use agena_tui_provider_studio::provider_model_helpers::*;

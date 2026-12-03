@@ -1,4 +1,4 @@
-import { apiJson } from './api'
+import { apiJson, apiResponse } from './api'
 import { captureResourceObservation } from './resourceSync'
 import type { JsonValue } from '../types/json'
 
@@ -25,4 +25,10 @@ export async function mutateModelConfiguration<T = JsonValue>(path: string, init
   const result = await apiJson<T>(path, init)
   notifyModelConfigurationChanged(scope, path !== '/api/v1/settings')
   return result
+}
+
+export async function mutateModelConfigurationNoContent(path: string, init: RequestInit): Promise<void> {
+  const scope = captureResourceObservation('sessions').scope
+  await apiResponse(path, init)
+  notifyModelConfigurationChanged(scope, path !== '/api/v1/settings')
 }

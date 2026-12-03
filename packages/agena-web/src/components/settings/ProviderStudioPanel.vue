@@ -6,6 +6,7 @@ import {
   RiCloudLine,
   RiDeleteBinLine,
   RiEditLine,
+  RiErrorWarningLine,
   RiPlugLine,
   RiRefreshLine,
   RiResetLeftLine,
@@ -14,6 +15,7 @@ import {
 } from '@remixicon/vue'
 
 import SettingsCard from './SettingsCard.vue'
+import PluginContractEditor from './PluginContractEditor.vue'
 import SettingsDisclosureRow from '@/components/settings/SettingsDisclosureRow.vue'
 import SettingsSaveBar from '@/components/settings/SettingsSaveBar.vue'
 import ProviderModelCatalogPicker from '@/components/settings/ProviderModelCatalogPicker.vue'
@@ -24,7 +26,7 @@ import Input from '@/components/ui/Input.vue'
 import OptionPicker from '@/components/ui/OptionPicker.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import { apiJson } from '@/lib/api'
-import { mutateModelConfiguration } from '@/lib/modelConfigurationApi'
+import { mutateModelConfiguration, mutateModelConfigurationNoContent } from '@/lib/modelConfigurationApi'
 import { effectiveProviderToolMode } from '@/lib/providerToolMode'
 import { confirmAction } from '@/lib/appConfirm'
 import { useToastsStore } from '@/stores/toasts'
@@ -33,23 +35,41 @@ import { settingsText as st } from '@/i18n/settingsText'
 import { sortedThinkingModeNames } from '@/lib/thinkingModeOrdering'
 import { usePaneVisibility } from '@/composables/usePaneVisibility'
 import {
-  normalizeProviderAdapterModels,
+  providerAdapterModels,
   type ProviderAdapterModelsRecord,
+  type ProviderAdapterModelsResponse,
 } from '@/components/settings/providerStudioModelLists'
 import {
   adapterUserAgentView,
   providerDraftValidation,
-  type ProviderConfiguredAdapterUserAgent,
-  type ProviderDraftUserAgentEdit,
+  validationAdapterId,
   type ProviderDraftValidation,
 } from './providerStudioUserAgent'
+import {
+  authLink,
+  compatibleAdapterIds,
+  providerAuthPath,
+  providerCredentialPath,
+  publicAuthConfig,
+  publicAuthConfigSchema,
+  settingsFormDefaults,
+  settingsFormValues,
+  type AuthMethodDescriptor,
+  type AuthValues,
+  type CredentialSummary,
+  type ProviderAuthCredentialResource,
+  type ProviderProtocolPaths,
+} from './providerAuthStudio'
+import type {
+  ProviderConfigDraft,
+  ProviderStudioModelDraftResponse,
+  ProviderStudioSaveDraftRequest,
+  ProviderStudioSaveResult,
+  ProviderSummary,
+} from './providerStudioContract'
+import { useProviderAuthFlow } from './useProviderAuthFlow'
 
 type LooseRecord = Record<string, any>
-
-type ProviderSummary = {
-  provider_id: string
-  adapters?: Array<{ adapter_id: string; enabled: boolean; configured_model_count: number }>
-}
 
 type ProviderModel = {
   provider_id?: string
@@ -73,36 +93,7 @@ type AdapterRow = AdapterModels & {
   validation?: ProviderDraftValidation
 }
 
-type AdapterModelsResponse = {
-  provider_id?: string
-  adapters?: AdapterModels[]
-}
-
-type ProviderConfigDraft = LooseRecord & {
-  source_provider_id?: string | null
-  provider_id: string
-  auth_kind: JsonValue
-  auth: LooseRecord
-  credential_drafts: LooseRecord
-  request_timeout_secs: number
-  connect_timeout_secs: number
-  configured_adapter_user_agents?: Record<string, ProviderConfiguredAdapterUserAgent>
-  adapter_user_agents?: Record<string, ProviderDraftUserAgentEdit>
-}
-
-type DraftField = {
-  path: string
-  label: string
-  secret?: boolean
-  type?: 'text' | 'number' | 'select'
-  options?: Array<{ value: string; label: string; description?: string }>
-  placeholder?: string
-  readOnly?: boolean
-  value?: string
-  includeEmpty?: boolean
-  emptyLabel?: string
-  allowCustom?: boolean
-}
+type AdapterModelsResponse = ProviderAdapterModelsResponse<ProviderModel>
 
 type ModelFieldKind = 'boolean' | 'text' | 'number' | 'select' | 'csv' | 'readonly' | 'textarea'
 
@@ -134,7 +125,13 @@ const newModelId = ref('')
 const providerQuery = ref('')
 const modelQuery = ref('')
 const manualModelAdapterId = ref('')
-const authMessage = ref('')
+const authMethods = ref<AuthMethodDescriptor[]>([])
+const credentials = ref<ProviderAuthCredentialResource[]>([])
+const authMethodsError = ref('')
+const credentialsError = ref('')
+const credentialActionError = ref('')
+const selectedFlowId = ref('')
+const startFormValues = ref<AuthValues>({})
 
 const editingModel = ref<{ adapterId: string; modelId: string } | null>(null)
 const modelValue = ref<LooseRecord | null>(null)
@@ -162,121 +159,21 @@ const catalogApplying = ref(false)
 const configuredAdapterIds = ref<Set<string>>(new Set())
 const configuredModelKeys = ref<Set<string>>(new Set())
 const mutationBusy = ref(false)
-const authPolling = ref(false)
-const authRequestInFlight = ref(false)
 const expandedProviderKey = ref('')
 const expandedAdapterIds = ref<Set<string>>(new Set())
-const savedEditorState = ref('')
 const editorDirty = ref(false)
 const pendingDeletedAdapterIds = ref<Set<string>>(new Set())
 const pendingDeletedModelKeys = ref<Set<string>>(new Set())
 const NEW_PROVIDER_ROW_KEY = '__new_provider__'
 const defaultUserAgent = 'agena/<version>'
-let authPollTimer: ReturnType<typeof setTimeout> | null = null
+const protocolPaths: (keyof ProviderProtocolPaths)[] = ['openai', 'anthropic', 'gemini']
+const credentialExpiryFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 let modelJsonSyncTimer: ReturnType<typeof setTimeout> | null = null
 let draftRequestGeneration = 0
 let modelListingGeneration = 0
-let authRequestGeneration = 0
-let authController: AbortController | undefined
-let authPollFailures = 0
-let authPollAllowedAt = 0
 let modelEditorGeneration = 0
 let catalogMatchGeneration = 0
 let catalogApplyGeneration = 0
-
-const authModeOptions = computed(() => [
-  {
-    value: 'unset',
-    label: st('Unset'),
-    description: st('Choose an authentication mode before configuring credentials.'),
-  },
-  { value: 'none', label: st('None'), description: st('Provider does not require credentials.') },
-  { value: 'api', label: 'API', description: st('API key or compatible API authentication.') },
-  { value: 'credential', label: st('Credential'), description: st('Interactive or persisted OAuth credentials.') },
-])
-
-const apiSubtypeOptions = computed(() => [
-  { value: 'custom', label: st('Custom API'), description: st('OpenAI-compatible, Anthropic, or Gemini endpoints.') },
-  { value: 'cline_api', label: st('Cline API'), description: st('Cline-managed model service.') },
-  { value: 'gitlab_api', label: st('GitLab API'), description: st('GitLab model API using an API key.') },
-  { value: 'bedrock_sigv4', label: st('Bedrock SigV4'), description: st('AWS Bedrock signed requests.') },
-])
-
-const credentialSubtypeOptions = computed(() => [
-  { value: 'openai_chatgpt', label: st('OpenAI ChatGPT'), description: st('ChatGPT/Codex OAuth credentials.') },
-  { value: 'github_copilot', label: st('GitHub Copilot'), description: st('GitHub Copilot device authentication.') },
-  { value: 'gitlab', label: st('GitLab'), description: st('GitLab OAuth credentials.') },
-  { value: 'google_adc', label: st('Google ADC'), description: st('Google Application Default Credentials.') },
-  { value: 'sap_ai_core', label: st('SAP AI Core'), description: st('SAP AI Core service key.') },
-])
-
-const loginKindOptions = computed(() => [
-  { value: 'Browser', label: st('Browser'), description: st('Open a browser-based authorization flow.') },
-  { value: 'Device', label: st('Device'), description: st('Use a device-code flow in the terminal or browser.') },
-])
-
-const secretSourceOptions = computed(() => [
-  { value: 'Inline', label: st('Inline'), description: st('Store the secret value in this provider draft.') },
-  {
-    value: 'Env',
-    label: st('Environment'),
-    description: st('Read the secret from the configured environment source.'),
-  },
-])
-
-const apiKeyEnvironmentOptions = [
-  'OPENAI_API_KEY',
-  'ANTHROPIC_API_KEY',
-  'GEMINI_API_KEY',
-  'GITLAB_TOKEN',
-  'GOOGLE_VERTEX_ACCESS_TOKEN',
-  'SHARED_GATEWAY_API_KEY',
-  'OPENCODE_API_KEY',
-].map((value) => ({ value, label: value, description: st('Environment variable used by the provider runtime.') }))
-
-const awsRegionOptions = [
-  'us-east-1',
-  'us-east-2',
-  'us-west-1',
-  'us-west-2',
-  'ca-central-1',
-  'sa-east-1',
-  'eu-west-1',
-  'eu-west-2',
-  'eu-west-3',
-  'eu-central-1',
-  'eu-central-2',
-  'eu-north-1',
-  'eu-south-1',
-  'eu-south-2',
-  'ap-south-1',
-  'ap-south-2',
-  'ap-east-1',
-  'ap-southeast-1',
-  'ap-southeast-2',
-  'ap-southeast-3',
-  'ap-southeast-4',
-  'ap-northeast-1',
-  'ap-northeast-2',
-  'ap-northeast-3',
-  'me-south-1',
-  'me-central-1',
-  'af-south-1',
-].map((value) => ({ value, label: value }))
-
-const gitlabInstanceOptions = [{ value: 'https://gitlab.com', label: 'https://gitlab.com', description: 'GitLab.com' }]
-
-const redirectUriOptions = computed(() => [
-  {
-    value: 'http://localhost:1455/auth/callback',
-    label: 'http://localhost:1455/auth/callback',
-    description: st('Local OAuth callback used by the TUI and web runtime.'),
-  },
-])
-
-const defaultRedirectUri = 'http://localhost:1455/auth/callback'
-
-const awsProfiles = ref<string[]>(['default'])
 
 const modelToolModeOptions = computed(() => [
   {
@@ -498,116 +395,97 @@ function canonicalizeModelConfig(value: JsonValue): LooseRecord {
   return record(clone(value))
 }
 
-function authMessageText(value: JsonValue): string {
-  const labels: Record<string, string> = {
-    OpenaiBrowserStarted: 'OpenAI browser authorization started.',
-    OpenaiDeviceStarted: 'OpenAI device authorization started.',
-    CopilotDeviceStarted: 'GitHub Copilot device authorization started.',
-    GitlabBrowserStarted: 'GitLab browser authorization started.',
-    OpenaiPending: 'OpenAI authorization is still pending.',
-    OpenaiCredentialCaptured: 'OpenAI credentials captured.',
-    CopilotPending: 'GitHub Copilot authorization is still pending.',
-    CopilotCredentialCaptured: 'GitHub Copilot credentials captured.',
-    GitlabCredentialCaptured: 'GitLab credentials captured.',
-  }
-  if (typeof value === 'string') return labels[value] || value
-  const object = record(value)
-  const [variant] = Object.keys(object)
-  if (!variant) return ''
-  const suffix = record(object[variant]).user_code
-  return suffix
-    ? st('{variant} Code: {suffix}', { variant: labels[variant] || variant, suffix: suffix })
-    : labels[variant] || variant
-}
-
-function authKindMode(value: JsonValue): 'none' | 'api' | 'credential' | 'unset' {
-  if (value === 'None') return 'none'
-  if (typeof value === 'string' && ['Api', 'ApiPending', 'ClineApi', 'Gitlab', 'BedrockSigv4'].includes(value))
-    return 'api'
-  if (
-    value &&
-    typeof value === 'object' &&
-    !Array.isArray(value) &&
-    Object.prototype.hasOwnProperty.call(value, 'Credential')
-  )
-    return 'credential'
-  return 'unset'
-}
-
-function authKindSubtype(value: JsonValue): string {
-  if (typeof value === 'string') {
-    if (value === 'Api') return 'custom'
-    if (value === 'ClineApi') return 'cline_api'
-    if (value === 'Gitlab') return 'gitlab_api'
-    if (value === 'BedrockSigv4') return 'bedrock_sigv4'
-    return ''
-  }
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const issuer = (value as LooseRecord).Credential
-    return typeof issuer === 'string' ? issuer : ''
-  }
-  return ''
-}
-
-const authMode = computed(() => authKindMode(draft.value?.auth_kind))
-const authSubtype = computed(() => authKindSubtype(draft.value?.auth_kind))
-const authSubtypeOptions = computed(() =>
-  authMode.value === 'credential' ? credentialSubtypeOptions.value : apiSubtypeOptions.value,
+const authMethod = computed(() => authMethods.value.find((method) => method.id === draft.value?.auth.method))
+const authMethodOptions = computed(() =>
+  authMethods.value.map((method) => ({
+    value: method.id,
+    label: method.display_name,
+    description: method.description,
+  })),
 )
+const configSchema = computed(() =>
+  authMethod.value ? publicAuthConfigSchema(authMethod.value.config_schema) : undefined,
+)
+const hasAuthConfigFields = computed(() => {
+  const root = configSchema.value?.root
+  return root && (root.kind !== 'object' || Boolean(root.fields?.length))
+})
+const loginFlowOptions = computed(() =>
+  (authMethod.value?.login_flows ?? []).map((flow) => ({
+    value: flow.id,
+    label: flow.label,
+    description: flow.description ?? undefined,
+  })),
+)
+const selectedLoginFlow = computed(() => {
+  const flows = authMethod.value?.login_flows ?? []
+  return flows.find((flow) => flow.id === selectedFlowId.value) ?? flows[0]
+})
+const authFlow = useProviderAuthFlow({
+  visible: computed(() => visible.value && Boolean(expandedProviderKey.value)),
+  onCompleted(methodId, step, credential) {
+    if (draft.value?.auth.method !== methodId) return
+    if (credential) rememberCredential(credential)
+    attachCredential(step.credential_id, step.summary)
+  },
+})
+const {
+  flow: authFlowState,
+  active: authFlowActive,
+  busy: authFlowBusy,
+  error: authFlowError,
+  promptValues: authPromptValues,
+  callbackInput: authCallbackInput,
+} = authFlow
+const authStep = computed(() => authFlowState.value?.step)
+const browserStep = computed(() => authFlowState.value?.browser)
+const deviceStep = computed(() => authFlowState.value?.device)
+const authorizeLink = computed(() => authLink(browserStep.value?.authorize_url))
+const verificationLink = computed(
+  () => authLink(deviceStep.value?.verification_uri_complete) ?? authLink(deviceStep.value?.verification_uri),
+)
+const currentCredential = computed(() =>
+  credentials.value.find((item) => item.credential_id === draft.value?.auth.credential_id),
+)
+const credentialSummary = computed(() => draft.value?.auth.credential_summary)
+const credentialExpiry = computed(() => {
+  const expiry = credentialSummary.value?.expires_at_ms
+  if (expiry == null) return ''
+  const date = new Date(expiry)
+  return Number.isFinite(date.getTime()) ? credentialExpiryFormat.format(date) : ''
+})
+const savedCredentialOptions = computed(() =>
+  credentials.value
+    .filter(
+      (item) =>
+        item.method_id === authMethod.value?.id &&
+        item.state.state === 'active' &&
+        item.credential_id !== draft.value?.auth.credential_id,
+    )
+    .map((item) => ({
+      value: item.credential_id,
+      label: credentialLabel(item.summary),
+      description: item.summary.enterprise_host || item.summary.detail || item.summary.kind_label,
+    })),
+)
+const endpointBaseUrlLocked = computed(
+  () => draft.value?.dialect?.lock_base_url ?? authMethod.value?.dialect?.lock_base_url,
+)
+const endpointBaseUrlDefault = computed(
+  () => draft.value?.dialect?.default_base_url ?? authMethod.value?.dialect?.default_base_url ?? undefined,
+)
+const supportedAdapterIds = computed(() => new Set(compatibleAdapterIds(authMethod.value)))
 
-const adapterRuleMap: Record<string, string[]> = {
-  none: ['ollama'],
-  api: ['openai_responses', 'openai_chat_completions', 'anthropic', 'gemini', 'gemini_interactions'],
-  cline_api: ['openai_chat_completions'],
-  gitlab_api: ['openai_responses', 'openai_chat_completions', 'anthropic'],
-  bedrock_sigv4: ['amazon_bedrock'],
-  openai_chatgpt: ['openai_responses'],
-  github_copilot: ['openai_responses', 'openai_chat_completions', 'anthropic'],
-  gitlab: ['openai_responses', 'openai_chat_completions', 'anthropic'],
-  google_adc: ['openai_chat_completions'],
-  sap_ai_core: ['openai_chat_completions'],
+function resetStartForm() {
+  const schema = selectedLoginFlow.value?.input_schema
+  startFormValues.value = schema ? settingsFormDefaults(schema) : {}
 }
 
-function adapterIdsForAuthKind(value: JsonValue): Set<string> {
-  const mode = authKindMode(value)
-  const subtype = authKindSubtype(value)
-  // ApiPending and Credential(null) are deliberately non-operational draft
-  // states. TUI does not allow a route to be selected until the subtype is
-  // chosen, so the Web surface must not offer listing or saving through them.
-  if (value === 'ApiPending' || mode === 'unset' || (mode === 'credential' && !subtype)) {
-    return new Set()
-  }
-  return new Set(adapterRuleMap[subtype] || adapterRuleMap[mode] || [])
-}
-
-const adapterCandidates = computed(() => {
-  const known = (
-    draft.value?.provider_id
-      ? providers.value.find(
-          (item) =>
-            item.provider_id === draft.value?.source_provider_id || item.provider_id === draft.value?.provider_id,
-        )?.adapters || []
-      : []
-  ).map((item) => item.adapter_id)
-  const pendingApiSubtype = draft.value?.auth_kind === 'ApiPending'
-  const ruleAdapters = pendingApiSubtype
-    ? []
-    : adapterRuleMap[authSubtype.value] || adapterRuleMap[authMode.value] || []
-  return [...new Set([...ruleAdapters, ...(pendingApiSubtype ? [] : known)])].filter(Boolean)
-})
-const supportedAdapterIds = computed(() => adapterIdsForAuthKind(draft.value?.auth_kind))
-
-const awsProfileOptions = computed(() => {
-  const current = fieldValue('auth.profile')
-  return [...new Set(['default', ...awsProfiles.value, current].filter(Boolean))].map((value) => ({
-    value,
-    label: value,
-    description: value === 'default' ? st('Use the AWS SDK default profile.') : st('AWS shared credentials profile.'),
-  }))
-})
+watch(selectedLoginFlow, resetStartForm, { flush: 'sync' })
 
 const manualModelAdapterOptions = computed(() =>
   [...selectedAdapterIds.value]
+    .filter((adapterId) => supportedAdapterIds.value.has(adapterId))
     .map((adapterId) => ({
       value: adapterId,
       label: adapterId,
@@ -734,7 +612,7 @@ const providerDirty = computed(() => {
   if (!String(draft.value.source_provider_id || '').trim()) return true
   return Boolean(
     editorDirty.value ||
-    Object.keys(draft.value.adapter_user_agents ?? {}).length ||
+    Object.values(draft.value.adapters).some((adapter) => adapter.user_agent_edit) ||
     modelJsonDirty.value ||
     pendingDeletedAdapterIds.value.size ||
     pendingDeletedModelKeys.value.size,
@@ -747,48 +625,55 @@ function markEditorDirty() {
 
 const adapterRows = computed<AdapterRow[]>(() => {
   const byId = new Map(adapterModels.value.map((adapter) => [adapter.adapter_id, adapter]))
-  const configuredUserAgents = draft.value?.configured_adapter_user_agents
-  const userAgentEdits = draft.value?.adapter_user_agents
+  const adapterDrafts = draft.value?.adapters ?? {}
   const ids = new Set([
-    ...adapterCandidates.value,
+    ...supportedAdapterIds.value,
+    ...configuredAdapterIds.value,
     ...byId.keys(),
-    ...Object.keys(configuredUserAgents ?? {}),
-    ...Object.keys(userAgentEdits ?? {}),
+    ...Object.keys(adapterDrafts),
   ])
   return [...ids].map((adapterId) => {
     const existing = byId.get(adapterId)
+    const staged = adapterDrafts[adapterId]
+    const validation = adapterValidation.value
     return {
       adapter_id: adapterId,
       enabled: selectedAdapterIds.value.has(adapterId),
       resolved_base_url: existing?.resolved_base_url,
       failure: existing?.failure,
       models: existing?.models || [],
-      userAgent: adapterUserAgentView(adapterId, configuredUserAgents?.[adapterId], userAgentEdits?.[adapterId]),
-      validation: adapterValidation.value?.adapter_id === adapterId ? adapterValidation.value : undefined,
+      userAgent: adapterUserAgentView(adapterId, staged?.configured_user_agent, staged?.user_agent_edit),
+      validation: validation && validationAdapterId(validation) === adapterId ? validation : undefined,
     }
   })
 })
 
 function stageAdapterUserAgent(adapterId: string, value?: string) {
   if (!draft.value) return
-  const next = { ...draft.value }
-  const edits = { ...next.adapter_user_agents }
-  const previousEdit = edits[adapterId]
-  const configured = next.configured_adapter_user_agents?.[adapterId]?.user_agent?.trim() ?? ''
+  const adapters = { ...draft.value.adapters }
+  const { user_agent_edit: previousEdit, ...adapter } = adapters[adapterId] ?? { settings: {} }
+  const configured = adapter.configured_user_agent?.user_agent?.trim() ?? ''
   const trimmed = value?.trim() ?? ''
-  if (value === undefined || trimmed === configured) delete edits[adapterId]
-  else edits[adapterId] = trimmed ? { mode: 'custom', user_agent: value } : { mode: 'default' }
-  if (Object.keys(edits).length) next.adapter_user_agents = edits
-  else delete next.adapter_user_agents
-  draft.value = next
-  const nextEdit = edits[adapterId]
+  if (value !== undefined && trimmed !== configured) {
+    adapters[adapterId] = {
+      ...adapter,
+      user_agent_edit: trimmed ? { mode: 'custom', user_agent: value } : { mode: 'default' },
+    }
+  } else if (adapter.configured_user_agent || Object.keys(adapter.settings).length) {
+    adapters[adapterId] = adapter
+  } else {
+    delete adapters[adapterId]
+  }
+  draft.value = { ...draft.value, adapters }
+  const nextEdit = adapters[adapterId]?.user_agent_edit
   if (
     previousEdit?.mode !== nextEdit?.mode ||
     (previousEdit?.mode === 'custom' && nextEdit?.mode === 'custom' && previousEdit.user_agent !== nextEdit.user_agent)
   ) {
     invalidateModelListing()
   }
-  if (adapterValidation.value?.adapter_id === adapterId) adapterValidation.value = null
+  if (adapterValidation.value && validationAdapterId(adapterValidation.value) === adapterId)
+    adapterValidation.value = null
 }
 
 function providerRowLabel(row: ProviderRow): string {
@@ -862,26 +747,46 @@ function providerDraftIdentity(value: ProviderConfigDraft | null): string {
 }
 
 function providerDraftForRequest(value: ProviderConfigDraft, includeUserAgentEdits = false): ProviderConfigDraft {
-  const { configured_adapter_user_agents, adapter_user_agents, ...requestDraft } = value
-  if (includeUserAgentEdits && adapter_user_agents && Object.keys(adapter_user_agents).length) {
-    requestDraft.adapter_user_agents = Object.fromEntries(
-      Object.entries(adapter_user_agents).map(([id, edit]) => [
-        id,
-        edit.mode === 'custom' ? { ...edit, user_agent: edit.user_agent.trim() } : edit,
-      ]),
-    )
+  const method = authMethods.value.find((candidate) => candidate.id === value.auth.method)
+  const schema = method ? publicAuthConfigSchema(method.config_schema) : undefined
+  const supported = method ? new Set(compatibleAdapterIds(method)) : null
+  return {
+    provider_id: value.provider_id,
+    source_provider_id: value.source_provider_id,
+    enabled: value.enabled,
+    endpoint: value.endpoint,
+    auth: {
+      method: value.auth.method,
+      credential_id: value.auth.credential_id,
+      credential_summary: value.auth.credential_summary,
+      config: publicAuthConfig(value.auth.config, schema),
+    },
+    dialect: value.dialect,
+    network: value.network,
+    adapters: Object.fromEntries(
+      Object.entries(value.adapters)
+        .filter(([id]) => !supported || supported.has(id))
+        .map(([id, { settings, user_agent_edit: edit }]) => [
+          id,
+          {
+            settings,
+            ...(includeUserAgentEdits && edit
+              ? { user_agent_edit: edit.mode === 'custom' ? { ...edit, user_agent: edit.user_agent.trim() } : edit }
+              : {}),
+          },
+        ]),
+    ),
   }
-  return requestDraft
 }
 
 function showDraftValidation(reason: unknown): boolean {
   const validation = providerDraftValidation(reason)
-  if (validation?.code === 'rename_requires_provider_save' && validation.field === 'provider_id') {
+  if (!validation) return false
+  const adapterId = validationAdapterId(validation)
+  if (!adapterId || !adapterRows.value.some((adapter) => adapter.adapter_id === adapterId)) {
     error.value = validation.message
     return true
   }
-  const adapterId = validation?.adapter_id
-  if (!validation || !adapterId || !adapterRows.value.some((adapter) => adapter.adapter_id === adapterId)) return false
   adapterValidation.value = validation
   expandedProviderKey.value = selectedProviderId.value || NEW_PROVIDER_ROW_KEY
   expandedAdapterIds.value = new Set([...expandedAdapterIds.value, adapterId])
@@ -904,18 +809,6 @@ function providerEditorStateFingerprint(
   })
 }
 
-function resetAuthUiState() {
-  ++authRequestGeneration
-  authController?.abort()
-  authController = undefined
-  authPollFailures = 0
-  authPollAllowedAt = 0
-  clearAuthPollTimer()
-  authPolling.value = false
-  authRequestInFlight.value = false
-  authMessage.value = ''
-}
-
 function invalidateModelListing() {
   ++modelListingGeneration
   listingModels.value = false
@@ -926,8 +819,8 @@ function selectedAdaptersAreSupported(): boolean {
 }
 
 function syncManualModelAdapter() {
-  if (manualModelAdapterId.value && selectedAdapterIds.value.has(manualModelAdapterId.value)) return
-  manualModelAdapterId.value = [...selectedAdapterIds.value].sort((left, right) => left.localeCompare(right))[0] || ''
+  if (manualModelAdapterOptions.value.some(({ value }) => value === manualModelAdapterId.value)) return
+  manualModelAdapterId.value = manualModelAdapterOptions.value[0]?.value ?? ''
 }
 
 function clearModelJsonSyncTimer() {
@@ -993,382 +886,158 @@ function adapterFailure(adapter: AdapterModels): string {
   return String(adapter.failure?.user?.fallback || adapter.failure?.rendered || adapter.failure?.message || '').trim()
 }
 
-function normalizeDraftShape(value: ProviderConfigDraft): ProviderConfigDraft {
-  const next = clone(value)
-  next.auth = record(next.auth)
-  next.credential_drafts = record(next.credential_drafts)
+const canListDraftModels = computed(
+  () =>
+    Boolean(draft.value?.provider_id.trim()) &&
+    selectedAdapterIds.value.size > 0 &&
+    selectedAdaptersAreSupported() &&
+    Boolean(authMethod.value && (!authMethod.value.requires_credential || draft.value?.auth.credential_id)),
+)
 
-  const openai = (next.credential_drafts.openai_chatgpt = record(next.credential_drafts.openai_chatgpt))
-  next.credential_drafts.github_copilot = record(next.credential_drafts.github_copilot)
-  const gitlab = (next.credential_drafts.gitlab = record(next.credential_drafts.gitlab))
+const modelListingDescription = computed(() => {
+  if (canListDraftModels.value) return st('Fetch current models from the provider using the draft credentials.')
+  return st('Configure the provider and select an adapter to list models.')
+})
 
-  const openaiRedirect = String(openai.redirect_uri || '').trim()
-  if (!openaiRedirect) openai.redirect_uri = defaultRedirectUri
-  if (!String(gitlab.redirect_uri || '').trim()) gitlab.redirect_uri = defaultRedirectUri
-
-  const mode = authKindMode(next.auth_kind)
-  const subtype = authKindSubtype(next.auth_kind)
-  next.auth.credential_issuer = mode === 'credential' ? subtype : ''
-
-  const clearAuthFields = (...keys: string[]) => {
-    for (const key of keys) next.auth[key] = ''
-  }
-
-  if (mode === 'unset' || mode === 'none') {
-    next.auth.secret_source_kind = 'Unset'
-    next.auth.secret_source_value = ''
-    clearAuthFields(
-      'base_url',
-      'region',
-      'profile',
-      'access_key_id',
-      'secret_access_key',
-      'session_token',
-      'service_key_env',
-    )
-  } else if (mode === 'api' && subtype === 'bedrock_sigv4') {
-    next.auth.secret_source_kind = 'Unset'
-    next.auth.secret_source_value = ''
-    clearAuthFields('service_key_env')
-  } else if (mode === 'api') {
-    clearAuthFields('region', 'profile', 'access_key_id', 'secret_access_key', 'session_token', 'service_key_env')
-    if (subtype === 'cline_api') clearAuthFields('base_url')
-    if (subtype === 'gitlab_api' && !String(next.auth.instance_url || '').trim())
-      next.auth.instance_url = 'https://gitlab.com'
-  } else if (mode === 'credential') {
-    next.auth.secret_source_kind = 'Unset'
-    next.auth.secret_source_value = ''
-    clearAuthFields('region', 'profile', 'access_key_id', 'secret_access_key', 'session_token')
-    if (!['google_adc', 'sap_ai_core'].includes(subtype)) clearAuthFields('base_url')
-    if (subtype === 'gitlab' && !String(next.auth.instance_url || '').trim())
-      next.auth.instance_url = 'https://gitlab.com'
-    if (subtype === 'sap_ai_core') {
-      if (!String(next.auth.service_key_env || '').trim()) next.auth.service_key_env = 'AICORE_SERVICE_KEY'
-    } else {
-      clearAuthFields('service_key_env')
-    }
-  }
-
-  delete next.default_adapter
-  delete next.default_model
-  return next
-}
-
-function fieldValueFrom(source: unknown, path: string): string {
-  const parts = path.split('.')
-  let current: any = source
-  for (const part of parts) current = current?.[part]
-  if (current === undefined || current === null) return ''
-  if (path === 'auth.secret_source_kind' && current === 'Unset') return ''
-  return String(current)
-}
-
-function fieldValue(path: string): string {
-  return fieldValueFrom(draft.value, path)
-}
-
-function cloneDraftPath(value: ProviderConfigDraft, parts: string[]): ProviderConfigDraft {
-  const next = { ...value } as ProviderConfigDraft
-  let source: any = value
-  let target: LooseRecord = next
-  for (const part of parts.slice(0, -1)) {
-    const sourceChild = source?.[part]
-    const targetChild =
-      sourceChild && typeof sourceChild === 'object' && !Array.isArray(sourceChild) ? { ...sourceChild } : {}
-    target[part] = targetChild
-    source = sourceChild
-    target = targetChild
-  }
-  return next
-}
-
-function setFieldValue(path: string, value: string | number) {
+function updateDraft(patch: Partial<ProviderConfigDraft>) {
   if (!draft.value) return
-  const previousValue = fieldValue(path)
-  const parts = path.split('.')
-  const next = cloneDraftPath(draft.value, parts)
-  let target: LooseRecord = next
-  for (const part of parts.slice(0, -1)) {
-    if (!target[part] || typeof target[part] !== 'object') target[part] = {}
-    target = target[part] as LooseRecord
-  }
-  if (path === 'auth.secret_source_kind') {
-    const normalized = String(value).trim().toLowerCase()
-    target[parts[parts.length - 1]] = normalized === 'inline' ? 'Inline' : normalized === 'env' ? 'Env' : 'Unset'
-  } else {
-    target[parts[parts.length - 1]] = typeof value === 'number' ? value : String(value)
-  }
-  if (authRequestInFlight.value || authPolling.value) resetAuthUiState()
-  if (path === 'credential_drafts.openai_chatgpt.login_kind' && previousValue !== String(value)) {
-    const openai = record(next.credential_drafts.openai_chatgpt)
-    openai.callback_url = ''
-    openai.browser = null
-    openai.device = null
-    next.credential_drafts.openai_chatgpt = openai
-    resetAuthUiState()
-  }
-  // The draft is normalized when it is loaded and when its auth mode/subtype
-  // changes. Re-normalizing and deep-comparing the complete provider draft on
-  // every character makes ordinary text editing scale with the size of the
-  // credentials object. Only a login-method change needs the full cleanup.
-  const normalized = path === 'credential_drafts.openai_chatgpt.login_kind' ? normalizeDraftShape(next) : next
-  const changed = previousValue !== fieldValueFrom(normalized, path)
-  if (!changed) return
-  draft.value = normalized
+  draft.value = { ...draft.value, ...patch }
+  adapterValidation.value = null
+  error.value = ''
   markEditorDirty()
   invalidateModelListing()
 }
 
-function authDetailFields(): DraftField[] {
-  const mode = authMode.value
-  const subtype = authSubtype.value
-  const secretSourceKind = fieldValue('auth.secret_source_kind').trim().toLowerCase()
-  const apiSecretField: DraftField =
-    secretSourceKind === 'env'
-      ? {
-          path: 'auth.secret_source_value',
-          label: st('API key environment variable'),
-          type: 'select',
-          options: apiKeyEnvironmentOptions,
-          includeEmpty: true,
-          emptyLabel: st('No environment variable'),
-          allowCustom: true,
-        }
-      : { path: 'auth.secret_source_value', label: st('API key value'), secret: true }
-  if (mode === 'api') {
-    if (subtype === 'custom')
-      return [
-        { path: 'auth.base_url', label: st('Base URL'), placeholder: 'https://api.example.com/v1' },
-        {
-          path: 'auth.secret_source_kind',
-          label: st('API key source'),
-          type: 'select',
-          options: secretSourceOptions.value,
-          includeEmpty: true,
-          emptyLabel: st('No API key source'),
-        },
-        apiSecretField,
-      ]
-    if (subtype === 'cline_api')
-      return [
-        {
-          path: 'auth.secret_source_kind',
-          label: st('API key source'),
-          type: 'select',
-          options: secretSourceOptions.value,
-          includeEmpty: true,
-          emptyLabel: st('No API key source'),
-        },
-        apiSecretField,
-      ]
-    if (subtype === 'gitlab_api')
-      return [
-        {
-          path: 'auth.instance_url',
-          label: st('Instance URL'),
-          type: 'select',
-          options: gitlabInstanceOptions,
-          includeEmpty: true,
-          emptyLabel: st('No GitLab instance'),
-          allowCustom: true,
-        },
-        {
-          path: 'auth.secret_source_kind',
-          label: st('API key source'),
-          type: 'select',
-          options: secretSourceOptions.value,
-          includeEmpty: true,
-          emptyLabel: st('No API key source'),
-        },
-        apiSecretField,
-      ]
-    if (subtype === 'bedrock_sigv4')
-      return [
-        { path: 'auth.base_url', label: st('Base URL') },
-        {
-          path: 'auth.region',
-          label: st('Region'),
-          type: 'select',
-          options: awsRegionOptions,
-          includeEmpty: true,
-          emptyLabel: st('No AWS region'),
-          allowCustom: true,
-        },
-        {
-          path: 'auth.profile',
-          label: st('AWS profile'),
-          type: 'select',
-          options: awsProfileOptions.value,
-          includeEmpty: true,
-          emptyLabel: st('No AWS profile'),
-          allowCustom: true,
-        },
-        { path: 'auth.access_key_id', label: st('Access key ID'), secret: true },
-        { path: 'auth.secret_access_key', label: st('Secret access key'), secret: true },
-        { path: 'auth.session_token', label: st('Session token'), secret: true },
-      ]
-  }
-  if (mode !== 'credential') return []
-  const base =
-    subtype === 'openai_chatgpt'
-      ? 'credential_drafts.openai_chatgpt'
-      : subtype === 'github_copilot'
-        ? 'credential_drafts.github_copilot'
-        : 'credential_drafts.gitlab'
-  if (subtype === 'openai_chatgpt') {
-    const fields: DraftField[] = [
-      { path: `${base}.login_kind`, label: st('Auth login method'), type: 'select', options: loginKindOptions.value },
-    ]
-    const loginKind = fieldValue(`${base}.login_kind`).trim().toLowerCase()
-    if (loginKind === 'browser') {
-      fields.push(
-        {
-          path: `${base}.redirect_uri`,
-          label: st('Redirect URI'),
-          type: 'select',
-          options: redirectUriOptions.value,
-          includeEmpty: true,
-          emptyLabel: st('No redirect URI'),
-          allowCustom: true,
-        },
-        { path: `${base}.callback_url`, label: st('Callback URL') },
-      )
-    }
-    fields.push(
-      { path: `${base}.tokens.refresh_token`, label: st('Refresh token'), secret: true },
-      { path: `${base}.tokens.access_token`, label: st('Access token'), secret: true },
-      { path: `${base}.tokens.expires_at_ms`, label: st('Expires at (ms)') },
-      { path: `${base}.account_id`, label: st('Account ID') },
-    )
-    return fields
-  }
-  if (subtype === 'github_copilot')
-    return [
-      { path: '__auth_login_method', value: 'Device', label: st('Auth login method'), readOnly: true },
-      { path: `${base}.enterprise_domain`, label: st('Enterprise domain') },
-      { path: `${base}.tokens.refresh_token`, label: st('Refresh token'), secret: true },
-      { path: `${base}.tokens.access_token`, label: st('Access token'), secret: true },
-      { path: `${base}.tokens.expires_at_ms`, label: st('Expires at (ms)') },
-    ]
-  if (subtype === 'gitlab')
-    return [
-      { path: '__auth_login_method', value: 'Browser', label: st('Auth login method'), readOnly: true },
-      {
-        path: 'auth.instance_url',
-        label: st('Instance URL'),
-        type: 'select',
-        options: gitlabInstanceOptions,
-        includeEmpty: true,
-        emptyLabel: st('No GitLab instance'),
-        allowCustom: true,
-      },
-      {
-        path: `${base}.redirect_uri`,
-        label: st('Redirect URI'),
-        type: 'select',
-        options: redirectUriOptions.value,
-        includeEmpty: true,
-        emptyLabel: st('No redirect URI'),
-        allowCustom: true,
-      },
-      { path: `${base}.callback_url`, label: st('Callback URL') },
-      { path: `${base}.tokens.refresh_token`, label: st('Refresh token'), secret: true },
-      { path: `${base}.tokens.access_token`, label: st('Access token'), secret: true },
-      { path: `${base}.tokens.expires_at_ms`, label: st('Expires at (ms)') },
-    ]
-  if (subtype === 'google_adc') return [{ path: 'auth.base_url', label: st('Base URL') }]
-  if (subtype === 'sap_ai_core')
-    return [
-      { path: 'auth.base_url', label: st('Base URL') },
-      {
-        path: 'auth.service_key_env',
-        label: st('Service key env'),
-        type: 'select',
-        options: [{ value: 'AICORE_SERVICE_KEY', label: 'AICORE_SERVICE_KEY' }],
-        includeEmpty: true,
-        emptyLabel: st('No service key env'),
-        allowCustom: true,
-      },
-    ]
-  return []
+function setProviderId(value: string | number) {
+  void authFlow.reset()
+  updateDraft({ provider_id: String(value) })
 }
 
-const visibleAuthFields = computed(() => authDetailFields())
-const interactiveAuthAvailable = computed(() =>
-  ['openai_chatgpt', 'github_copilot', 'gitlab'].includes(authSubtype.value),
-)
+function setBaseUrl(value: string | number) {
+  if (!draft.value) return
+  updateDraft({ endpoint: { ...draft.value.endpoint, base_url: String(value).trim() || null } })
+}
 
-const pendingDeviceAuth = computed(() => {
-  const credentials = record(draft.value?.credential_drafts)
-  const openai = record(credentials.openai_chatgpt)
-  const openaiLoginKind = String(openai.login_kind || '')
-    .trim()
-    .toLowerCase()
-  const candidates =
-    authSubtype.value === 'openai_chatgpt'
-      ? [openaiLoginKind === 'browser' ? null : openai.device]
-      : authSubtype.value === 'github_copilot'
-        ? [record(credentials.github_copilot).device]
-        : []
-  return candidates.find((value) => String(value?.device_code || '').trim()) || null
-})
+function setProtocolPath(protocol: keyof ProviderProtocolPaths, value: string | number) {
+  if (!draft.value) return
+  const { endpoint } = draft.value
+  updateDraft({ endpoint: { ...endpoint, protocol_paths: { ...endpoint.protocol_paths, [protocol]: String(value) } } })
+}
 
-const pendingBrowserAuth = computed(() => {
-  const credentials = record(draft.value?.credential_drafts)
-  const openai = record(credentials.openai_chatgpt)
-  const openaiLoginKind = String(openai.login_kind || '')
-    .trim()
-    .toLowerCase()
-  const candidates =
-    authSubtype.value === 'openai_chatgpt'
-      ? [openaiLoginKind === 'browser' ? openai.browser : null]
-      : authSubtype.value === 'gitlab'
-        ? [record(credentials.gitlab).browser]
-        : []
-  return candidates.find((value) => String(value?.state || '').trim()) || null
-})
+function setNetworkTimeout(key: keyof ProviderConfigDraft['network'], value: string | number) {
+  if (!draft.value || value === '') return
+  const seconds = Number(value)
+  if (Number.isSafeInteger(seconds) && seconds >= 0) {
+    updateDraft({ network: { ...draft.value.network, [key]: seconds } })
+  }
+}
 
-const canListDraftModels = computed(() => {
-  if (!draft.value || selectedAdapterIds.value.size === 0) return false
-  if (supportedAdapterIds.value.size === 0) return false
-  return selectedAdaptersAreSupported()
-})
+function setAuthConfig(value: unknown) {
+  if (!draft.value) return
+  void authFlow.reset()
+  updateDraft({ auth: { ...draft.value.auth, config: publicAuthConfig(value, configSchema.value) } })
+}
 
-const canListSavedModels = computed(() => {
-  if (!draft.value?.source_provider_id || selectedAdapterIds.value.size === 0) return false
-  return supportedAdapterIds.value.size > 0 && selectedAdaptersAreSupported()
-})
+function credentialLabel(summary: CredentialSummary) {
+  return summary.account_label || summary.account_id || summary.kind_label
+}
 
-const modelListingKind = computed(() => {
-  if (canListDraftModels.value) return 'live'
-  if (canListSavedModels.value) return 'saved'
-  return 'unavailable'
-})
+function rememberCredential(credential: ProviderAuthCredentialResource) {
+  credentials.value = [
+    ...credentials.value.filter((item) => item.credential_id !== credential.credential_id),
+    credential,
+  ]
+}
 
-const modelListingDescription = computed(() => {
-  if (modelListingKind.value === 'live')
-    return st('Fetch current models from the provider using the draft credentials.')
-  if (modelListingKind.value === 'saved')
-    return st('List models using the saved provider configuration; this may contact the provider.')
-  return st('Choose an authentication mode and adapter before listing models.')
-})
+function attachCredential(id: string | null, summary: CredentialSummary | null) {
+  if (draft.value) updateDraft({ auth: { ...draft.value.auth, credential_id: id, credential_summary: summary } })
+}
+
+async function runCredentialAction(action: (generation: number) => Promise<void>) {
+  if (!draft.value || mutationBusy.value || authFlowActive.value || authFlowBusy.value) return
+  const generation = draftRequestGeneration
+  mutationBusy.value = true
+  credentialActionError.value = ''
+  try {
+    await action(generation)
+  } catch (reason) {
+    if (generation === draftRequestGeneration) {
+      credentialActionError.value = reason instanceof Error ? reason.message : String(reason)
+    }
+  } finally {
+    mutationBusy.value = false
+  }
+}
+
+function chooseCredential(id: string) {
+  return runCredentialAction(async (generation) => {
+    const credential = await apiJson<ProviderAuthCredentialResource>(providerCredentialPath(id))
+    if (generation !== draftRequestGeneration) return
+    if (credential.method_id !== draft.value?.auth.method || credential.state.state !== 'active') {
+      throw new Error(st('The selected credential is unavailable.'))
+    }
+    rememberCredential(credential)
+    attachCredential(credential.credential_id, credential.summary)
+  })
+}
+
+function refreshCredential() {
+  const id = draft.value?.auth.credential_id
+  if (!id || !authMethod.value?.supports_refresh) return
+  return runCredentialAction(async (generation) => {
+    const credential = await mutateModelConfiguration<ProviderAuthCredentialResource>(
+      `${providerCredentialPath(id)}/refresh`,
+      {
+        method: 'POST',
+      },
+    )
+    if (generation !== draftRequestGeneration || draft.value?.auth.credential_id !== id) return
+    rememberCredential(credential)
+    draft.value.auth.credential_summary = credential.summary
+    invalidateModelListing()
+    await loadProviders()
+  })
+}
+
+function disconnectCredential() {
+  const id = draft.value?.auth.credential_id
+  if (!id) return
+  return runCredentialAction(async (generation) => {
+    const confirmed = await confirmAction({
+      title: st('Disconnect credential?'),
+      description: st('This removes the credential from every provider that uses it.'),
+      confirmText: st('Disconnect'),
+    })
+    if (!confirmed || generation !== draftRequestGeneration) return
+    await mutateModelConfigurationNoContent(providerCredentialPath(id), { method: 'DELETE' })
+    if (generation !== draftRequestGeneration || draft.value?.auth.credential_id !== id) return
+    credentials.value = credentials.value.filter((item) => item.credential_id !== id)
+    attachCredential(null, null)
+    await loadProviders()
+  })
+}
 
 async function loadProviders() {
-  const response = await apiJson<ProviderSummary[]>('/api/v1/providers')
-  providers.value = Array.isArray(response) ? response : []
+  providers.value = await apiJson<ProviderSummary[]>('/api/v1/providers')
 }
 
-async function loadAwsProfiles() {
+async function loadAuthMethods() {
+  authMethodsError.value = ''
   try {
-    const response = await apiJson<{ profiles?: unknown }>('/api/v1/providers/aws-profiles')
-    const profiles = Array.isArray(response?.profiles)
-      ? response.profiles.map((value) => String(value).trim()).filter(Boolean)
-      : []
-    awsProfiles.value = [...new Set(['default', ...profiles])]
-  } catch {
-    // The profile catalog is an optional convenience. Keep the TUI's default
-    // profile available when the server cannot inspect its AWS credentials.
-    awsProfiles.value = ['default']
+    authMethods.value = (await apiJson<{ methods: AuthMethodDescriptor[] }>(`${providerAuthPath}/methods`)).methods
+  } catch (reason) {
+    authMethodsError.value = reason instanceof Error ? reason.message : String(reason)
+  }
+}
+
+async function loadCredentials() {
+  credentialsError.value = ''
+  try {
+    credentials.value = (
+      await apiJson<{ credentials: ProviderAuthCredentialResource[] }>(`${providerAuthPath}/credentials`)
+    ).credentials
+  } catch (reason) {
+    credentialsError.value = reason instanceof Error ? reason.message : String(reason)
   }
 }
 
@@ -1379,11 +1048,18 @@ async function loadDraft(providerId?: string) {
   adapterValidation.value = null
   clearModelStudioState()
   modelQuery.value = ''
-  resetAuthUiState()
+  void authFlow.reset()
+  credentialActionError.value = ''
+  selectedFlowId.value = ''
+  resetStartForm()
   try {
     const query = providerId ? `?provider_id=${encodeURIComponent(providerId)}` : ''
-    const nextDraft = normalizeDraftShape(await apiJson<ProviderConfigDraft>(`/api/v1/provider-studio/draft${query}`))
+    const nextDraft = await apiJson<ProviderConfigDraft>(`/api/v1/provider-studio/draft${query}`)
     if (requestGeneration !== draftRequestGeneration) return
+    const method = authMethods.value.find((candidate) => candidate.id === nextDraft.auth.method)
+    const schema = method ? publicAuthConfigSchema(method.config_schema) : undefined
+    const defaults = !providerId && schema ? settingsFormDefaults(schema) : {}
+    nextDraft.auth.config = publicAuthConfig({ ...defaults, ...nextDraft.auth.config }, schema)
     draft.value = nextDraft
     selectedProviderId.value = providerId || ''
     const summary = providers.value.find((item) => item.provider_id === providerId)
@@ -1391,10 +1067,10 @@ async function loadDraft(providerId?: string) {
     let configuredModelsError = ''
     if (providerId) {
       try {
-        const configuredResponse = await apiJson<unknown>(
+        const configuredResponse = await apiJson<AdapterModelsResponse>(
           `/api/v1/providers/${encodeURIComponent(providerId)}/configured-models`,
         )
-        configuredAdapters = normalizeProviderAdapterModels<ProviderModel>(configuredResponse)
+        configuredAdapters = providerAdapterModels(configuredResponse)
       } catch (reason) {
         configuredModelsError = reason instanceof Error ? reason.message : String(reason)
       }
@@ -1405,15 +1081,17 @@ async function loadDraft(providerId?: string) {
         ? configuredAdapters.filter((item) => item.enabled).map((item) => item.adapter_id)
         : (summary?.adapters || []).filter((item) => item.enabled).map((item) => item.adapter_id),
     )
-    const supported = adapterIdsForAuthKind(nextDraft.auth_kind)
     // Match the TUI restore semantics: only adapters that are actually
     // enabled in the saved provider are selected. An empty configured set is
     // meaningful; silently selecting every candidate would make a later
     // Save provider create routes the user never chose.
-    selectedAdapterIds.value = new Set([...enabled].filter((adapterId) => supported.has(adapterId)))
+    selectedAdapterIds.value = enabled
     adapterModels.value = configuredAdapters
     void refreshCatalogMatches()
-    configuredAdapterIds.value = new Set(configuredAdapters.map((adapter) => adapter.adapter_id))
+    configuredAdapterIds.value = new Set([
+      ...(summary?.adapters ?? []).map((adapter) => adapter.adapter_id),
+      ...configuredAdapters.map((adapter) => adapter.adapter_id),
+    ])
     configuredModelKeys.value = new Set(
       configuredAdapters.flatMap((adapter) => adapter.models.map((model) => modelKey(adapter.adapter_id, model.id))),
     )
@@ -1426,7 +1104,6 @@ async function loadDraft(providerId?: string) {
     expandedAdapterIds.value = new Set([...selectedAdapterIds.value].slice(0, 1))
     pendingDeletedAdapterIds.value = new Set()
     pendingDeletedModelKeys.value = new Set()
-    savedEditorState.value = providerEditorStateFingerprint()
     editorDirty.value = false
     expandedProviderKey.value = providerId || NEW_PROVIDER_ROW_KEY
     if (configuredModelsError) error.value = configuredModelsError
@@ -1434,7 +1111,6 @@ async function loadDraft(providerId?: string) {
     if (requestGeneration !== draftRequestGeneration) return
     error.value = reason instanceof Error ? reason.message : String(reason)
     draft.value = null
-    savedEditorState.value = ''
     editorDirty.value = false
   } finally {
     if (requestGeneration === draftRequestGeneration) loading.value = false
@@ -1442,17 +1118,9 @@ async function loadDraft(providerId?: string) {
 }
 
 async function listDraftModels() {
-  if (listingModels.value || mutationBusy.value) return
-  if (!draft.value || selectedAdapterIds.value.size === 0) {
-    error.value = st('Select at least one adapter before listing models.')
-    return
-  }
-  if (modelListingKind.value === 'unavailable') {
+  if (listingModels.value || mutationBusy.value || authFlowActive.value || authFlowBusy.value) return
+  if (!draft.value || !canListDraftModels.value) {
     error.value = modelListingDescription.value
-    return
-  }
-  if (!selectedAdaptersAreSupported()) {
-    error.value = st('One or more selected adapters are not supported by the current authentication subtype.')
     return
   }
   const requestGeneration = ++modelListingGeneration
@@ -1463,23 +1131,13 @@ async function listDraftModels() {
   try {
     const adapterIds = [...selectedAdapterIds.value]
     const draftSnapshot = providerDraftForRequest(draft.value, true)
-    const response =
-      modelListingKind.value === 'live'
-        ? await apiJson<AdapterModelsResponse>('/api/v1/provider-studio/draft/models', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ draft: draftSnapshot, adapter_ids: adapterIds }),
-          })
-        : await apiJson<AdapterModelsResponse>(
-            `/api/v1/providers/${encodeURIComponent(draftSnapshot.source_provider_id || '')}/models`,
-            {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ adapter_ids: adapterIds }),
-            },
-          )
+    const response = await apiJson<AdapterModelsResponse>('/api/v1/provider-studio/draft/models', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ draft: draftSnapshot, adapter_ids: adapterIds }),
+    })
     if (requestGeneration !== modelListingGeneration) return
-    const refreshed = normalizeProviderAdapterModels<ProviderModel>(response)
+    const refreshed = providerAdapterModels(response)
       .filter((adapter) => !pendingDeletedAdapterIds.value.has(adapter.adapter_id))
       .map((adapter) => ({
         ...adapter,
@@ -1518,10 +1176,11 @@ async function listDraftModels() {
 }
 
 function toggleAdapter(adapterId: string) {
-  if (mutationBusy.value || listingModels.value || saving.value || !supportedAdapterIds.value.has(adapterId)) return
+  if (mutationBusy.value || listingModels.value || saving.value) return
   const next = new Set(selectedAdapterIds.value)
   if (next.has(adapterId)) next.delete(adapterId)
   else {
+    if (!supportedAdapterIds.value.has(adapterId)) return
     next.add(adapterId)
     const deleted = new Set(pendingDeletedAdapterIds.value)
     deleted.delete(adapterId)
@@ -1561,45 +1220,68 @@ function setAdapterModelSelection(adapter: AdapterModels, selected: boolean) {
   markEditorDirty()
 }
 
-function updateDraftAuth(next: ProviderConfigDraft) {
-  const supported = adapterIdsForAuthKind(next.auth_kind)
-  if (supported.size && next.adapter_user_agents) {
-    const edits = Object.entries(next.adapter_user_agents).filter(([id]) => supported.has(id))
-    if (edits.length) next.adapter_user_agents = Object.fromEntries(edits)
-    else delete next.adapter_user_agents
-  }
-  draft.value = normalizeDraftShape(next)
-  adapterValidation.value = null
-  resetAuthUiState()
-  clearModelStudioState()
+function setAuthMethod(id: string) {
+  const method = authMethods.value.find((candidate) => candidate.id === id)
+  if (!draft.value || !method || draft.value.auth.method === method.id) return
+  void authFlow.reset()
+  credentialActionError.value = ''
+  selectedFlowId.value = ''
+  const schema = publicAuthConfigSchema(method.config_schema)
+  const supported = new Set(compatibleAdapterIds(method))
+  const adapters = Object.fromEntries(
+    Object.entries(draft.value.adapters).map(([adapterId, adapter]) => {
+      if (supported.has(adapterId)) return [adapterId, adapter]
+      const { user_agent_edit: _edit, ...savedAdapter } = adapter
+      return [adapterId, savedAdapter]
+    }),
+  )
+  updateDraft({
+    auth: {
+      method: method.id,
+      config: schema ? publicAuthConfig(settingsFormDefaults(schema), schema) : {},
+      credential_id: null,
+      credential_summary: null,
+    },
+    adapters,
+  })
   selectedAdapterIds.value = new Set([...selectedAdapterIds.value].filter((id) => supported.has(id)))
-  markEditorDirty()
+  selectedModelKeys.value = new Set([...selectedModelKeys.value].filter((key) => supported.has(key.split('\u001f')[0])))
   syncManualModelAdapter()
 }
 
-function setAuthMode(value: string) {
-  if (!draft.value) return
-  const next = clone(draft.value)
-  if (value === 'unset') next.auth_kind = 'Unset'
-  else if (value === 'none') next.auth_kind = 'None'
-  else if (value === 'api') next.auth_kind = 'ApiPending'
-  else if (value === 'credential') next.auth_kind = { Credential: null }
-  updateDraftAuth(next)
+function startAuth() {
+  const method = authMethod.value
+  const flow = selectedLoginFlow.value
+  if (!draft.value || !method || !flow || mutationBusy.value || authFlowBusy.value || authFlowActive.value) return
+  const targetProviderId = draft.value.provider_id.trim()
+  const submitted = authFlow.start({
+    method_id: method.id,
+    flow_id: flow.id,
+    config: publicAuthConfig(draft.value.auth.config, configSchema.value),
+    form_values: flow.input_schema ? settingsFormValues(flow.input_schema, startFormValues.value) : {},
+    ...(targetProviderId ? { target_provider_id: targetProviderId } : {}),
+    staged: true,
+  })
+  resetStartForm()
+  return submitted
 }
 
-function setAuthSubtype(value: string) {
-  if (!draft.value) return
-  const next = clone(draft.value)
-  if (authMode.value === 'credential') next.auth_kind = { Credential: value }
-  else if (value === 'custom') next.auth_kind = 'Api'
-  else if (value === 'cline_api') next.auth_kind = 'ClineApi'
-  else if (value === 'gitlab_api') next.auth_kind = 'Gitlab'
-  else if (value === 'bedrock_sigv4') next.auth_kind = 'BedrockSigv4'
-  updateDraftAuth(next)
+function cancelAuth() {
+  resetStartForm()
+  return authFlow.reset(true)
 }
 
 async function saveDraft() {
-  if (!draft.value || saving.value || mutationBusy.value || listingModels.value || catalogApplying.value) return
+  if (
+    !draft.value ||
+    saving.value ||
+    mutationBusy.value ||
+    listingModels.value ||
+    catalogApplying.value ||
+    authFlowBusy.value ||
+    authFlowActive.value
+  )
+    return
   if (modelJsonDirty.value) {
     applyModelJson()
     if (modelJsonDirty.value) {
@@ -1610,7 +1292,7 @@ async function saveDraft() {
   const draftSnapshot = clone(draft.value)
   const submittedDraftJson = JSON.stringify(draftSnapshot)
   const submittedDraftGeneration = draftRequestGeneration
-  const adapterModelListsSnapshot = clone(adapterModels.value)
+  const adapterModelsSnapshot = clone(adapterModels.value)
   const selectedAdapterIdsSnapshot = [...selectedAdapterIds.value]
   const selectedModelKeysSnapshot = [...selectedModelKeys.value]
   const modelConfigValuesSnapshot = clone(modelConfigValues.value)
@@ -1618,7 +1300,7 @@ async function saveDraft() {
   const deletedModelKeysSnapshot = [...pendingDeletedModelKeys.value]
   const submittedEditorState = providerEditorStateFingerprint(
     draftSnapshot,
-    adapterModelListsSnapshot,
+    adapterModelsSnapshot,
     new Set(selectedAdapterIdsSnapshot),
     new Set(selectedModelKeysSnapshot),
     modelConfigValuesSnapshot,
@@ -1628,20 +1310,20 @@ async function saveDraft() {
   error.value = ''
   adapterValidation.value = null
   try {
-    const response = await mutateModelConfiguration<JsonValue>('/api/v1/provider-studio/save', {
+    const response = await mutateModelConfiguration<ProviderStudioSaveResult>('/api/v1/provider-studio/save', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         draft: providerDraftForRequest(draftSnapshot, true),
-        adapter_model_lists: adapterModelListsSnapshot,
+        adapter_models: adapterModelsSnapshot,
         selected_adapter_ids: selectedAdapterIdsSnapshot,
         selected_model_keys: selectedModelKeysSnapshot,
         model_config_values: modelConfigValuesSnapshot,
-      }),
+      } satisfies ProviderStudioSaveDraftRequest<ProviderModel>),
     })
-    const responseRecord = record(response)
-    const savedResult = record(responseRecord.ProviderDraftSaved ?? responseRecord.provider_draft_saved)
-    const savedId = String(savedResult.provider_id || draftSnapshot.provider_id || '').trim()
+    if (response.kind !== 'provider_draft_saved')
+      throw new Error(st('The server returned an unexpected provider save result.'))
+    const savedId = response.provider_id
     const persistedDraftSnapshot = {
       ...providerDraftForRequest(draftSnapshot),
       provider_id: savedId,
@@ -1664,7 +1346,7 @@ async function saveDraft() {
       })
     }
     toasts.push('success', st('Provider configuration saved'))
-    await loadProviders()
+    await Promise.all([loadProviders(), loadCredentials()])
     // Keep edits made while the request was in flight in the editor. A late
     // save response must not replace a newer local draft with the old server
     // snapshot.
@@ -1676,7 +1358,7 @@ async function saveDraft() {
     ) {
       return
     }
-    await loadDraft(savedId || selectedProviderId.value || undefined)
+    await loadDraft(savedId)
   } catch (reason) {
     if (showDraftValidation(reason)) return
     error.value = reason instanceof Error ? reason.message : String(reason)
@@ -1703,10 +1385,10 @@ async function deleteProvider() {
   )
   mutationBusy.value = true
   try {
-    await mutateModelConfiguration('/api/v1/provider-studio/delete-provider', {
+    await mutateModelConfiguration<ProviderStudioSaveResult>('/api/v1/provider-studio/delete-provider', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ provider_id: providerId }),
+      body: JSON.stringify({ provider_id: providerId, delete_credential: false }),
     })
     if (submittedDraftGeneration !== draftRequestGeneration) return
     toasts.push('success', st('Provider deleted'))
@@ -1722,10 +1404,10 @@ async function deleteProvider() {
       const nextProviderId = providers.value[0]?.provider_id
       if (nextProviderId) await loadDraft(nextProviderId)
       else {
+        void authFlow.reset()
         draft.value = null
         adapterValidation.value = null
         expandedProviderKey.value = ''
-        savedEditorState.value = ''
         editorDirty.value = false
       }
     }
@@ -1736,98 +1418,17 @@ async function deleteProvider() {
   }
 }
 
-function clearAuthPollTimer() {
-  if (authPollTimer !== null) {
-    clearTimeout(authPollTimer)
-    authPollTimer = null
-  }
-}
-
-function scheduleDeviceAuthPoll() {
-  clearAuthPollTimer()
-  if (!pendingDeviceAuth.value || authPolling.value || !visible.value) return
-  const intervalSeconds = Math.max(1, Number(pendingDeviceAuth.value.interval_seconds) || 2)
-  authPollTimer = setTimeout(
-    () => {
-      authPollTimer = null
-      void startAuth('continue', true)
-    },
-    Math.max(intervalSeconds * 1000, authPollAllowedAt - Date.now()),
-  )
-}
-
-async function startAuth(action: 'start' | 'continue', silent = false) {
-  if (silent && !visible.value) return
-  if (!draft.value || authRequestInFlight.value) return
-  const requestGeneration = ++authRequestGeneration
-  const draftSnapshot = providerDraftForRequest(draft.value)
-  const controller = new AbortController()
-  authController = controller
-  authRequestInFlight.value = true
-  if (silent) authPolling.value = true
-  if (action === 'start') {
-    clearAuthPollTimer()
-    authMessage.value = ''
-    authPollFailures = 0
-    authPollAllowedAt = 0
-  }
-  try {
-    const response = await apiJson<{
-      draft?: ProviderConfigDraft
-      message?: JsonValue
-      clipboard_text?: string | null
-    }>(`/api/v1/provider-studio/auth/${action}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ draft: draftSnapshot }),
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]),
-    })
-    if (requestGeneration !== authRequestGeneration) return
-    authPollFailures = 0
-    authPollAllowedAt = 0
-    if (response?.draft && draft.value) {
-      draft.value = normalizeDraftShape({
-        ...response.draft,
-        configured_adapter_user_agents:
-          response.draft.configured_adapter_user_agents ?? draft.value.configured_adapter_user_agents,
-        adapter_user_agents: draft.value.adapter_user_agents,
-      })
-      markEditorDirty()
-    }
-    authMessage.value = response?.message ? authMessageText(response.message) : ''
-    if (response?.clipboard_text && navigator.clipboard) {
-      try {
-        await navigator.clipboard.writeText(response.clipboard_text)
-      } catch {
-        // Clipboard permission is optional; a successful auth action must not
-        // be reported as failed just because the browser refused the copy.
-      }
-    }
-    scheduleDeviceAuthPoll()
-  } catch (reason) {
-    if (requestGeneration !== authRequestGeneration) return
-    if (controller.signal.aborted) return
-    authPollFailures = Math.min(authPollFailures + 1, 6)
-    authPollAllowedAt = Date.now() + Math.min(60_000, 5000 * 2 ** (authPollFailures - 1))
-    const message = reason instanceof Error ? reason.message : String(reason)
-    if (!silent) error.value = message
-    else authMessage.value = message
-    if (pendingDeviceAuth.value) scheduleDeviceAuthPoll()
-  } finally {
-    if (requestGeneration === authRequestGeneration) {
-      authRequestInFlight.value = false
-      authController = undefined
-      if (silent) authPolling.value = false
-      if (pendingDeviceAuth.value) scheduleDeviceAuthPoll()
-    }
-  }
-}
-
 function addManualModel() {
   if (mutationBusy.value || listingModels.value || saving.value) return
   const adapterId = String(manualModelAdapterId.value || '').trim()
   const modelId = newModelId.value.trim()
-  if (!draft.value || !adapterId || !modelId || !selectedAdapterIds.value.has(adapterId)) {
+  if (
+    !draft.value ||
+    !adapterId ||
+    !modelId ||
+    !selectedAdapterIds.value.has(adapterId) ||
+    !supportedAdapterIds.value.has(adapterId)
+  ) {
     error.value = st('Select an adapter before adding a model.')
     return
   }
@@ -1889,14 +1490,15 @@ async function openModelEditor(adapterId: string, model: ProviderModel) {
     return
   }
   try {
-    const response = await apiJson<{
-      value?: JsonValue
-      catalog_defaults?: JsonValue | null
-      catalog_model_id?: string | null
-    }>('/api/v1/provider-studio/draft/model', {
+    const response = await apiJson<ProviderStudioModelDraftResponse>('/api/v1/provider-studio/draft/model', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ draft: draft.value, adapter_id: adapterId, model_id: model.id, provider_model: model }),
+      body: JSON.stringify({
+        draft: providerDraftForRequest(draft.value, true),
+        adapter_id: adapterId,
+        model_id: model.id,
+        provider_model: model,
+      }),
     })
     if (requestGeneration !== modelEditorGeneration) return
     const loadedDefaults =
@@ -1958,7 +1560,7 @@ async function applyCatalogTemplate(catalog: CatalogPickerModel) {
   modelError.value = ''
   try {
     const providerId = String(draft.value?.source_provider_id || draft.value?.provider_id || '').trim() || undefined
-    const response = await apiJson<{ value?: JsonValue; catalog_defaults?: JsonValue | null }>(
+    const response = await apiJson<ProviderStudioModelDraftResponse>(
       '/api/v1/provider-studio/draft/model/catalog-template',
       {
         method: 'POST',
@@ -1968,6 +1570,7 @@ async function applyCatalogTemplate(catalog: CatalogPickerModel) {
           model_value: current,
           provider_id: providerId,
           model_id: editing.modelId,
+          clear: false,
         }),
       },
     )
@@ -2024,7 +1627,7 @@ async function clearCatalogTemplate() {
   modelError.value = ''
   try {
     const providerId = String(draft.value?.source_provider_id || draft.value?.provider_id || '').trim() || undefined
-    const response = await apiJson<{ value?: JsonValue; catalog_defaults?: JsonValue | null }>(
+    const response = await apiJson<ProviderStudioModelDraftResponse>(
       '/api/v1/provider-studio/draft/model/catalog-template',
       {
         method: 'POST',
@@ -2610,11 +2213,10 @@ async function discardProviderChanges() {
   const firstProviderId = providers.value[0]?.provider_id
   if (firstProviderId) await loadDraft(firstProviderId)
   else {
-    resetAuthUiState()
+    void authFlow.reset()
     draft.value = null
     adapterValidation.value = null
     expandedProviderKey.value = ''
-    savedEditorState.value = ''
     editorDirty.value = false
   }
 }
@@ -2622,9 +2224,9 @@ async function discardProviderChanges() {
 async function refreshActiveProvider() {
   if (mutationBusy.value || loading.value) return
   try {
-    await loadProviders()
+    await Promise.all([loadProviders(), loadAuthMethods(), loadCredentials()])
     // Refresh the inventory while keeping the complete provider draft intact.
-    if (providerDirty.value) return
+    if (providerDirty.value || authFlowActive.value || authFlowBusy.value) return
     const sourceProviderId = String(
       draft.value?.source_provider_id || selectedProviderId.value || providers.value[0]?.provider_id || '',
     ).trim()
@@ -2662,10 +2264,10 @@ async function deleteProviderRow(row: ProviderRow) {
     if (!(await confirmAction(st('Delete provider {providerId}?', { providerId: row.providerId })))) return
     mutationBusy.value = true
     try {
-      await mutateModelConfiguration('/api/v1/provider-studio/delete-provider', {
+      await mutateModelConfiguration<ProviderStudioSaveResult>('/api/v1/provider-studio/delete-provider', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ provider_id: row.providerId }),
+        body: JSON.stringify({ provider_id: row.providerId, delete_credential: false }),
       })
       toasts.push('success', st('Provider deleted'))
       await loadProviders()
@@ -2685,22 +2287,11 @@ async function createProvider() {
   if (providerDirty.value && !(await confirmAction(st('Discard unsaved provider changes and create a new provider?'))))
     return
   await loadDraft()
-  if (draft.value) {
-    const next = clone(draft.value)
-    next.provider_id = ''
-    next.source_provider_id = null
-    draft.value = normalizeDraftShape(next)
-    selectedProviderId.value = ''
-    expandedProviderKey.value = NEW_PROVIDER_ROW_KEY
-    expandedAdapterIds.value = new Set()
-    savedEditorState.value = ''
-    editorDirty.value = true
-  }
 }
 
 onMounted(async () => {
   try {
-    await Promise.all([loadProviders(), loadAwsProfiles()])
+    await Promise.all([loadProviders(), loadAuthMethods(), loadCredentials()])
     const firstProviderId = providers.value[0]?.provider_id
     if (firstProviderId) await loadDraft(firstProviderId)
   } catch (reason) {
@@ -2709,19 +2300,11 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
-  resetAuthUiState()
   clearModelJsonSyncTimer()
   ++draftRequestGeneration
   ++modelListingGeneration
   ++modelEditorGeneration
 })
-function onAuthVisibility() {
-  if (!visible.value) {
-    clearAuthPollTimer()
-    if (authPolling.value) authController?.abort()
-  } else scheduleDeviceAuthPoll()
-}
-watch(visible, onAuthVisibility, { flush: 'sync' })
 </script>
 
 <template>
@@ -2792,6 +2375,14 @@ watch(visible, onAuthVisibility, { flush: 'sync' })
         </template>
         <template #badges>
           <span
+            v-if="row.summary?.availability?.state === 'unavailable'"
+            :title="row.summary.availability.reason"
+            class="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300"
+          >
+            <RiErrorWarningLine class="h-3 w-3" aria-hidden="true" />
+            {{ $st('Unavailable') }}
+          </span>
+          <span
             v-if="(row.isNew || row.providerId === selectedProviderId) && providerDirty"
             class="rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300"
             >{{ $st('Unsaved') }}</span
@@ -2829,6 +2420,13 @@ watch(visible, onAuthVisibility, { flush: 'sync' })
           :disabled="loading || mutationBusy"
           class="settings-stack"
         >
+          <p
+            v-if="row.summary?.availability?.state === 'unavailable'"
+            class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
+            role="status"
+          >
+            {{ row.summary.availability.reason }}
+          </p>
           <SettingsCard
             :title="$st('Provider configuration')"
             :description="$st('Set the provider identifier and connection time limits.')"
@@ -2841,170 +2439,294 @@ watch(visible, onAuthVisibility, { flush: 'sync' })
                   :model-value="draft.provider_id"
                   class="font-mono"
                   placeholder="openai"
-                  @update:model-value="setFieldValue('provider_id', $event)"
+                  @update:model-value="setProviderId"
+                />
+              </label>
+              <label class="grid min-w-0 gap-1.5">
+                <span class="text-xs text-muted-foreground">{{ $st('Base URL') }}</span>
+                <Input
+                  :model-value="(endpointBaseUrlLocked && endpointBaseUrlDefault) || draft.endpoint.base_url || ''"
+                  :placeholder="endpointBaseUrlDefault"
+                  :disabled="endpointBaseUrlLocked"
+                  type="url"
+                  class="font-mono"
+                  @update:model-value="setBaseUrl"
                 />
               </label>
               <label class="grid min-w-0 gap-1.5">
                 <span class="text-xs text-muted-foreground">{{ $st('Request timeout (seconds)') }}</span>
                 <Input
-                  :model-value="draft.request_timeout_secs"
+                  :model-value="draft.network.request_timeout_secs"
                   type="number"
-                  @update:model-value="setFieldValue('request_timeout_secs', Number($event))"
+                  min="0"
+                  @update:model-value="setNetworkTimeout('request_timeout_secs', $event)"
                 />
               </label>
               <label class="grid min-w-0 gap-1.5">
                 <span class="text-xs text-muted-foreground">{{ $st('Connect timeout (seconds)') }}</span>
                 <Input
-                  :model-value="draft.connect_timeout_secs"
+                  :model-value="draft.network.connect_timeout_secs"
                   type="number"
-                  @update:model-value="setFieldValue('connect_timeout_secs', Number($event))"
+                  min="0"
+                  @update:model-value="setNetworkTimeout('connect_timeout_secs', $event)"
                 />
               </label>
             </div>
-          </SettingsCard>
-
-          <SettingsCard
-            :title="$st('Authentication')"
-            :description="$st('Choose how this provider authenticates. Secret values stay masked in the form.')"
-            :icon="RiKey2Line"
-          >
-            <template #actions>
-              <div v-if="interactiveAuthAvailable" class="flex flex-wrap gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  :disabled="mutationBusy || authRequestInFlight || authPolling"
-                  @click="startAuth('start')"
-                  >{{ authRequestInFlight ? $st('Working…') : $st('Start auth') }}</Button
-                >
-                <Button
-                  variant="outline"
-                  size="sm"
-                  :disabled="mutationBusy || authRequestInFlight || authPolling"
-                  @click="startAuth('continue')"
-                  >{{ authPolling ? $st('Waiting…') : $st('Continue auth') }}</Button
-                >
-              </div>
-            </template>
-            <div class="settings-columns">
-              <label class="grid min-w-0 gap-1.5">
-                <span class="text-xs text-muted-foreground">{{ $st('Auth mode') }}</span>
-                <OptionPicker
-                  :model-value="authMode"
-                  :options="authModeOptions"
-                  :include-empty="false"
-                  :title="$st('Auth mode')"
-                  @update:model-value="setAuthMode"
-                />
-              </label>
-              <label v-if="authMode !== 'none' && authMode !== 'unset'" class="grid min-w-0 gap-1.5">
-                <span class="text-xs text-muted-foreground">{{ $st('Auth subtype') }}</span>
-                <OptionPicker
-                  :model-value="authSubtype"
-                  :options="authSubtypeOptions"
-                  :include-empty="false"
-                  :title="$st('Auth subtype')"
-                  @update:model-value="setAuthSubtype"
-                />
-              </label>
-            </div>
-            <div
-              v-if="authMode !== 'none' && authMode !== 'unset'"
-              class="mt-4 grid min-w-0 gap-3 border-t border-border/60 pt-4"
-            >
-              <div v-if="authMessage" class="rounded-md border border-border/60 bg-muted/20 px-3 py-2 text-xs">
-                {{ authMessage }}
-              </div>
-              <div
-                v-if="pendingDeviceAuth"
-                class="grid gap-1 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs"
-              >
-                <div class="font-medium">{{ $st('Device authorization is pending') }}</div>
-                <a
-                  v-if="pendingDeviceAuth.verification_url"
-                  class="break-all text-primary underline underline-offset-2"
-                  :href="pendingDeviceAuth.verification_url"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  {{ $st('Open verification page') }}
-                </a>
-                <div
-                  v-if="pendingDeviceAuth.verification_url"
-                  class="break-all font-mono text-[11px] text-muted-foreground"
-                >
-                  {{ pendingDeviceAuth.verification_url }}
-                </div>
-                <div v-if="pendingDeviceAuth.user_code" class="font-mono text-sm">
-                  {{ $st('Code:') }} {{ pendingDeviceAuth.user_code }}
-                </div>
-                <div class="text-muted-foreground">
-                  {{
-                    $st(
-                      'The Web client polls this device flow using the provider interval. You can also press Continue auth.',
-                    )
-                  }}
-                </div>
-              </div>
-              <div
-                v-if="pendingBrowserAuth"
-                class="grid gap-1 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs text-muted-foreground"
-              >
-                <div class="font-medium text-foreground">{{ $st('Browser authorization is pending') }}</div>
-                <a
-                  v-if="pendingBrowserAuth.display_url || pendingBrowserAuth.authorize_url"
-                  class="break-all text-primary underline underline-offset-2"
-                  :href="pendingBrowserAuth.display_url || pendingBrowserAuth.authorize_url"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  {{ $st('Open authorization page') }}
-                </a>
-                <div
-                  v-if="pendingBrowserAuth.display_url || pendingBrowserAuth.authorize_url"
-                  class="break-all font-mono text-[11px]"
-                >
-                  {{ pendingBrowserAuth.display_url || pendingBrowserAuth.authorize_url }}
-                </div>
-                <div>
-                  {{
-                    $st(
-                      'Finish the browser flow, paste the callback URL into the field above, then press Continue auth.',
-                    )
-                  }}
-                </div>
-              </div>
-              <div class="settings-control-grid">
-                <label v-for="field in visibleAuthFields" :key="field.path" class="grid min-w-0 gap-1.5">
-                  <span class="text-xs text-muted-foreground">{{ field.label }}</span>
-                  <div
-                    v-if="field.readOnly"
-                    class="flex min-h-9 min-w-0 break-all items-center rounded-md border border-input bg-muted/20 px-3 font-mono text-sm text-muted-foreground"
-                  >
-                    {{ field.value || '—' }}
-                  </div>
-                  <OptionPicker
-                    v-else-if="field.type === 'select'"
-                    :model-value="fieldValue(field.path)"
-                    :options="field.options || []"
-                    :title="field.label"
-                    :include-empty="field.includeEmpty ?? false"
-                    :empty-label="field.emptyLabel"
-                    :allow-custom="field.allowCustom ?? false"
-                    :monospace="field.path.includes('source_kind')"
-                    @update:model-value="setFieldValue(field.path, $event)"
-                  />
+            <label class="mt-3 flex w-fit items-center gap-2 text-xs text-muted-foreground">
+              <input
+                type="checkbox"
+                :checked="draft.enabled"
+                @change="updateDraft({ enabled: ($event.target as HTMLInputElement).checked })"
+              />
+              {{ $st('Enabled') }}
+            </label>
+            <details class="mt-3 rounded-lg border border-border/60 p-3">
+              <summary class="cursor-pointer text-xs font-medium">{{ $st('Protocol paths') }}</summary>
+              <div class="settings-control-grid mt-3">
+                <label v-for="protocol in protocolPaths" :key="protocol" class="grid min-w-0 gap-1.5">
+                  <span class="font-mono text-xs text-muted-foreground">{{ protocol }}</span>
                   <Input
-                    v-else
-                    :model-value="fieldValue(field.path)"
-                    :type="field.secret ? 'password' : field.type || 'text'"
-                    :placeholder="field.placeholder"
-                    :class="
-                      field.secret || field.path.includes('url') || field.path.includes('token') ? 'font-mono' : ''
-                    "
-                    @update:model-value="setFieldValue(field.path, $event)"
+                    :model-value="draft.endpoint.protocol_paths[protocol]"
+                    class="font-mono"
+                    @update:model-value="setProtocolPath(protocol, $event)"
                   />
                 </label>
+              </div>
+            </details>
+          </SettingsCard>
+
+          <SettingsCard :title="$st('Authentication')" :icon="RiKey2Line">
+            <div class="grid min-w-0 gap-4">
+              <div class="grid min-w-0 gap-1.5">
+                <span class="text-xs text-muted-foreground">{{ $st('Authentication method') }}</span>
+                <OptionPicker
+                  :model-value="draft.auth.method"
+                  :options="authMethodOptions"
+                  :include-empty="false"
+                  :title="$st('Authentication method')"
+                  :disabled="authMethodOptions.length === 0"
+                  @update:model-value="setAuthMethod"
+                />
+                <p v-if="authMethod?.description" class="text-xs text-muted-foreground">{{ authMethod.description }}</p>
+                <p v-if="authMethodsError || !authMethod" class="text-xs text-destructive" role="alert">
+                  {{ authMethodsError || $st('This authentication method is unavailable.') }}
+                </p>
+              </div>
+              <PluginContractEditor
+                v-if="hasAuthConfigFields && configSchema"
+                :key="draft.auth.method"
+                :node="configSchema.root"
+                :model-value="draft.auth.config"
+                :disabled="mutationBusy"
+                @update:model-value="setAuthConfig"
+              />
+
+              <div
+                v-if="draft.auth.credential_id || authMethod?.requires_credential || savedCredentialOptions.length"
+                class="grid min-w-0 gap-2 rounded-lg border border-border/60 p-3"
+              >
+                <div
+                  v-if="draft.auth.credential_id || authMethod?.requires_credential"
+                  class="flex flex-wrap items-start justify-between gap-2"
+                >
+                  <div class="min-w-0 space-y-1">
+                    <p class="break-words text-sm font-medium">
+                      {{
+                        credentialSummary
+                          ? credentialLabel(credentialSummary)
+                          : draft.auth.credential_id || $st('Sign-in required')
+                      }}
+                    </p>
+                    <p v-if="credentialSummary" class="break-words text-xs text-muted-foreground">
+                      {{
+                        [credentialSummary.kind_label, credentialSummary.enterprise_host, credentialSummary.detail]
+                          .filter(Boolean)
+                          .join(' · ')
+                      }}
+                    </p>
+                    <p v-if="credentialExpiry" class="text-xs text-muted-foreground">
+                      {{ $st('Expires {time}', { time: credentialExpiry }) }}
+                    </p>
+                    <p
+                      v-if="currentCredential?.state.state === 'staged' || authStep?.kind === 'completed'"
+                      class="text-xs text-muted-foreground"
+                    >
+                      {{ $st('Save the provider to use this credential.') }}
+                    </p>
+                  </div>
+                  <div v-if="draft.auth.credential_id" class="flex flex-wrap gap-2">
+                    <Button
+                      v-if="authMethod?.supports_refresh && currentCredential?.refresh_supported !== false"
+                      variant="outline"
+                      size="sm"
+                      :disabled="authFlowActive || authFlowBusy || mutationBusy"
+                      @click="refreshCredential"
+                    >
+                      {{ $st('Refresh credential') }}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      :disabled="authFlowActive || authFlowBusy || mutationBusy"
+                      @click="disconnectCredential"
+                    >
+                      {{ $st('Disconnect') }}
+                    </Button>
+                  </div>
+                </div>
+                <OptionPicker
+                  v-if="savedCredentialOptions.length"
+                  model-value=""
+                  :options="savedCredentialOptions"
+                  :include-empty="false"
+                  :placeholder="$st('Use a saved credential')"
+                  :title="$st('Use a saved credential')"
+                  :disabled="authFlowActive || authFlowBusy || mutationBusy"
+                  @update:model-value="chooseCredential"
+                />
+                <p v-if="credentialActionError || credentialsError" class="text-xs text-destructive" role="alert">
+                  {{ credentialActionError || credentialsError }}
+                </p>
+              </div>
+
+              <div
+                v-if="authFlowError || authStep?.kind === 'failed'"
+                class="rounded-md border border-destructive/30 bg-destructive/10 p-2 text-xs text-destructive"
+                role="alert"
+              >
+                {{ authFlowError || (authStep?.kind === 'failed' ? authStep.message : '') }}
+              </div>
+              <div
+                v-if="authFlowActive || authFlowBusy"
+                class="grid min-w-0 gap-3 rounded-lg border border-border/60 p-3"
+                :aria-busy="authFlowBusy"
+              >
+                <template v-if="authStep?.kind === 'prompt_form'">
+                  <div class="space-y-1">
+                    <p class="text-sm font-medium">{{ authStep.title }}</p>
+                    <p v-if="authStep.description" class="text-xs text-muted-foreground">{{ authStep.description }}</p>
+                  </div>
+                  <PluginContractEditor
+                    :key="authFlowState?.stepNumber"
+                    :node="authStep.schema.root"
+                    :model-value="authPromptValues"
+                    :disabled="authFlowBusy"
+                    @update:model-value="authPromptValues = $event"
+                  />
+                </template>
+                <div v-if="browserStep" class="grid min-w-0 gap-2">
+                  <div class="space-y-1">
+                    <p class="text-sm font-medium">{{ $st('Browser authorization is pending') }}</p>
+                    <p
+                      v-if="browserStep.instructions || browserStep.callback_mode === 'manual_paste'"
+                      class="text-xs text-muted-foreground"
+                    >
+                      {{
+                        browserStep.instructions ||
+                        $st(
+                          'Open the authorization link, finish signing in, then paste the complete callback URL here.',
+                        )
+                      }}
+                    </p>
+                  </div>
+                  <a
+                    v-if="authorizeLink"
+                    :href="authorizeLink"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="w-fit text-sm text-primary underline underline-offset-2"
+                    >{{ $st('Open authorization page') }}</a
+                  >
+                  <p v-else class="text-xs text-destructive" role="alert">
+                    {{ $st('The service returned an invalid authorization URL.') }}
+                  </p>
+                  <label
+                    v-if="browserStep.callback_mode === 'manual_paste' && authStep?.kind === 'open_browser'"
+                    class="grid min-w-0 gap-1.5"
+                  >
+                    <span class="text-xs text-muted-foreground">{{ $st('Callback URL or authorization code') }}</span>
+                    <Input
+                      :model-value="authCallbackInput"
+                      type="password"
+                      autocomplete="off"
+                      spellcheck="false"
+                      :disabled="authFlowBusy"
+                      @update:model-value="authCallbackInput = String($event)"
+                      @keydown.enter.prevent="authFlow.submitCallback"
+                    />
+                  </label>
+                </div>
+                <div v-if="deviceStep" class="grid min-w-0 gap-2">
+                  <p class="text-sm font-medium">{{ $st('Device authorization is pending') }}</p>
+                  <a
+                    v-if="verificationLink"
+                    :href="verificationLink"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="w-fit text-sm text-primary underline underline-offset-2"
+                    >{{ $st('Open verification page') }}</a
+                  >
+                  <p v-else class="text-xs text-destructive" role="alert">
+                    {{ $st('The service returned an invalid authorization URL.') }}
+                  </p>
+                  <p class="text-xs text-muted-foreground">
+                    {{ $st('Code:') }}
+                    <code class="select-all font-mono text-sm text-foreground">{{ deviceStep.user_code }}</code>
+                  </p>
+                </div>
+                <p
+                  v-if="authStep?.kind === 'pending' || (!authStep && authFlowBusy)"
+                  class="text-xs text-muted-foreground"
+                  role="status"
+                >
+                  {{ authStep?.kind === 'pending' ? authStep.message || $st('Waiting…') : $st('Working…') }}
+                </p>
+                <div class="flex flex-wrap gap-2">
+                  <Button
+                    v-if="authStep?.kind === 'prompt_form'"
+                    size="sm"
+                    :disabled="authFlowBusy"
+                    @click="authFlow.submitPrompt"
+                  >
+                    {{ $st('Continue auth') }}
+                  </Button>
+                  <Button
+                    v-if="authStep?.kind === 'open_browser' && browserStep?.callback_mode === 'manual_paste'"
+                    size="sm"
+                    :disabled="authFlowBusy || !authCallbackInput.trim()"
+                    @click="authFlow.submitCallback"
+                  >
+                    {{ $st('Complete sign-in') }}
+                  </Button>
+                  <Button variant="ghost" size="sm" @click="cancelAuth">
+                    {{ $st('Cancel sign-in') }}
+                  </Button>
+                </div>
+              </div>
+              <div v-else-if="selectedLoginFlow" class="grid min-w-0 gap-3">
+                <OptionPicker
+                  v-if="loginFlowOptions.length > 1"
+                  :model-value="selectedLoginFlow.id"
+                  :options="loginFlowOptions"
+                  :include-empty="false"
+                  :title="$st('Auth login method')"
+                  @update:model-value="selectedFlowId = $event"
+                />
+                <p v-if="selectedLoginFlow.description" class="text-xs text-muted-foreground">
+                  {{ selectedLoginFlow.description }}
+                </p>
+                <PluginContractEditor
+                  v-if="selectedLoginFlow.input_schema"
+                  :key="selectedLoginFlow.id"
+                  :node="selectedLoginFlow.input_schema.root"
+                  :model-value="startFormValues"
+                  @update:model-value="startFormValues = $event"
+                />
+                <div>
+                  <Button size="sm" variant="outline" @click="startAuth">
+                    {{ authStep?.kind === 'failed' && authStep.retryable ? $st('Retry') : selectedLoginFlow.label }}
+                  </Button>
+                </div>
               </div>
             </div>
           </SettingsCard>
@@ -3021,11 +2743,11 @@ watch(visible, onAuthVisibility, { flush: 'sync' })
               <Button
                 variant="outline"
                 size="sm"
-                :disabled="mutationBusy || listingModels || modelListingKind === 'unavailable'"
+                :disabled="mutationBusy || listingModels || !canListDraftModels || authFlowActive || authFlowBusy"
                 @click="listDraftModels"
               >
                 <RiRefreshLine class="mr-1.5 h-4 w-4" :class="listingModels ? 'animate-spin' : ''" />
-                {{ modelListingKind === 'saved' ? $st('Refresh saved models') : $st('List provider models') }}
+                {{ $st('List provider models') }}
               </Button>
             </template>
             <div class="grid min-w-0 gap-3">
@@ -3080,7 +2802,11 @@ watch(visible, onAuthVisibility, { flush: 'sync' })
                     <input
                       type="checkbox"
                       :checked="selectedAdapterIds.has(adapter.adapter_id)"
-                      :disabled="mutationBusy || listingModels || !supportedAdapterIds.has(adapter.adapter_id)"
+                      :disabled="
+                        mutationBusy ||
+                        listingModels ||
+                        (!supportedAdapterIds.has(adapter.adapter_id) && !selectedAdapterIds.has(adapter.adapter_id))
+                      "
                       @change="toggleAdapter(adapter.adapter_id)"
                     />
                     <span>{{ selectedAdapterIds.has(adapter.adapter_id) ? $st('On') : $st('Off') }}</span>
@@ -3149,7 +2875,9 @@ watch(visible, onAuthVisibility, { flush: 'sync' })
                             header: 'User-Agent',
                             setting: 'extra_headers',
                           })
-                        : $st('Leave blank to use the default User-Agent ({userAgent}).', { userAgent: defaultUserAgent })
+                        : $st('Leave blank to use the default User-Agent ({userAgent}).', {
+                            userAgent: defaultUserAgent,
+                          })
                     }}
                   </p>
                 </div>
@@ -3598,7 +3326,7 @@ watch(visible, onAuthVisibility, { flush: 'sync' })
       :dirty="providerDirty"
       :saving="saving"
       :disabled="mutationBusy || loading || listingModels || catalogApplying"
-      :save-disabled="!draft.provider_id.trim()"
+      :save-disabled="!draft.provider_id.trim() || authFlowActive || authFlowBusy"
       :error="error"
       :save-label="$st('Save provider changes')"
       sticky

@@ -7,15 +7,10 @@ impl App {
                     return;
                 };
                 match field {
-                    ProviderStudioField::StartAuthAction => {
-                        self.activate_provider_studio_start_auth(dialog);
+                    ProviderStudioField::Credentials => {
+                        self.open_provider_studio_credentials(dialog)
                     }
-                    ProviderStudioField::ContinueAuthAction => {
-                        self.activate_provider_studio_continue_auth(dialog);
-                    }
-                    ProviderStudioField::EditAuthDetailsAction => {
-                        self.open_provider_studio_detail_page(dialog);
-                    }
+                    ProviderStudioField::Settings => self.open_provider_studio_detail_page(dialog),
                     _ => self.activate_provider_studio_field_editor(dialog, field),
                 }
             }
@@ -48,139 +43,102 @@ impl App {
         field: ProviderStudioField,
         value: String,
     ) -> UiResult<()> {
+        let previous = dialog.draft.clone();
+        let input = value.trim();
         match field {
-            ProviderStudioField::ProviderId => {
-                dialog.draft.provider_id = value;
-                dialog.draft.normalize_shape();
-                self.refresh_provider_studio_adapter_state(dialog);
+            ProviderStudioField::ProviderId => dialog.draft.provider_id = input.to_owned(),
+            ProviderStudioField::Enabled => {
+                dialog.draft.enabled = input.parse().map_err(|_| {
+                    UiFailure::message(self.i18n.text("flash-provider-studio-invalid-enabled"))
+                })?;
             }
-            ProviderStudioField::StartAuthAction
-            | ProviderStudioField::ContinueAuthAction
-            | ProviderStudioField::EditAuthDetailsAction => {}
-            ProviderStudioField::AuthMode => {
-                match ProviderDraftAuthKind::parse_category(
-                    value.as_str(),
-                    dialog.draft.auth_kind.clone(),
-                ) {
-                    Ok(auth_kind) => {
-                        dialog.draft.auth_kind = auth_kind;
-                        dialog.draft.normalize_shape();
-                        self.refresh_provider_studio_adapter_state(dialog);
-                    }
-                    Err(error) => {
-                        return Err(crate::UiFailure::invalid_with_diagnostic(
-                            "The provider authentication mode is invalid.",
-                            error,
-                        ));
-                    }
+            ProviderStudioField::AuthMethod => {
+                let method = dialog
+                    .auth_methods
+                    .iter()
+                    .find(|method| method.id.as_ref() == input)
+                    .ok_or_else(|| {
+                        UiFailure::message(self.i18n.text("flash-provider-studio-method-missing"))
+                    })?;
+                if method.id != dialog.draft.auth.method {
+                    dialog.draft.auth = ProviderDraftAuth {
+                        method: method.id.clone(),
+                        config: initial_auth_config(&method.config_schema),
+                        credential_id: None,
+                        credential_summary: None,
+                    };
+                    dialog.draft.adapters.retain(|id, adapter| {
+                        if method.supports_protocol(id) {
+                            return true;
+                        }
+                        adapter.user_agent_edit = None;
+                        dialog.configured_adapter_ids.contains(id)
+                    });
+                    dialog.selected_model_keys.retain(|key| {
+                        key.split_once('\u{1f}')
+                            .is_some_and(|(id, _)| method.supports_protocol(id))
+                    });
                 }
-            }
-            ProviderStudioField::AuthSubtype => {
-                match ProviderDraftAuthKind::parse_subtype(
-                    value.as_str(),
-                    dialog.draft.auth_kind.clone(),
-                ) {
-                    Ok(auth_kind) => {
-                        dialog.draft.auth_kind = auth_kind;
-                        dialog.draft.normalize_shape();
-                        self.refresh_provider_studio_adapter_state(dialog);
-                    }
-                    Err(error) => {
-                        return Err(crate::UiFailure::invalid_with_diagnostic(
-                            "The provider authentication subtype is invalid.",
-                            error,
-                        ));
-                    }
-                }
-            }
-            ProviderStudioField::AuthLoginMethod => {
-                let Some(kind) = ProviderDraftInteractiveLoginKind::parse(value.as_str()) else {
-                    return Err(crate::UiFailure::message(ui_text::t(
-                        &self.i18n,
-                        "flash-provider-studio-invalid-auth-login-method",
-                    )));
-                };
-                dialog.draft.set_interactive_login_kind(kind);
             }
             ProviderStudioField::BaseUrl => {
-                dialog.draft.auth.base_url = value;
+                dialog.draft.endpoint.base_url = (!input.is_empty()).then(|| input.to_owned());
             }
-            ProviderStudioField::InstanceUrl => {
-                dialog.draft.auth.instance_url = value;
+            ProviderStudioField::OpenAiPath => {
+                dialog.draft.endpoint.protocol_paths.openai = input.to_owned()
             }
-            ProviderStudioField::ApiKeySource => {
-                dialog.draft.auth.secret_source_kind =
-                    ProviderDraftSecretSourceKind::parse(value.as_str())
-                        .map_err(crate::UiFailure::internal)?;
+            ProviderStudioField::AnthropicPath => {
+                dialog.draft.endpoint.protocol_paths.anthropic = input.to_owned()
             }
-            ProviderStudioField::ApiKeyValue => {
-                dialog.draft.auth.secret_source_value = value;
+            ProviderStudioField::GeminiPath => {
+                dialog.draft.endpoint.protocol_paths.gemini = input.to_owned()
             }
-            ProviderStudioField::RedirectUri => {
-                dialog.draft.set_redirect_uri(value);
+            ProviderStudioField::Dialect => {
+                dialog.draft.dialect = if input.is_empty() {
+                    None
+                } else {
+                    Some(
+                        serde_json::from_str::<AdapterDialectPatch>(input).map_err(|error| {
+                            UiFailure::invalid_with_diagnostic(
+                                self.i18n.text("flash-provider-studio-invalid-dialect"),
+                                error,
+                            )
+                        })?,
+                    )
+                };
             }
-            ProviderStudioField::CallbackUrl => {
-                dialog.draft.set_callback_url(value);
+            ProviderStudioField::AuthConfig(index) => {
+                let node = provider_studio_config_field(dialog, index)
+                    .cloned()
+                    .ok_or_else(|| {
+                        UiFailure::message(self.i18n.text("flash-provider-studio-method-missing"))
+                    })?;
+                edit_auth_setting(
+                    &self.i18n,
+                    &mut dialog.draft.auth.config,
+                    &node,
+                    &value,
+                    true,
+                )?;
             }
-            ProviderStudioField::RefreshToken => {
-                dialog.draft.set_refresh_token(value);
-            }
-            ProviderStudioField::AccessToken => {
-                dialog.draft.set_access_token(value);
-            }
-            ProviderStudioField::ExpiresAtMs => {
-                dialog.draft.set_expires_at_ms(value);
-            }
-            ProviderStudioField::AccountId => {
-                dialog.draft.set_account_id(value);
-            }
-            ProviderStudioField::EnterpriseDomain => {
-                dialog
-                    .draft
-                    .credential_drafts
-                    .github_copilot
-                    .enterprise_domain = value;
-            }
-            ProviderStudioField::Region => {
-                dialog.draft.auth.region = value;
-            }
-            ProviderStudioField::Profile => {
-                dialog.draft.auth.profile = value;
-            }
-            ProviderStudioField::AccessKeyId => {
-                dialog.draft.auth.access_key_id = value;
-            }
-            ProviderStudioField::SecretAccessKey => {
-                dialog.draft.auth.secret_access_key = value;
-            }
-            ProviderStudioField::SessionToken => {
-                dialog.draft.auth.session_token = value;
-            }
-            ProviderStudioField::ServiceKeyEnv => {
-                dialog.draft.auth.service_key_env = value;
-            }
-            ProviderStudioField::RequestTimeoutSecs => {
-                dialog.draft.request_timeout_secs = value
-                    .trim()
+            ProviderStudioField::RequestTimeoutSecs | ProviderStudioField::ConnectTimeoutSecs => {
+                let seconds = input
                     .parse::<u64>()
                     .ok()
-                    .filter(|value| *value > 0)
+                    .filter(|seconds| *seconds > 0)
                     .ok_or_else(|| {
-                        "request timeout must be a positive number of seconds".to_owned()
-                    })
-                    .map_err(crate::UiFailure::message)?;
+                        UiFailure::message(self.i18n.text("flash-provider-studio-invalid-timeout"))
+                    })?;
+                if field == ProviderStudioField::RequestTimeoutSecs {
+                    dialog.draft.network.request_timeout_secs = seconds;
+                } else {
+                    dialog.draft.network.connect_timeout_secs = seconds;
+                }
             }
-            ProviderStudioField::ConnectTimeoutSecs => {
-                dialog.draft.connect_timeout_secs = value
-                    .trim()
-                    .parse::<u64>()
-                    .ok()
-                    .filter(|value| *value > 0)
-                    .ok_or_else(|| {
-                        "connect timeout must be a positive number of seconds".to_owned()
-                    })
-                    .map_err(crate::UiFailure::message)?;
-            }
+            ProviderStudioField::Credentials | ProviderStudioField::Settings => return Ok(()),
+        }
+        if dialog.draft != previous {
+            dialog.mark_dirty();
+            self.sync_provider_studio_shape(dialog);
         }
         Ok(())
     }
@@ -202,6 +160,7 @@ impl App {
         if !dialog.selected_adapter_ids.remove(adapter_id.as_str()) {
             dialog.selected_adapter_ids.insert(adapter_id);
         }
+        dialog.mark_dirty();
         self.sync_provider_studio_shape(dialog);
     }
 
@@ -216,13 +175,13 @@ impl App {
         if !dialog.selected_model_keys.remove(key.as_str()) {
             dialog.selected_model_keys.insert(key);
         }
+        dialog.dirty = true;
     }
 }
 use crate::{
-    App, ProviderDraftAuthKind, ProviderDraftInteractiveLoginKind, ProviderDraftSecretSourceKind,
-    ProviderStudioField, ProviderStudioFocus, ProviderStudioOverlay, UiResult,
-    provider_studio_adapter_selectable, provider_studio_model_key,
-    provider_studio_selected_adapter_id, provider_studio_selected_model_target,
-    provider_studio_visible_fields, ui_text,
+    App, ProviderStudioField, ProviderStudioFocus, ProviderStudioOverlay, UiFailure, UiResult,
+    edit_auth_setting, initial_auth_config, provider_studio_adapter_selectable,
+    provider_studio_config_field, provider_studio_model_key, provider_studio_selected_adapter_id,
+    provider_studio_selected_model_target, provider_studio_visible_fields, ui_text,
 };
-use agena_provider::adapter_supports_user_agent;
+use agena_provider::{AdapterDialectPatch, adapter_supports_user_agent, draft::ProviderDraftAuth};

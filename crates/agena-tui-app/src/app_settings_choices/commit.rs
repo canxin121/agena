@@ -376,6 +376,26 @@ impl App {
                     }
                 }
             }
+            ChoiceOverlayAction::ProviderStudioCredentials
+            | ChoiceOverlayAction::ProviderStudioAuthFormField(_) => {
+                let value = choice_selection_value(&selection);
+                let Some((host, mut parent)) = self.take_provider_studio_dialog() else {
+                    self.flash_error(ui_text::t(&self.i18n, "flash-provider-studio-context-lost"));
+                    return true;
+                };
+                let result = if let ChoiceOverlayAction::ProviderStudioAuthFormField(index) =
+                    dialog.action
+                {
+                    self.commit_provider_studio_auth_form_field(&mut parent, index, &value)
+                } else {
+                    self.choose_provider_studio_credential(&mut parent, &value)
+                };
+                self.restore_provider_studio_dialog(host, parent);
+                if let Err(error) = result {
+                    self.flash_error(error);
+                }
+                true
+            }
             ChoiceOverlayAction::ProviderStudioModelField(field) => {
                 let value = choice_selection_value(&selection);
                 let Some((host, mut parent)) = self.take_provider_studio_dialog() else {

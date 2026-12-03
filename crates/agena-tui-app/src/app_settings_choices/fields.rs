@@ -110,160 +110,23 @@ impl App {
         field: ProviderStudioField,
     ) -> Option<Vec<ChoiceItem>> {
         match field {
-            ProviderStudioField::AuthMode => Some(vec![
-                choice_item(
-                    "none",
-                    ui_text::t(&self.i18n, "provider-auth-mode-none-detail"),
-                ),
-                choice_item(
-                    "api",
-                    ui_text::t(&self.i18n, "provider-auth-mode-api-detail"),
-                ),
-                choice_item(
-                    "credential",
-                    ui_text::t(&self.i18n, "provider-auth-mode-credential-detail"),
-                ),
-            ]),
-            ProviderStudioField::AuthSubtype => match dialog.draft.auth_kind {
-                ProviderDraftAuthKind::ApiPending
-                | ProviderDraftAuthKind::Api
-                | ProviderDraftAuthKind::ClineApi
-                | ProviderDraftAuthKind::Gitlab
-                | ProviderDraftAuthKind::BedrockSigv4 => Some(vec![
-                    choice_item(
-                        "custom",
-                        ui_text::t(&self.i18n, "provider-auth-subtype-custom-detail"),
-                    ),
-                    choice_item(
-                        "cline_api",
-                        ui_text::t(&self.i18n, "provider-auth-subtype-cline-api-detail"),
-                    ),
-                    choice_item(
-                        "gitlab_api",
-                        ui_text::t(&self.i18n, "provider-auth-subtype-gitlab-api-detail"),
-                    ),
-                    choice_item(
-                        "bedrock_sigv4",
-                        ui_text::t(&self.i18n, "provider-auth-subtype-bedrock-detail"),
-                    ),
-                ]),
-                ProviderDraftAuthKind::Credential(_) => Some(vec![
-                    choice_item(
-                        "openai_chatgpt",
-                        ui_text::t(&self.i18n, "provider-issuer-openai-chatgpt-detail"),
-                    ),
-                    choice_item(
-                        "github_copilot",
-                        ui_text::t(&self.i18n, "provider-issuer-github-copilot-detail"),
-                    ),
-                    choice_item(
-                        "gitlab",
-                        ui_text::t(&self.i18n, "provider-issuer-gitlab-detail"),
-                    ),
-                    choice_item(
-                        "google_adc",
-                        ui_text::t(&self.i18n, "provider-issuer-google-adc-detail"),
-                    ),
-                    choice_item(
-                        "sap_ai_core",
-                        ui_text::t(&self.i18n, "provider-issuer-sap-ai-core-detail"),
-                    ),
-                ]),
-                ProviderDraftAuthKind::Unset | ProviderDraftAuthKind::None => None,
-            },
-            ProviderStudioField::AuthLoginMethod => {
-                let items = match dialog.draft.auth_kind.credential_issuer() {
-                    Some(CredentialIssuer::OpenaiChatgpt) => vec![
-                        choice_item(
-                            "device",
-                            ui_text::t(&self.i18n, "provider-auth-login-kind-device-detail"),
-                        ),
-                        choice_item(
-                            "browser",
-                            ui_text::t(&self.i18n, "provider-auth-login-kind-browser-detail"),
-                        ),
-                    ],
-                    Some(CredentialIssuer::GithubCopilot) => vec![choice_item(
-                        "device",
-                        ui_text::t(&self.i18n, "provider-auth-login-kind-device-detail"),
-                    )],
-                    Some(CredentialIssuer::Gitlab) => vec![choice_item(
-                        "browser",
-                        ui_text::t(&self.i18n, "provider-auth-login-kind-browser-detail"),
-                    )],
-                    Some(CredentialIssuer::GoogleAdc | CredentialIssuer::SapAiCore) | None => {
-                        Vec::new()
-                    }
-                };
-                (!items.is_empty()).then_some(items)
-            }
-            ProviderStudioField::InstanceUrl => Some(vec![choice_item(
-                "https://gitlab.com",
-                ui_text::t(&self.i18n, "provider-instance-url-gitlab-detail"),
-            )]),
-            ProviderStudioField::RedirectUri => Some(vec![choice_item(
-                "http://localhost:1455/auth/callback",
-                ui_text::t(&self.i18n, "provider-redirect-local-copy-detail"),
-            )]),
-            ProviderStudioField::Region => Some(
-                AWS_REGION_CHOICES
+            ProviderStudioField::AuthMethod => Some(
+                dialog
+                    .auth_methods
                     .iter()
-                    .map(|region| {
-                        choice_item(
-                            *region,
-                            ui_text::t(&self.i18n, "provider-region-choice-detail"),
+                    .map(|method| {
+                        choice_item_with_value(
+                            auth_method_label(method),
+                            method.id.to_string(),
+                            &method.description,
                         )
                     })
                     .collect(),
             ),
-            ProviderStudioField::Profile => Some(provider_studio_profile_choice_items(
-                &self.i18n,
-                &self.application,
-            )),
-            ProviderStudioField::ApiKeySource => Some(vec![
-                choice_item(
-                    "inline",
-                    ui_text::t(&self.i18n, "provider-api-key-source-inline-detail"),
-                ),
-                choice_item(
-                    "env",
-                    ui_text::t(&self.i18n, "provider-api-key-source-env-detail"),
-                ),
-            ]),
-            ProviderStudioField::ApiKeyValue
-                if matches!(
-                    dialog.draft.auth.secret_source_kind,
-                    ProviderDraftSecretSourceKind::Env
-                ) =>
-            {
-                Some(provider_studio_api_key_env_choice_items(&self.i18n))
-            }
-            ProviderStudioField::ApiKeyValue => None,
-            ProviderStudioField::ServiceKeyEnv => Some(vec![choice_item(
-                "AICORE_SERVICE_KEY",
-                ui_text::t(&self.i18n, "provider-service-key-env-detail"),
-            )]),
+            ProviderStudioField::Enabled => Some(boolean_choice_items("")),
+            ProviderStudioField::AuthConfig(index) => provider_studio_config_field(dialog, index)
+                .and_then(|node| auth_setting_choices(&self.i18n, node)),
             _ => None,
-        }
-    }
-
-    pub(crate) fn provider_studio_field_choice_overlay_style(
-        field: ProviderStudioField,
-    ) -> agena_tui::choice::ChoicePresentationStyle {
-        match field {
-            ProviderStudioField::AuthMode
-            | ProviderStudioField::AuthSubtype
-            | ProviderStudioField::AuthLoginMethod
-            | ProviderStudioField::InstanceUrl
-            | ProviderStudioField::RedirectUri
-            | ProviderStudioField::ApiKeySource
-            | ProviderStudioField::ServiceKeyEnv => {
-                agena_tui::choice::ChoicePresentationStyle::SelectOnly
-            }
-            ProviderStudioField::Region | ProviderStudioField::Profile => {
-                agena_tui::choice::ChoicePresentationStyle::Searchable
-            }
-            _ => agena_tui::choice::ChoicePresentationStyle::Searchable,
         }
     }
 
@@ -352,9 +215,8 @@ impl App {
     }
 }
 use crate::{
-    AWS_REGION_CHOICES, App, ChoiceItem, CredentialIssuer, ProviderDraftAuthKind,
-    ProviderDraftSecretSourceKind, ProviderModelConfigField, ProviderStudioField,
-    ProviderStudioOverlay, SUPPORTED_LOCALES, SettingsFieldSpec, boolean_choice_items, choice_item,
-    choice_item_with_value, provider_studio_api_key_env_choice_items,
-    provider_studio_profile_choice_items, ui_text,
+    App, ChoiceItem, ProviderModelConfigField, ProviderStudioField, ProviderStudioOverlay,
+    SUPPORTED_LOCALES, SettingsFieldSpec, auth_method_label, auth_setting_choices,
+    boolean_choice_items, choice_item, choice_item_with_value, provider_studio_config_field,
+    ui_text,
 };

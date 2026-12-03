@@ -49,7 +49,6 @@ use agena_domain::{
 };
 use agena_domain::{UserInputQuestion, UserInputReply, UserInputRequest};
 use agena_plugin_sdk::AttachmentKind;
-use agena_provider::CredentialIssuer;
 use agena_tui::permission_prompt::{
     PermissionPromptDecision, PermissionPromptEffect, PermissionPromptPage,
     PermissionPromptPresentation,
@@ -74,10 +73,7 @@ use tokio::{process::Command, time::interval};
 
 pub use crate::app_backend::{BackendMode, TuiBackend};
 use crate::app_backend::{InspectorRow, LiveEvent, SessionPermissionStudioState, SessionRefresh};
-use agena_provider::draft::{
-    ProviderConfigDraft, ProviderDraftAdapterRule, ProviderDraftAuthKind,
-    ProviderDraftInteractiveLoginKind, ProviderDraftSecretSourceKind,
-};
+use agena_provider::draft::ProviderConfigDraft;
 
 mod commands;
 

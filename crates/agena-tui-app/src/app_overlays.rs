@@ -541,8 +541,9 @@ impl App {
     ) {
         let prompt_key = if dialog
             .draft
-            .configured_adapter_user_agents
+            .adapters
             .get(&adapter_id)
+            .and_then(|adapter| adapter.configured_user_agent.as_ref())
             .is_some_and(|configured| configured.has_extra_user_agent_header)
         {
             "provider-user-agent-extra-header-prompt"
@@ -590,8 +591,7 @@ impl App {
                 }
                 EditorDialogKeyResult::Submit(action, input) => match action {
                     ProviderStudioEditorAction::Field(field) => {
-                        let value = input.trim().to_string();
-                        if let Err(error) = self.commit_provider_studio_field(dialog, field, value)
+                        if let Err(error) = self.commit_provider_studio_field(dialog, field, input)
                         {
                             self.flash_error(error);
                             return false;
@@ -602,40 +602,52 @@ impl App {
                     ProviderStudioEditorAction::AdapterUserAgent { adapter_id } => {
                         let input = input.replace(USER_AGENT_TAB, "\t");
                         let user_agent = input.trim();
-                        let draft = &mut dialog.draft;
-                        let configured = draft
-                            .configured_adapter_user_agents
-                            .get(&adapter_id)
+                        let adapter = dialog.draft.adapters.get(&adapter_id);
+                        let configured = adapter
+                            .and_then(|adapter| adapter.configured_user_agent.as_ref())
                             .and_then(|configured| configured.user_agent.as_deref())
                             .unwrap_or_default();
-                        let changed = if user_agent == configured {
-                            draft.adapter_user_agents.remove(&adapter_id).is_some()
+                        let edit = if user_agent == configured {
+                            None
+                        } else if user_agent.is_empty() {
+                            Some(ProviderDraftUserAgentEdit::Default)
+                        } else if agena_provider::is_valid_user_agent(user_agent) {
+                            Some(ProviderDraftUserAgentEdit::Custom {
+                                user_agent: user_agent.to_owned(),
+                            })
                         } else {
-                            let edit = if user_agent.is_empty() {
-                                ProviderDraftUserAgentEdit::Default
-                            } else {
-                                ProviderDraftUserAgentEdit::Custom {
-                                    user_agent: user_agent.to_owned(),
-                                }
-                            };
-                            if let Err(error) =
-                                draft.validate_adapter_user_agent_edit(&adapter_id, &edit)
-                            {
-                                self.flash_error(provider_studio_save_validation_message(
-                                    &self.i18n,
-                                    &error.problem(),
-                                ));
-                                return false;
-                            }
-                            let changed = draft.adapter_user_agents.get(&adapter_id) != Some(&edit);
-                            draft.adapter_user_agents.insert(adapter_id, edit);
-                            changed
+                            self.flash_error(self.i18n.text_args(
+                                "flash-provider-save-error-invalid-user-agent",
+                                &agena_tui::fl_args!("adapter" => adapter_id.as_str()),
+                            ));
+                            return false;
                         };
-                        if changed {
-                            dialog.pending_adapter_models_key = None;
-                            dialog.listing_adapter_models = false;
+                        if adapter.and_then(|adapter| adapter.user_agent_edit.as_ref())
+                            != edit.as_ref()
+                        {
+                            dialog
+                                .draft
+                                .adapters
+                                .entry(adapter_id)
+                                .or_default()
+                                .user_agent_edit = edit;
+                            dialog.mark_dirty();
                         }
                         dialog.editor = None;
+                        return false;
+                    }
+                    ProviderStudioEditorAction::AuthFormField(index) => {
+                        match self.commit_provider_studio_auth_form_field(dialog, index, &input) {
+                            Ok(()) => dialog.editor = None,
+                            Err(error) => self.flash_error(error),
+                        }
+                        return false;
+                    }
+                    ProviderStudioEditorAction::AuthCallback => {
+                        match self.submit_provider_studio_auth_callback(dialog, &input) {
+                            Ok(()) => dialog.editor = None,
+                            Err(error) => self.flash_error(error),
+                        }
                         return false;
                     }
                     ProviderStudioEditorAction::NewModel { adapter_id } => {
@@ -659,6 +671,15 @@ impl App {
                     }
                 },
             }
+        }
+
+        if dialog.auth_flow.is_some() {
+            self.handle_provider_studio_auth_flow_key(key, dialog);
+            return false;
+        }
+
+        if dialog.credential_request.is_some() {
+            return false;
         }
 
         if dialog.model_page.is_some() {
@@ -814,7 +835,7 @@ impl App {
     }
 }
 
-use crate::app_provider_text::{USER_AGENT_TAB, provider_studio_save_validation_message};
+use crate::app_provider_text::USER_AGENT_TAB;
 use crate::provider_studio::provider_selection::provider_studio_custom_user_agent;
 use crate::{
     App, ChoiceOverlay, CommandPaletteCommand, CommandPaletteOverlay, Editor,

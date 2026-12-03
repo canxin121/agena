@@ -1,9 +1,11 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    time::Instant,
 };
 
+use agena_api::management::provider::{
+    AuthMethodDescriptor, CredentialId, ProviderAuthCredentialResource, ProviderAvailabilityStatus,
+};
 use agena_api::resource::ProviderAdapterModelsResource;
 use agena_domain::{ModelRef, PermissionConfig, UserInputRequest};
 use agena_domain::{PermissionMode, PermissionReplyKind, PermissionRequest, PermissionScope};
@@ -343,6 +345,8 @@ pub(crate) enum ChoiceOverlayAction {
         verbosity: Option<String>,
     },
     ProviderStudioField(ProviderStudioField),
+    ProviderStudioCredentials,
+    ProviderStudioAuthFormField(usize),
     ProviderStudioModelField(ProviderModelConfigField),
     PermissionRuleStudio(PermissionRuleStudioChoiceField),
     RememberedPermissionRules {
@@ -601,6 +605,9 @@ pub(crate) enum ConfirmAction {
         tool_name: String,
         pattern: String,
     },
+    ProviderStudioDisconnectCredential {
+        credential_id: CredentialId,
+    },
     ProviderStudioDeleteProvider {
         provider_id: String,
     },
@@ -650,7 +657,7 @@ pub(crate) enum PermissionRuleStudioPathField {
 
 pub(crate) use agena_tui::timeline::{TimelineItem, TimelineOverlay, TimelinePresentation};
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct ProviderStudioOverlay {
     pub(crate) title: String,
     pub(crate) footer: String,
@@ -658,6 +665,13 @@ pub(crate) struct ProviderStudioOverlay {
     pub(crate) providers: SelectableListState<ProviderStudioProviderRow>,
     pub(crate) selection: DashboardSelectionState<ProviderStudioFocus>,
     pub(crate) draft: ProviderConfigDraft,
+    pub(crate) dirty: bool,
+    pub(crate) availability: ProviderAvailabilityStatus,
+    pub(crate) auth_methods: Vec<AuthMethodDescriptor>,
+    pub(crate) auth_credentials: Vec<ProviderAuthCredentialResource>,
+    pub(crate) auth_catalog_request: Option<uuid::Uuid>,
+    pub(crate) credential_request: Option<uuid::Uuid>,
+    pub(crate) auth_flow: Option<crate::provider_studio::provider_auth::ProviderStudioAuthFlow>,
     pub(crate) adapter_models: Vec<ProviderAdapterModelsResource>,
     pub(crate) catalog_matches: BTreeMap<String, agena_api::resource::CatalogModelResource>,
     pub(crate) catalog_selections: BTreeMap<String, agena_api::resource::CatalogModelResource>,
@@ -670,15 +684,30 @@ pub(crate) struct ProviderStudioOverlay {
     pub(crate) selected_model_keys: BTreeSet<String>,
     pub(crate) listing_adapter_models: bool,
     pub(crate) save_request: Option<uuid::Uuid>,
-    pub(crate) pending_adapter_models_key: Option<String>,
-    pub(crate) pending_auth_key: Option<String>,
-    pub(crate) next_auth_poll_at: Option<Instant>,
+    pub(crate) pending_adapter_models: Option<uuid::Uuid>,
     pub(crate) detail_page: Option<ProviderStudioDetailPage>,
     pub(crate) model_page: Option<ProviderStudioModelPage>,
     pub(crate) editor: Option<ProviderStudioEditor>,
 }
 
+impl std::fmt::Debug for ProviderStudioOverlay {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProviderStudioOverlay")
+            .field("provider_id", &self.draft.provider_id)
+            .field("auth_method", &self.draft.auth.method)
+            .field("dirty", &self.dirty)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ProviderStudioOverlay {
+    pub(crate) fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.pending_adapter_models = None;
+        self.listing_adapter_models = false;
+    }
+
     pub(crate) fn begin_save(&mut self) -> uuid::Uuid {
         let request_id = uuid::Uuid::new_v4();
         self.save_request = Some(request_id);
@@ -703,29 +732,16 @@ pub(crate) enum ProviderStudioFocus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProviderStudioField {
     ProviderId,
-    AuthMode,
-    AuthSubtype,
-    AuthLoginMethod,
-    StartAuthAction,
-    ContinueAuthAction,
-    EditAuthDetailsAction,
+    Enabled,
+    AuthMethod,
+    Credentials,
+    Settings,
     BaseUrl,
-    InstanceUrl,
-    ApiKeySource,
-    ApiKeyValue,
-    RedirectUri,
-    CallbackUrl,
-    RefreshToken,
-    AccessToken,
-    ExpiresAtMs,
-    AccountId,
-    EnterpriseDomain,
-    Region,
-    Profile,
-    AccessKeyId,
-    SecretAccessKey,
-    SessionToken,
-    ServiceKeyEnv,
+    OpenAiPath,
+    AnthropicPath,
+    GeminiPath,
+    Dialect,
+    AuthConfig(usize),
     RequestTimeoutSecs,
     ConnectTimeoutSecs,
 }
@@ -781,6 +797,8 @@ pub(crate) type ProviderStudioEditor = EditorDialogState<ProviderStudioEditorAct
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProviderStudioEditorAction {
     Field(ProviderStudioField),
+    AuthFormField(usize),
+    AuthCallback,
     AdapterUserAgent { adapter_id: String },
     NewModel { adapter_id: String },
     ModelField(ProviderModelConfigField),

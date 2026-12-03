@@ -212,17 +212,6 @@ pub(crate) fn choice_item_with_value(
     }
 }
 
-pub(crate) fn dedupe_choice_items(items: Vec<ChoiceItem>) -> Vec<ChoiceItem> {
-    let mut deduped = Vec::new();
-    let mut seen = BTreeSet::new();
-    for item in items {
-        if seen.insert(item.value.clone()) {
-            deduped.push(item);
-        }
-    }
-    deduped
-}
-
 pub(crate) fn inspector_rows_to_mode_choice_items(
     rows: Vec<InspectorRow>,
     display_value: fn(&str) -> String,
@@ -244,85 +233,6 @@ pub(crate) fn inspector_rows_to_mode_choice_items(
 
 pub(crate) fn boolean_choice_items(detail: &str) -> Vec<ChoiceItem> {
     vec![choice_item("true", detail), choice_item("false", detail)]
-}
-
-pub(crate) fn provider_studio_profile_choice_items(
-    i18n: &I18n,
-    application: &crate::TuiBackend,
-) -> Vec<ChoiceItem> {
-    let mut items = crate::app_backend::aws::list_aws_profile_names(application)
-        .into_iter()
-        .map(|profile| choice_item(profile, ui_text::t(i18n, "provider-profile-choice-detail")))
-        .collect::<Vec<_>>();
-    if !items.iter().any(|item| item.value == "default") {
-        items.insert(
-            0,
-            choice_item(
-                "default",
-                ui_text::t(i18n, "provider-profile-default-detail"),
-            ),
-        );
-    }
-    dedupe_choice_items(items)
-}
-
-pub(crate) fn provider_studio_api_key_env_choice_items(i18n: &I18n) -> Vec<ChoiceItem> {
-    let items = vec![
-        choice_item(
-            "OPENAI_API_KEY",
-            ui_text::t(i18n, "provider-api-key-env-openai-detail"),
-        ),
-        choice_item(
-            "ANTHROPIC_API_KEY",
-            ui_text::t(i18n, "provider-api-key-env-anthropic-detail"),
-        ),
-        choice_item(
-            "GEMINI_API_KEY",
-            ui_text::t(i18n, "provider-api-key-env-gemini-detail"),
-        ),
-        choice_item(
-            "GITLAB_TOKEN",
-            ui_text::t(i18n, "provider-api-key-env-gitlab-detail"),
-        ),
-        choice_item(
-            "GOOGLE_VERTEX_ACCESS_TOKEN",
-            ui_text::t(i18n, "provider-api-key-env-vertex-detail"),
-        ),
-        choice_item(
-            "SHARED_GATEWAY_API_KEY",
-            ui_text::t(i18n, "provider-api-key-env-shared-gateway-detail"),
-        ),
-        choice_item(
-            "OPENCODE_API_KEY",
-            ui_text::t(i18n, "provider-api-key-env-opencode-detail"),
-        ),
-    ];
-    dedupe_choice_items(items)
-}
-
-pub(crate) fn provider_studio_field_allows_clear(field: ProviderStudioField) -> bool {
-    matches!(
-        field,
-        ProviderStudioField::AuthMode
-            | ProviderStudioField::AuthSubtype
-            | ProviderStudioField::BaseUrl
-            | ProviderStudioField::InstanceUrl
-            | ProviderStudioField::ApiKeySource
-            | ProviderStudioField::ApiKeyValue
-            | ProviderStudioField::RedirectUri
-            | ProviderStudioField::CallbackUrl
-            | ProviderStudioField::RefreshToken
-            | ProviderStudioField::AccessToken
-            | ProviderStudioField::ExpiresAtMs
-            | ProviderStudioField::AccountId
-            | ProviderStudioField::EnterpriseDomain
-            | ProviderStudioField::Region
-            | ProviderStudioField::Profile
-            | ProviderStudioField::AccessKeyId
-            | ProviderStudioField::SecretAccessKey
-            | ProviderStudioField::SessionToken
-            | ProviderStudioField::ServiceKeyEnv
-    )
 }
 
 pub(crate) fn choice_overlay_clear_detail(i18n: &I18n, action: &ChoiceOverlayAction) -> String {
@@ -350,10 +260,9 @@ pub(crate) fn choice_overlay_clear_detail(i18n: &I18n, action: &ChoiceOverlayAct
                 "field" => model_mode_display_label(i18n, *step)
             ),
         ),
-        ChoiceOverlayAction::ProviderStudioField(field) => i18n.text_args(
-            "overlay-choice-clear-provider-detail",
-            &agena_tui::fl_args!("field" => provider_studio_field_label(i18n, *field)),
-        ),
+        ChoiceOverlayAction::ProviderStudioField(_)
+        | ChoiceOverlayAction::ProviderStudioAuthFormField(_)
+        | ChoiceOverlayAction::ProviderStudioCredentials => i18n.text("overlay-choice-clear-value"),
         ChoiceOverlayAction::ProviderStudioModelField(field) => i18n.text_args(
             "overlay-choice-clear-provider-detail",
             &agena_tui::fl_args!("field" => provider_model_config_field_label(i18n, *field)),
@@ -442,18 +351,7 @@ pub(crate) fn provider_studio_provider_rows(
     rows.extend(providers.iter().map(|provider| ProviderStudioProviderRow {
         provider_id: Some(provider.provider_id.clone()),
         label: provider.provider_id.clone(),
-        detail: i18n.text_args(
-            "overlay-provider-studio-provider-row-detail-no-model",
-            &agena_tui::fl_args!(
-                "adapter" => provider
-                    .adapters
-                    .iter()
-                    .find(|adapter| adapter.enabled)
-                    .map(|adapter| adapter.adapter_id.clone())
-                    .unwrap_or_else(|| settings_choice_adapter_fallback(i18n)),
-                "count" => provider.adapters.len() as i64,
-            ),
-        ),
+        detail: i18n_provider_list_detail(i18n, provider),
     }));
     rows
 }
@@ -479,6 +377,9 @@ pub(crate) fn provider_list_create_item(
 }
 
 pub(crate) fn i18n_provider_list_detail(i18n: &I18n, provider: &ProviderSummaryResource) -> String {
+    if let Some(status) = crate::provider_studio_availability(i18n, &provider.availability) {
+        return status;
+    }
     i18n.text_args(
         "overlay-provider-list-row-detail-no-model",
         &agena_tui::fl_args!(
@@ -633,10 +534,10 @@ pub(crate) fn session_model_matches_current(
 }
 
 use crate::{
-    BTreeSet, ChoiceItem, ChoiceOverlayAction, ConfigJsonSources, I18n, InspectorRow, JsonValue,
+    ChoiceItem, ChoiceOverlayAction, ConfigJsonSources, I18n, InspectorRow, JsonValue,
     ModelCatalogListResponse, ModelRef, PermissionMode, PermissionRuleStudioChoiceField,
-    ProviderModel, ProviderStudioField, ProviderStudioProviderRow, ProviderSummaryResource,
-    SelectionPickerCommand, SessionModelChoiceItem, SessionModelIdentity, SettingsFieldKind,
-    SettingsFieldSpec, SettingsPickerAction, SettingsStudioItem, join_inline_segments,
-    provider_model_config_field_label, provider_studio_field_label, ui_text,
+    ProviderModel, ProviderStudioProviderRow, ProviderSummaryResource, SelectionPickerCommand,
+    SessionModelChoiceItem, SessionModelIdentity, SettingsFieldKind, SettingsFieldSpec,
+    SettingsPickerAction, SettingsStudioItem, join_inline_segments,
+    provider_model_config_field_label, ui_text,
 };

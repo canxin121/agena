@@ -34,171 +34,64 @@ pub(crate) fn settings_path_cleared_message(i18n: &I18n, path: &str) -> String {
     )
 }
 
-pub(crate) fn provider_studio_no_auth_details_message(i18n: &I18n) -> String {
-    ui_text::t(i18n, "flash-provider-studio-no-auth-details")
-}
-
-pub(crate) fn provider_draft_auth_action_message(
+pub(crate) fn provider_studio_availability(
     i18n: &I18n,
-    message: &agena_provider::draft::ProviderDraftAuthMessage,
-) -> String {
-    match message {
-        agena_provider::draft::ProviderDraftAuthMessage::OpenaiBrowserStarted => {
-            ui_text::t(i18n, "flash-provider-auth-openai-browser-started")
-        }
-        agena_provider::draft::ProviderDraftAuthMessage::OpenaiDeviceStarted { user_code } => i18n
-            .text_args(
-                "flash-provider-auth-openai-device-started",
-                &agena_tui::fl_args!("code" => user_code.clone()),
-            ),
-        agena_provider::draft::ProviderDraftAuthMessage::CopilotDeviceStarted { user_code } => i18n
-            .text_args(
-                "flash-provider-auth-copilot-device-started",
-                &agena_tui::fl_args!("code" => user_code.clone()),
-            ),
-        agena_provider::draft::ProviderDraftAuthMessage::GitlabBrowserStarted => {
-            ui_text::t(i18n, "flash-provider-auth-gitlab-browser-started")
-        }
-        agena_provider::draft::ProviderDraftAuthMessage::OpenaiCredentialCaptured => {
-            ui_text::t(i18n, "flash-provider-auth-openai-captured")
-        }
-        agena_provider::draft::ProviderDraftAuthMessage::OpenaiPending => {
-            ui_text::t(i18n, "flash-provider-auth-openai-pending")
-        }
-        agena_provider::draft::ProviderDraftAuthMessage::CopilotPending => {
-            ui_text::t(i18n, "flash-provider-auth-copilot-pending")
-        }
-        agena_provider::draft::ProviderDraftAuthMessage::CopilotCredentialCaptured => {
-            ui_text::t(i18n, "flash-provider-auth-copilot-captured")
-        }
-        agena_provider::draft::ProviderDraftAuthMessage::GitlabCredentialCaptured => {
-            ui_text::t(i18n, "flash-provider-auth-gitlab-captured")
-        }
+    availability: &ProviderAvailabilityStatus,
+) -> Option<String> {
+    match availability {
+        ProviderAvailabilityStatus::Unavailable { reason } => Some(i18n.text_args(
+            "overlay-provider-studio-unavailable",
+            &agena_tui::fl_args!("reason" => reason.as_str()),
+        )),
+        ProviderAvailabilityStatus::Available => None,
     }
-}
-
-pub(crate) fn provider_draft_auth_message_is_pending(
-    message: &agena_provider::draft::ProviderDraftAuthMessage,
-) -> bool {
-    matches!(
-        message,
-        agena_provider::draft::ProviderDraftAuthMessage::OpenaiPending
-            | agena_provider::draft::ProviderDraftAuthMessage::CopilotPending
-    )
-}
-
-pub(crate) fn provider_draft_auth_error_message(
-    i18n: &I18n,
-    error: &agena_provider::draft::ProviderDraftAuthError,
-) -> String {
-    match error {
-        agena_provider::draft::ProviderDraftAuthError::UnsupportedInteractiveLogin => {
-            ui_text::t(i18n, "flash-provider-auth-error-unsupported")
-        }
-        agena_provider::draft::ProviderDraftAuthError::StartBrowserAuthFirst => {
-            ui_text::t(i18n, "flash-provider-auth-error-start-browser-first")
-        }
-        agena_provider::draft::ProviderDraftAuthError::StartDeviceAuthFirst => {
-            ui_text::t(i18n, "flash-provider-auth-error-start-device-first")
-        }
-        agena_provider::draft::ProviderDraftAuthError::RequiredField(field) => i18n.text_args(
-            "flash-provider-auth-error-required-field",
-            &agena_tui::fl_args!("field" => provider_draft_auth_field_label(i18n, field)),
-        ),
-        agena_provider::draft::ProviderDraftAuthError::Other(problem) => {
-            problem.user.fallback.clone()
-        }
-    }
-}
-
-pub(crate) fn provider_draft_auth_field_label(
-    i18n: &I18n,
-    field: &agena_provider::draft::ProviderDraftAuthField,
-) -> String {
-    ui_text::t(
-        i18n,
-        match field {
-            agena_provider::draft::ProviderDraftAuthField::RedirectUri => {
-                "provider-field-redirect-uri"
-            }
-            agena_provider::draft::ProviderDraftAuthField::InstanceUrl => {
-                "provider-field-instance-url"
-            }
-            agena_provider::draft::ProviderDraftAuthField::CallbackUrl => {
-                "provider-field-callback-url"
-            }
-        },
-    )
 }
 
 pub(crate) fn provider_studio_save_result_message(
     i18n: &I18n,
-    result: &agena_provider::draft::ProviderStudioSaveResult,
+    result: &ProviderStudioSaveResult,
 ) -> String {
-    match result {
-        agena_provider::draft::ProviderStudioSaveResult::ProviderDraftSaved { provider_id } => i18n
-            .text_args(
-                "flash-provider-save-draft",
-                &agena_tui::fl_args!(
-                    "provider" => provider_id.clone(),
-                ),
-            ),
-        agena_provider::draft::ProviderStudioSaveResult::AdapterMatchesSaved {
+    let (key, args) = match result {
+        ProviderStudioSaveResult::ProviderDraftSaved { provider_id, .. } => (
+            "flash-provider-save-draft",
+            agena_tui::fl_args!("provider" => provider_id.as_str()),
+        ),
+        ProviderStudioSaveResult::AdapterSaved {
             provider_id,
             adapter_id,
-            listed_model_count,
-            matched_model_count,
-        } => i18n.text_args(
-            "flash-provider-save-adapter-matches",
-            &agena_tui::fl_args!(
-                "provider" => provider_id.clone(),
-                "adapter" => adapter_id.clone(),
-                "listed" => *listed_model_count as i64,
-                "matched" => *matched_model_count as i64,
-            ),
+        } => (
+            "flash-provider-save-adapter",
+            agena_tui::fl_args!("provider" => provider_id.as_str(), "adapter" => adapter_id.as_str()),
         ),
-        agena_provider::draft::ProviderStudioSaveResult::ConfiguredModelSaved {
+        ProviderStudioSaveResult::ModelSaved {
             provider_id,
             adapter_id,
             model_id,
-        } => i18n.text_args(
+        } => (
             "flash-provider-save-configured-model",
-            &agena_tui::fl_args!(
-                "provider" => provider_id.clone(),
-                "adapter" => adapter_id.clone(),
-                "model" => model_id.clone(),
-            ),
+            agena_tui::fl_args!("provider" => provider_id.as_str(), "adapter" => adapter_id.as_str(), "model" => model_id.as_str()),
         ),
-        agena_provider::draft::ProviderStudioSaveResult::ProviderDeleted { provider_id } => i18n
-            .text_args(
-                "flash-provider-delete-provider",
-                &agena_tui::fl_args!("provider" => provider_id.clone()),
-            ),
-        agena_provider::draft::ProviderStudioSaveResult::AdapterDeleted {
+        ProviderStudioSaveResult::ProviderDeleted { provider_id } => (
+            "flash-provider-delete-provider",
+            agena_tui::fl_args!("provider" => provider_id.as_str()),
+        ),
+        ProviderStudioSaveResult::AdapterDeleted {
             provider_id,
             adapter_id,
-            removed_model_count,
-        } => i18n.text_args(
-            "flash-provider-delete-adapter",
-            &agena_tui::fl_args!(
-                "provider" => provider_id.clone(),
-                "adapter" => adapter_id.clone(),
-                "count" => *removed_model_count as i64,
-            ),
+        } => (
+            "flash-provider-delete-adapter-short",
+            agena_tui::fl_args!("provider" => provider_id.as_str(), "adapter" => adapter_id.as_str()),
         ),
-        agena_provider::draft::ProviderStudioSaveResult::ModelDeleted {
+        ProviderStudioSaveResult::ModelDeleted {
             provider_id,
             adapter_id,
             model_id,
-        } => i18n.text_args(
+        } => (
             "flash-provider-delete-model",
-            &agena_tui::fl_args!(
-                "provider" => provider_id.clone(),
-                "adapter" => adapter_id.clone(),
-                "model" => model_id.clone(),
-            ),
+            agena_tui::fl_args!("provider" => provider_id.as_str(), "adapter" => adapter_id.as_str(), "model" => model_id.as_str()),
         ),
-    }
+    };
+    i18n.text_args(key, &args)
 }
 
 pub(crate) fn provider_studio_save_error_message(
@@ -217,138 +110,31 @@ pub(crate) fn provider_studio_save_validation_message(
     i18n: &I18n,
     problem: &ProviderStudioValidationProblem,
 ) -> String {
-    let field = problem.field.as_str();
-    let adapter_id = problem.adapter_id.as_deref();
-    let key = match (problem.code.as_str(), field) {
-        ("field_required", _) => {
-            let field_key = match field {
-                "provider_id" => Some("provider-field-provider-id"),
-                "adapter_id" => Some("provider-field-adapter-id"),
-                "model_id" => Some("provider-field-model-id"),
-                "auth_mode" => Some("provider-field-auth-mode"),
-                "auth_subtype" | "credential_issuer" => Some("provider-field-auth-subtype"),
-                "user_agent" => Some("provider-field-user-agent"),
-                _ => None,
-            };
-            return i18n.text_args(
-                "flash-provider-save-error-required-field",
-                &agena_tui::fl_args!("field" => field_key.map_or_else(|| field.to_owned(), |key| i18n.text(key))),
-            );
-        }
-        ("unsupported_adapters", "adapter_id") => "flash-provider-save-error-auth-adapters",
-        ("api_base_url_required", "base_url") => "flash-provider-save-error-api-base-url",
-        ("gitlab_api_key_or_env_required", "api_key") => "flash-provider-save-error-gitlab-token",
-        ("credential_base_url_required", "base_url") => "flash-provider-save-error-auth-base-url",
-        ("credential_service_key_env_required", "service_key_env") => {
-            "flash-provider-save-error-auth-service-key-env"
-        }
-        ("bedrock_key_pair_required", "access_key_id") => {
-            "flash-provider-save-error-bedrock-key-pair"
-        }
-        ("unsupported_adapter_user_agent", "user_agent") if adapter_id.is_some() => {
-            "flash-provider-save-error-unsupported-adapter-user-agent"
-        }
-        ("invalid_user_agent", "user_agent") if adapter_id.is_some() => {
-            "flash-provider-save-error-invalid-user-agent"
-        }
-        ("rename_requires_provider_save", "provider_id") => {
-            "flash-provider-save-error-rename-requires-provider-save"
-        }
-        _ => {
-            return agena_failure::UserPresentation::validated(
-                "tui.provider_studio_validation",
-                &problem.message,
-            )
-            .fallback;
-        }
-    };
-    if let Some(adapter_id) = adapter_id {
-        i18n.text_args(key, &agena_tui::fl_args!("adapter" => adapter_id))
-    } else {
-        i18n.text(key)
-    }
-}
-
-pub(crate) fn provider_credential_issuer_label_localized(
-    i18n: &I18n,
-    issuer: CredentialIssuer,
-) -> String {
-    ui_text::t(
-        i18n,
-        match issuer {
-            CredentialIssuer::OpenaiChatgpt => "provider-issuer-openai-chatgpt-label",
-            CredentialIssuer::GithubCopilot => "provider-issuer-github-copilot-label",
-            CredentialIssuer::Gitlab => "provider-issuer-gitlab-label",
-            CredentialIssuer::GoogleAdc => "provider-issuer-google-adc-label",
-            CredentialIssuer::SapAiCore => "provider-issuer-sap-ai-core-label",
-        },
+    use ProviderStudioValidationField::*;
+    let message = agena_failure::UserPresentation::validated(
+        "tui.provider_studio_validation",
+        &problem.message,
     )
-}
-
-pub(crate) fn provider_draft_auth_kind_label(
-    i18n: &I18n,
-    auth_kind: &ProviderDraftAuthKind,
-) -> String {
-    match auth_kind {
-        ProviderDraftAuthKind::Unset => ui_text::t(i18n, "provider-auth-kind-unset"),
-        ProviderDraftAuthKind::None => ui_text::t(i18n, "provider-auth-kind-none"),
-        ProviderDraftAuthKind::ApiPending => ui_text::t(i18n, "provider-auth-kind-api"),
-        ProviderDraftAuthKind::Api => ui_text::t(i18n, "provider-auth-kind-api"),
-        ProviderDraftAuthKind::ClineApi => ui_text::t(i18n, "provider-auth-kind-cline"),
-        ProviderDraftAuthKind::Gitlab => ui_text::t(i18n, "provider-auth-kind-gitlab"),
-        ProviderDraftAuthKind::Credential(Some(issuer)) => i18n.text_args(
-            "provider-auth-kind-credential-with-issuer",
-            &agena_tui::fl_args!(
-                "issuer" => provider_credential_issuer_label_localized(i18n, *issuer)
-            ),
+    .fallback;
+    let label = match problem.field {
+        ProviderId => "provider-field-provider-id",
+        EndpointBaseUrl => "provider-field-base-url",
+        AuthMethod => "provider-field-auth-method",
+        AuthConfig => "provider-field-auth-config",
+        Credential => "provider-field-credentials",
+        Adapter => "provider-field-adapter-id",
+        UserAgent => "provider-field-user-agent",
+        Model => "provider-field-model-id",
+        Dialect => "provider-field-dialect",
+        General => return message,
+    };
+    i18n.text_args(
+        "flash-provider-studio-field-error",
+        &agena_tui::fl_args!(
+            "field" => problem.path.clone().unwrap_or_else(|| i18n.text(label)),
+            "error" => message,
         ),
-        ProviderDraftAuthKind::Credential(None) => {
-            ui_text::t(i18n, "provider-auth-kind-credential")
-        }
-        ProviderDraftAuthKind::BedrockSigv4 => ui_text::t(i18n, "provider-auth-kind-bedrock"),
-    }
-}
-
-pub(crate) fn provider_draft_auth_mode_label(
-    i18n: &I18n,
-    auth_kind: &ProviderDraftAuthKind,
-) -> String {
-    match auth_kind {
-        ProviderDraftAuthKind::Unset => ui_text::t(i18n, "provider-auth-kind-unset"),
-        ProviderDraftAuthKind::None => ui_text::t(i18n, "provider-auth-kind-none"),
-        ProviderDraftAuthKind::ApiPending
-        | ProviderDraftAuthKind::Api
-        | ProviderDraftAuthKind::ClineApi
-        | ProviderDraftAuthKind::Gitlab
-        | ProviderDraftAuthKind::BedrockSigv4 => ui_text::t(i18n, "provider-auth-kind-api"),
-        ProviderDraftAuthKind::Credential(_) => ui_text::t(i18n, "provider-auth-kind-credential"),
-    }
-}
-
-pub(crate) fn provider_draft_auth_subtype_label(
-    i18n: &I18n,
-    auth_kind: &ProviderDraftAuthKind,
-) -> String {
-    match auth_kind {
-        ProviderDraftAuthKind::Unset
-        | ProviderDraftAuthKind::None
-        | ProviderDraftAuthKind::ApiPending
-        | ProviderDraftAuthKind::Credential(None) => String::new(),
-        ProviderDraftAuthKind::Api => ui_text::t(i18n, "provider-auth-subtype-custom-label"),
-        ProviderDraftAuthKind::ClineApi => ui_text::t(i18n, "provider-auth-kind-cline"),
-        ProviderDraftAuthKind::Gitlab => ui_text::t(i18n, "provider-auth-kind-gitlab"),
-        ProviderDraftAuthKind::Credential(Some(issuer)) => {
-            provider_credential_issuer_label_localized(i18n, *issuer)
-        }
-        ProviderDraftAuthKind::BedrockSigv4 => ui_text::t(i18n, "provider-auth-kind-bedrock"),
-    }
-}
-
-pub(crate) fn provider_studio_adapter_rule_detail(
-    i18n: &I18n,
-    rule: &ProviderDraftAdapterRule,
-) -> String {
-    ui_text::t(i18n, rule.detail_key)
+    )
 }
 
 pub(crate) fn provider_studio_model_count_label(i18n: &I18n, count: usize) -> String {
@@ -480,18 +266,10 @@ pub(crate) fn provider_studio_adapter_list_detail(
             |problem| problem.user.fallback.clone(),
         );
     }
-    if let Some(rule) = provider_studio_adapter_rule(dialog, adapter_id) {
-        let mut parts = vec![provider_studio_adapter_rule_detail(i18n, rule)];
-        if rule.supports_draft_model_listing {
-            parts.push(ui_text::t(i18n, "overlay-provider-studio-live-list"));
-        }
-        if dialog.configured_adapter_ids.contains(adapter_id) {
-            parts.push(ui_text::t(i18n, "overlay-provider-studio-configured"));
-        }
-        return join_inline_segments(parts);
-    }
-    if dialog.configured_adapter_ids.contains(adapter_id) {
-        ui_text::t(i18n, "overlay-provider-studio-configured-disk")
+    if !provider_studio_adapter_selectable(dialog, adapter_id) {
+        ui_text::t(i18n, "overlay-provider-studio-not-supported")
+    } else if dialog.configured_adapter_ids.contains(adapter_id) {
+        ui_text::t(i18n, "overlay-provider-studio-configured")
     } else {
         ui_text::t(i18n, "overlay-provider-studio-not-listed")
     }
@@ -511,8 +289,9 @@ pub(crate) fn provider_studio_adapter_user_agent_display(
     let draft = &dialog.draft;
     let user_agent = provider_studio_custom_user_agent(draft, adapter_id).unwrap_or_else(|| {
         if draft
-            .configured_adapter_user_agents
+            .adapters
             .get(adapter_id)
+            .and_then(|adapter| adapter.configured_user_agent.as_ref())
             .is_some_and(|configured| configured.has_extra_user_agent_header)
         {
             "extra_headers"
@@ -526,43 +305,18 @@ pub(crate) fn provider_studio_adapter_user_agent_display(
     ))
 }
 
-pub(crate) fn provider_studio_live_listing_unavailable_message(
-    i18n: &I18n,
-    auth_kind: &ProviderDraftAuthKind,
-) -> String {
-    i18n.text_args(
-        "flash-provider-studio-live-listing-unavailable",
-        &agena_tui::fl_args!("auth" => provider_draft_auth_kind_label(i18n, auth_kind)),
-    )
-}
+use agena_api::management::provider::{
+    ProviderAvailabilityStatus, ProviderStudioSaveResult, ProviderStudioValidationField,
+    ProviderStudioValidationProblem,
+};
+use agena_provider::adapter_supports_user_agent;
 
-pub(crate) fn provider_studio_draft_listing_unsupported_message(
-    i18n: &I18n,
-    unsupported: &[String],
-) -> String {
-    i18n.text_args(
-        "flash-provider-studio-draft-listing-unsupported",
-        &agena_tui::fl_args!("adapters" => unsupported.join(", ")),
-    )
-}
-
-pub(crate) fn provider_studio_listing_auth_required_message(
-    i18n: &I18n,
-    auth_kind: &ProviderDraftAuthKind,
-) -> String {
-    i18n.text_args(
-        "flash-provider-studio-listing-auth-required",
-        &agena_tui::fl_args!("auth" => provider_draft_auth_kind_label(i18n, auth_kind)),
-    )
-}
 use crate::app_backend::ProviderStudioSaveFailure;
 use crate::provider_studio::provider_selection::provider_studio_custom_user_agent;
 use crate::{
-    CredentialIssuer, I18n, ProviderDraftAdapterRule, ProviderDraftAuthKind, ProviderModelResource,
-    ProviderStudioOverlay, join_inline_segments, provider_studio_adapter_rule, ui_text,
+    I18n, ProviderModelResource, ProviderStudioOverlay, join_inline_segments,
+    provider_studio_adapter_selectable, ui_text,
 };
-use agena_provider::adapter_supports_user_agent;
-use agena_provider::draft::ProviderStudioValidationProblem;
 
 #[cfg(test)]
 mod tests {
@@ -631,6 +385,8 @@ mod tests {
             "matched" => 1,
             "model" => "test-model",
             "provider" => "test-provider",
+            "providers" => "test-provider",
+            "reason" => "credential missing",
             "seconds" => 1,
             "state" => "test-state",
             "supported" => "openai_responses",

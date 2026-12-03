@@ -388,6 +388,7 @@ fn focus_provider_list(dialog: &mut ProviderStudioOverlay, panel: usize) -> bool
     if !dialog.show_provider_list
         && dialog.detail_page.is_none()
         && dialog.model_page.is_none()
+        && dialog.auth_flow.is_none()
         && dialog.editor.is_none()
     {
         dialog.selection.set_focus(match panel {

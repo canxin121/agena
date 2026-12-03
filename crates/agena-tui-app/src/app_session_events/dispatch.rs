@@ -177,14 +177,29 @@ impl App {
             AppMessage::ProviderStudioCatalogMatchesLoaded { generation, result } => {
                 self.handle_provider_studio_catalog_matches_loaded(generation, result)
             }
-            AppMessage::ProviderStudioAdapterModelsLoaded {
-                request_key,
+            AppMessage::ProviderStudioAdapterModelsLoaded { request_id, result } => {
+                self.handle_provider_studio_adapter_models_loaded(request_id, result)
+            }
+            AppMessage::ProviderStudioAuthCatalogLoaded {
+                request_id,
+                methods,
+                credentials,
+            } => {
+                self.handle_provider_studio_auth_catalog_loaded(request_id, methods, credentials);
+            }
+            AppMessage::ProviderStudioAuthFlowAdvanced { request_id, result } => {
+                self.handle_provider_studio_auth_flow_advanced(request_id, result);
+            }
+            AppMessage::ProviderStudioAuthFlowCancelled { request_id, result } => {
+                self.handle_provider_studio_auth_flow_cancelled(request_id, result);
+            }
+            AppMessage::ProviderStudioCredentialChanged {
+                request_id,
+                credential_id,
                 result,
-            } => self.handle_provider_studio_adapter_models_loaded(request_key, result),
-            AppMessage::ProviderStudioAuthCompleted {
-                request_key,
-                result,
-            } => self.handle_provider_studio_auth_completed(request_key, result),
+            } => {
+                self.handle_provider_studio_credential_changed(request_id, credential_id, result);
+            }
             AppMessage::ProviderStudioSaved {
                 request_id,
                 provider_id,

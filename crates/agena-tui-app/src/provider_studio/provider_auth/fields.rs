@@ -1,413 +1,298 @@
-use super::super::provider_selection::*;
+use std::collections::BTreeMap;
 
-use super::super::{
-    CredentialIssuer, I18n, ProviderConfigDraft, ProviderDraftAuthKind,
-    ProviderDraftInteractiveLoginKind, ProviderDraftSecretSourceKind, ProviderStudioField,
-    ProviderStudioOverlay, provider_studio_field_value,
-};
-use super::{
-    provider_studio_auth_details_summary, provider_studio_auth_login_kind,
-    provider_studio_available_login_kinds, provider_studio_continue_auth_summary,
-    provider_studio_start_auth_summary,
-};
-use crate::ui_text;
-use agena_tui_components::text::truncate_display_width;
+use agena_plugin_contracts::{SettingsContract, SettingsNode, SettingsNodeKind};
+use agena_provider::is_sensitive_auth_config_key;
 
-pub(crate) fn provider_studio_main_field_value(
+use crate::{ChoiceItem, I18n, JsonValue, UiFailure, UiResult, choice_item_with_value, ui_text};
+
+pub(crate) type AuthValues = BTreeMap<String, JsonValue>;
+
+pub(crate) fn auth_schema_fields(schema: &SettingsContract) -> &[SettingsNode] {
+    match &schema.root.kind {
+        SettingsNodeKind::Object { fields } if !secret_setting(&schema.root) => fields,
+        _ => std::slice::from_ref(&schema.root),
+    }
+}
+
+pub(crate) fn secret_setting(node: &SettingsNode) -> bool {
+    node.sensitive
+        || node.secret
+        || matches!(node.kind, SettingsNodeKind::SecretReference)
+        || is_sensitive_auth_config_key(&node.id)
+}
+
+pub(crate) fn masked_setting(node: &SettingsNode) -> bool {
+    secret_setting(node)
+        || match &node.kind {
+            SettingsNodeKind::Object { fields } => fields.iter().any(masked_setting),
+            SettingsNodeKind::List { item } => masked_setting(item),
+            SettingsNodeKind::Record { value } => masked_setting(value),
+            SettingsNodeKind::TaggedVariant { variants, .. } => variants
+                .iter()
+                .flat_map(|variant| &variant.fields)
+                .any(masked_setting),
+            _ => false,
+        }
+}
+
+pub(crate) fn auth_setting_choices(i18n: &I18n, node: &SettingsNode) -> Option<Vec<ChoiceItem>> {
+    if masked_setting(node) {
+        return None;
+    }
+    match &node.kind {
+        SettingsNodeKind::Boolean => Some(
+            [true, false]
+                .into_iter()
+                .map(|value| {
+                    choice_item_with_value(
+                        ui_text::t(i18n, if value { "value-yes" } else { "value-no" }),
+                        value.to_string(),
+                        &node.description,
+                    )
+                })
+                .collect(),
+        ),
+        SettingsNodeKind::Choice { options } => Some(
+            options
+                .iter()
+                .map(|option| {
+                    choice_item_with_value(
+                        &option.title,
+                        option.value.to_string(),
+                        &option.description,
+                    )
+                })
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+pub(crate) fn auth_setting_input(values: &AuthValues, node: &SettingsNode) -> String {
+    if node.path.is_empty() {
+        return JsonValue::Object(values.clone().into_iter().collect()).to_string();
+    }
+    values
+        .get(&node.id)
+        .map_or_else(String::new, |value| match &node.kind {
+            SettingsNodeKind::Text
+            | SettingsNodeKind::SecretReference
+            | SettingsNodeKind::Path { .. }
+            | SettingsNodeKind::Url
+            | SettingsNodeKind::Duration => value.as_str().unwrap_or_default().to_owned(),
+            _ => value.to_string(),
+        })
+}
+
+pub(crate) fn auth_setting_display(
     i18n: &I18n,
-    dialog: &ProviderStudioOverlay,
-    field: ProviderStudioField,
+    values: &AuthValues,
+    node: &SettingsNode,
 ) -> String {
-    match field {
-        ProviderStudioField::AuthLoginMethod => dialog
-            .draft
-            .interactive_login_kind()
-            .map(|kind| kind.token().to_owned())
-            .unwrap_or_default(),
-        ProviderStudioField::StartAuthAction => provider_studio_start_auth_summary(i18n, dialog),
-        ProviderStudioField::ContinueAuthAction => {
-            provider_studio_continue_auth_summary(i18n, dialog)
+    if !node.path.is_empty() && !values.contains_key(&node.id) {
+        return ui_text::t(i18n, "value-unset");
+    }
+    if masked_setting(node) {
+        return "••••••••".to_owned();
+    }
+    match (&node.kind, values.get(&node.id)) {
+        (SettingsNodeKind::Choice { options }, Some(value)) => options
+            .iter()
+            .find(|option| option.value == *value)
+            .map(|option| option.title.clone())
+            .unwrap_or_else(|| value.to_string()),
+        (SettingsNodeKind::Boolean, Some(JsonValue::Bool(value))) => {
+            ui_text::t(i18n, if *value { "value-yes" } else { "value-no" })
         }
-        ProviderStudioField::EditAuthDetailsAction => {
-            provider_studio_auth_details_summary(i18n, dialog)
-        }
-        _ => provider_studio_field_value(&dialog.draft, field),
+        _ => auth_setting_input(values, node),
     }
 }
 
-pub(crate) fn provider_studio_has_pending_auth_state(dialog: &ProviderStudioOverlay) -> bool {
-    match dialog.draft.auth_kind.credential_issuer() {
-        Some(CredentialIssuer::OpenaiChatgpt) => match provider_studio_auth_login_kind(dialog) {
-            Some(ProviderDraftInteractiveLoginKind::Browser) => dialog
-                .draft
-                .credential_drafts
-                .openai_chatgpt
-                .browser
-                .is_some(),
-            Some(ProviderDraftInteractiveLoginKind::Device) => dialog
-                .draft
-                .credential_drafts
-                .openai_chatgpt
-                .device
-                .is_some(),
-            None => false,
-        },
-        Some(CredentialIssuer::GithubCopilot) => dialog
-            .draft
-            .credential_drafts
-            .github_copilot
-            .device
-            .is_some(),
-        Some(CredentialIssuer::Gitlab) => dialog.draft.credential_drafts.gitlab.browser.is_some(),
-        Some(CredentialIssuer::GoogleAdc | CredentialIssuer::SapAiCore) | None => false,
+pub(crate) fn auth_setting_prompt(i18n: &I18n, node: &SettingsNode) -> String {
+    let mut prompt = i18n.text_args(
+        "overlay-provider-studio-edit-prompt",
+        &agena_tui::fl_args!("field" => node.title.as_str()),
+    );
+    if !node.description.is_empty() {
+        prompt.push('\n');
+        prompt.push_str(&node.description);
+    }
+    if matches!(&node.kind, SettingsNodeKind::Record { value } if matches!(value.kind, SettingsNodeKind::Text))
+    {
+        prompt.push('\n');
+        prompt.push_str(&i18n.text("overlay-provider-studio-string-map-input"));
+    }
+    prompt
+}
+
+pub(crate) fn auth_schema_defaults(schema: &SettingsContract) -> AuthValues {
+    let mut defaults: AuthValues = schema
+        .root
+        .default
+        .as_ref()
+        .and_then(JsonValue::as_object)
+        .map(|values| {
+            values
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if let SettingsNodeKind::Object { fields } = &schema.root.kind {
+        for field in fields {
+            if let Some(default) = &field.default {
+                defaults
+                    .entry(field.id.clone())
+                    .or_insert_with(|| default.clone());
+            }
+        }
+    }
+    defaults
+}
+
+pub(crate) fn initial_auth_config(schema: &SettingsContract) -> AuthValues {
+    let mut defaults = auth_schema_defaults(schema);
+    retain_public_auth_config(schema, &mut defaults);
+    defaults
+}
+
+pub(crate) fn retain_public_auth_config(schema: &SettingsContract, config: &mut AuthValues) {
+    if secret_setting(&schema.root) {
+        config.clear();
+        return;
+    }
+    config.retain(|name, value| {
+        !is_sensitive_auth_config_key(name)
+            && !secret_keys_in_value(value)
+            && auth_schema_fields(schema)
+                .iter()
+                .find(|node| node.id == *name)
+                .is_none_or(|node| !contains_secret_setting(node, value))
+    });
+    if !matches!(schema.root.kind, SettingsNodeKind::Object { .. })
+        && contains_secret_setting(
+            &schema.root,
+            &JsonValue::Object(config.clone().into_iter().collect()),
+        )
+    {
+        config.clear();
     }
 }
 
-pub(crate) fn provider_studio_auth_state_lines(
+pub(crate) fn edit_auth_setting(
     i18n: &I18n,
-    dialog: &ProviderStudioOverlay,
-) -> Vec<String> {
-    match dialog.draft.auth_kind.credential_issuer() {
-        Some(CredentialIssuer::OpenaiChatgpt) => match provider_studio_auth_login_kind(dialog) {
-            Some(ProviderDraftInteractiveLoginKind::Browser) => dialog
-                .draft
-                .credential_drafts
-                .openai_chatgpt
-                .browser
-                .as_ref()
-                .map(|session| {
-                    vec![
-                        ui_text::t(i18n, "provider-studio-auth-openai-ready"),
-                        i18n.text_args(
-                            "provider-studio-auth-authorize",
-                            &agena_tui::fl_args!("url" => session.display_authorize_url().to_owned()),
-                        ),
-                        i18n.text_args(
-                            "provider-studio-auth-redirect",
-                            &agena_tui::fl_args!(
-                                "url" => dialog
-                                    .draft
-                                    .credential_drafts
-                                    .openai_chatgpt
-                                    .redirect_uri
-                                    .clone()
-                            ),
-                        ),
-                        i18n.text_args(
-                            "provider-studio-auth-paste-callback",
-                            &agena_tui::fl_args!(
-                                "state" => truncate_display_width(session.state.as_str(), 24)
-                            ),
-                        ),
-                    ]
-                })
-                .unwrap_or_default(),
-            Some(ProviderDraftInteractiveLoginKind::Device) => dialog
-                .draft
-                .credential_drafts
-                .openai_chatgpt
-                .device
-                .as_ref()
-                .map(|device| {
-                    vec![
-                        i18n.text_args(
-                            "provider-studio-auth-openai-device-ready",
-                            &agena_tui::fl_args!("code" => device.user_code.clone()),
-                        ),
-                        i18n.text_args(
-                            "provider-studio-auth-verify",
-                            &agena_tui::fl_args!("url" => device.display_verification_url().to_owned()),
-                        ),
-                        i18n.text_args(
-                            "provider-studio-auth-poll",
-                            &agena_tui::fl_args!("seconds" => device.interval_seconds.max(1) as i64),
-                        ),
-                    ]
-                })
-                .unwrap_or_default(),
-            None => Vec::new(),
-        },
-        Some(CredentialIssuer::GithubCopilot) => dialog
-            .draft
-            .credential_drafts
-            .github_copilot
-            .device
-            .as_ref()
-            .map(|device| {
-                vec![
-                    i18n.text_args(
-                        "provider-studio-auth-copilot-ready",
-                        &agena_tui::fl_args!("code" => device.user_code.clone()),
-                    ),
-                    i18n.text_args(
-                        "provider-studio-auth-verify",
-                        &agena_tui::fl_args!("url" => device.display_verification_url().to_owned()),
-                    ),
-                    i18n.text_args(
-                        "provider-studio-auth-poll",
-                        &agena_tui::fl_args!("seconds" => device.interval_seconds.max(1) as i64),
-                    ),
-                ]
-            })
-            .unwrap_or_default(),
-        Some(CredentialIssuer::Gitlab) => dialog
-            .draft
-            .credential_drafts
-            .gitlab
-            .browser
-            .as_ref()
-            .map(|session| {
-                vec![
-                    ui_text::t(i18n, "provider-studio-auth-gitlab-ready"),
-                    i18n.text_args(
-                        "provider-studio-auth-authorize",
-                        &agena_tui::fl_args!("url" => session.display_authorize_url().to_owned()),
-                    ),
-                    i18n.text_args(
-                        "provider-studio-auth-redirect",
-                        &agena_tui::fl_args!(
-                            "url" => dialog.draft.credential_drafts.gitlab.redirect_uri.clone()
-                        ),
-                    ),
-                    i18n.text_args(
-                        "provider-studio-auth-paste-callback",
-                        &agena_tui::fl_args!(
-                            "state" => truncate_display_width(session.state.as_str(), 24)
-                        ),
-                    ),
-                ]
-            })
-            .unwrap_or_default(),
-        Some(CredentialIssuer::GoogleAdc | CredentialIssuer::SapAiCore) | None => Vec::new(),
+    values: &mut AuthValues,
+    node: &SettingsNode,
+    input: &str,
+    config: bool,
+) -> UiResult<()> {
+    let invalid = || {
+        UiFailure::message(i18n.text_args(
+            "flash-provider-studio-invalid-setting",
+            &agena_tui::fl_args!("field" => node.title.as_str()),
+        ))
+    };
+    if config && secret_setting(node) {
+        return Err(invalid());
     }
-}
+    if !node.path.is_empty() && !node.required && input.is_empty() {
+        values.remove(&node.id);
+        return Ok(());
+    }
 
-pub(crate) fn provider_studio_auth_status(
-    dialog: &ProviderStudioOverlay,
-) -> ProviderStudioAuthStatus {
-    if provider_studio_has_pending_auth_state(dialog) {
-        return ProviderStudioAuthStatus::Pending;
+    let value = parse_setting(node, input).ok_or_else(invalid)?;
+    if config && (secret_keys_in_value(&value) || contains_secret_setting(node, &value)) {
+        return Err(invalid());
     }
-    let detail_fields = provider_studio_detail_fields(dialog);
-    if detail_fields.is_empty() {
-        return match dialog.draft.auth_kind {
-            ProviderDraftAuthKind::Unset => ProviderStudioAuthStatus::Unset,
-            ProviderDraftAuthKind::None => ProviderStudioAuthStatus::None,
-            ProviderDraftAuthKind::ApiPending => ProviderStudioAuthStatus::SelectSubtype,
-            ProviderDraftAuthKind::Credential(None) => ProviderStudioAuthStatus::SelectIssuer,
-            ProviderDraftAuthKind::Api
-            | ProviderDraftAuthKind::ClineApi
-            | ProviderDraftAuthKind::Gitlab
-            | ProviderDraftAuthKind::Credential(Some(_))
-            | ProviderDraftAuthKind::BedrockSigv4 => ProviderStudioAuthStatus::Unset,
+    if node.path.is_empty() {
+        SettingsContract::new(node.clone())
+            .validate_value(&value)
+            .map_err(|_| invalid())?;
+        let JsonValue::Object(object) = value else {
+            return Err(invalid());
         };
-    }
-    if provider_studio_auth_is_configured(dialog) {
-        ProviderStudioAuthStatus::Configured
-    } else if provider_studio_has_any_auth_detail_value(&dialog.draft, &detail_fields) {
-        ProviderStudioAuthStatus::Partial
+        *values = object.into_iter().collect();
     } else {
-        ProviderStudioAuthStatus::Unset
+        // Validate this field independently so several required fields can be
+        // edited one at a time. The full contract is checked on submission.
+        let mut root = SettingsNode::root_object("Form", "");
+        root.kind = SettingsNodeKind::Object {
+            fields: vec![node.clone()],
+        };
+        let object = serde_json::json!({ (&node.id): &value });
+        SettingsContract::new(root)
+            .validate_value(&object)
+            .map_err(|_| invalid())?;
+        values.insert(node.id.clone(), value);
     }
+    Ok(())
 }
 
-pub(crate) fn provider_studio_detail_fields(
-    dialog: &ProviderStudioOverlay,
-) -> Vec<ProviderStudioField> {
-    match dialog.draft.auth_kind {
-        ProviderDraftAuthKind::Unset
-        | ProviderDraftAuthKind::None
-        | ProviderDraftAuthKind::ApiPending => Vec::new(),
-        ProviderDraftAuthKind::Api => {
-            let mut fields = Vec::new();
-            if provider_studio_base_url_visible(dialog) {
-                fields.push(ProviderStudioField::BaseUrl);
-            }
-            fields.extend([
-                ProviderStudioField::ApiKeySource,
-                ProviderStudioField::ApiKeyValue,
-            ]);
-            fields
-        }
-        ProviderDraftAuthKind::ClineApi => {
-            vec![
-                ProviderStudioField::ApiKeySource,
-                ProviderStudioField::ApiKeyValue,
-            ]
-        }
-        ProviderDraftAuthKind::Gitlab => vec![
-            ProviderStudioField::InstanceUrl,
-            ProviderStudioField::ApiKeySource,
-            ProviderStudioField::ApiKeyValue,
-        ],
-        ProviderDraftAuthKind::Credential(issuer) => match issuer {
-            Some(CredentialIssuer::OpenaiChatgpt) => {
-                let mut fields = Vec::new();
-                if provider_studio_auth_login_kind(dialog)
-                    == Some(ProviderDraftInteractiveLoginKind::Browser)
-                {
-                    fields.push(ProviderStudioField::RedirectUri);
-                    fields.push(ProviderStudioField::CallbackUrl);
+fn parse_setting(node: &SettingsNode, input: &str) -> Option<JsonValue> {
+    match &node.kind {
+        SettingsNodeKind::Text
+        | SettingsNodeKind::SecretReference
+        | SettingsNodeKind::Path { .. }
+        | SettingsNodeKind::Url
+        | SettingsNodeKind::Duration => Some(JsonValue::String(input.to_owned())),
+        SettingsNodeKind::Record { value }
+            if matches!(value.kind, SettingsNodeKind::Text)
+                && !input.trim_start().starts_with('{') =>
+        {
+            let mut record = serde_json::Map::new();
+            for entry in input.split([',', '\n']) {
+                let (key, value) = entry.split_once('=')?;
+                let key = key.trim();
+                if key.is_empty() || record.contains_key(key) {
+                    return None;
                 }
-                fields.extend([
-                    ProviderStudioField::RefreshToken,
-                    ProviderStudioField::AccessToken,
-                    ProviderStudioField::ExpiresAtMs,
-                    ProviderStudioField::AccountId,
-                ]);
-                fields
+                record.insert(key.to_owned(), JsonValue::String(value.trim().to_owned()));
             }
-            Some(CredentialIssuer::GithubCopilot) => vec![
-                ProviderStudioField::EnterpriseDomain,
-                ProviderStudioField::RefreshToken,
-                ProviderStudioField::AccessToken,
-                ProviderStudioField::ExpiresAtMs,
-            ],
-            Some(CredentialIssuer::Gitlab) => vec![
-                ProviderStudioField::InstanceUrl,
-                ProviderStudioField::RedirectUri,
-                ProviderStudioField::CallbackUrl,
-                ProviderStudioField::RefreshToken,
-                ProviderStudioField::AccessToken,
-                ProviderStudioField::ExpiresAtMs,
-            ],
-            Some(CredentialIssuer::GoogleAdc) => {
-                if provider_studio_base_url_visible(dialog) {
-                    vec![ProviderStudioField::BaseUrl]
-                } else {
-                    Vec::new()
-                }
-            }
-            Some(CredentialIssuer::SapAiCore) => {
-                let mut fields = Vec::new();
-                if provider_studio_base_url_visible(dialog) {
-                    fields.push(ProviderStudioField::BaseUrl);
-                }
-                fields.push(ProviderStudioField::ServiceKeyEnv);
-                fields
-            }
-            None => Vec::new(),
-        },
-        ProviderDraftAuthKind::BedrockSigv4 => vec![
-            ProviderStudioField::BaseUrl,
-            ProviderStudioField::Region,
-            ProviderStudioField::Profile,
-            ProviderStudioField::AccessKeyId,
-            ProviderStudioField::SecretAccessKey,
-            ProviderStudioField::SessionToken,
-        ],
+            Some(JsonValue::Object(record))
+        }
+        _ => serde_json::from_str(input).ok(),
     }
 }
 
-pub(crate) fn provider_studio_has_any_auth_detail_value(
-    draft: &ProviderConfigDraft,
-    fields: &[ProviderStudioField],
-) -> bool {
-    fields
-        .iter()
-        .any(|field| !provider_studio_field_value(draft, *field).trim().is_empty())
-}
-
-pub(crate) fn provider_studio_auth_is_configured(dialog: &ProviderStudioOverlay) -> bool {
-    match dialog.draft.auth_kind {
-        ProviderDraftAuthKind::Unset => false,
-        ProviderDraftAuthKind::None => true,
-        ProviderDraftAuthKind::ApiPending => false,
-        ProviderDraftAuthKind::Api => {
-            !dialog.draft.auth.base_url.trim().is_empty()
-                && dialog.draft.auth.secret_source_kind != ProviderDraftSecretSourceKind::Unset
-                && !dialog.draft.auth.secret_source_value.trim().is_empty()
-        }
-        ProviderDraftAuthKind::ClineApi => {
-            dialog.draft.auth.secret_source_kind != ProviderDraftSecretSourceKind::Unset
-                && !dialog.draft.auth.secret_source_value.trim().is_empty()
-        }
-        ProviderDraftAuthKind::Gitlab => {
-            !dialog.draft.auth.instance_url.trim().is_empty()
-                && dialog.draft.auth.secret_source_kind != ProviderDraftSecretSourceKind::Unset
-                && !dialog.draft.auth.secret_source_value.trim().is_empty()
-        }
-        ProviderDraftAuthKind::Credential(Some(CredentialIssuer::OpenaiChatgpt))
-        | ProviderDraftAuthKind::Credential(Some(CredentialIssuer::GithubCopilot))
-        | ProviderDraftAuthKind::Credential(Some(CredentialIssuer::Gitlab)) => {
-            dialog.draft.active_tokens().is_some_and(|tokens| {
-                !tokens.refresh_token.trim().is_empty() || !tokens.access_token.trim().is_empty()
-            })
-        }
-        ProviderDraftAuthKind::Credential(Some(CredentialIssuer::GoogleAdc)) => {
-            !dialog.draft.auth.base_url.trim().is_empty()
-        }
-        ProviderDraftAuthKind::Credential(Some(CredentialIssuer::SapAiCore)) => {
-            !dialog.draft.auth.base_url.trim().is_empty()
-                && !dialog.draft.auth.service_key_env.trim().is_empty()
-        }
-        ProviderDraftAuthKind::Credential(None) => false,
-        ProviderDraftAuthKind::BedrockSigv4 => {
-            !dialog.draft.auth.base_url.trim().is_empty()
-                && !dialog.draft.auth.region.trim().is_empty()
-                && ((!dialog.draft.auth.profile.trim().is_empty())
-                    || (!dialog.draft.auth.access_key_id.trim().is_empty()
-                        && !dialog.draft.auth.secret_access_key.trim().is_empty()))
-        }
+fn secret_keys_in_value(value: &JsonValue) -> bool {
+    match value {
+        JsonValue::Object(entries) => entries
+            .iter()
+            .any(|(key, value)| is_sensitive_auth_config_key(key) || secret_keys_in_value(value)),
+        JsonValue::Array(entries) => entries.iter().any(secret_keys_in_value),
+        _ => false,
     }
 }
 
-pub(crate) fn provider_studio_auth_status_summary(
-    i18n: &I18n,
-    dialog: &ProviderStudioOverlay,
-) -> String {
-    ui_text::t(
-        i18n,
-        match provider_studio_auth_status(dialog) {
-            ProviderStudioAuthStatus::Pending => "provider-studio-auth-status-pending",
-            ProviderStudioAuthStatus::Unset => "provider-studio-auth-status-unset",
-            ProviderStudioAuthStatus::None => "provider-studio-auth-status-none",
-            ProviderStudioAuthStatus::SelectSubtype => "provider-studio-auth-status-select-subtype",
-            ProviderStudioAuthStatus::SelectIssuer => "provider-studio-auth-status-select-issuer",
-            ProviderStudioAuthStatus::Configured => "provider-studio-auth-status-configured",
-            ProviderStudioAuthStatus::Partial => "provider-studio-auth-status-partial",
-        },
-    )
-}
-
-pub(crate) fn provider_studio_visible_fields(
-    dialog: &ProviderStudioOverlay,
-) -> Vec<ProviderStudioField> {
-    let mut fields = vec![
-        ProviderStudioField::ProviderId,
-        ProviderStudioField::AuthMode,
-    ];
-    if matches!(
-        dialog.draft.auth_kind,
-        ProviderDraftAuthKind::ApiPending
-            | ProviderDraftAuthKind::Api
-            | ProviderDraftAuthKind::ClineApi
-            | ProviderDraftAuthKind::Gitlab
-            | ProviderDraftAuthKind::BedrockSigv4
-            | ProviderDraftAuthKind::Credential(_)
-    ) {
-        fields.push(ProviderStudioField::AuthSubtype);
+fn contains_secret_setting(node: &SettingsNode, value: &JsonValue) -> bool {
+    if secret_setting(node) {
+        return true;
     }
-    if !provider_studio_available_login_kinds(dialog).is_empty() {
-        fields.push(ProviderStudioField::AuthLoginMethod);
+    let field_has_secret = |field: &SettingsNode| {
+        value
+            .get(&field.id)
+            .is_some_and(|value| contains_secret_setting(field, value))
+    };
+    match &node.kind {
+        SettingsNodeKind::Object { fields } => fields.iter().any(field_has_secret),
+        SettingsNodeKind::List { item } => value.as_array().is_some_and(|values| {
+            values
+                .iter()
+                .any(|value| contains_secret_setting(item, value))
+        }),
+        SettingsNodeKind::Record { value: entry } => value.as_object().is_some_and(|values| {
+            values
+                .values()
+                .any(|value| contains_secret_setting(entry, value))
+        }),
+        SettingsNodeKind::TaggedVariant {
+            discriminator,
+            variants,
+        } => variants
+            .iter()
+            .filter(|variant| value.get(discriminator) == Some(&variant.tag))
+            .flat_map(|variant| &variant.fields)
+            .any(field_has_secret),
+        _ => false,
     }
-    if !provider_studio_detail_fields(dialog).is_empty() {
-        if dialog.draft.supports_interactive_auth() {
-            fields.push(ProviderStudioField::StartAuthAction);
-            fields.push(ProviderStudioField::ContinueAuthAction);
-        }
-        fields.push(ProviderStudioField::EditAuthDetailsAction);
-    }
-    if !matches!(
-        dialog.draft.auth_kind,
-        ProviderDraftAuthKind::Unset
-            | ProviderDraftAuthKind::ApiPending
-            | ProviderDraftAuthKind::Credential(None)
-    ) {
-        fields.extend([
-            ProviderStudioField::RequestTimeoutSecs,
-            ProviderStudioField::ConnectTimeoutSecs,
-        ]);
-    }
-    fields
 }

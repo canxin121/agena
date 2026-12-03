@@ -498,20 +498,11 @@ impl App {
             return;
         };
 
-        if dialog.pending_auth_key.is_none()
-            && let Some(interval) = provider_studio_auth_poll_interval(&dialog)
-        {
-            match dialog.next_auth_poll_at {
-                Some(deadline) if now >= deadline => {
-                    self.request_provider_studio_continue_auth(&mut dialog);
-                }
-                Some(_) => {}
-                None => {
-                    dialog.next_auth_poll_at = now.checked_add(interval).or(Some(now));
-                }
-            }
+        if dialog.auth_flow.as_ref().is_some_and(|flow| {
+            flow.pending.is_none() && flow.next_poll_at.is_some_and(|deadline| deadline <= now)
+        }) {
+            self.poll_provider_studio_auth(&mut dialog);
         }
-
         self.restore_provider_studio_dialog(host, dialog);
     }
 
@@ -644,7 +635,7 @@ use crate::{
     RunActivityTracker, RunOptionsState, SessionComposerState, SessionListLoadState,
     TerminalIntegrationState, TerminalRuntime, TranscriptState, UI_COMMAND_QUEUE_CAPACITY,
     UI_IDLE_FRAME_MS, UI_MIN_FRAME_MS, UI_TICK_MS, default_draft_store_path,
-    default_prompt_history_path, interval, provider_studio_auth_poll_interval, ui_text,
+    default_prompt_history_path, interval, ui_text,
 };
 use agena_tui::main_focus::Focus;
 use agena_tui::status_line::StatusLinePresentation;

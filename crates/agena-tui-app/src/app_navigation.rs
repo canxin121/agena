@@ -684,6 +684,14 @@ impl App {
                     tool_name.as_str(),
                     pattern.as_str(),
                 ),
+            ConfirmAction::ProviderStudioDisconnectCredential { credential_id } => {
+                let Some((host, mut dialog)) = self.take_provider_studio_dialog() else {
+                    self.flash_error(ui_text::t(&self.i18n, "flash-provider-studio-context-lost"));
+                    return;
+                };
+                self.request_provider_studio_credential_change(&mut dialog, credential_id, true);
+                self.restore_provider_studio_dialog(host, dialog);
+            }
             ConfirmAction::ProviderStudioDeleteProvider { provider_id } => {
                 let Some((host, mut dialog)) = self.take_provider_studio_dialog() else {
                     self.flash_error(ui_text::t(&self.i18n, "flash-provider-studio-context-lost"));

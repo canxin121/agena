@@ -19,6 +19,7 @@ use crate::{
     transcript_spinner_placeholder,
 };
 
+mod block_format;
 mod transcript_ast;
 mod transcript_aux;
 mod transcript_diff;
@@ -37,10 +38,18 @@ pub fn render_diff_document(text: &str, width: u16) -> Vec<RenderedLine> {
 /// no file path.
 pub fn render_diff_document_with_i18n(text: &str, width: u16, i18n: &I18n) -> Vec<RenderedLine> {
     let mut out = Vec::new();
-    transcript_aux::push_expanded_diff_text(&mut out, "", text, width, i18n);
+    push_diff_patch(
+        &mut out,
+        "",
+        &DiffPatch::parse(text),
+        width,
+        i18n,
+        usize::MAX,
+    );
     out
 }
 
+use self::block_format::*;
 pub(super) use self::transcript_aux::*;
 pub(super) use self::transcript_diff::*;
 pub use self::transcript_render::*;
@@ -52,9 +61,6 @@ pub(super) use crate::{
     markdown_fence_delimiter, push_multiline, push_table_border, push_wrapped_line,
     push_wrapped_rich_line, sanitize_terminal_text, truncate_display_width, wrap_rich_line,
 };
-
-pub(crate) const TOOL_CARD_PREVIEW_LINES: usize = 8;
-pub(crate) const TOOL_CARD_PREVIEW_CHARS: usize = 2_500;
 
 pub(crate) fn format_timestamp(timestamp: DateTime<chrono::Utc>) -> String {
     DateTime::<Local>::from(timestamp)

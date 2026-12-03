@@ -605,7 +605,13 @@ watch(
     </div>
     <TruncatedNotice v-if="windowed && resource.kind !== 'text'" class="m-2" :message="t('content.window')" />
     <div v-if="semanticDocument" class="space-y-1 p-2" data-content-document>
-      <OperationBlock v-for="block in semanticDocument.blocks" :key="block.id" :block="block" :session-id="sessionId" />
+      <OperationBlock
+        v-for="block in semanticDocument.blocks"
+        :key="block.id"
+        :block="block"
+        :session-id="sessionId"
+        :stream="status === 'active'"
+      />
     </div>
     <AgenaContentText
       v-if="resource.kind === 'text'"

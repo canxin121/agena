@@ -81,5 +81,6 @@ export function errorPartHeadline(part: TranscriptDisplayPart, nowMs: number) {
     result.progress = count
     result.timing = t('chat.errorPart.stopped')
   }
+  if (result.message.trim() === result.title.trim()) result.message = ''
   return result
 }

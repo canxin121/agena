@@ -933,7 +933,10 @@ impl TranscriptState {
             loaded.revision = resource.revision;
         }
         if changed {
-            self.invalidate_render();
+            match self.projected_entry_ids_for_parts(&BTreeSet::from([resource.part_id])) {
+                Some(affected) => self.invalidate_entries(&affected),
+                None => self.invalidate_render(),
+            }
         }
         changed
     }
@@ -3966,7 +3969,8 @@ impl TranscriptState {
 
         let expanded = !node.expanded;
         self.node_expansions.insert(node.key.clone(), expanded);
-        self.invalidate_render();
+        self.rendered = None;
+        self.entry_render_cache.remove(&node.key.entry_id());
 
         let (start_line, end_line) = {
             let rendered = self.rendered(width);

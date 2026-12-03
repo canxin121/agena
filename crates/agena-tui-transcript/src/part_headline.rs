@@ -7,6 +7,7 @@ use agena_runtime_contracts::part_content::{
     CompactionContent, HookContent, SystemNotificationContent,
 };
 use agena_tui::i18n::I18n;
+use std::borrow::Cow;
 
 use crate::{
     PartExecutionStatusResource, TranscriptActivityContent as Activity,
@@ -87,6 +88,60 @@ fn status_summary(status: PartExecutionStatusResource, i18n: &I18n) -> String {
     )
 }
 
+pub(crate) fn operation_outcome<'a>(
+    part: &'a TranscriptEntryPart,
+    tool: &'a crate::ToolCallView,
+    i18n: &I18n,
+) -> Option<Cow<'a, str>> {
+    use PartExecutionStatusResource::{
+        CapabilityUnavailable, Failed, PolicyDenied, ToolUnavailable, UserDeclined,
+    };
+
+    if !matches!(
+        part.status,
+        Failed | PolicyDenied | UserDeclined | CapabilityUnavailable | ToolUnavailable
+    ) {
+        return None;
+    }
+    let reply_reason = if part.status == UserDeclined {
+        tool.operation
+            .authorization
+            .permissions
+            .iter()
+            .rev()
+            .find_map(|record| {
+                let reply = record.reply.as_ref()?;
+                matches!(
+                    reply.kind,
+                    agena_domain::PermissionReplyKind::DenyOnce
+                        | agena_domain::PermissionReplyKind::DenyAlways
+                )
+                .then_some(reply.reason.as_deref())
+                .flatten()
+                .filter(|reason| !reason.trim().is_empty())
+            })
+    } else {
+        None
+    };
+    [
+        tool.error_message().unwrap_or_default(),
+        reply_reason.unwrap_or_default(),
+        &part.headline.summary,
+        tool.summary(),
+    ]
+    .into_iter()
+    .map(str::trim)
+    .find(|text| !text.is_empty())
+    .map(Cow::Borrowed)
+    .or_else(|| {
+        Some(Cow::Owned(if part.status == Failed {
+            ui_text::t(i18n, "tool-error-unavailable")
+        } else {
+            status_summary(part.status, i18n)
+        }))
+    })
+}
+
 pub(crate) fn attachment_label(item: &PartAttachment, i18n: &I18n) -> String {
     let source = match &item.source {
         PartAttachmentSource::Url { url } => url.as_str(),
@@ -106,6 +161,20 @@ pub(crate) fn attachment_label(item: &PartAttachment, i18n: &I18n) -> String {
     } else {
         label
     }
+}
+
+pub(crate) fn attachment_fallback_label(item: &PartAttachment, i18n: &I18n) -> String {
+    let label = attachment_label(item, i18n);
+    if let PartAttachmentSource::Unavailable { reason } = &item.source {
+        let reason = first_literal([reason]);
+        let unavailable = ui_text::t(i18n, "activity-summary-unavailable");
+        return if reason.is_empty() {
+            format!("{label} · {unavailable}")
+        } else {
+            format!("{label} · {unavailable} · {reason}")
+        };
+    }
+    label
 }
 
 pub(crate) fn hook_notice(hook: &HookContent) -> NoticeActivity {
@@ -250,12 +319,85 @@ fn canonical_headline(payload: &ActivityPayload, i18n: &I18n) -> TranscriptPartH
     }
 }
 
+pub(crate) fn operation_title(
+    part: &TranscriptEntryPart,
+    tool: &crate::ToolCallView,
+    i18n: &I18n,
+) -> String {
+    let supplied = first_literal([&part.headline.title]);
+    if !supplied.is_empty() && tool.operation.invocation.name != "image_generation" {
+        return ui_text::localized_activity_title(i18n, &supplied);
+    }
+    let title = crate::renderer::tool_display_label_localized(tool, i18n);
+    if title.trim().is_empty() {
+        ui_text::t(i18n, "activity-title-tool-call")
+    } else {
+        title
+    }
+}
+
+fn operation_headline(
+    part: &TranscriptEntryPart,
+    tool: &crate::ToolCallView,
+    i18n: &I18n,
+) -> TranscriptPartHeadline {
+    let title = operation_title(part, tool, i18n);
+    if let Some(reason) = operation_outcome(part, tool, i18n) {
+        let summary = crate::sanitize_terminal_text(&reason)
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or_default()
+            .to_owned();
+        return TranscriptPartHeadline { title, summary };
+    }
+
+    let records = &tool.operation.user_input.requests;
+    let primary = crate::interaction_view::interaction_request_id_for_part(part)
+        .and_then(|id| {
+            records
+                .iter()
+                .find(|record| record.request.request_id == id)
+        })
+        .or_else(|| records.first());
+    let question = primary
+        .and_then(|record| {
+            record
+                .request
+                .questions
+                .iter()
+                .find_map(|question| first_content_line(&question.question))
+        })
+        .unwrap_or_default();
+    let request_title = primary.map_or("", |record| record.request.title.as_str());
+    let image = tool.operation.invocation.name == "image_generation";
+    let mut summary = first_content([
+        if image { "" } else { &part.headline.summary },
+        question.as_str(),
+        request_title,
+        tool.summary(),
+    ]);
+    if summary.is_empty() && !image {
+        let invocation = &tool.operation.invocation;
+        let subject = agena_tool::invocation_title_subject(
+            invocation.name.as_str(),
+            &serde_json::Value::from(invocation.input.clone()),
+        );
+        if !title.contains(subject.as_str()) {
+            summary = subject;
+        }
+        if summary.is_empty() {
+            summary = if part.status == PartExecutionStatusResource::Completed {
+                ui_text::t(i18n, "activity-summary-completed")
+            } else {
+                status_summary(part.status, i18n)
+            };
+        }
+    }
+    TranscriptPartHeadline { title, summary }
+}
+
 pub(crate) fn part_headline(part: &TranscriptEntryPart, i18n: &I18n) -> TranscriptPartHeadline {
-    let image_generation = matches!(
-        &part.content,
-        TranscriptPartContent::Activity(Activity::Operation(tool))
-            if tool.operation.invocation.name == "image_generation"
-    );
     let (title, summary) = match &part.content {
         TranscriptPartContent::UserDocument(document) => (String::new(), document.plain_text()),
         TranscriptPartContent::InlineUi(reply) => (String::new(), reply.copy_text()),
@@ -335,52 +477,7 @@ pub(crate) fn part_headline(part: &TranscriptEntryPart, i18n: &I18n) -> Transcri
                 ui_text::localized_activity_title(i18n, "Error"),
                 error.problem.user.fallback.clone(),
             ),
-            Activity::Operation(tool) => {
-                let title = crate::renderer::tool_display_label_localized(tool, i18n);
-                let title = if title.trim().is_empty() {
-                    ui_text::t(i18n, "activity-title-tool-call")
-                } else {
-                    title
-                };
-                let invocation = &tool.operation.invocation;
-                let subject = agena_tool::invocation_title_subject(
-                    invocation.name.as_str(),
-                    &serde_json::Value::from(invocation.input.clone()),
-                );
-                let records = &tool.operation.user_input.requests;
-                let pending_id = crate::interaction_view::interaction_request_id_for_part(part);
-                let primary = pending_id
-                    .and_then(|id| {
-                        records
-                            .iter()
-                            .find(|record| record.request.request_id == id)
-                    })
-                    .or_else(|| records.first());
-                let question = primary
-                    .and_then(|record| {
-                        record
-                            .request
-                            .questions
-                            .iter()
-                            .find_map(|question| first_content_line(&question.question))
-                    })
-                    .unwrap_or_default();
-                let request_title = primary
-                    .and_then(|record| first_content_line(&record.request.title))
-                    .unwrap_or_default();
-                let summary = first_content([
-                    question.as_str(),
-                    request_title.as_str(),
-                    tool.error_message().unwrap_or_default(),
-                    tool.summary(),
-                    if image_generation || title.contains(subject.as_str()) {
-                        ""
-                    } else {
-                        subject.as_str()
-                    },
-                ]);
-                (title, summary)
-            }
+            Activity::Operation(tool) => return operation_headline(part, tool, i18n),
             Activity::Notice(notice) => {
                 let headline = canonical_headline(
                     &ActivityPayload::Notice(NoticeActivity {
@@ -445,7 +542,7 @@ pub(crate) fn part_headline(part: &TranscriptEntryPart, i18n: &I18n) -> Transcri
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let title = if supplied_title.is_empty() || image_generation {
+    let title = if supplied_title.is_empty() {
         title
     } else {
         ui_text::localized_activity_title(i18n, &supplied_title)
@@ -454,12 +551,7 @@ pub(crate) fn part_headline(part: &TranscriptEntryPart, i18n: &I18n) -> Transcri
         part.content,
         TranscriptPartContent::Activity(Activity::Attachment(_) | Activity::SkillReference(_))
     );
-    let summary = if image_generation {
-        // The image presentation deliberately uses an empty summary when
-        // its count is already in the title. Keep actual errors/questions,
-        // but do not restore a stored prompt or infer one from the input.
-        summary
-    } else if literal_summary {
+    let summary = if literal_summary {
         [part.headline.summary.as_str(), summary.as_str()]
             .into_iter()
             .find(|text| !text.trim().is_empty())
@@ -469,7 +561,6 @@ pub(crate) fn part_headline(part: &TranscriptEntryPart, i18n: &I18n) -> Transcri
         first_content([part.headline.summary.as_str(), summary.as_str()])
     };
     let summary = if summary.is_empty()
-        && !image_generation
         && !matches!(
             part.content,
             TranscriptPartContent::Activity(Activity::AssistantReplyLifecycle(_))
@@ -482,7 +573,7 @@ pub(crate) fn part_headline(part: &TranscriptEntryPart, i18n: &I18n) -> Transcri
             && matches!(
                 part.content,
                 TranscriptPartContent::Activity(
-                    Activity::Operation(_) | Activity::Attachment(_) | Activity::SkillReference(_)
+                    Activity::Attachment(_) | Activity::SkillReference(_)
                 )
             )
         {

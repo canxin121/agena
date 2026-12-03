@@ -9,19 +9,7 @@ pub fn render_content_document(
     width: u16,
     i18n: &agena_tui::i18n::I18n,
 ) {
-    operation_render::render_operation_blocks(
-        &document.blocks,
-        out,
-        width,
-        i18n,
-        true,
-        None,
-        &Default::default(),
-        operation_render::ContentObservation {
-            frames: &Default::default(),
-            errors: &Default::default(),
-        },
-    );
+    operation_render::render_operation_blocks(&document.blocks, out, width, i18n);
 }
 mod request_render;
 

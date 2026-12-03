@@ -18,6 +18,7 @@ import { useToastsStore } from '@/stores/toasts'
 const props = defineProps<{
   code: string
   lang?: string
+  label?: string
   // Activity output should be denser than chat markdown.
   compact?: boolean
 }>()
@@ -73,7 +74,7 @@ async function copyCode() {
     data-code-block
   >
     <div class="part-toolbar px-2">
-      <span class="text-xs font-mono text-muted-foreground">{{ lang || 'text' }}</span>
+      <span class="text-xs font-mono text-muted-foreground">{{ label || lang || 'text' }}</span>
       <div class="part-actionbar">
         <button
           ref="toggleEl"
@@ -106,6 +107,7 @@ async function copyCode() {
       <pre
         tabindex="0"
         data-transcript-keyboard-owner="true"
+        :aria-label="label"
         class="overflow-x-auto font-mono"
         :class="[
           props.compact ? 'px-2 py-1.5 text-xs leading-snug' : 'px-3 py-2 text-sm leading-snug',

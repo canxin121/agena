@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, inject, ref } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { RiGitBranchLine, RiGlobalLine } from '@remixicon/vue'
+import { RiCheckLine, RiClipboardLine, RiGitBranchLine, RiGlobalLine } from '@remixicon/vue'
 
 import MarkdownRenderer from '@/components/markdown/MarkdownRenderer.vue'
 import CodeBlock from '@/components/ui/CodeBlock.vue'
@@ -16,29 +16,41 @@ import { useBrowserCopy } from '@/features/browser/copy'
 import { useChatStore } from '@/stores/chat'
 import { workspaceAttachmentPath } from '@/lib/attachmentLinks'
 import { openResource } from '@/lib/authenticatedResources'
+import { copyTextToClipboard } from '@/lib/clipboard'
+import { formatNumber } from '@/i18n/intl'
 import { useDirectoryStore } from '@/stores/directory'
+import { useToastsStore } from '@/stores/toasts'
 import { useUiStore } from '@/stores/ui'
 import type { ContentFormat, ContentRef } from '@/lib/content'
+import type { DiffFile } from '@/pages/chat/transcriptDiff'
 import {
   jsonArray,
   fencedCodeBlock,
   jsonRecord,
   prettyJson,
   stringValue,
-  structuredValueMarkdown,
   operationAttachmentPresentation,
+  type AttachmentPresentation,
   type JsonRecord,
 } from '@/pages/chat/transcriptPartPresentation'
 import type { JsonValue } from '@/types/json'
 
-const props = defineProps<{ block: JsonRecord; sessionId?: string | null; ownerSessionId?: number }>()
+const props = defineProps<{
+  block: JsonRecord
+  diffFiles?: readonly DiffFile[]
+  attachment?: AttachmentPresentation
+  stream?: boolean
+  sessionId?: string | null
+  ownerSessionId?: number
+}>()
 const { t } = useI18n()
 const browserCopy = useBrowserCopy()
 const openBrowser = inject(openBrowserKey, undefined)
 const chat = useChatStore()
 const directory = useDirectoryStore()
 const ui = useUiStore()
-const mediaAttachment = computed(() => operationAttachmentPresentation(props.block))
+const toasts = useToastsStore()
+const mediaAttachment = computed(() => props.attachment ?? operationAttachmentPresentation(props.block))
 const workspaceRoot = computed(() => chat.getSessionDirectory(props.sessionId) || directory.currentDirectory || '')
 const mediaOpenError = ref('')
 
@@ -76,36 +88,75 @@ const agentSessionId = computed(() => {
   return typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? String(id) : ''
 })
 const browserPageId = computed(() => stringValue(props.block.page_id))
-const bodyText = computed(() => stringValue(props.block.text))
-const command = computed(() => stringValue(props.block.command))
-// A command is Markdown code, not prose: render it through the shared Markdown
-// fence so the complete command stays readable and copyable.
+const unavailableResource = computed(() => {
+  switch (kind.value) {
+    case 'content':
+      return t('chat.toolDetails.output')
+    case 'shell_process':
+      return t('chat.operations.process')
+    case 'agent_session':
+      return t('chat.operations.agent')
+    case 'browser_page':
+      return t('chat.toolDetails.browserPage')
+    default:
+      return ''
+  }
+})
+const rawText = (value: unknown) => (typeof value === 'string' ? value : '')
+const bodyText = computed(() => rawText(props.block.text))
+const command = computed(() => rawText(props.block.command))
 const commandMarkdown = computed(() => (command.value.trim() ? fencedCodeBlock(command.value, 'sh') : ''))
 const cwd = computed(() => stringValue(props.block.cwd))
-const stdout = computed(() => stringValue(props.block.stdout))
-const stderr = computed(() => stringValue(props.block.stderr))
+const stdout = computed(() => rawText(props.block.stdout))
+const stderr = computed(() => rawText(props.block.stderr))
+const logLabel = computed(() => {
+  const stream = stringValue(props.block.stream)
+  if (stream === 'stdout') return t('chat.toolDetails.stdout')
+  if (stream === 'stderr') return t('chat.toolDetails.stderr')
+  return stream
+})
 const exitCode = computed(() => (typeof props.block.exit_code === 'number' ? props.block.exit_code : null))
 
+const pageSize = 20
+const page = ref(0)
+const copied = ref(false)
+const listItems = computed(() => {
+  if (kind.value === 'table') return jsonArray(props.block.rows).filter(Array.isArray)
+  if (kind.value === 'search_results') return jsonArray(props.block.items)
+  if (kind.value === 'file_changes') return jsonArray(props.block.changes)
+  return []
+})
+const pageCount = computed(() => Math.ceil(listItems.value.length / pageSize))
+const pageStart = computed(() => page.value * pageSize)
+const listPage = computed(() => listItems.value.slice(pageStart.value, pageStart.value + pageSize))
+watch([kind, () => props.block.id], () => (page.value = 0))
+watch(pageCount, (count) => (page.value = Math.min(page.value, Math.max(0, count - 1))))
+watch(
+  () => props.block,
+  () => (copied.value = false),
+)
+
+async function copyList() {
+  const block = props.block
+  const ok = await copyTextToClipboard(prettyJson(block))
+  if (props.block === block) copied.value = ok
+  if (!ok) toasts.push('error', t('common.copyFailed'))
+}
+
 const tableColumns = computed(() => jsonArray(props.block.columns).map(stringValue))
-const tableRows = computed(() => jsonArray(props.block.rows).filter(Array.isArray))
 
 function formatCell(value: JsonValue | undefined): string {
   if (value === null || value === undefined) return ''
-  if (typeof value === 'string') return value
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
-  if (Array.isArray(value)) return value.map(formatCell).filter(Boolean).join(' · ')
-  return Object.entries(value)
-    .map(([key, item]) => `${key}: ${formatCell(item)}`)
-    .join(' · ')
+  return typeof value === 'object' ? JSON.stringify(value) : String(value)
 }
 
 const searchResults = computed(() =>
-  jsonArray(props.block.items).map((raw, index) => {
+  listPage.value.map((raw, index) => {
     const item = jsonRecord(raw)
     const uri = stringValue(item.url)
     return {
-      key: uri || `${stringValue(item.title)}:${index}`,
-      title: stringValue(item.title) || uri || `Result ${index + 1}`,
+      key: pageStart.value + index,
+      title: stringValue(item.title) || uri || `Result ${pageStart.value + index + 1}`,
       uri,
       snippet: stringValue(item.snippet),
     }
@@ -113,11 +164,11 @@ const searchResults = computed(() =>
 )
 
 const fileChanges = computed(() =>
-  jsonArray(props.block.changes).map((raw, index) => {
+  listPage.value.map((raw, index) => {
     const item = jsonRecord(raw)
     return {
-      key: stringValue(item.path) || String(index),
-      path: stringValue(item.path) || `file-${index + 1}`,
+      key: pageStart.value + index,
+      path: stringValue(item.path) || `file-${pageStart.value + index + 1}`,
       status: stringValue(item.kind),
     }
   }),
@@ -138,7 +189,7 @@ const progressCount = computed(() =>
 <template>
   <div class="min-w-0 text-[13px] leading-snug">
     <AgenaContentOutput
-      v-if="kind === 'content' && sessionId"
+      v-if="kind === 'content' && sessionId && contentResource.resource_id"
       :key="contentResource.resource_id"
       :resource="contentResource"
       :session-id="sessionId"
@@ -167,45 +218,55 @@ const progressCount = computed(() =>
       <RiGlobalLine class="h-4 w-4" />
       {{ browserCopy('open') }}
     </Button>
-    <MarkdownRenderer v-else-if="kind === 'markdown'" :content="bodyText" mode="markdown" :stream="false" />
+    <p v-else-if="unavailableResource" class="py-1 text-xs text-muted-foreground">
+      {{ unavailableResource }} <span aria-hidden="true">·</span> {{ t('chat.partStatus.unavailable') }}
+    </p>
+    <MarkdownRenderer v-else-if="kind === 'markdown'" :content="bodyText" mode="markdown" :stream="stream" />
 
     <pre
-      v-else-if="kind === 'text' || kind === 'log'"
+      v-else-if="kind === 'text'"
       class="overflow-x-auto whitespace-pre-wrap break-words font-mono text-xs leading-snug text-foreground/90"
       >{{ bodyText }}</pre
     >
+    <CodeBlock v-else-if="kind === 'log'" :code="bodyText" :label="logLabel || undefined" lang="text" compact />
 
     <div v-else-if="kind === 'command'" class="space-y-1">
       <div v-if="cwd" class="font-mono text-[10px] text-muted-foreground">{{ cwd }}</div>
       <MarkdownRenderer v-if="commandMarkdown" :content="commandMarkdown" mode="markdown" :stream="false" />
-      <CodeBlock v-if="stdout" :code="stdout" lang="text" compact />
-      <CodeBlock v-if="stderr" :code="stderr" lang="text" compact />
-      <div v-if="exitCode !== null" class="font-mono text-[11px] text-muted-foreground">exit {{ exitCode }}</div>
+      <CodeBlock v-if="stdout" :code="stdout" :label="t('chat.toolDetails.stdout')" lang="text" compact />
+      <CodeBlock v-if="stderr" :code="stderr" :label="t('chat.toolDetails.stderr')" lang="text" compact />
+      <div v-if="exitCode !== null" class="font-mono text-[11px] text-muted-foreground">
+        {{ t('chat.activityLog.exitCode', { code: exitCode }) }}
+      </div>
     </div>
 
-    <MarkdownRenderer
-      v-else-if="kind === 'json'"
-      :content="structuredValueMarkdown(block.value ?? null)"
-      mode="markdown"
-      :stream="false"
-    />
+    <CodeBlock v-else-if="kind === 'json'" :code="prettyJson(block.value ?? null)" lang="json" compact />
 
-    <AgenaDiffBlock v-else-if="kind === 'diff'" :diff="stringValue(block.diff)" />
+    <AgenaDiffBlock v-else-if="kind === 'diff'" :diff="rawText(block.diff)" :parsed-files="diffFiles" />
 
     <div v-else-if="kind === 'table'" class="overflow-x-auto border-y border-border/60">
       <table class="w-full border-collapse text-left text-xs">
         <thead class="text-muted-foreground">
           <tr>
-            <th v-for="column in tableColumns" :key="column" class="border-b border-border/60 px-2 py-1 font-medium">
+            <th
+              v-for="(column, columnIndex) in tableColumns"
+              :key="columnIndex"
+              scope="col"
+              class="border-b border-border/60 px-2 py-1 font-medium"
+            >
               {{ column }}
             </th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="(row, rowIndex) in tableRows" :key="rowIndex" class="border-b border-border/35 last:border-b-0">
+          <tr
+            v-for="(row, rowIndex) in listPage"
+            :key="pageStart + rowIndex"
+            class="border-b border-border/35 last:border-b-0"
+          >
             <td
-              v-for="(column, columnIndex) in tableColumns"
-              :key="column"
+              v-for="(_, columnIndex) in tableColumns"
+              :key="columnIndex"
               class="min-w-24 max-w-xl break-words px-2 py-1 align-top whitespace-pre-wrap"
             >
               {{ formatCell(row[columnIndex]) }}
@@ -215,22 +276,23 @@ const progressCount = computed(() =>
       </table>
     </div>
 
-    <div v-else-if="kind === 'search_results'" class="interaction-width space-y-2">
-      <div v-for="result in searchResults" :key="result.key" class="space-y-1">
+    <ol v-else-if="kind === 'search_results'" :start="pageStart + 1" class="interaction-width space-y-2" role="list">
+      <li v-for="result in searchResults" :key="result.key" class="space-y-1">
         <AgenaResourceLink :href="result.uri" :label="result.title" :description="result.uri" :icon="RiGlobalLine" />
         <p v-if="result.snippet" class="px-1 text-xs leading-relaxed text-muted-foreground">{{ result.snippet }}</p>
-      </div>
-    </div>
+      </li>
+    </ol>
 
-    <div
+    <ul
       v-else-if="kind === 'file_changes'"
       class="divide-y divide-border/40 border-y border-border/60 font-mono text-xs"
+      role="list"
     >
-      <div v-for="change in fileChanges" :key="change.key" class="flex min-w-0 items-center gap-3 py-1">
-        <span class="min-w-0 flex-1 truncate">{{ change.path }}</span>
+      <li v-for="change in fileChanges" :key="change.key" class="flex min-w-0 items-center gap-3 py-1">
+        <span class="min-w-0 flex-1 truncate" :title="change.path">{{ change.path }}</span>
         <span v-if="change.status" class="text-muted-foreground">{{ change.status }}</span>
-      </div>
-    </div>
+      </li>
+    </ul>
 
     <div v-else-if="mediaAttachment" class="space-y-1">
       <AgenaAttachmentPreview
@@ -263,11 +325,11 @@ const progressCount = computed(() =>
       </div>
     </div>
 
-    <MarkdownRenderer
+    <CodeBlock
       v-else-if="kind === 'custom' && Object.keys(jsonRecord(block.presentation)).length"
-      :content="structuredValueMarkdown(block.presentation ?? {})"
-      mode="markdown"
-      :stream="false"
+      :code="prettyJson(block.presentation)"
+      lang="json"
+      compact
     />
 
     <CodeBlock
@@ -276,5 +338,29 @@ const progressCount = computed(() =>
       lang="json"
       compact
     />
+    <div v-if="listItems.length" class="part-actionbar mt-1">
+      <button type="button" tabindex="0" class="part-action" @click="copyList">
+        <RiCheckLine v-if="copied" class="text-primary" aria-hidden="true" />
+        <RiClipboardLine v-else aria-hidden="true" />
+        {{ copied ? t('common.copied') : t('chat.toolDetails.copyAll') }}
+      </button>
+      <template v-if="pageCount > 1">
+        <button type="button" tabindex="0" class="part-action" :disabled="page === 0" @click="page--">
+          {{ t('common.previousPage') }}
+        </button>
+        <button type="button" tabindex="0" class="part-action" :disabled="page + 1 === pageCount" @click="page++">
+          {{ t('chat.toolDetails.showMore') }}
+        </button>
+        <span class="text-xs text-muted-foreground" role="status">
+          {{
+            t('chat.toolDetails.listRange', {
+              first: formatNumber(pageStart + 1),
+              last: formatNumber(pageStart + listPage.length),
+              total: formatNumber(listItems.length),
+            })
+          }}
+        </span>
+      </template>
+    </div>
   </div>
 </template>

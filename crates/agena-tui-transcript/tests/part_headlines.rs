@@ -238,8 +238,11 @@ fn reasoning_metadata_survives_streaming_without_changing_the_full_body() {
         }
     }
     part.presentation.as_mut().unwrap().summary = " ".into();
-    let rendered = render(&projected(part), false, 100, &I18n::english());
-    assert!(rendered.lines[1].text.ends_with("Older summary"));
+    let rendered = render(&projected(part.clone()), false, 100, &I18n::english());
+    assert!(rendered.lines[1].text.ends_with("Inspect streaming"));
+    part.presentation = None;
+    let legacy = render(&projected(part), false, 100, &I18n::english());
+    assert!(legacy.lines[1].text.ends_with("Older summary"));
 }
 
 #[test]
@@ -376,7 +379,24 @@ fn canonical_reasoning_and_blank_notice_titles_use_the_same_headline_rules() {
         ));
         let rendered = render(&entry, true, 100, &I18n::english());
         assert!(rendered.lines[1].text.contains(title));
-        assert!(rendered.lines[1].text.contains(summary));
+        if title == "Provider retry" {
+            assert!(!rendered.lines[1].text.contains(summary));
+            assert_eq!(
+                rendered
+                    .lines
+                    .iter()
+                    .filter(|line| line.text.contains(summary))
+                    .count(),
+                1
+            );
+            assert!(
+                render(&entry, false, 100, &I18n::english()).lines[1]
+                    .text
+                    .contains(summary)
+            );
+        } else {
+            assert!(rendered.lines[1].text.contains(summary));
+        }
         assert!(
             rendered
                 .lines
@@ -442,7 +462,7 @@ fn narrow_markdown_summaries_fit_and_copy_only_visible_cells() {
 }
 
 #[test]
-fn tool_headlines_keep_result_summaries_with_long_literal_titles() {
+fn tool_result_summary_moves_into_the_body_when_expanded() {
     let content = agena_runtime_contracts::part_content::ToolCallContent {
         name: "agena.shell.exec".into(),
         input: json!({"command": "printf '%s' \"$PATH\""}),
@@ -462,7 +482,20 @@ fn tool_headlines_keep_result_summaries_with_long_literal_titles() {
         for expanded in [false, true] {
             let rendered = render(&entry, expanded, width, &I18n::english());
             let headline = &rendered.lines[1];
-            assert!(headline.text.contains("Updated"), "{}", headline.text);
+            let summary = "Updated three files";
+            if expanded {
+                assert!(!headline.text.contains("Updated"), "{}", headline.text);
+                assert_eq!(
+                    rendered
+                        .lines
+                        .iter()
+                        .filter(|line| line.text.contains(summary))
+                        .count(),
+                    1
+                );
+            } else {
+                assert!(headline.text.contains("Updated"), "{}", headline.text);
+            }
             assert!(
                 headline.text.contains("a_"),
                 "titles must stay literal: {}",
@@ -478,6 +511,34 @@ fn tool_headlines_keep_result_summaries_with_long_literal_titles() {
             }
         }
     }
+}
+
+#[test]
+fn empty_projected_tool_summary_does_not_revive_a_stored_preview() {
+    let content = agena_runtime_contracts::part_content::ToolCallContent {
+        name: "audit.tool".into(),
+        input: json!({}),
+        call_id: 12,
+        state: agena_domain::ToolResultState::Completed,
+        ..Default::default()
+    };
+    let mut part = wire("tool_call", content.as_value());
+    let stored = "Older stored preview";
+    part.summary = Some(stored.into());
+    part.presentation = Some(PartDocument {
+        title: "Read the report".into(),
+        summary: String::new(),
+        blocks: vec![],
+    });
+    let i18n = I18n::english();
+    for expanded in [false, true] {
+        let rendered = render(&projected(part.clone()), expanded, 100, &i18n);
+        assert!(rendered.lines[1].text.contains("Read the report"));
+        assert!(rendered.lines.iter().all(|row| !row.text.contains(stored)));
+    }
+    part.presentation = None;
+    let legacy = render(&projected(part), false, 100, &i18n);
+    assert!(legacy.lines[1].text.contains(stored));
 }
 
 #[test]
@@ -529,11 +590,24 @@ fn errors_keep_the_public_reason_when_their_details_are_expanded() {
     let entry = projected(wire("error", json!({"problem": problem})));
     for expanded in [false, true] {
         let rendered = render(&entry, expanded, 100, &I18n::english());
-        assert!(
-            rendered.lines[1]
-                .text
-                .contains("Error · Provider connection closed")
+        let reason = "Provider connection closed";
+        assert_eq!(rendered.lines[1].text.contains(reason), !expanded);
+        assert_eq!(
+            rendered
+                .lines
+                .iter()
+                .filter(|line| line.text.contains(reason))
+                .count(),
+            1
         );
+        if expanded {
+            assert!(
+                rendered
+                    .lines
+                    .iter()
+                    .any(|line| line.text.contains("› Error") || line.text.contains("▾ Error"))
+            );
+        }
     }
 }
 
@@ -556,15 +630,23 @@ fn notification_severity_and_summary_survive_disclosure() {
     let entry = projected(part);
     for expanded in [false, true] {
         let rendered = render(&entry, expanded, 100, &I18n::english());
-        assert!(
-            rendered.lines[1]
-                .text
-                .contains("▲ Review warning · Two checks need attention")
-        );
+        let reason = "Two checks need attention";
+        assert!(rendered.lines[1].text.contains("▲ Review warning"));
+        assert_eq!(rendered.lines[1].text.contains(reason), !expanded);
         assert_eq!(
-            rendered.lines[1].copy_text,
-            "Review warning · Two checks need attention"
+            rendered
+                .lines
+                .iter()
+                .filter(|line| line.text.contains(reason))
+                .count(),
+            1
         );
+        let headline_copy = if expanded {
+            "Review warning".to_owned()
+        } else {
+            format!("Review warning · {reason}")
+        };
+        assert_eq!(rendered.lines[1].copy_text, headline_copy);
     }
 }
 

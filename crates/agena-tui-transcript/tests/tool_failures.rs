@@ -59,7 +59,11 @@ fn projected(name: &str, failure: &Failure, duplicate_body: bool) -> TranscriptE
         }),
         presentation: Some(PartDocument {
             title: name.into(),
-            summary: String::new(),
+            summary: if duplicate_body {
+                failure.user.fallback.clone()
+            } else {
+                String::new()
+            },
             blocks: if duplicate_body {
                 vec![ViewBlock::Text {
                     id: Some("failure".into()),
@@ -72,6 +76,12 @@ fn projected(name: &str, failure: &Failure, duplicate_body: bool) -> TranscriptE
         ..Default::default()
     };
     decode_and_project(part)
+}
+
+fn public_diagnostics(failure: &Failure) -> serde_json::Value {
+    let mut public_problem = serde_json::to_value(UserProblem::from(failure)).unwrap();
+    public_problem.as_object_mut().unwrap().remove("user");
+    public_problem
 }
 
 fn decode_and_project(part: PartResource) -> TranscriptEntry<'static> {
@@ -186,10 +196,7 @@ fn failed_tool_families_show_public_details_without_loading_any_payload() {
         assert!(details.expanded && details.toggleable);
         let (_, public_json) = details.copy_text.split_once('\n').unwrap();
         let actual: serde_json::Value = serde_json::from_str(public_json).unwrap();
-        assert_eq!(
-            actual,
-            serde_json::to_value(UserProblem::from(&failure)).unwrap()
-        );
+        assert_eq!(actual, public_diagnostics(&failure));
         assert!(
             expanded.lines[details.start_line..details.end_line]
                 .iter()
@@ -225,10 +232,10 @@ fn failed_tool_families_show_public_details_without_loading_any_payload() {
 }
 
 #[test]
-fn failure_body_is_not_duplicated_by_the_human_presentation() {
+fn expanded_failure_reason_appears_once_even_with_technical_sections_open() {
     let failure = failure("The required file_path field is missing.");
     let entry = projected("fs.read", &failure, true);
-    let rendered = render(&entry, false, 100);
+    let rendered = render(&entry, true, 100);
     let presentation = rendered
         .nodes
         .iter()
@@ -241,6 +248,16 @@ fn failure_body_is_not_duplicated_by_the_human_presentation() {
         .iter()
         .find(|node| matches!(node.key, TranscriptNodeKey::Activity { .. }))
         .unwrap();
+    let reason = &failure.user.fallback;
+    assert!(!rendered.lines[activity.start_line].text.contains(reason));
+    assert_eq!(
+        rendered
+            .lines
+            .iter()
+            .filter(|line| line.text.contains(reason))
+            .count(),
+        1
+    );
     assert_eq!(
         activity
             .copy_text
@@ -272,7 +289,7 @@ fn public_failure_details_wrap_without_changing_copied_data() {
         let (_, public_json) = details.copy_text.split_once('\n').unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(public_json).unwrap(),
-            serde_json::to_value(UserProblem::from(&failure)).unwrap(),
+            public_diagnostics(&failure),
         );
     }
 }
@@ -327,7 +344,7 @@ fn missing_failure_reason_is_explicit_without_inventing_failure_facts() {
                         node.key == section_key(&entry, TranscriptActivitySection::TechnicalDetails)
                     })
                     .unwrap();
-                assert!(details.copy_text.contains(unavailable.as_str()));
+                assert!(!details.copy_text.contains(unavailable.as_str()));
                 if failure.is_none() {
                     assert!(!details.copy_text.contains("\"code\""));
                     assert!(!details.copy_text.contains("\"id\""));
@@ -367,6 +384,108 @@ fn nonfailed_tools_do_not_invent_a_missing_error() {
             "{state}"
         );
     }
+}
+
+#[test]
+fn denial_and_unavailability_reasons_have_a_body_and_a_narrow_preview() {
+    let reason = "Permit access to this workspace before retrying.";
+    for state in [
+        "policy_denied",
+        "user_declined",
+        "tool_unavailable",
+        "capability_unavailable",
+    ] {
+        let mut entry = missing_reason_entry(state, Some(&failure(reason)));
+        entry.parts[0].headline.title = "Workspace access".into();
+        let rendered = render(&entry, true, 100);
+        let activity = rendered
+            .nodes
+            .iter()
+            .find(|node| matches!(node.key, TranscriptNodeKey::Activity { .. }))
+            .unwrap();
+        assert_eq!(activity.copy_text.matches(reason).count(), 1, "{state}");
+        assert!(
+            rendered.lines[activity.end_line..].windows(2).any(|pair| {
+                pair[0].text.contains("› Error") && pair[1].text.contains(reason)
+            }),
+            "{state}"
+        );
+
+        let narrow = render_entry_detailed(
+            &entry,
+            15,
+            &I18n::english(),
+            &Default::default(),
+            &[(activity.key.clone(), false)].into(),
+        );
+        let headline = narrow
+            .nodes
+            .iter()
+            .find(|node| node.key == activity.key)
+            .unwrap();
+        let rows = &narrow.lines[headline.start_line..headline.end_line];
+        assert_eq!(rows.len(), 2, "{state}");
+        assert!(
+            rows[0].copy_text.starts_with("Workspace"),
+            "{state}: {}",
+            rows[0].text
+        );
+        assert!(rows[1].copy_text.starts_with("Permit"), "{state}");
+        assert!(
+            rows.iter()
+                .all(|line| unicode_width::UnicodeWidthStr::width(line.text.as_str()) <= 15)
+        );
+    }
+}
+
+#[test]
+fn standalone_retry_keeps_progress_and_one_public_reason() {
+    use agena_failure::{RetryOutcome, RetryProgress};
+
+    let reason = "The provider is currently rate limited.";
+    let part = PartResource {
+        part_id: 11,
+        run_id: Some(11),
+        message_boundary: true,
+        kind: "error".into(),
+        role: "assistant".into(),
+        state: "failed".into(),
+        run_state: Some("completed".into()),
+        content: json!({
+            "problem": UserProblem::from(&failure(reason)),
+            "retry": RetryProgress {
+                attempt: 2,
+                max_retries: 3,
+                outcome: RetryOutcome::Retrying,
+                next_at_ms: None,
+                started_at_ms: None,
+                phase: None,
+            },
+        }),
+        ..Default::default()
+    };
+    let entry = parts_entries(&[part]).remove(0);
+    let rendered = render(&entry, true, 100);
+    let activity = rendered
+        .nodes
+        .iter()
+        .find(|node| matches!(node.key, TranscriptNodeKey::Activity { .. }))
+        .unwrap();
+    assert_eq!(activity.copy_text.matches(reason).count(), 1);
+    assert!(
+        activity.copy_text.contains("Retry 2/3"),
+        "{}",
+        activity.copy_text
+    );
+    assert!(!rendered.lines[activity.start_line].text.contains(reason));
+    assert_eq!(
+        rendered
+            .lines
+            .iter()
+            .filter(|line| line.text.contains(reason))
+            .count(),
+        1
+    );
 }
 
 #[test]

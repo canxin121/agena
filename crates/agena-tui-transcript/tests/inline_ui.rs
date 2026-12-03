@@ -4,6 +4,45 @@ use agena_tui_transcript::render_entry_detailed;
 use unicode_width::UnicodeWidthStr;
 
 #[test]
+fn narrow_chart_displays_exact_values_without_a_data_disclosure() {
+    use agena_tui_transcript::{
+        TranscriptControlAction,
+        inline_ui::{InlineEvent, InlineReply, render_document},
+    };
+    use serde_json::json;
+
+    let document = InlineDocument::from_value(json!({
+        "version":1,"blocks":[{
+            "type":"chart", "id":"chart", "title":"Quarterly", "chart_type":"bar",
+            "labels":["Q1","Q2"], "series":[{"name":"Results", "values":[23,42]}]
+        }]
+    }))
+    .unwrap();
+    let reply = InlineReply {
+        focused: true,
+        ..Default::default()
+    };
+    let i18n = I18n::english();
+    let has_data_control = |rows: &[agena_tui_transcript::RenderedLine]| {
+        rows.iter().flat_map(|line| &line.controls).any(|control| {
+        matches!(&control.action, TranscriptControlAction::InlineUi(target) if target.event == InlineEvent::Data)
+    })
+    };
+    let narrow = render_document(&document, "chart-ref", &reply, 17, &i18n);
+    assert!(!has_data_control(&narrow));
+    assert!(narrow.iter().all(|line| line.text.width() <= 17));
+    assert!(narrow.iter().any(|line| line.text.contains("42")));
+    assert!(narrow.iter().any(|line| line.text.contains("Q2")));
+    assert!(has_data_control(&render_document(
+        &document,
+        "chart-ref",
+        &reply,
+        40,
+        &i18n
+    )));
+}
+
+#[test]
 fn inline_ui_embeds_are_part_of_the_final_answer_in_order() {
     use agena_api::part::PartResource;
     let reference = "ui_123_0123456789abcdef0123456789abcdef";

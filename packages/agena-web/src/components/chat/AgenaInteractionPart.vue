@@ -33,6 +33,7 @@ import {
   jsonArray,
   jsonRecord,
   interactionQuestionOptions,
+  permissionOutcomeLabel,
   stringValue,
   type InteractionPresentation,
   type OperationPermissionPresentation,
@@ -126,25 +127,7 @@ const hasBody = computed(() => Boolean(interaction.value?.bodyMarkdown?.trim()))
 const isPendingInteraction = computed(() => Boolean(permission.value?.pending || interaction.value?.pending))
 const permissionStatusLabel = computed(() => {
   if (props.permission?.pending && !permission.value?.pending) return unavailableStatus.value
-  const status = permission.value?.status || ''
-  switch (status) {
-    case 'Allowed once':
-      return t('chat.attention.ui.permissionStatus.allowedOnce')
-    case 'Allowed persistently':
-      return t('chat.attention.ui.permissionStatus.allowedPersistently')
-    case 'Approved automatically':
-      return t('chat.attention.ui.permissionStatus.approvedAutomatically')
-    case 'Denied once':
-      return t('chat.attention.ui.permissionStatus.deniedOnce')
-    case 'Denied persistently':
-      return t('chat.attention.ui.permissionStatus.deniedPersistently')
-    case 'Awaiting user approval':
-      return t('chat.attention.ui.permissionStatus.awaitingApproval')
-  }
-  if (status.startsWith('Replied (') && status.endsWith(')')) {
-    return t('chat.attention.ui.permissionStatus.replied', { kind: status.slice(9, -1) })
-  }
-  return status
+  return permission.value ? permissionOutcomeLabel(permission.value.outcome) : ''
 })
 // Keep the Web layout in lockstep with the TUI: only a single, single-choice
 // question with options is the compact plan-review decision surface. Other
@@ -217,15 +200,19 @@ const replyState = computed(() => {
   return { selected, customDrafts, customOpen: customDrafts.map(Boolean) }
 })
 
-const replyCancelled = computed(() => {
-  const reply = jsonRecord(interaction.value?.reply)
-  return reply.kind === 'cancel'
+const replyStatus = computed(() => {
+  const reply = interaction.value?.reply
+  switch (jsonRecord(reply).kind) {
+    case 'timeout':
+      return { icon: RiTimeLine, label: t('chat.operations.status.timed_out') }
+    case 'cancel':
+      return { icon: RiCloseCircleLine, label: t('chat.partStatus.cancelled') }
+    default:
+      return reply
+        ? { icon: RiCheckLine, label: t('chat.attention.ui.answered') }
+        : { icon: null, label: t('chat.attention.ui.unanswered') }
+  }
 })
-const replyStatusLabel = computed(() =>
-  replyCancelled.value
-    ? t('chat.partStatus.cancelled')
-    : t(interaction.value?.reply ? 'chat.attention.ui.answered' : 'chat.attention.ui.unanswered'),
-)
 const committedAnswers = computed(() =>
   questions.value.map((question) => ({
     question,
@@ -980,8 +967,8 @@ onBeforeUnmount(() => {
           data-interaction-status
         >
           <RiChat3Line v-if="interaction.pending" aria-hidden="true" />
-          <RiCheckLine v-else-if="interaction.reply && !replyCancelled" aria-hidden="true" />
-          {{ interaction.pending ? t('chat.attention.ui.awaitingUserInput') : replyStatusLabel }}
+          <component :is="replyStatus.icon" v-else-if="replyStatus.icon" aria-hidden="true" />
+          {{ interaction.pending ? t('chat.attention.ui.awaitingUserInput') : replyStatus.label }}
         </span>
       </div>
       <div v-if="interaction.bodyMarkdown && (!isQuestionFlow || questionPage === 0)" class="mb-2 min-w-0">
@@ -995,14 +982,16 @@ onBeforeUnmount(() => {
           :key="question.questionId || questionIndex"
           class="interaction-result"
         >
-          <div class="interaction-section-label">
+          <div v-if="!isReviewDecision || answers.length" class="interaction-section-label">
             {{
               isReviewDecision
                 ? t('chat.planReview.decision')
                 : displayText(question.header) || t('chat.attention.ui.numberedQuestion', { count: questionIndex + 1 })
             }}
           </div>
-          <p v-if="!isReviewDecision" class="interaction-result-question">{{ displayText(question.question) }}</p>
+          <p v-if="!isReviewDecision || (!answers.length && !hasBody)" class="interaction-result-question">
+            {{ displayText(question.question) }}
+          </p>
           <ul v-if="answers.length" class="interaction-result-answers">
             <li v-for="answer in answers" :key="answer.value" class="interaction-result-answer">
               <span class="interaction-result-marker" aria-hidden="true">
@@ -1024,7 +1013,6 @@ onBeforeUnmount(() => {
               </div>
             </li>
           </ul>
-          <p v-if="!answers.length" class="interaction-result-description">{{ replyStatusLabel }}</p>
         </section>
       </div>
 

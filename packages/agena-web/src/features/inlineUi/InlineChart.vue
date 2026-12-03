@@ -18,7 +18,7 @@ const availableWidth = ref(640),
 useResizeObserver(container, (entries) => {
   const entry = entries[0]
   if (!entry || entry.contentRect.width <= 0) return
-  availableWidth.value = Math.max(160, Math.round(entry.contentRect.width))
+  availableWidth.value = Math.round(entry.contentRect.width)
   if (container.value) axisFont.value = Number.parseFloat(getComputedStyle(container.value).fontSize) || 13
 })
 // SVG coordinates follow the actual component width. Fixed 800px coordinates
@@ -79,6 +79,13 @@ const ticks = computed(() =>
 const labelIndexes = computed(() => [
   ...new Set([0, Math.floor((props.spec.labels.length - 1) / 2), props.spec.labels.length - 1]),
 ])
+const labelCharacters = computed(() => Math.floor(plotWidth.value / (labelIndexes.value.length * axisFont.value)))
+const minLabelCharacters = computed(() =>
+  Math.min(4, Math.max(...labelIndexes.value.map((index) => Array.from(props.spec.labels[index] || '').length))),
+)
+const tableFallback = computed(
+  () => availableWidth.value < 160 || (props.spec.type !== 'pie' && labelCharacters.value < minLabelCharacters.value),
+)
 function paths(values: (number | null)[], area = false): string[] {
   const result: string[] = []
   let points: [number, number][] = []
@@ -173,6 +180,7 @@ function download() {
     <figcaption class="chart-heading">
       <span class="chart-title">{{ spec.title || t('interactive.chart') }}</span>
       <button
+        v-if="!tableFallback"
         type="button"
         class="chart-action"
         :aria-label="t('interactive.data')"
@@ -194,6 +202,7 @@ function download() {
         <RiCodeLine class="h-4 w-4" />
       </button>
       <button
+        v-if="!tableFallback"
         type="button"
         class="chart-action"
         :aria-label="t('interactive.download')"
@@ -204,6 +213,7 @@ function download() {
       </button>
     </figcaption>
     <svg
+      v-if="!tableFallback"
       ref="svg"
       :viewBox="`0 0 ${W} ${H}`"
       class="chart-plot"
@@ -235,7 +245,7 @@ function download() {
           <title>{{ spec.labels[i] }}</title>
           {{
             Array.from(spec.labels[i] || '')
-              .slice(0, Math.max(3, Math.floor(plotWidth / (labelIndexes.length * axisFont))))
+              .slice(0, labelCharacters)
               .join('')
           }}
         </text>
@@ -343,7 +353,7 @@ function download() {
         />
       </template>
     </svg>
-    <div class="chart-legend">
+    <div v-if="!tableFallback" class="chart-legend">
       <template v-if="spec.type === 'pie'"
         ><span v-for="slice in pie" :key="slice.index" class="inline-flex items-center gap-1.5"
           ><span class="h-2 w-2 rounded-full" :style="{ background: palette[slice.index % palette.length] }" />{{
@@ -366,7 +376,7 @@ function download() {
       </button>
       <span v-if="hover !== null" class="text-muted-foreground">{{ spec.labels[hover] }}</span>
     </div>
-    <div v-if="showData" class="chart-data" tabindex="0" role="region" :aria-label="t('interactive.data')">
+    <div v-if="showData || tableFallback" class="chart-data" tabindex="0" role="region" :aria-label="t('interactive.data')">
       <table class="chart-data-table">
         <caption class="sr-only">
           {{

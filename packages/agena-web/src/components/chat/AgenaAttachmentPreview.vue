@@ -121,31 +121,44 @@ async function saveAttachment() {
 
 <template>
   <section class="min-w-0 space-y-2 py-1">
-    <div class="interaction-width">
-      <button
-        tabindex="0"
-        v-if="(attachment.path || href) && !unavailable"
-        type="button"
-        class="part-link"
-        :title="fullTitle"
-        :aria-label="`${t('common.open')}: ${attachment.label}`"
-        :aria-description="facts || undefined"
-        @click="openAttachment"
-      >
+    <button
+      v-if="(attachment.path || href) && !unavailable"
+      tabindex="0"
+      type="button"
+      class="block w-fit min-w-0 max-w-full rounded-md text-start outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      :title="fullTitle"
+      :aria-label="`${t('common.open')}: ${attachment.label}`"
+      :aria-description="facts || undefined"
+      @click="openAttachment"
+    >
+      <span class="part-link">
         <span class="interaction-choice-marker" aria-hidden="true"><component :is="attachmentIcon" /></span>
         <span class="interaction-choice-copy">
           <span class="interaction-choice-label font-mono">{{ attachment.label }}</span>
           <span v-if="facts" class="interaction-choice-description">{{ facts }}</span>
         </span>
         <RiArrowRightSLine class="interaction-choice-arrow" aria-hidden="true" />
-      </button>
-      <div v-else class="flex min-w-0 items-center gap-2 py-1.5" :title="fullTitle">
-        <component :is="attachmentIcon" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <div class="min-w-0">
-          <p class="truncate font-mono text-xs font-medium">{{ attachment.label }}</p>
-          <p v-if="unavailable" class="text-[11px] text-muted-foreground">{{ unavailableNotice }}</p>
-          <p v-else-if="facts" class="text-[11px] text-muted-foreground">{{ facts }}</p>
-        </div>
+      </span>
+      <span
+        v-if="isImage && previewUrl"
+        class="relative block w-fit max-w-full overflow-hidden rounded-md border border-border bg-card"
+        aria-hidden="true"
+      >
+        <img
+          :src="previewUrl"
+          alt=""
+          loading="lazy"
+          decoding="async"
+          class="max-h-96 max-w-full cursor-zoom-in object-contain"
+        />
+      </span>
+    </button>
+    <div v-else class="interaction-width flex min-w-0 items-center gap-2 py-1.5" :title="fullTitle">
+      <component :is="attachmentIcon" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <div class="min-w-0">
+        <p class="truncate font-mono text-xs font-medium">{{ attachment.label }}</p>
+        <p v-if="unavailable" class="text-[11px] text-muted-foreground">{{ unavailableNotice }}</p>
+        <p v-else-if="facts" class="text-[11px] text-muted-foreground">{{ facts }}</p>
       </div>
     </div>
 
@@ -163,37 +176,20 @@ async function saveAttachment() {
       {{ previewError || actionError }}
     </p>
 
-    <button
-      tabindex="0"
-      v-if="isImage && previewUrl"
-      type="button"
-      class="relative block max-w-full overflow-hidden rounded-md border border-border bg-card outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      :aria-label="`${t('common.open')}: ${attachment.label}`"
-      @click="openAttachment"
-    >
-      <img
-        :src="previewUrl"
-        alt=""
-        aria-hidden="true"
-        loading="lazy"
-        decoding="async"
-        class="max-h-96 max-w-full cursor-zoom-in object-contain"
-      />
-      <span
-        class="pointer-events-none absolute bottom-2 right-2 flex items-center gap-1 rounded border border-border bg-background/90 px-1.5 py-1 text-[11px]"
-        aria-hidden="true"
-      >
-        <RiImageLine class="h-3 w-3" />{{ t('common.open') }}
-      </span>
-    </button>
     <video
-      v-else-if="isVideo && previewUrl"
+      v-if="!isImage && isVideo && previewUrl && !unavailable"
       :src="previewUrl"
       controls
       preload="metadata"
       class="mt-2 max-h-96 max-w-full rounded-md"
     />
-    <audio v-else-if="isAudio && previewUrl" :src="previewUrl" controls preload="metadata" class="mt-2 w-full" />
+    <audio
+      v-else-if="!isImage && isAudio && previewUrl && !unavailable"
+      :src="previewUrl"
+      controls
+      preload="metadata"
+      class="mt-2 w-full"
+    />
     <div v-if="attachment.pageCount !== null" class="mt-1 text-[10px] text-muted-foreground">
       {{ attachment.pageCount }} pages
     </div>

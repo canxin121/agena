@@ -2,7 +2,12 @@ import { describe, expect, test } from 'bun:test'
 import { i18n } from '../src/i18n'
 import { toolFailurePresentation } from '../src/lib/toolFailures'
 import { projectLocalPart } from '../src/pages/chat/transcriptProjection'
-import { errorPresentation, operationPresentation } from '../src/pages/chat/transcriptPartPresentation'
+import {
+  errorPresentation,
+  operationBodyBlocks,
+  operationPresentation,
+  operationPresentationBlocks,
+} from '../src/pages/chat/transcriptPartPresentation'
 
 const publicProblem = {
   id: '0f9ad8bb-c04c-4e99-a82c-9fabf4411b13',
@@ -21,7 +26,7 @@ const publicProblem = {
 
 function failedTool(name: string, error: unknown = null, state = 'failed') {
   return projectLocalPart(
-    { id: '1145', agenaKind: 'tool_call', partState: state, agenaContent: { name, error } },
+    { id: '1145', agenaKind: 'tool_call', partState: state, agenaContent: { name, error, output: null } },
     'assistant',
   )
 }
@@ -43,12 +48,12 @@ describe('public tool failure presentation', () => {
     const problem = { ...publicProblem, user: { ...publicProblem.user, fallback: message } }
     const display = failedTool(name, { failure: problem })
     const original = structuredClone(display.source)
-    for (const expanded of [false, true]) {
-      const operation = operationPresentation(display, { output: null, metadata: {}, presentation: {} }, expanded)
-      expect(operation.error).toBe(message)
-      expect(operation.errorDetails).toEqual(problem)
-      expect(operation.rawOutput).toBeNull()
-    }
+    const operation = operationPresentation(display)
+    expect(operation.outcome).toEqual({
+      reason: message,
+      details: { ...problem, user: { key: problem.user.key, detail_key: problem.user.detail_key } },
+    })
+    expect(display.source.agenaContent.output).toBeNull()
     expect(display.source).toEqual(original)
   })
 
@@ -69,19 +74,33 @@ describe('public tool failure presentation', () => {
     for (const error of [null, undefined, {}, { failure: null }, { failure: { model: { text: 'PRIVATE' } } }]) {
       for (const state of ['failed', 'error']) {
         const operation = operationPresentation(failedTool('fs.read', error, state))
-        expect(operation.error).toBe(i18n.global.t('chat.toolDetails.errorUnavailable'))
-        expect(JSON.stringify(operation.errorDetails)).not.toContain('PRIVATE')
+        expect(operation.outcome?.reason).toBe(i18n.global.t('chat.toolDetails.errorUnavailable'))
+        expect(JSON.stringify(operation.outcome?.details)).not.toContain('PRIVATE')
       }
     }
   })
 
-  test('successful, running, cancelled and declined tools do not invent failures', () => {
-    for (const state of ['completed', 'running', 'in_progress', 'pending', 'cancelled', 'user_declined']) {
+  test('successful, running and cancelled tools do not invent failures', () => {
+    for (const state of ['completed', 'running', 'in_progress', 'pending', 'cancelled']) {
       const operation = operationPresentation(failedTool('shell.exec', null, state))
-      expect(operation.error).toBe('')
-      expect(operation.errorDetails).toBeNull()
+      expect(operation.outcome).toBeNull()
     }
   })
+
+  test.each(['policy_denied', 'user_declined', 'capability_unavailable', 'tool_unavailable'])(
+    '%s has an outcome whether or not a public reason is recorded',
+    (state) => {
+      const reason = publicProblem.user.fallback
+      const recorded = operationPresentation(failedTool('shell.exec', { failure: publicProblem }, state))
+      expect(recorded.outcome?.reason).toBe(reason)
+      expect(recorded.outcome?.details).toMatchObject({ code: publicProblem.code, recovery: publicProblem.recovery })
+      expect(JSON.stringify(recorded.outcome?.details)).not.toContain(reason)
+      expect(operationPresentation(failedTool('shell.exec', null, state)).outcome).toEqual({
+        reason: i18n.global.t('chat.toolDetails.outcomeUnavailable'),
+        details: null,
+      })
+    },
+  )
 
   test('retired error envelopes do not become public reasons', () => {
     for (const error of [
@@ -93,8 +112,8 @@ describe('public tool failure presentation', () => {
     ]) {
       expect(toolFailurePresentation(error)).toEqual({ message: '', details: null })
       const operation = operationPresentation(failedTool('shell.exec', error))
-      expect(operation.error).toBe(i18n.global.t('chat.toolDetails.errorUnavailable'))
-      expect(JSON.stringify(operation.errorDetails)).not.toContain('PRIVATE_')
+      expect(operation.outcome?.reason).toBe(i18n.global.t('chat.toolDetails.errorUnavailable'))
+      expect(JSON.stringify(operation.outcome?.details)).not.toContain('PRIVATE_')
     }
   })
 
@@ -149,7 +168,12 @@ describe('public tool failure presentation', () => {
       ],
     }
     const operation = operationPresentation(display)
-    expect(operation.error).toBe(publicProblem.user.fallback)
-    expect(operation.presentationBlocks.map((block) => block.id)).toEqual(['stderr', 'partial'])
+    expect(operation.outcome?.reason).toBe(publicProblem.user.fallback)
+    const blocks = operationBodyBlocks(
+      operationPresentationBlocks(display.source.agenaPresentation),
+      undefined,
+      operation.outcome?.reason,
+    )
+    expect(blocks.map(({ block }) => block.id)).toEqual(['stderr', 'partial'])
   })
 })

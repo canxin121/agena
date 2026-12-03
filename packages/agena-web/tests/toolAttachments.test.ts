@@ -1,7 +1,13 @@
 import { describe, expect, test } from 'bun:test'
 import { hasToolAttachmentOutput, isDeferredAttachmentOutput, toolOutputAttachments } from '../src/lib/toolAttachments'
 import { projectLocalPart } from '../src/pages/chat/transcriptProjection'
-import { operationAttachmentPresentation, operationPresentation } from '../src/pages/chat/transcriptPartPresentation'
+import {
+  jsonRecord,
+  operationAttachmentPresentation,
+  operationBodyBlocks,
+  operationPresentationBlocks,
+} from '../src/pages/chat/transcriptPartPresentation'
+import type { TranscriptDisplayPart } from '../src/components/chat/messageList.types'
 import { attachmentPreviewUrl, attachmentDownloadUrl } from '../src/lib/attachmentLinks'
 
 const attachment = {
@@ -9,6 +15,13 @@ const attachment = {
   mime: 'image/png',
   filename: 'generated.png',
   source: { source: 'local_path', path: '/state/generated_images/46/generated.png' },
+}
+
+function presentedBlocks(display: TranscriptDisplayPart, output = display.source.agenaContent?.output) {
+  return operationBodyBlocks(
+    operationPresentationBlocks(display.source.agenaPresentation),
+    jsonRecord(output).attachments,
+  )
 }
 
 describe('attachment output presentation', () => {
@@ -23,9 +36,9 @@ describe('attachment output presentation', () => {
       'assistant',
     )
     expect(display.defaultExpanded).toBe(true)
-    const operation = operationPresentation(display)
-    expect(operation.presentationBlocks).toHaveLength(1)
-    const media = operationAttachmentPresentation(operation.presentationBlocks[0]!)
+    const blocks = presentedBlocks(display)
+    expect(blocks).toHaveLength(1)
+    const media = blocks[0]!.attachment
     expect(media).toMatchObject({
       kind: 'image',
       mime: 'image/png',
@@ -52,7 +65,64 @@ describe('attachment output presentation', () => {
       'assistant',
     )
     expect(display.defaultExpanded).toBe(true)
-    expect(operationPresentation(display).presentationBlocks).toHaveLength(1)
+    expect(presentedBlocks(display)).toHaveLength(1)
+  })
+
+  test('files with the same hash remain distinct when their artifact names differ', () => {
+    const sha256 = 'same-hash'
+    const uri = `file://${attachment.source.path}`
+    const display = projectLocalPart(
+      {
+        id: '1130',
+        agenaKind: 'tool_call',
+        agenaContent: { output: { attachments: [{ ...attachment, sha256 }] } },
+        agenaPresentation: {
+          blocks: ['generated.png', 'another.png'].map((name) => ({
+            type: 'media',
+            artifact: { uri, mime: 'image/png', name, sha256 },
+          })),
+        },
+      },
+      'assistant',
+    )
+    const attachments = presentedBlocks(display).map(({ attachment }) => attachment!)
+    expect(attachments.map(({ label }) => label)).toEqual(['generated.png', 'another.png'])
+    expect(new Set(attachments.map(({ key }) => key)).size).toBe(2)
+  })
+
+  test('identical PDFs in different directories keep both cards when also presented as Media', () => {
+    const paths = ['dir-a/report.pdf', 'dir-b/report.pdf']
+    const filename = 'report.pdf'
+    const mime = 'application/pdf'
+    const sha256 = 'ab'.repeat(32)
+    const attachments = paths.map((path) => ({
+      kind: 'file',
+      filename,
+      mime,
+      sha256,
+      page_count: 2,
+      source: { source: 'local_path', path },
+    }))
+    const media = { type: 'media', artifact: { uri: `file://${paths[1]}`, name: filename, mime, sha256 } }
+    const inlineMedia = { ...media, artifact: { ...media.artifact, uri: `data:${mime};base64,AA==` } }
+    const unlocatedMedia = { type: 'media', artifact: { name: filename, mime, sha256 } }
+
+    for (const blocks of [[], [media], [inlineMedia, media], [unlocatedMedia, media]]) {
+      const display = projectLocalPart(
+        {
+          id: '1131',
+          agenaKind: 'tool_call',
+          agenaContent: { output: { attachments } },
+          agenaPresentation: { blocks },
+        },
+        'assistant',
+      )
+      const cards = presentedBlocks(display).map(({ attachment }) => attachment!)
+      expect(cards.sort((a, b) => a.path.localeCompare(b.path))).toEqual(
+        paths.map((path) => expect.objectContaining({ path, label: filename, pageCount: 2 })),
+      )
+      expect(new Set(cards.map(({ key }) => key)).size).toBe(2)
+    }
   })
 
   test('uploaded resource parts open by default; ordinary tools retain their prior default', () => {
@@ -151,22 +221,19 @@ describe('attachment output presentation', () => {
     )
     expect(display.defaultExpanded).toBe(true)
     const complete = { ...output, payload: { text: 'The generated result.' } }
-    for (const sections of [{}, { output: complete }, { output: null }, { output: complete, metadata: {} }]) {
-      for (const expanded of [true, false, true]) {
-        const blocks = operationPresentation(display, sections, expanded).presentationBlocks
-        const attachments = blocks.map(operationAttachmentPresentation).filter((item) => item !== null)
-        expect(attachments).toHaveLength(expanded ? 1 : 0)
-        if (!expanded) continue
-        const media = attachments[0]!
-        expect(media).toMatchObject({ path, mime, label: filename })
-        const href = attachmentPreviewUrl({ ...media, sessionId: '48', workspaceRoot: '/workspace/repo' })
-        const url = new URL(href, 'https://example.test')
-        expect(url.pathname).toBe('/api/v1/sessions/48/media')
-        expect(url.searchParams.get('path')).toBe(path)
-        expect(url.searchParams.has('token')).toBe(false)
-        expect(attachmentDownloadUrl({ ...media, sessionId: '48' })).toBe(`${href}&download=true`)
-        expect(attachmentPreviewUrl({ ...media, sessionId: '49' })).not.toBe(href)
-      }
+    for (const candidateOutput of [output, complete, null]) {
+      const blocks = presentedBlocks(display, candidateOutput)
+      const attachments = blocks.flatMap(({ attachment }) => (attachment ? [attachment] : []))
+      expect(attachments).toHaveLength(1)
+      const media = attachments[0]!
+      expect(media).toMatchObject({ path, mime, label: filename })
+      const href = attachmentPreviewUrl({ ...media, sessionId: '48', workspaceRoot: '/workspace/repo' })
+      const url = new URL(href, 'https://example.test')
+      expect(url.pathname).toBe('/api/v1/sessions/48/media')
+      expect(url.searchParams.get('path')).toBe(path)
+      expect(url.searchParams.has('token')).toBe(false)
+      expect(attachmentDownloadUrl({ ...media, sessionId: '48' })).toBe(`${href}&download=true`)
+      expect(attachmentPreviewUrl({ ...media, sessionId: '49' })).not.toBe(href)
     }
     expect(display.source.agenaContent.output).toEqual(output)
   })

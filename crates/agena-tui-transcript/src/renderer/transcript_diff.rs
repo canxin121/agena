@@ -1,3 +1,18 @@
+use std::ops::Range;
+
+pub(crate) struct DiffPatch {
+    pub source: String,
+    pub files: Vec<DiffFile>,
+}
+
+impl DiffPatch {
+    pub fn parse(text: &str) -> Self {
+        let source = crate::sanitize_terminal_text(text);
+        let files = transcript_diff_files(&source);
+        Self { source, files }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DiffRowKind {
     Context,
@@ -10,7 +25,7 @@ pub(crate) enum DiffRowKind {
 #[derive(Debug)]
 pub(crate) struct DiffRow {
     pub kind: DiffRowKind,
-    pub text: String,
+    pub text: Range<usize>,
     pub old_line: Option<usize>,
     pub new_line: Option<usize>,
 }
@@ -22,10 +37,11 @@ pub(crate) struct DiffFile {
     pub old_path: String,
     pub additions: usize,
     pub deletions: usize,
+    pub last_line: usize,
     pub rows: Vec<DiffRow>,
 }
 
-pub(crate) fn transcript_diff_files(diff: &str) -> Vec<DiffFile> {
+fn transcript_diff_files(diff: &str) -> Vec<DiffFile> {
     let mut files = Vec::new();
     let mut file = DiffFile::default();
     let (mut old_line, mut new_line) = (1, 1);
@@ -52,7 +68,11 @@ pub(crate) fn transcript_diff_files(diff: &str) -> Vec<DiffFile> {
             .unwrap_or(value)
             .to_owned()
     };
-    for raw in diff.lines() {
+    let mut offset = 0;
+    for line in diff.split_inclusive('\n') {
+        let raw = line.strip_suffix('\n').unwrap_or(line);
+        let text = offset..offset + raw.len();
+        offset += line.len();
         if raw.starts_with("diff --git ") {
             flush(&mut files, &mut file);
             file.path = raw
@@ -83,7 +103,7 @@ pub(crate) fn transcript_diff_files(diff: &str) -> Vec<DiffFile> {
             }
             file.rows.push(DiffRow {
                 kind: DiffRowKind::Hunk,
-                text: raw.into(),
+                text,
                 old_line: None,
                 new_line: None,
             });
@@ -141,16 +161,18 @@ pub(crate) fn transcript_diff_files(diff: &str) -> Vec<DiffFile> {
             };
             file.rows.push(DiffRow {
                 kind,
-                text: raw[1..].into(),
+                text: text.start + 1..text.end,
                 old_line: (kind != DiffRowKind::Added).then_some(old_line),
                 new_line: (kind != DiffRowKind::Removed).then_some(new_line),
             });
             if kind != DiffRowKind::Added {
-                old_line += 1;
+                file.last_line = file.last_line.max(old_line);
+                old_line = old_line.saturating_add(1);
                 old_left = old_left.saturating_sub(1);
             }
             if kind != DiffRowKind::Removed {
-                new_line += 1;
+                file.last_line = file.last_line.max(new_line);
+                new_line = new_line.saturating_add(1);
                 new_left = new_left.saturating_sub(1);
             }
             if kind == DiffRowKind::Added {
@@ -173,7 +195,7 @@ pub(crate) fn transcript_diff_files(diff: &str) -> Vec<DiffFile> {
         {
             file.rows.push(DiffRow {
                 kind: DiffRowKind::Note,
-                text: raw.into(),
+                text,
                 old_line: None,
                 new_line: None,
             });
@@ -182,43 +204,3 @@ pub(crate) fn transcript_diff_files(diff: &str) -> Vec<DiffFile> {
     flush(&mut files, &mut file);
     files
 }
-
-pub(crate) fn file_change_display_path(change: &agena_domain::FileChangeRecord) -> String {
-    if change.kind == agena_domain::FileChangeKind::Moved {
-        change
-            .from_path
-            .as_ref()
-            .map(|from_path| format!("{from_path} -> {}", change.path))
-            .unwrap_or_else(|| change.path.clone())
-    } else {
-        change.path.clone()
-    }
-}
-
-pub(crate) fn file_change_marker(kind: agena_domain::FileChangeKind) -> &'static str {
-    match kind {
-        agena_domain::FileChangeKind::Added => "A",
-        agena_domain::FileChangeKind::Updated => "M",
-        agena_domain::FileChangeKind::Deleted => "D",
-        agena_domain::FileChangeKind::Moved => "R",
-    }
-}
-
-pub(crate) fn file_change_list_item_text(
-    change: &agena_domain::FileChangeRecord,
-    i18n: &I18n,
-) -> String {
-    format!(
-        "{} {} ({})",
-        file_change_marker(change.kind),
-        file_change_display_path(change),
-        match change.kind {
-            agena_domain::FileChangeKind::Added => ui_text::t(i18n, "file-change-added"),
-            agena_domain::FileChangeKind::Updated => ui_text::t(i18n, "file-change-updated"),
-            agena_domain::FileChangeKind::Deleted => ui_text::t(i18n, "file-change-deleted"),
-            agena_domain::FileChangeKind::Moved => ui_text::t(i18n, "file-change-moved"),
-        }
-    )
-}
-use super::I18n;
-use crate::ui_text;

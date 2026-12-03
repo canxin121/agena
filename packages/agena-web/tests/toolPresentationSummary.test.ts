@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { projectLocalPart } from '../src/pages/chat/transcriptProjection'
-import { operationPresentation } from '../src/pages/chat/transcriptPartPresentation'
+import { operationPresentation, operationPresentationBlocks } from '../src/pages/chat/transcriptPartPresentation'
 
 const caption = 'A rose in a vase, lit from the left'
 const presentation = {
@@ -24,15 +24,12 @@ describe('authoritative tool presentation summaries', () => {
     const display = projectLocalPart({ ...source, agenaPresentation: presentation }, 'assistant')
     expect(display.title).toBe(presentation.title)
     expect(display.summary).toBe('')
-    for (const details of [false, true]) {
-      const operation = operationPresentation(display, {}, details)
-      expect(operation.title).toBe(presentation.title)
-      expect(operation.summary).toBe('')
-      if (details) {
-        expect(operation.presentationBlocks.filter((block) => block.text === caption)).toHaveLength(1)
-        expect(operation.presentationBlocks.filter((block) => block.type === 'media')).toHaveLength(1)
-      }
-    }
+    const operation = operationPresentation(display)
+    expect(operation.title).toBe(presentation.title)
+    expect(operation.summary).toBe('')
+    const blocks = operationPresentationBlocks(display.source.agenaPresentation).map(({ block }) => block)
+    expect(blocks.filter((block) => block.text === caption)).toHaveLength(1)
+    expect(blocks.filter((block) => block.type === 'media')).toHaveLength(1)
     expect(display.source.agenaSummary).toBe(source.agenaSummary)
   })
 
@@ -40,10 +37,10 @@ describe('authoritative tool presentation summaries', () => {
     const display = projectLocalPart(source, 'assistant')
     expect(display.summary).toBe(source.agenaSummary)
     expect(operationPresentation(display).summary).toBe(source.agenaSummary)
-    const operation = operationPresentation(display, { presentation })
+    const operation = operationPresentation(display, presentation)
     expect(operation.title).toBe(presentation.title)
     expect(operation.summary).toBe('')
-    expect(operation.presentationBlocks).toHaveLength(2)
+    expect(operationPresentationBlocks(presentation)).toHaveLength(2)
   })
 
   test('distinct projected summaries remain visible and missing summaries retain the legacy fallback', () => {
@@ -69,6 +66,6 @@ describe('authoritative tool presentation summaries', () => {
       },
       'assistant',
     )
-    expect(operationPresentation(display).presentationBlocks).toEqual([output])
+    expect(operationPresentationBlocks(display.source.agenaPresentation)).toEqual([{ block: output }])
   })
 })

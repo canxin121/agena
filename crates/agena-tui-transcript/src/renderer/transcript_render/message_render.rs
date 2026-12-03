@@ -4,26 +4,28 @@ use super::super::transcript_ast::{
 };
 use super::super::{
     I18n, Local, Modifier, RenderedLine, RenderedTranscriptNode, RunStatus,
-    SessionExecutionResource, Style, TOOL_CARD_PREVIEW_CHARS, TOOL_CARD_PREVIEW_LINES,
-    ToolOutputPreview, TranscriptDetailDefaults, TranscriptEntry, TranscriptNodeKey,
-    TranscriptNodeKind, UnicodeWidthStr, concise_text, format_occurred_time, format_timestamp,
-    markdown_blocks_shared, push_activity_headline, push_expanded_markdown,
-    push_expanded_tool_text, push_label_value, push_literal_activity_headline,
-    push_markdown_document, push_markdown_rule, push_section_heading, push_wrapped_line,
-    push_wrapped_rich_line, render_entry_detailed, render_expanded_tool_text_block,
-    render_markdown_block, sanitize_terminal_text, should_suppress_markdown_block, style_for_role,
-    transcript_message_parts, transcript_part_content, transcript_spinner_placeholder,
-    trim_empty_line_edges, truncate_display_width,
+    SessionExecutionResource, Style, ToolOutputPreview, TranscriptDetailDefaults, TranscriptEntry,
+    TranscriptNodeKey, TranscriptNodeKind, UnicodeWidthStr, concise_text, format_occurred_time,
+    format_timestamp, markdown_blocks_shared, push_actionable_activity_headline,
+    push_activity_headline, push_expanded_markdown, push_expanded_tool_text, push_label_value,
+    push_literal_activity_headline, push_markdown_document, push_markdown_rule,
+    push_section_heading, push_wrapped_line, push_wrapped_rich_line, render_entry_detailed,
+    render_expanded_tool_text_block, render_markdown_block, sanitize_terminal_text,
+    should_suppress_markdown_block, style_for_role, transcript_message_parts,
+    transcript_part_content, transcript_spinner_placeholder, trim_empty_line_edges,
+    truncate_display_width,
 };
 use super::operation_render::{
-    render_tool_detail_sections_with_sections, render_tool_execution_with_sections,
+    ToolSectionExpansions, render_tool_detail_sections_with_sections,
+    render_tool_execution_with_sections,
 };
 use super::request_render::preview_for_part;
 use crate::activity_presentation::activity_presentation;
 use crate::display_types::TranscriptRun;
 use crate::layout::{BODY_PREFIX, DETAIL_PREFIX};
 use crate::part_headline::{
-    attachment_label, compaction_notice, hook_notice, notification_notice, part_headline,
+    attachment_fallback_label, compaction_notice, hook_notice, notification_notice,
+    operation_outcome, part_headline,
 };
 use crate::ui_text;
 use crate::{
@@ -439,28 +441,7 @@ fn canonical_activity_details(
                 format!(
                     "{}: {}",
                     ui_text::t(i18n, "failure-detail-retry"),
-                    match error.retry.as_ref() {
-                        None => retry_directive_label(problem.retry, i18n),
-                        Some(retry) => format!(
-                            "{} · {}/{} · {}",
-                            retry_directive_label(problem.retry, i18n),
-                            retry.attempt,
-                            retry.max_retries,
-                            ui_text::t(
-                                i18n,
-                                match retry.outcome {
-                                    agena_failure::RetryOutcome::Retrying =>
-                                        "message-activity-response-running",
-                                    agena_failure::RetryOutcome::Recovered =>
-                                        "message-activity-response-completed",
-                                    agena_failure::RetryOutcome::Failed =>
-                                        "message-activity-response-failed",
-                                    agena_failure::RetryOutcome::Cancelled =>
-                                        "message-activity-response-cancelled",
-                                }
-                            )
-                        ),
-                    }
+                    retry_directive_label(problem.retry, i18n)
                 ),
             ];
             vec![CanonicalActivityDetail::section(
@@ -1019,10 +1000,6 @@ pub fn render_parts_export_markdown(
     )
 }
 
-pub(crate) fn tool_output_preview(text: &str) -> ToolOutputPreview {
-    tool_output_preview_with_limits(text, TOOL_CARD_PREVIEW_LINES, TOOL_CARD_PREVIEW_CHARS)
-}
-
 pub(crate) fn tool_output_preview_with_limits(
     text: &str,
     max_lines: usize,
@@ -1450,38 +1427,22 @@ pub(crate) fn render_part_node(
                 content_id: part.id,
                 section: TranscriptActivitySection::Presentation,
             };
-            let metadata_expanded = expansions.get(&metadata_key).copied().unwrap_or(false);
-            let input_expanded = expansions.get(&input_key).copied().unwrap_or(false);
-            let output_expanded = expansions.get(&output_key).copied().unwrap_or(false);
-            let details_expanded = expansions.get(&details_key).copied().unwrap_or(false);
-            let render_data_expanded = expansions.get(&render_data_key).copied().unwrap_or(false);
+            let open = |key| expansions.get(key).copied().unwrap_or(false);
+            let sections = ToolSectionExpansions {
+                metadata: open(&metadata_key),
+                input: open(&input_key),
+                output: open(&output_key),
+                details: open(&details_key),
+                render_data: open(&render_data_key),
+                full_presentation: open(&presentation_key),
+            };
             let execution = if user_input_rendered {
                 render_tool_detail_sections_with_sections(
-                    part,
-                    metadata_expanded,
-                    input_expanded,
-                    output_expanded,
-                    details_expanded,
-                    render_data_expanded,
-                    tool,
-                    out,
-                    width,
-                    i18n,
-                    expanded,
+                    part, sections, tool, out, width, i18n, expanded,
                 )
             } else {
                 render_tool_execution_with_sections(
-                    part,
-                    metadata_expanded,
-                    input_expanded,
-                    output_expanded,
-                    details_expanded,
-                    render_data_expanded,
-                    tool,
-                    out,
-                    width,
-                    i18n,
-                    expanded,
+                    part, sections, tool, out, width, i18n, expanded,
                 )
             };
             let mut children = Vec::new();
@@ -1715,7 +1676,7 @@ pub(crate) fn render_part_node(
             let expanded = expansions.get(&key).copied().unwrap_or(true);
             let mut labels = Vec::new();
             for item in &attachment.attachments {
-                let label = attachment_label(item, i18n);
+                let label = attachment_fallback_label(item, i18n);
                 labels.push(label);
             }
             let headline = part_headline(part, i18n);
@@ -1730,8 +1691,7 @@ pub(crate) fn render_part_node(
                 i18n,
             );
             if expanded {
-                for item in &attachment.attachments {
-                    let label = attachment_label(item, i18n);
+                for (item, label) in attachment.attachments.iter().zip(&labels) {
                     if !render_attachment_image(out, BODY_PREFIX, item, width, i18n) {
                         push_label_value(out, "  - ", label.as_str(), Style::default(), width);
                     }
@@ -2019,16 +1979,28 @@ fn render_operation_user_input(
     };
     let request = crate::parts::user_input_request_resource(record.request.clone());
     let headline = part_headline(part, i18n);
-    push_activity_headline(
-        out,
-        part.status,
-        expanded,
-        true,
-        &headline.title,
-        &headline.summary,
-        width,
-        i18n,
-    );
+    if !expanded && operation_outcome(part, tool, i18n).is_some() {
+        push_actionable_activity_headline(
+            out,
+            part.status,
+            false,
+            &headline.title,
+            &headline.summary,
+            width,
+            i18n,
+        );
+    } else {
+        push_activity_headline(
+            out,
+            part.status,
+            expanded,
+            true,
+            &headline.title,
+            if expanded { "" } else { &headline.summary },
+            width,
+            i18n,
+        );
+    }
     if !expanded {
         return true;
     }
@@ -2742,32 +2714,56 @@ fn render_activity_canonical(
         .as_ref()
         .map(|header| header.title.as_str())
         .unwrap_or(localized_title.as_str());
+    let retry_notice = matches!(payload, agena_domain::ActivityPayload::Notice(notice) if notice.kind == "provider_retry");
     // A notice row carries the wall-clock time it was recorded so the hook
     // timeline reads at a glance instead of by position alone.
     let headline_summary = match payload {
-        agena_domain::ActivityPayload::Notice(notice) => notice
-            .occurred_at_ms
-            .map(|ms| format!("{} · {}", headline.summary, format_occurred_time(ms)))
-            .unwrap_or_else(|| headline.summary.clone()),
+        agena_domain::ActivityPayload::Error(_) if expanded => String::new(),
+        agena_domain::ActivityPayload::Notice(notice) => {
+            let repeats_body = expanded
+                && retry_notice
+                && std::iter::once(summary.as_str())
+                    .chain(notice.detail.as_deref())
+                    .any(|text| {
+                        crate::part_headline::first_content_line(text).as_deref()
+                            == Some(headline.summary.as_str())
+                    });
+            let preview = if repeats_body {
+                ""
+            } else {
+                headline.summary.as_str()
+            };
+            match notice.occurred_at_ms {
+                Some(ms) if preview.is_empty() => format_occurred_time(ms),
+                Some(ms) => format!("{preview} · {}", format_occurred_time(ms)),
+                None => preview.to_owned(),
+            }
+        }
         _ => headline.summary.clone(),
     };
     let error_text = error.as_ref().map(|e| e.user.fallback.clone());
     let details = canonical_activity_details(i18n, payload, summary.as_str());
     let toggleable = !summary.trim().is_empty() || error.is_some() || !details.is_empty();
-    push_activity_headline(
-        out,
-        retry_headline
-            .as_ref()
-            .map(|header| header.status)
-            .unwrap_or(part.status),
-        expanded,
-        toggleable,
-        title,
-        headline_summary.as_str(),
-        width,
-        i18n,
-    );
+    let status = retry_headline
+        .as_ref()
+        .map_or(part.status, |header| header.status);
+    if !expanded && let Some(reason) = error_text.as_deref() {
+        push_actionable_activity_headline(out, status, false, title, reason, width, i18n);
+    } else {
+        push_activity_headline(
+            out,
+            status,
+            expanded,
+            toggleable,
+            title,
+            &headline_summary,
+            width,
+            i18n,
+        );
+    }
+    let mut copy_sections = Vec::<String>::new();
     if let Some(header) = &retry_headline {
+        let progress = sanitize_terminal_text(&header.progress);
         let prefix = if usize::from(width) > BODY_PREFIX.len() {
             BODY_PREFIX
         } else {
@@ -2778,17 +2774,26 @@ fn render_activity_canonical(
             prefix,
             prefix,
             Line::from(vec![Span::styled(
-                header.progress.clone(),
+                progress.clone(),
                 Style::default().fg(agena_tui_components::theme::muted_color()),
             )]),
             width,
         );
+        copy_sections.push(progress);
     }
     let headline_end = out.len();
     let mut children = Vec::new();
-    let mut copy_sections = Vec::<String>::new();
     let mut detail_index = 0_usize;
-    let render_summary = expanded && error.is_none() && !summary.trim().is_empty();
+    let repeats_retry_detail = retry_notice
+        && details.iter().any(|detail| {
+            detail
+                .body
+                .trim()
+                .strip_prefix(summary.trim())
+                .is_some_and(|tail| tail.is_empty() || tail.starts_with(['\r', '\n']))
+        });
+    let render_summary =
+        expanded && error.is_none() && !summary.trim().is_empty() && !repeats_retry_detail;
     if render_summary {
         let summary_start = out.len();
         render_expanded_tool_text_block(out, BODY_PREFIX, summary.as_str(), width, i18n);
@@ -2815,6 +2820,41 @@ fn render_activity_canonical(
             detail_index = detail_index.saturating_add(1);
         }
         copy_sections.push(summary.clone());
+    }
+    if expanded && let Some(ref error_str) = error_text {
+        let section_key = TranscriptNodeKey::ActivitySection {
+            entry_id: message.id,
+            content_id: part.id,
+            section: TranscriptActivitySection::Error,
+        };
+        let section_expanded = expansions.get(&section_key).copied().unwrap_or(true);
+        let section_start = out.len();
+        render_canonical_activity_detail(
+            out,
+            &CanonicalActivityDetail::section(
+                ui_text::t(i18n, "activity-title-error").as_str(),
+                error_str,
+                CanonicalActivityDetailFormat::Plain,
+            ),
+            width,
+            Some(Style::default().fg(agena_tui_components::theme::danger_color())),
+            section_expanded,
+            i18n,
+        );
+        if let Some(child) = rendered_activity_section_node(
+            section_key,
+            section_start,
+            out.len(),
+            error_str.clone(),
+            true,
+            section_expanded,
+            out,
+        ) {
+            children.push(child);
+        }
+        if section_expanded {
+            copy_sections.push(error_str.clone());
+        }
     }
     if expanded {
         for detail in &details {
@@ -2867,41 +2907,6 @@ fn render_activity_canonical(
                 children.push(child);
             }
             copy_sections.push(resource.name.clone());
-        }
-    }
-    if expanded && let Some(ref error_str) = error_text {
-        let section_key = TranscriptNodeKey::ActivitySection {
-            entry_id: message.id,
-            content_id: part.id,
-            section: TranscriptActivitySection::Error,
-        };
-        let section_expanded = expansions.get(&section_key).copied().unwrap_or(true);
-        let section_start = out.len();
-        render_canonical_activity_detail(
-            out,
-            &CanonicalActivityDetail::section(
-                ui_text::t(i18n, "activity-title-error").as_str(),
-                error_str,
-                CanonicalActivityDetailFormat::Auto,
-            ),
-            width,
-            Some(Style::default().fg(agena_tui_components::theme::danger_color())),
-            section_expanded,
-            i18n,
-        );
-        if let Some(child) = rendered_activity_section_node(
-            section_key,
-            section_start,
-            out.len(),
-            error_str.clone(),
-            true,
-            section_expanded,
-            out,
-        ) {
-            children.push(child);
-        }
-        if section_expanded {
-            copy_sections.push(error_str.clone());
         }
     }
     // Copy text mirrors the visible expansion state: a collapsed Activity

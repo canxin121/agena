@@ -78,30 +78,6 @@ pub(crate) fn push_single_line(
     );
 }
 
-pub(crate) fn push_collapsible_text(
-    out: &mut Vec<RenderedLine>,
-    prefix: &str,
-    text: &str,
-    style: Style,
-    width: u16,
-    i18n: &I18n,
-) {
-    let preview = tool_output_preview(text);
-    push_multiline(out, prefix, preview.text.as_str(), style, width);
-    if preview.omitted_lines > 0 {
-        push_multiline(
-            out,
-            prefix,
-            &i18n.text_args(
-                "message-tool-output-collapsed",
-                &agena_tui::fl_args!("lines" => preview.omitted_lines as i64),
-            ),
-            Style::default().fg(agena_tui_components::theme::muted_color()),
-            width,
-        );
-    }
-}
-
 pub(crate) fn push_expanded_tool_text(
     out: &mut Vec<RenderedLine>,
     prefix: &str,
@@ -156,6 +132,7 @@ pub(crate) fn activity_status_icon(status: PartExecutionStatusResource) -> &'sta
 enum ActivitySummary<'a> {
     Markdown(&'a str),
     Literal(&'a str),
+    Actionable(&'a str),
 }
 
 /// Render the shared one-line Activity chrome with a literal title and
@@ -207,6 +184,27 @@ pub(crate) fn push_literal_activity_headline(
     );
 }
 
+pub(crate) fn push_actionable_activity_headline(
+    out: &mut Vec<RenderedLine>,
+    status: PartExecutionStatusResource,
+    expanded: bool,
+    title: &str,
+    reason: &str,
+    width: u16,
+    i18n: &I18n,
+) {
+    push_activity_headline_content(
+        out,
+        status,
+        expanded,
+        true,
+        title,
+        ActivitySummary::Actionable(reason),
+        width,
+        i18n,
+    );
+}
+
 fn push_activity_headline_content(
     out: &mut Vec<RenderedLine>,
     status: PartExecutionStatusResource,
@@ -222,26 +220,44 @@ fn push_activity_headline_content(
     let chrome = format!("{disclosure} {icon} ");
     let content_width = usize::from(width).saturating_sub(display_width(&chrome));
     let summary_style = Style::default().fg(agena_tui_components::theme::muted_color());
+    let actionable = matches!(summary, ActivitySummary::Actionable(_));
     let summary = match summary {
         ActivitySummary::Markdown(summary) => {
             let source = crate::part_headline::first_content_line(summary).unwrap_or_default();
             markdown_inline_line(&source, summary_style, i18n)
                 .unwrap_or_else(|| Line::from(Span::styled(source, summary_style)))
         }
-        ActivitySummary::Literal(summary) => Line::from(Span::styled(
-            sanitize_terminal_text(summary)
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" "),
-            summary_style,
-        )),
+        ActivitySummary::Literal(summary) | ActivitySummary::Actionable(summary) => {
+            let summary = if actionable {
+                tool_output_preview_with_limits(summary, 1, usize::from(width).max(1)).text
+            } else {
+                sanitize_terminal_text(summary)
+            };
+            Line::from(Span::styled(
+                summary.split_whitespace().collect::<Vec<_>>().join(" "),
+                summary_style,
+            ))
+        }
     };
     let summary_text = summary
         .spans
         .iter()
         .map(|span| span.content.as_ref())
         .collect::<String>();
-    let (title, bounded_summary) = bounded_title_summary_parts(title, &summary_text, content_width);
+    let (bounded_title, bounded_summary) =
+        bounded_title_summary_parts(title, &summary_text, content_width);
+    let reason_on_next_line = actionable
+        && !title.trim().is_empty()
+        && !summary_text.is_empty()
+        && normalized_tool_text(title) != normalized_tool_text(&summary_text)
+        && (bounded_summary.is_empty()
+            || display_width(title) + display_width(" · ") + display_width(&summary_text)
+                > content_width);
+    let (title, bounded_summary) = if reason_on_next_line {
+        bounded_title_summary_parts(title, "", content_width)
+    } else {
+        (bounded_title, bounded_summary)
+    };
 
     let title_style = Style::default().add_modifier(Modifier::BOLD);
     // Titles contain shell syntax and paths. Interpreting `$...$`, backticks
@@ -272,6 +288,21 @@ fn push_activity_headline_content(
         RenderedLine::rich(line)
             .with_copy_projection(copy_text, display_width(&chrome).min(usize::from(width))),
     );
+    if reason_on_next_line {
+        let width = usize::from(width).max(1);
+        let prefix = if width > 4 {
+            crate::layout::BODY_PREFIX
+        } else {
+            ""
+        };
+        let available = width - prefix.len();
+        let reason = if available <= 3 {
+            truncate_display_width(&summary_text, available)
+        } else {
+            truncate_display_text_ellipsis(&summary_text, available)
+        };
+        push_single_line(out, prefix, &reason, summary_style, width as u16);
+    }
 }
 
 pub(crate) const fn transcript_spinner_placeholder() -> &'static str {
@@ -356,25 +387,30 @@ pub(crate) fn bounded_title_summary_parts(
     )
 }
 
-/// Return the execution-tool name plus its arguments, unwrapping `tools.call` so a
-/// user sees `fs.grep` or `web.search`, rather than the Tool API implementation
-/// that happened to dispatch it.
-pub(crate) fn compact_tool_identity(
+fn wrapped_tool_name(invocation: &agena_domain::ToolInvocation) -> Option<&str> {
+    (tool_api_display_name(&invocation.name) == Some("tools.call"))
+        .then(|| invocation.input.get("tool")?.as_text())
+        .flatten()
+        .filter(|name| !name.trim().is_empty())
+}
+
+pub(crate) fn compact_tool_invocation_name(invocation: &agena_domain::ToolInvocation) -> String {
+    compact_tool_name(wrapped_tool_name(invocation).unwrap_or(&invocation.name))
+}
+
+pub(crate) fn tool_invocation_input(
     invocation: &agena_domain::ToolInvocation,
-) -> (String, serde_json::Value) {
-    let input = serde_json::Value::from(invocation.input.clone());
-    if tool_api_display_name(invocation.name.as_str()) == Some("tools.call")
-        && let Some(tool_name) = input.get("tool").and_then(serde_json::Value::as_str)
-        && !tool_name.trim().is_empty()
-    {
-        let tool_input = input
+) -> serde_json::Value {
+    if wrapped_tool_name(invocation).is_some() {
+        invocation
+            .input
             .get("input")
+            .filter(|input| matches!(input, agena_domain::StructuredValue::Object { .. }))
             .cloned()
-            .filter(serde_json::Value::is_object)
-            .unwrap_or_else(|| serde_json::Value::Object(Default::default()));
-        return (compact_tool_name(tool_name), tool_input);
+            .map_or_else(|| serde_json::json!({}), serde_json::Value::from)
+    } else {
+        serde_json::Value::from(invocation.input.clone())
     }
-    (compact_tool_name(invocation.name.as_str()), input)
 }
 
 pub(crate) fn compact_tool_name(name: &str) -> String {
@@ -409,7 +445,7 @@ use super::transcript_ast::markdown_inline_line;
 use super::{
     Color, I18n, Line, Modifier, RenderedLine, Span, Style, normalized_tool_text,
     push_markdown_document, push_multiline, push_wrapped_line, sanitize_terminal_text,
-    tool_api_display_name, tool_output_preview, truncate_display_width,
+    tool_api_display_name, tool_output_preview_with_limits, truncate_display_width,
 };
 use crate::{PartExecutionStatusResource, truncate_rich_line};
 use agena_tui_components::text::{display_width, truncate_display_text_ellipsis};

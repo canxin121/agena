@@ -26,6 +26,18 @@ pub struct ContentFrame {
     pub document: Option<Arc<agena_domain::ContentDocument>>,
 }
 
+impl ContentFrame {
+    pub(crate) fn truncation_notice(&self) -> Option<&'static str> {
+        if self.gap {
+            Some("content-gap")
+        } else if self.windowed {
+            Some("content-window")
+        } else {
+            None
+        }
+    }
+}
+
 pub struct ContentView {
     inline_ui: Option<agena_domain::InlineUiReferences>,
     pub cursor: Option<ContentCursor>,
@@ -537,6 +549,27 @@ pub fn render_content(
     connection_error: Option<&str>,
     format: agena_domain::ContentFormat,
 ) {
+    let mut diff_rows = crate::renderer::DIFF_PREVIEW_ROWS;
+    render_content_with_diff_limit(
+        frame,
+        out,
+        width,
+        i18n,
+        connection_error,
+        format,
+        &mut diff_rows,
+    );
+}
+
+pub(crate) fn render_content_with_diff_limit(
+    frame: Option<&ContentFrame>,
+    out: &mut Vec<RenderedLine>,
+    width: u16,
+    i18n: &agena_tui::i18n::I18n,
+    connection_error: Option<&str>,
+    format: agena_domain::ContentFormat,
+    diff_rows: &mut usize,
+) {
     let Some(frame) = frame else {
         push_content_status(
             out,
@@ -559,30 +592,51 @@ pub fn render_content(
         .terminal_size
         .map(|(rows, cols)| format!(" · {cols}×{rows}"))
         .unwrap_or_default();
+    let width = width.max(1);
+    let gutter = CONTENT_GUTTER.min(width - 1);
+    let content_prefix = crate::truncate_display_width(CONTENT_PREFIX, usize::from(gutter));
+    let gutter = usize::from(gutter);
+    let body_width = width - gutter as u16;
     out.push(
-        RenderedLine::dim(format!("{BODY_PREFIX}┌ {}{geometry}", i18n.text(state)))
-            .with_copy_projection("", 0),
+        RenderedLine::dim(crate::truncate_display_width(
+            &format!("{BODY_PREFIX}┌ {}{geometry}", i18n.text(state)),
+            usize::from(width),
+        ))
+        .with_copy_projection("", 0),
     );
-    if frame.gap {
-        out.push(
-            RenderedLine::dim(format!("{CONTENT_PREFIX}{}", i18n.text("content-gap")))
-                .with_copy_projection("", 0),
+    if let Some(notice) = frame.truncation_notice() {
+        let start = out.len();
+        push_content_status(
+            out,
+            &i18n.text(notice),
+            agena_tui_components::theme::muted_style(),
+            width,
         );
-    }
-    if frame.windowed {
-        out.push(
-            RenderedLine::dim(format!("{CONTENT_PREFIX}{}", i18n.text("content-window")))
-                .with_copy_projection("", 0),
-        );
+        for row in &mut out[start..] {
+            row.copy_text.clear();
+        }
     }
     if let Some(document) = &frame.document {
         crate::renderer::render_content_document(document, out, width, i18n);
     }
     if frame.resource.kind == agena_domain::ContentKind::Text {
-        let body_width = width.saturating_sub(CONTENT_GUTTER).max(1);
         let rows = match format {
             agena_domain::ContentFormat::Diff => {
-                crate::renderer::render_diff_document_with_i18n(&frame.text, body_width, i18n)
+                use crate::renderer::{DiffPatch, push_diff_patch, push_diff_preview_notice};
+                let mut rows = Vec::new();
+                let omitted = push_diff_patch(
+                    &mut rows,
+                    "",
+                    &DiffPatch::parse(&frame.text),
+                    body_width,
+                    i18n,
+                    *diff_rows,
+                );
+                *diff_rows = diff_rows.saturating_sub(rows.len());
+                if omitted > 0 {
+                    push_diff_preview_notice(&mut rows, "", omitted, body_width, i18n);
+                }
+                rows
             }
             agena_domain::ContentFormat::Markdown => {
                 crate::renderer::render_markdown_document_with_i18n(&frame.text, body_width, i18n)
@@ -600,22 +654,26 @@ pub fn render_content(
                 })
                 .collect(),
         };
+        let navigation_base = out.len();
         for mut row in rows {
             let mut spans = vec![Span::styled(
-                CONTENT_PREFIX,
+                content_prefix.clone(),
                 Style::default().fg(agena_tui_components::theme::muted_color()),
             )];
             spans.extend(row.rich_line.take().map_or_else(
                 || vec![Span::styled(row.text.clone(), row.style)],
                 |line| line.spans,
             ));
-            row.text = format!("{CONTENT_PREFIX}{}", row.text);
-            row.copy_column += usize::from(CONTENT_GUTTER);
+            row.text.insert_str(0, &content_prefix);
+            row.copy_column += gutter;
+            if let Some(unit) = &mut row.navigation_unit {
+                *unit += navigation_base;
+            }
             for segment in &mut row.copy_segments {
-                segment.display_column += usize::from(CONTENT_GUTTER);
+                segment.display_column += gutter;
             }
             for placement in &mut row.math {
-                placement.column = placement.column.saturating_add(CONTENT_GUTTER);
+                placement.column = placement.column.saturating_add(gutter as u16);
             }
             row.rich_line = Some(Line::from(spans));
             out.push(row);
@@ -638,26 +696,29 @@ pub fn render_content(
             }
             group_copy_text = RenderedLine::shared_navigation_text(&group_text);
         }
-        let available = width.saturating_sub(CONTENT_GUTTER).max(1) as usize;
-        // PTY cells describe an actual screen. Observer width clips its rows
-        // rather than changing the source's cursor and line geometry.
+        let available = usize::from(body_width);
         let rows = if frame.resource.kind == agena_domain::ContentKind::Terminal {
-            vec![clip_cells(line, available)]
+            vec![clip_terminal_row(line, available)]
         } else {
             crate::wrap_rich_line(&line.spans, available, available)
+                .into_iter()
+                .map(|line| {
+                    let copy = line_plain_text(&line);
+                    (line, copy)
+                })
+                .collect()
         };
-        for mut wrapped in rows {
-            let copy = line_plain_text(&wrapped);
+        for (mut wrapped, copy) in rows {
             wrapped.spans.insert(
                 0,
                 Span::styled(
-                    CONTENT_PREFIX,
+                    content_prefix.clone(),
                     Style::default().fg(agena_tui_components::theme::muted_color()),
                 ),
             );
             out.push(
                 RenderedLine::rich(wrapped)
-                    .with_copy_projection(copy, usize::from(CONTENT_GUTTER))
+                    .with_copy_projection(copy, gutter)
                     .with_shared_navigation_unit(
                         navigation_base + group_start,
                         group_copy_text.clone(),
@@ -676,7 +737,10 @@ pub fn render_content(
             width,
         );
     }
-    out.push(RenderedLine::dim(format!("{BODY_PREFIX}└─")).with_copy_projection("", 0));
+    out.push(
+        RenderedLine::dim(crate::truncate_display_width("  └─", usize::from(width)))
+            .with_copy_projection("", 0),
+    );
 }
 
 pub(crate) fn content_status_text(text: &str) -> String {
@@ -688,24 +752,40 @@ pub(crate) fn content_status_text(text: &str) -> String {
 
 fn push_content_status(out: &mut Vec<RenderedLine>, text: &str, style: Style, width: u16) {
     let text = content_status_text(text);
-    let available = usize::from(width.saturating_sub(CONTENT_GUTTER).max(1));
+    let gutter = CONTENT_GUTTER.min(width.saturating_sub(1));
+    let prefix = crate::truncate_display_width(CONTENT_PREFIX, usize::from(gutter));
+    let available = usize::from(width.saturating_sub(gutter).max(1));
     for row in crate::wrap_rich_line(&[Span::styled(text, style)], available, available) {
         let copy = row
             .spans
             .iter()
             .map(|span| span.content.as_ref())
             .collect::<String>();
-        let mut spans = vec![Span::styled(CONTENT_PREFIX, style)];
+        let mut spans = vec![Span::styled(prefix.clone(), style)];
         spans.extend(row.spans);
         out.push(
-            RenderedLine::rich(Line::from(spans))
-                .with_copy_projection(copy, usize::from(CONTENT_GUTTER)),
+            RenderedLine::rich(Line::from(spans)).with_copy_projection(copy, usize::from(gutter)),
         );
     }
 }
 
-fn clip_cells(line: &Line<'static>, width: usize) -> Line<'static> {
-    truncate_line_display_width(line.clone(), width, None).0
+fn clip_terminal_row(line: &Line<'static>, width: usize) -> (Line<'static>, String) {
+    use agena_tui_components::text::display_width;
+
+    // A PTY row keeps its cell geometry. Only the screen projection gets
+    // padding and a marker when the right edge is outside the viewport.
+    let clipped = display_width(&line_plain_text(line)) > width;
+    let cell_width = width - usize::from(clipped);
+    let mut visible = truncate_line_display_width(line.clone(), cell_width, None).0;
+    let copy = line_plain_text(&visible);
+    if clipped {
+        let padding = cell_width - display_width(&copy);
+        visible.spans.push(Span::styled(
+            format!("{}›", " ".repeat(padding)),
+            agena_tui_components::theme::muted_style(),
+        ));
+    }
+    (visible, copy)
 }
 
 #[cfg(test)]
@@ -718,11 +798,13 @@ mod tests {
     #[test]
     fn clipping_terminal_cells_preserves_line_and_grapheme_styles() {
         let leading_style = Style::default().fg(Color::Green);
-        let line = Line::from(vec![Span::styled("👩", leading_style), Span::raw("‍💻x")])
+        let line = Line::from(vec![Span::styled("👩", leading_style), Span::raw("‍💻xy")])
             .style(Style::default().bg(Color::Blue))
             .right_aligned();
-        let visible = clip_cells(&line, 2);
-        assert_eq!(visible.spans, [Span::styled("👩‍💻", leading_style)]);
+        let (visible, copy) = clip_terminal_row(&line, 3);
+        assert_eq!(visible.spans[0], Span::styled("👩‍💻", leading_style));
+        assert_eq!(visible.spans[1].content, "›");
+        assert_eq!(copy, "👩‍💻");
         assert_eq!(visible.style, line.style);
         assert_eq!(visible.alignment, line.alignment);
     }

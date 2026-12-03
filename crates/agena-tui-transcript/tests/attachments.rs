@@ -137,6 +137,40 @@ fn generated_images_open_by_default_and_render_once_without_a_native_protocol() 
 }
 
 #[test]
+fn unavailable_output_descriptor_replaces_matching_media_with_a_reason() {
+    let reason = "The upload expired";
+    let mut descriptor = attachment();
+    descriptor.degrade(reason);
+    let entry = operation(vec![descriptor], vec![media()]);
+    let context = MathRenderContext::new(None, &std::env::temp_dir());
+    let rendered = with_math_render_context(&context, || {
+        render_entry_detailed(
+            &entry,
+            80,
+            &I18n::english(),
+            &Default::default(),
+            &Default::default(),
+        )
+    });
+    let visible = rendered
+        .lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(visible.matches("generated.png").count(), 1);
+    assert!(visible.contains(reason));
+    assert!(!visible.contains('▀'));
+    let output = rendered
+        .nodes
+        .iter()
+        .find(|node| matches!(node.key, TranscriptNodeKey::Activity { .. }))
+        .unwrap();
+    assert_eq!(output.copy_text.matches("generated.png").count(), 1);
+    assert!(output.copy_text.contains(reason));
+}
+
+#[test]
 fn media_only_results_and_standalone_attachments_render_image_previews() {
     let item: PartAttachment =
         serde_json::from_value(serde_json::to_value(attachment()).unwrap()).unwrap();

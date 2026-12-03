@@ -21,7 +21,7 @@ import {
   sessionWasDeleted,
 } from './sessionMutationSync'
 import { isRunInFlight, isRunTerminal } from '../../lib/chatRunState'
-import { toolInputRecord } from '../../lib/toolInput'
+import { decodeStructuredObject, toolInputRecord } from '../../lib/toolInput'
 import { normalizeMessageIdentity } from '@/lib/messageIdentity'
 import { toolFailurePresentation } from '../../lib/toolFailures'
 import { normalizeSessionState } from '../../types/chat'
@@ -433,6 +433,18 @@ function problemMessage(value: JsonValue): string {
   return stringField(user, ['fallback'])
 }
 
+function normalizeToolContent(content: JsonValue): JsonValue {
+  const tool = asObject(content)
+  // The invocation variant declares StructuredObject. Current transcript
+  // snapshots and lazy Input sections already carry ordinary JSON.
+  const invocation = asObject(tool.invocation)
+  if (!Object.hasOwn(tool, 'input') && typeof invocation.name === 'string') {
+    const input = decodeStructuredObject(invocation.input)
+    if (input !== undefined) return { ...tool, name: tool.name ?? invocation.name, input }
+  }
+  return content
+}
+
 /**
  * Map an agena part (PartResource / SessionTranscriptPart) into the frontend
  * MessagePart shape projected by pages/chat/transcriptProjection.ts and
@@ -459,7 +471,7 @@ export function normalizeAgenaPart(
   const part = asRecord(raw)
   const kind = str(part.kind)
   const state = str(part.state)
-  const content = part.content
+  const content = kind === 'tool_call' ? normalizeToolContent(part.content) : part.content
   const createdMs = typeof part.created_at_ms === 'number' ? part.created_at_ms : Date.now()
   const startedMs = typeof part.started_at_ms === 'number' ? part.started_at_ms : createdMs
   const finishedMs = typeof part.finished_at_ms === 'number' ? part.finished_at_ms : undefined

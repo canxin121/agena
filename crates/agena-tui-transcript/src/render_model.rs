@@ -692,7 +692,11 @@ impl RenderedLine {
     /// Build one stable clipboard source for all visual rows of a semantic
     /// unit. Live spinner placeholders are removed once, not on every wrap.
     pub fn shared_navigation_text(text: &str) -> std::sync::Arc<str> {
-        stable_copy_text(text).into()
+        if text.contains(crate::transcript_spinner_placeholder()) {
+            stable_copy_text(text).into()
+        } else {
+            text.into()
+        }
     }
 
     /// Attach a source created once with `shared_navigation_text` to another

@@ -96,6 +96,17 @@ const resources = computed(() =>
 const attachments = computed(() => attachmentPresentations(props.part))
 const skills = computed(() => skillPresentations(props.part))
 const failure = computed(() => errorPresentation(props.part))
+const failureFacts = computed(() =>
+  Object.entries({
+    code: failure.value.code,
+    category: failure.value.category,
+    responsibility: failure.value.responsibility,
+    impact: failure.value.impact,
+    recovery: failure.value.recovery,
+    retry: failure.value.retry,
+    correlation: failure.value.correlationId,
+  }).filter(([, value]) => value),
+)
 
 function toggle() {
   emit('select')
@@ -248,9 +259,11 @@ async function openAttachment(attachment: AttachmentPresentation, path: string, 
             }"
             >{{ errorHeadline.title }}</span
           >
-          <span class="min-w-0 truncate text-xs text-muted-foreground" :title="errorHeadline.message">{{
-            errorHeadline.message
-          }}</span>
+          <span
+            v-if="!expanded && errorHeadline.message"
+            class="min-w-0 truncate text-xs text-muted-foreground"
+            :title="errorHeadline.message"
+          >{{ errorHeadline.message }}</span>
         </span>
         <span
           v-if="errorHeadline.progress"
@@ -363,22 +376,14 @@ async function openAttachment(attachment: AttachmentPresentation, path: string, 
       </div>
 
       <div v-else-if="part.kind === 'error'" class="space-y-2 py-1 text-sm text-rose-800 dark:text-rose-200">
-        <div>{{ failure.message }}</div>
-        <dl class="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1 font-mono text-[11px]">
-          <template
-            v-for="item in [
-              ['code', failure.code],
-              ['category', failure.category],
-              ['responsibility', failure.responsibility],
-              ['impact', failure.impact],
-              ['recovery', failure.recovery],
-              ['retry', failure.retry],
-              ['correlation', failure.correlationId],
-            ].filter((entry) => entry[1])"
-            :key="item[0]"
-          >
-            <dt class="text-rose-700/70 dark:text-rose-300/70">{{ item[0] }}</dt>
-            <dd class="min-w-0 break-words">{{ item[1] }}</dd>
+        <div v-if="errorHeadline?.message" class="whitespace-pre-wrap break-words">{{ errorHeadline.message }}</div>
+        <dl
+          v-if="failureFacts.length"
+          class="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1 font-mono text-[11px]"
+        >
+          <template v-for="[key, value] in failureFacts" :key="key">
+            <dt class="text-rose-700/70 dark:text-rose-300/70">{{ key }}</dt>
+            <dd class="min-w-0 break-words">{{ value }}</dd>
           </template>
         </dl>
       </div>

@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import type { DiffFile, DiffRow } from '@/pages/chat/transcriptDiff'
 import { highlightCodeToHtml } from '@/lib/highlight'
 
-const props = defineProps<{ files: DiffFile[]; label: string }>()
+const props = defineProps<{ files: readonly DiffFile[]; label: string }>()
 const rowHeight = 22
 const viewportHeight = 440
 const overscan = 8

@@ -2,13 +2,13 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RiArrowDownSLine, RiCheckLine, RiClipboardLine } from '@remixicon/vue'
-import { transcriptDiffFiles } from '@/pages/chat/transcriptDiff'
+import { transcriptDiffFiles, type DiffFile } from '@/pages/chat/transcriptDiff'
 import { highlightCodeToHtml } from '@/lib/highlight'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { useToastsStore } from '@/stores/toasts'
 import AgenaDiffViewport from './AgenaDiffViewport.vue'
 
-const props = defineProps<{ diff: string }>()
+const props = defineProps<{ diff: string; parsedFiles?: readonly DiffFile[] }>()
 const { t } = useI18n()
 const expanded = ref(false)
 const copied = ref(false)
@@ -23,7 +23,7 @@ async function copyDiff() {
   copied.value = await copyTextToClipboard(props.diff)
   if (!copied.value) toasts.push('error', t('common.copyFailed'))
 }
-const files = computed(() => transcriptDiffFiles(props.diff))
+const files = computed(() => props.parsedFiles ?? transcriptDiffFiles(props.diff))
 const languages: Record<string, string> = {
   rs: 'rust',
   ts: 'typescript',
@@ -43,14 +43,17 @@ const previewLimit = 80
 function highlighted(text: string, path: string) {
   return highlightCodeToHtml(text, languages[path.split('.').pop() || ''] || 'text')
 }
-const totalRows = computed(() => files.value.reduce((sum, file) => sum + file.rows.length, 0))
+const totalRows = computed(() => files.value.reduce((sum, file) => sum + 1 + file.rows.length, 0))
 const visibleFiles = computed(() => {
   let remaining = expanded.value ? Infinity : previewLimit
-  return files.value.map((file) => {
-    const rows = file.rows.slice(0, Math.max(0, remaining))
-    remaining -= rows.length
-    return { ...file, rows: rows.map((row) => ({ ...row, html: highlighted(row.text, file.path) || ' ' })) }
-  })
+  const visible = []
+  for (const file of files.value) {
+    if (remaining <= 0) break
+    const rows = file.rows.slice(0, remaining - 1)
+    remaining -= 1 + rows.length
+    visible.push({ ...file, rows: rows.map((row) => ({ ...row, html: highlighted(row.text, file.path) || ' ' })) })
+  }
+  return visible
 })
 </script>
 
@@ -76,6 +79,7 @@ const visibleFiles = computed(() => {
           <span class="text-rose-700 dark:text-rose-400">−{{ file.deletions }}</span>
         </div>
         <div
+          v-if="file.rows.length"
           class="overflow-x-auto"
           tabindex="0"
           data-transcript-keyboard-owner="true"

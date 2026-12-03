@@ -497,9 +497,8 @@ fn entry_part(part: &PartResource) -> TranscriptEntryPart<'static> {
             summary: part
                 .presentation
                 .as_ref()
-                .map(|view| view.summary.as_str())
-                .filter(|summary| !summary.trim().is_empty())
-                .map(str::to_owned)
+                // A projected empty summary can mean the title already owns it.
+                .map(|view| view.summary.clone())
                 .or_else(|| part_summary(part))
                 .unwrap_or_default(),
         },
@@ -766,6 +765,9 @@ fn tool_call_view_from_part(part: &PartResource) -> Option<ToolCallView> {
     };
     let operation = operation_from_tool_call(&content);
     let mut view = ToolCallView::from_operation(operation, part.presentation.clone());
+    if part.presentation.is_none() {
+        view.presentation.summary = part_summary(part).unwrap_or_default();
+    }
     view.localized_attachments = localized_attachments;
     let loaded = |section, field| {
         part.content.get(field).is_some()

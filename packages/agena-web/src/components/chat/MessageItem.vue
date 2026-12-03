@@ -27,7 +27,6 @@ import {
 } from '@/pages/chat/transcriptActivityFolding'
 import { transcriptPartNavigationText } from '@/pages/chat/transcriptNavigation'
 import {
-  partHasPendingInteraction,
   partPendingInteractionRequestIds,
   userInputOrder,
 } from '@/pages/chat/transcriptProjection'
@@ -196,12 +195,24 @@ function chooseRevert(mode: 'fork' | 'in_place') {
   emit('revert', messageId.value, mode, shouldRestoreFiles)
 }
 
+const pendingParts = computed(() => {
+  const pending = new Map<TranscriptDisplayPart, string[]>()
+  for (const part of props.displayParts) {
+    const ids = partPendingInteractionRequestIds(part.source)
+    if (ids.length) pending.set(part, ids)
+  }
+  return pending
+})
+
 // A message that follows its newest parts keeps following them: while nothing
 // has been revealed the window stays collapsed and every new part pushes the
 // oldest visible one back into the collapsed prefix. Only the message's own load
 // controls pin rows (`nextActivityWindowCount` keeps a revealed window visible).
+const budgetParts = computed(() =>
+  props.displayParts.filter((part) => part.kind !== 'lifecycle' && !pendingParts.value.has(part)),
+)
 watch(
-  () => props.displayParts.filter((part) => part.kind !== 'lifecycle').map((part) => part.id),
+  () => budgetParts.value.map((part) => part.id),
   (next) => {
     const state = visibility.value
     state.count = nextActivityWindowCount(state, next)
@@ -221,11 +232,11 @@ const canCollapseParts = computed(
 )
 
 watch(
-  () => props.displayParts.map((part) => ({ part, ids: partPendingInteractionRequestIds(part.source) })),
+  pendingParts,
   (parts) => {
     const seen = new Set(visibility.value.pendingRequestIds || [])
-    visibility.value.pendingRequestIds = parts.flatMap(({ ids }) => ids)
-    for (const { part, ids } of parts) {
+    visibility.value.pendingRequestIds = [...parts.values()].flat()
+    for (const [part, ids] of parts) {
       if (ids.some((id) => !seen.has(id)) && !props.isPartExpanded(part)) emit('partToggle', part, true)
     }
   },
@@ -258,7 +269,7 @@ const transcriptRows = computed<TranscriptRow[]>(() => {
   // of individual presentation rows.
   const visibleCount = visibility.value.count ?? DEFAULT_TRANSCRIPT_PART_PAGE_SIZE
   const folded = foldTranscriptReply(props.displayParts, props.message.folds || [], visibleCount, (part) =>
-    partHasPendingInteraction(part.source),
+    pendingParts.value.has(part),
   )
   if (folded.hiddenCount || canCollapseParts.value || foldLoading(folded.fold))
     rows.push({ kind: 'summary', key, hiddenCount: folded.hiddenCount, fold: folded.fold })
@@ -313,7 +324,7 @@ function revealActivitySummary(
   const step = Math.max(1, Math.min(pageSize ?? activityPageSize.value, row.hiddenCount))
   const next = all ? Number.MAX_SAFE_INTEGER : current + step
   visibility.value.count = next
-  const cachedCount = props.displayParts.filter((part) => part.kind !== 'lifecycle').length
+  const cachedCount = budgetParts.value.length
   if (row.fold && requestRemote && (all || next > cachedCount)) {
     requestedFoldKey.value = transcriptFoldKey(props.sessionId || '', row.fold)
     emit('foldExpand', row.fold, all)

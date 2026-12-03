@@ -2,10 +2,15 @@ import { describe, expect, test } from 'bun:test'
 import {
   interactionQuestionOptions,
   interactionPresentationFromAttention,
+  permissionOutcomeLabel,
   permissionPresentationFromAttention,
   pendingInteractionPresentationFromAttention,
+  operationPresentation,
   type InteractionQuestionPresentation,
 } from '../src/pages/chat/transcriptPartPresentation'
+import { i18n } from '../src/i18n'
+import { foldTranscriptReply } from '../src/pages/chat/transcriptActivityFolding'
+import { partHasPendingInteraction, projectLocalPart } from '../src/pages/chat/transcriptProjection'
 
 const question: InteractionQuestionPresentation = {
   questionId: '0',
@@ -77,7 +82,66 @@ describe('current interaction contracts', () => {
           },
         },
       }),
-    ).toMatchObject({ requestId: 'permission-id', action: 'network example.test' })
+    ).toMatchObject({
+      requestId: 'permission-id',
+      action: 'network example.test',
+      outcome: { kind: 'awaiting_approval' },
+    })
+  })
+
+  test('permission decisions use wire outcome keys in localized status labels', () => {
+    const view = operationPresentation(
+      projectLocalPart(
+        {
+          id: '12',
+          agenaKind: 'tool_call',
+          partState: 'policy_denied',
+          agenaContent: {
+            authorization: {
+              permissions: [
+                { request: { request_id: 'deny' }, reply: { kind: 'deny_always' } },
+                { request: { request_id: 'future' }, reply: { kind: 'future_kind' } },
+                { request: { request_id: 'no-reply' } },
+              ],
+            },
+          },
+        },
+        'assistant',
+      ),
+    )
+    expect(view.permissions.map(({ outcome }) => outcome)).toEqual([
+      { kind: 'deny_always' },
+      { kind: 'other_reply', replyKind: 'future_kind' },
+      { kind: 'part_status', status: 'policy_denied' },
+    ])
+    expect(view.permissions.map(({ outcome }) => permissionOutcomeLabel(outcome))).toEqual([
+      i18n.global.t('chat.attention.ui.permissionStatus.deniedPersistently'),
+      i18n.global.t('chat.attention.ui.permissionStatus.replied', { kind: 'future_kind' }),
+      i18n.global.t('chat.partStatus.policyDenied'),
+    ])
+  })
+
+  test('pending rows stay visible outside the recent budget without revealing the rows between them', () => {
+    const parts = Array.from({ length: 9 }, (_, index) => {
+      const pending = index === 1 || index === 7
+      return projectLocalPart(
+        {
+          id: String(index),
+          agenaKind: 'tool_call',
+          partState: pending ? 'running' : 'completed',
+          agenaContent: pending
+            ? {
+                user_input: { requests: [{ request: { request_id: `request-${index}` } }] },
+              }
+            : {},
+        },
+        'assistant',
+      )
+    })
+    const lifecycle = projectLocalPart({ id: 'last', agenaKind: 'assistant_reply_lifecycle' }, 'assistant')
+    const folded = foldTranscriptReply([...parts, lifecycle], [], 3, (part) => partHasPendingInteraction(part.source))
+    expect(folded.visibleParts.map((part) => part.id)).toEqual(['1', '5', '6', '7', '8', 'last'])
+    expect(folded.hiddenCount).toBe(4)
   })
 
   test('retired unwrapped attention ids do not enable interactive controls', () => {

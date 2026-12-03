@@ -1,17 +1,18 @@
 use super::super::{
-    I18n, Modifier, RenderedLine, Style, first_non_empty_preview_line, push_label_value,
-    push_section_heading, transcript_part_content,
+    I18n, Modifier, RenderedLine, Style, file_change_list_item_text, first_non_empty_preview_line,
+    push_label_value, push_section_heading, transcript_part_content,
 };
 use crate::ui_text;
 use crate::{TranscriptActivityContent, TranscriptEntryPart, TranscriptPartContent};
 
-pub(crate) fn render_file_changes(
-    changes: &[agena_domain::FileChangeRecord],
+pub(crate) fn render_file_changes<'a>(
+    changes: impl IntoIterator<Item = &'a agena_domain::FileChangeRecord>,
     out: &mut Vec<RenderedLine>,
     width: u16,
     i18n: &I18n,
 ) {
-    if changes.is_empty() {
+    let mut changes = changes.into_iter().peekable();
+    if changes.peek().is_none() {
         return;
     }
     push_section_heading(
@@ -31,27 +32,6 @@ pub(crate) fn render_file_changes(
             width,
         );
     }
-}
-
-fn file_change_list_item_text(change: &agena_domain::FileChangeRecord, i18n: &I18n) -> String {
-    let marker = match change.kind {
-        agena_domain::FileChangeKind::Added => "A",
-        agena_domain::FileChangeKind::Updated => "M",
-        agena_domain::FileChangeKind::Deleted => "D",
-        agena_domain::FileChangeKind::Moved => "R",
-    };
-    let label = match change.kind {
-        agena_domain::FileChangeKind::Added => ui_text::t(i18n, "file-change-added"),
-        agena_domain::FileChangeKind::Updated => ui_text::t(i18n, "file-change-updated"),
-        agena_domain::FileChangeKind::Deleted => ui_text::t(i18n, "file-change-deleted"),
-        agena_domain::FileChangeKind::Moved => ui_text::t(i18n, "file-change-moved"),
-    };
-    let path = change
-        .from_path
-        .as_ref()
-        .map(|from| format!("{from} → {}", change.path))
-        .unwrap_or_else(|| change.path.clone());
-    format!("{marker} {path} ({label})")
 }
 
 fn file_change_style(kind: agena_domain::FileChangeKind) -> Style {

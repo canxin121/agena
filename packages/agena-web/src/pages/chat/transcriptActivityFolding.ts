@@ -22,16 +22,27 @@ export type TranscriptActivityFold<T> = {
 }
 
 /**
- * Fold an activity run strictly by chronological position and part count.
- * Individual activity expansion controls only that activity's body; it must
- * never pin an old activity outside the run's collapsed prefix.
+ * Keep a window of recent parts plus any parts with outstanding requests.
  */
-export function foldTranscriptActivityRun<T>(parts: readonly T[], visibleCount = 5): TranscriptActivityFold<T> {
+export function foldTranscriptActivityRun<T>(
+  parts: readonly T[],
+  visibleCount = 5,
+  keepVisible?: (part: T) => boolean,
+): TranscriptActivityFold<T> {
   const budget = Number.isFinite(visibleCount) ? Math.max(0, Math.floor(visibleCount)) : 5
-  const hiddenCount = Math.max(0, parts.length - budget)
+  const visibleParts: T[] = []
+  let recent = 0
+  for (let index = parts.length - 1; index >= 0; index--) {
+    const part = parts[index]!
+    if (keepVisible?.(part)) visibleParts.push(part)
+    else if (recent < budget) {
+      visibleParts.push(part)
+      recent++
+    }
+  }
   return {
-    hiddenCount,
-    visibleParts: parts.slice(hiddenCount),
+    hiddenCount: parts.length - visibleParts.length,
+    visibleParts: visibleParts.reverse(),
   }
 }
 
@@ -43,9 +54,7 @@ export function foldTranscriptReply<T extends { kind: string }>(
 ): TranscriptActivityFold<T> & { fold: MessageFold | null } {
   const fold = folds.find((item) => item.hiddenCount > 0 && item.nextCursor) || null
   const contentParts = parts.filter((part) => part.kind !== 'lifecycle')
-  const requiredIndex = keepVisible ? contentParts.findIndex(keepVisible) : -1
-  const budget = requiredIndex < 0 ? visibleCount : Math.max(visibleCount, contentParts.length - requiredIndex)
-  const content = foldTranscriptActivityRun(contentParts, budget)
+  const content = foldTranscriptActivityRun(contentParts, visibleCount, keepVisible)
   return {
     fold,
     hiddenCount: (fold?.hiddenCount || 0) + content.hiddenCount,

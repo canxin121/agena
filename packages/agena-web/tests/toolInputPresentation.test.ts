@@ -1,7 +1,13 @@
 import { describe, expect, test } from 'bun:test'
 import { normalizeAgenaPart } from '../src/stores/chat/api'
 import { projectLocalPart } from '../src/pages/chat/transcriptProjection'
-import { operationPresentation, structuredValueMarkdown } from '../src/pages/chat/transcriptPartPresentation'
+import {
+  operationCommandMarkdown,
+  operationInput,
+  operationPresentationBlocks,
+  structuredValueMarkdown,
+} from '../src/pages/chat/transcriptPartPresentation'
+import type { TranscriptDisplayPart } from '../src/components/chat/messageList.types'
 import { renderMarkdown } from '../src/lib/markdown'
 import type { JsonObject, JsonValue } from '../src/types/json'
 
@@ -17,14 +23,14 @@ const commandMarkdown = `\`\`\`sh\n${input.command}\n\`\`\`\n`
 
 function renderedCodeBlocks(markdown: string): string[] {
   const entities: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"' }
-  return [...renderMarkdown(markdown).matchAll(/<pre\b[^>]*>\s*<code\b[^>]*>([\s\S]*?)<\/code>\s*<\/pre>/g)]
-    .map((match) => match[1]!
-      .replace(/<[^>]*>/g, '')
-      .replace(/&(amp|lt|gt|quot|#(?:x[0-9a-f]+|\d+));/gi, (entity, name: string) => {
+  return [...renderMarkdown(markdown).matchAll(/<pre\b[^>]*>\s*<code\b[^>]*>([\s\S]*?)<\/code>\s*<\/pre>/g)].map(
+    (match) =>
+      match[1]!.replace(/<[^>]*>/g, '').replace(/&(amp|lt|gt|quot|#(?:x[0-9a-f]+|\d+));/gi, (entity, name: string) => {
         if (!name.startsWith('#')) return entities[name.toLowerCase()] ?? entity
         const hex = name[1]?.toLowerCase() === 'x'
         return String.fromCodePoint(Number.parseInt(name.slice(hex ? 2 : 1), hex ? 16 : 10))
-      }))
+      }),
+  )
 }
 
 function providerCall(wireInput: string): JsonObject {
@@ -54,6 +60,15 @@ function projectTool(content: JsonObject, state = 'running') {
   return { normalized, display: projectLocalPart(normalized, 'assistant') }
 }
 
+function inputPresentation(display: TranscriptDisplayPart, value = display.source.agenaContent?.input) {
+  const input = operationInput(value)
+  return {
+    input,
+    inputMarkdown: input === null ? '' : structuredValueMarkdown(input),
+    commandMarkdown: operationCommandMarkdown(input, operationPresentationBlocks(display.source.agenaPresentation)),
+  }
+}
+
 describe('tool input wire forms reach the transcript', () => {
   for (const [form, wireInput] of [
     ['object', input],
@@ -64,7 +79,7 @@ describe('tool input wire forms reach the transcript', () => {
       expect(normalized.state).toMatchObject({ input })
       expect(display.kind).toBe('operation')
 
-      const operation = operationPresentation(display)
+      const operation = inputPresentation(display)
       expect(operation.input).toEqual(input)
       expect(operation.commandMarkdown).toBe(commandMarkdown)
       expect(renderedCodeBlocks(operation.inputMarkdown)).toContain(`${input.command}\n`)
@@ -74,9 +89,6 @@ describe('tool input wire forms reach the transcript', () => {
       // Decoding input must not parse literal JSON text in an argument or
       // rewrite the source envelope while deriving a display value.
       expect(normalized.agenaContent).toMatchObject({ input: wireInput })
-      const collapsed = operationPresentation(display, {}, false)
-      expect(collapsed.commandMarkdown).toBe('')
-      expect(collapsed.inputMarkdown).toBe('')
     })
   }
 
@@ -85,12 +97,12 @@ describe('tool input wire forms reach the transcript', () => {
     const { normalized, display } = projectTool({ tool_api_call: toolApiCall })
 
     expect(normalized.agenaContent).not.toHaveProperty('input')
-    expect(operationPresentation(display).input).toBeNull()
-    expect(operationPresentation(display).commandMarkdown).toBe('')
+    expect(inputPresentation(display).input).toBeNull()
+    expect(inputPresentation(display).commandMarkdown).toBe('')
     expect(display.copyText).not.toContain('Input\n')
 
     for (const wireInput of [input, JSON.stringify(input)]) {
-      const operation = operationPresentation(display, { input: wireInput })
+      const operation = inputPresentation(display, wireInput)
       expect(operation.input).toEqual(input)
       expect(operation.commandMarkdown).toBe(commandMarkdown)
       expect(renderedCodeBlocks(operation.inputMarkdown)).toContain(`${input.command}\n`)
@@ -108,14 +120,14 @@ describe('tool input wire forms reach the transcript', () => {
     const { display } = projectTool({ input: staleInput }, 'completed')
 
     for (const wireInput of [input, JSON.stringify(input)]) {
-      const operation = operationPresentation(display, { input: wireInput })
+      const operation = inputPresentation(display, wireInput)
       expect(operation.input).toEqual(input)
       expect(operation.commandMarkdown).toBe(commandMarkdown)
       expect(operation.inputMarkdown).not.toContain(staleInput.command)
     }
 
     for (const emptyInput of [{}, '{}', null] satisfies JsonValue[]) {
-      const operation = operationPresentation(display, { input: emptyInput })
+      const operation = inputPresentation(display, emptyInput)
       expect(operation.input).toBeNull()
       expect(operation.commandMarkdown).toBe('')
       expect(operation.inputMarkdown).toBe('')
@@ -127,14 +139,14 @@ describe('tool input wire forms reach the transcript', () => {
     for (const wireInput of [input, JSON.stringify(input)]) {
       const { normalized, display } = projectTool({ input: wireInput, tool_api_call: toolApiCall })
       expect(normalized.state).toMatchObject({ input })
-      expect(operationPresentation(display).commandMarkdown).toBe(commandMarkdown)
+      expect(inputPresentation(display).commandMarkdown).toBe(commandMarkdown)
       expect(display.copyText).not.toContain('echo raw provider arguments')
     }
     for (const emptyInput of [{}, '{}']) {
       const { normalized, display } = projectTool({ input: emptyInput, tool_api_call: toolApiCall })
       expect(normalized.state).toMatchObject({ input: {} })
-      expect(operationPresentation(display).input).toBeNull()
-      expect(operationPresentation(display).commandMarkdown).toBe('')
+      expect(inputPresentation(display).input).toBeNull()
+      expect(inputPresentation(display).commandMarkdown).toBe('')
       expect(display.copyText).not.toContain('Input\n')
     }
   })
@@ -143,6 +155,55 @@ describe('tool input wire forms reach the transcript', () => {
     const command = "printf '%s\\n' '中文 🌱'\ncat <<'EOF'\n``` & <tag> \"quoted\" `literal` \\path\nEOF"
     const markdown = structuredValueMarkdown({ command, nested: { scripts: [command] } })
     expect(renderedCodeBlocks(markdown)).toEqual([`${command}\n`, `${command}\n`])
+  })
+
+  test('ordinary input and legacy JSON strings preserve objects shaped like structured envelopes', () => {
+    const literal = {
+      kind: 'text',
+      value: '`|value| `',
+      fields: [{ name: 'example', value: { kind: 'text', value: 'ok' } }],
+      elapsed_ms: 15,
+      'key `|*': 'line one\nline two',
+    }
+    for (const wire of [literal, JSON.stringify(literal)]) {
+      const { normalized, display } = projectTool({ input: wire })
+      const operation = inputPresentation(display)
+      expect(operation.input).toEqual(literal)
+      expect(normalized.state).toMatchObject({ input: literal })
+      expect(display.copyText).toContain(JSON.stringify(literal, null, 2))
+      const html = renderMarkdown(operation.inputMarkdown)
+      expect(html).toContain('<code>key `|*</code>')
+      expect(html).toContain('<code>`|value| `</code>')
+      expect(html).toContain('<code>elapsed_ms</code>')
+      expect(renderedCodeBlocks(operation.inputMarkdown)).toContain('line one\nline two\n')
+    }
+  })
+
+  test('only the typed invocation input decodes structured values, keeping decoded keys literal afterward', () => {
+    const invocation = {
+      name: 'shell.exec',
+      input: {
+        fields: [
+          { name: 'kind', value: { kind: 'text', value: 'text' } },
+          { name: 'value', value: { kind: 'text', value: 'ok' } },
+          { name: 'fields', value: { kind: 'array', items: [{ kind: 'integer', value: 15 }, { kind: 'null' }] } },
+          { name: '  key  ', value: { kind: 'number', value: '0.000000001234567890123456789' } },
+        ],
+      },
+    }
+    const literal = { kind: 'text', value: 'ok', fields: [15, null], '  key  ': '0.000000001234567890123456789' }
+    const { normalized, display } = projectTool({ invocation })
+    expect(normalized.state).toMatchObject({ input: literal })
+    const operation = inputPresentation(display)
+    expect(operation.input).toEqual(literal)
+    expect(renderMarkdown(operation.inputMarkdown)).toContain('<code>fields</code>')
+    expect(inputPresentation(projectTool({ invocation, input: {} }).display).input).toBeNull()
+
+    const malformed = {
+      ...invocation,
+      input: { fields: [{ name: 'x', value: { kind: 'text', value: 'x', extra: 1 } }] },
+    }
+    expect(inputPresentation(projectTool({ invocation: malformed }).display).input).toBeNull()
   })
 
   test('external ACP raw_input.CommandLine renders a live shell command block when running', () => {
@@ -156,7 +217,7 @@ describe('tool input wire forms reach the transcript', () => {
       },
     }
     const { display } = projectTool({ name: 'Antigravity · echo acp_live_cmd', input: acpInput }, 'running')
-    const operation = operationPresentation(display)
+    const operation = inputPresentation(display)
     expect(operation.commandMarkdown).toBe('```sh\necho acp_live_cmd\n```\n')
   })
 })

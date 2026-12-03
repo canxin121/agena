@@ -4,13 +4,12 @@ use super::transcript_ast::{
 };
 use super::{
     I18n, Line, MarkdownBlock, Modifier, RenderedLine, Span, Style, TranscriptEntry,
-    UnicodeWidthStr, file_change_list_item_text, is_markdown_table_header,
-    markdown_fence_delimiter, push_expanded_markdown, push_expanded_tool_text, push_single_line,
-    sanitize_terminal_text, trim_empty_line_edges, truncate_display_width,
+    UnicodeWidthStr, is_markdown_table_header, markdown_fence_delimiter, push_expanded_markdown,
+    push_expanded_tool_text, push_single_line, sanitize_terminal_text, trim_empty_line_edges,
+    truncate_display_width,
 };
 use crate::ui_text;
 use crate::{ToolCallView, TranscriptEntryPart, TranscriptPartContent};
-use agena_domain::ViewBlock;
 use agena_tui_components::text::{
     grapheme_display_width, push_styled_text, spans_plain_text, styled_graphemes,
 };
@@ -26,123 +25,6 @@ pub(crate) fn transcript_part_content<'a>(
     part: &'a TranscriptEntryPart<'a>,
 ) -> &'a TranscriptPartContent<'a> {
     &part.content
-}
-
-pub(crate) fn operation_block_copy_text(block: &ViewBlock, i18n: &I18n) -> String {
-    match block {
-        ViewBlock::Content { .. }
-        | ViewBlock::ShellProcess { .. }
-        | ViewBlock::MonitorSubscription { .. }
-        | ViewBlock::AgentSession { .. }
-        | ViewBlock::BrowserPage { .. } => String::new(),
-        ViewBlock::Progress {
-            phase,
-            completed,
-            total,
-            unit,
-            ..
-        } => format!(
-            "{}: {}{}{}",
-            phase,
-            completed,
-            total.map(|total| format!("/{total}")).unwrap_or_default(),
-            unit.as_ref()
-                .map(|unit| format!(" {unit}"))
-                .unwrap_or_default()
-        ),
-        ViewBlock::Text { text, .. }
-        | ViewBlock::Markdown { text, .. }
-        | ViewBlock::Diff { diff: text, .. } => text.clone(),
-        ViewBlock::Command {
-            command,
-            exit_code,
-            stdout,
-            stderr,
-            ..
-        } => {
-            let mut parts = vec![format!("$ {command}")];
-            if !stdout.trim().is_empty() {
-                parts.push(stdout.trim().to_string());
-            }
-            if !stderr.trim().is_empty() {
-                parts.push(stderr.trim().to_string());
-            }
-            if let Some(exit_code) = exit_code {
-                parts.push(ui_text::operation_command_exit_line(i18n, *exit_code));
-            }
-            parts.join("\n")
-        }
-        ViewBlock::SearchResults { items, .. } => {
-            let mut out = vec![ui_text::operation_search_heading(i18n, None)];
-            for result in items {
-                out.push(result.title.clone());
-                out.push(result.url.clone());
-                if let Some(snippet) = &result.snippet
-                    && !snippet.trim().is_empty()
-                {
-                    out.push(snippet.clone());
-                }
-            }
-            out.join("\n")
-        }
-        ViewBlock::FileChanges { changes, .. } => changes
-            .iter()
-            .map(|change| file_change_list_item_text(change, i18n))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        ViewBlock::Media { artifact, .. } => artifact
-            .name
-            .clone()
-            .unwrap_or_else(|| artifact.uri.clone()),
-        ViewBlock::Json { value, .. } => {
-            serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
-        }
-        ViewBlock::Table { columns, rows, .. } => {
-            let headings = columns.iter().map(String::as_str).collect::<Vec<_>>();
-            let mut table = format!(
-                "| {} |\n| {} |\n",
-                headings.join(" | "),
-                headings
-                    .iter()
-                    .map(|_| "---")
-                    .collect::<Vec<_>>()
-                    .join(" | ")
-            );
-            for row in rows {
-                let cells = row
-                    .iter()
-                    .map(compact_json_cell)
-                    .collect::<Vec<_>>()
-                    .join(" | ");
-                table.push_str(&format!("| {cells} |\n"));
-            }
-            table
-        }
-        ViewBlock::Log { stream, text, .. } => {
-            let stream = match stream {
-                agena_domain::CommandOutputStream::Stdout => "stdout",
-                agena_domain::CommandOutputStream::Stderr => "stderr",
-            };
-            format!("[{stream}]\n{text}")
-        }
-        ViewBlock::Custom {
-            kind,
-            schema,
-            presentation,
-            ..
-        } => {
-            if !presentation.is_empty() {
-                json_value_to_markdown(&serde_json::json!(presentation))
-            } else if schema.is_null() {
-                kind.clone()
-            } else {
-                format!(
-                    "{kind}\n{}",
-                    serde_json::to_string_pretty(schema).expect("JSON is serializable")
-                )
-            }
-        }
-    }
 }
 
 pub(crate) fn tool_display_label(tool: &ToolCallView) -> String {
@@ -253,156 +135,6 @@ pub(crate) fn is_markdown_ordered_list_item(line: &str) -> bool {
             .chars()
             .nth(digit_count + 1)
             .is_some_and(|separator| separator == ' ')
-}
-
-/// Render a JSON value as nested Markdown bullets, the human-facing
-/// replacement for a raw tool-argument dump.
-///
-/// Objects render as `- **name**: value` bullets; scalar arrays as an inline
-/// code list; multi-line strings as a fenced block under their bullet; nested
-/// objects and arrays as indented sub-bullets. Tool inputs are usually flat
-/// (`{path, pattern, include}`) and read perfectly as one bullet per argument.
-pub(crate) fn json_value_to_markdown(value: &serde_json::Value) -> String {
-    let mut lines = Vec::new();
-    match value {
-        serde_json::Value::Object(fields) => {
-            for (name, field) in fields {
-                push_json_field(name, field, 0, &mut lines);
-            }
-        }
-        serde_json::Value::Array(items) if items.iter().all(is_json_scalar) => {
-            lines.push(json_inline_scalar_list(items));
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                push_json_item(item, 0, &mut lines);
-            }
-        }
-        serde_json::Value::String(text) if text.contains('\n') => {
-            push_json_fence(text, 0, &mut lines);
-        }
-        other => lines.push(json_scalar_markdown(other, true)),
-    }
-    lines.join("\n")
-}
-
-/// A named object field: `- **name**: …` with nested content (sub-bullets or a
-/// fenced block) indented one level under the bullet.
-fn push_json_field(name: &str, value: &serde_json::Value, indent: usize, out: &mut Vec<String>) {
-    let prefix = "  ".repeat(indent);
-    match value {
-        serde_json::Value::Object(fields) => {
-            out.push(format!("{prefix}- **{name}**:"));
-            for (field_name, field) in fields {
-                push_json_field(field_name, field, indent + 1, out);
-            }
-        }
-        serde_json::Value::Array(items) if items.iter().all(is_json_scalar) => {
-            out.push(format!(
-                "{prefix}- **{name}**: {}",
-                json_inline_scalar_list(items)
-            ));
-        }
-        serde_json::Value::Array(items) => {
-            out.push(format!("{prefix}- **{name}**:"));
-            for item in items {
-                push_json_item(item, indent + 1, out);
-            }
-        }
-        serde_json::Value::String(text) if text.contains('\n') => {
-            out.push(format!("{prefix}- **{name}**:"));
-            push_json_fence(text, indent + 1, out);
-        }
-        other => {
-            out.push(format!(
-                "{prefix}- **{name}**: {}",
-                json_scalar_markdown(other, true)
-            ));
-        }
-    }
-}
-
-/// An array element that is not a scalar: nested objects render their own
-/// bullets, other arrays recurse.
-fn push_json_item(value: &serde_json::Value, indent: usize, out: &mut Vec<String>) {
-    match value {
-        serde_json::Value::Object(fields) => {
-            for (name, field) in fields {
-                push_json_field(name, field, indent, out);
-            }
-        }
-        serde_json::Value::Array(_) => {
-            push_json_field("", value, indent, out);
-        }
-        other => out.push(format!(
-            "{}{}",
-            "  ".repeat(indent),
-            json_scalar_markdown(other, true)
-        )),
-    }
-}
-
-/// A scalar array as an inline code list: `` `a`, `b` ``.
-fn json_inline_scalar_list(items: &[serde_json::Value]) -> String {
-    items
-        .iter()
-        .map(json_scalar_markdown_inline)
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// A fenced code block, indented to `indent` so it nests under a list bullet
-/// as standard Markdown expects.
-fn push_json_fence(text: &str, indent: usize, out: &mut Vec<String>) {
-    let prefix = "  ".repeat(indent);
-    out.push(format!("{prefix}```text"));
-    for line in text.lines() {
-        out.push(format!("{prefix}{line}"));
-    }
-    out.push(format!("{prefix}```"));
-}
-
-/// Single-line scalar Markdown. Strings render inside backticks (inline code),
-/// other scalars as their literal JSON text.
-fn json_scalar_markdown(value: &serde_json::Value, inline_strings: bool) -> String {
-    if inline_strings && value.is_string() {
-        json_scalar_markdown_inline(value)
-    } else {
-        json_scalar_text(value)
-    }
-}
-
-fn json_scalar_markdown_inline(value: &serde_json::Value) -> String {
-    match value {
-        serde_json::Value::String(text) => format!("`{}`", text.replace('`', "\\`")),
-        _ => json_scalar_text(value),
-    }
-}
-
-fn json_scalar_text(value: &serde_json::Value) -> String {
-    match value {
-        serde_json::Value::Null => "null".to_owned(),
-        serde_json::Value::Bool(value) => value.to_string(),
-        serde_json::Value::Number(value) => value.to_string(),
-        other => other.to_string(),
-    }
-}
-
-/// True for JSON scalars (null, bool, number, string) — used to decide
-/// whether an array renders as an inline code list or as sub-bullets.
-fn is_json_scalar(value: &serde_json::Value) -> bool {
-    value.is_null() || value.is_boolean() || value.is_number() || value.is_string()
-}
-
-/// Compact single-line rendering of a table cell value: strings bare (with
-/// inline newlines collapsed), other scalars as JSON text, containers as
-/// inline JSON.
-pub(crate) fn compact_json_cell(value: &serde_json::Value) -> String {
-    match value {
-        serde_json::Value::String(text) => text.replace('\n', " ").replace('|', "\\|"),
-        serde_json::Value::Null => "—".to_owned(),
-        other => other.to_string(),
-    }
 }
 
 /// Parses a Markdown text part into independently navigable transcript blocks.
@@ -537,6 +269,17 @@ pub(crate) fn push_markdown_code_block(
         language = infer_fenced_language(code_lines).unwrap_or(language);
     }
 
+    push_code_block(out, prefix, code_lines, &language, width, i18n);
+}
+
+pub(crate) fn push_code_block(
+    out: &mut Vec<RenderedLine>,
+    prefix: &str,
+    code_lines: &[&str],
+    language: &str,
+    width: u16,
+    i18n: &I18n,
+) {
     let available = width.max(1) as usize;
     let prefix_width = UnicodeWidthStr::width(prefix);
     let mut card_width = available.saturating_sub(prefix_width);
@@ -579,8 +322,8 @@ pub(crate) fn push_markdown_code_block(
         return;
     }
 
-    let highlighted_lines = syntax_highlight_lines(&language, code_lines, palette);
-    let compact_label = truncate_display_width(&language, card_width.saturating_sub(8).min(12));
+    let highlighted_lines = syntax_highlight_lines(language, code_lines, palette);
+    let compact_label = truncate_display_width(language, card_width.saturating_sub(8).min(12));
     let compact_label_width = UnicodeWidthStr::width(compact_label.as_str());
     let compact_gutter_width = compact_label_width.saturating_add(3);
     let single_line_width = code_lines.first().map_or(0, |line| {
@@ -648,10 +391,10 @@ pub(crate) fn push_markdown_code_block(
         natural_body_width
             .saturating_add(gutter_width)
             .saturating_add(2)
-            .max(UnicodeWidthStr::width(language.as_str()).saturating_add(5))
+            .max(UnicodeWidthStr::width(language).saturating_add(5))
             .max(16),
     );
-    let label = truncate_display_width(language.as_str(), card_width.saturating_sub(7).max(1));
+    let label = truncate_display_width(language, card_width.saturating_sub(7).max(1));
     let top_start = format!("┌─ {label} ");
     let top_fill = "─".repeat(
         card_width

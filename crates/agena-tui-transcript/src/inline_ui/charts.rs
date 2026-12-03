@@ -1,5 +1,4 @@
-//! Categorical charts rendered as terminal cells, not replaced by a table.
-//! Exact values remain available through an explicit Data control and export.
+//! Categorical charts rendered as terminal cells with an exact-data table.
 use super::*;
 use ratatui::style::Color;
 
@@ -125,7 +124,8 @@ pub(super) fn render_chart(
     if !units.is_empty() {
         out.extend(layout::text(&units, width, theme::muted_style()));
     }
-    if width >= 18 && !labels.is_empty() && !visible.is_empty() {
+    let table_only = width < 18;
+    if !table_only && !labels.is_empty() && !visible.is_empty() {
         if text("chart_type") == "pie" {
             out.extend(pie(&labels, &visible, width));
         } else {
@@ -156,15 +156,17 @@ pub(super) fn render_chart(
                 InlineEvent::Series(index),
             )
         })
-        .chain(std::iter::once((
-            format!(
-                "[ {} {} ]",
-                if showing { "▾" } else { "▸" },
-                ctx.i18n.text("inline-ui-data")
-            ),
-            theme::muted_style(),
-            InlineEvent::Data,
-        )));
+        .chain((!table_only).then(|| {
+            (
+                format!(
+                    "[ {} {} ]",
+                    if showing { "▾" } else { "▸" },
+                    ctx.i18n.text("inline-ui-data")
+                ),
+                theme::muted_style(),
+                InlineEvent::Data,
+            )
+        }));
     for (label, style, event) in items {
         let label = layout::single_line(&label);
         let size = label.width().min(usize::from(width)) as u16;
@@ -188,7 +190,7 @@ pub(super) fn render_chart(
     if !line.is_empty() {
         out.extend(layout::horizontal(line, 1));
     }
-    if showing || width < 18 {
+    if showing || table_only {
         let mut columns = vec![text("x_label")];
         columns.extend(
             series

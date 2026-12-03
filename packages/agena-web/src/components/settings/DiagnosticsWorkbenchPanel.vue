@@ -31,15 +31,9 @@ defineProps<{ activePage: string; scope: string }>()
     :default-page="SETTINGS_DEFAULT_SUBPAGE.diagnostics"
     v-slot="{ activePage }"
   >
-    <div v-if="activePage === 'runtime'" class="settings-stack">
-      <DiagnosticsPanel ref="panel" />
-      <section id="settings-mcp-server" class="scroll-mt-14 space-y-2">
-        <div class="flex items-baseline justify-between gap-2 px-0.5">
-          <h2 class="text-sm font-semibold tracking-tight">{{ $st('External MCP service') }}</h2>
-          <span class="text-xs text-muted-foreground">{{ $st('Global layer') }}</span>
-        </div>
-        <McpServerControlPanel ref="secondaryPanel" />
-      </section>
+    <DiagnosticsPanel v-if="activePage === 'runtime'" ref="panel" />
+    <div v-else-if="activePage === 'mcp-server'" id="settings-mcp-server" class="settings-stack scroll-mt-14">
+      <McpServerControlPanel ref="panel" />
     </div>
     <AdvancedSettingsPanel ref="panel" v-else-if="activePage === 'advanced-settings'" :scope="scope" />
     <div v-else-if="activePage === 'memories'" class="settings-stack">

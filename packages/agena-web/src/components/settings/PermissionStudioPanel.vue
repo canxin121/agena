@@ -108,52 +108,58 @@ const props = defineProps<{
   inheritedDraftPermission?: PermissionConfig | null
   draftDisabled?: boolean
   standaloneDraft?: boolean
+  allowAsk?: boolean
+  hidePlugins?: boolean
 }>()
 const emit = defineEmits<{ 'update:draftPermission': [value: PermissionConfig] }>()
 const profileEditor = computed(() => props.draftPermission !== undefined)
+const allowAskMode = computed(() => props.allowAsk !== false)
 const route = useRoute()
 const router = useRouter()
 const workspacePane = useWorkspacePaneContext()
 const editorElement = ref<HTMLElement | null>(null)
-const sections = computed(() => [
-  {
-    id: 'filesystem' as const,
-    label: st('File access'),
-    icon: RiFolderLine,
-    help: [
-      st('Choose readonly, readwrite, or deny for workspace and external paths.'),
-      st('Use concrete files or directories. Directories include all descendants; denied paths cannot be reopened.'),
-    ].join(' '),
-  },
-  {
-    id: 'network' as const,
-    label: st('Network access'),
-    icon: RiGlobalLine,
-    help: [
-      st('Each network setting has its own source. Changing one leaves the others unchanged.'),
-      st('Deny rules take precedence over every allow rule.'),
-      st(
-        'macOS does not support per-destination outbound rules. Linux requires inbound and host-loopback access to remain denied.',
-      ),
-    ].join(' '),
-  },
-  {
-    id: 'tools' as const,
-    label: st('Tool execution & approvals'),
-    icon: RiToolsLine,
-    help: [
-      st('Set the fallback policy and access for tools that only read data.'),
-      st('Choose a tool to override its default access policy.'),
-      st('All terminal tools use the same command rules. If several patterns match, the last one wins.'),
-    ].join(' '),
-  },
-  {
-    id: 'plugins' as const,
-    label: st('Enabled plugins'),
-    icon: RiPlugLine,
-    help: st('Switch an entire plugin’s tools on or off for this permission configuration.'),
-  },
-])
+const sections = computed(() => {
+  const all = [
+    {
+      id: 'filesystem' as const,
+      label: st('File access'),
+      icon: RiFolderLine,
+      help: [
+        st('Choose readonly, readwrite, or deny for workspace and external paths.'),
+        st('Use concrete files or directories. Directories include all descendants; denied paths cannot be reopened.'),
+      ].join(' '),
+    },
+    {
+      id: 'network' as const,
+      label: st('Network access'),
+      icon: RiGlobalLine,
+      help: [
+        st('Each network setting has its own source. Changing one leaves the others unchanged.'),
+        st('Deny rules take precedence over every allow rule.'),
+        st(
+          'macOS does not support per-destination outbound rules. Linux requires inbound and host-loopback access to remain denied.',
+        ),
+      ].join(' '),
+    },
+    {
+      id: 'tools' as const,
+      label: st('Tool execution & approvals'),
+      icon: RiToolsLine,
+      help: [
+        st('Set the fallback policy and access for tools that only read data.'),
+        st('Choose a tool to override its default access policy.'),
+        st('All terminal tools use the same command rules. If several patterns match, the last one wins.'),
+      ].join(' '),
+    },
+    {
+      id: 'plugins' as const,
+      label: st('Enabled plugins'),
+      icon: RiPlugLine,
+      help: st('Switch an entire plugin’s tools on or off for this permission configuration.'),
+    },
+  ]
+  return props.hidePlugins ? all.filter((section) => section.id !== 'plugins') : all
+})
 const chat = useChatStoreUnscoped()
 const toasts = useToastsStore()
 
@@ -345,16 +351,17 @@ const installedPlugins = ref<PluginRuntimeStatus[]>([])
 const pluginCatalogUnavailable = ref(false)
 const newPath = ref('')
 const newPathMode = ref<PathPermissionMode>('readonly')
+const defaultRuleMode = (): PermissionMode => (props.allowAsk === false ? 'auto' : 'ask')
 const newToolName = ref('')
-const newToolNameMode = ref<PermissionMode>('ask')
+const newToolNameMode = ref<PermissionMode>(defaultRuleMode())
 const newCommandPattern = ref('')
-const newCommandMode = ref<PermissionMode>('ask')
+const newCommandMode = ref<PermissionMode>(defaultRuleMode())
 const selectedPathRuleKeys = ref<Set<string>>(new Set())
 const selectedToolNameRuleKeys = ref<Set<string>>(new Set())
 const selectedCommandRuleKeys = ref<Set<string>>(new Set())
 const bulkPathMode = ref<PathPermissionMode>('readonly')
 const bulkToolNameMode = ref<PermissionMode>('auto')
-const bulkCommandMode = ref<PermissionMode>('ask')
+const bulkCommandMode = ref<PermissionMode>(defaultRuleMode())
 const pathQuery = ref('')
 const toolQuery = ref('')
 const newRuleKind = ref<PermissionRuleKind | ''>('')
@@ -371,12 +378,15 @@ const activeSessionId = computed(() => {
 const canEdit = computed(
   () => selectedSource.value !== 'effective' && (selectedSource.value !== 'session' || Boolean(activeSessionId.value)),
 )
-const modeOptions = computed(() => [
-  { value: 'allow', label: st('Allow'), description: st('Always permit matching access.') },
-  { value: 'auto', label: st('Auto'), description: st('Let the approval model decide.') },
-  { value: 'ask', label: st('Ask'), description: st('Ask before matching access.') },
-  { value: 'deny', label: st('Deny'), description: st('Always block matching access.') },
-])
+const modeOptions = computed(() => {
+  const all = [
+    { value: 'allow', label: st('Allow'), description: st('Always permit matching access.') },
+    { value: 'auto', label: st('Auto'), description: st('Let the approval model decide.') },
+    { value: 'ask', label: st('Ask'), description: st('Ask before matching access.') },
+    { value: 'deny', label: st('Deny'), description: st('Always block matching access.') },
+  ]
+  return allowAskMode.value ? all : all.filter((option) => option.value !== 'ask')
+})
 const pathModeOptions = computed(() => [
   { value: 'readonly', label: st('Read only'), description: st('Read files without changing them.') },
   { value: 'readwrite', label: st('Read and write'), description: st('Read, create, change, and delete files.') },
@@ -1067,7 +1077,29 @@ function writeReadOnlyValue(value: string) {
 }
 
 function isMode(value: unknown): value is PermissionMode {
-  return value === 'allow' || value === 'auto' || value === 'ask' || value === 'deny'
+  return (
+    value === 'allow' ||
+    value === 'auto' ||
+    (allowAskMode.value && value === 'ask') ||
+    value === 'deny'
+  )
+}
+
+function permissionConfigContainsAsk(cfg: PermissionConfig): boolean {
+  const tools = cfg.tools
+  if (!tools) return false
+  if (tools.default === 'ask') return true
+  if (tools.names && Object.values(tools.names).some((mode) => mode === 'ask')) return true
+  if (tools.plugin && Object.values(tools.plugin).some((mode) => mode === 'ask')) return true
+  if (tools.rules) {
+    for (const rule of Object.values(tools.rules)) {
+      if (rule === 'ask') return true
+      if (rule && typeof rule === 'object' && !Array.isArray(rule)) {
+        if (Object.values(rule).some((mode) => mode === 'ask')) return true
+      }
+    }
+  }
+  return false
 }
 
 function clone<T>(value: T): T {
@@ -1657,10 +1689,13 @@ function applyRawJson(): boolean {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
       throw new Error(st('Permission config must be a JSON object.'))
     const next = parsePermissionConfig(parsed)
+    if (!allowAskMode.value && permissionConfigContainsAsk(next)) {
+      throw new Error(st('MCP permission configuration does not support ask mode. Use allow, auto, or deny.'))
+    }
     assertEditableOverrides(next)
     config.value = next
     settleSourceIntents(config.value)
-    syncRaw()
+    syncRaw(true)
     return true
   } catch (reason) {
     rawJsonError.value = permissionConfigErrorMessage(reason, st)

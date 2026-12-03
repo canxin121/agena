@@ -389,27 +389,26 @@ const SETTINGS_SUBPAGE_SOURCES: Record<SettingsTab, readonly SettingsSubpageSour
     },
     {
       id: 'runtime',
-      label: () => st('Runtime & services'),
+      label: () => st('Runtime & logs'),
       description: () =>
-        st('Configure tracing, inspect runtime status, reload configuration, and manage the external MCP server.'),
+        st('Configure tracing, inspect runtime status, validate settings, and reload configuration.'),
+      keywords: ['tracing', 'logs', 'runtime', 'reload', 'validate', '日志', '追踪', '重载', '运行时'],
+    },
+    {
+      id: 'mcp-server',
+      label: () => st('External MCP service'),
+      description: () =>
+        st('Manage the external MCP server, public access URL, OAuth endpoints, and exposed plugins.'),
       keywords: [
-        'tracing',
-        'logs',
-        'runtime',
-        'reload',
-        'validate',
         'mcp',
         'mcp server',
         'oauth',
         'chatgpt',
         'server url',
         'expose',
-        '日志',
-        '追踪',
-        '重载',
-        '运行时',
         '对外服务',
         'MCP 服务器',
+        'MCP 对外服务',
       ],
     },
     {

@@ -4,11 +4,13 @@ import { computed, onMounted, ref } from 'vue'
 import { RiRefreshLine } from '@remixicon/vue'
 
 import SettingsSaveBar from '@/components/settings/SettingsSaveBar.vue'
+import PermissionStudioPanel from './PermissionStudioPanel.vue'
 import SettingsCard from './SettingsCard.vue'
 import Button from '@/components/ui/Button.vue'
 import IconButton from '@/components/ui/IconButton.vue'
 import Input from '@/components/ui/Input.vue'
 import { apiJson } from '@/lib/api'
+import type { PermissionConfig } from '@/lib/permissionConfig'
 import { settingsText as st } from '@/i18n/settingsText'
 
 type McpOAuthStatus = {
@@ -40,6 +42,12 @@ type McpServerPluginControl = {
   exposedToolCount: number
 }
 
+type McpServerPermissionConfig = {
+  unrestricted: boolean
+  sandboxEnabled: boolean
+  permission: PermissionConfig
+}
+
 type McpServerControl = {
   enabled: boolean
   serverUrl: string | null
@@ -47,6 +55,7 @@ type McpServerControl = {
   ready: boolean
   warnings: string[]
   plugins?: McpServerPluginControl[]
+  permissions?: McpServerPermissionConfig
   oauth: McpOAuthStatus
 }
 
@@ -57,6 +66,9 @@ const control = ref<McpServerControl | null>(null)
 const enabled = ref(false)
 const serverUrl = ref('')
 const pluginDraft = ref<Record<string, boolean>>({})
+const unrestricted = ref(true)
+const sandboxEnabled = ref(false)
+const permissionDraft = ref<PermissionConfig>({})
 const copiedEndpoint = ref('')
 
 const oauth = computed(() => control.value?.oauth || null)
@@ -64,13 +76,23 @@ const plugins = computed(() => control.value?.plugins || [])
 const pluginsDirty = computed(() =>
   plugins.value.some((plugin) => Boolean(pluginDraft.value[plugin.pluginId]) !== plugin.enabled),
 )
+const permissionsDirty = computed(() => {
+  const current = control.value?.permissions
+  if (!current) return false
+  return (
+    unrestricted.value !== current.unrestricted ||
+    sandboxEnabled.value !== current.sandboxEnabled ||
+    JSON.stringify(permissionDraft.value) !== JSON.stringify(current.permission || {})
+  )
+})
 const controlDirty = computed(() => {
   const value = control.value
   if (!value) return false
   return (
     enabled.value !== value.enabled ||
     serverUrl.value.trim() !== String(value.serverUrl || '') ||
-    pluginsDirty.value
+    pluginsDirty.value ||
+    permissionsDirty.value
   )
 })
 const mcpSurfaceSummary = computed(() => {
@@ -97,6 +119,11 @@ function applyControl(value: McpServerControl, preserveDraft = false) {
   pluginDraft.value = Object.fromEntries(
     (value.plugins || []).map((plugin) => [plugin.pluginId, plugin.enabled]),
   )
+  unrestricted.value = value.permissions?.unrestricted ?? true
+  sandboxEnabled.value = value.permissions?.sandboxEnabled ?? false
+  permissionDraft.value = JSON.parse(
+    JSON.stringify(value.permissions?.permission || {}),
+  ) as PermissionConfig
 }
 
 async function copyEndpoint(label: string, value: string | undefined) {
@@ -129,6 +156,7 @@ async function updateControl(body: {
   enabled?: boolean
   serverUrl?: string | null
   pluginOverrides?: Record<string, boolean>
+  permissions?: McpServerPermissionConfig
 }) {
   if (!control.value || saving.value) return
   saving.value = true
@@ -141,6 +169,7 @@ async function updateControl(body: {
         enabled: body.enabled ?? control.value.enabled,
         ...(Object.prototype.hasOwnProperty.call(body, 'serverUrl') ? { serverUrl: body.serverUrl } : {}),
         ...(body.pluginOverrides ? { pluginOverrides: body.pluginOverrides } : {}),
+        ...(body.permissions ? { permissions: body.permissions } : {}),
       }),
     })
     applyControl(next)
@@ -162,6 +191,14 @@ function togglePlugin(pluginId: string) {
   }
 }
 
+function toggleUnrestricted() {
+  unrestricted.value = !unrestricted.value
+}
+
+function toggleSandbox() {
+  sandboxEnabled.value = !sandboxEnabled.value
+}
+
 async function saveControlDraft() {
   const changedOverrides: Record<string, boolean> = {}
   for (const plugin of plugins.value) {
@@ -176,6 +213,15 @@ async function saveControlDraft() {
       ? { serverUrl: serverUrl.value.trim() || null }
       : {}),
     ...(Object.keys(changedOverrides).length ? { pluginOverrides: changedOverrides } : {}),
+    ...(permissionsDirty.value
+      ? {
+          permissions: {
+            unrestricted: unrestricted.value,
+            sandboxEnabled: sandboxEnabled.value,
+            permission: permissionDraft.value,
+          },
+        }
+      : {}),
   })
 }
 
@@ -326,6 +372,83 @@ onMounted(() => {
             >
               {{ pluginDraft[plugin.pluginId] ? $st('Enabled') : $st('Disabled') }}
             </Button>
+          </div>
+        </div>
+      </SettingsCard>
+      <SettingsCard
+        class="settings-columns-wide"
+        :title="$st('MCP permissions')"
+        :description="
+          $st(
+            'Configure unified permissions and sandbox isolation for all MCP tool calls. MCP has no interactive approval prompt, so ask is unavailable; use allow, auto (AI approval model), or deny.',
+          )
+        "
+      >
+        <div class="space-y-3">
+          <div
+            class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border/60 bg-card/30 px-3 py-2.5 text-xs"
+          >
+            <div class="min-w-0 flex-1 space-y-1">
+              <div class="font-medium text-foreground">{{ $st('Unrestricted execution') }}</div>
+              <p class="leading-relaxed text-muted-foreground">
+                {{
+                  unrestricted
+                    ? $st(
+                        'All MCP tool calls bypass permission checks and OS sandbox isolation. Disable this to enforce the MCP permission policy below.',
+                      )
+                    : $st(
+                        'MCP tool calls are evaluated against the MCP permission policy below (allow, auto, or deny).',
+                      )
+                }}
+              </p>
+            </div>
+            <Button
+              size="sm"
+              :variant="unrestricted ? 'outline' : 'default'"
+              :aria-pressed="unrestricted"
+              :disabled="saving"
+              class="shrink-0"
+              @click="toggleUnrestricted"
+            >
+              {{ unrestricted ? $st('Unrestricted') : $st('Policy enforced') }}
+            </Button>
+          </div>
+
+          <div
+            v-if="!unrestricted"
+            class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border/60 bg-card/30 px-3 py-2.5 text-xs"
+          >
+            <div class="min-w-0 flex-1 space-y-1">
+              <div class="font-medium text-foreground">{{ $st('OS sandbox isolation') }}</div>
+              <p class="leading-relaxed text-muted-foreground">
+                {{
+                  $st(
+                    'Run MCP tool executions inside the OS sandbox according to the file and network rules below.',
+                  )
+                }}
+              </p>
+            </div>
+            <Button
+              size="sm"
+              :variant="sandboxEnabled ? 'default' : 'outline'"
+              :aria-pressed="sandboxEnabled"
+              :disabled="saving"
+              class="shrink-0"
+              @click="toggleSandbox"
+            >
+              {{ sandboxEnabled ? $st('Enabled') : $st('Disabled') }}
+            </Button>
+          </div>
+
+          <div v-if="!unrestricted" class="pt-1">
+            <PermissionStudioPanel
+              :draft-permission="permissionDraft"
+              :standalone-draft="true"
+              :allow-ask="false"
+              :hide-plugins="true"
+              :draft-disabled="saving"
+              @update:draft-permission="permissionDraft = $event"
+            />
           </div>
         </div>
       </SettingsCard>

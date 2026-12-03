@@ -89,6 +89,7 @@ describe('task-based settings navigation', () => {
     ['diagnostics', 'memories', 'records', 'memory'],
     ['runtime-session', 'storage', 'records', 'storage'],
     ['diagnostics', 'runtime', 'operations', 'tracing'],
+    ['diagnostics', 'mcp-server', 'operations', 'mcp-server'],
     ['diagnostics', 'advanced-settings', 'operations', 'advanced'],
   ] as const)('highlights %s/%s under %s/%s', (section, view, categoryId, taskId) => {
     const groups = buildSettingsSidebarGroups({
@@ -265,9 +266,9 @@ describe('task-based settings navigation', () => {
         activeTab: 'models-providers',
         activeView: 'default-models',
       }).flatMap((group) => group.items)
-      const row = rows.find((item) => item.key === 'operations/tracing')
-      expect(row?.view).toBe('runtime')
-      expect(row?.hash).toBe('#settings-mcp-server')
+      const row = rows.find((item) => item.key === 'operations/mcp-server')
+      expect(row?.view).toBe('mcp-server')
+      expect(row?.hash).toBeUndefined()
     }
   })
 })

@@ -129,7 +129,7 @@ test('consolidated pages absorb legacy subpages and redirect cleanly without sec
   })
   expect(movedSettingsPage('mcp-server', 'connection')).toEqual({
     section: 'diagnostics',
-    view: 'runtime',
+    view: 'mcp-server',
   })
   expect(buildSettingsScopes('models-providers', 'default-models').map((scope) => scope.id)).toEqual([
     'global',

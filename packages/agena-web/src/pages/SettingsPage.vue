@@ -34,7 +34,6 @@ import SettingsSidebar from '@/components/settings/sidebar/SettingsSidebar.vue'
 import {
   AGENT_PROFILE_DEFAULTS_HASH,
   APPROVAL_MODEL_HASH,
-  MCP_SERVER_HASH,
   PROMPT_LIBRARY_HASH,
   SHORTCUTS_SETTINGS_HASH,
   isAgentProfileDefaultsHash,
@@ -229,13 +228,6 @@ function legacyViewAnchor(): string {
     requestedView.value === 'memory-settings'
   ) {
     return '#settings-memory-settings'
-  }
-  if (
-    activeSection.value === 'diagnostics' &&
-    activeView.value === 'runtime' &&
-    requestedSection.value === 'mcp-server'
-  ) {
-    return MCP_SERVER_HASH
   }
   return ''
 }

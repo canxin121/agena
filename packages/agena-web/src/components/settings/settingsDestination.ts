@@ -20,7 +20,7 @@ export function movedSettingsPage(
 ): SettingsSidebarDestination | undefined {
   const id = normalizeSettingsSubpageId(view)
   if (section === 'mcp-server') {
-    return { section: 'diagnostics', view: 'runtime' }
+    return { section: 'diagnostics', view: 'mcp-server' }
   }
   if (section === 'runtime-session' && hash === PROMPT_LIBRARY_HASH) {
     return { section: 'runtime-session', view: 'prompt-library' }

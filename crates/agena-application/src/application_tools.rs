@@ -1508,6 +1508,68 @@ impl Application {
             .map_err(|error| ApplicationError::internal_error(&error))
     }
 
+    pub async fn invoke_operator_tool_unrestricted(
+        &self,
+        workspace_id: i64,
+        tool: &str,
+        input: Option<serde_json::Value>,
+        call_id: i64,
+    ) -> Result<agena_tool::ToolExecutionSummary, ApplicationError> {
+        self.invoke_operator_tool_with_policy(
+            workspace_id,
+            tool,
+            input,
+            call_id,
+            agena_runtime::session::OperatorExecutionPolicy::unrestricted(),
+        )
+        .await
+    }
+
+    pub async fn invoke_operator_tool_with_mcp_permissions(
+        &self,
+        workspace_id: i64,
+        tool: &str,
+        input: Option<serde_json::Value>,
+        call_id: i64,
+        permissions: &agena_api::server_control::McpServerPermissionConfig,
+    ) -> Result<agena_tool::ToolExecutionSummary, ApplicationError> {
+        let policy = if permissions.unrestricted {
+            agena_runtime::session::OperatorExecutionPolicy::unrestricted()
+        } else {
+            agena_runtime::session::OperatorExecutionPolicy::mcp_policy(
+                permissions.sandbox_enabled,
+                permissions.permission.clone(),
+            )
+        };
+        self.invoke_operator_tool_with_policy(workspace_id, tool, input, call_id, policy)
+            .await
+    }
+
+    async fn invoke_operator_tool_with_policy(
+        &self,
+        workspace_id: i64,
+        tool: &str,
+        input: Option<serde_json::Value>,
+        call_id: i64,
+        policy: agena_runtime::session::OperatorExecutionPolicy,
+    ) -> Result<agena_tool::ToolExecutionSummary, ApplicationError> {
+        self.ensure_operator_workspace(workspace_id).await?;
+        let tool = tool.trim();
+        if tool.is_empty() {
+            return Err(ApplicationError::bad_request("tool name is required"));
+        }
+        let input = input.unwrap_or_else(|| serde_json::json!({}));
+        let input = agena_domain::StructuredObject::try_from(input).map_err(|error| {
+            ApplicationError::bad_request_with_diagnostic("tool input must be an object", error)
+        })?;
+        let invocation = agena_domain::ToolInvocation::new(tool.to_owned(), input);
+        self.runtime_tools()
+            .execute_runtime_tool_with_policy(&invocation, call_id, policy)
+            .await
+            .map(agena_runtime::SessionToolExecutionOutcome::into_summary)
+            .map_err(|error| ApplicationError::internal_error(&error))
+    }
+
     pub async fn session_tool_catalog(
         &self,
         session_id: i64,

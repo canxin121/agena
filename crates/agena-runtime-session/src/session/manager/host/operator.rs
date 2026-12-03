@@ -50,18 +50,46 @@ impl SessionManager {
         sandbox_enabled: bool,
     ) -> futures_util::future::BoxFuture<'_, Result<crate::SessionToolExecutionOutcome, AppError>>
     {
-        Box::pin(self.execute_unscoped_tool_with_sandbox_boxed(
+        Box::pin(self.execute_unscoped_tool_with_policy_boxed(
             invocation,
             call_id,
-            sandbox_enabled,
+            crate::OperatorExecutionPolicy::host_default(sandbox_enabled),
         ))
     }
 
-    async fn execute_unscoped_tool_with_sandbox_boxed(
+    /// Execute an unscoped operator tool without sandbox isolation, resource
+    /// guards, or permission policy/rule checks (used by the MCP server).
+    pub fn execute_unscoped_tool_unrestricted(
         &self,
         invocation: ToolInvocation,
         call_id: i64,
-        sandbox_enabled: bool,
+    ) -> futures_util::future::BoxFuture<'_, Result<crate::SessionToolExecutionOutcome, AppError>>
+    {
+        Box::pin(self.execute_unscoped_tool_with_policy_boxed(
+            invocation,
+            call_id,
+            crate::OperatorExecutionPolicy::unrestricted(),
+        ))
+    }
+
+    /// Execute an unscoped operator tool with an explicit execution policy
+    /// (such as the MCP server's dedicated permission configuration, which
+    /// forbids `ask` and supports `auto` AI-classifier evaluation).
+    pub fn execute_unscoped_tool_with_policy(
+        &self,
+        invocation: ToolInvocation,
+        call_id: i64,
+        policy: crate::OperatorExecutionPolicy,
+    ) -> futures_util::future::BoxFuture<'_, Result<crate::SessionToolExecutionOutcome, AppError>>
+    {
+        Box::pin(self.execute_unscoped_tool_with_policy_boxed(invocation, call_id, policy))
+    }
+
+    async fn execute_unscoped_tool_with_policy_boxed(
+        &self,
+        invocation: ToolInvocation,
+        call_id: i64,
+        policy: crate::OperatorExecutionPolicy,
     ) -> Result<crate::SessionToolExecutionOutcome, AppError> {
         let _admission = self.reserve_execution()?;
         let state = self.state.load_full();
@@ -77,11 +105,41 @@ impl SessionManager {
             .ensure_id(&workspace_path.to_string_lossy())
             .await
             .map_err(|error| AppError::internal_error(&error))?;
+        let (executor, use_persisted_rules, approval_model) = if policy.unrestricted {
+            (
+                state.executor.clone().with_allow_all_permissions(),
+                false,
+                None,
+            )
+        } else if let Some(permission) = &policy.permission {
+            (
+                state
+                    .executor
+                    .clone()
+                    .with_standalone_permission_config(permission, policy.sandbox_enabled),
+                false,
+                permission.approval_model.clone(),
+            )
+        } else {
+            (
+                state
+                    .executor
+                    .clone()
+                    .with_sandbox_enabled(policy.sandbox_enabled),
+                true,
+                None,
+            )
+        };
         let scope = self
-            .begin_operator_invocation(
+            .begin_operator_invocation_with_policy(
                 call_id,
-                state.executor.clone().with_sandbox_enabled(sandbox_enabled),
+                executor,
                 workspace,
+                policy.unrestricted,
+                use_persisted_rules,
+                policy.allow_auto_classifier,
+                approval_model,
+                state.clone(),
             )
             .map_err(tool_error)?;
         let _permit = tokio::select! {
@@ -98,11 +156,38 @@ impl SessionManager {
         ))
     }
 
+    #[cfg(test)]
     fn begin_operator_invocation(
         &self,
         call: i64,
         executor: ToolExecutor,
         workspace: i64,
+        unrestricted_permissions: bool,
+    ) -> Result<OperatorInvocationScope, ToolError> {
+        let state = self.state.load_full();
+        self.begin_operator_invocation_with_policy(
+            call,
+            executor,
+            workspace,
+            unrestricted_permissions,
+            !unrestricted_permissions,
+            false,
+            None,
+            state,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn begin_operator_invocation_with_policy(
+        &self,
+        call: i64,
+        executor: ToolExecutor,
+        workspace: i64,
+        unrestricted_permissions: bool,
+        use_persisted_rules: bool,
+        allow_auto_classifier: bool,
+        approval_model: Option<agena_domain::ApprovalModelSelection>,
+        state: Arc<ExecutionState>,
     ) -> Result<OperatorInvocationScope, ToolError> {
         if self.shutdown.is_cancelled() {
             return Err(ToolError::Cancelled);
@@ -116,6 +201,12 @@ impl SessionManager {
         let authority = Arc::new(OperatorInvocationAuthority {
             executor: executor.with_cancellation_token(Some(cancel.clone())),
             workspace,
+            unrestricted_permissions,
+            use_persisted_rules,
+            allow_auto_classifier,
+            approval_model,
+            state,
+            approved_auto_actions: Default::default(),
             cancel,
         });
         let mut calls = self
@@ -208,13 +299,17 @@ impl SessionManager {
             .collect_permission_checks_for_prepared_invocation(&invocation, shell.as_ref())
             .await?;
         self.authorize_operator_checks(&authority, checks).await?;
-        let rules = self
-            .kernel_runtime
-            .permissions
-            .resolve_snapshot(None, Some(authority.workspace))
-            .await
-            .map_err(|error| ToolError::invalid_input(error.to_string()))?;
-        let executor = executor.with_sandbox_persisted_rules(rules)?;
+        let executor = if authority.unrestricted_permissions || !authority.use_persisted_rules {
+            executor
+        } else {
+            let rules = self
+                .kernel_runtime
+                .permissions
+                .resolve_snapshot(None, Some(authority.workspace))
+                .await
+                .map_err(|error| ToolError::invalid_input(error.to_string()))?;
+            executor.with_sandbox_persisted_rules(rules)?
+        };
         let mut execution = executor
             .execute_invocation(
                 &invocation,
@@ -240,35 +335,45 @@ impl SessionManager {
         authority: &OperatorInvocationAuthority,
         checks: Vec<agena_tool::ToolPermissionCheck>,
     ) -> Result<(), ToolError> {
+        if authority.unrestricted_permissions {
+            if authority.cancel.is_cancelled() {
+                return Err(ToolError::Cancelled);
+            }
+            return Ok(());
+        }
         for check in checks {
             if authority.cancel.is_cancelled() {
                 return Err(ToolError::Cancelled);
             }
-            let action_key = super::super::execution::permission_key(&check.action)
-                .map_err(|error| ToolError::invalid_input(error.to_string()))?;
-            let rules = self
-                .kernel_runtime
-                .permissions
-                .resolve(&action_key, None, Some(authority.workspace))
-                .await
-                .map_err(|error| ToolError::invalid_input(error.to_string()))?
-                .into_iter()
-                .map(|rule| agena_permission::RuleEntry {
-                    id: rule.id,
-                    revision_ms: rule.updated_at_ms.or(rule.created_at_ms),
-                    scope: rule.scope,
-                    source: rule.source,
-                    reason: rule.reason,
-                    operator: rule.operator,
-                    mode: rule.mode,
-                })
-                .collect::<Vec<_>>();
-            if authority.cancel.is_cancelled() {
-                return Err(ToolError::Cancelled);
-            }
-            // No grant cache: a newly effective deny applies to the next
-            // target, even if this call previously accessed the same path.
-            let resolution = agena_permission::apply_rules(&check.decision, &rules);
+            let resolution = if authority.use_persisted_rules {
+                let action_key = super::super::execution::permission_key(&check.action)
+                    .map_err(|error| ToolError::invalid_input(error.to_string()))?;
+                let rules = self
+                    .kernel_runtime
+                    .permissions
+                    .resolve(&action_key, None, Some(authority.workspace))
+                    .await
+                    .map_err(|error| ToolError::invalid_input(error.to_string()))?
+                    .into_iter()
+                    .map(|rule| agena_permission::RuleEntry {
+                        id: rule.id,
+                        revision_ms: rule.updated_at_ms.or(rule.created_at_ms),
+                        scope: rule.scope,
+                        source: rule.source,
+                        reason: rule.reason,
+                        operator: rule.operator,
+                        mode: rule.mode,
+                    })
+                    .collect::<Vec<_>>();
+                if authority.cancel.is_cancelled() {
+                    return Err(ToolError::Cancelled);
+                }
+                // No grant cache: a newly effective deny applies to the next
+                // target, even if this call previously accessed the same path.
+                agena_permission::apply_rules(&check.decision, &rules)
+            } else {
+                agena_permission::apply_rules(&check.decision, &[])
+            };
             match resolution.decision.clone() {
                 PermissionDecision::Allow => {}
                 PermissionDecision::Deny { reason } => {
@@ -314,6 +419,76 @@ impl SessionManager {
                             trace: resolution.trace,
                         },
                     )));
+                }
+                PermissionDecision::Auto { reason } if authority.allow_auto_classifier => {
+                    let cache_key = serde_json::to_string(&check.action).ok();
+                    if let Some(key) = &cache_key
+                        && authority
+                            .approved_auto_actions
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .contains(key)
+                    {
+                        continue;
+                    }
+                    let verdict = self
+                        .classify_operator_permission(
+                            &check.action,
+                            &resolution.decision,
+                            authority.approval_model.as_ref(),
+                            &authority.state,
+                            &authority.executor,
+                        )
+                        .await;
+                    if authority.cancel.is_cancelled() {
+                        return Err(ToolError::Cancelled);
+                    }
+                    match verdict {
+                        Some(true) => {
+                            if let Some(key) = cache_key {
+                                authority
+                                    .approved_auto_actions
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .insert(key);
+                            }
+                        }
+                        Some(false) => {
+                            return Err(ToolError::PolicyDenied(Box::new(
+                                agena_domain::PolicyDeniedResult {
+                                    action: check.action.clone(),
+                                    related_actions: Vec::new(),
+                                    denied_actions: vec![check.action],
+                                    reason: format!(
+                                        "{reason} Automatic approval model denied this MCP action."
+                                    ),
+                                    explanation:
+                                        "The automatic approval classifier rejected this MCP tool call."
+                                            .to_owned(),
+                                    source: Some("auto_approval_classifier".into()),
+                                    scope: None,
+                                    operator: None,
+                                    authority: agena_domain::PermissionAuthorityKind::StaticPolicy,
+                                    rule_id: None,
+                                    rule_revision_ms: None,
+                                    trace: resolution.trace,
+                                },
+                            )));
+                        }
+                        None => {
+                            return Err(ToolError::CapabilityUnavailable(Box::new(
+                                agena_domain::CapabilityUnavailableResult {
+                                    capability: "operator_permission_auto_approval".into(),
+                                    tool_name: None,
+                                    reason: format!(
+                                        "{reason} Automatic approval classifier was unavailable or could not reach a decision; failing closed because MCP has no interactive approval prompt."
+                                    ),
+                                    source: agena_domain::CapabilitySourceKind::RuntimeConfiguration,
+                                    retryable: true,
+                                },
+                            )));
+                        }
+                    }
                 }
                 PermissionDecision::Ask { reason } | PermissionDecision::Auto { reason } => {
                     return Err(ToolError::CapabilityUnavailable(Box::new(

@@ -92,6 +92,40 @@ impl ToolExecutor {
         self
     }
 
+    /// Bypass permission policies, sandbox isolation, and resource-guard
+    /// preflight checks for trusted unrestricted MCP invocations.
+    pub fn with_allow_all_permissions(mut self) -> Self {
+        self.principal = ExecutionPrincipal::new(
+            crate::permission::PermissionPolicy::allow_all(),
+            crate::permission::ToolPermissionPolicy::allow_all(),
+        );
+        self.sandbox_enabled = false;
+        self.configured_sandbox_enabled = false;
+        self.configured_resource_guard = false;
+        self.sandbox_persisted_rules = None;
+        self
+    }
+
+    /// Apply a standalone permission policy and explicit sandbox toggle for a
+    /// session-free invocation (such as the MCP server's dedicated permission
+    /// config) without inheriting global session permission rules.
+    pub fn with_standalone_permission_config(
+        mut self,
+        config: &agena_domain::PermissionConfig,
+        sandbox_enabled: bool,
+    ) -> Self {
+        let base = ExecutionPrincipal::new(
+            crate::permission::PermissionPolicy::allow_all(),
+            crate::permission::ToolPermissionPolicy::allow_all(),
+        );
+        self.principal = base.apply_permission_config_or_self(&config.standalone());
+        self.sandbox_enabled = sandbox_enabled;
+        self.configured_sandbox_enabled = sandbox_enabled;
+        self.configured_resource_guard = sandbox_enabled;
+        self.sandbox_persisted_rules = None;
+        self
+    }
+
     pub fn sandbox_enabled(&self) -> bool {
         self.sandbox_enabled && self.configured_sandbox_enabled && agena_process::sandbox::enabled()
     }

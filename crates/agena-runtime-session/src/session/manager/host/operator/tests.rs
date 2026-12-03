@@ -298,6 +298,7 @@ async fn operator_callback_network_snapshot_keeps_captured_principal_and_revokes
             200,
             state.executor.clone().with_permission_config(&denied),
             workspace,
+            false,
         )
         .unwrap();
     let allowed = PermissionConfig {
@@ -382,6 +383,7 @@ async fn operator_callback_network_snapshot_uses_captured_workspace_after_reload
             201,
             state.executor.clone().with_permission_config(&permission),
             workspace,
+            false,
         )
         .unwrap();
     let other_path = fixture.root.join("network-other-workspace");
@@ -719,7 +721,7 @@ async fn operator_scope_preserves_its_policy_when_runtime_is_reconfigured() {
     let workspace = fixture.manager.current_workspace_id().await.unwrap();
     let first = fixture
         .manager
-        .begin_operator_invocation(11, state.executor.clone(), workspace)
+        .begin_operator_invocation(11, state.executor.clone(), workspace, false)
         .unwrap();
 
     let permissions: agena_domain::PermissionConfig = serde_json::from_value(json!({
@@ -739,7 +741,7 @@ async fn operator_scope_preserves_its_policy_when_runtime_is_reconfigured() {
     );
     let second = fixture
         .manager
-        .begin_operator_invocation(12, fixture.manager.tool_executor(), workspace)
+        .begin_operator_invocation(12, fixture.manager.tool_executor(), workspace, false)
         .unwrap();
     // Each already admitted invocation keeps its captured static policy. The
     // workspace's persisted permission rules are still resolved on every check.

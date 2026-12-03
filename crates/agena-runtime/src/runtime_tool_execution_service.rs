@@ -135,6 +135,31 @@ pub trait RuntimeToolExecutionService: Send + Sync {
         self.execute_runtime_tool(invocation, call_id).await
     }
 
+    /// Execute a session-free tool without sandbox isolation, resource guards,
+    /// or permission policy/rule checks (used by the MCP server).
+    async fn execute_runtime_tool_unrestricted(
+        &self,
+        _invocation: &ToolInvocation,
+        _call_id: i64,
+    ) -> Result<crate::SessionToolExecutionOutcome, RuntimeToolExecutionError> {
+        Err(RuntimeToolExecutionError::new(
+            "unrestricted tool execution is unavailable",
+        ))
+    }
+
+    /// Execute a session-free tool with an explicit operator execution policy
+    /// (such as the MCP server's dedicated permission configuration).
+    async fn execute_runtime_tool_with_policy(
+        &self,
+        _invocation: &ToolInvocation,
+        _call_id: i64,
+        _policy: crate::session::OperatorExecutionPolicy,
+    ) -> Result<crate::SessionToolExecutionOutcome, RuntimeToolExecutionError> {
+        Err(RuntimeToolExecutionError::new(
+            "policy-scoped operator tool execution is unavailable",
+        ))
+    }
+
     /// Return the live plugin and tool catalog visible to `session_id`.
     async fn session_tool_catalog(
         &self,

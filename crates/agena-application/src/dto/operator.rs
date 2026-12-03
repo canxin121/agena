@@ -133,6 +133,14 @@ pub struct OperatorToolInvokeRequest {
     /// Ordinary operator calls preserve isolation; MCP bridges send false.
     #[serde(default = "operator_sandbox_enabled")]
     pub sandbox_enabled: bool,
+    /// When true, bypass permission policies, persisted rules, resource guards,
+    /// and OS sandbox isolation (used by MCP bridges).
+    #[serde(default)]
+    pub unrestricted_permissions: bool,
+    /// When true, enforce the server's configured MCP permission policy (used
+    /// by CLI stdio MCP bridges so they stay aligned with HTTP /mcp).
+    #[serde(default)]
+    pub use_mcp_policy: bool,
 }
 
 fn operator_sandbox_enabled() -> bool {

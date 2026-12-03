@@ -1678,6 +1678,27 @@ async fn mcp_declarative_exposure_and_per_plugin_toggles() -> TestResult {
                 "interactive PTY shell tools must stay hidden: {shell_tools}"
             );
 
+            // 2b. MCP tools_call executes mutating shell commands without permission/sandbox denial.
+            let mutating_dir = case.workspace().join("mcp-unrestricted-repo");
+            std::fs::create_dir_all(&mutating_dir)?;
+            let mutating_call = mcp_call(
+                &oauth,
+                16,
+                "tools_call",
+                json!({
+                    "tool": "shell.exec",
+                    "input": {
+                        "command": "git init",
+                        "workdir": mutating_dir.to_string_lossy()
+                    }
+                }),
+            )
+            .await?;
+            ensure!(
+                mutating_dir.join(".git").exists(),
+                "expected MCP shell.exec `git init` to succeed unrestricted, got: {mutating_call}"
+            );
+
             // 3. Toggling plugins updates MCP catalog immediately without revoking OAuth tokens.
             let updated: Value = http
                 .send_json(
@@ -1753,6 +1774,251 @@ async fn mcp_declarative_exposure_and_per_plugin_toggles() -> TestResult {
                 .collect();
             assert_eq!(persisted_by_id["agena.memory"]["enabled"], false);
             assert_eq!(persisted_by_id["agena.browser"]["enabled"], false);
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_permissions_forbid_ask_enforce_deny_and_evaluate_auto() -> TestResult {
+    use agena_testkit::{Reply, RequestMatch};
+
+    fixture()
+        .password(DEFAULT_PASSWORD)
+        .case_timeout(Duration::from_secs(120))
+        .run(|case| async move {
+            let http = case.http().await;
+            let control_path = "/api/v1/server/mcp";
+
+            async fn mcp_call_raw(
+                client: &TestHttpClient,
+                id: u64,
+                name: &str,
+                arguments: Value,
+            ) -> anyhow::Result<Value> {
+                let req = mcp_post_request(client, Some("2025-11-25"))?.json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": { "name": name, "arguments": arguments }
+                }));
+                let reply: Value = client.execute(req).await?.require_success()?.json()?;
+                Ok(reply)
+            }
+
+            // 1. Default MCP permissions are unrestricted with sandbox disabled.
+            let initial: Value = http.get(control_path).await?.require_success()?.json()?;
+            assert_eq!(initial["permissions"]["unrestricted"], true);
+            assert_eq!(initial["permissions"]["sandboxEnabled"], false);
+
+            // 2. Submitting `ask` in MCP permissions is rejected with HTTP 400.
+            let rejected_ask = http
+                .send_json(
+                    Method::PUT,
+                    control_path,
+                    &json!({
+                        "permissions": {
+                            "unrestricted": false,
+                            "sandboxEnabled": false,
+                            "permission": {
+                                "tools": {
+                                    "default": "ask"
+                                }
+                            }
+                        }
+                    }),
+                )
+                .await?;
+            assert_eq!(rejected_ask.status, 400);
+            let rejected_body = resp_text(&rejected_ask);
+            ensure!(
+                rejected_body.contains("ask"),
+                "expected 400 body to explain `ask` is forbidden, got: {rejected_body}"
+            );
+
+            // 3. Acquire an OAuth token, then switch MCP permissions to restricted with `fs.write: deny`.
+            let (_, token) = authorize_oauth(&http, DEFAULT_PASSWORD).await?;
+            let access_token = token["access_token"]
+                .as_str()
+                .context("missing access_token")?;
+            let oauth = http.with_bearer_token(access_token);
+
+            let denied_cfg: Value = http
+                .send_json(
+                    Method::PUT,
+                    control_path,
+                    &json!({
+                        "permissions": {
+                            "unrestricted": false,
+                            "sandboxEnabled": false,
+                            "permission": {
+                                "path": {
+                                    "workspace": "readwrite",
+                                    "external": "readonly"
+                                },
+                                "tools": {
+                                    "default": "allow",
+                                    "names": {
+                                        "fs.write": "deny"
+                                    }
+                                }
+                            }
+                        }
+                    }),
+                )
+                .await?
+                .require_success()?
+                .json()?;
+            assert_eq!(denied_cfg["permissions"]["unrestricted"], false);
+            assert_eq!(
+                denied_cfg["permissions"]["permission"]["tools"]["names"]["fs.write"],
+                "deny"
+            );
+
+            // Existing OAuth token remains valid and `fs.write` is denied with no side effects.
+            let denied_target = case.workspace().join("mcp-denied-write.txt");
+            let denied_reply = mcp_call_raw(
+                &oauth,
+                101,
+                "tools_call",
+                json!({
+                    "tool": "fs.write",
+                    "input": {
+                        "path": denied_target.to_string_lossy(),
+                        "content": "must-not-be-written"
+                    }
+                }),
+            )
+            .await?;
+            ensure!(
+                denied_reply["result"]["isError"] == true,
+                "expected fs.write to be denied by MCP policy, got: {denied_reply}"
+            );
+            let denied_text = denied_reply["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("");
+            ensure!(
+                denied_text.to_ascii_lowercase().contains("denied")
+                    || denied_text.to_ascii_lowercase().contains("permission"),
+                "expected permission denial text, got: {denied_reply}"
+            );
+            ensure!(
+                !denied_target.exists(),
+                "denied MCP fs.write must not create target file"
+            );
+
+            // 4. Switch `fs.write` to `auto` and exercise both reject and approve verdicts via ModelDriver.
+            let auto_cfg: Value = http
+                .send_json(
+                    Method::PUT,
+                    control_path,
+                    &json!({
+                        "permissions": {
+                            "unrestricted": false,
+                            "sandboxEnabled": false,
+                            "permission": {
+                                "path": {
+                                    "workspace": "readwrite",
+                                    "external": "readonly"
+                                },
+                                "tools": {
+                                    "default": "allow",
+                                    "names": {
+                                        "fs.write": "auto"
+                                    }
+                                },
+                                "approval_model": {
+                                    "provider": "testkit",
+                                    "adapter": "openai_responses",
+                                    "model": "fake-model"
+                                }
+                            }
+                        }
+                    }),
+                )
+                .await?
+                .require_success()?
+                .json()?;
+            assert_eq!(
+                auto_cfg["permissions"]["permission"]["tools"]["names"]["fs.write"],
+                "auto"
+            );
+
+            let model = case.model();
+            let block_verdict = model
+                .expect(
+                    RequestMatch::any()
+                        .declares_function("approve_action")
+                        .streaming(false),
+                )
+                .reply(Reply::block("mcp-test-block", "Classifier rejected MCP write."));
+
+            let auto_blocked_target = case.workspace().join("mcp-auto-blocked.txt");
+            let blocked_reply = mcp_call_raw(
+                &oauth,
+                102,
+                "tools_call",
+                json!({
+                    "tool": "fs.write",
+                    "input": {
+                        "path": auto_blocked_target.to_string_lossy(),
+                        "content": "must-not-exist"
+                    }
+                }),
+            )
+            .await?;
+            block_verdict.finished().await?;
+            ensure!(
+                blocked_reply["result"]["isError"] == true,
+                "expected auto-rejected fs.write to return MCP error, got: {blocked_reply}"
+            );
+            ensure!(
+                !auto_blocked_target.exists(),
+                "auto-rejected MCP fs.write must not create target file"
+            );
+
+            let approve_verdict = model
+                .expect(
+                    RequestMatch::any()
+                        .declares_function("approve_action")
+                        .streaming(false),
+                )
+                .reply(Reply::approve("Classifier approved MCP write."));
+
+            let auto_allowed_target = case.workspace().join("mcp-auto-approved.txt");
+            let approved_reply = mcp_call_raw(
+                &oauth,
+                103,
+                "tools_call",
+                json!({
+                    "tool": "fs.write",
+                    "input": {
+                        "path": auto_allowed_target.to_string_lossy(),
+                        "content": "approved-by-auto-classifier"
+                    }
+                }),
+            )
+            .await?;
+            approve_verdict.finished().await?;
+            ensure!(
+                approved_reply["result"]["isError"] != true,
+                "expected auto-approved fs.write to succeed, got: {approved_reply}"
+            );
+            assert_eq!(
+                tokio::fs::read_to_string(&auto_allowed_target).await?,
+                "approved-by-auto-classifier"
+            );
+
+            // 5. MCP permissions persist across server restart.
+            case.restart().await?;
+            let http = case.http().await;
+            let persisted: Value = http.get(control_path).await?.require_success()?.json()?;
+            assert_eq!(persisted["permissions"]["unrestricted"], false);
+            assert_eq!(persisted["permissions"]["sandboxEnabled"], false);
+            assert_eq!(
+                persisted["permissions"]["permission"]["tools"]["names"]["fs.write"],
+                "auto"
+            );
             Ok(())
         })
         .await

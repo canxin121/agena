@@ -231,6 +231,78 @@ impl PermissionConfig {
         merged.merge_from(overlay.clone());
         merged
     }
+
+    /// Reject any `PermissionMode::Ask` entry across the configuration.
+    /// Non-interactive surfaces such as the MCP server have no approval prompt
+    /// channel and only support `allow`, `auto`, and `deny`.
+    pub fn validate_no_ask(&self) -> Result<(), String> {
+        if let Some(path) = &self.path {
+            for (label, modes) in [
+                ("path.workspace", path.workspace.as_ref()),
+                ("path.external", path.external.as_ref()),
+            ] {
+                if let Some(modes) = modes
+                    && (modes.read == Some(PermissionMode::Ask)
+                        || modes.write == Some(PermissionMode::Ask))
+                {
+                    return Err(format!(
+                        "{label} cannot use 'ask' on the MCP surface; use 'readonly', 'readwrite', or 'deny'"
+                    ));
+                }
+            }
+            for (rule_path, modes) in &path.rules {
+                if modes.read == Some(PermissionMode::Ask)
+                    || modes.write == Some(PermissionMode::Ask)
+                {
+                    return Err(format!(
+                        "path.rules.{rule_path} cannot use 'ask' on the MCP surface; use 'readonly', 'readwrite', or 'deny'"
+                    ));
+                }
+            }
+        }
+        if let Some(tools) = &self.tools {
+            if tools.default == Some(PermissionMode::Ask) {
+                return Err(
+                    "tools.default cannot use 'ask' on the MCP surface; use 'allow', 'auto', or 'deny'"
+                        .to_owned(),
+                );
+            }
+            for (name, mode) in &tools.names {
+                if *mode == PermissionMode::Ask {
+                    return Err(format!(
+                        "tools.names.{name} cannot use 'ask' on the MCP surface; use 'allow', 'auto', or 'deny'"
+                    ));
+                }
+            }
+            for (plugin, mode) in &tools.plugin {
+                if *mode == PermissionMode::Ask {
+                    return Err(format!(
+                        "tools.plugin.{plugin} cannot use 'ask' on the MCP surface; use 'allow', 'auto', or 'deny'"
+                    ));
+                }
+            }
+            for (tool, rules) in &tools.rules {
+                match rules {
+                    ToolPermissionRules::Mode(PermissionMode::Ask) => {
+                        return Err(format!(
+                            "tools.rules.{tool} cannot use 'ask' on the MCP surface; use 'allow', 'auto', or 'deny'"
+                        ));
+                    }
+                    ToolPermissionRules::Ordered(entries) => {
+                        for (pattern, mode) in entries {
+                            if *mode == PermissionMode::Ask {
+                                return Err(format!(
+                                    "tools.rules.{tool}.{pattern} cannot use 'ask' on the MCP surface; use 'allow', 'auto', or 'deny'"
+                                ));
+                            }
+                        }
+                    }
+                    ToolPermissionRules::Mode(_) => {}
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 fn merge_path_section(
@@ -317,6 +389,35 @@ mod tests {
                 assert_eq!(value["path"]["external"], "readonly");
                 assert_eq!(config.network.unwrap(), NetworkPermissionConfig::offline());
             }
+        }
+    }
+
+    #[test]
+    fn validate_no_ask_accepts_allow_auto_deny_and_rejects_ask() {
+        assert!(PermissionConfig::global_default().validate_no_ask().is_ok());
+
+        let auto_allowed: PermissionConfig = serde_json::from_value(json!({
+            "tools": {
+                "default": "auto",
+                "names": { "agena.shell.exec": "auto" },
+                "rules": {
+                    "shell.*": { "no-op": "allow", "routine": "auto", "dangerous": "deny" },
+                    "*": { "read-only": "allow" }
+                }
+            }
+        }))
+        .unwrap();
+        assert!(auto_allowed.validate_no_ask().is_ok());
+
+        for invalid in [
+            json!({ "tools": { "default": "ask" } }),
+            json!({ "tools": { "names": { "agena.fs.write": "ask" } } }),
+            json!({ "tools": { "rules": { "agena.monitor.start": "ask" } } }),
+            json!({ "tools": { "rules": { "shell.*": { "git *": "ask" } } } }),
+        ] {
+            let config: PermissionConfig = serde_json::from_value(invalid).unwrap();
+            let err = config.validate_no_ask().unwrap_err();
+            assert!(err.contains("ask"), "{err}");
         }
     }
 }

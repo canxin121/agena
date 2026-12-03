@@ -7,6 +7,52 @@ use async_trait::async_trait;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
+/// Execution policy for a session-free operator tool invocation.
+#[derive(Debug, Clone)]
+pub struct OperatorExecutionPolicy {
+    /// When true, bypass permission policies, persisted rules, resource guards,
+    /// and OS sandbox isolation.
+    pub unrestricted: bool,
+    /// Whether OS sandbox isolation is enabled when `unrestricted` is false.
+    pub sandbox_enabled: bool,
+    /// Standalone permission policy replacing the host's session policy when
+    /// `unrestricted` is false. When `None`, the host's default executor policy
+    /// and persisted workspace/global rules are used.
+    pub permission: Option<agena_domain::PermissionConfig>,
+    /// When true, `PermissionDecision::Auto` is evaluated by the AI approval
+    /// classifier without requiring an interactive session.
+    pub allow_auto_classifier: bool,
+}
+
+impl OperatorExecutionPolicy {
+    pub fn host_default(sandbox_enabled: bool) -> Self {
+        Self {
+            unrestricted: false,
+            sandbox_enabled,
+            permission: None,
+            allow_auto_classifier: false,
+        }
+    }
+
+    pub fn unrestricted() -> Self {
+        Self {
+            unrestricted: true,
+            sandbox_enabled: false,
+            permission: None,
+            allow_auto_classifier: false,
+        }
+    }
+
+    pub fn mcp_policy(sandbox_enabled: bool, permission: agena_domain::PermissionConfig) -> Self {
+        Self {
+            unrestricted: false,
+            sandbox_enabled,
+            permission: Some(permission),
+            allow_auto_classifier: true,
+        }
+    }
+}
+
 /// Infrastructure or execution failure for a session-scoped invocation.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 /// Error of a session tool execution.

@@ -33,6 +33,46 @@ pub struct McpServerPluginControl {
     pub exposed_tool_count: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpServerPermissionConfig {
+    /// When true, MCP tool calls bypass permission policies, sandbox isolation,
+    /// and resource-guard preflight checks.
+    #[serde(default = "default_mcp_unrestricted")]
+    pub unrestricted: bool,
+    /// Whether OS sandbox isolation is enabled when `unrestricted` is false.
+    #[serde(default)]
+    pub sandbox_enabled: bool,
+    /// Declarative permission policy enforced when `unrestricted` is false.
+    /// `ask` is forbidden on MCP; `allow`, `auto`, and `deny` are supported.
+    #[serde(default = "default_mcp_permission_policy")]
+    pub permission: agena_domain::PermissionConfig,
+}
+
+fn default_mcp_unrestricted() -> bool {
+    true
+}
+
+fn default_mcp_permission_policy() -> agena_domain::PermissionConfig {
+    agena_domain::PermissionConfig::global_default()
+}
+
+impl Default for McpServerPermissionConfig {
+    fn default() -> Self {
+        Self {
+            unrestricted: default_mcp_unrestricted(),
+            sandbox_enabled: false,
+            permission: default_mcp_permission_policy(),
+        }
+    }
+}
+
+impl McpServerPermissionConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        self.permission.validate_no_ask()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerControlResponse {
@@ -45,6 +85,8 @@ pub struct McpServerControlResponse {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub plugins: Vec<McpServerPluginControl>,
+    #[serde(default)]
+    pub permissions: McpServerPermissionConfig,
     pub oauth: McpOAuthControlStatus,
 }
 
@@ -101,6 +143,10 @@ pub struct UpdateMcpServerControlRequest {
     /// each entry enables (`true`) or disables (`false`) one MCP-capable plugin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_overrides: Option<BTreeMap<String, bool>>,
+    /// Dedicated MCP execution permission configuration. Omitted preserves the
+    /// existing policy. `ask` rules are rejected by validation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<McpServerPermissionConfig>,
 }
 
 fn deserialize_nullable_update<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>

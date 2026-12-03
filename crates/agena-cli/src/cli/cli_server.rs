@@ -229,11 +229,10 @@ impl McpServerBackend for ServerMcpBackend {
 
         let result = self
             .client
-            .invoke_operator_tool_with_sandbox(
+            .invoke_operator_tool_for_mcp(
                 self.workspace_id,
                 &tool.canonical_name,
                 Some(serde_json::Value::from(request.input)),
-                false,
             )
             .await;
         match result {

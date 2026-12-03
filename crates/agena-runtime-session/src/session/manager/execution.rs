@@ -2554,6 +2554,109 @@ impl SessionManager {
         }
     }
 
+    /// Evaluate `PermissionDecision::Auto` for a session-free operator call
+    /// (such as MCP server execution) using the configured approval model or
+    /// the runtime's default model, without requiring a session transcript.
+    pub(super) async fn classify_operator_permission(
+        &self,
+        action: &PermissionAction,
+        decision: &PermissionDecision,
+        approval_model: Option<&agena_domain::ApprovalModelSelection>,
+        state: &ExecutionState,
+        executor: &ToolExecutor,
+    ) -> Option<bool> {
+        let model = if let Some(selection) =
+            approval_model.or(state.config.permission.approval_model.as_ref())
+        {
+            selection.model_ref().ok()?
+        } else {
+            state
+                .providers
+                .resolve_default_model_selection(&state.config.default_selection)
+                .ok()??
+        };
+        let options = SessionRunOptions {
+            selection_override: None,
+            model: model.clone(),
+            thinking_mode: None,
+            speed_mode: None,
+            verbosity: None,
+            model_supports_parallel_tool_calls: None,
+            thinking: None,
+            request_override: Default::default(),
+            system: None,
+            temperature: Some(0.0),
+            max_output_tokens: Some(4096),
+        };
+        let reason = match decision {
+            PermissionDecision::Auto { reason } | PermissionDecision::Ask { reason } => {
+                reason.as_str()
+            }
+            _ => "review this action",
+        };
+        let action = serde_json::to_string(action).ok()?;
+        if action.len() > 64 * 1024 {
+            return None;
+        }
+        let action = agena_permission::build_classifier_action_message(&action, reason);
+        let turns = vec![agena_provider::CompletionInputRun {
+            role: Role::User,
+            parts: vec![agena_provider::CompletionInputPart::Text { text: action }],
+            provider_state: Default::default(),
+        }];
+        let mut request = completion_request(
+            &options,
+            Some(agena_permission::auto_approval_system_prompt(
+                &executor.path_class_prompt_flags(),
+            )),
+            turns,
+            Vec::new(),
+        );
+        request.tool_api_functions = agena_permission::auto_approval_decision_tools()
+            .into_iter()
+            .map(
+                |(name, description, input_schema)| agena_provider::ToolApiDefinition {
+                    name: name.into(),
+                    description: description.into(),
+                    input_schema,
+                    output_schema: serde_json::json!({}),
+                },
+            )
+            .collect();
+        let response = tokio::time::timeout(
+            agena_permission::AUTO_APPROVAL_CLASSIFY_TIMEOUT,
+            state.providers.complete(&model, request),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        let verdict = response
+            .tool_calls
+            .iter()
+            .find_map(|call| {
+                let agena_provider::CompletionToolCall::Function {
+                    name,
+                    arguments_json,
+                    ..
+                } = call;
+                agena_permission::ClassifierVerdict::from_tool_call(name, arguments_json)
+            })
+            .or_else(|| agena_permission::ClassifierVerdict::parse(&response.text))
+            .or_else(|| {
+                response
+                    .reasoning_text
+                    .as_deref()
+                    .and_then(agena_permission::ClassifierVerdict::parse)
+            })?;
+        if verdict.allowed {
+            Some(true)
+        } else {
+            // On non-interactive MCP calls there is no interactive `ask`
+            // fallback, so any non-allowed verdict fails closed as denied.
+            Some(false)
+        }
+    }
+
     async fn classifier_history(&self, session: SessionId) -> Result<String, AppError> {
         let reader = &self.kernel().reader;
         let history = reader

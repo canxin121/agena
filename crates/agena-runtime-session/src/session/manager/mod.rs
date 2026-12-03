@@ -149,6 +149,12 @@ impl Drop for AttemptControlRegistration {
 struct OperatorInvocationAuthority {
     executor: ToolExecutor,
     workspace: i64,
+    unrestricted_permissions: bool,
+    use_persisted_rules: bool,
+    allow_auto_classifier: bool,
+    approval_model: Option<agena_domain::ApprovalModelSelection>,
+    state: Arc<ExecutionState>,
+    approved_auto_actions: StdMutex<std::collections::HashSet<String>>,
     cancel: CancellationToken,
 }
 type OperatorInvocationMap = HashMap<i64, Arc<OperatorInvocationAuthority>>;

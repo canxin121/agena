@@ -2443,6 +2443,44 @@ impl AgenaClient {
         .await
     }
 
+    pub async fn invoke_operator_tool_unrestricted(
+        &self,
+        workspace_id: i64,
+        tool: &str,
+        input: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value, ClientError> {
+        self.post_json(
+            "/api/v1/operator/tools/invoke",
+            serde_json::json!({
+                "workspace_id": workspace_id,
+                "tool": tool,
+                "input": input,
+                "sandbox_enabled": false,
+                "unrestricted_permissions": true
+            }),
+        )
+        .await
+    }
+
+    pub async fn invoke_operator_tool_for_mcp(
+        &self,
+        workspace_id: i64,
+        tool: &str,
+        input: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value, ClientError> {
+        self.post_json(
+            "/api/v1/operator/tools/invoke",
+            serde_json::json!({
+                "workspace_id": workspace_id,
+                "tool": tool,
+                "input": input,
+                "sandbox_enabled": false,
+                "use_mcp_policy": true
+            }),
+        )
+        .await
+    }
+
     pub async fn create_git_commit(
         &self,
         message: String,

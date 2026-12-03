@@ -15,6 +15,22 @@ pub async fn invoke_operator_tool(
     State(state): State<AppState>,
     Json(request): Json<OperatorToolInvokeRequest>,
 ) -> Result<impl IntoResponse, ServerError> {
+    if request.use_mcp_policy {
+        return json_http(state.application().execute_operator_tool_with_mcp_policy(
+            request.workspace_id,
+            request.tool.as_str(),
+            request.input,
+        ))
+        .await;
+    }
+    if request.unrestricted_permissions {
+        return json_http(state.application().execute_operator_tool_unrestricted(
+            request.workspace_id,
+            request.tool.as_str(),
+            request.input,
+        ))
+        .await;
+    }
     json_http(state.application().execute_operator_tool_with_sandbox(
         request.workspace_id,
         request.tool.as_str(),

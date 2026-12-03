@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub use super::manifest_support::normalize_tool_tag_name;
 use super::manifest_support::{normalize_schema_json, normalize_tags};
-pub use agena_domain::{AccessKind, ActivityKind, PathKind};
+pub use agena_domain::{AccessKind, ActivityKind, McpExposure, PathKind};
 pub use agena_plugin_contracts::{
     CommandDefinition, CommandDiagnostic, CommandDocs, CommandHostEffect, CommandInvokeInput,
     CommandResult, CommandStatus, CommandTarget, MAX_JSON_ESCAPE_BYTES, MAX_JSON_ESCAPE_DEPTH,
@@ -90,6 +90,10 @@ pub struct PluginManifest {
     pub surface: PluginSurfaceContributions,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<SettingsContract>,
+    /// Default exposure policy for this plugin's tools on Agena's stateless MCP
+    /// server surface. Individual tools may override this on [`ToolDefinition`].
+    #[serde(default, skip_serializing_if = "McpExposure::is_hidden")]
+    pub mcp_exposure: McpExposure,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -432,6 +436,10 @@ pub struct ToolDefinition {
         skip_serializing_if = "agena_domain::ApplicableSessions::is_all"
     )]
     pub applies_to: agena_domain::ApplicableSessions,
+    /// Optional per-tool override for stateless MCP server exposure. When
+    /// `None`, the tool inherits its owning plugin's `PluginManifest::mcp_exposure`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_exposure: Option<McpExposure>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -660,6 +668,12 @@ impl ToolDefinition {
         self.effective_tags()
             .iter()
             .any(|existing| existing == &tag)
+    }
+
+    /// Resolves this tool's effective stateless MCP exposure given its owning
+    /// plugin's default exposure.
+    pub fn effective_mcp_exposure(&self, plugin_default: McpExposure) -> McpExposure {
+        self.mcp_exposure.unwrap_or(plugin_default)
     }
 }
 
@@ -1059,6 +1073,7 @@ impl PluginManifest {
             skills: Vec::new(),
             surface: PluginSurfaceContributions::default(),
             settings: None,
+            mcp_exposure: McpExposure::Hidden,
         }
     }
 

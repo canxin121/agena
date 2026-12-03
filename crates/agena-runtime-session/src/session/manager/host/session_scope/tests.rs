@@ -83,6 +83,7 @@ impl sdk::Plugin for ObserverPlugin {
                     sdk::ToolTag::Mutate
                 }],
                 applies_to: Default::default(),
+                mcp_exposure: None,
             })
             .collect();
         manifest

@@ -1,4 +1,6 @@
 //! Listener-owned server controls exposed through the shared operations API.
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -13,6 +15,24 @@ pub enum ServerCommand {
     UpdateMcp(UpdateMcpServerControlRequest),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerPluginControl {
+    pub plugin_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// Whether this plugin is exposed by default when no operator override is set.
+    pub default_enabled: bool,
+    /// Whether this plugin is currently enabled on the MCP surface.
+    pub enabled: bool,
+    /// Number of tools this plugin contributes to the MCP surface when enabled.
+    pub tool_count: usize,
+    /// Number of tools this plugin currently exposes on the MCP surface.
+    pub exposed_tool_count: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerControlResponse {
@@ -23,6 +43,8 @@ pub struct McpServerControlResponse {
     pub resource_url: String,
     pub ready: bool,
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub plugins: Vec<McpServerPluginControl>,
     pub oauth: McpOAuthControlStatus,
 }
 
@@ -75,6 +97,10 @@ pub struct UpdateMcpServerControlRequest {
         deserialize_with = "deserialize_nullable_update"
     )]
     pub oauth_issuer_url: Option<Option<String>>,
+    /// Per-plugin MCP exposure overrides. Omitted preserves existing overrides;
+    /// each entry enables (`true`) or disables (`false`) one MCP-capable plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_overrides: Option<BTreeMap<String, bool>>,
 }
 
 fn deserialize_nullable_update<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>

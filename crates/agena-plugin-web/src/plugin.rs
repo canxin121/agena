@@ -232,6 +232,7 @@ struct CrawlWebSearchInput {
     namespace = "agena",
     name = "web",
     version = env!("CARGO_PKG_VERSION"),
+    mcp_exposure = exposed,
     display_name = "Web",
     icon = agena_plugin_support::icons::web(),
     authors = ["canxin121"],

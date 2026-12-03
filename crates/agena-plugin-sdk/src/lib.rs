@@ -119,7 +119,7 @@ pub use provider_auth::{
 pub use schemars::JsonSchema;
 // Session-kind applicability is part of the manifest vocabulary, so a plugin
 // author names it here like every other declaration type.
-pub use agena_domain::{ApplicableSessions, SessionKind};
+pub use agena_domain::{ApplicableSessions, McpExposure, SessionKind};
 pub use service_client::{
     PluginServiceClient, PluginServiceEndpoint, PluginServiceEndpointClient,
     PluginServiceInvokeExt, PluginServiceResponse, encode_service_output,

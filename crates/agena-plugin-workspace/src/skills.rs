@@ -265,6 +265,7 @@ fn definition<T: JsonSchema>(
         },
         tags: tags.to_vec(),
         applies_to: ApplicableSessions::all(),
+        mcp_exposure: None,
     }
 }
 
@@ -272,6 +273,7 @@ fn definition<T: JsonSchema>(
 impl Plugin for SkillsPlugin {
     fn manifest(&self) -> PluginManifest {
         let mut manifest = PluginManifest::new("agena", "skills", env!("CARGO_PKG_VERSION"));
+        manifest.mcp_exposure = agena_plugin_host::sdk::McpExposure::Exposed;
         manifest.display_name = Some("Skills".to_owned());
         manifest.icon = Some(agena_plugin_support::icons::skills());
         manifest.authors = vec!["canxin121".to_owned()];

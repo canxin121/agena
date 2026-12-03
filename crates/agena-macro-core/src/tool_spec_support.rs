@@ -49,6 +49,8 @@ pub struct ToolSpecConfig {
     /// `applies_to(project)` / `applies_to(bot)` keep a capability out of the
     /// other conversation shape.
     pub applies_to: Option<Expr>,
+    /// Optional per-tool stateless MCP exposure override (`mcp_exposure = hidden | opt_in | exposed`).
+    pub mcp_exposure: Option<Expr>,
     pub streaming: bool,
     pub input_shape: Option<Type>,
     pub output_ty: Option<Type>,
@@ -92,6 +94,7 @@ pub fn empty_tool_spec_config() -> ToolSpecConfig {
         input_field_metadata: Vec::new(),
         tags: Vec::new(),
         applies_to: None,
+        mcp_exposure: None,
         streaming: false,
         input_shape: None,
         output_ty: None,

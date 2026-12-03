@@ -1466,6 +1466,7 @@ impl Application {
                 destructive: tool.destructive,
                 open_world: tool.open_world,
                 agent: tool.agent,
+                mcp_exposure: tool.mcp_exposure,
                 plugin_id: tool.plugin_id,
             })
             .collect()

@@ -30,12 +30,23 @@ type McpOAuthStatus = {
   authorizationServerMetadata: string
 }
 
+type McpServerPluginControl = {
+  pluginId: string
+  displayName?: string | null
+  summary?: string | null
+  defaultEnabled: boolean
+  enabled: boolean
+  toolCount: number
+  exposedToolCount: number
+}
+
 type McpServerControl = {
   enabled: boolean
   serverUrl: string | null
   resourceUrl: string
   ready: boolean
   warnings: string[]
+  plugins?: McpServerPluginControl[]
   oauth: McpOAuthStatus
 }
 
@@ -45,13 +56,22 @@ const error = ref('')
 const control = ref<McpServerControl | null>(null)
 const enabled = ref(false)
 const serverUrl = ref('')
+const pluginDraft = ref<Record<string, boolean>>({})
 const copiedEndpoint = ref('')
 
 const oauth = computed(() => control.value?.oauth || null)
+const plugins = computed(() => control.value?.plugins || [])
+const pluginsDirty = computed(() =>
+  plugins.value.some((plugin) => Boolean(pluginDraft.value[plugin.pluginId]) !== plugin.enabled),
+)
 const controlDirty = computed(() => {
   const value = control.value
   if (!value) return false
-  return enabled.value !== value.enabled || serverUrl.value.trim() !== String(value.serverUrl || '')
+  return (
+    enabled.value !== value.enabled ||
+    serverUrl.value.trim() !== String(value.serverUrl || '') ||
+    pluginsDirty.value
+  )
 })
 const mcpSurfaceSummary = computed(() => {
   const value = control.value
@@ -74,6 +94,9 @@ function applyControl(value: McpServerControl, preserveDraft = false) {
   if (keepDraft) return
   enabled.value = value.enabled
   serverUrl.value = value.serverUrl || ''
+  pluginDraft.value = Object.fromEntries(
+    (value.plugins || []).map((plugin) => [plugin.pluginId, plugin.enabled]),
+  )
 }
 
 async function copyEndpoint(label: string, value: string | undefined) {
@@ -102,7 +125,11 @@ async function refresh() {
   }
 }
 
-async function updateControl(body: { enabled?: boolean; serverUrl?: string | null }) {
+async function updateControl(body: {
+  enabled?: boolean
+  serverUrl?: string | null
+  pluginOverrides?: Record<string, boolean>
+}) {
   if (!control.value || saving.value) return
   saving.value = true
   error.value = ''
@@ -113,6 +140,7 @@ async function updateControl(body: { enabled?: boolean; serverUrl?: string | nul
       body: JSON.stringify({
         enabled: body.enabled ?? control.value.enabled,
         ...(Object.prototype.hasOwnProperty.call(body, 'serverUrl') ? { serverUrl: body.serverUrl } : {}),
+        ...(body.pluginOverrides ? { pluginOverrides: body.pluginOverrides } : {}),
       }),
     })
     applyControl(next)
@@ -127,12 +155,27 @@ function toggleEnabled() {
   enabled.value = !enabled.value
 }
 
+function togglePlugin(pluginId: string) {
+  pluginDraft.value = {
+    ...pluginDraft.value,
+    [pluginId]: !pluginDraft.value[pluginId],
+  }
+}
+
 async function saveControlDraft() {
+  const changedOverrides: Record<string, boolean> = {}
+  for (const plugin of plugins.value) {
+    const desired = Boolean(pluginDraft.value[plugin.pluginId])
+    if (desired !== plugin.enabled) {
+      changedOverrides[plugin.pluginId] = desired
+    }
+  }
   await updateControl({
     enabled: enabled.value,
     ...(serverUrl.value.trim() !== String(control.value?.serverUrl || '')
       ? { serverUrl: serverUrl.value.trim() || null }
       : {}),
+    ...(Object.keys(changedOverrides).length ? { pluginOverrides: changedOverrides } : {}),
   })
 }
 
@@ -236,6 +279,54 @@ onMounted(() => {
           <p class="text-xs leading-relaxed text-muted-foreground">
             {{ $st('Remote connections require HTTPS. Localhost and loopback IP addresses also support HTTP.') }}
           </p>
+        </div>
+      </SettingsCard>
+      <SettingsCard
+        class="settings-columns-wide"
+        :title="$st('Exposed plugins')"
+        :description="
+          $st(
+            'Choose which MCP-capable plugins are exposed on the MCP surface. Changes apply to both HTTP /mcp and CLI stdio connections.',
+          )
+        "
+      >
+        <div v-if="!plugins.length" class="text-xs text-muted-foreground">
+          {{ $st('No MCP-capable plugins are available.') }}
+        </div>
+        <div v-else class="grid gap-2 sm:grid-cols-2">
+          <div
+            v-for="plugin in plugins"
+            :key="plugin.pluginId"
+            class="flex items-start justify-between gap-3 rounded-md border border-border/60 bg-card/30 px-3 py-2.5 text-xs"
+          >
+            <div class="min-w-0 flex-1 space-y-1">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="font-medium text-foreground">{{ plugin.displayName || plugin.pluginId }}</span>
+                <code class="text-[11px] text-muted-foreground">{{ plugin.pluginId }}</code>
+                <span
+                  class="rounded border border-border/60 px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                >
+                  {{ plugin.defaultEnabled ? $st('Default') : $st('Opt-in') }}
+                </span>
+                <span class="text-[11px] text-muted-foreground">
+                  {{ plugin.toolCount }}
+                </span>
+              </div>
+              <p v-if="plugin.summary" class="leading-relaxed text-muted-foreground">
+                {{ plugin.summary }}
+              </p>
+            </div>
+            <Button
+              size="sm"
+              :variant="pluginDraft[plugin.pluginId] ? 'default' : 'outline'"
+              :aria-pressed="Boolean(pluginDraft[plugin.pluginId])"
+              :disabled="saving"
+              class="shrink-0"
+              @click="togglePlugin(plugin.pluginId)"
+            >
+              {{ pluginDraft[plugin.pluginId] ? $st('Enabled') : $st('Disabled') }}
+            </Button>
+          </div>
         </div>
       </SettingsCard>
       <SettingsCard

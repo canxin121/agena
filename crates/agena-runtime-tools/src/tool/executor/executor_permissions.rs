@@ -809,6 +809,7 @@ mod snapshot_contract_tests {
                 runtime: Default::default(),
                 tags: vec![ToolTag::ReadOnly],
                 applies_to: Default::default(),
+                mcp_exposure: None,
             },
         )
         .unwrap();
@@ -912,6 +913,7 @@ mod session_role_tests {
                 runtime: Default::default(),
                 tags,
                 applies_to: Default::default(),
+                mcp_exposure: None,
             },
         )
         .unwrap()
@@ -931,6 +933,7 @@ mod session_role_tests {
                 runtime: Default::default(),
                 tags: vec![ToolTag::ReadOnly],
                 applies_to,
+                mcp_exposure: None,
             },
         )
         .unwrap()

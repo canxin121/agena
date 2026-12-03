@@ -38,6 +38,7 @@ pub struct PluginImplConfig {
     pub service_imports: Vec<Expr>,
     pub export: Option<Ident>,
     pub export_bind: Option<Expr>,
+    pub mcp_exposure: Option<Expr>,
 }
 
 pub fn parse_plugin_impl_config(attr: proc_macro2::TokenStream) -> Result<PluginImplConfig> {
@@ -64,6 +65,7 @@ pub fn parse_plugin_impl_config(attr: proc_macro2::TokenStream) -> Result<Plugin
     let mut service_imports = Vec::new();
     let mut export = None;
     let mut export_bind = None;
+    let mut mcp_exposure = None;
     for meta in metas {
         match meta {
             Meta::NameValue(value) => {
@@ -117,6 +119,17 @@ pub fn parse_plugin_impl_config(attr: proc_macro2::TokenStream) -> Result<Plugin
                     }
                     "export" => export = Some(expr_path_ident(value.value, "export")?),
                     "bind" => export_bind = Some(value.value),
+                    "mcp_exposure" => {
+                        if mcp_exposure.is_some() {
+                            return Err(syn::Error::new_spanned(
+                                ident,
+                                "declare `mcp_exposure = ...` once",
+                            ));
+                        }
+                        mcp_exposure = Some(
+                            crate::plugin_tool_config::parse_mcp_exposure(&value.value)?,
+                        );
+                    }
                     other => {
                         return Err(syn::Error::new_spanned(
                             ident,
@@ -232,6 +245,7 @@ pub fn parse_plugin_impl_config(attr: proc_macro2::TokenStream) -> Result<Plugin
         settings_metadata,
         settings_field,
         plugin_tags,
+        mcp_exposure,
         service_imports,
         export,
         export_bind,

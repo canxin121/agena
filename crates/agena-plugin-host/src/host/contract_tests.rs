@@ -51,6 +51,7 @@ fn fixture(
             runtime: Default::default(),
             tags: vec![],
             applies_to: Default::default(),
+            mcp_exposure: None,
         },
         payload,
     };
@@ -130,6 +131,7 @@ async fn unary_native_and_emulated_streams_normalize_explicit_null() {
                 runtime: Default::default(),
                 tags: vec![],
                 applies_to: Default::default(),
+                mcp_exposure: None,
             },
             payload: Some(serde_json::Value::Null),
         };
@@ -256,6 +258,7 @@ impl Plugin for ToolProbe {
             runtime: Default::default(),
             tags: vec![],
             applies_to: Default::default(),
+            mcp_exposure: None,
         });
         manifest
     }
@@ -461,6 +464,7 @@ fn alias_tool(name: &str, summary: &str) -> ToolDefinition {
         runtime: Default::default(),
         tags: vec![],
         applies_to: Default::default(),
+        mcp_exposure: None,
     }
 }
 

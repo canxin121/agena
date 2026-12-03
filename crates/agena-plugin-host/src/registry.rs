@@ -60,6 +60,7 @@ mod protocol_boundary_tests {
             runtime: Default::default(),
             tags: vec![],
             applies_to: Default::default(),
+            mcp_exposure: None,
         };
         let protocol = PluginKey::new("agena", "tools").unwrap();
         assert!(RegisteredTool::new(protocol, definition.clone()).is_err());
@@ -84,6 +85,7 @@ mod contract_tests {
             runtime: Default::default(),
             tags: vec![],
             applies_to: Default::default(),
+            mcp_exposure: None,
         }
     }
 
@@ -239,6 +241,7 @@ pub struct RegisteredTool {
     definition: Arc<ToolDefinition>,
     input_validator: Arc<crate::schema::CompiledSchema>,
     output_validator: Option<Arc<crate::schema::CompiledSchema>>,
+    mcp_exposure: crate::sdk::McpExposure,
 }
 
 impl PartialEq for RegisteredTool {
@@ -278,6 +281,14 @@ impl<'de> Deserialize<'de> for RegisteredTool {
 
 impl RegisteredTool {
     pub fn new(plugin: PluginKey, definition: ToolDefinition) -> Result<Self, String> {
+        Self::new_with_plugin_mcp_exposure(plugin, definition, crate::sdk::McpExposure::Hidden)
+    }
+
+    pub fn new_with_plugin_mcp_exposure(
+        plugin: PluginKey,
+        definition: ToolDefinition,
+        plugin_mcp_exposure: crate::sdk::McpExposure,
+    ) -> Result<Self, String> {
         let key = validate_tool_key(&plugin, &definition)?;
         let compile = |field, schema: &serde_json::Value| {
             crate::schema::CompiledSchema::new(schema)
@@ -289,11 +300,13 @@ impl RegisteredTool {
         let output_validator = (!output_schema.is_null())
             .then(|| compile("output_schema", &output_schema))
             .transpose()?;
+        let mcp_exposure = definition.effective_mcp_exposure(plugin_mcp_exposure);
         Ok(Self {
             key,
             definition: Arc::new(definition),
             input_validator,
             output_validator,
+            mcp_exposure,
         })
     }
 
@@ -303,15 +316,17 @@ impl RegisteredTool {
         if definition.name != self.tool_name() {
             return Err("a definition override cannot rename its registered tool".into());
         }
+        let mcp_exposure = definition.effective_mcp_exposure(self.mcp_exposure);
         if definition.contract == self.definition.contract {
             return Ok(Self {
                 key: self.key.clone(),
                 definition: Arc::new(definition),
                 input_validator: Arc::clone(&self.input_validator),
                 output_validator: self.output_validator.clone(),
+                mcp_exposure,
             });
         }
-        Self::new(self.plugin_key().clone(), definition)
+        Self::new_with_plugin_mcp_exposure(self.plugin_key().clone(), definition, self.mcp_exposure)
     }
 
     pub fn definition(&self) -> &ToolDefinition {
@@ -424,6 +439,12 @@ impl RegisteredTool {
     pub fn has_tag(&self, tag: ToolTag) -> bool {
         self.definition.has_tag(tag)
     }
+
+    /// Effective stateless MCP server exposure policy for this tool, resolved
+    /// from its own declaration or its owning plugin's manifest default.
+    pub fn mcp_exposure(&self) -> crate::sdk::McpExposure {
+        self.mcp_exposure
+    }
 }
 
 impl PluginToolRegistry {
@@ -442,11 +463,30 @@ impl PluginToolRegistry {
         plugin_key: &PluginKey,
         definitions: &[ToolDefinition],
     ) -> Result<(), String> {
+        self.extend_from_plugin_with_mcp_exposure(
+            plugin_key,
+            definitions,
+            crate::sdk::McpExposure::Hidden,
+        )
+    }
+
+    pub fn extend_from_plugin_with_mcp_exposure(
+        &mut self,
+        plugin_key: &PluginKey,
+        definitions: &[ToolDefinition],
+        plugin_mcp_exposure: crate::sdk::McpExposure,
+    ) -> Result<(), String> {
         // Compile and validate the whole batch before publishing any tool.
         let tools = definitions
             .iter()
             .cloned()
-            .map(|definition| RegisteredTool::new(plugin_key.clone(), definition))
+            .map(|definition| {
+                RegisteredTool::new_with_plugin_mcp_exposure(
+                    plugin_key.clone(),
+                    definition,
+                    plugin_mcp_exposure,
+                )
+            })
             .collect::<Result<Vec<_>, _>>()?;
         for tool in tools {
             self.insert(tool, None);

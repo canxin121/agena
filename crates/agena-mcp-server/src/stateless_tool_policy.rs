@@ -1,43 +1,9 @@
 //! Shared tool-exposure policy for MCP transports that invoke Agena tools
 //! without an Agena conversation/session.
 
-/// Bundled plugins that are not part of the direct computer/workspace control
-/// surface exposed to stateless MCP clients.
-///
-/// Keep this list shared by the HTTP ChatGPT connector and the CLI stdio
-/// bridge. Duplicating the policy previously let the two transports drift.
-const HIDDEN_STATELESS_MCP_PLUGIN_IDS: &[&str] = &[
-    // Provider/developer adapters would recursively invoke another model or
-    // expose internal schema experiments rather than operate the workspace.
-    "agena.chatgpt",
-    "agena.gemini",
-    "agena.claude",
-    "agena.schema_lab",
-    // These plugins depend on Agena session lifecycle, user interaction, UI
-    // effects, subagents, or session notifications that stateless MCP cannot
-    // deliver correctly.
-    "agena.interaction",
-    "agena.browser",
-    "agena.session",
-    "agena.plan",
-    "agena.agent",
-    "agena.cron",
-    "agena.monitor",
-    "agena.report",
-    // Agena's own control/knowledge plane is intentionally separate from the
-    // focused computer-control surface. MCP already provides tool discovery,
-    // and nesting MCP through MCP creates a confused-deputy/recursion seam.
-    "agena.settings",
-    "agena.memory",
-    "agena.mcp",
-];
+use std::collections::BTreeMap;
 
-const KNOWN_INTERACTIVE_TOOL_NAMES: &[&str] = &[
-    "interaction.ask",
-    "interaction.notify",
-    "prompt.ask",
-    "prompt.notify",
-];
+use agena_domain::McpExposure;
 
 /// Transport-relevant metadata used to decide whether one runtime tool belongs
 /// on Agena's stateless MCP surface.
@@ -45,21 +11,40 @@ const KNOWN_INTERACTIVE_TOOL_NAMES: &[&str] = &[
 pub struct StatelessMcpToolMetadata<'a> {
     pub name: &'a str,
     pub plugin_id: &'a str,
-    pub interactive: bool,
-    pub agent: bool,
+    pub mcp_exposure: McpExposure,
 }
 
-/// Return whether a runtime tool is meaningful on a stateless MCP transport.
+/// Return whether a runtime tool is exposed on a stateless MCP transport using
+/// only its declared exposure policy (no operator plugin overrides).
 ///
 /// This is a surface policy, not a read-only sandbox. Direct
 /// workspace tools such as shell and filesystem writes remain eligible; OAuth
 /// and Agena's permission policy governs their authority separately.
 pub fn is_stateless_mcp_tool_exposed(tool: StatelessMcpToolMetadata<'_>) -> bool {
-    !tool.plugin_id.trim().is_empty()
-        && !tool.interactive
-        && !tool.agent
-        && !plugin_id_is_hidden(tool.plugin_id)
-        && !tool_has_known_interactive_name(tool.name)
+    is_stateless_mcp_tool_exposed_with_overrides(tool, &BTreeMap::new())
+}
+
+/// Return whether a runtime tool is exposed on a stateless MCP transport when
+/// applying per-plugin operator enable/disable overrides.
+///
+/// Rules:
+/// - Empty plugin IDs are never exposed.
+/// - [`McpExposure::Hidden`] tools are never exposed, even if an override
+///   attempts to enable their owning plugin.
+/// - [`McpExposure::Exposed`] tools are exposed by default and can be disabled
+///   by setting `plugin_overrides[plugin_id] = false`.
+/// - [`McpExposure::OptIn`] tools are hidden by default and can be enabled by
+///   setting `plugin_overrides[plugin_id] = true`.
+pub fn is_stateless_mcp_tool_exposed_with_overrides(
+    tool: StatelessMcpToolMetadata<'_>,
+    plugin_overrides: &BTreeMap<String, bool>,
+) -> bool {
+    let plugin_id = tool.plugin_id.trim();
+    if plugin_id.is_empty() {
+        return false;
+    }
+    let plugin_override = plugin_overrides.get(plugin_id).copied();
+    tool.mcp_exposure.is_enabled_with_override(plugin_override)
 }
 
 /// Authorization requirement of one exposed MCP tool.
@@ -92,69 +77,75 @@ pub fn mcp_tool_access(tool: StatelessMcpToolMetadata<'_>) -> McpToolAccess {
     }
 }
 
-fn plugin_id_is_hidden(plugin_id: &str) -> bool {
-    HIDDEN_STATELESS_MCP_PLUGIN_IDS.contains(&plugin_id)
-}
-
-fn tool_has_known_interactive_name(name: &str) -> bool {
-    KNOWN_INTERACTIVE_TOOL_NAMES.contains(&name)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn metadata<'a>(name: &'a str, plugin_id: &'a str) -> StatelessMcpToolMetadata<'a> {
+    fn metadata<'a>(
+        name: &'a str,
+        plugin_id: &'a str,
+        mcp_exposure: McpExposure,
+    ) -> StatelessMcpToolMetadata<'a> {
         StatelessMcpToolMetadata {
             name,
             plugin_id,
-            interactive: false,
-            agent: false,
+            mcp_exposure,
         }
     }
 
     #[test]
-    fn workspace_tools_stay_exposed() {
+    fn declared_exposure_controls_default_visibility() {
         assert!(is_stateless_mcp_tool_exposed(metadata(
-            "fs.read", "agena.fs"
+            "fs.read",
+            "agena.fs",
+            McpExposure::Exposed,
         )));
-        assert!(is_stateless_mcp_tool_exposed(metadata(
-            "shell.exec",
-            "agena.shell"
+        assert!(!is_stateless_mcp_tool_exposed(metadata(
+            "memory.search",
+            "agena.memory",
+            McpExposure::OptIn,
         )));
-    }
-
-    #[test]
-    fn provider_session_and_control_plugins_are_hidden() {
-        for plugin in [
-            "agena.chatgpt",
-            "agena.session",
-            "agena.interaction",
+        assert!(!is_stateless_mcp_tool_exposed(metadata(
+            "browser.request_takeover",
             "agena.browser",
-            "agena.settings",
-            "agena.mcp",
-        ] {
-            assert!(
-                !is_stateless_mcp_tool_exposed(metadata("some.tool", plugin)),
-                "{plugin} must not be exposed on a stateless transport"
-            );
-        }
-        assert!(!is_stateless_mcp_tool_exposed(StatelessMcpToolMetadata {
-            name: "interaction.ask",
-            plugin_id: "agena.core",
-            interactive: false,
-            agent: false,
-        }));
+            McpExposure::Hidden,
+        )));
+        assert!(!is_stateless_mcp_tool_exposed(metadata(
+            "fs.read",
+            "   ",
+            McpExposure::Exposed,
+        )));
+    }
+
+    #[test]
+    fn plugin_overrides_toggle_exposed_and_opt_in_but_never_hidden() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert("agena.fs".to_owned(), false);
+        overrides.insert("agena.memory".to_owned(), true);
+        overrides.insert("agena.browser".to_owned(), true);
+
+        assert!(!is_stateless_mcp_tool_exposed_with_overrides(
+            metadata("fs.read", "agena.fs", McpExposure::Exposed),
+            &overrides,
+        ));
+        assert!(is_stateless_mcp_tool_exposed_with_overrides(
+            metadata("memory.search", "agena.memory", McpExposure::OptIn),
+            &overrides,
+        ));
+        assert!(!is_stateless_mcp_tool_exposed_with_overrides(
+            metadata("browser.request_takeover", "agena.browser", McpExposure::Hidden),
+            &overrides,
+        ));
     }
 
     #[test]
     fn every_exposed_tool_requires_a_token_until_it_opts_out() {
         assert_eq!(
-            mcp_tool_access(metadata("fs.read", "agena.fs")),
+            mcp_tool_access(metadata("fs.read", "agena.fs", McpExposure::Exposed)),
             McpToolAccess::OAuth
         );
         assert_eq!(
-            mcp_tool_access(metadata("shell.exec", "agena.shell")),
+            mcp_tool_access(metadata("shell.exec", "agena.shell", McpExposure::Exposed)),
             McpToolAccess::OAuth
         );
     }

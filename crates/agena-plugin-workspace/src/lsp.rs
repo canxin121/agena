@@ -177,6 +177,7 @@ struct LspServerSummary {
     namespace = "agena",
     name = "lsp",
     version = env!("CARGO_PKG_VERSION"),
+    mcp_exposure = exposed,
     display_name = "Language Servers",
     icon = agena_plugin_support::icons::lsp(),
     authors = ["canxin121"],

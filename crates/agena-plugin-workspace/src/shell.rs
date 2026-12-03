@@ -59,6 +59,7 @@ pub struct ProcessSignalInput {
     namespace = "agena",
     name = "shell",
     version = env!("CARGO_PKG_VERSION"),
+    mcp_exposure = exposed,
     display_name = "Terminal",
     icon = agena_plugin_support::icons::shell(),
     authors = ["canxin121"],
@@ -203,6 +204,7 @@ impl ShellPlugin {
 
     #[tool(
         tags(execute, shell, ToolTag::Custom("terminal".to_owned()), interactive, ToolTag::Custom("tty".to_owned()), ToolTag::Custom("pty".to_owned()), mutate),
+        mcp_exposure = hidden,
         summary = "Open a persistent interactive shell terminal/PTY for a CLI, REPL or full-screen program; continue with shell.read and shell.write.",
         translations(
             locale("zh-CN", summary = "打开持久交互式 Shell/PTY，运行 CLI、REPL 或全屏程序；之后用 shell.read 和 shell.write 交互。"),
@@ -283,6 +285,7 @@ impl ShellPlugin {
 
     #[tool(
         tags(query, shell, ToolTag::Custom("terminal".to_owned()), interactive, ToolTag::Custom("tty".to_owned()), ToolTag::Custom("pty".to_owned()), read_only),
+        mcp_exposure = hidden,
         summary = "Read bounded incremental output and state from any owned background shell job or interactive terminal, without input.",
         translations(
             locale("zh-CN", summary = "增量读取自有后台 Shell 任务或交互终端的状态和有限输出，不发送输入。"),
@@ -308,6 +311,7 @@ impl ShellPlugin {
 
     #[tool(
         tags(query, shell, ToolTag::Custom("terminal".to_owned()), interactive, ToolTag::Custom("tty".to_owned()), ToolTag::Custom("pty".to_owned()), read_only),
+        mcp_exposure = hidden,
         summary = "Wait for an owned background shell job or interactive terminal to exit, or return a bounded tail snapshot after timeout_ms without stopping it.",
         translations(
             locale("zh-CN", summary = "等待自有后台 Shell 任务或交互终端运行结束，或在超时窗口到达时返回最新输出快照（不会停止进程）。"),
@@ -333,6 +337,7 @@ impl ShellPlugin {
 
     #[tool(
         tags(mutate, execute, shell, ToolTag::Custom("terminal".to_owned()), interactive, ToolTag::Custom("tty".to_owned()), ToolTag::Custom("pty".to_owned())),
+        mcp_exposure = hidden,
         summary = "Send exact nonempty input to an interactive shell.open terminal and collect a bounded, resumable response.",
         translations(
             locale("zh-CN", summary = "向 shell.open 交互终端发送原样输入，并读取可续读的有限响应。"),
@@ -417,6 +422,7 @@ impl ShellPlugin {
 
     #[tool(
         tags(mutate, shell, ToolTag::Custom("terminal".to_owned()), ToolTag::Custom("tty".to_owned()), ToolTag::Custom("pty".to_owned())),
+        mcp_exposure = hidden,
         summary = "Resize an interactive shell.open terminal in character rows and columns.",
         translations(
             locale("zh-CN", summary = "调整 shell.open 交互终端的字符行数和列数。"),
@@ -448,6 +454,7 @@ impl ShellPlugin {
 
     #[tool(
         tags(mutate, execute, shell, ToolTag::Custom("terminal".to_owned()), interactive, ToolTag::Custom("tty".to_owned()), ToolTag::Custom("pty".to_owned())),
+        mcp_exposure = hidden,
         summary = "Interrupt, gracefully terminate or kill an owned interactive shell terminal.",
         translations(
             locale("zh-CN", summary = "中断、优雅终止或强制结束自有交互式 Shell 终端。"),

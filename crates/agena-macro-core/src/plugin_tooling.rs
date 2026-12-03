@@ -234,6 +234,10 @@ pub fn expand_plugin_tool_definition(
         Some(kinds) => quote! { #kinds },
         None => quote! { ::agena_plugin_sdk::ApplicableSessions::all() },
     };
+    let mcp_exposure_expr = match &spec.mcp_exposure {
+        Some(exposure) => quote! { ::core::option::Option::Some(#exposure) },
+        None => quote! { ::core::option::Option::None },
+    };
     Ok(quote! {{
         let input_schema = #input_schema_expr;
         let mut __agena_translations = ::std::collections::BTreeMap::new();
@@ -256,6 +260,7 @@ pub fn expand_plugin_tool_definition(
             },
             tags: #tags_expr,
             applies_to: #applies_to_expr,
+            mcp_exposure: #mcp_exposure_expr,
         }
     }})
 }

@@ -986,6 +986,7 @@ impl agena_runtime::RuntimeToolExecutionService for AgenaRuntime {
                     open_world,
                     agent: agena_plugin_host::sdk::ToolTag::is_agent(&tags),
                     plugin_id: tool.plugin_full_name(),
+                    mcp_exposure: tool.mcp_exposure(),
                 }
             })
             .collect()

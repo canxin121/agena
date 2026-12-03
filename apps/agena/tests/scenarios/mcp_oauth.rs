@@ -1548,6 +1548,217 @@ async fn mcp_oauth_client_metadata_uses_proxy_dns_and_rejects_local_destinations
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_declarative_exposure_and_per_plugin_toggles() -> TestResult {
+    fixture()
+        .password(DEFAULT_PASSWORD)
+        .case_timeout(Duration::from_secs(120))
+        .run(|case| async move {
+            let http = case.http().await;
+            let control_path = "/api/v1/server/mcp";
+
+            async fn mcp_call(
+                client: &TestHttpClient,
+                id: u64,
+                name: &str,
+                arguments: Value,
+            ) -> anyhow::Result<String> {
+                let req = mcp_post_request(client, Some("2025-11-25"))?.json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": { "name": name, "arguments": arguments }
+                }));
+                let reply: Value = client.execute(req).await?.require_success()?.json()?;
+                ensure!(reply["result"]["isError"] != true, "MCP error: {reply}");
+                reply["result"]["content"][0]["text"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .context("missing MCP text content")
+            }
+
+            // 1. Control status lists only MCP-capable plugins with declarative defaults.
+            let initial: Value = http.get(control_path).await?.require_success()?.json()?;
+            let plugins = initial["plugins"].as_array().context("missing plugins")?;
+            let by_id: std::collections::BTreeMap<&str, &Value> = plugins
+                .iter()
+                .filter_map(|item| Some((item["pluginId"].as_str()?, item)))
+                .collect();
+
+            for default_on in [
+                "agena.browser",
+                "agena.desktop",
+                "agena.fs",
+                "agena.lsp",
+                "agena.memory",
+                "agena.shell",
+                "agena.skills",
+                "agena.web",
+            ] {
+                let entry = by_id
+                    .get(default_on)
+                    .with_context(|| format!("missing default-exposed plugin {default_on}"))?;
+                assert_eq!(entry["defaultEnabled"], true, "{default_on}");
+                assert_eq!(entry["enabled"], true, "{default_on}");
+                ensure!(
+                    entry["exposedToolCount"].as_u64().unwrap_or(0) > 0,
+                    "{default_on} should expose tools by default"
+                );
+            }
+            assert_eq!(by_id.len(), 8, "unexpected MCP-capable plugin list: {by_id:?}");
+            for hidden_only in [
+                "agena.inline_ui",
+                "agena.agent",
+                "agena.mcp",
+                "agena.interaction",
+                "agena.chatgpt",
+                "agena.provider",
+                "agena.cron",
+                "agena.session",
+                "agena.settings",
+            ] {
+                ensure!(
+                    !by_id.contains_key(hidden_only),
+                    "hidden-only plugin {hidden_only} must not appear in MCP toggles"
+                );
+            }
+
+            // 2. Live MCP catalog matches declarative plugin + per-tool overrides.
+            let (_, issued) = authorize_oauth(&http, DEFAULT_PASSWORD).await?;
+            let access = issued["access_token"].as_str().context("access_token")?;
+            let oauth = http.with_bearer_token(access);
+
+            let listed_plugins = mcp_call(&oauth, 10, "plugins_list", json!({})).await?;
+            let browser_tools = mcp_call(
+                &oauth,
+                11,
+                "tools_list",
+                json!({"plugin": "agena.browser", "limit": 50}),
+            )
+            .await?;
+            let shell_tools = mcp_call(
+                &oauth,
+                12,
+                "tools_list",
+                json!({"plugin": "agena.shell", "limit": 50}),
+            )
+            .await?;
+
+            for expected_plugin in [
+                "agena.browser",
+                "agena.desktop",
+                "agena.fs",
+                "agena.memory",
+                "agena.shell",
+            ] {
+                ensure!(
+                    listed_plugins.contains(expected_plugin),
+                    "expected {expected_plugin} in plugins_list: {listed_plugins}"
+                );
+            }
+            for hidden_plugin in [
+                "agena.inline_ui",
+                "agena.provider",
+                "agena.cron",
+                "agena.session",
+                "agena.settings",
+            ] {
+                ensure!(
+                    !listed_plugins.contains(hidden_plugin),
+                    "did not expect {hidden_plugin} in default plugins_list: {listed_plugins}"
+                );
+            }
+            ensure!(browser_tools.contains("browser.open"), "{browser_tools}");
+            ensure!(
+                !browser_tools.contains("browser.request_takeover"),
+                "browser.request_takeover must stay hidden: {browser_tools}"
+            );
+            ensure!(shell_tools.contains("shell.exec"), "{shell_tools}");
+            ensure!(
+                !shell_tools.contains("shell.open") && !shell_tools.contains("shell.resize"),
+                "interactive PTY shell tools must stay hidden: {shell_tools}"
+            );
+
+            // 3. Toggling plugins updates MCP catalog immediately without revoking OAuth tokens.
+            let updated: Value = http
+                .send_json(
+                    Method::PUT,
+                    control_path,
+                    &json!({
+                        "pluginOverrides": {
+                            "agena.memory": false,
+                            "agena.browser": false
+                        }
+                    }),
+                )
+                .await?
+                .require_success()?
+                .json()?;
+            let updated_by_id: std::collections::BTreeMap<&str, &Value> = updated["plugins"]
+                .as_array()
+                .context("updated plugins")?
+                .iter()
+                .filter_map(|item| Some((item["pluginId"].as_str()?, item)))
+                .collect();
+            assert_eq!(updated_by_id["agena.memory"]["enabled"], false);
+            assert_eq!(updated_by_id["agena.memory"]["exposedToolCount"], 0);
+            assert_eq!(updated_by_id["agena.browser"]["enabled"], false);
+            assert_eq!(updated_by_id["agena.browser"]["exposedToolCount"], 0);
+
+            // Existing OAuth access token remains valid after plugin override update.
+            let toggled_plugins = mcp_call(&oauth, 13, "plugins_list", json!({})).await?;
+            let disabled_memory_tools = mcp_call(
+                &oauth,
+                14,
+                "tools_list",
+                json!({"plugin": "agena.memory", "limit": 50}),
+            )
+            .await?;
+            let disabled_browser_tools = mcp_call(
+                &oauth,
+                15,
+                "tools_list",
+                json!({"plugin": "agena.browser", "limit": 50}),
+            )
+            .await?;
+            ensure!(!toggled_plugins.contains("agena.memory"), "{toggled_plugins}");
+            ensure!(!toggled_plugins.contains("agena.browser"), "{toggled_plugins}");
+            ensure!(!disabled_memory_tools.contains("memory."), "{disabled_memory_tools}");
+            ensure!(!disabled_browser_tools.contains("browser.open"), "{disabled_browser_tools}");
+
+            // 4. Hidden-only plugins cannot be force-enabled.
+            for forbidden in ["agena.inline_ui", "agena.session", "agena.settings", "agena.cron"] {
+                let rejected = http
+                    .send_json(
+                        Method::PUT,
+                        control_path,
+                        &json!({
+                            "pluginOverrides": {
+                                forbidden: true
+                            }
+                        }),
+                    )
+                    .await?;
+                assert_eq!(rejected.status, 400, "{forbidden}");
+            }
+
+            // 5. Plugin toggles persist across server restart.
+            case.restart().await?;
+            let http = case.http().await;
+            let persisted: Value = http.get(control_path).await?.require_success()?.json()?;
+            let persisted_by_id: std::collections::BTreeMap<&str, &Value> = persisted["plugins"]
+                .as_array()
+                .context("persisted plugins")?
+                .iter()
+                .filter_map(|item| Some((item["pluginId"].as_str()?, item)))
+                .collect();
+            assert_eq!(persisted_by_id["agena.memory"]["enabled"], false);
+            assert_eq!(persisted_by_id["agena.browser"]["enabled"], false);
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tui_server_password_auth_saved_env_scoping_and_pty_prompt() -> TestResult {
     fixture()
         .password(DEFAULT_PASSWORD)

@@ -336,6 +336,7 @@ struct MemoryRecall {
     namespace = "agena",
     name = "memory",
     version = env!("CARGO_PKG_VERSION"),
+    mcp_exposure = exposed,
     display_name = "Memory",
     icon = agena_plugin_support::icons::memory(),
     authors = ["canxin121"],

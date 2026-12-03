@@ -26,6 +26,7 @@ impl agena_plugin_host::sdk::Plugin for ModelRendererProbe {
             runtime: Default::default(),
             tags: vec![],
             applies_to: Default::default(),
+            mcp_exposure: None,
         });
         manifest
     }

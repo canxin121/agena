@@ -1190,6 +1190,7 @@ mod tests {
                 runtime: Default::default(),
                 tags: vec![],
                 applies_to: Default::default(),
+                mcp_exposure: None,
             },
         )
         .unwrap()

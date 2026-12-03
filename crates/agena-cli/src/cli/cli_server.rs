@@ -198,7 +198,25 @@ impl McpServerBackend for ServerMcpBackend {
         } else {
             Vec::new()
         };
-        let catalog = OperatorToolResource::stateless_mcp_catalog(tools, plugins);
+        let plugin_overrides = self
+            .client
+            .mcp_server_control()
+            .await
+            .ok()
+            .and_then(|value| {
+                serde_json::from_value::<agena_api::server_control::McpServerControlResponse>(value)
+                    .ok()
+            })
+            .map(|control| {
+                control
+                    .plugins
+                    .into_iter()
+                    .map(|plugin| (plugin.plugin_id, plugin.enabled))
+                    .collect::<std::collections::BTreeMap<_, _>>()
+            })
+            .unwrap_or_default();
+        let catalog =
+            OperatorToolResource::stateless_mcp_catalog_with_overrides(tools, plugins, &plugin_overrides);
         let request = match dispatch_tool_api(&catalog, params)? {
             ToolApiAction::Respond(response) => {
                 return Ok(agena_mcp_server::text_result(response.output_text));

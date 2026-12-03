@@ -78,6 +78,7 @@ impl sdk::Plugin for FilePlugin {
                     sdk::ToolTag::Mutate
                 }],
                 applies_to: Default::default(),
+                mcp_exposure: None,
             })
             .collect();
         manifest

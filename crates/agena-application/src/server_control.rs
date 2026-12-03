@@ -11,7 +11,9 @@ use std::{
 
 /// Implemented by a running listener. It owns persistence and listener state.
 pub trait ServerControlPort: Send + Sync {
-    fn mcp_status(&self) -> Result<McpServerControlResponse, ApplicationError>;
+    fn mcp_status(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<McpServerControlResponse, ApplicationError>> + Send + '_>>;
     fn update_mcp(
         &self,
         request: UpdateMcpServerControlRequest,
@@ -45,8 +47,8 @@ impl Application {
         self.server_control.install(port);
     }
 
-    pub fn mcp_server_control(&self) -> Result<McpServerControlResponse, ApplicationError> {
-        self.server_control.get()?.mcp_status()
+    pub async fn mcp_server_control(&self) -> Result<McpServerControlResponse, ApplicationError> {
+        self.server_control.get()?.mcp_status().await
     }
 
     pub async fn update_mcp_server_control(
@@ -61,7 +63,7 @@ impl Application {
         query: ServerQuery,
     ) -> Result<serde_json::Value, ApplicationError> {
         let response = match query {
-            ServerQuery::Mcp => self.mcp_server_control()?,
+            ServerQuery::Mcp => self.mcp_server_control().await?,
         };
         serde_json::to_value(response).map_err(|error| ApplicationError::internal_error(&error))
     }

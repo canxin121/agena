@@ -544,7 +544,11 @@ impl PluginHost {
                 tool_registry_shared
                     .write()
                     .map_err(|_| HostError::Config("plugin tool registry lock poisoned".into()))?
-                    .extend_from_plugin(&plugin_key, &candidate.manifest().tools)
+                    .extend_from_plugin_with_mcp_exposure(
+                        &plugin_key,
+                        &candidate.manifest().tools,
+                        candidate.manifest().mcp_exposure,
+                    )
                     .map_err(|message| HostError::Load {
                         plugin: plugin_key.to_string(),
                         message,

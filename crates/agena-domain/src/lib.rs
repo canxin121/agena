@@ -116,6 +116,7 @@ mod external_agent_lifecycle;
 pub mod mcp_app_tools;
 pub mod mcp_connections;
 pub mod mcp_elicitation;
+mod mcp_exposure;
 pub mod mcp_sampling;
 pub mod session_kernel;
 pub use access::{AccessKind, AccessSelector, PathKind};
@@ -199,6 +200,7 @@ pub use ids::{
 };
 pub use interaction_notification::InteractionNotificationLevel;
 pub use json_path::{JsonPathError, format_json_path, get_json_path, parse_json_path};
+pub use mcp_exposure::McpExposure;
 pub use memory::{
     MemoryKind, MemoryMetadata, MemoryOrigin, MemoryRevision, MemoryScope, MemorySource,
     MemoryStatus,

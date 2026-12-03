@@ -178,6 +178,7 @@ fn definition<T: JsonSchema>(
         runtime: Default::default(),
         tags: vec![ToolTag::Interactive, effect],
         applies_to: Default::default(),
+        mcp_exposure: None,
     }
 }
 
@@ -185,6 +186,7 @@ fn definition<T: JsonSchema>(
 impl Plugin for DesktopPlugin {
     fn manifest(&self) -> PluginManifest {
         let mut manifest = PluginManifest::new("agena", "desktop", env!("CARGO_PKG_VERSION"));
+        manifest.mcp_exposure = agena_plugin_host::sdk::McpExposure::Exposed;
         manifest.display_name = Some("Desktop".into());
         manifest.icon = Some(agena_plugin_support::icons::desktop());
         manifest.authors = vec!["canxin121".into()];

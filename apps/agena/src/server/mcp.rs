@@ -7,7 +7,7 @@
 use agena_web::network::is_public_ip;
 use portable_atomic::{AtomicI64, AtomicU64};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, RwLock, atomic::Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -16,8 +16,8 @@ use agena_application::{Application, dto::OperatorToolResource};
 use agena_domain::ToolApiFunction;
 use agena_mcp_server::{
     CallToolParams, CallToolResult, McpServerBackend, McpServerError, McpToolAccess, ToolApiAction,
-    ToolDescriptor, dispatch_tool_api, is_stateless_mcp_tool_exposed, mcp_tool_access,
-    tool_api_descriptors,
+    ToolDescriptor, dispatch_tool_api, is_stateless_mcp_tool_exposed_with_overrides,
+    mcp_tool_access, tool_api_descriptors,
 };
 use async_trait::async_trait;
 use axum::{
@@ -255,6 +255,7 @@ struct McpControlState {
     enabled: std::sync::atomic::AtomicBool,
     configured_resource: RwLock<Option<String>>,
     configured_issuer: RwLock<Option<String>>,
+    plugin_overrides: RwLock<BTreeMap<String, bool>>,
     database: Option<Arc<ServerStateDb>>,
     update_lock: tokio::sync::Mutex<()>,
 }
@@ -273,6 +274,8 @@ struct PersistedMcpServerControl {
     #[serde(default)]
     server_password_fingerprint: Option<String>,
     oauth_issuer_url: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    plugin_overrides: BTreeMap<String, bool>,
 }
 
 #[derive(Clone)]
@@ -395,6 +398,7 @@ impl McpServerState {
             Arc::new(OAuthState::new(OAuthSigningKey::generate()?, None, None)),
             configured_resource,
             None,
+            BTreeMap::new(),
             fallback_resource,
             true,
             None,
@@ -412,13 +416,15 @@ impl McpServerState {
             .get_json::<PersistedMcpServerControl>(KV_KEY_MCP_SERVER_CONTROL)
             .await?;
         let had_persisted_control = persisted.is_some();
-        let (mut enabled, configured_public_url, configured_issuer_url) = match persisted.as_ref() {
+        let (mut enabled, configured_public_url, configured_issuer_url, plugin_overrides) =
+            match persisted.as_ref() {
             Some(persisted) => (
                 persisted.enabled,
                 persisted.public_url.clone(),
                 persisted.oauth_issuer_url.clone(),
+                persisted.plugin_overrides.clone(),
             ),
-            None => (true, None, None),
+            None => (true, None, None, BTreeMap::new()),
         };
         let credential_changed = persisted.as_ref().is_some_and(|control| {
             control.server_password_fingerprint != server_auth.credential_fingerprint()
@@ -506,6 +512,7 @@ impl McpServerState {
             )),
             configured_resource.clone(),
             configured_issuer.clone(),
+            plugin_overrides.clone(),
             fallback_resource,
             enabled,
             Some(Arc::clone(&database)),
@@ -524,7 +531,12 @@ impl McpServerState {
         // a new identity accidentally retaining prior token state.
         if control_changed {
             state
-                .persist_control(enabled, configured_resource, configured_issuer)
+                .persist_control(
+                    enabled,
+                    configured_resource,
+                    configured_issuer,
+                    plugin_overrides,
+                )
                 .await?;
         }
         Ok(state)
@@ -539,6 +551,7 @@ impl McpServerState {
         oauth: Arc<OAuthState>,
         configured_resource: Option<String>,
         configured_issuer: Option<String>,
+        plugin_overrides: BTreeMap<String, bool>,
         fallback_resource: String,
         enabled: bool,
         database: Option<Arc<ServerStateDb>>,
@@ -553,6 +566,7 @@ impl McpServerState {
                 enabled: std::sync::atomic::AtomicBool::new(enabled),
                 configured_resource: RwLock::new(configured_resource),
                 configured_issuer: RwLock::new(configured_issuer),
+                plugin_overrides: RwLock::new(plugin_overrides),
                 database,
                 update_lock: tokio::sync::Mutex::new(()),
             }),
@@ -580,14 +594,28 @@ impl McpServerState {
             .clone()
     }
 
+    fn plugin_overrides(&self) -> BTreeMap<String, bool> {
+        self.control
+            .plugin_overrides
+            .read()
+            .expect("MCP plugin overrides lock poisoned")
+            .clone()
+    }
+
     async fn exposed_tool_auth_requirements(&self) -> HashMap<String, bool> {
+        let overrides = self.plugin_overrides();
         let mut requirements = HashMap::<String, bool>::new();
         for tool in self
             .application
             .list_operator_tools()
             .await
             .into_iter()
-            .filter(|tool| is_stateless_mcp_tool_exposed(tool.stateless_mcp_metadata()))
+            .filter(|tool| {
+                is_stateless_mcp_tool_exposed_with_overrides(
+                    tool.stateless_mcp_metadata(),
+                    &overrides,
+                )
+            })
         {
             let requires_auth =
                 mcp_tool_access(tool.stateless_mcp_metadata()) == McpToolAccess::OAuth;
@@ -735,10 +763,93 @@ impl McpServerState {
             .map(|url| issuer_for_resource(&url))
     }
 
-    fn control_status(&self, headers: &HeaderMap) -> McpServerControlResponse {
+    async fn build_mcp_plugin_controls(
+        &self,
+        overrides: &BTreeMap<String, bool>,
+    ) -> Vec<McpServerPluginControl> {
+        let tools = self.application.list_operator_tools().await;
+        let plugin_meta: HashMap<String, (Option<String>, Option<String>)> = match self
+            .application
+            .query_plugin_management(agena_api::management::PluginQuery::List)
+            .await
+        {
+            Ok(value) => serde_json::from_value::<agena_api::resource::PluginListResponse>(value)
+                .map(|response| {
+                    response
+                        .items
+                        .into_iter()
+                        .map(|item| {
+                            (
+                                item.status.plugin_id.to_string(),
+                                (item.display_name, item.summary),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            Err(_) => HashMap::new(),
+        };
+
+        struct PluginCounts {
+            default_enabled: bool,
+            tool_count: usize,
+            exposed_tool_count: usize,
+        }
+
+        let mut grouped = BTreeMap::<String, PluginCounts>::new();
+        for tool in tools {
+            let plugin_id = tool.plugin_id.trim();
+            if plugin_id.is_empty() || !tool.mcp_exposure.is_supported() {
+                continue;
+            }
+            let entry = grouped.entry(plugin_id.to_owned()).or_insert(PluginCounts {
+                default_enabled: false,
+                tool_count: 0,
+                exposed_tool_count: 0,
+            });
+            entry.tool_count += 1;
+            if tool.mcp_exposure.is_exposed_by_default() {
+                entry.default_enabled = true;
+            }
+            if tool
+                .mcp_exposure
+                .is_enabled_with_override(overrides.get(plugin_id).copied())
+            {
+                entry.exposed_tool_count += 1;
+            }
+        }
+
+        grouped
+            .into_iter()
+            .map(|(plugin_id, counts)| {
+                let enabled = overrides
+                    .get(&plugin_id)
+                    .copied()
+                    .unwrap_or(counts.default_enabled);
+                let (display_name, summary) = plugin_meta
+                    .get(&plugin_id)
+                    .cloned()
+                    .unwrap_or((None, None));
+                McpServerPluginControl {
+                    plugin_id,
+                    display_name,
+                    summary,
+                    default_enabled: counts.default_enabled,
+                    enabled,
+                    tool_count: counts.tool_count,
+                    exposed_tool_count: counts.exposed_tool_count,
+                }
+            })
+            .collect()
+    }
+
+    async fn control_status(&self, headers: &HeaderMap) -> McpServerControlResponse {
         let resource_url = self.public_resource(headers);
         let issuer = self.issuer_for_headers(headers);
         let readiness = self.readiness(headers);
+        let plugins = self
+            .build_mcp_plugin_controls(&self.plugin_overrides())
+            .await;
         McpServerControlResponse {
             enabled: self.is_enabled(),
             server_url: self.configured_server_url(),
@@ -747,6 +858,7 @@ impl McpServerState {
             resource_url: resource_url.clone(),
             ready: readiness.ready,
             warnings: readiness.warnings.clone(),
+            plugins,
             oauth: McpOAuthControlStatus {
                 configured: matches!(self.server_auth, ServerAuth::Enabled(_)),
                 password_configured: matches!(self.server_auth, ServerAuth::Enabled(_)),
@@ -780,6 +892,7 @@ impl McpServerState {
         enabled: bool,
         public_url: Option<String>,
         oauth_issuer_url: Option<String>,
+        plugin_overrides: BTreeMap<String, bool>,
     ) -> Result<(), String> {
         let database = self
             .control
@@ -794,6 +907,7 @@ impl McpServerState {
                     public_url,
                     oauth_issuer_url,
                     server_password_fingerprint: self.server_auth.credential_fingerprint(),
+                    plugin_overrides,
                 },
             )
             .await
@@ -804,44 +918,56 @@ impl McpServerState {
         enabled: bool,
         configured_resource: Option<String>,
         configured_issuer: Option<String>,
+        plugin_overrides: BTreeMap<String, bool>,
     ) -> Result<(), String> {
         let _guard = self.control.update_lock.lock().await;
         let previous_enabled = self.is_enabled();
         let previous_resource = self.configured_public_url();
         let previous_issuer = self.configured_oauth_issuer_url();
-        let control_changed = previous_enabled != enabled
+        let previous_overrides = self.plugin_overrides();
+        let oauth_identity_changed = previous_enabled != enabled
             || previous_resource != configured_resource
             || previous_issuer != configured_issuer;
-        if control_changed {
+        let overrides_changed = previous_overrides != plugin_overrides;
+        if oauth_identity_changed {
             // Invalidate the previous token/client state before committing a
             // new public identity or policy. A later persistence failure then
             // leaves the previous control with no valid stale credentials.
             self.clear_oauth_runtime_state().await?;
         }
-        self.persist_control(
-            enabled,
-            configured_resource.clone(),
-            configured_issuer.clone(),
-        )
-        .await?;
-        self.control.enabled.store(enabled, Ordering::Release);
-        *self
-            .control
-            .configured_resource
-            .write()
-            .expect("MCP configured URL lock poisoned") = configured_resource;
-        *self
-            .control
-            .configured_issuer
-            .write()
-            .expect("MCP OAuth issuer lock poisoned") = configured_issuer;
+        if oauth_identity_changed || overrides_changed {
+            self.persist_control(
+                enabled,
+                configured_resource.clone(),
+                configured_issuer.clone(),
+                plugin_overrides.clone(),
+            )
+            .await?;
+            self.control.enabled.store(enabled, Ordering::Release);
+            *self
+                .control
+                .configured_resource
+                .write()
+                .expect("MCP configured URL lock poisoned") = configured_resource;
+            *self
+                .control
+                .configured_issuer
+                .write()
+                .expect("MCP OAuth issuer lock poisoned") = configured_issuer;
+            *self
+                .control
+                .plugin_overrides
+                .write()
+                .expect("MCP plugin overrides lock poisoned") = plugin_overrides;
+        }
         drop(_guard);
         Ok(())
     }
 }
 
 pub(crate) use agena_api::server_control::{
-    McpOAuthControlStatus, McpServerControlResponse, UpdateMcpServerControlRequest,
+    McpOAuthControlStatus, McpServerControlResponse, McpServerPluginControl,
+    UpdateMcpServerControlRequest,
 };
 
 struct McpServerControlBridge {
@@ -849,13 +975,24 @@ struct McpServerControlBridge {
 }
 
 impl agena_application::server_control::ServerControlPort for McpServerControlBridge {
-    fn mcp_status(&self) -> Result<McpServerControlResponse, agena_application::ApplicationError> {
-        let state = self.state.upgrade().ok_or_else(|| {
-            agena_application::ApplicationError::service_unavailable(
-                "The MCP server listener has stopped.",
-            )
-        })?;
-        Ok(state.control_status(&HeaderMap::new()))
+    fn mcp_status(
+        &self,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<McpServerControlResponse, agena_application::ApplicationError>,
+                > + Send
+                + '_,
+        >,
+    > {
+        Box::pin(async move {
+            let state = self.state.upgrade().ok_or_else(|| {
+                agena_application::ApplicationError::service_unavailable(
+                    "The MCP server listener has stopped.",
+                )
+            })?;
+            Ok(state.control_status(&HeaderMap::new()).await)
+        })
     }
 
     fn update_mcp(
@@ -926,15 +1063,41 @@ impl McpServerState {
             )
             .map_err(invalid)?;
         }
-        self.update_control(enabled, configured_resource, configured_issuer)
+        let mut plugin_overrides = self.plugin_overrides();
+        if let Some(updates) = request.plugin_overrides {
+            let supported_defaults: HashMap<String, bool> = self
+                .build_mcp_plugin_controls(&BTreeMap::new())
+                .await
+                .into_iter()
+                .map(|plugin| (plugin.plugin_id, plugin.default_enabled))
+                .collect();
+            for (plugin_id, desired) in updates {
+                let Some(&default_enabled) = supported_defaults.get(&plugin_id) else {
+                    return Err(invalid(format!(
+                        "plugin '{plugin_id}' does not support MCP exposure"
+                    )));
+                };
+                if desired == default_enabled {
+                    plugin_overrides.remove(&plugin_id);
+                } else {
+                    plugin_overrides.insert(plugin_id, desired);
+                }
+            }
+        }
+        self.update_control(
+            enabled,
+            configured_resource,
+            configured_issuer,
+            plugin_overrides,
+        )
             .await
             .map_err(agena_application::ApplicationError::internal)?;
-        Ok(self.control_status(&headers))
+        Ok(self.control_status(&headers).await)
     }
 }
 
 pub(crate) async fn get_mcp_server_control(State(state): State<Arc<crate::AppState>>) -> Response {
-    match state.application.mcp_server_control() {
+    match state.application.mcp_server_control().await {
         Ok(status) => json_no_store(StatusCode::OK, status),
         Err(error) => application_control_error(error),
     }
@@ -1325,7 +1488,9 @@ impl McpServerBackend for ApplicationMcpBackend {
         } else {
             Vec::new()
         };
-        let catalog = OperatorToolResource::stateless_mcp_catalog(tools, plugins);
+        let overrides = self.state.plugin_overrides();
+        let catalog =
+            OperatorToolResource::stateless_mcp_catalog_with_overrides(tools, plugins, &overrides);
         let request = match dispatch_tool_api(&catalog, params)? {
             ToolApiAction::Respond(response) => {
                 return Ok(agena_mcp_server::text_result(response.output_text));

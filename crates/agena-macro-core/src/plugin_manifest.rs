@@ -188,6 +188,10 @@ pub fn expand_plugin_layer_manifest(
         .surface
         .as_ref()
         .map(|surface| quote! { manifest.surface = #surface; });
+    let mcp_exposure_assignment = config
+        .mcp_exposure
+        .as_ref()
+        .map(|exposure| quote! { manifest.mcp_exposure = #exposure; });
     let skills_assignment = config
         .skills
         .as_ref()
@@ -308,6 +312,7 @@ pub fn expand_plugin_layer_manifest(
             #icon_assignment
             #transports_assignment
             #surface_assignment
+            #mcp_exposure_assignment
             #settings_assignment
             #help_assignment
             #(#translation_assignments)*

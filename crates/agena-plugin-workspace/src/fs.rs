@@ -146,6 +146,7 @@ pub fn new_plugin() -> FsPlugin {
     namespace = "agena",
     name = "fs",
     version = env!("CARGO_PKG_VERSION"),
+    mcp_exposure = exposed,
     display_name = "Files",
     icon = agena_plugin_support::icons::fs(),
     authors = ["canxin121"],

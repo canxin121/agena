@@ -46,7 +46,8 @@ pub mod stdio_relay;
 mod tool_api;
 
 pub use stateless_tool_policy::{
-    McpToolAccess, StatelessMcpToolMetadata, is_stateless_mcp_tool_exposed, mcp_tool_access,
+    McpToolAccess, StatelessMcpToolMetadata, is_stateless_mcp_tool_exposed,
+    is_stateless_mcp_tool_exposed_with_overrides, mcp_tool_access,
 };
 pub use tool_api::{ToolApiAction, dispatch_tool_api, tool_api_descriptors};
 

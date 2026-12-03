@@ -1,6 +1,11 @@
+use std::collections::BTreeMap;
+
 use super::{Deserialize, Serialize};
 use agena_api::resource::PluginListItem;
-use agena_mcp_server::{StatelessMcpToolMetadata, is_stateless_mcp_tool_exposed};
+use agena_domain::McpExposure;
+use agena_mcp_server::{
+    StatelessMcpToolMetadata, is_stateless_mcp_tool_exposed_with_overrides,
+};
 use agena_runtime_tools::tool::definition::{schema_example_texts, schema_usage_text};
 use agena_tool_api::{CatalogPlugin, CatalogTool, ToolApiCatalog};
 
@@ -36,6 +41,9 @@ pub struct OperatorToolResource {
     pub open_world: bool,
     #[serde(default)]
     pub agent: bool,
+    /// Declared exposure policy on Agena's stateless MCP server surface.
+    #[serde(default)]
+    pub mcp_exposure: McpExposure,
     /// Stable full plugin id (for example, `agena.fs`).
     pub plugin_id: String,
 }
@@ -49,15 +57,27 @@ impl OperatorToolResource {
         StatelessMcpToolMetadata {
             name: &self.name,
             plugin_id: &self.plugin_id,
-            interactive: self.interactive,
-            agent: self.agent,
+            mcp_exposure: self.mcp_exposure,
         }
     }
 
     pub fn stateless_mcp_catalog(tools: Vec<Self>, plugins: Vec<PluginListItem>) -> ToolApiCatalog {
+        Self::stateless_mcp_catalog_with_overrides(tools, plugins, &BTreeMap::new())
+    }
+
+    pub fn stateless_mcp_catalog_with_overrides(
+        tools: Vec<Self>,
+        plugins: Vec<PluginListItem>,
+        plugin_overrides: &BTreeMap<String, bool>,
+    ) -> ToolApiCatalog {
         let mut tools: Vec<_> = tools
             .into_iter()
-            .filter(|tool| is_stateless_mcp_tool_exposed(tool.stateless_mcp_metadata()))
+            .filter(|tool| {
+                is_stateless_mcp_tool_exposed_with_overrides(
+                    tool.stateless_mcp_metadata(),
+                    plugin_overrides,
+                )
+            })
             .map(|tool| CatalogTool {
                 canonical_name: tool.canonical_name().to_owned(),
                 name: tool.name,

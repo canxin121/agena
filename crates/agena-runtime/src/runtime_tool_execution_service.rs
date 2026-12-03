@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use agena_domain::{RawOutput, ToolInvocation, ViewBlock};
+use agena_domain::{McpExposure, RawOutput, ToolInvocation, ViewBlock};
 use agena_runtime_tools::tool::human_view::BuiltinHumanRenderer;
 use agena_tool::ToolHumanRenderer;
 use async_trait::async_trait;
@@ -58,6 +58,9 @@ pub struct RuntimeToolDescriptor {
     pub agent: bool,
     /// Stable full plugin id (for example, `agena.fs`).
     pub plugin_id: String,
+    /// Effective stateless MCP server exposure declared by this tool or its
+    /// owning plugin manifest.
+    pub mcp_exposure: McpExposure,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

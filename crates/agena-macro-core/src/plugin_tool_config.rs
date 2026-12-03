@@ -39,6 +39,7 @@ fn parse_plugin_inline_tool_config(
     let mut stream_method = None;
     let mut command = None;
     let mut applies_to_set = false;
+    let mut mcp_exposure_set = false;
 
     for meta in metas {
         match meta {
@@ -77,6 +78,16 @@ fn parse_plugin_inline_tool_config(
                             ident,
                             "use `command(...)` for command metadata",
                         ));
+                    }
+                    "mcp_exposure" => {
+                        if mcp_exposure_set {
+                            return Err(syn::Error::new_spanned(
+                                ident,
+                                "declare `mcp_exposure = ...` once",
+                            ));
+                        }
+                        mcp_exposure_set = true;
+                        spec.mcp_exposure = Some(parse_mcp_exposure(&value.value)?);
                     }
                     other => {
                         return Err(syn::Error::new_spanned(
@@ -486,4 +497,29 @@ pub(crate) fn parse_applies_to(tokens: proc_macro2::TokenStream) -> Result<Expr>
     Ok(parse_quote! {
         ::agena_plugin_sdk::ApplicableSessions::from_kinds(&[#(#names),*])
     })
+}
+
+/// Parse `mcp_exposure = hidden | opt_in | exposed`.
+pub(crate) fn parse_mcp_exposure(expr: &Expr) -> Result<Expr> {
+    let Expr::Path(path) = expr else {
+        return Err(syn::Error::new_spanned(
+            expr,
+            "mcp_exposure expects one of `hidden`, `opt_in`, or `exposed`",
+        ));
+    };
+    let Some(ident) = path.path.get_ident() else {
+        return Err(syn::Error::new_spanned(
+            expr,
+            "mcp_exposure takes a bare name (`hidden`, `opt_in`, or `exposed`), not a path",
+        ));
+    };
+    match ident.to_string().as_str() {
+        "hidden" => Ok(parse_quote! { ::agena_plugin_sdk::McpExposure::Hidden }),
+        "opt_in" => Ok(parse_quote! { ::agena_plugin_sdk::McpExposure::OptIn }),
+        "exposed" => Ok(parse_quote! { ::agena_plugin_sdk::McpExposure::Exposed }),
+        other => Err(syn::Error::new_spanned(
+            ident,
+            format!("unknown mcp_exposure `{other}`; expected `hidden`, `opt_in`, or `exposed`"),
+        )),
+    }
 }

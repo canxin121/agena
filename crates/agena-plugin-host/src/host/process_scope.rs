@@ -189,7 +189,7 @@ impl HostHandle {
             .write()
             .unwrap_or_else(|error| error.into_inner());
         registry
-            .extend_from_plugin(plugin_id, &manifest.tools)
+            .extend_from_plugin_with_mcp_exposure(plugin_id, &manifest.tools, manifest.mcp_exposure)
             .map_err(PluginError::invalid_params)?;
         self.own_manifest_tools(&owner, manifest, &mut registry)
     }

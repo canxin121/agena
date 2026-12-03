@@ -170,6 +170,7 @@ impl Default for BrowserPlugin {
     namespace = "agena",
     name = "browser",
     version = env!("CARGO_PKG_VERSION"),
+    mcp_exposure = exposed,
     display_name = "Browser",
     icon = agena_plugin_support::icons::inline_ui(),
     authors = ["canxin121"],
@@ -453,6 +454,7 @@ impl BrowserPlugin {
     #[tool(
         tags(interactive),
         name = "request_takeover",
+        mcp_exposure = hidden,
         summary = "Pause the browser task so the user can operate the current page in Agena Web.",
         help = "Open the page first. Request takeover for sign-in, verification or other steps the user needs to perform. State what the user should do in reason. Ask the user to enter credentials only in the browser. When status is returned, take a fresh snapshot of the returned session_id. If browser.list reports waiting_for_user, wait for the user before doing more browser work.",
         translations(locale(

@@ -1,7 +1,16 @@
 //! Cua Driver owns the platform operations. Agena authorizes exact windows and
 //! uses a private MCP connection for each invocation.
 
-use std::{io::Cursor, path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    io::Cursor,
+    path::PathBuf,
+    process::Stdio,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use agena_plugin_sdk::{
     CancellationToken, PluginError, PluginErrorKind, Result, ToolInvokeOutput,
@@ -19,7 +28,12 @@ use rmcp::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::{io::AsyncReadExt, process::Command, sync::Semaphore, time::timeout};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt},
+    process::Command,
+    sync::Semaphore,
+    time::{Instant, timeout_at},
+};
 
 use super::{Action, DesktopSettings, Modifier, Window};
 
@@ -29,6 +43,8 @@ mod tests;
 const MAX_WINDOWS: usize = 64;
 const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_IMAGE_EDGE: u32 = 1400;
+const STDERR_BYTES: usize = 4096;
+const CLEANUP_GRACE: Duration = Duration::from_millis(500);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 static DISPLAY_GATE: Semaphore = Semaphore::const_new(1);
 
@@ -36,10 +52,13 @@ pub(super) async fn request<T>(
     cancellation: &CancellationToken,
     operation: impl AsyncFnOnce(&Desktop) -> Result<T>,
 ) -> Result<T> {
-    let _permit = tokio::select! {
+    let deadline = Instant::now() + REQUEST_TIMEOUT;
+    let permit = tokio::select! {
         biased;
         () = cancellation.cancelled() => return Err(cancelled()),
-        permit = DISPLAY_GATE.acquire() => permit.map_err(PluginError::internal)?,
+        permit = timeout_at(deadline, DISPLAY_GATE.acquire()) => permit
+            .map_err(|_| deadline_error(false))?
+            .map_err(PluginError::internal)?,
     };
     let executable = driver_executable()?;
     #[cfg(target_os = "linux")]
@@ -55,7 +74,7 @@ pub(super) async fn request<T>(
         )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .env_clear()
         .env("DO_NOT_TRACK", "1");
     for name in [
@@ -106,35 +125,121 @@ pub(super) async fn request<T>(
         .stdout()
         .take()
         .ok_or_else(|| unavailable("Cua Driver stdout is unavailable."))?;
+    let stderr = child
+        .stderr()
+        .take()
+        .ok_or_else(|| unavailable("Cua Driver stderr is unavailable."))?;
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let stderr_task = tokio::spawn(capture_stderr(stderr, captured.clone()));
+    let stderr_guard = agena_async::AbortOnDrop::new(&stderr_task);
     let client = ClientInfo::new(
         ClientCapabilities::default(),
         Implementation::new("agena.desktop", env!("CARGO_PKG_VERSION")),
     )
     .with_protocol_version(ProtocolVersion::V_2025_06_18);
+    let peer = tokio::select! {
+        biased;
+        () = cancellation.cancelled() => return Err(cancelled()),
+        result = timeout_at(deadline, client.serve((stdout.take(MAX_RESPONSE_BYTES), stdin))) => result,
+    };
+    let peer = match peer {
+        Ok(Ok(peer)) => peer,
+        Ok(Err(error)) => {
+            // A process can spawn successfully but exit before its MCP handshake.
+            let _ = timeout_at(cleanup_deadline(deadline), stderr_task).await;
+            let mut failure = PluginError::from_kind_with_public_detail(
+                PluginErrorKind::CapabilityUnavailable,
+                format!("Could not connect to Cua Driver ({error})."),
+                "Could not start a Cua Driver session. Check the desktop session and driver installation.",
+            );
+            add_stderr(&mut failure, &captured);
+            return Err(failure);
+        }
+        Err(_) => {
+            let mut failure = deadline_error(false);
+            add_stderr(&mut failure, &captured);
+            return Err(failure);
+        }
+    };
+    let server = peer.peer_info();
+    if !server
+        .as_deref()
+        .and_then(|info| info.server_info.as_ref())
+        .is_some_and(|info| info.name == "cua-driver")
+    {
+        return Err(unavailable(
+            "The desktop executable must identify itself as Cua Driver.",
+        ));
+    }
+    let mut desktop = Desktop {
+        peer,
+        action_dispatched: AtomicBool::new(false),
+    };
     let result = tokio::select! {
         biased;
-        () = cancellation.cancelled() => Err(cancelled()),
-        result = timeout(REQUEST_TIMEOUT, async {
-            let peer = client.serve((stdout.take(MAX_RESPONSE_BYTES), stdin)).await
-                .map_err(|error| unavailable(format!("Could not connect to Cua Driver ({error}).")))?;
-            let server = peer.peer_info();
-            if !server.as_deref().and_then(|info| info.server_info.as_ref())
-                .is_some_and(|info| info.name == "cua-driver")
-            {
-                return Err(unavailable("The desktop executable must identify itself as Cua Driver."));
+        result = timeout_at(deadline, operation(&desktop)) => {
+            result.unwrap_or_else(|_| Err(deadline_error(desktop.action_dispatched())))
+        }
+        () = cancellation.cancelled() => {
+            if desktop.action_dispatched() {
+                Err(action_outcome_unknown("Desktop invocation cancelled after dispatch."))
+            } else {
+                Err(cancelled())
             }
-            let mut desktop = Desktop { peer };
-            let result = operation(&desktop).await;
-            let _ = desktop.peer.close_with_timeout(Duration::from_millis(500)).await;
-            result
-        }) => result.unwrap_or_else(|_| Err(unavailable("Cua Driver did not respond in time."))),
+        }
     };
-    if result.is_ok() {
-        // Closing MCP stdin lets the driver clean up its native session. The
-        // managed child terminates the process tree if it fails to exit.
-        let _ = timeout(Duration::from_millis(500), child.wait()).await;
-    }
+    // Return the receipt as soon as it is available. The cleanup task retains
+    // the display permit and process ownership until shutdown or termination.
+    drop(tokio::spawn(async move {
+        let _permit = permit;
+        let _stderr_guard = stderr_guard;
+        let until = cleanup_deadline(deadline);
+        let _ = timeout_at(until, desktop.peer.close()).await;
+        let _ = timeout_at(until, child.wait()).await;
+    }));
     result
+}
+
+fn cleanup_deadline(deadline: Instant) -> Instant {
+    deadline.min(Instant::now() + CLEANUP_GRACE)
+}
+
+async fn capture_stderr(mut stderr: impl AsyncRead + Unpin, captured: Arc<Mutex<Vec<u8>>>) {
+    let mut buffer = [0; 1024];
+    while let Ok(count @ 1..) = stderr.read(&mut buffer).await {
+        if let Ok(mut captured) = captured.lock() {
+            let count = count.min(STDERR_BYTES.saturating_sub(captured.len()));
+            captured.extend_from_slice(&buffer[..count]);
+        }
+    }
+}
+
+fn add_stderr(error: &mut PluginError, captured: &Mutex<Vec<u8>>) {
+    if let Ok(bytes) = captured.lock()
+        && !bytes.is_empty()
+    {
+        error.diagnostic.data = Some(json!({"driver_stderr": String::from_utf8_lossy(&bytes)}));
+    }
+}
+
+fn deadline_error(action_dispatched: bool) -> PluginError {
+    if action_dispatched {
+        action_outcome_unknown("Cua Driver timed out after dispatch.")
+    } else {
+        PluginError::timeout_with_public_detail(
+            "Cua Driver request deadline expired before action dispatch.",
+            "The desktop request timed out.",
+        )
+    }
+}
+
+fn action_outcome_unknown(diagnostic: impl std::fmt::Display) -> PluginError {
+    PluginError::from_kind_with_public_detail(
+        PluginErrorKind::Disconnected,
+        diagnostic,
+        "Verify the window state before repeating the desktop action.",
+    )
+    .with_remote_effect_unknown()
 }
 
 fn driver_executable() -> Result<PathBuf> {
@@ -183,16 +288,40 @@ fn check_linux_display() -> Result<()> {
 
 pub(super) struct Desktop {
     peer: RunningService<RoleClient, ClientInfo>,
+    action_dispatched: AtomicBool,
 }
 
 impl Desktop {
+    fn action_dispatched(&self) -> bool {
+        self.action_dispatched.load(Ordering::Relaxed)
+    }
+
     async fn call(&self, name: &'static str, args: Value) -> Result<CallToolResult> {
+        self.call_tool(name, args, false).await
+    }
+
+    async fn call_tool(
+        &self,
+        name: &'static str,
+        args: Value,
+        action: bool,
+    ) -> Result<CallToolResult> {
         let arguments: JsonObject = serde_json::from_value(args).map_err(PluginError::internal)?;
+        if action {
+            self.action_dispatched.store(true, Ordering::Relaxed);
+        }
         let response = self
             .peer
             .call_tool(CallToolRequestParams::new(name).with_arguments(arguments))
             .await
-            .map_err(|error| unavailable(format!("Cua Driver {name} failed ({error}).")))?;
+            .map_err(|error| {
+                let diagnostic = format!("Cua Driver {name} failed ({error}).");
+                if action {
+                    action_outcome_unknown(diagnostic)
+                } else {
+                    unavailable(diagnostic)
+                }
+            })?;
         if response.is_error == Some(true) {
             return Err(driver_refusal(name, &response));
         }
@@ -245,6 +374,44 @@ impl Desktop {
         window_image(window, response)
     }
 
+    async fn pointer_frame(&self, window: &Window, action: &str) -> Result<PointerFrame> {
+        // Legacy drivers only establish their pointer frame by capturing pixels.
+        // Use a geometry-only state request when the driver advertises it.
+        let tools = self.peer.list_tools(None).await.ok();
+        let supports = |name: &str, property: &str, kind: &str| {
+            tools.as_ref().is_some_and(|page| {
+                page.tools.iter().any(|tool| {
+                    tool.name == name
+                        && tool
+                            .input_schema
+                            .get("properties")
+                            .and_then(|properties| properties.get(property))
+                            .and_then(|schema| schema.get("type"))
+                            .and_then(Value::as_str)
+                            == Some(kind)
+                })
+            })
+        };
+        if !supports("get_window_state", "geometry_only", "boolean") {
+            let mut frame = self.capture(window).await?.frame;
+            if !supports(action, "capture_id", "string") {
+                frame.capture_id = None;
+            }
+            return Ok(frame);
+        }
+        let response = self
+            .call(
+                "get_window_state",
+                json!({
+                    "pid":window.pid, "window_id":window.id, "geometry_only":true,
+                    "include_accessibility_tree":false, "include_screenshot":false,
+                    "max_image_dimension":MAX_IMAGE_EDGE,
+                }),
+            )
+            .await?;
+        geometry_frame(window, &response)
+    }
+
     pub(super) async fn screenshot(
         &self,
         settings: &DesktopSettings,
@@ -253,7 +420,7 @@ impl Desktop {
         let window = self.live_window(settings, target).await?;
         let image = self.capture(&window).await?;
         let payload = json!({
-            "image_width":image.width, "image_height":image.height,
+            "image_width":image.frame.width, "image_height":image.frame.height,
             "window_width":window.width, "window_height":window.height,
         });
         Ok(ToolInvokeOutput::from_parts(
@@ -273,19 +440,12 @@ impl Desktop {
         action: Action,
     ) -> Result<ToolInvokeOutput> {
         let window = self.live_window(settings, target).await?;
-        let image = match &action {
-            Action::Click { x, y, .. } | Action::Scroll { x, y, .. } => {
-                if *x >= window.width || *y >= window.height {
-                    return Err(PluginError::invalid_params(
-                        "Coordinates are outside the selected window.",
-                    ));
-                }
-                Some(self.capture(&window).await?)
-            }
-            _ => None,
-        };
-        let (name, args) = action_request(&window, image.as_ref(), action)?;
-        let response = self.call(name, args).await?;
+        let (name, mut args, point) = action_request(&window, action)?;
+        if let Some((x, y)) = point {
+            let frame = self.pointer_frame(&window, name).await?;
+            apply_point(&window, &frame, &mut args, x, y);
+        }
+        let response = self.call_tool(name, args, true).await?;
         let effect = response
             .structured_content
             .as_ref()
@@ -382,10 +542,15 @@ fn structured<T: serde::de::DeserializeOwned>(response: CallToolResult) -> Resul
     })
 }
 
-struct WindowImage {
-    content: ImageContent,
+struct PointerFrame {
     width: u32,
     height: u32,
+    capture_id: Option<String>,
+}
+
+struct WindowImage {
+    content: ImageContent,
+    frame: PointerFrame,
     bytes: usize,
     extension: &'static str,
 }
@@ -402,40 +567,53 @@ impl WindowImage {
             title: Some("Desktop screenshot".into()),
             size_bytes: Some(self.bytes as u64),
             sha256: None,
-            width: Some(self.width),
-            height: Some(self.height),
+            width: Some(self.frame.width),
+            height: Some(self.frame.height),
             duration_ms: None,
             page_count: None,
         }
     }
 }
 
-fn window_image(window: &Window, response: CallToolResult) -> Result<WindowImage> {
+fn verified_window_state<'a>(window: &Window, response: &'a CallToolResult) -> Result<&'a Value> {
     let state = response
         .structured_content
         .as_ref()
         .ok_or_else(|| unavailable("Cua Driver returned no window state."))?;
     if state["window_id"].as_u64() != Some(window.id)
         || state["pid"].as_u64() != Some(u64::from(window.pid))
-        || state["coordinate_frame"].as_str() == Some("desktop")
-        || state["screenshot_frame_valid"].as_bool() == Some(false)
+        || state["coordinate_frame"].as_str() != Some("window")
     {
+        return Err(unavailable(
+            "Cua Driver did not verify the selected window coordinate frame.",
+        ));
+    }
+    let bounds = state
+        .get("window_bounds")
+        .filter(|bounds| bounds.is_object())
+        .ok_or_else(|| unavailable("Cua Driver returned no verified window bounds."))?;
+    let bounds: Bounds = serde_json::from_value(bounds.clone())
+        .map_err(|_| unavailable("Cua Driver returned invalid window bounds."))?;
+    match bounds.dimensions() {
+        Some(dimensions) if dimensions == (window.width, window.height) => Ok(state),
+        Some(_) => Err(PluginError::invalid_params(
+            "The selected window was resized during capture. Take a new screenshot.",
+        )),
+        None => Err(unavailable("Cua Driver returned invalid window bounds.")),
+    }
+}
+
+fn window_image(window: &Window, response: CallToolResult) -> Result<WindowImage> {
+    let state = verified_window_state(window, &response)?;
+    if state["screenshot_frame_valid"].as_bool() != Some(true) {
         return Err(unavailable(
             "Cua Driver did not verify the selected window in the screenshot.",
         ));
     }
-    if let Some(bounds) = state
-        .get("window_bounds")
-        .filter(|bounds| bounds.is_object())
-    {
-        let bounds: Bounds = serde_json::from_value(bounds.clone())
-            .map_err(|_| unavailable("Cua Driver returned invalid window bounds."))?;
-        if bounds.dimensions() != Some((window.width, window.height)) {
-            return Err(PluginError::invalid_params(
-                "The selected window was resized during capture. Take a new screenshot.",
-            ));
-        }
-    }
+    let capture_id = state["capture_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
     let mut images = response
         .content
         .into_iter()
@@ -471,31 +649,52 @@ fn window_image(window: &Window, response: CallToolResult) -> Result<WindowImage
     }
     Ok(WindowImage {
         content,
-        width,
-        height,
+        frame: PointerFrame {
+            width,
+            height,
+            capture_id,
+        },
         bytes: bytes.len(),
         extension,
     })
 }
 
-fn action_request(
-    window: &Window,
-    image: Option<&WindowImage>,
-    action: Action,
-) -> Result<(&'static str, Value)> {
-    let mut args = json!({"pid":window.pid, "window_id":window.id, "scope":"window", "delivery_mode":"foreground"});
-    let mut set_point = |x: u16, y: u16| -> Result<()> {
-        let image = image.ok_or_else(|| {
-            unavailable("The selected window has no current screenshot coordinates.")
-        })?;
-        args["x"] = json!(u32::from(x) * image.width / u32::from(window.width));
-        args["y"] = json!(u32::from(y) * image.height / u32::from(window.height));
-        args["coordinate_frame"] = json!("window");
-        Ok(())
+fn geometry_frame(window: &Window, response: &CallToolResult) -> Result<PointerFrame> {
+    let state = verified_window_state(window, response)?;
+    let dimension = |field: &str| {
+        state[field]
+            .as_u64()
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|value| (1..=u32::from(u16::MAX)).contains(value))
+            .ok_or_else(|| unavailable("Cua Driver returned invalid pointer frame dimensions."))
     };
+    if state["screenshot_frame_valid"].as_bool() != Some(true) {
+        return Err(unavailable("Cua Driver did not verify the pointer frame."));
+    }
+    Ok(PointerFrame {
+        width: dimension("screenshot_width")?,
+        height: dimension("screenshot_height")?,
+        capture_id: None,
+    })
+}
+
+fn apply_point(window: &Window, frame: &PointerFrame, args: &mut Value, x: u16, y: u16) {
+    args["x"] = json!(u32::from(x) * frame.width / u32::from(window.width));
+    args["y"] = json!(u32::from(y) * frame.height / u32::from(window.height));
+    args["coordinate_frame"] = json!("window");
+    if let Some(capture_id) = &frame.capture_id {
+        args["capture_id"] = json!(capture_id);
+    }
+}
+
+type ActionRequest = (&'static str, Value, Option<(u16, u16)>);
+
+fn action_request(window: &Window, action: Action) -> Result<ActionRequest> {
+    let mut args = json!({"pid":window.pid, "window_id":window.id, "scope":"window", "delivery_mode":"foreground"});
+    let mut point = None;
     let name = match action {
         Action::Click { x, y, button } => {
-            set_point(x, y)?;
+            point = Some((x, y));
             args["button"] = json!(button);
             "click"
         }
@@ -510,7 +709,7 @@ fn action_request(
                     "Scroll steps must be between 1 and 10.",
                 ));
             }
-            set_point(x, y)?;
+            point = Some((x, y));
             args["direction"] = json!(direction);
             args["amount"] = json!(steps);
             args["by"] = json!("line");
@@ -540,7 +739,12 @@ fn action_request(
             "press_key"
         }
     };
-    Ok((name, args))
+    if point.is_some_and(|(x, y)| x >= window.width || y >= window.height) {
+        return Err(PluginError::invalid_params(
+            "Coordinates are outside the selected window.",
+        ));
+    }
+    Ok((name, args, point))
 }
 
 fn modifier(modifier: Modifier) -> &'static str {

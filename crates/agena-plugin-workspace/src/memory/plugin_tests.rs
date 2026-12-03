@@ -30,18 +30,8 @@ fn recalled(name: &str, body: String, reason: &'static str, query: &str) -> Reca
         body,
         format!("/isolated/{name}.md"),
     );
-    let excerpt = document.excerpt(query, 800);
     RecalledMemory {
-        hit: MemorySearchHit {
-            document,
-            score: 1.0,
-            excerpt,
-            matched_terms: if query.is_empty() {
-                Vec::new()
-            } else {
-                vec![query.to_string()]
-            },
-        },
+        hit: document.evidence(query, 1.0, 800),
         metadata: MemoryMetadata {
             kind: if reason == "core_preference" {
                 MemoryKind::Preference
@@ -589,7 +579,11 @@ fn memory_worker_recovery_keeps_denied_target_unchanged() {
     })
     .unwrap();
     request["_agena_permission_snapshot"] = memory_worker_snapshot(&root, "readonly");
-    assert!(execute_worker("memory.store", request).is_err());
+    let error = execute_worker("memory.store", request).unwrap_err();
+    assert_eq!(
+        error.kind,
+        agena_plugin_host::sdk::PluginErrorKind::PolicyDenied
+    );
     assert_eq!(
         std::fs::read_to_string(&target).unwrap(),
         "interrupted publication"
@@ -606,6 +600,89 @@ fn memory_worker_rejects_missing_permission_snapshot() {
     })
     .unwrap();
     let error = execute_worker("memory.store", input).unwrap_err();
+    assert_eq!(
+        error.kind,
+        agena_plugin_host::sdk::PluginErrorKind::PolicyDenied
+    );
     assert!(error.to_string().contains("host permission snapshot"));
     assert!(!directory.path().join("memory").exists());
+}
+
+#[test]
+fn empty_query_returns_only_core_memories_without_an_index() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = MemoryStore::at(directory.path().join("memory"));
+    for (name, kind) in [
+        ("preference", MemoryKind::Preference),
+        ("fact", MemoryKind::Fact),
+    ] {
+        call_memory_worker(
+            store.dir(),
+            MemoryWorkerOperation::Write {
+                name: name.into(),
+                content: format!("{name} body"),
+                description: String::new(),
+                kind,
+                expected: None,
+                options: MemoryWriteOptions::default(),
+                session_id: Some(7),
+                instance_id: Some("worker-instance".into()),
+            },
+        )
+        .unwrap();
+    }
+    let value = execute_memory_request(
+        MemoryWorkerRequest {
+            directory: store.dir().into(),
+            operation: MemoryWorkerOperation::Search {
+                query: " \n".into(),
+                limit: 3,
+                interactive: false,
+                include_history: false,
+                session_id: Some(7),
+                context: MemoryContext::default(),
+            },
+        },
+        &|_| true,
+        &|_| false,
+        None,
+    )
+    .unwrap();
+    assert_eq!(value["indexed_records"], 0);
+    assert_eq!(value["items"].as_array().unwrap().len(), 1);
+    assert_eq!(value["items"][0]["reason"], "core_preference");
+    assert_eq!(value["items"][0]["hit"]["document"]["id"], "preference");
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn search_worker_transfers_only_bounded_anchored_evidence() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = MemoryStore::at(directory.path().join("memory"));
+    let body = format!(
+        "{}\nThe exact late needle appears here.\n{}",
+        "private_body_outside_excerpt ".repeat(1000),
+        "unrelated suffix ".repeat(1000)
+    );
+    worker_memory_write(store.dir(), "evidence", &body);
+    let result = call_memory_worker(
+        store.dir(),
+        MemoryWorkerOperation::Search {
+            query: "needle".into(),
+            limit: 1,
+            interactive: false,
+            include_history: false,
+            session_id: Some(7),
+            context: MemoryContext::default(),
+        },
+    )
+    .unwrap();
+    let hit = &result["items"][0]["hit"];
+    assert!(hit["document"].get("body").is_none());
+    let excerpt = hit["excerpt"]["text"].as_str().unwrap();
+    assert!(excerpt.len() <= 4 * 800);
+    assert!(!result.to_string().contains("private_body_outside_excerpt"));
+    let start = hit["anchor"]["start"].as_u64().unwrap() as usize;
+    let end = hit["anchor"]["end"].as_u64().unwrap() as usize;
+    assert_eq!(&excerpt[start..end], "needle");
 }

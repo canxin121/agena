@@ -81,6 +81,18 @@ pub fn parse_document_frontmatter(
 /// Parse complete YAML frontmatter, including folded and literal block strings.
 /// Unknown extension keys remain in the original document and are not rejected.
 pub fn parse_document(document: &str, expected_name: Option<&str>) -> Result<ParsedSkill> {
+    let (metadata, body, diagnostics) = parse_parts(document, expected_name)?;
+    Ok(ParsedSkill {
+        metadata,
+        body: body.to_owned(),
+        diagnostics,
+    })
+}
+
+pub(crate) fn parse_parts<'a>(
+    document: &'a str,
+    expected_name: Option<&str>,
+) -> Result<(SkillMetadata, &'a str, Vec<String>)> {
     if document.len() > MAX_DOCUMENT_BYTES {
         return Err(SkillError::too_large(
             "SKILL.md exceeds the 1 MiB document limit",
@@ -120,11 +132,7 @@ pub fn parse_document(document: &str, expected_name: Option<&str>) -> Result<Par
     {
         diagnostics.push("compatibility must contain 1–500 characters when provided".into());
     }
-    Ok(ParsedSkill {
-        metadata,
-        body: body.trim_start_matches(['\r', '\n']).to_owned(),
-        diagnostics,
-    })
+    Ok((metadata, body.trim_start_matches(['\r', '\n']), diagnostics))
 }
 
 pub fn validate_name(name: &str) -> Result<()> {
@@ -145,22 +153,22 @@ pub fn validate_name(name: &str) -> Result<()> {
 }
 
 pub fn validate_document(document: &str, expected_name: Option<&str>) -> SkillValidation {
-    match parse_document(document, expected_name) {
-        Ok(parsed) => {
+    match parse_parts(document, expected_name) {
+        Ok((metadata, body, diagnostics)) => {
             let mut warnings = Vec::new();
-            if parsed.body.lines().count() > 500 {
+            if body.lines().take(501).count() > 500 {
                 warnings.push(
                     "Keep SKILL.md focused; move detailed material into references/ when practical"
                         .into(),
                 );
             }
-            if parsed.body.trim().is_empty() {
+            if body.trim().is_empty() {
                 warnings.push("The skill has no instruction body".into());
             }
             SkillValidation {
-                valid: parsed.diagnostics.is_empty(),
-                metadata: Some(parsed.metadata),
-                errors: parsed.diagnostics,
+                valid: diagnostics.is_empty(),
+                metadata: Some(metadata),
+                errors: diagnostics,
                 warnings,
             }
         }

@@ -69,7 +69,7 @@ pub struct SkillInstallRequest {
     pub selected: Vec<String>,
     #[serde(default)]
     pub replace: bool,
-    #[serde(default)]
+    #[serde(default, alias = "source_revision")]
     pub expected_source_revision: Option<String>,
 }
 

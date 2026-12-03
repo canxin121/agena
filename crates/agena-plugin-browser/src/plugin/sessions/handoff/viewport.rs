@@ -1,5 +1,6 @@
-use std::{io::Cursor, time::Duration};
+use std::{io::Cursor, sync::Arc, time::Duration};
 
+use crate::driver::{CAPTURE_SLOTS, Document, capture_dimensions};
 use agena_plugin_host::{
     PluginError,
     sdk::{PluginErrorKind, Result as SdkResult},
@@ -8,11 +9,13 @@ use agena_plugin_sdk::browser::{BrowserControlResult, BrowserInput, PointerActio
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use image::{ImageFormat, ImageReader, Limits, codecs::jpeg::JpegEncoder};
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
+use tokio::{
+    sync::{Mutex, Semaphore},
+    time::Instant,
+};
 
 use super::super::BrowserPage;
 
-static CAPTURES: Semaphore = Semaphore::const_new(6);
 // Reserve capture capacity for the open viewer, even during background JPEG processing.
 static THUMBNAILS: Semaphore = Semaphore::const_new(2);
 
@@ -21,18 +24,21 @@ async fn dimensions(page: &BrowserPage) -> SdkResult<(u32, u32)> {
         .driver
         .viewport_command("Page.getLayoutMetrics", json!({}))
         .await?;
-    let viewport = &metrics["cssVisualViewport"];
-    let pixels = |key| {
-        viewport[key]
-            .as_f64()
-            .filter(|value| (1.0..=8192.0).contains(value))
-            .map(|value| value.round() as u32)
-            .ok_or_else(|| PluginError::internal("Chrome returned an invalid viewport"))
-    };
-    Ok((pixels("clientWidth")?, pixels("clientHeight")?))
+    capture_dimensions(&metrics, false)
 }
 
-pub(super) async fn frame(page: &BrowserPage, thumbnail: bool) -> SdkResult<BrowserControlResult> {
+pub(in crate::plugin::sessions) struct RecentFrame {
+    at: Instant,
+    page: String,
+    document: Document,
+    jpeg: Arc<str>,
+}
+
+pub(super) async fn frame(
+    page: &BrowserPage,
+    thumbnail: bool,
+    recent: &Mutex<Option<RecentFrame>>,
+) -> SdkResult<BrowserControlResult> {
     let busy = || {
         PluginError::from_kind(
             PluginErrorKind::HostUnavailable,
@@ -53,18 +59,49 @@ pub(super) async fn frame(page: &BrowserPage, thumbnail: bool) -> SdkResult<Brow
         .then(|| THUMBNAILS.try_acquire())
         .transpose()
         .map_err(|_| busy())?;
-    let capture = CAPTURES.try_acquire().map_err(|_| busy())?;
-    let screenshot = page.driver.viewport_command(
-        "Page.captureScreenshot",
-        json!({"format":"jpeg", "quality":65, "captureBeyondViewport":false}),
-    );
+    let capture = CAPTURE_SLOTS.try_acquire().map_err(|_| busy())?;
+    let document = page.driver.document(None).await?;
     if thumbnail {
-        // A CDP clip with a fractional scale temporarily changes Chrome's capture
-        // viewport. Downsample the pixels instead, so a thumbnail never changes
-        // what a simultaneous full capture or the operator sees.
-        let frame = screenshot.await?;
-        drop(viewport);
-        let jpeg = jpeg_data(&frame)?.to_owned();
+        let cached = recent
+            .lock()
+            .await
+            .as_ref()
+            .filter(|frame| {
+                frame.at.elapsed() < Duration::from_millis(600)
+                    && frame.page == page.id
+                    && frame.document == document
+            })
+            .map(|frame| frame.jpeg.clone());
+        if let Some(jpeg) = cached {
+            drop(viewport);
+            return tokio::task::spawn_blocking(move || {
+                let _slots = (capture, thumbnail_slot);
+                thumbnail_frame(&jpeg)
+            })
+            .await
+            .map_err(|error| PluginError::internal_error(&error))?;
+        }
+    }
+    let (width, height) = dimensions(page).await?;
+    let frame = page
+        .driver
+        .viewport_command(
+            "Page.captureScreenshot",
+            json!({"format":"jpeg", "quality":65, "captureBeyondViewport":false}),
+        )
+        .await?;
+    if page.driver.document(None).await? != document {
+        return Err(super::document_changed());
+    }
+    drop(viewport);
+    let jpeg: Arc<str> = jpeg_data(&frame)?.into();
+    *recent.lock().await = Some(RecentFrame {
+        at: Instant::now(),
+        page: page.id.clone(),
+        document: document.clone(),
+        jpeg: jpeg.clone(),
+    });
+    if thumbnail {
         return tokio::task::spawn_blocking(move || {
             let _slots = (capture, thumbnail_slot);
             thumbnail_frame(&jpeg)
@@ -72,22 +109,13 @@ pub(super) async fn frame(page: &BrowserPage, thumbnail: bool) -> SdkResult<Brow
         .await
         .map_err(|error| PluginError::internal_error(&error))?;
     }
-    let (frame, location, (width, height)) = tokio::try_join!(
-        screenshot,
-        page.driver.viewport_command("Page.getFrameTree", json!({})),
-        dimensions(page),
-    )?;
-    drop(viewport);
-    let jpeg = jpeg_data(&frame)?;
-    let origin = location
-        .pointer("/frameTree/frame/url")
-        .and_then(Value::as_str)
-        .and_then(|raw| url::Url::parse(raw).ok())
+    let origin = url::Url::parse(&document.url)
+        .ok()
         .filter(|url| matches!(url.scheme(), "http" | "https"))
         .map(|url| url.origin().ascii_serialization())
         .unwrap_or_default();
     Ok(BrowserControlResult::Frame {
-        jpeg: jpeg.to_owned(),
+        jpeg: jpeg.to_string(),
         origin,
         width,
         height,
@@ -133,7 +161,11 @@ fn jpeg_data(frame: &Value) -> SdkResult<&str> {
         .ok_or_else(|| PluginError::internal("Chrome returned an unavailable preview frame"))
 }
 
-pub(super) async fn input(page: &BrowserPage, events: Vec<BrowserInput>) -> SdkResult<()> {
+pub(super) async fn input(
+    page: &BrowserPage,
+    events: Vec<BrowserInput>,
+    expires: Instant,
+) -> SdkResult<()> {
     if events.is_empty() || events.len() > 32 {
         return Err(invalid_input());
     }
@@ -152,6 +184,10 @@ pub(super) async fn input(page: &BrowserPage, events: Vec<BrowserInput>) -> SdkR
         .map(|event| input_command(event, width, height))
         .collect::<SdkResult<Vec<_>>>()?;
     for (method, params) in commands {
+        page.verify_preview_lease().await?;
+        if Instant::now() >= expires {
+            return Err(super::control_denied());
+        }
         // CDP errors can contain parts of the submitted command.
         page.driver
             .command_with_timeout(method, params, Duration::from_secs(3))
@@ -290,16 +326,18 @@ const CHECK_CREDENTIALS: &str = r#"(() => {
     return false;
 })()"#;
 
-pub(super) async fn check_for_credentials(page: &BrowserPage) -> SdkResult<()> {
-    let frames = page.driver.child_frame_ids().await?;
-    for frame in std::iter::once(None).chain(frames.iter().map(|id| Some(id.as_str()))) {
+pub(super) async fn check_for_credentials(
+    page: &BrowserPage,
+    documents: &[Document],
+) -> SdkResult<()> {
+    for document in documents {
         let result = page
             .driver
-            .evaluate_script(CHECK_CREDENTIALS, frame, Duration::from_secs(2))
+            .evaluate_in_frame_world(document, CHECK_CREDENTIALS)
             .await
             .map_err(|_| {
                 PluginError::invalid_params(
-                    "Finish or leave the sign-in page before returning control",
+                    "Chrome could not check a frame. Finish signing in or discard the pages.",
                 )
             })?;
         match result.pointer("/result/value").and_then(Value::as_bool) {

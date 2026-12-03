@@ -60,9 +60,7 @@ impl TeamPlugin {
 
     async fn run_op(&self, op: AgentTeamOperation) -> Result<ToolInvokeOutput> {
         let value = self.host()?.team_operation(op).await?;
-        let mut output = ToolInvokeOutput::text(serde_json::to_string(&value)?);
-        output.payload = Some(value);
-        Ok(output)
+        Ok(crate::reply::value_reply(value))
     }
 
     #[hook(

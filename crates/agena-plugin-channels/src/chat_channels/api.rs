@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeMap,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -27,6 +28,10 @@ const DISCORD: &str = "https://discord.com/api/v10";
 const GRAPH: &str = "https://graph.facebook.com/v23.0";
 const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
 const CREDENTIAL_TTL: Duration = Duration::from_secs(300);
+const CREDENTIAL_ERROR_TTL: Duration = Duration::from_secs(5);
+const DISCORD_ROOM_PROOF_MS: i64 = 300_000;
+const DISCORD_ACCESS_BACKOFF: u32 = 60;
+const DISCORD_POLL_BACKOFF: u32 = 5;
 const API_BODY_LIMIT: usize = 2 * 1024 * 1024;
 const NO_MENTIONS: Value = Value::Array(Vec::new());
 const MAX_REPLY_UNITS: usize = 1800;
@@ -34,15 +39,32 @@ const MAX_REPLY_CHUNKS: usize = 25;
 
 pub(super) struct PlatformApi {
     client: reqwest::Client,
-    credentials: tokio::sync::Mutex<BTreeMap<String, CachedCredential>>,
+    accounts: Mutex<BTreeMap<String, Arc<AccountState>>>,
     #[cfg(test)]
     api_override: Option<String>,
+}
+
+#[derive(Default)]
+struct AccountState {
+    credential: tokio::sync::Mutex<Option<CachedCredential>>,
+    discord_rooms: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<DiscordRoomHealth>>>>,
+}
+
+impl AccountState {
+    fn discord_room(&self, id: &str) -> Arc<tokio::sync::Mutex<DiscordRoomHealth>> {
+        self.discord_rooms
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .entry(id.into())
+            .or_default()
+            .clone()
+    }
 }
 
 struct CachedCredential {
     fingerprint: [u8; 32],
     expires: Instant,
-    credential: String,
+    result: Result<String>,
 }
 
 impl PlatformApi {
@@ -55,7 +77,7 @@ impl PlatformApi {
             .map_err(|_| PluginError::internal("could not initialize chat adapter HTTP client"))?;
         Ok(Self {
             client,
-            credentials: Default::default(),
+            accounts: Default::default(),
             #[cfg(test)]
             api_override: None,
         })
@@ -74,18 +96,54 @@ impl PlatformApi {
     }
 
     pub(super) async fn authenticate(&self, account: &Connection) -> Result<String> {
+        let state = self.account_state(account);
+        self.authenticate_account(account, &state).await
+    }
+
+    fn account_state(&self, account: &Connection) -> Arc<AccountState> {
+        self.accounts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .entry(account.name().into())
+            .or_default()
+            .clone()
+    }
+
+    async fn authenticate_account(
+        &self,
+        account: &Connection,
+        state: &AccountState,
+    ) -> Result<String> {
+        let mut cached = state.credential.lock().await;
         let credential = secret(account.token_env())?;
         let fingerprint: [u8; 32] = Sha256::digest(credential.as_bytes()).into();
-        let cached = self.credentials.lock().await;
-        if let Some(previous) = cached.get(account.name())
+        if let Some(previous) = cached.as_ref()
             && previous.fingerprint == fingerprint
             && previous.expires > Instant::now()
         {
-            return Ok(previous.credential.clone());
+            return previous.result.clone();
         }
-        drop(cached);
+        // A miss is shared by callers of this account. Briefly share failed
+        // probes too, so waiters do not each retry the same failed request.
+        let (result, ttl) = match self.verify_credential(account, credential).await {
+            Ok((credential, ttl)) => (Ok(credential), ttl),
+            Err(error) => (Err(error), CREDENTIAL_ERROR_TTL),
+        };
+        *cached = Some(CachedCredential {
+            fingerprint,
+            expires: Instant::now() + ttl,
+            result: result.clone(),
+        });
+        result
+    }
+
+    async fn verify_credential(
+        &self,
+        account: &Connection,
+        credential: String,
+    ) -> Result<(String, Duration)> {
         let (tenant, expected) = account.identity_parts();
-        let (credential, ttl) = match account {
+        match account {
             Connection::Slack(_) => {
                 let result = request_json(
                     self.request(Method::POST, SLACK, "/api/auth.test")
@@ -100,9 +158,9 @@ impl PlatformApi {
                 {
                     return Err(identity_mismatch("Slack"));
                 }
-                (credential, CREDENTIAL_TTL)
+                Ok((credential, CREDENTIAL_TTL))
             }
-            Connection::Feishu(config) => self.authenticate_feishu(config, &credential).await?,
+            Connection::Feishu(config) => self.authenticate_feishu(config, &credential).await,
             Connection::Discord(_) => {
                 let result = request_json(
                     self.request(Method::GET, DISCORD, "/users/@me")
@@ -114,7 +172,7 @@ impl PlatformApi {
                 if field(&result, "id") != expected || result["bot"].as_bool() != Some(true) {
                     return Err(identity_mismatch("Discord"));
                 }
-                (credential, CREDENTIAL_TTL)
+                Ok((credential, CREDENTIAL_TTL))
             }
             Connection::WhatsApp(_) => {
                 let result = request_json(
@@ -128,18 +186,9 @@ impl PlatformApi {
                 if field(&result, "id") != expected {
                     return Err(identity_mismatch("WhatsApp"));
                 }
-                (credential, CREDENTIAL_TTL)
+                Ok((credential, CREDENTIAL_TTL))
             }
-        };
-        self.credentials.lock().await.insert(
-            account.name().into(),
-            CachedCredential {
-                fingerprint,
-                expires: Instant::now() + ttl,
-                credential: credential.clone(),
-            },
-        );
-        Ok(credential)
+        }
     }
 
     async fn authenticate_feishu(
@@ -348,83 +397,146 @@ impl PlatformApi {
                 retry_after_seconds: None,
             });
         }
-        let position = cursor.position % rooms.len();
-        let room = rooms[position];
-        let token = self.authenticate(account).await?;
-        let channel_path = format!("/channels/{}", room.id);
+        let state = self.account_state(account);
+        let token = self.authenticate_account(account, &state).await?;
+        let fingerprint: [u8; 32] = Sha256::digest(token.as_bytes()).into();
         let auth = format!("Bot {token}");
-        let channel = request_json(
-            self.request(Method::GET, DISCORD, &channel_path)
-                .header(reqwest::header::AUTHORIZATION, &auth),
-            ChatPlatform::Discord,
-        )
-        .await;
-        let channel = match channel {
-            Err(error) if error.disposition == SendDisposition::Retryable => {
-                return discord_backoff(request, error);
+        let original_position = cursor.position;
+        let start = cursor.position % rooms.len();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let mut backoffs = Vec::new();
+        for step in 0..rooms.len() {
+            let position = (start + step) % rooms.len();
+            let room = rooms[position];
+            let health = state.discord_room(&room.id);
+            let Ok(mut health) = health.try_lock() else {
+                // Another binding is already reading this room.
+                backoffs.push(DISCORD_POLL_BACKOFF);
+                continue;
+            };
+            health.bind(fingerprint, room.kind);
+            if health.retry_at_ms > request.now_ms {
+                let ms = health.retry_at_ms.saturating_sub(request.now_ms);
+                backoffs.push((ms.saturating_add(999) / 1000).clamp(1, 3600) as u32);
+                continue;
             }
-            result => result.map_err(|_| {
-                PluginError::internal("Discord could not inspect the configured channel")
-            })?,
-        };
-        if field(&channel, "id") != room.id || discord_kind(&channel) != Some(room.kind) {
-            return Err(PluginError::invalid_params(
-                "Discord channel kind does not match its configuration",
-            ));
+            if tokio::time::Instant::now() >= deadline {
+                // Keep the healthy room next in the rotation.
+                cursor.position = position;
+                backoffs.clear();
+                break;
+            }
+            let after = cursor
+                .after
+                .get(&room.id)
+                .copied()
+                .unwrap_or(0)
+                .max(discord_start(request.not_before_ms));
+            let result = tokio::time::timeout_at(
+                deadline,
+                self.discord_messages(room, &auth, after, request, &mut health),
+            )
+            .await
+            .unwrap_or_else(|_| Err(DiscordRoomFailure::Api(ApiFailure::uncertain())));
+            cursor.position = (position + 1) % rooms.len();
+            let messages = match result {
+                Ok(messages) => {
+                    health.retry_at_ms = 0;
+                    messages
+                }
+                Err(failure) => {
+                    let seconds = health.record_failure(&failure, request.now_ms);
+                    if failure.rate_limited() {
+                        // Discord can rate limit the whole account. Keep the
+                        // checkpoints unchanged and respect its retry interval.
+                        return Ok(AdapterBatch {
+                            events: Vec::new(),
+                            cursor: request.cursor.clone(),
+                            retry_after_seconds: Some(seconds),
+                        });
+                    }
+                    backoffs.push(seconds);
+                    continue;
+                }
+            };
+            drop(health);
+            let mut messages: Vec<_> = messages
+                .into_iter()
+                .filter(|message| field(message, "channel_id") == room.id)
+                .filter_map(|message| Some((field(&message, "id").parse::<u64>().ok()?, message)))
+                .filter(|(id, _)| *id > after)
+                .collect();
+            messages.sort_unstable_by_key(|(id, _)| *id);
+            let identity = account.identity();
+            let mut latest = after;
+            let mut events = Vec::new();
+            for (id, message) in messages.into_iter().take(32) {
+                latest = id;
+                if let Some(event) =
+                    discord_event(config, room, &identity, id, &message, request.now_ms)
+                    && event.occurred_at_ms >= request.not_before_ms
+                {
+                    events.push(event);
+                }
+            }
+            cursor
+                .after
+                .retain(|id, _| config.rooms.iter().any(|room| room.id == *id));
+            cursor.after.insert(room.id.clone(), latest);
+            return Ok(AdapterBatch {
+                events,
+                cursor: super::encode(cursor)?,
+                retry_after_seconds: None,
+            });
         }
-        let after = cursor
-            .after
-            .get(&room.id)
-            .copied()
-            .unwrap_or(0)
-            .max(discord_start(request.not_before_ms));
-        let limit = request.limit.clamp(1, 32).to_string();
-        let result = request_json(
-            self.request(Method::GET, DISCORD, &format!("{channel_path}/messages"))
-                .header(reqwest::header::AUTHORIZATION, &auth)
-                .query(&[("limit", limit), ("after", after.to_string())]),
-            ChatPlatform::Discord,
-        )
-        .await;
-        let result = match result {
-            Err(error) if error.disposition == SendDisposition::Retryable => {
-                return discord_backoff(request, error);
-            }
-            result => result.map_err(|_| {
-                PluginError::internal("Discord could not read configured channel messages")
-            })?,
-        };
-        let list = result
-            .as_array()
-            .ok_or_else(|| PluginError::internal("Discord returned an invalid message list"))?;
-        let mut messages: Vec<_> = list
-            .iter()
-            .filter(|message| field(message, "channel_id") == room.id)
-            .filter_map(|message| Some((field(message, "id").parse::<u64>().ok()?, message)))
-            .filter(|(id, _)| *id > after)
-            .collect();
-        messages.sort_unstable_by_key(|(id, _)| *id);
-        let identity = account.identity();
-        let mut latest = after;
-        let mut events = Vec::new();
-        for (id, message) in messages.into_iter().take(32) {
-            latest = id;
-            if let Some(event) = discord_event(config, room, &identity, id, message, request.now_ms)
-                && event.occurred_at_ms >= request.not_before_ms
-            {
-                events.push(event);
-            }
-        }
-        cursor
-            .after
-            .retain(|id, _| config.rooms.iter().any(|room| room.id == *id));
-        cursor.after.insert(room.id.clone(), latest);
-        cursor.position = (position + 1) % rooms.len();
         Ok(AdapterBatch {
-            events,
-            cursor: super::encode(cursor)?,
-            retry_after_seconds: None,
+            events: Vec::new(),
+            cursor: if cursor.position == original_position {
+                request.cursor.clone()
+            } else {
+                super::encode(cursor)?
+            },
+            retry_after_seconds: backoffs.into_iter().min(),
         })
+    }
+
+    async fn discord_messages(
+        &self,
+        room: &DiscordRoom,
+        auth: &str,
+        after: u64,
+        request: &AdapterPollRequest,
+        health: &mut DiscordRoomHealth,
+    ) -> std::result::Result<Vec<Value>, DiscordRoomFailure> {
+        let path = format!("/channels/{}", room.id);
+        if health.proof_until_ms <= request.now_ms {
+            let channel = request_json(
+                self.request(Method::GET, DISCORD, &path)
+                    .header(reqwest::header::AUTHORIZATION, auth),
+                ChatPlatform::Discord,
+            )
+            .await
+            .map_err(DiscordRoomFailure::Api)?;
+            if field(&channel, "id") != room.id || discord_kind(&channel) != Some(room.kind) {
+                return Err(DiscordRoomFailure::IdentityOrKind);
+            }
+            health.proof_until_ms = request.now_ms.saturating_add(DISCORD_ROOM_PROOF_MS);
+        }
+        let messages = request_json(
+            self.request(Method::GET, DISCORD, &format!("{path}/messages"))
+                .header(reqwest::header::AUTHORIZATION, auth)
+                .query(&[
+                    ("limit", request.limit.clamp(1, 32).to_string()),
+                    ("after", after.to_string()),
+                ]),
+            ChatPlatform::Discord,
+        )
+        .await
+        .map_err(DiscordRoomFailure::Api)?;
+        match messages {
+            Value::Array(messages) => Ok(messages),
+            _ => Err(DiscordRoomFailure::Api(ApiFailure::uncertain())),
+        }
     }
 }
 
@@ -445,6 +557,57 @@ fn identity_mismatch(platform: &str) -> PluginError {
 struct DiscordCursor {
     position: usize,
     after: BTreeMap<String, u64>,
+}
+
+#[derive(Default)]
+struct DiscordRoomHealth {
+    scope: Option<([u8; 32], ConversationKind)>,
+    proof_until_ms: i64,
+    retry_at_ms: i64,
+}
+
+impl DiscordRoomHealth {
+    fn bind(&mut self, fingerprint: [u8; 32], kind: ConversationKind) {
+        let scope = Some((fingerprint, kind));
+        if self.scope != scope {
+            *self = Self {
+                scope,
+                ..Self::default()
+            };
+        }
+    }
+
+    fn record_failure(&mut self, failure: &DiscordRoomFailure, now: i64) -> u32 {
+        let seconds = match failure {
+            DiscordRoomFailure::IdentityOrKind => {
+                self.proof_until_ms = 0;
+                DISCORD_ACCESS_BACKOFF
+            }
+            DiscordRoomFailure::Api(error)
+                if matches!(
+                    error.status,
+                    Some(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND)
+                ) =>
+            {
+                self.proof_until_ms = 0;
+                DISCORD_ACCESS_BACKOFF
+            }
+            DiscordRoomFailure::Api(error) => error.retry_after.unwrap_or(DISCORD_POLL_BACKOFF),
+        };
+        self.retry_at_ms = now.saturating_add(i64::from(seconds) * 1000);
+        seconds
+    }
+}
+
+enum DiscordRoomFailure {
+    IdentityOrKind,
+    Api(ApiFailure),
+}
+
+impl DiscordRoomFailure {
+    fn rate_limited(&self) -> bool {
+        matches!(self, Self::Api(error) if error.status == Some(StatusCode::TOO_MANY_REQUESTS))
+    }
 }
 
 fn discord_start(not_before: i64) -> u64 {
@@ -505,14 +668,6 @@ fn discord_event(
     )
 }
 
-fn discord_backoff(request: &AdapterPollRequest, failure: ApiFailure) -> Result<AdapterBatch> {
-    Ok(AdapterBatch {
-        events: Vec::new(),
-        cursor: request.cursor.clone(),
-        retry_after_seconds: failure.retry_after.or(Some(5)),
-    })
-}
-
 fn reply_chunks(text: &str) -> Vec<&str> {
     let mut chunks = Vec::new();
     let mut start = 0;
@@ -535,6 +690,7 @@ fn reply_chunks(text: &str) -> Vec<&str> {
 struct ApiFailure {
     disposition: SendDisposition,
     retry_after: Option<u32>,
+    status: Option<StatusCode>,
 }
 
 impl ApiFailure {
@@ -542,6 +698,7 @@ impl ApiFailure {
         Self {
             disposition: SendDisposition::Uncertain,
             retry_after: None,
+            status: None,
         }
     }
 
@@ -549,6 +706,7 @@ impl ApiFailure {
         Self {
             disposition: SendDisposition::Rejected,
             retry_after: None,
+            status: None,
         }
     }
 
@@ -556,6 +714,7 @@ impl ApiFailure {
         Self {
             disposition: SendDisposition::Retryable,
             retry_after: retry_after.map(|value| value.clamp(1, 3600)),
+            status: None,
         }
     }
 }
@@ -574,13 +733,19 @@ async fn request_json(
         .filter(|value| value.is_finite() && *value >= 0.0)
         .map(|value| value.ceil() as u32);
     if status == StatusCode::TOO_MANY_REQUESTS {
-        return Err(ApiFailure::backoff(retry_after));
+        return Err(ApiFailure {
+            status: Some(status),
+            ..ApiFailure::backoff(retry_after)
+        });
     }
     if !(status.is_success() || status.is_client_error()) {
         return Err(ApiFailure::uncertain());
     }
     if status.is_client_error() {
-        return Err(ApiFailure::rejected());
+        return Err(ApiFailure {
+            status: Some(status),
+            ..ApiFailure::rejected()
+        });
     }
     let mut body = Vec::new();
     while let Some(chunk) = response

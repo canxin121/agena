@@ -1,12 +1,14 @@
-//! Download completion comes from Chromium's GUID/state events, not from two
-//! unchanged file sizes. A worker owns cancellation/cleanup and the global
-//! download-behavior lease even if the waiting tool future is dropped.
+//! Chrome confirms download completion by GUID. One worker owns the context's
+//! exclusive admission, deny-mode reset, and staging directory across cancellation.
 use super::*;
-use agena_plugin_host::sdk::{PluginErrorKind, permission_wait};
+use agena_plugin_host::sdk::{PluginErrorKind, permission_wait::Deadline};
 use serde_json::{Value, json};
+use sessions::{BrowserAccess, BrowserContext};
 use tokio::sync::oneshot;
 
-pub(super) enum DownloadTrigger {
+const MAX_DOWNLOAD_BYTES: u64 = 100 * 1024 * 1024;
+
+enum DownloadTrigger {
     Navigate(String),
     Click {
         selector: String,
@@ -14,301 +16,408 @@ pub(super) enum DownloadTrigger {
     },
 }
 
-#[derive(Debug)]
-pub(super) struct DownloadResult {
-    pub path: PathBuf,
-    pub size: u64,
-    pub guid: String,
-    pub filename: Option<String>,
-    pub url: Option<String>,
-    pub warnings: Vec<String>,
+struct Download {
+    path: PathBuf,
+    size: u64,
+    guid: String,
+    filename: Option<String>,
+    url: Option<String>,
 }
-struct State {
-    root: Option<BrowserDriver>,
+
+struct Staging {
+    dir: Option<PathBuf>,
+    destination: PathBuf,
+    published: bool,
+}
+
+impl Staging {
+    async fn create(destination: PathBuf) -> SdkResult<Self> {
+        tokio::task::spawn_blocking(move || {
+            let parent = destination.parent().ok_or_else(|| {
+                PluginError::internal("Download destination has no parent directory")
+            })?;
+            agena_storage_layout::secure_directory(parent)
+                .map_err(|error| PluginError::internal_error(&error))?;
+            let dir = tempfile::Builder::new()
+                .prefix(".download-")
+                .tempdir_in(parent)
+                .map_err(|error| PluginError::internal_error(&error))?;
+            Ok(Self {
+                dir: Some(dir.keep()),
+                destination,
+                published: false,
+            })
+        })
+        .await
+        .map_err(|error| PluginError::internal_error(&error))?
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.as_deref().expect("download staging is owned")
+    }
+
+    fn commit(&mut self, guid: &str) -> SdkResult<()> {
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder
+            .create(&self.destination)
+            .map_err(|error| PluginError::internal_error(&error))?;
+        self.published = true;
+        // Only the matched GUID is published. Other staged artifacts are
+        // reclaimed even if Chrome finished them before cancellation.
+        std::fs::rename(self.path().join(guid), self.destination.join(guid))
+            .map_err(|error| PluginError::internal_error(&error))
+    }
+
+    fn persist(mut self) -> PathBuf {
+        self.published = false;
+        std::mem::take(&mut self.destination)
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let paths = self.dir.take().into_iter().chain(
+            self.published
+                .then(|| std::mem::take(&mut self.destination)),
+        );
+        for dir in paths {
+            tokio::spawn(async move {
+                for attempt in 0..7 {
+                    match tokio::fs::remove_dir_all(&dir).await {
+                        Ok(()) => return,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+                        Err(error) if attempt == 6 => {
+                            tracing::error!(%error, directory = %dir.display(), "could not remove browser download staging");
+                        }
+                        Err(_) => tokio::time::sleep(Duration::from_millis(100 << attempt)).await,
+                    }
+                }
+            });
+        }
+    }
+}
+
+struct DownloadMode {
+    armed: bool,
+    state: Arc<BrowserSessions>,
+    context: Arc<BrowserContext>,
+    host: Arc<dyn HostClient>,
+}
+
+impl Drop for DownloadMode {
+    fn drop(&mut self) {
+        if self.armed {
+            self.state
+                .retire_quarantined(self.context.clone(), self.host.clone());
+        }
+    }
+}
+
+#[derive(Default)]
+struct Transfer {
     guid: Option<String>,
     filename: Option<String>,
     url: Option<String>,
-    changed_behavior: bool,
     started: bool,
-    dir: PathBuf,
-    browser_context_id: Option<String>,
+    completed: bool,
+    warnings: Vec<String>,
 }
 
-pub(super) async fn transfer(
-    access: super::sessions::BrowserAccess,
-    trigger: DownloadTrigger,
-    dir: PathBuf,
-    max_bytes: u64,
-    timeout: Duration,
-    gate: Arc<Mutex<()>>,
-) -> SdkResult<DownloadResult> {
-    let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
-    let callback =
-        agena_plugin_host::sdk::host_api::current_host_callback_context().unwrap_or_default();
-    let worker = tokio::spawn(
-        agena_plugin_host::sdk::host_api::run_in_isolated_host_callback_context(
-            callback,
-            async move {
-                let start = tokio::time::Instant::now();
-                let _permit = tokio::select! {
-                    biased;
-                    _ = &mut cancel_rx => return Err(cancelled()),
-                    result = tokio::time::timeout(timeout, gate.lock_owned()) => {
-                        result.map_err(|_| PluginError::from_kind(
-                            PluginErrorKind::Timeout, "Download timed out waiting for admission",
-                        ))?
-                    }
-                };
-                let page = &access.page.driver;
-                let mut state = State {
-                    root: None,
-                    guid: None,
-                    filename: None,
-                    url: None,
-                    changed_behavior: false,
-                    started: false,
-                    dir,
-                    browser_context_id: Some(access.page.context.id.clone()),
-                };
-                let remaining = timeout.saturating_sub(start.elapsed());
-                let operation = receive(
-                    &access.page.context.endpoint,
-                    page,
-                    &trigger,
-                    &mut state,
-                    max_bytes,
-                    remaining,
-                );
-                let result = tokio::select! {
-                    biased;
-                    _ = &mut cancel_rx => Err(cancelled()),
-                    result = permission_wait::timeout(remaining, operation) => result.unwrap_or_else(|_| {
-                        Err(PluginError::from_kind(PluginErrorKind::Timeout, "Download deadline exceeded"))
-                    }),
-                };
-                let mut warnings = Vec::new();
-                if result.is_err() {
-                    access.cancel_requests();
-                }
-                if result.is_err()
-                    && state.started
-                    && let Err(error) = page
-                        .command_with_timeout(
-                            "Page.stopLoading",
-                            serde_json::json!({}),
-                            Duration::from_secs(2),
-                        )
+impl BrowserPlugin {
+    pub(super) async fn download_browser_file(
+        &self,
+        context: &ToolInvokeContext<'_>,
+        input: &BrowserDownloadInput,
+    ) -> SdkResult<ToolInvokeOutput> {
+        let deadline = Deadline::new(Duration::from_millis(input.timeout_ms));
+        let access = self
+            .browser_access_until(context, &input.session_id, true, &deadline)
+            .await?;
+        let trigger = match (&input.url, &input.selector, &input.frame_id) {
+            (Some(url), None, None) => {
+                let url = prepare_fetch_url(url).map_err(PluginError::invalid_params)?;
+                deadline
+                    .run(self.validate_browser_destination(access.page.preview.as_ref(), &url))
+                    .await
+                    .map_err(|_| timed_out())??;
+                DownloadTrigger::Navigate(url.to_string())
+            }
+            (None, Some(selector), frame_id) => {
+                if frame_id.is_some() {
+                    deadline
+                        .run(self.authorized_frame(&access.page, frame_id.as_deref()))
                         .await
-                {
-                    warnings.push(format!(
-                        "download navigation stop failed: {}",
-                        error.failure.user.fallback
-                    ));
+                        .map_err(|_| timed_out())??;
                 }
-                if let Some(root) = state.root.as_ref() {
-                    if result.is_err()
-                        && let Some(guid) = state.guid.as_deref()
-                        && let Err(error) = root
-                            .command_with_timeout(
-                                "Browser.cancelDownload",
-                                with_context(
-                                    serde_json::json!({"guid":guid}),
-                                    state.browser_context_id.as_deref(),
-                                ),
-                                Duration::from_secs(2),
-                            )
-                            .await
-                    {
-                        warnings.push(format!(
-                            "download cancellation failed: {}",
-                            error.failure.user.fallback
-                        ));
-                    }
-                    if state.changed_behavior
-                        && let Err(error) = root
-                            .command_with_timeout(
-                                "Browser.setDownloadBehavior",
-                                with_context(
-                                    serde_json::json!({"behavior":"deny"}),
-                                    state.browser_context_id.as_deref(),
-                                ),
-                                Duration::from_secs(2),
-                            )
-                            .await
-                    {
-                        warnings.push(format!(
-                            "download behavior reset failed: {}",
-                            error.failure.user.fallback
-                        ));
-                    }
+                DownloadTrigger::Click {
+                    selector: selector.clone(),
+                    frame_id: frame_id.clone(),
                 }
-                if result.is_err() {
-                    if warnings.is_empty()
-                        && let Err(error) = tokio::fs::remove_dir_all(&state.dir).await
-                        && error.kind() != std::io::ErrorKind::NotFound
-                    {
-                        warnings.push(format!("partial download cleanup failed: {error}"));
-                    }
-                    if !warnings.is_empty() {
-                        tracing::error!(?warnings, directory=%state.dir.display(),"download cleanup needs attention");
-                    }
-                }
-                match result {
-                    Ok(mut result) => {
-                        result.filename = state.filename;
-                        result.url = state.url;
-                        result.warnings = warnings;
-                        Ok(result)
-                    }
-                    Err(mut error) => {
-                        if !warnings.is_empty() {
-                            error.diagnostic.message.push_str(&format!(
-                                ". Download cleanup reported: {}",
-                                warnings.join(". ")
-                            ));
-                        }
-                        if state.started
-                            && state.guid.is_none()
-                            && matches!(
-                                error.kind,
-                                PluginErrorKind::Timeout
-                                    | PluginErrorKind::Disconnected
-                                    | PluginErrorKind::Cancelled
-                            )
-                        {
-                            error = error.with_remote_effect_unknown();
-                        }
-                        Err(error)
-                    }
-                }
+            }
+            _ => {
+                return Err(PluginError::invalid_params(
+                    "Supply exactly one of url and selector. frame_id requires selector.",
+                ));
+            }
+        };
+        let directory = browser_artifacts_root(
+            context,
+            if context.is_global() {
+                Path::new("")
+            } else {
+                self.workspace_root()?
             },
-        ),
-    );
-    let result = worker
-        .await
-        .map_err(|error| PluginError::internal(format!("download worker failed: {error}")))?;
-    drop(cancel_tx);
-    result
-}
-
-fn cancelled() -> PluginError {
-    PluginError::from_kind(PluginErrorKind::Cancelled, "Browser download cancelled")
-}
-fn with_context(mut value: serde_json::Value, context: Option<&str>) -> serde_json::Value {
-    if let Some(context) = context {
-        value["browserContextId"] = serde_json::Value::String(context.into());
-    }
-    value
-}
-
-// A completed CDP event and a visible final file are separate conditions.
-// Chromium can rename .crdownload after publishing completion or between a
-// directory entry read and its stat. Only ENOENT is transient; other I/O
-// failures and unsafe file types still fail the download.
-async fn artifact_metadata(path: &Path) -> SdkResult<Option<std::fs::Metadata>> {
-    match tokio::fs::symlink_metadata(path).await {
-        Ok(metadata) => Ok(Some(metadata)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(plugin_internal_error_with_context(
-            "cannot inspect browser download artifact",
-            &error,
-        )),
+        )
+        .join("browser/downloads")
+        .join(uuid::Uuid::new_v4().simple().to_string());
+        let mode = DownloadMode {
+            armed: false,
+            state: self.browser_state.clone(),
+            context: access.page.context.clone(),
+            host: self.browser_state.activity_host(&self.state()?.host),
+        };
+        let (cancel, cancelled) = oneshot::channel();
+        let callback = host_api::current_host_callback_context().unwrap_or_default();
+        let worker = tokio::spawn(host_api::run_in_isolated_host_callback_context(
+            callback,
+            transfer(access, mode, trigger, directory, deadline, cancelled),
+        ));
+        let (mut result, staging, warnings) = worker
+            .await
+            .map_err(|error| PluginError::internal_error(&error))??;
+        drop(cancel);
+        result.path = staging.persist().join(&result.guid);
+        Ok(download_output(&input.session_id, result, warnings))
     }
 }
 
-async fn completed_artifact(
-    dir: &Path,
-    guid: &str,
-    max_bytes: u64,
-) -> SdkResult<Option<DownloadResult>> {
-    let path = dir.join(guid);
-    let Some(metadata) = artifact_metadata(&path).await? else {
-        return Ok(None);
+async fn transfer(
+    access: BrowserAccess,
+    mut mode: DownloadMode,
+    trigger: DownloadTrigger,
+    destination: PathBuf,
+    deadline: Deadline,
+    mut cancel: oneshot::Receiver<()>,
+) -> SdkResult<(Download, Staging, Vec<String>)> {
+    let (root, mut events, mut staging) = tokio::select! {
+        biased;
+        _ = &mut cancel => return Err(cancelled()),
+        setup = deadline.run(async {
+            let (tx, rx) = mpsc::channel(512);
+            let root = BrowserDriver::connect_root(&mode.context.endpoint, Some(tx)).await?;
+            Ok::<_, PluginError>((root, rx, Staging::create(destination).await?))
+        }) => setup.map_err(|_| timed_out())??,
     };
-    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > max_bytes {
-        return Err(PluginError::internal(
-            "completed download is not a bounded regular file",
+    let page = &access.page.driver;
+    let mut state = Transfer::default();
+    let operation = async {
+        let frame = page
+            .document(match &trigger {
+                DownloadTrigger::Click { frame_id, .. } => frame_id.as_deref(),
+                DownloadTrigger::Navigate(_) => None,
+            })
+            .await?
+            .id;
+        mode.armed = true;
+        root.command(
+            "Browser.setDownloadBehavior",
+            json!({
+                "behavior":"allowAndName", "downloadPath":staging.path(), "eventsEnabled":true,
+                "browserContextId":mode.context.id,
+            }),
+        )
+        .await?;
+        state.started = true;
+        let action = trigger_download(page, &trigger, deadline.remaining());
+        tokio::pin!(action);
+        let mut action_finished = false;
+        let mut tick = tokio::time::interval(Duration::from_millis(50));
+        loop {
+            tokio::select! {
+                event = events.recv() => match event {
+                    Some(event) => state.record(&root, &mode.context.id, &frame, event).await?,
+                    None => return Err(PluginError::internal("Download event stream closed before completion")),
+                },
+                result = &mut action, if !action_finished => {
+                    result?;
+                    action_finished = true;
+                }
+                _ = tick.tick() => check_download_bytes(staging.path()).await?,
+            }
+            if state.completed
+                && action_finished
+                && let Some(guid) = &state.guid
+                && let Some(size) = completed_artifact(staging.path(), guid).await?
+            {
+                return Ok(size);
+            }
+        }
+    };
+    let received = tokio::select! {
+        biased;
+        _ = &mut cancel => Err(cancelled()),
+        result = deadline.run(operation) => result.map_err(|_| timed_out()).and_then(|outcome| outcome),
+    };
+    if received.is_err() {
+        access.cancel_requests();
+        if state.started {
+            if let Err(error) = page
+                .command_with_timeout("Page.stopLoading", json!({}), Duration::from_secs(2))
+                .await
+            {
+                state.warnings.push(format!(
+                    "Download navigation stop failed: {}",
+                    error.failure.user.fallback
+                ));
+            }
+            if let Some(guid) = &state.guid
+                && let Err(error) = cancel_download(&root, &mode.context.id, guid).await
+            {
+                state.warnings.push(error.failure.user.fallback);
+            }
+        }
+    }
+    let reset = if mode.armed {
+        let reset = root
+            .command_with_timeout(
+                "Browser.setDownloadBehavior",
+                json!({
+                    "behavior":"deny", "browserContextId":mode.context.id,
+                }),
+                Duration::from_secs(2),
+            )
+            .await;
+        mode.armed = reset.is_err();
+        reset.map(|_| ())
+    } else {
+        Ok(())
+    };
+    if let Err(error) = &reset {
+        state.warnings.push(format!(
+            "Download behavior reset failed: {}",
+            error.failure.user.fallback
         ));
     }
-    agena_storage_layout::secure_file(&path)
-        .map_err(|error| PluginError::internal_error(&error))?;
-    Ok(Some(DownloadResult {
-        path,
-        size: metadata.len(),
-        guid: guid.into(),
-        filename: None,
-        url: None,
-        warnings: Vec::new(),
-    }))
-}
-
-async fn check_download_bytes(dir: &Path, max_bytes: u64) -> SdkResult<()> {
-    let mut entries = tokio::fs::read_dir(dir).await.map_err(|error| {
-        plugin_internal_error_with_context("cannot inspect download directory", &error)
+    drop(mode);
+    let size = received.map_err(|mut error| {
+        if !state.warnings.is_empty() {
+            error.diagnostic.message.push_str(&format!(
+                ". Download cleanup: {}",
+                state.warnings.join(". ")
+            ));
+        }
+        if state.started
+            && state.guid.is_none()
+            && matches!(
+                error.kind,
+                PluginErrorKind::Timeout
+                    | PluginErrorKind::Disconnected
+                    | PluginErrorKind::Cancelled
+            )
+        {
+            error = error.with_remote_effect_unknown();
+        }
+        error
     })?;
-    let mut bytes = 0_u64;
-    while let Some(entry) = entries.next_entry().await.map_err(|error| {
-        plugin_internal_error_with_context("cannot enumerate download artifacts", &error)
-    })? {
-        let Some(metadata) = artifact_metadata(&entry.path()).await? else {
-            continue;
-        };
-        if metadata.file_type().is_symlink() {
+    reset?;
+    let guid = state.guid.expect("completed download GUID");
+    let confirmed = async {
+        // Cancel late downloads queued while Chrome switched back to deny.
+        for _ in 0..512 {
+            let Ok(event) = events.try_recv() else { break };
+            if event.method == "Browser.downloadWillBegin"
+                && let Some(unmatched) = download_guid(&event.params)
+                && unmatched != guid
+            {
+                cancel_download(&root, &access.page.context.id, unmatched).await?;
+            }
+        }
+        if completed_artifact(staging.path(), &guid).await? != Some(size) {
             return Err(PluginError::internal(
-                "browser download directory contains a symbolic link",
+                "Completed browser download changed before publication",
             ));
         }
-        if metadata.is_file() {
-            bytes = bytes.saturating_add(metadata.len());
-        }
-        if bytes > max_bytes {
-            return Err(PluginError::internal(
-                "partial download files exceed the byte limit",
-            ));
-        }
+        access.page.verify_preview_lease().await
+    };
+    tokio::select! {
+        biased;
+        _ = &mut cancel => return Err(cancelled()),
+        lease = deadline.run(confirmed) => lease.map_err(|_| timed_out())??,
     }
-    Ok(())
+    staging.commit(&guid)?;
+    let result = Download {
+        path: PathBuf::new(),
+        size,
+        guid,
+        filename: state.filename,
+        url: state.url,
+    };
+    Ok((result, staging, state.warnings))
 }
 
-async fn receive(
-    endpoint: &str,
+impl Transfer {
+    async fn record(
+        &mut self,
+        root: &BrowserDriver,
+        context: &str,
+        frame: &str,
+        event: crate::driver::CdpEvent,
+    ) -> SdkResult<()> {
+        let p = &event.params;
+        if event.method == "Browser.downloadWillBegin" {
+            let guid = download_guid(p)
+                .ok_or_else(|| PluginError::internal("Chrome returned an invalid download GUID"))?;
+            if p["frameId"] != frame || self.guid.is_some() {
+                cancel_download(root, context, guid).await?;
+                if p["frameId"] == frame {
+                    return Err(PluginError::invalid_params(
+                        "The trigger produced multiple downloads",
+                    ));
+                }
+                return Ok(());
+            }
+            self.guid = Some(guid.to_owned());
+            self.filename = suggested_filename(p);
+            self.url = p["url"].as_str().map(|url| {
+                agena_domain::text::truncate_utf8_prefix(url, 2048)
+                    .text
+                    .to_owned()
+            });
+        } else if self.guid.as_deref().is_some_and(|guid| p["guid"] == guid) {
+            if ["totalBytes", "receivedBytes"].into_iter().any(|field| {
+                p[field]
+                    .as_f64()
+                    .is_some_and(|bytes| bytes > MAX_DOWNLOAD_BYTES as f64)
+            }) {
+                return Err(PluginError::invalid_params(
+                    "In-flight browser download exceeds its byte limit",
+                ));
+            }
+            match p["state"].as_str() {
+                Some("canceled") => {
+                    return Err(PluginError::internal("Chrome cancelled the download"));
+                }
+                Some("completed") => self.completed = true,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn trigger_download(
     page: &BrowserDriver,
     trigger: &DownloadTrigger,
-    state: &mut State,
-    max_bytes: u64,
-    timeout: Duration,
-) -> SdkResult<DownloadResult> {
-    let (tx, mut events) = mpsc::channel(512);
-    let root = BrowserDriver::connect_root(endpoint, Some(tx)).await?;
-    state.root = Some(root.clone());
-    let directory = state.dir.clone();
-    tokio::task::spawn_blocking(move || agena_storage_layout::secure_directory(&directory))
-        .await
-        .map_err(|error| PluginError::internal_error(&error))?
-        .map_err(|error| PluginError::internal_error(&error))?;
-    state.changed_behavior = true;
-    root.command(
-        "Browser.setDownloadBehavior",
-        with_context(
-            json!({"behavior": "allowAndName", "downloadPath": state.dir, "eventsEnabled": true}),
-            state.browser_context_id.as_deref(),
-        ),
-    )
-    .await?;
-    let tree = page
-        .command("Page.getFrameTree", serde_json::json!({}))
-        .await?;
-    let frame = tree
-        .pointer("/frameTree/frame/id")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| PluginError::internal("download target has no main frame"))?
-        .to_owned();
-    let mut frames = vec![frame];
+    remaining: Duration,
+) -> SdkResult<()> {
     match trigger {
         DownloadTrigger::Navigate(url) => {
-            state.started = true;
-            let navigation = page.command("Page.navigate", json!({"url": url})).await?;
-            // Chrome aborts HTML navigation when the response is an attachment.
+            let navigation = page
+                .command_with_timeout("Page.navigate", json!({"url":url}), remaining)
+                .await?;
+            // An attachment aborts HTML navigation.
             if let Some(error) = navigation["errorText"].as_str()
                 && !error.contains("ERR_ABORTED")
             {
@@ -318,16 +427,10 @@ async fn receive(
             }
         }
         DownloadTrigger::Click { selector, frame_id } => {
-            if let Some(frame_id) = frame_id {
-                frames = vec![frame_id.clone()];
-            } else {
-                frames.extend(page.child_frame_ids().await?);
-            }
-            state.started = true;
             let result = page
                 .action(
-                    json!({"action": "click", "selector": selector, "frameId": frame_id}),
-                    timeout,
+                    json!({"action":"click","selector":selector,"frameId":frame_id}),
+                    remaining,
                 )
                 .await?;
             if result["dialogOpened"] == true {
@@ -337,53 +440,104 @@ async fn receive(
             }
         }
     }
-    let mut tick = tokio::time::interval(Duration::from_millis(50));
-    let mut completion_received = false;
-    loop {
-        tokio::select! {
-            event = events.recv() => {
-                let event = event.ok_or_else(|| PluginError::internal("Download event stream closed before completion"))?;
-                let params = &event.params;
-                if event.method == "Browser.downloadWillBegin" {
-                    if params["frameId"].as_str().is_none_or(|frame| !frames.iter().any(|known| known == frame)) {
-                        continue;
-                    }
-                    let guid = params["guid"].as_str().filter(|guid| {
-                        !guid.is_empty() && guid.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-                    }).ok_or_else(|| PluginError::internal("Chrome returned an invalid download GUID"))?;
-                    if state.guid.is_some() {
-                        let _ = root.command("Browser.cancelDownload", with_context(
-                            json!({"guid": guid}), state.browser_context_id.as_deref(),
-                        )).await;
-                        return Err(PluginError::internal("The trigger produced multiple downloads"));
-                    }
-                    state.guid = Some(guid.into());
-                    state.filename = suggested_filename(params);
-                    state.url = params["url"].as_str().map(|url| super::sessions::browser_text_prefix(url, 2048).to_owned());
-                } else if state.guid.is_some() && state.guid.as_deref() == params["guid"].as_str() {
-                    if ["totalBytes", "receivedBytes"].into_iter().any(|field| {
-                        params[field].as_f64().is_some_and(|bytes| bytes > max_bytes as f64)
-                    }) {
-                        return Err(PluginError::internal("In-flight browser download exceeds its byte limit"));
-                    }
-                    match params["state"].as_str() {
-                        Some("canceled") => return Err(PluginError::internal("Chrome cancelled the download")),
-                        Some("completed") => completion_received = true,
-                        _ => {}
-                    }
-                }
-            }
-            _=tick.tick()=>check_download_bytes(&state.dir, max_bytes).await?,
-        }
-        if completion_received
-            && let Some(guid) = state.guid.as_deref()
-            && let Some(result) = completed_artifact(&state.dir, guid, max_bytes).await?
+    Ok(())
+}
+
+async fn cancel_download(root: &BrowserDriver, context: &str, guid: &str) -> SdkResult<()> {
+    match root
+        .command_with_timeout(
+            "Browser.cancelDownload",
+            json!({
+                "guid":guid, "browserContextId":context,
+            }),
+            Duration::from_secs(2),
+        )
+        .await
+    {
+        Ok(_) => Ok(()),
+        // Browser-wide events can describe an item in a different context.
+        Err(error)
+            if error
+                .diagnostic_message()
+                .contains("No download item found") =>
         {
-            return Ok(result);
+            Ok(())
         }
-        // The original transfer timeout and cancellation still bound this
-        // loop; no fresh deadline is granted for delayed file visibility.
+        Err(error) => Err(error),
     }
+}
+
+fn download_guid(params: &Value) -> Option<&str> {
+    params["guid"].as_str().filter(|guid| {
+        !guid.is_empty()
+            && guid.len() <= 64
+            && guid
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    })
+}
+
+fn cancelled() -> PluginError {
+    PluginError::from_kind(PluginErrorKind::Cancelled, "Browser download cancelled")
+}
+
+fn timed_out() -> PluginError {
+    PluginError::from_kind(
+        PluginErrorKind::Timeout,
+        "Browser download deadline exceeded",
+    )
+}
+
+async fn artifact_metadata(path: &Path) -> SdkResult<Option<std::fs::Metadata>> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(PluginError::internal_error(&error)),
+    }
+}
+
+async fn completed_artifact(dir: &Path, guid: &str) -> SdkResult<Option<u64>> {
+    let path = dir.join(guid);
+    let Some(metadata) = artifact_metadata(&path).await? else {
+        return Ok(None);
+    };
+    if !metadata.is_file() || metadata.len() > MAX_DOWNLOAD_BYTES {
+        return Err(PluginError::invalid_params(
+            "Completed download is not a bounded regular file",
+        ));
+    }
+    agena_storage_layout::secure_file(&path)
+        .map_err(|error| PluginError::internal_error(&error))?;
+    Ok(Some(metadata.len()))
+}
+
+async fn check_download_bytes(dir: &Path) -> SdkResult<()> {
+    let mut entries = tokio::fs::read_dir(dir)
+        .await
+        .map_err(|error| PluginError::internal_error(&error))?;
+    let mut bytes = 0u64;
+    let mut count = 0;
+    while let Some(entry) = entries
+        .next_entry()
+        .await
+        .map_err(|error| PluginError::internal_error(&error))?
+    {
+        if let Some(metadata) = artifact_metadata(&entry.path()).await? {
+            if !metadata.is_file() {
+                return Err(PluginError::invalid_params(
+                    "Download staging must contain regular files",
+                ));
+            }
+            bytes = bytes.saturating_add(metadata.len());
+            count += 1;
+        }
+        if bytes > MAX_DOWNLOAD_BYTES || count > 8 {
+            return Err(PluginError::invalid_params(
+                "Partial downloads exceed the artifact budget",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn suggested_filename(params: &Value) -> Option<String> {
@@ -397,4 +551,73 @@ fn suggested_filename(params: &Value) -> Option<String> {
         .take(200)
         .collect();
     (!matches!(name.trim(), "" | "." | "..")).then_some(name)
+}
+
+fn download_output(session: &str, result: Download, warnings: Vec<String>) -> ToolInvokeOutput {
+    let filename = result.filename.as_deref().unwrap_or("Browser download");
+    let attachment = AttachmentItem {
+        kind: AttachmentKind::detect("", result.filename.as_deref()),
+        mime: "application/octet-stream".into(),
+        source: AttachmentSource::LocalPath {
+            path: result.path.display().to_string(),
+        },
+        filename: result.filename.clone(),
+        title: Some("Browser download".into()),
+        size_bytes: Some(result.size),
+        sha256: None,
+        width: None,
+        height: None,
+        duration_ms: None,
+        page_count: None,
+    };
+    let summary = format!("{filename} · {} bytes", result.size);
+    let text = if warnings.is_empty() {
+        summary.clone()
+    } else {
+        format!("{summary}\n{}", warnings.join("\n"))
+    };
+    ToolInvokeOutput::from_parts(
+        "Browser download",
+        summary,
+        text,
+        Some(
+            json!({"session_id":session,"url":result.url,"filename":result.filename,"path":result.path,
+            "size_bytes":result.size,"download_guid":result.guid,"state":"completed","cleanup_warnings":warnings}),
+        ),
+        Default::default(),
+        vec![attachment],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn staged_files_publish_only_on_commit_and_cancelled_commit_is_reclaimed() {
+        let root = tempfile::tempdir().unwrap();
+        let destination = root.path().join("download");
+        let mut staging = Staging::create(destination.clone()).await.unwrap();
+        tokio::fs::write(staging.path().join("guid"), b"fixture")
+            .await
+            .unwrap();
+        assert!(!destination.exists());
+        tokio::fs::write(staging.path().join("unmatched"), b"unmatched")
+            .await
+            .unwrap();
+        staging.commit("guid").unwrap();
+        assert!(!destination.join("unmatched").exists());
+        assert_eq!(
+            tokio::fs::read(destination.join("guid")).await.unwrap(),
+            b"fixture"
+        );
+        drop(staging);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while destination.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
 }

@@ -2,6 +2,7 @@
 
 mod document;
 
+use std::fmt::Write as _;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -249,22 +250,16 @@ impl FsPlugin {
             locale("ar-SA", summary = "استخرج النص من مستند PDF أو Office محلي أو ابحث فيه."),
             locale("pt-BR", summary = "Extraia ou pesquise texto em um documento PDF ou Office local.")
         ),
-        help = "Supported formats: pdf, docx, pptx, xlsx. backend=auto prefers pdftotext for PDFs and otherwise uses selected local MarkItDown converters. MarkItDown needs a Python environment with its format extras; set AGENA_DOCUMENT_PYTHON to that interpreter, or install in the host python3 environment. No dependency installation, plugins, audio/image transcription or remote document service is enabled. Supply pattern to search extracted lines (fixed_strings defaults true); start_line is 1-based, max_lines 1–500. Outputs include source_sha256, extraction warnings, line counts and explicit truncation. Source limit 32 MiB; conversion 30 seconds / 2 MiB per output stream; displayed records 128 KiB. Empty text can indicate a scanned PDF needing OCR. Extracted lines are not source page numbers."
+        help = "Supported formats: pdf, docx, pptx, xlsx. backend=auto prefers pdftotext for PDFs and otherwise uses selected local MarkItDown converters. MarkItDown needs a Python environment with its format extras; set AGENA_DOCUMENT_PYTHON to that interpreter, or install in the host python3 environment. No dependency installation, plugins, audio/image transcription or remote document service is enabled. Supply pattern to search extracted lines (fixed_strings defaults true); start_line is 1-based, max_lines 1–500. Pass next_position.start_line and next_position.start_byte as start_line and start_byte to resume, including on long lines. Outputs include source_sha256, extraction warnings, line counts and explicit truncation. Source limit 32 MiB; queue, staging and conversion share a 30-second deadline; 2 MiB per output stream; displayed records 128 KiB. Empty text can indicate a scanned PDF needing OCR. Extracted lines are not source page numbers."
     )]
     async fn invoke_document(
         &self,
         context: &ToolInvokeContext<'_>,
         input: document::DocumentInput,
     ) -> SdkResult<ToolInvokeOutput> {
-        require_global_absolute_path_or_folder(context, &input.path, input.folder.as_deref())?;
-        let root = effective_root(context, input.folder.as_deref());
-        let authorized_path = resolve_path(&root.display().to_string(), &input.path);
-        self.permissions
-            .path(
-                agena_domain::PathKind::Read,
-                &authorized_path.to_string_lossy(),
-            )
-            .await?;
+        let root = operation_root(context, &input.path, input.folder.as_deref())?;
+        let authorized_path = resolve_path(&root, &input.path);
+        self.authorize_target(&authorized_path, false).await?;
         document::invoke(&root, input, authorized_path).await
     }
 
@@ -276,15 +271,9 @@ impl FsPlugin {
         context: &ToolInvokeContext<'_>,
         input: document::DocumentInput,
     ) -> SdkResult<ToolInvokeOutput> {
-        require_global_absolute_path_or_folder(context, &input.path, input.folder.as_deref())?;
-        let root = effective_root(context, input.folder.as_deref());
-        let authorized_path = resolve_path(&root.display().to_string(), &input.path);
-        self.permissions
-            .path(
-                agena_domain::PathKind::Read,
-                &authorized_path.to_string_lossy(),
-            )
-            .await?;
+        let root = operation_root(context, &input.path, input.folder.as_deref())?;
+        let authorized_path = resolve_path(&root, &input.path);
+        self.authorize_target(&authorized_path, false).await?;
         sink.text("Extracting document text…\n").await;
         document::invoke(&root, input, authorized_path).await
     }
@@ -548,18 +537,11 @@ impl FsPlugin {
         context: &ToolInvokeContext<'_>,
         input: &WriteFileInput,
     ) -> SdkResult<ToolInvokeOutput> {
-        require_global_absolute_path_or_folder(context, &input.path, input.folder.as_deref())?;
-        self.permissions
-            .path(agena_domain::PathKind::Read, &input.path)
-            .await?;
-        self.permissions
-            .path(agena_domain::PathKind::Write, &input.path)
-            .await?;
-        let workspace_root = effective_root(context, input.folder.as_deref())
-            .to_string_lossy()
-            .into_owned();
+        let root = operation_root(context, &input.path, input.folder.as_deref())?;
+        let target = resolve_path(&root, &input.path);
+        self.authorize_target(&target, true).await?;
         let input = input.clone();
-        run_fs_blocking(move || execute_write(workspace_root, input)).await
+        run_fs_blocking(move || execute_write(target, input)).await
     }
 
     #[tool(
@@ -613,18 +595,11 @@ impl FsPlugin {
         context: &ToolInvokeContext<'_>,
         input: &ReplaceFileInput,
     ) -> SdkResult<ToolInvokeOutput> {
-        require_global_absolute_path_or_folder(context, &input.path, input.folder.as_deref())?;
-        self.permissions
-            .path(agena_domain::PathKind::Read, &input.path)
-            .await?;
-        self.permissions
-            .path(agena_domain::PathKind::Write, &input.path)
-            .await?;
-        let workspace_root = effective_root(context, input.folder.as_deref())
-            .to_string_lossy()
-            .into_owned();
+        let root = operation_root(context, &input.path, input.folder.as_deref())?;
+        let target = resolve_path(&root, &input.path);
+        self.authorize_target(&target, true).await?;
         let input = input.clone();
-        run_fs_blocking(move || execute_replace(workspace_root, input)).await
+        run_fs_blocking(move || execute_replace(target, input)).await
     }
 
     #[tool(
@@ -669,16 +644,12 @@ impl FsPlugin {
         for path in &input.paths {
             require_global_absolute_path_or_folder(context, path, input.folder.as_deref())?;
         }
-        for path in &input.paths {
-            self.permissions
-                .path(agena_domain::PathKind::Read, path)
-                .await?;
+        let targets = resolve_read_many(&effective_root(context, input.folder.as_deref()), input);
+        for target in &targets {
+            self.authorize_target(target, false).await?;
         }
-        let workspace_root = effective_root(context, input.folder.as_deref())
-            .to_string_lossy()
-            .into_owned();
         let input = input.clone();
-        run_fs_blocking(move || execute_read_many(workspace_root, input)).await
+        run_fs_blocking(move || execute_read_many(targets, input)).await
     }
 
     #[tool(
@@ -726,15 +697,26 @@ impl FsPlugin {
         context: &ToolInvokeContext<'_>,
         input: &StatInput,
     ) -> SdkResult<ToolInvokeOutput> {
-        require_global_absolute_path_or_folder(context, &input.path, input.folder.as_deref())?;
-        self.permissions
-            .path(agena_domain::PathKind::Read, &input.path)
-            .await?;
-        let workspace_root = effective_root(context, input.folder.as_deref())
-            .to_string_lossy()
-            .into_owned();
+        let root = operation_root(context, &input.path, input.folder.as_deref())?;
+        let target = resolve_stat_path(&root, &input.path);
+        self.authorize_target(&target, false).await?;
         let input = input.clone();
-        run_fs_blocking(move || execute_stat(workspace_root, input)).await
+        run_fs_blocking(move || execute_stat(target, input)).await
+    }
+
+    async fn authorize_target(&self, target: &Path, write: bool) -> SdkResult<()> {
+        let path = target.to_str().ok_or_else(|| {
+            PluginError::invalid_params("resolved filesystem path must be valid UTF-8")
+        })?;
+        self.permissions
+            .path(agena_domain::PathKind::Read, path)
+            .await?;
+        if write {
+            self.permissions
+                .path(agena_domain::PathKind::Write, path)
+                .await?;
+        }
+        Ok(())
     }
 }
 
@@ -745,151 +727,152 @@ pub fn execute_sandbox_tool(
     input: serde_json::Value,
     workspace_root: &Path,
 ) -> SdkResult<ToolInvokeOutput> {
-    let workspace_root = workspace_root.to_string_lossy().into_owned();
     match operation {
-        "fs.write" => execute_write(workspace_root, WriteFileInput::parse_input(input)?),
-        "fs.replace" => execute_replace(workspace_root, ReplaceFileInput::parse_input(input)?),
-        "fs.read_many" => execute_read_many(workspace_root, ReadManyInput::parse_input(input)?),
-        "fs.stat" => execute_stat(workspace_root, StatInput::parse_input(input)?),
+        "fs.write" => {
+            let input = WriteFileInput::parse_input(input)?;
+            execute_write(resolve_path(workspace_root, &input.path), input)
+        }
+        "fs.replace" => {
+            let input = ReplaceFileInput::parse_input(input)?;
+            execute_replace(resolve_path(workspace_root, &input.path), input)
+        }
+        "fs.read_many" => {
+            let input = ReadManyInput::parse_input(input)?;
+            execute_read_many(resolve_read_many(workspace_root, &input), input)
+        }
+        "fs.stat" => {
+            let input = StatInput::parse_input(input)?;
+            execute_stat(resolve_stat_path(workspace_root, &input.path), input)
+        }
         _ => Err(PluginError::invalid_params(format!(
             "unsupported filesystem worker operation: {operation}"
         ))),
     }
 }
 
-fn execute_write(workspace_root: String, input: WriteFileInput) -> SdkResult<ToolInvokeOutput> {
-    let target = resolve_path(workspace_root.as_str(), input.path.as_str());
-    agena_runtime_tools::with_file_mutation_locks(std::slice::from_ref(&target), || {
-        if input.content.len() as u64 > MAX_MUTATING_TEXT_BYTES {
-            return Err(PluginError::invalid_params(format!(
-                "fs.write supports content up to {} MiB",
-                MAX_MUTATING_TEXT_BYTES / 1024 / 1024
-            )));
-        }
-        let existed = target.exists();
-        if existed {
-            if !target.is_file() {
-                return Err(PluginError::invalid_params(format!(
-                    "write target is not a file: {}",
-                    input.path
-                )));
-            }
-            let expected = input.expected_sha256.as_deref().ok_or_else(|| {
-                PluginError::invalid_params(
-                    "expected_sha256 is required when fs.write replaces an existing file",
-                )
-            })?;
-            verify_expected_hash(&target, expected)?;
-        } else if input.expected_sha256.is_some() {
-            return Err(PluginError::invalid_params(
-                "expected_sha256 was supplied but the target does not exist",
-            ));
-        }
-        // Capture the revision being replaced while holding the same mutation lock.
-        let (original, diff_unavailable_reason) = if existed {
-            let mut bytes = Vec::new();
-            agena_tool::file_io::open_regular_file(&target)
-                .map_err(fs_error)?
-                .take(MAX_MUTATING_TEXT_BYTES + 1)
-                .read_to_end(&mut bytes)
-                .map_err(fs_error)?;
-            if bytes.len() as u64 > MAX_MUTATING_TEXT_BYTES {
-                (None, Some("Previous file exceeds the text preview limit."))
+fn execute_write(target: PathBuf, input: WriteFileInput) -> SdkResult<ToolInvokeOutput> {
+    if input.content.len() as u64 > MAX_MUTATING_TEXT_BYTES {
+        return Err(PluginError::invalid_params(format!(
+            "fs.write supports content up to {} MiB",
+            MAX_MUTATING_TEXT_BYTES / 1024 / 1024
+        )));
+    }
+    let (existed, original) =
+        agena_runtime_tools::with_file_mutation_locks(std::slice::from_ref(&target), || {
+            let existed = target.exists();
+            let original = if existed {
+                if !target.is_file() {
+                    return Err(PluginError::invalid_params(format!(
+                        "write target is not a file: {}",
+                        input.path
+                    )));
+                }
+                let expected = input.expected_sha256.as_deref().ok_or_else(|| {
+                    PluginError::invalid_params(
+                        "expected_sha256 is required when fs.write replaces an existing file",
+                    )
+                })?;
+                let (actual, preview) = revision_snapshot(&target, MAX_MUTATING_TEXT_BYTES)?;
+                verify_expected_hash(&target, expected, &actual)?;
+                preview
             } else {
-                match String::from_utf8(bytes) {
-                    Ok(text) if !text.contains('\0') => (Some(text), None),
-                    _ => (
-                        None,
-                        Some("Previous file is binary; text comparison is unavailable."),
-                    ),
+                if input.expected_sha256.is_some() {
+                    return Err(PluginError::invalid_params(
+                        "expected_sha256 was supplied but the target does not exist",
+                    ));
+                }
+                None
+            };
+            if let Some(parent) = target.parent()
+                && !parent.exists()
+            {
+                if input.create_parents {
+                    std::fs::create_dir_all(parent).map_err(fs_error)?;
+                } else {
+                    return Err(PluginError::invalid_params(format!(
+                        "parent directory does not exist: {}",
+                        parent.display()
+                    )));
                 }
             }
-        } else {
-            (Some(String::new()), None)
-        };
-        let preview = original.as_deref().map(|before| {
-            agena_runtime_tools::file_diff_preview(
-                &input.path,
-                existed.then_some(before),
-                Some(&input.content),
-            )
-        });
-        if let Some(parent) = target.parent()
-            && !parent.exists()
-        {
-            if input.create_parents {
-                std::fs::create_dir_all(parent).map_err(fs_error)?;
-            } else {
-                return Err(PluginError::invalid_params(format!(
-                    "parent directory does not exist: {}",
-                    parent.display()
-                )));
-            }
-        }
-        if existed {
-            agena_runtime_tools::atomic_replace_file_with_check(
-                &target,
-                input.content.as_bytes(),
-                || {
-                    verify_expected_hash(
-                        &target,
-                        input
-                            .expected_sha256
-                            .as_deref()
-                            .expect("existing target requires revision"),
-                    )
-                    .map_err(|error| {
-                        std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
-                    })
-                },
-            )
-            .map_err(fs_error)?;
-        } else {
-            agena_runtime_tools::atomic_create_file(&target, input.content.as_bytes(), None)
+            if let Some(expected) = input.expected_sha256.as_deref() {
+                agena_runtime_tools::atomic_replace_file_with_check(
+                    &target,
+                    input.content.as_bytes(),
+                    || {
+                        let check = || {
+                            let (actual, _) = revision_snapshot(&target, 0)?;
+                            verify_expected_hash(&target, expected, &actual)
+                        };
+                        check().map_err(|error| {
+                            std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+                        })
+                    },
+                )
                 .map_err(fs_error)?;
-        }
-        let hash = sha256_bytes(input.content.as_bytes());
-        Ok(ToolInvokeOutput::from_parts(
-            format!(
-                "{} {}",
-                if existed { "updated" } else { "created" },
-                input.path
-            ),
-            format!(
-                "{} · {} bytes",
-                if existed { "Updated" } else { "Created" },
-                input.content.len()
-            ),
-            format!(
-                "{} '{}' ({} bytes, sha256={hash}).",
-                if existed { "Updated" } else { "Created" },
-                input.path,
-                input.content.len()
-            ),
-            Some(serde_json::json!({
-                "path": input.path,
-                "kind": if existed { "updated" } else { "created" },
-                "bytes": input.content.len(),
-                "sha256": hash,
-                "diff": preview.as_ref().map(|view| &view.diff),
-                "diff_truncated": preview.as_ref().is_some_and(|view| view.diff_truncated),
-                "additions": preview.as_ref().map(|view| view.additions),
-                "deletions": preview.as_ref().map(|view| view.deletions),
-                "diff_unavailable_reason": diff_unavailable_reason,
-            })),
-            std::collections::BTreeMap::from([
-                ("agena.effect".to_string(), "file_changes".to_string()),
-                ("path".to_string(), input.path.clone()),
-                ("sha256".to_string(), hash),
-            ]),
-            Vec::new(),
-        ))
-    })
-    .map_err(fs_error)?
+            } else {
+                agena_runtime_tools::atomic_create_file(&target, input.content.as_bytes(), None)
+                    .map_err(fs_error)?;
+            }
+            Ok((existed, original))
+        })
+        .map_err(fs_error)??;
+
+    let (original, diff_unavailable_reason) = match original.map(String::from_utf8) {
+        Some(Ok(text)) if !text.contains('\0') => (Some(text), None),
+        Some(_) => (
+            None,
+            Some("Previous file is binary; text comparison is unavailable."),
+        ),
+        None if existed => (None, Some("Previous file exceeds the text preview limit.")),
+        None => (None, None),
+    };
+    let preview = diff_unavailable_reason.is_none().then(|| {
+        agena_runtime_tools::file_diff_preview(
+            &input.path,
+            original.as_deref(),
+            Some(&input.content),
+        )
+    });
+    let hash = sha256_bytes(input.content.as_bytes());
+    Ok(ToolInvokeOutput::from_parts(
+        format!(
+            "{} {}",
+            if existed { "updated" } else { "created" },
+            input.path
+        ),
+        format!(
+            "{} · {} bytes",
+            if existed { "Updated" } else { "Created" },
+            input.content.len()
+        ),
+        format!(
+            "{} '{}' ({} bytes, sha256={hash}).",
+            if existed { "Updated" } else { "Created" },
+            input.path,
+            input.content.len()
+        ),
+        Some(serde_json::json!({
+            "path": input.path,
+            "kind": if existed { "updated" } else { "created" },
+            "bytes": input.content.len(),
+            "sha256": hash,
+            "diff": preview.as_ref().map(|view| &view.diff),
+            "diff_truncated": preview.as_ref().is_some_and(|view| view.diff_truncated),
+            "additions": preview.as_ref().map(|view| view.additions),
+            "deletions": preview.as_ref().map(|view| view.deletions),
+            "diff_unavailable_reason": diff_unavailable_reason,
+        })),
+        std::collections::BTreeMap::from([
+            ("agena.effect".to_string(), "file_changes".to_string()),
+            ("path".to_string(), input.path),
+            ("sha256".to_string(), hash),
+        ]),
+        Vec::new(),
+    ))
 }
 
-fn execute_replace(workspace_root: String, input: ReplaceFileInput) -> SdkResult<ToolInvokeOutput> {
-    let target = resolve_path(workspace_root.as_str(), input.path.as_str());
+fn execute_replace(target: PathBuf, input: ReplaceFileInput) -> SdkResult<ToolInvokeOutput> {
     agena_runtime_tools::with_file_mutation_locks(std::slice::from_ref(&target), || {
         if !target.is_file() {
             return Err(PluginError::invalid_params(format!(
@@ -999,22 +982,26 @@ fn execute_replace(workspace_root: String, input: ReplaceFileInput) -> SdkResult
     .map_err(fs_error)?
 }
 
-fn execute_read_many(workspace_root: String, input: ReadManyInput) -> SdkResult<ToolInvokeOutput> {
+fn execute_read_many(targets: Vec<PathBuf>, input: ReadManyInput) -> SdkResult<ToolInvokeOutput> {
     let mut remaining = input.max_total_bytes as usize;
     let mut sections = Vec::new();
     let mut entries = Vec::new();
     let mut truncated = false;
     let mut succeeded = 0;
     let mut failed = 0;
-    for path in &input.paths {
+    let mut omitted = 0;
+    for (path, target) in input.paths.iter().zip(targets) {
         if remaining == 0 {
             truncated = true;
+            omitted += 1;
+            sections.push(format!(
+                "===== {path} =====\n[Not read: byte budget exhausted]"
+            ));
             entries.push(
                 serde_json::json!({"path":path,"status":"not_read_budget","returned_bytes":0}),
             );
             continue;
         }
-        let target = resolve_path(workspace_root.as_str(), path);
         let read = (|| {
             let metadata = std::fs::metadata(&target).map_err(fs_error)?;
             if !metadata.is_file() {
@@ -1030,7 +1017,14 @@ fn execute_read_many(workspace_root: String, input: ReadManyInput) -> SdkResult<
         })();
         match read {
             Ok((bytes, preview, returned_bytes, file_truncated)) => {
-                sections.push(format!("===== {path} =====\n{preview}"));
+                let mut section = format!("===== {path} =====\n{preview}");
+                if file_truncated {
+                    let _ = write!(
+                        section,
+                        "\n[Truncated: {returned_bytes} of {bytes} bytes returned]"
+                    );
+                }
+                sections.push(section);
                 let hash = (!file_truncated).then(|| sha256_bytes(preview.as_bytes()));
                 entries.push(serde_json::json!({"path":path,"status":"read","bytes":bytes,
                     "returned_bytes":returned_bytes,"truncated":file_truncated,"sha256":hash,"content":preview}));
@@ -1047,7 +1041,11 @@ fn execute_read_many(workspace_root: String, input: ReadManyInput) -> SdkResult<
         }
     }
     Ok(ToolInvokeOutput::from_parts(
-        format!("read {succeeded} files · {failed} failed"),
+        if omitted == 0 {
+            format!("read {succeeded} files · {failed} failed")
+        } else {
+            format!("read {succeeded} files · {failed} failed · {omitted} omitted")
+        },
         if truncated {
             format!("{} files · truncated", entries.len())
         } else {
@@ -1058,6 +1056,7 @@ fn execute_read_many(workspace_root: String, input: ReadManyInput) -> SdkResult<
             "files": entries,
             "success_count": succeeded,
             "error_count": failed,
+            "omitted_count": omitted,
             "max_total_bytes": input.max_total_bytes,
             "remaining_bytes": remaining,
             "truncated": truncated,
@@ -1070,13 +1069,7 @@ fn execute_read_many(workspace_root: String, input: ReadManyInput) -> SdkResult<
     ))
 }
 
-fn execute_stat(workspace_root: String, input: StatInput) -> SdkResult<ToolInvokeOutput> {
-    let requested = Path::new(&input.path);
-    let target = if requested.is_absolute() {
-        requested.to_path_buf()
-    } else {
-        Path::new(&workspace_root).join(requested)
-    };
+fn execute_stat(target: PathBuf, input: StatInput) -> SdkResult<ToolInvokeOutput> {
     let mut metadata = std::fs::symlink_metadata(&target).map_err(fs_error)?;
     let mut hash_skipped = false;
     let hash = if input.hash && metadata.is_file() {
@@ -1149,6 +1142,27 @@ fn execute_stat(workspace_root: String, input: StatInput) -> SdkResult<ToolInvok
     } else {
         None
     };
+    let access = if metadata.permissions().readonly() {
+        " · read-only"
+    } else {
+        ""
+    };
+    let mut body = format!(
+        "{} · {file_type} · {} bytes{access}",
+        input.path,
+        metadata.len()
+    );
+    if let Some(modified) = chrono::DateTime::from_timestamp_millis(modified_at_ms) {
+        let _ = write!(body, "\nModified {}", modified.to_rfc3339());
+    }
+    if let Some(link) = &symlink_target {
+        let _ = write!(body, "\nLink target {link}");
+    }
+    if let Some(hash) = &hash {
+        let _ = write!(body, "\nSHA-256 {hash}");
+    } else if hash_skipped {
+        body.push_str("\nSHA-256 skipped (file exceeds 64 MiB)");
+    }
     let payload = serde_json::json!({
         "path": input.path,
         "kind": file_type,
@@ -1162,8 +1176,7 @@ fn execute_stat(workspace_root: String, input: StatInput) -> SdkResult<ToolInvok
     Ok(ToolInvokeOutput::from_parts(
         format!("stat {}", input.path),
         format!("{file_type} · {} bytes", metadata.len()),
-        serde_json::to_string_pretty(&payload)
-            .map_err(|error| PluginError::internal_error(&error))?,
+        body,
         Some(payload),
         std::collections::BTreeMap::new(),
         Vec::new(),
@@ -1195,12 +1208,12 @@ where
                 &error,
             ))
         })?;
-    tokio::task::spawn_blocking(move || {
+    let worker = tokio::task::spawn_blocking(move || {
         let _worker_permit = worker_permit;
         operation()
-    })
-    .await
-    .map_err(|error| {
+    });
+    let _abort = agena_async::AbortOnDrop::new(&worker);
+    worker.await.map_err(|error| {
         PluginError::internal(agena_failure::diagnostic::format_error_chain_with_context(
             "filesystem plugin worker failed",
             &error,
@@ -1256,12 +1269,33 @@ pub(super) fn effective_root(context: &ToolInvokeContext<'_>, folder: Option<&st
     }
 }
 
-fn resolve_path(workspace_root: &str, path: &str) -> PathBuf {
-    let path = Path::new(path);
-    if path.is_absolute() {
-        agena_runtime_tools::canonicalize_mutation_path(path)
-    } else {
-        agena_runtime_tools::canonicalize_mutation_path(&Path::new(workspace_root).join(path))
+fn operation_root(
+    context: &ToolInvokeContext<'_>,
+    path: &str,
+    folder: Option<&str>,
+) -> SdkResult<PathBuf> {
+    require_global_absolute_path_or_folder(context, path, folder)?;
+    Ok(effective_root(context, folder))
+}
+
+fn resolve_path(root: &Path, path: &str) -> PathBuf {
+    agena_runtime_tools::canonicalize_mutation_path(&root.join(path))
+}
+
+fn resolve_read_many(root: &Path, input: &ReadManyInput) -> Vec<PathBuf> {
+    input
+        .paths
+        .iter()
+        .map(|path| resolve_path(root, path))
+        .collect()
+}
+
+fn resolve_stat_path(root: &Path, path: &str) -> PathBuf {
+    let path = root.join(path);
+    // Resolve the parent but retain the directory entry inspected by lstat.
+    match path.parent().zip(path.file_name()) {
+        Some((parent, name)) => agena_runtime_tools::canonicalize_mutation_path(parent).join(name),
+        None => agena_runtime_tools::canonicalize_mutation_path(&path),
     }
 }
 
@@ -1269,7 +1303,7 @@ fn sha256_bytes(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-fn sha256_file(path: &Path) -> SdkResult<String> {
+fn revision_snapshot(path: &Path, preview_limit: u64) -> SdkResult<(String, Option<Vec<u8>>)> {
     let file = agena_tool::file_io::open_regular_file(path).map_err(fs_error)?;
     let before = file.metadata().map_err(fs_error)?;
     if before.len() > MAX_STAT_HASH_BYTES {
@@ -1277,6 +1311,8 @@ fn sha256_file(path: &Path) -> SdkResult<String> {
             "revision hashing supports files up to 64 MiB",
         ));
     }
+    let mut preview = (preview_limit > 0 && before.len() <= preview_limit)
+        .then(|| Vec::with_capacity(before.len() as usize));
     let mut reader = (&file).take(MAX_STAT_HASH_BYTES + 1);
     let mut bytes = 0;
     let mut digest = Sha256::new();
@@ -1293,6 +1329,13 @@ fn sha256_file(path: &Path) -> SdkResult<String> {
             ));
         }
         digest.update(&buffer[..read]);
+        if bytes <= preview_limit {
+            if let Some(preview) = preview.as_mut() {
+                preview.extend_from_slice(&buffer[..read]);
+            }
+        } else {
+            preview = None;
+        }
     }
     let after = file.metadata().map_err(fs_error)?;
     if before.len() != bytes
@@ -1303,7 +1346,7 @@ fn sha256_file(path: &Path) -> SdkResult<String> {
             "file changed while computing its revision; retry",
         ));
     }
-    Ok(hex::encode(digest.finalize()))
+    Ok((hex::encode(digest.finalize()), preview))
 }
 
 fn read_file_bounded(path: &Path, max_bytes: u64, operation: &str) -> SdkResult<Vec<u8>> {
@@ -1342,15 +1385,6 @@ fn read_utf8_prefix(
     max_bytes: usize,
     display_path: &str,
 ) -> SdkResult<(String, usize, bool)> {
-    read_utf8_prefix_checked(path, max_bytes, display_path, || {})
-}
-
-fn read_utf8_prefix_checked(
-    path: &Path,
-    max_bytes: usize,
-    display_path: &str,
-    after_read: impl FnOnce(),
-) -> SdkResult<(String, usize, bool)> {
     let mut file = agena_tool::file_io::open_regular_file(path).map_err(fs_error)?;
     let metadata = file.metadata().map_err(fs_error)?;
     let mut bytes = Vec::with_capacity(max_bytes.min(64 * 1024));
@@ -1358,7 +1392,6 @@ fn read_utf8_prefix_checked(
         .take(max_bytes.saturating_add(1) as u64)
         .read_to_end(&mut bytes)
         .map_err(fs_error)?;
-    after_read();
     let after = file.metadata().map_err(fs_error)?;
     if metadata.len() != after.len()
         || metadata.modified().ok() != after.modified().ok()
@@ -1389,8 +1422,7 @@ fn read_utf8_prefix_checked(
     Ok((text, valid_bytes.len(), truncated))
 }
 
-fn verify_expected_hash(path: &Path, expected: &str) -> SdkResult<()> {
-    let actual = sha256_file(path)?;
+fn verify_expected_hash(path: &Path, expected: &str, actual: &str) -> SdkResult<()> {
     if actual.eq_ignore_ascii_case(expected.trim()) {
         Ok(())
     } else {
@@ -1450,5 +1482,117 @@ mod global_path_tests {
             effective_root(&global, Some("/tmp/other")),
             PathBuf::from("/tmp/other")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_relative_operations_keep_the_path_resolved_for_approval() {
+        use serde_json::json;
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let first = root.join("first");
+        let other = root.join("other");
+        let folder = root.join("folder");
+        for (directory, bytes) in [(&first, "original"), (&other, "private")] {
+            std::fs::create_dir(directory).unwrap();
+            std::fs::write(directory.join("note.txt"), bytes).unwrap();
+        }
+        symlink(&first, &folder).unwrap();
+        symlink("note.txt", first.join("link.txt")).unwrap();
+        let context = ToolInvokeContext {
+            caller: None,
+            tool_name: "test",
+            session_id: 1,
+            call_id: 1,
+            workspace_root: "",
+            cancellation: Default::default(),
+        };
+        let read = ReadManyInput::parse_input(json!({
+            "paths":["note.txt"],
+            "folder":folder,
+        }))
+        .unwrap();
+        let base = operation_root(&context, "note.txt", read.folder.as_deref()).unwrap();
+        let target = resolve_path(&base, "note.txt");
+        let reads = resolve_read_many(&base, &read);
+        let stat = resolve_stat_path(&base, "link.txt");
+        assert_eq!(target, first.join("note.txt"));
+        assert_eq!(reads, std::slice::from_ref(&target));
+        assert_eq!(stat, first.join("link.txt"));
+
+        // A folder alias can change while a permission decision is pending.
+        // The approved paths handed to execution must still address the first directory.
+        std::fs::remove_file(&folder).unwrap();
+        symlink(&other, &folder).unwrap();
+        let wrote = execute_write(
+            target.clone(),
+            WriteFileInput::parse_input(json!({
+                "path":"note.txt", "folder":folder, "expected_sha256":sha256_bytes(b"original"),
+                "content":"replacement",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            wrote.payload.unwrap()["diff"]
+                .as_str()
+                .unwrap()
+                .contains("-original")
+        );
+        execute_replace(
+            target,
+            ReplaceFileInput::parse_input(json!({
+                "path":"note.txt", "folder":folder, "old":"replacement", "new":"updated",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let result = execute_read_many(reads, read).unwrap().payload.unwrap();
+        assert_eq!(result["files"][0]["content"], "updated");
+        let result = execute_stat(
+            stat,
+            StatInput::parse_input(json!({
+                "path":"link.txt", "folder":folder,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(result.payload.as_ref().unwrap()["kind"], "symlink");
+        assert_eq!(
+            result.payload.as_ref().unwrap()["symlink_target"],
+            "note.txt"
+        );
+        assert!(result.output_text.contains("Link target note.txt"));
+        assert_eq!(
+            std::fs::read_to_string(other.join("note.txt")).unwrap(),
+            "private"
+        );
+    }
+
+    #[test]
+    fn read_many_text_reports_truncation_and_omitted_files() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("first.txt"), "界界界").unwrap();
+        std::fs::write(directory.path().join("second.txt"), "other").unwrap();
+        let input = ReadManyInput::parse_input(serde_json::json!({
+            "paths":["first.txt","second.txt"], "max_total_bytes":4,
+        }))
+        .unwrap();
+        let output = execute_read_many(resolve_read_many(directory.path(), &input), input).unwrap();
+        assert!(
+            output
+                .output_text
+                .contains("[Truncated: 3 of 9 bytes returned]")
+        );
+        assert!(
+            output
+                .output_text
+                .contains("[Not read: byte budget exhausted]")
+        );
+        let payload = output.payload.unwrap();
+        assert_eq!(payload["files"][0]["content"], "界");
+        assert_eq!(payload["files"][1]["status"], "not_read_budget");
     }
 }

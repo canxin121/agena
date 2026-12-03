@@ -21,6 +21,7 @@ use super::official_service::{
     ProviderUsageKind, append_prompt_to_items, configured_model, endpoint, merge_object_options,
     post_json, provider_output, read_image_input_bounded, resolve_local_path,
 };
+use super::provider_api::{Family, ResourceInput, invoke_connected};
 use agena_plugin_host::sdk::ToolInvokeContext;
 
 pub const GEMINI_PLUGIN_ID: &str = "agena.gemini";
@@ -117,13 +118,7 @@ struct GenerateContentRequest {
 
 impl GeminiToolsPlugin {
     async fn media_service(&self) -> SdkResult<Service<'_>> {
-        Service::new(
-            "gemini",
-            self.workspace_root()?,
-            self.host()?,
-            self.host()?.builtin_provider_connection().await?,
-            "2023-06-01",
-        )
+        Service::connected("gemini", self.workspace_root()?, self.host()?, "2023-06-01").await
     }
 
     pub fn new() -> Self {
@@ -405,16 +400,8 @@ impl GeminiToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 Google Gemini 模型，否则显式传入 model。资源管理操作无需模型。支持 list、get、wait、delete、download。OpenAI/Claude 还支持 upload：path 指定本地文件，parameters.purpose 按厂商要求填写。Gemini 使用 file_upload 上传。download 将实际字节保存为附件或新的 output_path；Claude 仅支持下载厂商生成的文件。id 属于当前 provider，列表与管理接口不需要模型。"
         ))
     )]
-    async fn api_files(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Files,
-            input,
-        )
-        .await
+    async fn api_files(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Files, input).await
     }
 
     #[tool(
@@ -428,16 +415,8 @@ impl GeminiToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 Google Gemini 模型，否则显式传入 model。资源管理操作无需模型。默认 create；prompt 或 parameters 中填写厂商原生 input/messages，可组合托管工具、远程 MCP、工具搜索、编程式调用、云端 Skills 或客户端工具声明。返回的工具调用是数据，不会自动执行本机操作。需要本地执行时，使用正常 Agena 工具及其权限，再显式提交厂商格式的调用结果。顶层 stream=true 可接收限时 SSE，wait_seconds 为 1..50，保留完整事件与 SSE 游标。"
         ))
     )]
-    async fn api_inference(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Inference,
-            input,
-        )
-        .await
+    async fn api_inference(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Inference, input).await
     }
 
     #[tool(
@@ -451,16 +430,8 @@ impl GeminiToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 Google Gemini 模型，否则显式传入 model。资源管理操作无需模型。支持 create/list/get/wait/cancel/delete/update。resource=generate_content（默认）创建生成批次，resource=embeddings 创建异步嵌入批次。parameters 使用官方请求体。update 按 resource 调用对应批次更新接口，id 为 batches/ID，模型用顶层 model，更新字段放 parameters，可传 query.updateMask。查询、等待、取消、删除无需模型。输出文件用 files.download 获取，wait 不会重建任务。"
         ))
     )]
-    async fn api_batches(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Batches,
-            input,
-        )
-        .await
+    async fn api_batches(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Batches, input).await
     }
 
     #[tool(
@@ -474,16 +445,8 @@ impl GeminiToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 Google Gemini 模型，否则显式传入 model。资源管理操作无需模型。默认 create；parameters 使用厂商的 input/messages/contents 格式。只计算输入 token，不生成文本。"
         ))
     )]
-    async fn api_count_tokens(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Tokens,
-            input,
-        )
-        .await
+    async fn api_count_tokens(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Tokens, input).await
     }
 
     #[tool(
@@ -497,16 +460,8 @@ impl GeminiToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 Google Gemini 模型，否则显式传入 model。资源管理操作无需模型。resource 选择资源：OpenAI 为 agents、sessions（默认）、environments；Claude 为 agents（默认）、sessions、environments、deployments；Gemini 为 agents。操作因资源而异，不支持的 action 会在本地拒绝。会话可用 events/create_event；OpenAI 还支持 items，Claude agents 支持 list_versions/get_version。parameters/query 使用官方字段；创建内联 agent 配置时默认沿用当前模型，可用顶层 model 覆盖。运行已有 Gemini agent 请用 inference 的 parameters.agent，不传顶层 model。托管环境不会自动取得本地文件或工具。"
         ))
     )]
-    async fn api_agents(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Agents,
-            input,
-        )
-        .await
+    async fn api_agents(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Agents, input).await
     }
 
     #[tool(
@@ -520,16 +475,8 @@ impl GeminiToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 Google Gemini 模型，否则显式传入 model。资源管理操作无需模型。资源管理无需模型。支持 create/list/get/delete/import_file/upload/list_files/get_file/delete_file。id 为 Store，item_id 为文档；upload 将 path 指定的单个获准文件直接上传并索引，可传 displayName/mimeType/customMetadata/chunkingConfig。也可先 file_upload，再 import_file。两种流程返回的 operation 均可用 operations.get/wait 查询，包括含 upload/operations 的路径。上传就绪不等于索引完成。"
         ))
     )]
-    async fn api_knowledge(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Knowledge,
-            input,
-        )
-        .await
+    async fn api_knowledge(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Knowledge, input).await
     }
 
     #[tool(
@@ -543,16 +490,8 @@ impl GeminiToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 Google Gemini 模型，否则显式传入 model。资源管理操作无需模型。支持 get/wait；id 为 operations/ID、fileSearchStores/ID/operations/ID 或 files/ID/operations/ID。wait_seconds 为 1..50，返回 done/error/response，不会重新导入文件。"
         ))
     )]
-    async fn api_operations(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Operations,
-            input,
-        )
-        .await
+    async fn api_operations(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Operations, input).await
     }
 
     #[tool(
@@ -566,16 +505,8 @@ impl GeminiToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 Google Gemini 模型，否则显式传入 model。资源管理操作无需模型。支持 create/get/wait/cancel/delete；创建可用 prompt 或 parameters.input，以及 parameters.background=true。Deep Research 或托管智能体使用 parameters.agent，不传顶层 model，两者同时传入会拒绝。已有任务通过 id 查询、等待、取消或删除。"
         ))
     )]
-    async fn api_interactions(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Tasks,
-            input,
-        )
-        .await
+    async fn api_interactions(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Tasks, input).await
     }
 
     #[tool(
@@ -589,16 +520,8 @@ impl GeminiToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 Google Gemini 模型，否则显式传入 model。资源管理操作无需模型。默认 create，prompt 为待朗读文本。OpenAI 使用 parameters.voice 等官方语音字段。Gemini 使用 parameters.generation_config.speech_config，复杂输入和 speech_metadata 放入 parameters.input；自动设置 response_format.type=audio。必须使用支持语音合成的模型。output_path 可指定新的输出文件。"
         ))
     )]
-    async fn api_speech(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Speech,
-            input,
-        )
-        .await
+    async fn api_speech(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Speech, input).await
     }
 
     #[tool(
@@ -612,16 +535,8 @@ impl GeminiToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 Google Gemini 模型，否则显式传入 model。资源管理操作无需模型。默认 create，需选择支持视频生成的模型。prompt 或 parameters.input 指定文本、图像、音频或视频输入；parameters.response_format 控制 aspect_ratio、resolution 等，自动设置 type=video。后台任务用 interactions.get/wait 查询；内联视频保存为附件，远程文件用 files.download 下载。"
         ))
     )]
-    async fn api_video_generation(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Video,
-            input,
-        )
-        .await
+    async fn api_video_generation(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Video, input).await
     }
 
     #[tool(
@@ -635,16 +550,8 @@ impl GeminiToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 Google Gemini 模型，否则显式传入 model。资源管理操作无需模型。默认 create，需支持视频编辑的模型。parameters.input 传视频及编辑要求，或用 prompt 配合 parameters.previous_interaction_id 继续编辑。parameters.response_format 控制视频格式。后台任务通过 interactions 查询，视频结果保存为附件。"
         ))
     )]
-    async fn api_video_edit(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Video,
-            input,
-        )
-        .await
+    async fn api_video_edit(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Video, input).await
     }
 
     #[tool(
@@ -658,16 +565,8 @@ impl GeminiToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 Google Gemini 模型，否则显式传入 model。资源管理操作无需模型。默认 create，需可用的 Lyria 音乐模型。prompt 或 parameters.input 描述音乐与可选图像，parameters.response_format 传音频设置，自动设置 type=audio。歌词与元数据保留在响应文件中，内联音频保存为本地附件。"
         ))
     )]
-    async fn api_music_generation(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Music,
-            input,
-        )
-        .await
+    async fn api_music_generation(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Music, input).await
     }
 
     #[tool(
@@ -681,16 +580,8 @@ impl GeminiToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 Google Gemini 模型，否则显式传入 model。资源管理操作无需模型。需要 Google 嵌入模型。create 使用 embedContent，传 prompt 或 parameters.content；create_batch 使用 batchEmbedContents，传 parameters.requests 数组，条目缺少模型时补入选定模型，显式顶层 model 会覆盖条目模型。异步批量嵌入使用 batches 的 resource=embeddings。向量保存在完整响应文件。"
         ))
     )]
-    async fn api_embeddings(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Embeddings,
-            input,
-        )
-        .await
+    async fn api_embeddings(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Embeddings, input).await
     }
 
     #[tool(
@@ -704,16 +595,8 @@ impl GeminiToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 Google Gemini 模型，否则显式传入 model。资源管理操作无需模型。支持 create/list/get/update/delete。create 使用支持显式缓存的模型与官方 contents/systemInstruction/tools/ttl/expireTime 等字段。update 用于更新生命周期；id 为 cachedContents/ID 或 ID。并非所有 Gemini 模型支持显式缓存。"
         ))
     )]
-    async fn api_caches(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Caches,
-            input,
-        )
-        .await
+    async fn api_caches(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Caches, input).await
     }
 
     #[tool(

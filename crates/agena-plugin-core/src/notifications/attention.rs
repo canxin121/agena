@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use agena_domain::ExecutionId;
+use agena_domain::{ExecutionId, SessionRelationKind, SessionStateKind};
 use agena_plugin_host::sdk::{
     AttentionKind, AttentionNotification,
     host_api::{HostClient, PluginNotifyRequest},
@@ -15,8 +15,8 @@ use agena_plugin_host::sdk::{
 use agena_storage::{
     instance_state::InstanceStateRepository,
     kernel::{
-        ChangeKind, ExecutionPhase, ExecutionView, InteractionRequest, KernelChange, KernelReader,
-        SessionId, WatchError,
+        ChangeKind, ExecutionPhase, ExecutionView, InteractionRequest, KernelChange, KernelError,
+        KernelReader, KernelWatch, ReadView, SessionId, SummaryQuery, WatchCursor, WatchError,
     },
 };
 use anyhow::Result;
@@ -26,6 +26,8 @@ use tokio::task::JoinHandle;
 const STATE_KEY: &str = "notifications.attention";
 pub(super) const HISTORY_LIMIT: usize = 512;
 const TTL_MS: i64 = 24 * 60 * 60 * 1000;
+const PAGE_SIZE: usize = 128;
+const CHANGE_BATCH_SIZE: usize = 64;
 
 // Runtime snapshots overlap briefly during a reload. Only one plugin task
 // may write an instance's attention history; its successor loads the latest
@@ -57,12 +59,132 @@ pub struct NotificationSource {
     pub state: Arc<dyn InstanceStateRepository>,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct AttentionState {
     active: BTreeMap<ExecutionId, SessionId>,
     seen: VecDeque<String>,
     recent: VecDeque<PluginNotifyRequest>,
+    pending: BTreeMap<SessionId, BTreeMap<String, PluginNotifyRequest>>,
+    unpublished: BTreeMap<String, PluginNotifyRequest>,
+    cursor: Option<WatchCursor>,
+    /// Time sampled before subscribing or before observing a drained watch.
+    /// A lagged backlog must never advance this based on processing time.
+    reconcile_since_ms: Option<i64>,
+}
+
+impl AttentionState {
+    fn migrate_pending(&mut self) {
+        self.recent.retain(|notification| {
+            let event = attention(notification);
+            if event.kind.is_request()
+                && !event.resolved
+                && let Some(session) = notification
+                    .session_id
+                    .and_then(|id| SessionId::try_from(id).ok())
+            {
+                self.pending
+                    .entry(session)
+                    .or_default()
+                    .insert(event.id.clone(), notification.clone());
+                return false;
+            }
+            true
+        });
+    }
+
+    fn seed_new_host(&mut self) {
+        let now = now_ms();
+        for notification in self
+            .recent
+            .iter()
+            .chain(self.pending.values().flat_map(BTreeMap::values))
+        {
+            let event = attention(notification);
+            if event.kind.is_request() || event.created_at_ms.saturating_add(TTL_MS) >= now {
+                self.unpublished
+                    .entry(event.id.clone())
+                    .or_insert_with(|| notification.clone());
+            }
+        }
+    }
+
+    fn record(&mut self, notification: PluginNotifyRequest) {
+        let event = attention(&notification);
+        let id = event.id.clone();
+        if event.kind.is_request() {
+            let sid = SessionId::try_from(notification.session_id.expect("request session"))
+                .expect("valid request session");
+            if !event.resolved {
+                let pending = self.pending.entry(sid).or_default();
+                if pending.contains_key(&id) {
+                    return;
+                }
+                pending.insert(id.clone(), notification.clone());
+                self.unpublished.insert(id, notification);
+                return;
+            }
+            if let Some(pending) = self.pending.get_mut(&sid) {
+                pending.remove(&id);
+                if pending.is_empty() {
+                    self.pending.remove(&sid);
+                }
+            }
+        }
+        if self.seen.contains(&id) {
+            return;
+        }
+        self.seen.push_back(id.clone());
+        if self.seen.len() > 4096 {
+            self.seen.pop_front();
+        }
+        self.recent.push_back(notification.clone());
+        if self.recent.len() > HISTORY_LIMIT {
+            self.recent.pop_front();
+        }
+        self.unpublished.insert(id, notification);
+    }
+
+    fn resolve_requests(&mut self, sid: SessionId, pending: &BTreeSet<String>) {
+        let resolved: Vec<_> = self
+            .pending
+            .get(&sid)
+            .into_iter()
+            .flat_map(BTreeMap::iter)
+            .filter(|(id, _)| !pending.contains(*id))
+            .map(|(_, notification)| {
+                let mut notification = notification.clone();
+                notification
+                    .attention
+                    .as_mut()
+                    .expect("canonical attention event")
+                    .resolved = true;
+                notification
+            })
+            .collect();
+        for notification in resolved {
+            // Legacy seen histories included pending request IDs.
+            self.seen.retain(|id| id != &attention(&notification).id);
+            self.record(notification);
+        }
+    }
+
+    fn track_execution(&mut self, execution: &ExecutionView, title: &str) {
+        if execution.phase.is_terminal() {
+            self.active.remove(&execution.id);
+            if let Some(notification) = terminal_notification(
+                execution.id,
+                execution.generation.get(),
+                execution.phase,
+                execution.session_id,
+                title,
+            ) {
+                self.record(notification);
+            }
+        } else {
+            self.active.insert(execution.id, execution.session_id);
+        }
+    }
 }
 
 struct Observer {
@@ -71,12 +193,20 @@ struct Observer {
     host: Arc<dyn HostClient>,
 }
 
+#[derive(Default)]
+struct SessionChanges {
+    execution_changed: bool,
+    requires_snapshot: bool,
+    entries: BTreeSet<i64>,
+}
+
 impl Observer {
     async fn load(source: NotificationSource, host: Arc<dyn HostClient>) -> Result<Self> {
-        let state = match source.state.get_payload(STATE_KEY).await? {
+        let mut state: AttentionState = match source.state.get_payload(STATE_KEY).await? {
             Some(payload) => serde_json::from_str(&payload)?,
             None => AttentionState::default(),
         };
+        state.migrate_pending();
         Ok(Self {
             source,
             state,
@@ -85,127 +215,147 @@ impl Observer {
     }
 
     async fn commit(&mut self, next: AttentionState) -> Result<()> {
-        self.source
-            .state
-            .set_payload(STATE_KEY, serde_json::to_string(&next)?)
-            .await?;
-        self.state = next;
+        if next != self.state {
+            self.source
+                .state
+                .set_payload(STATE_KEY, serde_json::to_string(&next)?)
+                .await?;
+            self.state = next;
+        }
         Ok(())
     }
 
-    async fn publish(&self, notifications: impl IntoIterator<Item = PluginNotifyRequest>) {
-        let mut changed = false;
-        for notification in notifications {
-            if let Err(error) = self.host.notify(notification).await {
+    async fn flush(&mut self) -> Result<()> {
+        if self.state.unpublished.is_empty() {
+            return Ok(());
+        }
+        let mut intents: Vec<_> = self.state.unpublished.values().collect();
+        intents.sort_by_key(|intent| attention(intent).created_at_ms);
+        let mut published = Vec::new();
+        for intent in intents {
+            if let Err(error) = self.host.notify(intent.clone()).await {
                 tracing::warn!(diagnostic = %error.diagnostic.message, "attention notification publication deferred");
             } else {
-                changed = true;
+                published.push(attention(intent).id.clone());
             }
         }
-        // Publish after the queue mutation, so terminal clients never refresh
-        // before the canonical observer has produced the notification.
-        if changed {
-            let _ = self
-                .host
+        if !published.is_empty() {
+            // Signal after notifying so clients cannot refresh ahead of the
+            // queue mutation. Retain intents if the invalidation fails.
+            self.host
                 .publish_event(agena_plugin_host::sdk::EventEnvelope {
                     kind: "attention.changed".into(),
                     timestamp_ms: now_ms(),
                     session_id: None,
                     payload: serde_json::json!({}),
                 })
-                .await;
-        }
-    }
-
-    async fn observe(&mut self, change: &KernelChange) -> Result<()> {
-        if !change.include_in_lists
-            || !matches!(
-                change.kind,
-                ChangeKind::Execution | ChangeKind::Interaction | ChangeKind::Membership
-            )
-        {
-            return Ok(());
-        }
-        let reader = &self.source.reader;
-        let summary = match reader.summary(change.session).await {
-            Ok(summary) => summary,
-            Err(agena_storage::kernel::KernelError::NotFound(_)) => return Ok(()),
-            Err(error) => return Err(error.into()),
-        };
-        if summary.relation_kind == agena_domain::SessionRelationKind::Subagent {
-            return Ok(());
-        }
-        let mut next = self.state.clone();
-        let mut notifications = Vec::new();
-        if change.kind == ChangeKind::Execution {
-            let mut ids = BTreeSet::new();
-            for id in &change.affected_entries {
-                let entry = reader.entry(change.session, *id).await?;
-                if entry.origin_session_id == change.session {
-                    ids.insert(entry.execution_id);
-                }
+                .await?;
+            let mut next = self.state.clone();
+            for id in published {
+                next.unpublished.remove(&id);
             }
-            if change.requires_snapshot || ids.is_empty() {
-                let control = reader.control_snapshot(change.session, 128).await?;
-                if let Some(execution) = &control.active_execution {
-                    ids.insert(execution.execution_id());
-                }
-                ids.extend(
-                    next.active
-                        .iter()
-                        .filter_map(|(id, sid)| (*sid == change.session).then_some(*id)),
-                );
-            }
-            for id in ids {
-                let execution = reader.execution(change.session, id).await?;
-                if let Some(notification) = execution_notification(&execution, &summary.title) {
-                    notifications.push(notification);
-                }
-                if execution.phase.is_terminal() {
-                    next.active.remove(&id);
-                } else {
-                    next.active.insert(id, change.session);
-                }
-            }
+            self.commit(next).await?;
         }
-        reconcile_requests(
-            reader,
-            change.session,
-            &summary.title,
-            &next,
-            &mut notifications,
-        )
-        .await?;
-        let changed = record_all(&mut next, notifications);
-        self.commit(next).await?;
-        self.publish(changed).await;
         Ok(())
     }
 
-    async fn recover(&mut self) -> Result<()> {
+    async fn observe_batch<'a>(
+        &mut self,
+        changes: impl IntoIterator<Item = &'a KernelChange>,
+        caught_up_at_ms: Option<i64>,
+    ) -> Result<()> {
+        let mut sessions = BTreeMap::<SessionId, SessionChanges>::new();
+        let mut next = self.state.clone();
+        for change in changes {
+            next.cursor = Some(change.cursor.clone());
+            if !matches!(
+                change.kind,
+                ChangeKind::Execution | ChangeKind::Interaction | ChangeKind::Membership
+            ) {
+                continue;
+            }
+            if !change.include_in_lists {
+                if change.kind == ChangeKind::Membership {
+                    next.active.retain(|_, sid| *sid != change.session);
+                    next.resolve_requests(change.session, &BTreeSet::new());
+                }
+                continue;
+            }
+            if change
+                .list_change
+                .as_ref()
+                .and_then(|change| change.after.as_ref())
+                .is_some_and(|session| session.is_subagent)
+            {
+                continue;
+            }
+            let pending = sessions.entry(change.session).or_default();
+            if change.kind == ChangeKind::Execution {
+                pending.execution_changed = true;
+                pending.requires_snapshot |= change.requires_snapshot;
+                pending
+                    .entries
+                    .extend(change.affected_entries.iter().map(|id| id.get()));
+            }
+        }
+        if let Some(caught_up_at_ms) = caught_up_at_ms {
+            next.reconcile_since_ms = Some(caught_up_at_ms);
+        }
+        let reader = &self.source.reader;
+        for (sid, changes) in sessions {
+            let Some(title) = session_title(reader, sid).await? else {
+                next.active.retain(|_, owner| *owner != sid);
+                next.resolve_requests(sid, &BTreeSet::new());
+                continue;
+            };
+            if changes.execution_changed {
+                observe_executions(reader, &mut next, sid, &title, changes).await?;
+            }
+            reconcile_requests(reader, &mut next, sid, &title).await?;
+        }
+        self.commit(next).await
+    }
+
+    async fn recover(
+        &mut self,
+        snapshot: Option<(Option<WatchCursor>, i64)>,
+        new_host: bool,
+    ) -> Result<()> {
         let reader = &self.source.reader;
         let mut next = self.state.clone();
+        if let Some((head, opened_at)) = snapshot {
+            if let Some(since) = next.reconcile_since_ms {
+                reconcile_terminals(reader, &mut next, since.min(opened_at)).await?;
+            }
+            next.cursor = head;
+            next.reconcile_since_ms = Some(opened_at);
+        }
+        let mut titles = BTreeMap::new();
+        let mut live = BTreeSet::new();
         let mut before = None;
-        let mut sessions = BTreeSet::new();
         loop {
             let page = reader
-                .query_summaries(agena_storage::kernel::SummaryQuery {
+                .query_summaries(SummaryQuery {
                     states: vec![
-                        agena_domain::SessionStateKind::Running,
-                        agena_domain::SessionStateKind::AwaitingInteraction,
+                        SessionStateKind::Running,
+                        SessionStateKind::AwaitingInteraction,
                     ],
+                    include_global: true,
                     exclude_subagents: true,
-                    limit: 128,
+                    limit: PAGE_SIZE,
                     before,
                     ..Default::default()
                 })
                 .await?;
             for summary in &page.sessions {
-                sessions.insert(summary.id);
+                titles.insert(summary.id, Some(summary.title.clone()));
                 let mut cursor = None;
                 loop {
-                    let work = reader.active_executions(summary.id, cursor, 128).await?;
+                    let work = reader
+                        .active_executions(summary.id, cursor, PAGE_SIZE)
+                        .await?;
                     for execution in &work.executions {
+                        live.insert(execution.id);
                         next.active.insert(execution.id, summary.id);
                     }
                     if !work.has_more {
@@ -219,64 +369,49 @@ impl Observer {
             }
             before = page.next;
         }
-        let mut notifications = Vec::new();
-        for (id, sid) in next.active.clone() {
-            sessions.insert(sid);
-            let execution = match reader.execution(sid, id).await {
-                Ok(execution) => execution,
-                Err(agena_storage::kernel::KernelError::NotFound(_)) => {
-                    next.active.remove(&id);
-                    continue;
-                }
-                Err(error) => return Err(error.into()),
-            };
-            if let Some(notification) =
-                execution_notification(&execution, &reader.summary(sid).await?.title)
-            {
-                notifications.push(notification);
-                next.active.remove(&id);
-            }
-        }
-        for notification in &next.recent {
-            if notification
-                .attention
-                .as_ref()
-                .is_some_and(|event| event.kind.is_request() && !event.resolved)
-                && let Some(sid) = notification.session_id
-            {
-                sessions.insert(SessionId::try_from(sid)?);
+        let mut sessions: BTreeSet<_> = titles.keys().copied().collect();
+        sessions.extend(next.pending.keys().copied());
+        let mut previous = BTreeMap::<SessionId, Vec<ExecutionId>>::new();
+        for (&id, &sid) in &next.active {
+            if !live.contains(&id) {
+                sessions.insert(sid);
+                previous.entry(sid).or_default().push(id);
             }
         }
         for sid in sessions {
-            match reader.summary(sid).await {
-                Ok(summary) => {
-                    reconcile_requests(reader, sid, &summary.title, &next, &mut notifications)
-                        .await?
+            let title = match titles.remove(&sid) {
+                Some(title) => title,
+                None => session_title(reader, sid).await?,
+            };
+            let ids = previous.remove(&sid).unwrap_or_default();
+            if let Some(title) = title {
+                for id in ids {
+                    reconcile_execution(reader, &mut next, sid, id, &title).await?;
                 }
-                Err(agena_storage::kernel::KernelError::NotFound(_)) => {
-                    resolve_missing_requests(sid, &next, &BTreeSet::new(), &mut notifications)
+                reconcile_requests(reader, &mut next, sid, &title).await?;
+            } else {
+                for id in ids {
+                    next.active.remove(&id);
                 }
-                Err(error) => return Err(error.into()),
+                next.resolve_requests(sid, &BTreeSet::new());
             }
         }
-        record_all(&mut next, notifications);
-        self.commit(next).await?;
-        // Replaying the persisted recent queue also repairs publication gaps
-        // across crashes and host reloads; adapters dedupe by the event id.
-        self.publish(
-            self.state
-                .recent
-                .iter()
-                .filter(|notification| {
-                    notification.attention.as_ref().is_some_and(|event| {
-                        event.kind.is_request() || event.created_at_ms + TTL_MS >= now_ms()
-                    })
-                })
-                .cloned()
-                .collect::<Vec<_>>(),
-        )
-        .await;
-        Ok(())
+        if new_host {
+            next.seed_new_host();
+        }
+        self.commit(next).await
+    }
+
+    async fn watch(&mut self, new_host: bool) -> Result<KernelWatch> {
+        let opened_at = now_ms();
+        let watch = self.source.reader.watch_all(self.state.cursor.clone())?;
+        let snapshot = watch
+            .needs_snapshot()
+            .then(|| (watch.head().cloned(), opened_at));
+        if snapshot.is_some() || new_host {
+            self.recover(snapshot, new_host).await?;
+        }
+        Ok(watch)
     }
 }
 
@@ -284,95 +419,217 @@ pub(super) async fn start(
     source: NotificationSource,
     host: Arc<dyn HostClient>,
 ) -> Result<JoinHandle<()>> {
-    let observer = Observer::load(source, host).await?;
-    let ownership = observer_ownership(observer.source.state.path());
-    let mut watch = observer.source.reader.watch_all(None)?;
+    let ownership = observer_ownership(source.state.path());
     Ok(tokio::spawn(async move {
         let _ownership = ownership.lock().await;
         let mut observer = loop {
-            match Observer::load(observer.source.clone(), observer.host.clone()).await {
+            match Observer::load(source.clone(), host.clone()).await {
                 Ok(current) => break current,
-                Err(error) => {
-                    tracing::warn!(%error, "attention history reload deferred");
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                }
+                Err(error) => tracing::warn!(%error, "attention history reload deferred"),
             }
+            tokio::time::sleep(Duration::from_secs(5)).await;
         };
-        if let Err(error) = observer.recover().await {
-            tracing::warn!(%error, "attention startup recovery failed");
-        }
+        let mut new_host = true;
         let mut recovery = tokio::time::interval_at(
             tokio::time::Instant::now() + Duration::from_secs(30),
             Duration::from_secs(30),
         );
+        recovery.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            let result = tokio::select! {
-                _ = recovery.tick() => observer.recover().await,
-                change = watch.recv() => match change {
-                    Ok(change) => observer.observe(&change).await,
-                    Err(WatchError::Closed) => break,
-                    Err(WatchError::Reset { .. }) => {
-                        match observer.source.reader.watch_all(None) {
-                            Ok(next) => watch = next,
-                            Err(error) => { tracing::error!(%error, "attention observer stopped"); break; }
-                        }
-                        observer.recover().await
-                    }
+            let mut watch = match observer.watch(new_host).await {
+                Ok(watch) => watch,
+                Err(error) => {
+                    tracing::warn!(%error, "attention watch recovery deferred");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
                 }
             };
-            if let Err(error) = result {
-                tracing::warn!(%error, "attention observation deferred");
+            new_host = false;
+            flush_attention(&mut observer).await;
+            loop {
+                tokio::select! {
+                    _ = recovery.tick() => {
+                        if let Err(error) = observer.recover(None, false).await {
+                            tracing::warn!(%error, "attention reconciliation deferred");
+                        }
+                    }
+                    change = watch.recv() => match change {
+                        Ok(change) => {
+                            let (batch, caught_up_at_ms) = collect_changes(&mut watch, change);
+                            if let Err(error) = observer.observe_batch(batch.iter().map(|change| &**change), caught_up_at_ms).await {
+                                tracing::warn!(%error, "attention observation deferred");
+                                // Reopen from the last committed cursor so a read
+                                // or persistence failure never skips a change.
+                                tokio::time::sleep(Duration::from_secs(1)).await;
+                                break;
+                            }
+                        }
+                        Err(WatchError::Closed) => return,
+                        Err(WatchError::Reset { .. }) => break,
+                    }
+                }
+                flush_attention(&mut observer).await;
             }
         }
     }))
 }
 
-fn record_all(
-    state: &mut AttentionState,
-    notifications: Vec<PluginNotifyRequest>,
-) -> Vec<PluginNotifyRequest> {
-    let mut changed = Vec::new();
-    for notification in notifications {
-        let event = notification
-            .attention
-            .as_ref()
-            .expect("canonical attention event");
-        if let Some(existing) = state
-            .recent
-            .iter_mut()
-            .find(|old| old.attention.as_ref().is_some_and(|old| old.id == event.id))
-        {
-            if event.resolved && !existing.attention.as_ref().is_some_and(|old| old.resolved) {
-                *existing = notification.clone();
-                changed.push(notification);
-            }
-            continue;
-        }
-        if state.seen.contains(&event.id) {
-            continue;
-        }
-        state.seen.push_back(event.id.clone());
-        while state.seen.len() > 4096 {
-            state.seen.pop_front();
-        }
-        state.recent.push_back(notification.clone());
-        changed.push(notification);
-        while state.recent.len() > HISTORY_LIMIT {
-            let index = state
-                .recent
-                .iter()
-                .position(|item| {
-                    item.attention
-                        .as_ref()
-                        .is_none_or(|event| !event.kind.is_request() || event.resolved)
-                })
-                .unwrap_or(0);
-            state.recent.remove(index);
+fn collect_changes(
+    watch: &mut KernelWatch,
+    first: ReadView<KernelChange>,
+) -> (Vec<ReadView<KernelChange>>, Option<i64>) {
+    let mut changes = vec![first];
+    while changes.len() < CHANGE_BATCH_SIZE {
+        let checked_at = now_ms();
+        match watch.try_recv() {
+            Ok(Some(change)) => changes.push(change),
+            Ok(None) => return (changes, Some(checked_at)),
+            Err(_) => break,
         }
     }
-    changed
+    (changes, None)
 }
 
+async fn flush_attention(observer: &mut Observer) {
+    if let Err(error) = observer.flush().await {
+        tracing::warn!(%error, "attention publication checkpoint deferred");
+    }
+}
+
+async fn session_title(reader: &KernelReader, sid: SessionId) -> Result<Option<String>> {
+    match reader.summary(sid).await {
+        Ok(summary) if summary.relation_kind != SessionRelationKind::Subagent => {
+            Ok(Some(summary.title.clone()))
+        }
+        Ok(_) | Err(KernelError::NotFound(_)) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn observe_executions(
+    reader: &KernelReader,
+    state: &mut AttentionState,
+    sid: SessionId,
+    title: &str,
+    changes: SessionChanges,
+) -> Result<()> {
+    let mut ids = BTreeSet::new();
+    let entries = changes.entries.into_iter().collect::<Vec<_>>();
+    for chunk in entries.chunks(32) {
+        let batch = reader.history_by_ids(sid, chunk).await?;
+        ids.extend(
+            batch
+                .entries
+                .iter()
+                .filter_map(|entry| (entry.origin_session_id == sid).then_some(entry.execution_id)),
+        );
+    }
+    if changes.requires_snapshot || ids.is_empty() {
+        ids.extend(
+            state
+                .active
+                .iter()
+                .filter_map(|(id, owner)| (*owner == sid).then_some(*id)),
+        );
+        let mut cursor = None;
+        loop {
+            let work = reader.active_executions(sid, cursor, PAGE_SIZE).await?;
+            for execution in &work.executions {
+                state.active.insert(execution.id, sid);
+                ids.remove(&execution.id);
+            }
+            if !work.has_more {
+                break;
+            }
+            cursor = work.next;
+        }
+    }
+    for id in ids {
+        reconcile_execution(reader, state, sid, id, title).await?;
+    }
+    Ok(())
+}
+
+async fn reconcile_execution(
+    reader: &KernelReader,
+    state: &mut AttentionState,
+    sid: SessionId,
+    id: ExecutionId,
+    title: &str,
+) -> Result<()> {
+    match reader.execution(sid, id).await {
+        Ok(execution) => state.track_execution(&execution, title),
+        Err(KernelError::NotFound(_)) => {
+            state.active.remove(&id);
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
+async fn reconcile_terminals(
+    reader: &KernelReader,
+    state: &mut AttentionState,
+    since_ms: i64,
+) -> Result<()> {
+    let mut before = None;
+    loop {
+        let page = reader
+            .query_summaries(SummaryQuery {
+                include_global: true,
+                exclude_subagents: true,
+                limit: PAGE_SIZE,
+                before,
+                ..Default::default()
+            })
+            .await?;
+        for summary in &page.sessions {
+            if summary.updated_at_ms < since_ms {
+                return Ok(());
+            }
+            let mut cursor = None;
+            loop {
+                let history = reader.history(summary.id, cursor, PAGE_SIZE).await?;
+                for entry in &history.entries {
+                    if entry.origin_session_id == summary.id
+                        && entry.created_at_ms >= since_ms
+                        && let Some(notification) = terminal_notification(
+                            entry.execution_id,
+                            entry.execution_generation.get(),
+                            entry.execution_phase,
+                            summary.id,
+                            &summary.title,
+                        )
+                    {
+                        state.record(notification);
+                    }
+                }
+                // History is newest first across pages. An older, previously
+                // active execution is reconciled by ID in recover().
+                if !history.has_more
+                    || history
+                        .entries
+                        .iter()
+                        .all(|entry| entry.created_at_ms < since_ms)
+                {
+                    break;
+                }
+                cursor = history.next;
+            }
+        }
+        if !page.has_more {
+            return Ok(());
+        }
+        before = page.next;
+    }
+}
+
+fn attention(notification: &PluginNotifyRequest) -> &AttentionNotification {
+    notification
+        .attention
+        .as_ref()
+        .expect("canonical attention event")
+}
 fn notification(
     id: String,
     kind: AttentionKind,
@@ -407,17 +664,23 @@ fn notification(
     }
 }
 
-fn execution_notification(execution: &ExecutionView, title: &str) -> Option<PluginNotifyRequest> {
-    let kind = match execution.phase {
+fn terminal_notification(
+    id: ExecutionId,
+    generation: i64,
+    phase: ExecutionPhase,
+    sid: SessionId,
+    title: &str,
+) -> Option<PluginNotifyRequest> {
+    let kind = match phase {
         ExecutionPhase::Succeeded => AttentionKind::Completed,
         ExecutionPhase::Failed | ExecutionPhase::Interrupted => AttentionKind::Failed,
         ExecutionPhase::Cancelled => AttentionKind::Cancelled,
         _ => return None,
     };
     Some(notification(
-        format!("execution:{}:{}", execution.id, execution.generation.get()),
+        format!("execution:{id}:{generation}"),
         kind,
-        execution.session_id,
+        sid,
         title,
         now_ms(),
     ))
@@ -425,15 +688,14 @@ fn execution_notification(execution: &ExecutionView, title: &str) -> Option<Plug
 
 async fn reconcile_requests(
     reader: &KernelReader,
+    state: &mut AttentionState,
     sid: SessionId,
     title: &str,
-    state: &AttentionState,
-    notifications: &mut Vec<PluginNotifyRequest>,
 ) -> Result<()> {
     let mut pending = BTreeSet::new();
     let mut cursor = None;
     loop {
-        let page = reader.pending_interactions(sid, cursor, 128).await?;
+        let page = reader.pending_interactions(sid, cursor, PAGE_SIZE).await?;
         for request in &page.interactions {
             if request.decision.is_some() {
                 continue;
@@ -444,41 +706,15 @@ async fn reconcile_requests(
                 InteractionRequest::Permission { .. } => AttentionKind::Permission,
                 InteractionRequest::Input { .. } => AttentionKind::Question,
             };
-            notifications.push(notification(id, kind, sid, title, request.created_at_ms));
+            state.record(notification(id, kind, sid, title, request.created_at_ms));
         }
         if !page.has_more {
             break;
         }
         cursor = page.next;
     }
-    resolve_missing_requests(sid, state, &pending, notifications);
+    state.resolve_requests(sid, &pending);
     Ok(())
-}
-
-fn resolve_missing_requests(
-    sid: SessionId,
-    state: &AttentionState,
-    pending: &BTreeSet<String>,
-    notifications: &mut Vec<PluginNotifyRequest>,
-) {
-    for existing in &state.recent {
-        if existing.session_id != Some(sid.get()) {
-            continue;
-        }
-        if let Some(event) = &existing.attention
-            && event.kind.is_request()
-            && !event.resolved
-            && !pending.contains(&event.id)
-        {
-            let mut resolved = existing.clone();
-            resolved
-                .attention
-                .as_mut()
-                .expect("attention event")
-                .resolved = true;
-            notifications.push(resolved);
-        }
-    }
 }
 
 #[cfg(test)]

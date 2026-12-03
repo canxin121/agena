@@ -52,6 +52,11 @@ impl MemorySearchDocument {
     pub fn excerpt(&self, query: &str, max_chars: usize) -> MemoryExcerpt {
         retrieval::excerpt(&self.body, &retrieval::LiteralQuery::new(query), max_chars)
     }
+
+    /// Project just enough evidence to display or trim around a matching term.
+    pub fn evidence(&self, query: &str, score: f32, max_chars: usize) -> MemorySearchEvidence {
+        retrieval::LiteralQuery::new(query).evidence_hit(self, score, max_chars)
+    }
 }
 
 /// A bounded, verbatim passage from a memory body.
@@ -74,7 +79,43 @@ pub struct MemorySearchHit {
     pub matched_terms: Vec<String>,
 }
 
-fn validate_documents(documents: &[MemorySearchDocument]) -> Result<(), MemoryIndexError> {
+/// A source document and its caller-supplied revision. The revision must
+/// change whenever any canonical search field changes.
+pub struct RevisionedMemoryDocument {
+    pub revision: String,
+    pub document: MemorySearchDocument,
+}
+
+/// Search fields that are useful for navigation without the full body.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemorySearchSummary {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub kind: MemoryKind,
+    pub path: String,
+}
+
+/// Byte range of a verified match within a projected excerpt.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemoryExcerptAnchor {
+    pub start: usize,
+    pub end: usize,
+}
+
+/// A ranked result when only bounded evidence is needed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MemorySearchEvidence {
+    pub document: MemorySearchSummary,
+    pub score: f32,
+    pub excerpt: MemoryExcerpt,
+    pub anchor: Option<MemoryExcerptAnchor>,
+    pub matched_terms: Vec<String>,
+}
+
+fn validate_documents<'a>(
+    documents: impl IntoIterator<Item = &'a MemorySearchDocument>,
+) -> Result<(), MemoryIndexError> {
     let mut ids = std::collections::BTreeSet::new();
     for document in documents {
         if document.id.trim().is_empty() {

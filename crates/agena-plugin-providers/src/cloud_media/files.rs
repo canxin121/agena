@@ -1,6 +1,10 @@
 //! Signed, session/workspace/credential-scoped remote handles. Metadata is
 //! durable but raw local bytes and API keys are never written to these records.
 use super::*;
+use crate::provider_api::{
+    transfer::{self, MAX_UPLOAD, UploadSource},
+    uploads::{PreparedUploadRequest, prepare_resumable},
+};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -77,7 +81,11 @@ impl Record {
                 .fold(0, |diff, (a, b)| diff | (a ^ b))
                 == 0
     }
-    fn output(&self, warning: Option<String>) -> SdkResult<ToolInvokeOutput> {
+    fn output(
+        &self,
+        warning: Option<String>,
+        persistence_failed: bool,
+    ) -> SdkResult<ToolInvokeOutput> {
         let text = format!(
             "Cloud file {} · {}\nProvider: {}\nFile: {} ({} bytes, {})\nContent SHA-256: {}\nRemote file ID: {}\nExpiry reported by provider: {:?}\nThis handle is bound to this workspace/session/connection. It is not a local file or an analysis result.{}",
             self.handle,
@@ -96,10 +104,14 @@ impl Record {
         );
         Ok(ToolInvokeOutput::from_parts(
             format!("{} cloud file", self.provider),
-            format!("{} · {} bytes", self.state, self.size_bytes),
+            if persistence_failed {
+                format!("{} · local manifest persistence failed", self.state)
+            } else {
+                format!("{} · {} bytes", self.state, self.size_bytes)
+            },
             text,
             Some(json!({
-                "handle":self.handle,"provider":self.provider,"execution_location":"vendor_cloud","state":self.state,"remote_file_id":self.remote_id,"filename":self.filename,"mime":self.mime,"size_bytes":self.size_bytes,"sha256":self.sha256,"expires_at":self.expires_at,"request_id":self.request_id,"storage_warning":warning,"safe_to_repeat_upload_automatically":false,"deletion_acknowledged":self.state=="deleted","physical_erasure_guaranteed":false,
+                "handle":self.handle,"provider":self.provider,"execution_location":"vendor_cloud","state":self.state,"remote_file_id":self.remote_id,"filename":self.filename,"mime":self.mime,"size_bytes":self.size_bytes,"sha256":self.sha256,"expires_at":self.expires_at,"request_id":self.request_id,"storage_warning":warning,"partial_success":persistence_failed,"safe_to_repeat_upload_automatically":false,"deletion_acknowledged":self.state=="deleted","physical_erasure_guaranteed":false,
             })),
             Default::default(),
             Vec::new(),
@@ -129,7 +141,7 @@ impl Service<'_> {
         Ok(self.record_root().join(format!("{handle}.json")))
     }
     fn record_root(&self) -> PathBuf {
-        agena_storage_layout::StorageLayout::current()
+        self.layout
             .artifacts_dir(self.root)
             .join("provider-tools/media")
     }
@@ -354,58 +366,53 @@ impl Service<'_> {
             ));
         }
         let key = &self.connection.receipt_key;
-        let bytes = super::super::provider_api::authorized_input(
+        let local = transfer::UploadInput::authorize(
             self,
             &input.path,
             input.expected_sha256.as_deref(),
-            512 * 1024 * 1024,
+            MAX_UPLOAD,
         )
         .await?;
-        let filename = std::path::Path::new(&input.path)
+        let budget = transfer::reserve(local.size()).await?;
+        let mut source = local.snapshot(budget).await?;
+        let mut filename = std::path::Path::new(&input.path)
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("input")
             .to_owned();
-        // Uploads transport arbitrary datasets and archives; interpreting media
-        // remains a separate, content-checked operation with its own limits.
-        let media = if bytes.len() <= media_input::MAX_MEDIA_BYTES {
-            agena_plugin_support::sandbox_operations::inspect_media(
-                self.host.as_ref(),
-                &filename,
-                bytes.clone(),
-            )
-            .await?
-        } else {
-            // Container signatures identify audio/video without decoding large files.
-            agena_plugin_support::sandbox_operations::inspect_media(
-                self.host.as_ref(),
-                &filename,
-                bytes[..bytes.len().min(4096)].to_vec(),
-            )
-            .await?
-            .filter(|m| {
-                matches!(
+        // Use bounded samples for container signatures. Smaller media retain
+        // the original offline validation before being stored in a handle.
+        let large = source.size > media_input::MAX_MEDIA_BYTES as u64;
+        let sample = source
+            .sample(if large {
+                4096
+            } else {
+                media_input::MAX_MEDIA_BYTES
+            })
+            .await?;
+        let media = agena_plugin_support::sandbox_operations::inspect_media(
+            self.host.as_ref(),
+            &filename,
+            sample,
+        )
+        .await?
+        .filter(|m| {
+            !large
+                || matches!(
                     m.kind,
                     agena_domain::AttachmentKind::Audio | agena_domain::AttachmentKind::Video
                 )
-            })
-            .map(|mut m| {
-                m.bytes = bytes.clone();
-                m.size_bytes = bytes.len() as u64;
-                m.sha256 = hex::encode(Sha256::digest(&bytes));
-                m
-            })
-        }
-        .unwrap_or_else(|| PreparedMedia {
-            filename,
-            mime: "application/octet-stream".into(),
-            kind: agena_domain::AttachmentKind::File,
-            size_bytes: bytes.len() as u64,
-            sha256: hex::encode(Sha256::digest(&bytes)),
-            width: None,
-            height: None,
-            bytes,
         });
+        let (mime, kind) = match media {
+            Some(media) => {
+                filename = media.filename;
+                (media.mime, media.kind)
+            }
+            None => (
+                "application/octet-stream".into(),
+                agena_domain::AttachmentKind::File,
+            ),
+        };
         let _gate = self.gate().await?;
         let handle = format!(
             "media_{}",
@@ -430,11 +437,11 @@ impl Service<'_> {
             connection: self.connection(key)?,
             reference: String::new(),
             remote_id: String::new(),
-            filename: media.filename.clone(),
-            mime: media.mime.clone(),
-            kind: media.kind,
-            sha256: media.sha256.clone(),
-            size_bytes: media.size_bytes,
+            filename,
+            mime,
+            kind,
+            sha256: source.sha256.clone(),
+            size_bytes: source.size,
             state: "submission_unknown".into(),
             expires_at: None,
             request_id: None,
@@ -447,137 +454,79 @@ impl Service<'_> {
                     "call id already reserved for different media bytes",
                 ));
             }
-            return prior.output(Some("Existing upload attempt was not repeated. Query status; an unknown submission may require provider-side inspection.".into()));
+            return prior.output(Some("Existing upload attempt was not repeated. Query status; an unknown submission may require provider-side inspection.".into()), false);
         }
+        let prepared = self.prepare_upload(&record, source, expiry).await?;
         record.sign(key);
         self.save(&record, true).await?;
-        let attempt = self.upload_bytes(&media, expiry).await;
+        let attempt = self
+            .response(&prepared.client, prepared.request, "file upload")
+            .await;
         let response = match attempt {
             Ok(response) => response,
             Err(error) => {
-                return record.output(Some(
-                    error.with_remote_effect_unknown().failure.user.fallback,
-                ));
+                return record.output(
+                    Some(error.with_remote_effect_unknown().failure.user.fallback),
+                    false,
+                );
             }
         };
         record.request_id = response.request_id;
         if let Err(error) = self.update_remote(&mut record, &response.value) {
             record.state = "response_invalid".into();
             record.sign(key);
-            let persistence = self
-                .save(&record, false)
-                .await
-                .err()
-                .map(|_| " Local metadata could not be updated.")
-                .unwrap_or_default();
-            return record.output(Some(format!("Provider response was received but metadata validation failed: {}. Inspect provider records before retrying.{persistence}",error.failure.user.fallback)));
+            let persistence_failed = self.save(&record, false).await.is_err();
+            let persistence = if persistence_failed {
+                " Local metadata could not be updated."
+            } else {
+                ""
+            };
+            return record.output(Some(format!("Provider response was received but metadata validation failed: {}. Inspect provider records before retrying.{persistence}",error.failure.user.fallback)), persistence_failed);
         }
         record.sign(key);
         let warning=self.save(&record,false).await.err().map(|e|format!("Remote upload succeeded, but its local manifest could not be saved: {}. Retain the remote file ID; do not repeat upload.",e.failure.user.fallback));
-        record.output(warning)
+        let persistence_failed = warning.is_some();
+        record.output(warning, persistence_failed)
     }
-    async fn upload_bytes(
+    async fn prepare_upload(
         &self,
-        media: &PreparedMedia,
+        record: &Record,
+        source: UploadSource,
         expiry: u32,
-    ) -> SdkResult<ProviderHttpResponse> {
-        if self.provider != "gemini" {
-            let mut form = reqwest::multipart::Form::new().part(
-                "file",
-                reqwest::multipart::Part::bytes(media.bytes.clone())
-                    .file_name(media.filename.clone())
-                    .mime_str(&media.mime)
-                    .map_err(|e| PluginError::invalid_params_error(&e))?,
-            );
-            if self.provider == "chatgpt" {
-                form = form
-                    .text("purpose", "user_data")
-                    .text("expires_after[anchor]", "created_at")
-                    .text("expires_after[seconds]", expiry.to_string());
-            } else {
-                form = form.text("expires_in_seconds", expiry.to_string());
-            }
-            return self
-                .response(
-                    self.authenticated(self.client.post(self.endpoint("files")?).multipart(form)),
-                    "file upload",
-                )
-                .await;
-        }
-        let mut start = self.base()?;
-        let original = start.path().trim_end_matches('/');
-        let (prefix, version) = original.rsplit_once('/').unwrap_or(("", "v1beta"));
-        start.set_path(&format!("{prefix}/upload/{version}/files"));
-        let client = official_service::authorized_provider_http_client(
-            self.host,
-            start.as_str(),
-            &self.connection,
-        )
-        .await?;
-        let request = self.authenticated(
-            client
-                .post(start)
-                .header("X-Goog-Upload-Protocol", "resumable")
-                .header("X-Goog-Upload-Command", "start")
-                .header("X-Goog-Upload-Header-Content-Length", media.size_bytes)
-                .header("X-Goog-Upload-Header-Content-Type", &media.mime)
-                .json(&json!({"file":{"display_name":media.filename}})),
-        );
-        let begin = client.send(request).await.map_err(|error| {
-            official_service::provider_transport_error(
-                self.provider,
-                "file upload start",
-                &error,
-                Some(&self.connection),
+    ) -> SdkResult<PreparedUploadRequest> {
+        if self.provider == "gemini" {
+            let mut start = self.base()?;
+            let original = start.path().trim_end_matches('/');
+            let (prefix, version) = original.rsplit_once('/').unwrap_or(("", "v1beta"));
+            start.set_path(&format!("{prefix}/upload/{version}/files"));
+            return prepare_resumable(
+                self,
+                start,
+                source,
+                &record.mime,
+                &json!({"file":{"display_name":record.filename}}),
             )
-            .with_remote_effect_unknown()
-        })?;
-        if !begin.status().is_success() {
-            let (status, request_id, value) = official_service::read_json_response_bounded(
-                begin,
-                self.provider,
-                "file upload start",
-                &self.connection.headers,
-            )
-            .await
-            .map_err(PluginError::with_remote_effect_unknown)?;
-            return Err(official_service::provider_http_error(
-                self.provider,
-                "file upload start",
-                status,
-                request_id.as_deref(),
-                &value,
-                &self.connection.headers,
-            )
-            .with_remote_effect_unknown());
+            .await;
         }
-        let target = begin
-            .headers()
-            .get("x-goog-upload-url")
-            .and_then(|v| v.to_str().ok())
-            .ok_or_else(|| PluginError::internal("Google did not return an upload URL"))?;
-        let target = url::Url::parse(target).map_err(|e| PluginError::internal_error(&e))?;
-        if target.origin() != self.base()?.origin()
-            || !target.username().is_empty()
-            || target.password().is_some()
-            || target.fragment().is_some()
-        {
-            return Err(PluginError::invalid_params(
-                "resumable upload URL changed the approved provider origin; bytes were not forwarded",
-            ));
+        let url = self.endpoint("files")?;
+        let client = self.client(&url).await?;
+        let mut form = reqwest::multipart::Form::new()
+            .part("file", source.part(record.filename.clone(), &record.mime)?);
+        if self.provider == "chatgpt" {
+            form = form
+                .text("purpose", "user_data")
+                .text("expires_after[anchor]", "created_at")
+                .text("expires_after[seconds]", expiry.to_string());
+        } else {
+            form = form.text("expires_in_seconds", expiry.to_string());
         }
-        self.response(
-            self.authenticated(
-                self.client
-                    .post(target)
-                    .header("X-Goog-Upload-Offset", "0")
-                    .header("X-Goog-Upload-Command", "upload, finalize")
-                    .header("content-type", &media.mime)
-                    .body(media.bytes.clone()),
-            ),
-            "file upload completion",
-        )
-        .await
+        let request = client
+            .post(url)
+            .headers(self.headers(&[CLAUDE_FILES_BETA])?)
+            .multipart(form)
+            .build()
+            .map_err(|error| PluginError::invalid_params_error(&error))?;
+        Ok(PreparedUploadRequest { client, request })
     }
     pub async fn file_control(
         &self,
@@ -590,44 +539,44 @@ impl Service<'_> {
         let _gate = self.gate().await?;
         let mut record = self.load_record(context, &input.handle, key).await?;
         if record.state == "deleted" || record.remote_id.is_empty() {
-            return record.output(None);
+            return record.output(None, false);
         }
         let url = self.remote_endpoint(&record.remote_id)?;
-        let client =
-            official_service::authorized_provider_http_client(self.host, &url, &self.connection)
-                .await?;
+        let client = self.client(&url).await?;
         let request = if delete {
             client.delete(url)
         } else {
             client.get(url)
-        };
+        }
+        .headers(self.headers(&[CLAUDE_FILES_BETA])?)
+        .build()
+        .map_err(|error| PluginError::invalid_params_error(&error))?;
         if delete {
             record.state = "deletion_unconfirmed".into();
             record.sign(key);
             self.save(&record, false).await?;
         }
-        let response = client
-            .send(self.authenticated(request))
-            .await
-            .map_err(|error| {
-                let error = official_service::provider_transport_error(
-                    self.provider,
-                    if delete {
-                        "file deletion"
-                    } else {
-                        "file status"
-                    },
-                    &error,
-                    Some(&self.connection),
-                );
+        let response = client.execute(request).await.map_err(|error| {
+            let error = official_service::provider_transport_error(
+                self.provider,
                 if delete {
-                    error.with_remote_effect_unknown()
+                    "file deletion"
                 } else {
-                    error
-                }
-            })?;
+                    "file status"
+                },
+                &error,
+                Some(&self.connection),
+            );
+            if delete {
+                error.with_remote_effect_unknown()
+            } else {
+                error
+            }
+        })?;
         let status = response.status();
         if delete && (status.is_success() || status == reqwest::StatusCode::NOT_FOUND) {
+            record.request_id =
+                official_service::response_request_id(response.headers(), &self.connection.headers);
             if self.provider == "chatgpt"
                 && status.is_success()
                 && status != reqwest::StatusCode::NO_CONTENT
@@ -644,7 +593,7 @@ impl Service<'_> {
                 if body.get("deleted").and_then(Value::as_bool) != Some(true)
                     || body.get("id").and_then(Value::as_str) != Some(record.remote_id.as_str())
                 {
-                    return record.output(Some("Provider did not confirm deletion of the requested file; query status before retrying.".into()));
+                    return record.output(Some("Provider did not confirm deletion of the requested file; query status before retrying.".into()), false);
                 }
             }
             record.state = "deleted".into();
@@ -695,6 +644,7 @@ impl Service<'_> {
                 e.failure.user.fallback
             )
         });
-        record.output(warning)
+        let persistence_failed = warning.is_some();
+        record.output(warning, persistence_failed)
     }
 }

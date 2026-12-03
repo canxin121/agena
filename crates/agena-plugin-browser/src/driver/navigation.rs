@@ -1,26 +1,18 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use tokio::sync::mpsc;
+use tokio::sync::broadcast;
 use tokio::time::Instant;
 
 use super::CdpEvent;
 
 const QUIET_WINDOW: Duration = Duration::from_millis(600);
 pub(super) const SETTLE_LIMIT: Duration = Duration::from_secs(4);
-pub(super) const SETTLE_EVENTS: &[&str] = &[
-    "Network.requestWillBeSent",
-    "Network.loadingFinished",
-    "Network.loadingFailed",
-    "Page.navigatedWithinDocument",
-    "Page.domContentEventFired",
-    "Page.javascriptDialogOpening",
-];
 
 /// Observe the requests triggered by the action through the same tool call.
 /// An SPA can update its URL first and fetch data or redirect soon afterward.
 pub(super) async fn settle_after_action(
-    mut events: mpsc::UnboundedReceiver<CdpEvent>,
+    mut events: broadcast::Receiver<CdpEvent>,
     session: &str,
     main_frame: &str,
 ) {
@@ -31,7 +23,7 @@ pub(super) async fn settle_after_action(
             event = events.recv() => event,
             _ = tokio::time::sleep_until(quiet_until), if pending.is_empty() => return,
         };
-        let Some(event) = event else { return };
+        let Ok(event) = event else { return };
         if event.session_id.as_deref() != Some(session) {
             continue;
         }

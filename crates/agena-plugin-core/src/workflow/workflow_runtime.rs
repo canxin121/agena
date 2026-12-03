@@ -108,11 +108,12 @@ impl WorkflowPlugin {
         input: &PlanGetInput,
     ) -> SdkResult<ToolInvokeOutput> {
         let view = input.view;
+        let session = Self::plan_session()?;
         let Some(plan) = self.load_active_plan().await? else {
             // No active plan for this session: clear any stale display
             // contribution so the composer chip never keeps showing a plan
             // that no longer exists.
-            if let Err(error) = self.sync_plan_display(None).await {
+            if let Err(error) = self.sync_plan_display(session, None).await {
                 tracing::warn!(
                     target: "agena::workflow",
                     diagnostic = %error.diagnostic_message(),
@@ -122,6 +123,7 @@ impl WorkflowPlugin {
             let payload = serde_json::json!({
                 "plan": serde_json::Value::Null,
                 "view": view,
+                "step": serde_json::Value::Null,
                 "current_step": serde_json::Value::Null,
                 "current_step_goal": serde_json::Value::Null,
             });
@@ -139,7 +141,7 @@ impl WorkflowPlugin {
         // after a process restart or runtime reload; any read of the plan
         // restores the composer's bottom-right progress chip without mutating
         // the plan. Cosmetic only: a failure here must not fail the read.
-        if let Err(error) = self.sync_plan_display(Some(&plan)).await {
+        if let Err(error) = self.sync_plan_display(session, Some(&plan)).await {
             tracing::warn!(
                 target: "agena::workflow",
                 plan = %plan.title,
@@ -163,24 +165,23 @@ impl WorkflowPlugin {
         input: &PlanSetInput,
     ) -> SdkResult<ToolInvokeOutput> {
         self.require_activation_grant(input.request_approval)?;
-        let previous = self.load_active_plan().await?;
+        let previous = self.load_plan_record().await?;
         Self::require_expected_plan(previous.as_ref(), input.expected_revision.as_deref())?;
-        let expected = previous.as_ref().map(|plan| plan.revision.clone());
         let mut plan = self.build_plan(
             input.objective.as_str(),
             input.title.as_deref(),
             input.document_markdown.as_deref(),
             input.steps.as_slice(),
             input.autorun,
-            previous.as_ref(),
+            previous.as_ref().map(|record| &record.plan),
         )?;
         if input.request_approval.unwrap_or(true) {
             // Default: save the plan in `planning` without blocking on the
             // user. This tool never triggers review by itself; the agent must
             // call `plan.review` to request user approval before the plan can
             // become active.
-            self.save_plan_version(&mut plan, expected).await?;
-            let payload = Self::plan_payload(&plan)?;
+            self.save_plan_version(&mut plan, previous.as_ref()).await?;
+            let payload = Self::plan_payload(&plan);
             return Ok(ToolInvokeOutput::from_parts(
                 "plan",
                 format!("Saved · {:?} · {} steps", plan.phase, plan.steps.len()),
@@ -198,8 +199,8 @@ impl WorkflowPlugin {
         // `active` (the plan already carries the resolved `autorun`) and
         // return without any user interaction.
         Self::set_plan_phase(&mut plan, WorkflowPlanPhase::Active, None)?;
-        self.save_plan_version(&mut plan, expected).await?;
-        let payload = Self::plan_payload(&plan)?;
+        self.save_plan_version(&mut plan, previous.as_ref()).await?;
+        let payload = Self::plan_payload(&plan);
         Ok(ToolInvokeOutput::from_parts(
             "plan",
             format!("Saved · {:?} · {} steps", plan.phase, plan.steps.len()),
@@ -214,13 +215,14 @@ impl WorkflowPlugin {
         &self,
         input: &PlanEditInput,
     ) -> SdkResult<ToolInvokeOutput> {
-        let Some(mut plan) = self.load_active_plan().await? else {
+        let Some(previous) = self.load_plan_record().await? else {
             return Err(PluginError::invalid_params(
                 "no plan exists in this session; create one with plan.set first",
             ));
         };
-        Self::require_expected_plan(Some(&plan), input.expected_revision.as_deref())?;
+        Self::require_expected_plan(Some(&previous), input.expected_revision.as_deref())?;
         let target = Self::validate_plan_edit_input(input)?;
+        let mut plan = previous.plan.clone();
         let message = match target {
             PlanEditTarget::Step(step) => {
                 let step_index = Self::resolve_step_index(&plan, step).map_err(|err| {
@@ -271,8 +273,8 @@ impl WorkflowPlugin {
                 format!("Updated check '{checkpoint_text}'.")
             }
         };
-        self.update_active_plan(&mut plan).await?;
-        let payload = Self::plan_payload(&plan)?;
+        self.save_plan_version(&mut plan, Some(&previous)).await?;
+        let payload = Self::plan_payload(&plan);
         Ok(ToolInvokeOutput::from_parts(
             "plan",
             format!("{} · {:?}", message.trim_end_matches('.'), plan.phase),
@@ -287,27 +289,27 @@ impl WorkflowPlugin {
         &self,
         input: &PlanPhaseInput,
     ) -> SdkResult<ToolInvokeOutput> {
-        let Some(mut plan) = self.load_active_plan().await? else {
+        let Some(previous) = self.load_plan_record().await? else {
             return Err(PluginError::invalid_params(
                 "no plan exists in this session; create one with plan.set first",
             ));
         };
         self.require_activation_grant(input.request_approval)?;
-        Self::require_expected_plan(Some(&plan), input.expected_revision.as_deref())?;
+        Self::require_expected_plan(Some(&previous), input.expected_revision.as_deref())?;
         Self::validate_plan_phase_input(input)?;
+        let mut plan = previous.plan.clone();
         let completion_summary = match input.phase {
             Some(WorkflowPlanPhase::Completed) => input.summary.as_deref(),
             _ => None,
         };
         if let Some(phase) = input.phase {
-            Self::validate_plan_phase_change(&plan, phase)?;
             if Self::plan_phase_requires_approval(phase)
                 && !Self::plan_phase_is_approved(plan.phase)
                 && input.request_approval.unwrap_or(true)
             {
                 return self
                     .review_plan_status_transition(
-                        plan,
+                        previous,
                         phase,
                         input.autorun,
                         completion_summary,
@@ -318,10 +320,10 @@ impl WorkflowPlugin {
             Self::set_plan_phase(&mut plan, phase, completion_summary)?;
         }
         if let Some(autorun) = input.autorun {
-            plan.autorun = autorun;
+            plan.autorun = !plan.steps.is_empty() && autorun;
         }
-        self.update_active_plan(&mut plan).await?;
-        let payload = Self::plan_payload(&plan)?;
+        self.save_plan_version(&mut plan, Some(&previous)).await?;
+        let payload = Self::plan_payload(&plan);
         let message = "Updated the plan phase.";
         Ok(ToolInvokeOutput::from_parts(
             "plan",
@@ -337,7 +339,7 @@ impl WorkflowPlugin {
         &self,
         _input: &PlanReviewInput,
     ) -> SdkResult<ToolInvokeOutput> {
-        let Some(plan) = self.load_active_plan().await? else {
+        let Some(previous) = self.load_plan_record().await? else {
             return Err(PluginError::invalid_params(
                 "no plan exists in this session; create one with plan.set, then call plan.review",
             ));
@@ -347,7 +349,7 @@ impl WorkflowPlugin {
         // drives the dialog: the requested phase is Active, autorun defaults to
         // the plan's current value, and no completion summary applies.
         self.review_plan_status_transition(
-            plan,
+            previous,
             WorkflowPlanPhase::Active,
             None,
             None,
@@ -357,10 +359,8 @@ impl WorkflowPlugin {
     }
 
     pub(crate) async fn invoke_plan_clear(&self) -> SdkResult<ToolInvokeOutput> {
-        let existing = self.load_active_plan().await?;
-        let warning = self
-            .clear_plan_version(existing.as_ref().map(|plan| plan.revision.clone()))
-            .await?;
+        let existing = self.load_plan_record().await?;
+        let warning = self.clear_plan_version(existing.as_ref()).await?;
         let payload = serde_json::json!({
             "cleared": existing.is_some(),
             "committed": true,
@@ -383,55 +383,69 @@ impl WorkflowPlugin {
             Vec::new(),
         ))
     }
-
-    pub(crate) async fn invoke_ask_user(
-        &self,
-        input: &AskUserToolInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        ask_user::validate(input).map_err(|err| PluginError::invalid_params_error(&err))?;
-        let host = self.host()?;
-        let response = host
-            .ask_user(AskUserRequest {
-                title: input.title.clone(),
-                kind: input.kind.clone(),
-                body_markdown: input.body_markdown.clone(),
-                auto_resolution_ms: input.auto_resolution_ms,
-                questions: Self::host_ask_user_questions(input),
-                prompt: String::new(),
-                options: Vec::new(),
-                allow_free_text: false,
-            })
-            .await?;
-        if response.timed_out {
-            let execution = ask_user::execution_from_timeout(input);
-            return Ok(
-                agena_runtime_tools::tool::router::tool_execution_to_invoke_output(execution),
-            );
-        }
-        if response.cancelled {
-            let reason = if response.reply.trim().is_empty() {
-                "user declined to answer requested questions".to_string()
-            } else {
-                response.reply
-            };
-            return Err(PluginError::internal(reason));
-        }
-
-        let mut answers = response.answers;
-        if answers.is_empty()
-            && let Some(_question) = input.questions.first()
-            && !response.reply.trim().is_empty()
-        {
-            answers.insert("0".to_string(), vec![response.reply]);
-        }
-
-        let execution = ask_user::execution_from_answers(input, answers);
-        Ok(agena_runtime_tools::tool::router::tool_execution_to_invoke_output(execution))
-    }
 }
+
+pub(crate) async fn invoke_ask_user(
+    host: &dyn HostClient,
+    input: &AskUserToolInput,
+) -> SdkResult<ToolInvokeOutput> {
+    ask_user::validate(input).map_err(|err| PluginError::invalid_params_error(&err))?;
+    let response = host
+        .ask_user(AskUserRequest {
+            title: input.title.clone(),
+            kind: input.kind.clone(),
+            body_markdown: input.body_markdown.clone(),
+            auto_resolution_ms: input.auto_resolution_ms,
+            questions: input
+                .questions
+                .iter()
+                .map(|question| HostAskUserQuestion {
+                    header: question.header.clone(),
+                    question: question.question.clone(),
+                    options: question
+                        .options
+                        .iter()
+                        .map(|option| HostAskUserOption {
+                            custom: option.custom,
+                            label: option.label.clone(),
+                            description: option.description.clone(),
+                        })
+                        .collect(),
+                    multiple: question.multiple,
+                    allow_custom: question.allow_custom,
+                })
+                .collect(),
+            ..Default::default()
+        })
+        .await?;
+    let execution = if response.timed_out {
+        ask_user::execution_from_timeout(input)
+    } else {
+        if response.cancelled {
+            let feedback = response.reply.trim();
+            let reason = if feedback.is_empty() {
+                "The user declined to answer the requested questions."
+            } else {
+                feedback
+            };
+            return Err(PluginError::from_kind(
+                agena_plugin_host::sdk::PluginErrorKind::UserDeclined,
+                reason,
+            ));
+        }
+        let mut answers = response.answers;
+        if answers.is_empty() && !input.questions.is_empty() && !response.reply.trim().is_empty() {
+            answers.insert("0".into(), vec![response.reply]);
+        }
+        ask_user::execution_from_answers(input, answers)
+    };
+    Ok(agena_runtime_tools::tool::router::tool_execution_to_invoke_output(execution))
+}
+
 use super::{
-    AskUserRequest, AskUserToolInput, CommandBeforeInput, PlanEditInput, PlanEditTarget,
-    PlanGetInput, PlanPhaseInput, PlanReviewInput, PlanReviewKind, PlanSetInput, PluginError,
-    SdkResult, ToolBeforeInput, ToolInvokeOutput, ToolTag, WorkflowPlan, WorkflowPlanPhase,
-    WorkflowPlanStep, WorkflowPlanStepStatus, WorkflowPlugin, ask_user,
+    AskUserRequest, AskUserToolInput, CommandBeforeInput, HostAskUserOption, HostAskUserQuestion,
+    HostClient, PlanEditInput, PlanEditTarget, PlanGetInput, PlanPhaseInput, PlanReviewInput,
+    PlanReviewKind, PlanSetInput, PluginError, SdkResult, ToolBeforeInput, ToolInvokeOutput,
+    ToolTag, WorkflowPlan, WorkflowPlanPhase, WorkflowPlanStep, WorkflowPlanStepStatus,
+    WorkflowPlugin, ask_user,
 };

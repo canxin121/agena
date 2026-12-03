@@ -17,7 +17,7 @@ pub struct ProviderPlugin {
     host: OnceLock<Arc<dyn HostClient>>,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum ModelsAction {
     #[default]
@@ -185,20 +185,34 @@ impl ProviderPlugin {
             }
             _ => {}
         }
+        let cursor = input.cursor.as_deref().map(parse_cursor).transpose()?;
         let host = self
             .host
             .get()
             .ok_or_else(|| PluginError::internal("provider host is not initialized"))?;
-        let catalog = project_models(host.builtin_provider_models().await?, &input)?;
+        let catalog = project_models(host.builtin_provider_models().await?, &input, cursor)?;
+        let summary = match input.action {
+            ModelsAction::Get => format!(
+                "Model {} via adapter {}.",
+                catalog["model"]["id"].as_str().unwrap_or_default(),
+                catalog["model"]["adapter_id"].as_str().unwrap_or_default(),
+            ),
+            ModelsAction::List => format!(
+                "Showing {} of {} model routes.",
+                catalog["count"], catalog["total"]
+            ),
+        };
+        let mut text = summary.clone();
+        if catalog["has_more"] == true {
+            text.push_str(" Use next_cursor to continue.");
+        }
+        if catalog["complete"] == false {
+            text.push_str(" Some adapter discoveries failed.");
+        }
         Ok(ToolInvokeOutput::from_parts(
             "Provider models",
-            if matches!(input.action, ModelsAction::Get) {
-                "Model details".to_owned()
-            } else {
-                format!("{} of {} model routes", catalog["count"], catalog["total"])
-            },
-            serde_json::to_string_pretty(&catalog)
-                .map_err(|error| PluginError::internal_error(&error))?,
+            summary,
+            text,
             Some(catalog),
             Default::default(),
             Vec::new(),
@@ -206,7 +220,60 @@ impl ProviderPlugin {
     }
 }
 
-fn project_models(mut catalog: Value, input: &ModelsInput) -> SdkResult<Value> {
+fn parse_cursor(cursor: &str) -> SdkResult<(&str, usize)> {
+    let (fingerprint, offset) = cursor
+        .split_once(':')
+        .filter(|(fingerprint, _)| {
+            fingerprint.len() == 64
+                && fingerprint
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+        .ok_or_else(|| PluginError::invalid_params("invalid model cursor"))?;
+    let offset = offset
+        .parse()
+        .map_err(|_| PluginError::invalid_params("invalid model cursor offset"))?;
+    Ok((fingerprint, offset))
+}
+
+fn update_identity(hasher: &mut Sha256, value: Option<&str>) {
+    if let Some(value) = value {
+        hasher.update((value.len() as u64).to_le_bytes());
+        hasher.update(value);
+    } else {
+        hasher.update(u64::MAX.to_le_bytes());
+    }
+}
+
+fn list_fingerprint(
+    provider: &Value,
+    adapter: Option<&str>,
+    query: &str,
+    models: &[Value],
+) -> String {
+    let mut hasher = Sha256::new();
+    for field in [provider.as_str(), adapter, Some(query)] {
+        update_identity(&mut hasher, field);
+    }
+    for model in models {
+        for field in [
+            &model["id"],
+            &model["adapter_id"],
+            &model["display_name"],
+            &model["source"],
+            &model["metadata"]["description"],
+        ] {
+            update_identity(&mut hasher, field.as_str());
+        }
+    }
+    hex::encode(hasher.finalize())
+}
+
+fn project_models(
+    mut catalog: Value,
+    input: &ModelsInput,
+    cursor: Option<(&str, usize)>,
+) -> SdkResult<Value> {
     if let Some(adapter_id) = &input.adapter_id {
         let known = catalog["adapters"].as_array().is_some_and(|adapters| {
             adapters
@@ -220,70 +287,60 @@ fn project_models(mut catalog: Value, input: &ModelsInput) -> SdkResult<Value> {
         }
     }
     let mut models = catalog
-        .get_mut("models")
-        .and_then(Value::as_array_mut)
-        .map(std::mem::take)
+        .as_object_mut()
+        .and_then(|catalog| catalog.remove("models"))
+        .and_then(|value| match value {
+            Value::Array(models) => Some(models),
+            _ => None,
+        })
         .ok_or_else(|| PluginError::internal("provider discovery returned no model list"))?;
-    let query = input.query.as_deref().unwrap_or_default().to_lowercase();
-    models.retain(|model| {
+    let adapter_matches = |model: &Value| {
         input
             .adapter_id
-            .as_ref()
-            .is_none_or(|id| model["adapter_id"].as_str() == Some(id.as_str()))
+            .as_deref()
+            .is_none_or(|id| model["adapter_id"].as_str() == Some(id))
+    };
+    if input.action == ModelsAction::Get {
+        let mut matches = models
+            .into_iter()
+            .filter(|model| adapter_matches(model) && model["id"].as_str() == input.id.as_deref());
+        let model = matches.next().ok_or_else(|| {
+            PluginError::invalid_params(
+                "model ID was not found in this provider's discovered or configured routes",
+            )
+        })?;
+        if matches.next().is_some() {
+            return Err(PluginError::invalid_params(
+                "model ID has multiple routes; specify adapter_id",
+            ));
+        }
+        catalog["model"] = model;
+        return Ok(catalog);
+    }
+
+    let query = input.query.as_deref().unwrap_or_default().to_lowercase();
+    models.retain(|model| {
+        adapter_matches(model)
             && (query.is_empty() || model.to_string().to_lowercase().contains(&query))
     });
     models.sort_by(|a, b| {
         (a["adapter_id"].as_str(), a["id"].as_str())
             .cmp(&(b["adapter_id"].as_str(), b["id"].as_str()))
     });
-    if matches!(input.action, ModelsAction::Get) {
-        let id = input
-            .id
-            .as_deref()
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| PluginError::invalid_params("id is required for get"))?;
-        let matching = models
-            .into_iter()
-            .filter(|model| model["id"].as_str() == Some(id))
-            .collect::<Vec<_>>();
-        if matching.len() > 1 {
-            return Err(PluginError::invalid_params(
-                "model ID has multiple routes; specify adapter_id",
-            ));
-        }
-        catalog
-            .as_object_mut()
-            .expect("discovery is an object")
-            .remove("models");
-        catalog["model"] = matching.into_iter().next().ok_or_else(|| {
-            PluginError::invalid_params(
-                "model ID was not found in this provider's discovered or configured routes",
-            )
-        })?;
-        return Ok(catalog);
-    }
-    let identity = serde_json::to_vec(&json!([
-        catalog["provider_id"],
-        input.adapter_id,
-        query,
-        models
-    ]))
-    .map_err(|error| PluginError::internal_error(&error))?;
-    let fingerprint = hex::encode(Sha256::digest(identity));
-    let offset = if let Some(cursor) = &input.cursor {
-        let (snapshot, offset) = cursor
-            .split_once(':')
-            .ok_or_else(|| PluginError::invalid_params("invalid model cursor"))?;
-        if snapshot != fingerprint {
+    let fingerprint = list_fingerprint(
+        &catalog["provider_id"],
+        input.adapter_id.as_deref(),
+        &query,
+        &models,
+    );
+    let offset = match cursor {
+        Some((snapshot, offset)) if snapshot == fingerprint => offset,
+        Some(_) => {
             return Err(PluginError::invalid_params(
                 "model list or filters changed; restart without cursor",
             ));
         }
-        offset
-            .parse::<usize>()
-            .map_err(|_| PluginError::invalid_params("invalid model cursor offset"))?
-    } else {
-        0
+        None => 0,
     };
     if offset > models.len() {
         return Err(PluginError::invalid_params(

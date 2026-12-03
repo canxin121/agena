@@ -17,7 +17,7 @@ For a running instance, use `agena plugin status` and `agena plugin inspect <plu
 | [`agena.claude`](#plugin-agena.claude) | Claude | 15 | 0 | Model-based tools default to the current session model. Use an Anthropic Claude model that supports the requested operation; if the current model is from another vendor or lacks that capability, explicitly pass model. Uses the current session’s provider connection. Anthropic cloud inference, search, code execution, files, Skills, batches and managed-agent APIs. Inputs leave this computer; no local execution fallback. |
 | [`agena.commands`](#plugin-agena.commands) | Commands | 0 | 43 | Declare the built-in slash commands shared by Agena clients. |
 | [`agena.companion`](#plugin-agena.companion) | Companion | 1 | 0 | Memory settings and reminders. |
-| [`agena.cron`](#plugin-agena.cron) | Scheduled Tasks | 7 | 0 | Cron-style and one-shot wakeup scheduling tools. |
+| [`agena.cron`](#plugin-agena.cron) | Scheduled Tasks | 7 | 0 | Create recurring wakeups and manage session schedules. |
 | [`agena.desktop`](#plugin-agena.desktop) | Desktop | 3 | 0 | Inspect and control allowed application windows on Windows, Linux, and macOS with Cua Driver. |
 | [`agena.discord`](#plugin-agena.discord) | Discord | 0 | 0 | Read and reply to messages in configured Discord channels using the Discord Bot API. |
 | [`agena.feishu`](#plugin-agena.feishu) | Feishu / Lark | 0 | 0 | Receive signed Feishu or Lark message events and reply using the bot API. |
@@ -4660,7 +4660,7 @@ Fill an editable browser element by @ref or CSS selector, optionally pressing En
 
 #### Usage
 
-> After submitting with press_enter, inspect the resulting page. Use browser.snapshot when return_snapshot is false. When the page requires verification or sign-in, read tools_help for browser.request_takeover and invoke it for this page before ending the task.
+> After submitting with press_enter, inspect the resulting page. Use browser.snapshot when return_snapshot is false.
 
 #### Input parameters
 
@@ -13206,51 +13206,51 @@ Declare the built-in slash commands shared by Agena clients.
 
 ### Commands
 
-| Command ID | Slash spellings | Sessions | Summary |
-| --- | --- | --- | --- |
-| `help` | `/help`, `/?` | Project, Bot |  |
-| `commands` | `/commands`, `/palette` | Project, Bot |  |
-| `new` | `/new` | Project |  |
-| `sessions` | `/sessions` | Project, Bot |  |
-| `hub` | `/hub` | Project, Bot |  |
-| `bot` | `/bot` | Project, Bot |  |
-| `lineage` | `/lineage`, `/branch-history`, `/branches` | Project, Bot |  |
-| `rewind` | `/rewind`, `/backtrack` | Project, Bot |  |
-| `rename` | `/rename`, `/title` | Project, Bot |  |
-| `favorite` | `/favorite`, `/star` | Project, Bot |  |
-| `timeline` | `/timeline`, `/events` | Project, Bot |  |
-| `settings` | `/settings`, `/config` | Project, Bot |  |
-| `model` | `/model` | Project, Bot |  |
-| `commit` | `/commit` | Project |  |
-| `pr` | `/pr` | Project |  |
-| `export` | `/export`, `/save` | Project, Bot |  |
-| `pager` | `/pager`, `/view`, `/less` | Project, Bot |  |
-| `continue` | `/continue`, `/resume-run` | Project, Bot |  |
-| `compact` | `/compact`, `/compress`, `/summarize` | Project, Bot |  |
-| `clear` | `/clear`, `/reset` | Project, Bot |  |
-| `attach` | `/attach`, `/file` | Project, Bot |  |
-| `editor` | `/editor`, `/edit` | Project, Bot |  |
-| `image` | `/image` | Project, Bot |  |
-| `copy` | `/copy`, `/yank` | Project, Bot |  |
-| `copy-message` | `/copy-message`, `/copy-last`, `/copy-assistant` | Project, Bot |  |
-| `copy-visible` | `/copy-visible` | Project, Bot |  |
-| `fork` | `/fork`, `/branch` | Project, Bot |  |
-| `children` | `/children`, `/child` | Project, Bot |  |
-| `parent` | `/parent` | Project, Bot |  |
-| `diagnostics` | `/diagnostics`, `/feedback` | Project, Bot |  |
-| `status` | `/status` | Project, Bot |  |
-| `usage` | `/usage`, `/stats`, `/analytics` | Project, Bot |  |
-| `schedules` | `/schedules` | Project, Bot |  |
-| `queue` | `/queue` | Project, Bot |  |
-| `background` | `/background` | Project, Bot |  |
-| `ui` | `/ui`, `/inline-ui` | Project, Bot | inline-ui |
-| `integrations` | `/integrations`, `/connections` | Project, Bot |  |
-| `assistant` | `/assistant`, `/companion` | Project, Bot |  |
-| `plan` | `/plan`, `/plan-view`, `/show-plan` | Project, Bot |  |
-| `side` | `/side`, `/aside` | Project, Bot |  |
-| `btw` | `/btw` | Project, Bot |  |
-| `dirs` | `/dirs`, `/add-dir`, `/working-dirs` | Project |  |
-| `team` | `/team`, `/teams` | Project, Bot |  |
+| Command ID | Slash spellings | Usage | Sessions | Summary |
+| --- | --- | --- | --- | --- |
+| `help` | `/help`, `/?` | — | Project, Bot | Show help for the current interface |
+| `commands` | `/commands`, `/palette` | — | Project, Bot | Open the command palette |
+| `new` | `/new` | — | Project | Create a new session |
+| `sessions` | `/sessions` | — | Project, Bot | Open the session switcher |
+| `hub` | `/hub` | — | Project, Bot | Open the session hub |
+| `bot` | `/bot` | — | Project, Bot | Open your AI Bot chat |
+| `lineage` | `/lineage`, `/branch-history`, `/branches` | — | Project, Bot | Open a branch-history picker for the current session |
+| `rewind` | `/rewind`, `/backtrack` | `/rewind [message_id] [in-place]` | Project, Bot | Retract a user message and every later message, as a new branch or in place |
+| `rename` | `/rename`, `/title` | — | Project, Bot | Rename the current or selected session |
+| `favorite` | `/favorite`, `/star` | — | Project, Bot | Favorite or unfavorite the current or selected session |
+| `timeline` | `/timeline`, `/events` | — | Project, Bot | Open a searchable event timeline for the current or selected session |
+| `settings` | `/settings`, `/config` | — | Project, Bot | Open the unified settings workbench for models, permissions, plugins, runtime, sessions, interface, and diagnostics |
+| `model` | `/model` | — | Project, Bot | Open the session model chooser for provider/adapter/model selection |
+| `commit` | `/commit` | `/commit <message>` | Project | Create a commit from staged changes |
+| `pr` | `/pr` | `/pr <title> [--body <text>] [--base <branch>] [--head <branch>]` | Project | Create a pull request with minimal gh-backed options |
+| `export` | `/export`, `/save` | `/export [path]` | Project, Bot | Export the loaded transcript as markdown and open it in the editor |
+| `pager` | `/pager`, `/view`, `/less` | — | Project, Bot | Open the loaded transcript in a terminal pager |
+| `continue` | `/continue`, `/resume-run` | — | Project, Bot | Continue the current blocked or pending session |
+| `compact` | `/compact`, `/compress`, `/summarize` | — | Project, Bot | Compact the current session context into a summary |
+| `clear` | `/clear`, `/reset` | — | Project, Bot | Start this conversation over without deleting its stored history |
+| `attach` | `/attach`, `/file` | — | Project, Bot | Attach a file through the interactive picker |
+| `editor` | `/editor`, `/edit` | — | Project, Bot | Open the external editor for the composer |
+| `image` | `/image` | — | Project, Bot | Attach an image through the interactive picker |
+| `copy` | `/copy`, `/yank` | — | Project, Bot | Copy the loaded transcript |
+| `copy-message` | `/copy-message`, `/copy-last`, `/copy-assistant` | — | Project, Bot | Copy the last assistant message |
+| `copy-visible` | `/copy-visible` | — | Project, Bot | Copy the visible transcript viewport |
+| `fork` | `/fork`, `/branch` | — | Project, Bot | Open a fork of the current session with its full history |
+| `children` | `/children`, `/child` | — | Project, Bot | Open the child-session picker |
+| `parent` | `/parent` | — | Project, Bot | Jump to the parent session |
+| `diagnostics` | `/diagnostics`, `/feedback` | — | Project, Bot | Show a sanitized diagnostics summary for feedback |
+| `status` | `/status` | — | Project, Bot | Show the current session, execution, workspace, and interface status |
+| `usage` | `/usage`, `/stats`, `/analytics` | — | Project, Bot | Open interactive token and cost analytics |
+| `schedules` | `/schedules` | — | Project, Bot | View and manage the conversation’s schedules |
+| `queue` | `/queue` | — | Project, Bot | Manage queued messages: edit, delete, clear, pause or resume |
+| `background` | `/background` | — | Project, Bot | Return to the session hub; the session keeps running |
+| `ui` | `/ui`, `/inline-ui` | `/ui [reference]` | Project, Bot | Open the interactive UI in this conversation. |
+| `integrations` | `/integrations`, `/connections` | — | Project, Bot | Channels & automation |
+| `assistant` | `/assistant`, `/companion` | — | Project, Bot | Assistant |
+| `plan` | `/plan`, `/plan-view`, `/show-plan` | — | Project, Bot | Open the plan viewer for the current session |
+| `side` | `/side`, `/aside` | `/side [question]` | Project, Bot | Open a forked side conversation without disturbing the current run |
+| `btw` | `/btw` | `/btw [question]` | Project, Bot | Ask separately while the main conversation continues. Read-only tools; no changes to the main conversation. |
+| `dirs` | `/dirs`, `/add-dir`, `/working-dirs` | `/dirs [add <path> [readonly\|readwrite\|inherit] \| remove <path>]` | Project | List, attach (readonly/readwrite/inherit), or remove additional working directories for this project session. |
+| `team` | `/team`, `/teams` | — | Project, Bot | Inspect and manage the active agent team |
 
 <a id="plugin-agena.companion"></a>
 
@@ -13526,15 +13526,15 @@ Manage memory and reminder policy and finite reminders. Use profile to read the 
 
 **Version** `0.1.0` · **Tools** 7 · **Authors** canxin121 · **Tags** `scheduler` `goal`
 
-Cron-style and one-shot wakeup scheduling tools.
+Create recurring wakeups and manage session schedules.
 
-> Schedule recurring cron-style wakeups and one-time tasks, then inspect or manage their lifecycle. Scheduled work is executed by the runtime scheduler.
+> Create recurring session wakeups and manage scheduled jobs, including existing one-time jobs. Use shell.spawn to start a one-time command now and receive its completion notification.
 
 ### Tool index
 
 | Tool | Sessions | Summary |
 | --- | --- | --- |
-| [`create`](#tool-agena.cron.create) | Project, Bot | Create one cron schedule. |
+| [`create`](#tool-agena.cron.create) | Project, Bot | Create a recurring cron schedule. |
 | [`delete`](#tool-agena.cron.delete) | Project, Bot | Delete one cron schedule. |
 | [`history`](#tool-agena.cron.history) | Project, Bot | Inspect bounded persisted delivery history for scheduled jobs. |
 | [`list`](#tool-agena.cron.list) | Project, Bot | List registered cron jobs and wakeups. |
@@ -13554,7 +13554,7 @@ Cron-style and one-shot wakeup scheduling tools.
 
 **Tool ID** `agena.cron.create`
 
-Create one cron schedule.
+Create a recurring cron schedule.
 
 **Tags** `mutate` `scheduler`
 
@@ -13985,7 +13985,16 @@ List registered cron jobs and wakeups.
 
 #### Usage
 
-> List every scheduled job registered in this session. Jobs are session-only — they exist for this session's lifetime and are gone when it ends — and recurring jobs auto-expire after seven days. Use this to review schedules you created; never poll it waiting for a job to fire.
+> List recurring and one-time jobs registered in this session. Jobs are session-only — they exist for this session's lifetime and are gone when it ends — and recurring jobs auto-expire after seven days. Use next_offset to continue the list. To retrieve a full prompt, select a job by id and set include_prompt=true. Use this to review schedules you created; never poll it waiting for a job to fire.
+
+#### Input parameters
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `offset` | `integer` | No | `0` | Zero-based offset returned by the previous page. |
+| `limit` | `integer / null` | No | `null` | Maximum jobs on this page. The default is 20. |
+| `id` | `string / null` | No | `null` | Select a single job owned by this session. |
+| `include_prompt` | `boolean` | No | `false` | Include the full prompt for the selected job. |
 
 <details>
 <summary>Input JSON Schema</summary>
@@ -13993,9 +14002,44 @@ List registered cron jobs and wakeups.
 ```json
 {
   "additionalProperties": false,
-  "type": "object",
-  "description": "Input of the cron list tool.",
-  "properties": {}
+  "properties": {
+    "offset": {
+      "description": "Zero-based offset returned by the previous page.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "default": 0,
+      "x-agena-order": "000000"
+    },
+    "limit": {
+      "description": "Maximum jobs on this page. The default is 20.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 1,
+      "maximum": 50,
+      "default": null,
+      "x-agena-order": "000001"
+    },
+    "id": {
+      "description": "Select a single job owned by this session.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null,
+      "x-agena-order": "000002"
+    },
+    "include_prompt": {
+      "description": "Include the full prompt for the selected job.",
+      "type": "boolean",
+      "default": false,
+      "x-agena-order": "000003"
+    }
+  },
+  "type": "object"
 }
 ```
 
@@ -14870,7 +14914,7 @@ Extract or search text in one local PDF/Office document.
 
 #### Usage
 
-> Supported formats: pdf, docx, pptx, xlsx. backend=auto prefers pdftotext for PDFs and otherwise uses selected local MarkItDown converters. MarkItDown needs a Python environment with its format extras; set AGENA_DOCUMENT_PYTHON to that interpreter, or install in the host python3 environment. No dependency installation, plugins, audio/image transcription or remote document service is enabled. Supply pattern to search extracted lines (fixed_strings defaults true); start_line is 1-based, max_lines 1–500. Outputs include source_sha256, extraction warnings, line counts and explicit truncation. Source limit 32 MiB; conversion 30 seconds / 2 MiB per output stream; displayed records 128 KiB. Empty text can indicate a scanned PDF needing OCR. Extracted lines are not source page numbers.
+> Supported formats: pdf, docx, pptx, xlsx. backend=auto prefers pdftotext for PDFs and otherwise uses selected local MarkItDown converters. MarkItDown needs a Python environment with its format extras; set AGENA_DOCUMENT_PYTHON to that interpreter, or install in the host python3 environment. No dependency installation, plugins, audio/image transcription or remote document service is enabled. Supply pattern to search extracted lines (fixed_strings defaults true); start_line is 1-based, max_lines 1–500. Pass next_position.start_line and next_position.start_byte as start_line and start_byte to resume, including on long lines. Outputs include source_sha256, extraction warnings, line counts and explicit truncation. Source limit 32 MiB; queue, staging and conversion share a 30-second deadline; 2 MiB per output stream; displayed records 128 KiB. Empty text can indicate a scanned PDF needing OCR. Extracted lines are not source page numbers.
 
 #### Input parameters
 
@@ -14883,6 +14927,7 @@ Extract or search text in one local PDF/Office document.
 | `max_lines` | `integer` | No | `100` | Maximum number of extracted or matching lines to return. |
 | `fixed_strings` | `boolean` | No | `true` | Treat the pattern as literal text. Set false to use a regular expression. |
 | `ignore_case` | `boolean` | No | `false` | Match the search pattern without regard to case. |
+| `start_byte` | `integer` | No | `0` | Zero-based UTF-8 byte position within start_line. Use next_position to resume. |
 | `backend` | `Backend` | No | `"auto"` | Text extraction backend. Auto selects a converter for the file format. |
 
 <details>
@@ -14965,6 +15010,14 @@ Extract or search text in one local PDF/Office document.
       "minimum": 1,
       "default": 1,
       "x-agena-order": "000002"
+    },
+    "start_byte": {
+      "description": "Zero-based UTF-8 byte position within start_line. Use next_position to resume.",
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0,
+      "default": 0,
+      "x-agena-order": "000007"
     },
     "max_lines": {
       "description": "Maximum number of extracted or matching lines to return.",
@@ -26639,7 +26692,7 @@ Search the current MCP tool index without expanding all schemas.
 
 #### Usage
 
-> Matches server identifiers, tool names, and descriptions in the current session. Each item in `results` includes the server and tool name to pass to `mcp.tools.call`, plus the advertised schemas and annotations. `fingerprint` identifies the returned set of results.
+> Search the current session's MCP catalog. Use the returned server and name with `mcp.tools.call`. Set `include_schemas` to request bounded schemas, and pass `next_offset` as `catalog_offset` to continue.
 
 #### Input parameters
 
@@ -26648,6 +26701,7 @@ Search the current MCP tool index without expanding all schemas.
 | `query` | `string` | No | `""` | Case-insensitive text matched against server IDs, tool names, and descriptions. An empty query lists the first results. |
 | `limit` | `integer` | No | `20` | Maximum number of results to return. |
 | `catalog_offset` | `integer` | No | `0` | Offset within the matching catalog entries. |
+| `include_schemas` | `boolean` | No | `false` | Include advertised input and output schemas when they fit the size limit. |
 
 <details>
 <summary>Input JSON Schema</summary>
@@ -26677,7 +26731,16 @@ Search the current MCP tool index without expanding all schemas.
       "format": "uint32",
       "minimum": 0,
       "default": 0,
-      "x-agena-order": "000002"
+      "x-agena-order": "000002",
+      "x-agena-aliases": [
+        "offset"
+      ]
+    },
+    "include_schemas": {
+      "description": "Include advertised input and output schemas when they fit the size limit.",
+      "type": "boolean",
+      "default": false,
+      "x-agena-order": "000003"
     }
   },
   "type": "object"
@@ -30479,7 +30542,7 @@ Spawn a non-interactive shell command in the background; return immediately so t
 
 #### Usage
 
-> Launch with closed stdin; return process_id only after actual startup and registration. Continue useful work immediately. Completion, failure, timeout or stop is delivered once as system_notification; do not poll with shell.read or sleep merely to wait. When only waiting remains, use shell.wait(process_id, timeout_ms) to wait for exit or periodic progress snapshots (without stopping the process on timeout), or end your turn in an interactive session to let system_notification wake you on completion. Use shell.read for bounded diagnostic output, shell.list for state and shell.stop for cleanup. Omitted timeout_ms permits running until exit/stop; a supplied timeout is enforced. With MXC enabled, omit reads/writes/network; configured permissions apply. Resource declarations are checked only when MXC is off and resource_guard is enabled. Attach or replace a watch on this same process with shell.watch(process_id, policy); omit/null policy to remove it. A process-targeted watch never spawns a second command or a second background operation. Use shell.open when later interactive input is required.
+> Start a one-time command immediately with closed stdin. Use cron.create for recurring session wakeups. Returns process_id after startup and registration. Continue useful work immediately. Completion, failure, timeout or stop is delivered once as system_notification; do not poll with shell.read or sleep merely to wait. When only waiting remains, use shell.wait(process_id, timeout_ms) to wait for exit or periodic progress snapshots (without stopping the process on timeout), or end your turn in an interactive session to let system_notification wake you on completion. Use shell.read for bounded diagnostic output, shell.list for state and shell.stop for cleanup. Omitted timeout_ms permits running until exit/stop; a supplied timeout is enforced. With MXC enabled, omit reads/writes/network; configured permissions apply. Resource declarations are checked only when MXC is off and resource_guard is enabled. Attach or replace a watch on this same process with shell.watch(process_id, policy); omit/null policy to remove it. A process-targeted watch never spawns a second command or a second background operation. Use shell.open when later interactive input is required.
 
 #### Input parameters
 
@@ -31633,7 +31696,7 @@ Discover, install, author, and manage complete Agent Skills packages.
 | Tool | Sessions | Summary |
 | --- | --- | --- |
 | [`create`](#tool-agena.skills.create) | Project, Bot | Create a skill in the workspace or global library. |
-| [`get`](#tool-agena.skills.get) | Project, Bot | Read a skill's full instructions and resource inventory. |
+| [`get`](#tool-agena.skills.get) | Project, Bot | Read a skill's instructions and resource inventory. |
 | [`install`](#tool-agena.skills.install) | Project, Bot | Install complete skill packages into the workspace or global library. |
 | [`list`](#tool-agena.skills.list) | Project, Bot | Find available skills or inspect the skill library. |
 | [`preview_install`](#tool-agena.skills.preview_install) | Project, Bot | Preview skills in a GitHub repository, archive, or folder. |
@@ -31735,7 +31798,7 @@ Create a skill in the workspace or global library.
 
 **Tool ID** `agena.skills.get`
 
-Read a skill's full instructions and resource inventory.
+Read a skill's instructions and resource inventory.
 
 **Tags** `query` `discovery` `read_only`
 
@@ -31743,12 +31806,15 @@ Read a skill's full instructions and resource inventory.
 
 #### Usage
 
-> Use an ID returned by list. Relative references resolve against the skill directory shown in path. Load supporting files with read_resource. allowed-tools is metadata and does not change existing tool permissions.
+> Use an ID returned by list. Follow next_document_offset, next_files_offset, or next_diagnostics_offset using the corresponding input offsets. Resolve relative references against the shown skill directory and load supporting files with read_resource. allowed-tools is metadata and does not change existing tool permissions.
 
 #### Input parameters
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
+| `diagnostics_offset` | `integer` | No | `0` | Resume package diagnostics using next_diagnostics_offset. |
+| `document_offset` | `integer` | No | `0` | Zero-based document byte position. Use next_document_offset to continue. |
+| `files_offset` | `integer` | No | `0` | Resume the resource list using next_files_offset. |
 | `id` | `string` | Yes | — |  |
 
 <details>
@@ -31764,6 +31830,27 @@ Read a skill's full instructions and resource inventory.
   "properties": {
     "id": {
       "type": "string"
+    },
+    "document_offset": {
+      "description": "Zero-based document byte position. Use next_document_offset to continue.",
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0,
+      "default": 0
+    },
+    "files_offset": {
+      "description": "Resume the resource list using next_files_offset.",
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0,
+      "default": 0
+    },
+    "diagnostics_offset": {
+      "description": "Resume package diagnostics using next_diagnostics_offset.",
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0,
+      "default": 0
     }
   }
 }
@@ -31785,7 +31872,7 @@ Install complete skill packages into the workspace or global library.
 
 #### Usage
 
-> Preview first, then send selected candidate paths and expected_source_revision. Explicit replace=true is required for existing names. An empty selection installs all valid candidates. All resources and executable bits are preserved; installation never executes code. Global packages are available across projects.
+> Preview first, then pass the preview revision as expected_source_revision and supply any selected candidate paths. Explicit replace=true is required for existing names. An empty selection installs all valid candidates. All resources and executable bits are preserved; installation never executes code. Global packages are available across projects.
 
 #### Input parameters
 
@@ -31997,16 +32084,18 @@ Find available skills or inspect the skill library.
 
 #### Usage
 
-> Search by name or description. By default return enabled, valid, effective entries. Set include_inactive to inspect disabled, invalid, and shadowed packages. IDs identify exact package copies; scope is global or workspace. Use get to load instructions only when relevant.
+> Search by name or description. By default return enabled, valid, effective entries. Set include_inactive to inspect disabled, invalid, and shadowed entries. Follow next_offset for skills and next_diagnostics_offset for diagnostics. Open a skill with get for its instructions, resource checks, and current package revision.
 
 #### Input parameters
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
+| `diagnostics_offset` | `integer` | No | `0` | Resume the diagnostics page independently of the skill rows. |
 | `include_inactive` | `boolean` | No | `false` | Include disabled, invalid, and shadowed entries for management. |
 | `limit` | `integer / null` | No | `null` |  |
 | `offset` | `integer` | No | `0` |  |
 | `query` | `string / null` | No | `null` |  |
+| `roots_offset` | `integer` | No | `0` | Resume the configured roots page. |
 | `scope` | `SkillScope / null` | No | `null` |  |
 
 <details>
@@ -32063,6 +32152,20 @@ Find available skills or inspect the skill library.
       "format": "uint",
       "minimum": 0,
       "default": null
+    },
+    "diagnostics_offset": {
+      "description": "Resume the diagnostics page independently of the skill rows.",
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0,
+      "default": 0
+    },
+    "roots_offset": {
+      "description": "Resume the configured roots page.",
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0,
+      "default": 0
     }
   }
 }
@@ -34350,17 +34453,17 @@ Default environment-backed connection. The Telegram manager stores multiple BotF
 
 ### Commands
 
-| Command ID | Slash spellings | Sessions | Summary |
-| --- | --- | --- | --- |
-| `list_ai_bots` | — | Project, Bot | List local AI Bots |
-| `add_chat` | — | Project, Bot | Add a Telegram chat by ID |
-| `check_connection` | — | Project, Bot | Verify Telegram bot connection |
-| `list_bots` | — | Project, Bot | List configured Telegram bots |
-| `save_bot` | — | Project, Bot | Save Telegram bot configuration |
-| `remove_bot` | — | Project, Bot | Remove a disabled Telegram bot |
-| `bot_inventory` | — | Project, Bot | Inspect Telegram bot chats and inbox |
-| `sync_chats` | — | Project, Bot | Synchronize Telegram received chats |
-| `inspect_chat` | — | Project, Bot | Inspect Telegram chat and bot membership |
+| Command ID | Slash spellings | Usage | Sessions | Summary |
+| --- | --- | --- | --- | --- |
+| `list_ai_bots` | — | — | Project, Bot | List local AI Bots |
+| `add_chat` | — | — | Project, Bot | Add a Telegram chat by ID |
+| `check_connection` | — | — | Project, Bot | Verify Telegram bot connection |
+| `list_bots` | — | — | Project, Bot | List configured Telegram bots |
+| `save_bot` | — | — | Project, Bot | Save Telegram bot configuration |
+| `remove_bot` | — | — | Project, Bot | Remove a disabled Telegram bot |
+| `bot_inventory` | — | — | Project, Bot | Inspect Telegram bot chats and inbox |
+| `sync_chats` | — | — | Project, Bot | Synchronize Telegram received chats |
+| `inspect_chat` | — | — | Project, Bot | Inspect Telegram chat and bot membership |
 
 ### Services
 
@@ -34408,7 +34511,7 @@ Fetch, crawl, search, embedded cache, and browser defaults for the agena.web plu
 | Path | Kind | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `/browser` | `object` | No | `{"enabled":false,"wait":{"for_network_idle":true,"timeout_secs":10,"delay_ms":0},"idle_timeout_secs":300}` | Optional browser rendering support for JavaScript-heavy pages. |
-| `/browser/enabled` | `boolean` | No | `false` | Allows rendered fetches and crawls to use a local browser. |
+| `/browser/enabled` | `boolean` | No | `false` | Allows explicit and automatic rendering in fetch, crawl and HTML search. Rendering requires direct execution mode and uses a disposable Chromium context with popups, workers, WebSocket and WebRTC APIs restricted. |
 | `/browser/executable_path` | `text` | No | — | Optional browser executable path. Leave unset to use the default browser resolution logic. |
 | `/browser/idle_timeout_secs` | `integer` | No | `300` | Seconds of inactivity before the managed browser process is closed automatically. 0 disables auto-close.<br>Limits `{"minimum":0.0}` |
 | `/browser/wait` | `object` | No | `{"for_network_idle":true,"timeout_secs":10,"delay_ms":0}` | Browser rendering wait strategy applied before capturing page content. |
@@ -34444,7 +34547,7 @@ Fetch, crawl, search, embedded cache, and browser defaults for the agena.web plu
 | `/network` | `object` | No | `{"fake_ip_ranges":[]}` | HTTP/SOCKS proxy selection, public-address validation and trusted local Fake-IP DNS routing. |
 | `/network/fake_ip_ranges` | `list` | No | `[]` | Common TUN Fake-IP pools (198.18.0.0/15, fc00::/18 and fdfe:dcba:9876::/64) work automatically. Add exact custom synthetic CIDRs here if needed. Accepts subnets of 198.18.0.0/15, fc00::/18 and IPv6 ULA /64 or narrower. Applies to public hostname DNS answers. |
 | `/network/fake_ip_ranges/*` | `text` | Yes | — | Fake IP Ranges Item |
-| `/network/proxy` | `text` | No | — | Optional proxy URL for HTTP(S) requests. Omit to use HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and OS settings; NO_PROXY remains effective. An empty string forces direct access. Supports HTTP(S), SOCKS4/4a/5/5h. |
+| `/network/proxy` | `text` | No | — | Optional socks4:// or socks5:// proxy with local DNS, or an empty string for direct connections. When omitted, system proxy settings apply. NO_PROXY exceptions are honored. Routes that resolve DNS at the proxy are rejected because they cannot pin approved destination IPs. |
 | `/search` | `object` | No | `{"default_limit":5,"max_limit":20,"default_results_per_engine":10,"max_results_per_engine":50,"default_pages_per_engine":1,"max_pages_per_engine":5,"auto_timeout_secs":8,"auto_grace_ms":750,"provider":"html","endpoint":null,"api_key_env":null,"allow_private_endpoint":false}` | Search backend, credentials and result limits. |
 | `/search/allow_private_endpoint` | `boolean` | No | `false` | Permit only the configured SearXNG search endpoint on a private network. Page fetching keeps its public-network policy. |
 | `/search/api_key_env` | `text` | No | `null` | Name of the server environment variable holding the credential, never the credential itself. |
@@ -34484,7 +34587,7 @@ Crawl a site and cache indexed pages locally.
 
 #### Usage
 
-> Traverse links breadth first with bounded concurrency (default 4, maximum 32, capped by crawl.limits.concurrency). max_pages counts attempts and cache hits, including failures. same_host_only defaults true. Per-host pacing, robots, depth and URL-discovery budgets still apply. Omit render_js for HTTP first with conditional rendering when enabled; true forces browser and false forces HTTP. Report includes per-URL page_errors and effective concurrency. Only complete, readable 2xx documents enter storage. Use web.query to locate evidence in the resulting local index and web.read to read it.
+> Traverse links breadth first with bounded concurrency (default 4, maximum 32, capped by crawl.limits.concurrency). max_pages counts attempts and cache hits, including failures. same_host_only defaults true. Per-host pacing, robots, depth and URL-discovery budgets still apply. Omit render_js for HTTP first with conditional rendering when enabled; true requires browser.enabled and false forces HTTP. Report includes per-URL page_errors and effective concurrency. Only complete, readable 2xx documents enter storage. Use web.query to locate evidence in the resulting local index and web.read to read it.
 
 #### Input parameters
 
@@ -34630,7 +34733,7 @@ Fetch one web page and inspect its actual content.
 
 #### Usage
 
-> Read actual page evidence after search. Markdown preserves main content, sibling articles, code, tables and resolved links. Returns content_status, extraction_strategy, final_url, warnings, page_id and next_offset. max_chars defaults to 8000 (maximum 24000); continue long pages with web.read without refetching. prompt adds relevant excerpts from the full snapshot. Use fetch_many for independent known URLs. Omit render_js for HTTP first and one JavaScript-shell browser retry when browser.enabled; false forces HTTP, true forces an isolated browser. One shared fetch deadline includes admission, HTTP, rendering and extraction. Blocked/empty/partial pages are not reusable cache entries. Read statuses before using the text as evidence.
+> Read actual page evidence after search. Markdown preserves main content, sibling articles, code, tables and resolved links. Returns content_status, extraction_strategy, final_url, warnings, page_id and next_offset. max_chars covers Markdown, focus excerpts and URLs together (default 8000, maximum 24000). Continue long pages with web.read. prompt selects excerpts from the full snapshot. Use fetch_many for independent known URLs. Omit render_js for HTTP first and one JavaScript-shell browser retry when browser.enabled; false forces HTTP, true requires browser.enabled and runs an isolated browser. One shared fetch deadline includes admission, HTTP, rendering and extraction. Blocked/empty/partial pages are not reusable cache entries. Read statuses before using the text as evidence.
 
 #### Input parameters
 
@@ -34783,7 +34886,7 @@ Read several independent web pages concurrently.
 
 #### Usage
 
-> Fetch 1–16 known URLs concurrently (default concurrency 8, maximum 16), deduplicating normalized URLs in input order. Use after search to gather independent sources in one call. Each result includes its own status/error, content_status, bounded Markdown, page_id and next_offset for web.read. Failures do not discard other pages; partial also flags unreadable or truncated sources. Per-host pacing and global HTTP/browser limits still apply. Omit render_js for HTTP first and one conditional JavaScript-shell browser retry if enabled; true forces browser, false forces HTTP. No CAPTCHA bypass. max_chars is per page (default 4000, maximum 8000).
+> Fetch 1–16 known URLs concurrently (default concurrency 8, maximum 16), deduplicating normalized URLs in input order. Use after search to gather independent sources in one call. Each result includes its own status/error, content_status, bounded Markdown, page_id and next_offset for web.read. Failures do not discard other pages; partial also flags unreadable or truncated sources. Per-host pacing and global HTTP/browser limits still apply. Omit render_js for HTTP first and one conditional JavaScript-shell browser retry if enabled; true requires browser.enabled, false forces HTTP. No CAPTCHA bypass. max_chars is per page (default 4000, maximum 8000).
 
 #### Input parameters
 
@@ -35117,7 +35220,7 @@ Find candidate public-web pages to fetch.
 
 #### Usage
 
-> Discover candidate pages; fetch 1-3 relevant URLs for factual answers. Omit engine or use auto for the configured provider (HTML, Brave, Tavily, Exa or SearXNG). HTML auto searches eight free public websites (DuckDuckGo, Bing, Baidu, Yandex, Google, Yahoo, Brave and Naver) concurrently, deduplicates URLs and combines rankings. Set engine to one name or a comma-separated list such as baidu,google to search only those HTML websites, overriding API settings. Case and surrounding spaces are ignored; duplicates run once in first-occurrence order. auto must stand alone; empty and unknown names are errors. max_results caps the final total; max_results_per_engine and max_pages_per_engine independently cap each selected HTML source (defaults: 10 candidates, 1 page including the first). Increase both source budgets for deeper retrieval; filtering or a larger final limit never triggers extra pages. No global offset or continuation cursor. Effective limits appear in the HTML response. Each result's engines lists contributing engines. The source field identifies the publisher. Multi-engine HTML searches preserve successful sources with partial and engine_errors; all selected engines failing is an error. A single engine's failure is returned directly. Inspect engine_reports for per-source result counts, page counts, cache hits and structured issues. Automatic one-page HTML searches have an 8-second active budget and wait 750 ms for extra engines after reaching max_results with distinct, domain-matching URLs. Outstanding engines are marked skipped and the response is partial. Both timings are configurable. Explicit engine selections and multi-page searches wait within the configured fetch timeout. Request starts are paced per engine. Up to four requests to the same engine can overlap, and successful identical queries are reused for two minutes. Rate limits honor Retry-After and verification failures enter cooldown: respect retry_after_secs, use other working sources and avoid bursts of overlapping queries. Verification and unknown pages are failures, not empty results. A confirmed JavaScript shell gets one browser attempt per page when browser.enabled and the current tool session supports rendering. Later-page failures preserve earlier results with partial diagnostics. Browser rendering does not solve human verification or consent. API providers return at most 20 results without switching providers and reject HTML-only budget arguments. Domain filters accept bare hostnames; exclusions win. Snippets are previews, not fetched-page evidence.
+> Discover candidate pages; fetch 1-3 relevant URLs for factual answers. Omit engine or use auto for the configured provider (HTML, Brave, Tavily, Exa or SearXNG). HTML auto starts with DuckDuckGo, Bing and Baidu, then opens additional sources when the first sources are slow or return too few matches. Auto deduplicates URLs and combines rankings. Set engine to one name or a comma-separated list such as baidu,google to search only those HTML websites, overriding API settings. Case and surrounding spaces are ignored; duplicates run once in first-occurrence order. auto must stand alone; empty and unknown names are errors. max_results caps the final total; max_results_per_engine and max_pages_per_engine independently cap each selected HTML source (defaults: 10 candidates, 1 page including the first). Increase both source budgets for deeper retrieval; filtering or a larger final limit never triggers extra pages. No global offset or continuation cursor. Effective limits appear in the HTML response. Each result's engines lists contributing engines. The source field identifies the publisher. Multi-engine HTML searches preserve successful sources with partial and engine_errors; all selected engines failing is an error. A single engine's failure is returned directly. Inspect engine_reports for per-source result counts, page counts, cache hits and structured issues. Automatic one-page HTML searches have an 8-second active budget and wait 750 ms for extra engines after reaching max_results with distinct, domain-matching URLs. Unused sources appear as skipped in engine_reports. Both timings are configurable. Explicit engine selections and multi-page searches wait within the configured fetch timeout. Request starts are paced per engine. Up to four requests to the same engine can overlap, and successful identical queries are reused for two minutes. Rate limits honor Retry-After and verification failures enter cooldown: respect retry_after_secs, use other working sources and avoid bursts of overlapping queries. Verification and unknown pages are failures, not empty results. A confirmed JavaScript shell gets one browser attempt per page when browser.enabled and the current tool session supports rendering. Later-page failures preserve earlier results with partial diagnostics. Browser rendering does not solve human verification or consent. API providers return at most 20 results without switching providers and reject HTML-only budget arguments. Domain filters accept bare hostnames; exclusions win. Snippets are previews, not fetched-page evidence.
 
 #### Input parameters
 

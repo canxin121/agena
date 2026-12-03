@@ -2,13 +2,15 @@
 //! requests are separate declared effects. No clipboard access, implicit local
 //! executor, credential forwarding, or cross-provider file-ID substitution.
 mod files;
-use super::official_service::{self, ProviderHttpResponse, ProviderUsageKind};
+use super::official_service::{
+    self, AuthorizedProviderHttpClient, ProviderHttpResponse, ProviderUsageKind,
+};
 use agena_macros::ToolInput;
 use agena_plugin_host::{
     PluginError,
     sdk::{Result as SdkResult, ToolInvokeContext, ToolInvokeOutput, host_api::HostClient},
 };
-use agena_runtime_tools::media_input::{self, PreparedMedia};
+use agena_runtime_tools::media_input;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -17,6 +19,8 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+pub(crate) const CLAUDE_FILES_BETA: &str = "files-api-2025-04-14";
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
@@ -79,25 +83,23 @@ pub struct Service<'a> {
     pub root: &'a Path,
     pub host: &'a Arc<dyn HostClient>,
     pub connection: agena_plugin_sdk::host_api::BuiltinProviderConnection,
-    pub client: reqwest::Client,
     pub anthropic_version: &'a str,
+    pub(crate) layout: agena_storage_layout::StorageLayout,
 }
 impl<'a> Service<'a> {
-    pub fn new(
+    pub(crate) async fn connected(
         provider: &'static str,
         root: &'a Path,
         host: &'a Arc<dyn HostClient>,
-        connection: agena_plugin_sdk::host_api::BuiltinProviderConnection,
         anthropic_version: &'a str,
     ) -> SdkResult<Self> {
-        let client = official_service::provider_http_client(&connection)?;
         Ok(Self {
             provider,
             root,
             host,
-            connection,
-            client,
+            connection: host.builtin_provider_connection().await?,
             anthropic_version,
+            layout: agena_storage_layout::StorageLayout::current(),
         })
     }
 
@@ -125,30 +127,53 @@ impl<'a> Service<'a> {
         self.base()?;
         official_service::endpoint(&self.connection.base_url, suffix)
     }
-    fn authenticated(&self, mut request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        request = request.header("x-agena-provider-api", self.provider);
-        for (name, value) in &self.connection.headers {
-            request = request.header(name, value);
+    pub(crate) fn headers(&self, features: &[&str]) -> SdkResult<reqwest::header::HeaderMap> {
+        use reqwest::header::HeaderValue;
+        let mut headers = official_service::provider_headers(&self.connection)?;
+        headers.insert(
+            "x-agena-provider-api",
+            HeaderValue::from_static(self.provider),
+        );
+        if self.provider == "claude" {
+            if !headers.contains_key("anthropic-version") {
+                headers.insert(
+                    "anthropic-version",
+                    HeaderValue::from_str(self.anthropic_version).map_err(|_| {
+                        PluginError::invalid_params("invalid Anthropic API version")
+                    })?,
+                );
+            }
+            if !features.is_empty() {
+                let configured = headers
+                    .get("anthropic-beta")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default();
+                let betas = official_service::dedup_strings(
+                    configured
+                        .split(',')
+                        .chain(features.iter().copied())
+                        .map(str::to_owned),
+                );
+                headers.insert(
+                    "anthropic-beta",
+                    HeaderValue::from_str(&betas.join(",")).map_err(|_| {
+                        PluginError::invalid_params("invalid Anthropic beta features")
+                    })?,
+                );
+            }
         }
-        if self.provider == "claude" && !self.connection.headers.contains_key("anthropic-version") {
-            request = request.header("anthropic-version", self.anthropic_version);
-        }
-        request
+        Ok(headers)
     }
-    async fn response(
+    pub(crate) async fn client(&self, url: &str) -> SdkResult<AuthorizedProviderHttpClient> {
+        official_service::authorized_provider_http_client(self.host, url, &self.connection).await
+    }
+
+    pub(crate) async fn response(
         &self,
-        request: reqwest::RequestBuilder,
+        client: &AuthorizedProviderHttpClient,
+        request: reqwest::Request,
         operation: &str,
     ) -> SdkResult<ProviderHttpResponse> {
-        let request = request
-            .build()
-            .map_err(|error| PluginError::internal_error(&error))?;
-        let client = official_service::authorized_provider_http_client(
-            self.host,
-            request.url().as_str(),
-            &self.connection,
-        )
-        .await?;
         let may_have_effects = request.method() != reqwest::Method::GET;
         let response = client.execute(request).await.map_err(|error| {
             let error = official_service::provider_transport_error(
@@ -435,12 +460,14 @@ impl<'a> Service<'a> {
                 )
             }
         };
-        let response = self
-            .response(
-                self.authenticated(self.client.post(url).json(&body)),
-                "media analysis",
-            )
-            .await?;
+        let client = self.client(&url).await?;
+        let request = client
+            .post(url)
+            .headers(self.headers(&[])?)
+            .json(&body)
+            .build()
+            .map_err(|error| PluginError::invalid_params_error(&error))?;
+        let response = self.response(&client, request, "media analysis").await?;
         let operation = match expected_kind {
             Some(agena_domain::AttachmentKind::Image) => "image_understanding",
             Some(agena_domain::AttachmentKind::Audio) => "audio_understanding",

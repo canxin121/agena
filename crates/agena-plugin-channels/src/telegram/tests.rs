@@ -411,7 +411,7 @@ fn leaving_a_chat_becomes_a_verified_revocation_not_a_message() {
 #[test]
 fn an_api_refusal_maps_to_the_receipt_vocabulary() {
     let limited = ApiFailure {
-        transport: false,
+        kind: ApiFailureKind::Response,
         status: Some(429),
         code: Some(429),
         description: "Too Many Requests".into(),
@@ -421,7 +421,7 @@ fn an_api_refusal_maps_to_the_receipt_vocabulary() {
     assert!(limited.transient());
 
     let broken_text = ApiFailure {
-        transport: false,
+        kind: ApiFailureKind::Response,
         status: Some(400),
         code: Some(400),
         description: "Bad Request: can't parse entities".into(),
@@ -431,13 +431,22 @@ fn an_api_refusal_maps_to_the_receipt_vocabulary() {
     assert!(broken_text.mentions_entity_parsing());
 
     let offline = ApiFailure {
-        transport: true,
+        kind: ApiFailureKind::UnavailableBeforeSend,
         status: None,
         code: None,
         description: "unreachable".into(),
         retry_after: None,
     };
     assert_eq!(offline.receipt_disposition(), SendDisposition::Retryable);
+
+    let invalid = ApiFailure::from_plugin(PluginError::invalid_params("invalid token"));
+    assert_eq!(invalid.receipt_disposition(), SendDisposition::Rejected);
+
+    for status in [None, Some(200), Some(503)] {
+        let failure = ApiFailure::unconfirmed(status, "lost acknowledgement");
+        assert_eq!(failure.receipt_disposition(), SendDisposition::Uncertain);
+        assert!(failure.transient());
+    }
 }
 
 #[test]

@@ -6,11 +6,14 @@
 
 pub(crate) mod hosted;
 mod network;
-mod outcome;
+pub(crate) mod outcome;
 #[cfg(test)]
 mod performance_tests;
 
-pub(crate) use network::{authorized_provider_addresses, authorized_provider_http_client};
+pub(crate) use network::{
+    AuthorizedProviderHttpClient, ProviderHttpPreparation, authorized_provider_addresses,
+    authorized_provider_http_client,
+};
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -112,14 +115,6 @@ pub(crate) fn gemini_model_endpoint(base_url: &str, model: &str) -> SdkResult<St
         .map_err(|_| PluginError::invalid_params("invalid provider endpoint"))?
         .push(&format!("{model}:generateContent"));
     Ok(url.into())
-}
-
-pub(crate) async fn validate_provider_endpoint(
-    host: &Arc<dyn HostClient>,
-    url: &str,
-) -> SdkResult<()> {
-    host.require_network_permission(provider_permission_url(url)?.to_string())
-        .await
 }
 
 fn provider_permission_url(url: &str) -> SdkResult<url::Url> {
@@ -265,15 +260,19 @@ pub(crate) fn provider_error_text<'a>(
     agena_failure::diagnostic::scrubbed_preserve(&text, 4096)
 }
 
-fn public_provider_request_id(value: &str, headers: &BTreeMap<String, String>) -> Option<String> {
+pub(crate) fn public_provider_request_id(
+    value: &str,
+    headers: &BTreeMap<String, String>,
+) -> Option<String> {
     let value = value.trim();
+    if value.is_empty() || value.len() > 96 {
+        return None;
+    }
     let lower = value.to_ascii_lowercase();
     let credentials = provider_credentials(headers.iter().map(|(k, v)| (k.as_str(), v.as_str())))?;
-    if value.is_empty()
-        || value.len() > 96
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+    if !value
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
         || [
             "sk-",
             "sk_",
@@ -458,20 +457,7 @@ pub(crate) async fn read_json_response_bounded(
     headers: &BTreeMap<String, String>,
 ) -> SdkResult<(reqwest::StatusCode, Option<String>, serde_json::Value)> {
     let status = response.status();
-    let request_id = [
-        "x-request-id",
-        "request-id",
-        "anthropic-request-id",
-        "x-goog-request-id",
-    ]
-    .into_iter()
-    .find_map(|name| {
-        response
-            .headers()
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| public_provider_request_id(value, headers))
-    });
+    let request_id = response_request_id(response.headers(), headers);
     if response
         .content_length()
         .is_some_and(|length| length > MAX_PROVIDER_RESPONSE_BYTES as u64)
@@ -526,6 +512,25 @@ pub(crate) async fn read_json_response_bounded(
     Ok((status, request_id, value))
 }
 
+pub(crate) fn response_request_id(
+    response_headers: &reqwest::header::HeaderMap,
+    headers: &BTreeMap<String, String>,
+) -> Option<String> {
+    [
+        "x-request-id",
+        "request-id",
+        "anthropic-request-id",
+        "x-goog-request-id",
+    ]
+    .into_iter()
+    .find_map(|name| {
+        response_headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| public_provider_request_id(value, headers))
+    })
+}
+
 pub(crate) fn merge_object_options(
     base: serde_json::Value,
     extra: &BTreeMap<String, serde_json::Value>,
@@ -560,23 +565,6 @@ pub(crate) fn provider_headers(
         headers.insert(name, value);
     }
     Ok(headers)
-}
-
-pub(crate) fn provider_http_client(
-    connection: &agena_plugin_sdk::host_api::BuiltinProviderConnection,
-) -> SdkResult<reqwest::Client> {
-    provider_http_builder(connection)
-        .build()
-        .map_err(|error| PluginError::internal_error(&error))
-}
-
-fn provider_http_builder(
-    connection: &agena_plugin_sdk::host_api::BuiltinProviderConnection,
-) -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(connection.timeout_secs.max(1)))
-        .connect_timeout(Duration::from_secs(connection.connect_timeout_secs.max(1)))
 }
 
 pub(crate) async fn post_json(
@@ -714,15 +702,14 @@ pub(crate) async fn provider_output(
     // Structured payloads are the durable source for model and human views;
     // output_text alone is a formatted preview and is not retained with them.
     // Preserve the bounded text only after applying the hosted execution boundary.
-    let response_text = truncate_text(&output_text, MAX_TEXT_BYTES);
-    output_text = format!(
-        "Cloud tool: {public_tool_name}. Execution location: {execution_provider} cloud, not this computer.\nExecution boundary: vendor-hosted only; local actions executed: 0.\nProvider outcome: {outcome}. Local persistence: {}.\n{}{}{}",
+    let response_text = clip_preview(&output_text, MAX_TEXT_BYTES);
+    let preview_header = format!(
+        "Cloud tool: {public_tool_name}. Execution location: {execution_provider} cloud.\nExecution boundary: vendor-hosted only. Local actions executed: 0.\nProvider outcome: {outcome}. Local persistence: {}.{}{}",
         if persistence_warnings.is_empty() {
             "complete"
         } else {
             "partial_or_failed"
         },
-        output_text,
         if continuation_required {
             "\nContinue only the provider's hosted operation; do not run its internal server calls with Agena local tools."
         } else {
@@ -739,9 +726,6 @@ pub(crate) async fn provider_output(
         .or_else(|| response.get("interaction_id"))
         .or_else(|| response.get("interactionId"))
         .cloned();
-    let assistant_content = (provider == "claude" && !evidence.blocked())
-        .then(|| response.get("content").cloned())
-        .flatten();
     let sources = compact_sources(&response);
     let mut usage = parse_provider_usage(usage_kind, provider, tool, model, &response);
     if matches!(base_outcome, outcome::Outcome::Completed) && !continuation_required {
@@ -772,7 +756,6 @@ pub(crate) async fn provider_output(
         "local_actions_executed": false,
         "client_execution_allowed": false,
         "execution_evidence": evidence,
-        "assistant_content": assistant_content,
         "text": response_text,
         "sources": sources,
         "usage": usage,
@@ -784,6 +767,12 @@ pub(crate) async fn provider_output(
         "continuation_required": continuation_required,
     });
     if let Some(object) = payload.as_object_mut() {
+        if continuation_required
+            && provider == "claude"
+            && let Some(content) = response.get("content")
+        {
+            object.insert("assistant_content".into(), content.clone());
+        }
         for (key, value) in
             compact_operation_facts(tool, &response, sources.len(), attachments.len())
         {
@@ -820,7 +809,7 @@ pub(crate) async fn provider_output(
     Ok(ToolInvokeOutput::from_parts(
         title,
         result_summary,
-        truncate_text(output_text.as_str(), MAX_TEXT_BYTES),
+        preview_with_header(&preview_header, &response_text, MAX_TEXT_BYTES),
         Some(payload),
         BTreeMap::from([
             ("provider".to_owned(), provider.to_owned()),
@@ -1117,7 +1106,7 @@ pub(crate) fn record_request_performance(
     usage.request_performance = Some(sample);
 }
 
-fn parse_provider_usage(
+pub(crate) fn parse_provider_usage(
     kind: ProviderUsageKind,
     provider: &str,
     tool: &str,
@@ -1162,7 +1151,7 @@ pub(crate) fn resource_usage(
     model: &str,
     response: &serde_json::Value,
     unpriced_units: bool,
-) -> SdkResult<BTreeMap<String, String>> {
+) -> AttributedCompletionUsage {
     let kind = match provider {
         "claude" => ProviderUsageKind::AnthropicMessages,
         "gemini"
@@ -1174,7 +1163,25 @@ pub(crate) fn resource_usage(
         "gemini" => ProviderUsageKind::GeminiInteractions,
         _ => ProviderUsageKind::OpenAiResponses,
     };
-    let mut usage = parse_provider_usage(kind, provider, operation, model, response);
+    let usage = parse_provider_usage(kind, provider, operation, model, response);
+    attribute_usage(
+        connection,
+        provider,
+        operation,
+        model,
+        usage,
+        unpriced_units,
+    )
+}
+
+pub(crate) fn attribute_usage(
+    connection: &agena_plugin_sdk::host_api::BuiltinProviderConnection,
+    provider: &str,
+    operation: &str,
+    model: &str,
+    mut usage: CompletionUsage,
+    unpriced_units: bool,
+) -> AttributedCompletionUsage {
     if unpriced_units || usage.own_total_tokens() == 0 {
         usage.cost_estimate_incomplete = true;
         usage.billable_items.push(unpriced_item(
@@ -1183,18 +1190,13 @@ pub(crate) fn resource_usage(
         ));
     }
     finalize_usage_estimate(provider, model, &mut usage);
-    let attributed = AttributedCompletionUsage {
+    AttributedCompletionUsage {
         provider_id: connection.provider_id.clone(),
         model_id: model.to_owned(),
         operation: operation.to_owned(),
         request_id: None,
         usage: Box::new(usage),
-    };
-    let value = serde_json::to_string(&attributed).map_err(|e| PluginError::internal_error(&e))?;
-    Ok(BTreeMap::from([(
-        PROVIDER_TOOL_USAGE_METADATA_KEY.to_owned(),
-        value,
-    )]))
+    }
 }
 
 trait CompletionUsageProviderUnits {
@@ -1683,11 +1685,10 @@ async fn persist_response_receipt(
 ) -> SdkResult<(String, String)> {
     let (bytes, sha256) = JSON_WORKERS
         .run(move || {
-            let mut safe_response = (*response).clone();
-            redact_binary_payloads(&mut safe_response);
-            let bytes = serde_json::to_vec_pretty(&safe_response).map_err(|error| {
-                PluginError::internal(format!("cannot serialize provider receipt: {error}"))
-            })?;
+            let bytes =
+                serde_json::to_vec_pretty(&RedactedReceipt(&response)).map_err(|error| {
+                    PluginError::internal(format!("cannot serialize provider receipt: {error}"))
+                })?;
             let sha256 = hex::encode(Sha256::digest(bytes.as_slice()));
             Ok::<_, PluginError>((bytes, sha256))
         })
@@ -1780,6 +1781,29 @@ pub(crate) fn truncate_text(value: &str, max_bytes: usize) -> String {
         MarkerPlacement::AfterContent,
     )
     .text
+}
+
+pub(crate) fn clip_preview(value: &str, max_bytes: usize) -> String {
+    use agena_domain::text::{MarkerPlacement, truncate_utf8_with_marker};
+    truncate_utf8_with_marker(
+        value,
+        max_bytes,
+        "\n…[truncated]",
+        MarkerPlacement::InsideBudget,
+    )
+    .text
+}
+
+pub(crate) fn preview_with_header(header: &str, body: &str, budget: usize) -> String {
+    if header.is_empty() {
+        return clip_preview(body, budget);
+    }
+    let mut preview = clip_preview(header, budget);
+    if !body.is_empty() && preview.len() + 1 < budget {
+        preview.push('\n');
+        preview.push_str(&clip_preview(body, budget - preview.len()));
+    }
+    preview
 }
 
 pub(crate) fn dedup_strings(values: impl IntoIterator<Item = String>) -> Vec<String> {
@@ -1900,30 +1924,8 @@ async fn persist_images(
     let mut warnings = Vec::new();
     let mut seen = HashSet::new();
     for candidate in candidates {
-        let decoded = IMAGE_WORKERS
-            .run(move || {
-                let encoded = candidate
-                    .encoded
-                    .split_once(',')
-                    .map(|(_, data)| data)
-                    .unwrap_or(candidate.encoded.as_str())
-                    .trim();
-                if encoded.len() > MAX_IMAGE_BASE64_BYTES {
-                    return Err(
-                        "An image result exceeded its encoded size limit; it was not persisted.",
-                    );
-                }
-                let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
-                    return Err("An image result was not valid base64; it was not persisted.");
-                };
-                if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
-                    return Err("An image result was empty or exceeded its decoded byte limit.");
-                }
-                let sha256 = hex::encode(Sha256::digest(bytes.as_slice()));
-                Ok((candidate, bytes, sha256))
-            })
-            .await;
-        let (candidate, bytes, sha256) = match decoded {
+        let decoded = IMAGE_WORKERS.run(move || decode_image(candidate)).await;
+        let (mime, bytes, sha256) = match decoded {
             Ok(Ok(decoded)) => decoded,
             Ok(Err(warning)) => {
                 warnings.push(warning.to_owned());
@@ -1937,7 +1939,7 @@ async fn persist_images(
         if !seen.insert(sha256.clone()) {
             continue;
         }
-        let extension = extension_for_mime(candidate.mime.as_str());
+        let extension = extension_for_mime(&mime);
         let path = agena_storage_layout::StorageLayout::current()
             .artifacts_dir(workspace_root)
             .join("provider-tools")
@@ -1953,7 +1955,7 @@ async fn persist_images(
         }
         attachments.push(AttachmentItem {
             kind: AttachmentKind::Image,
-            mime: candidate.mime.clone(),
+            mime,
             source: AttachmentSource::LocalPath {
                 path: path.to_string_lossy().to_string(),
             },
@@ -1971,6 +1973,29 @@ async fn persist_images(
         });
     }
     (attachments, warnings)
+}
+
+fn decode_image(candidate: ImageCandidate) -> Result<(String, Vec<u8>, String), &'static str> {
+    let encoded = candidate
+        .encoded
+        .split_once(',')
+        .map(|(_, data)| data)
+        .unwrap_or(candidate.encoded.as_str())
+        .trim();
+    if encoded.len() > MAX_IMAGE_BASE64_BYTES {
+        return Err("An image result exceeded its encoded size limit; it was not persisted.");
+    }
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
+        return Err("An image result was not valid base64; it was not persisted.");
+    };
+    if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+        return Err("An image result was empty or exceeded its decoded byte limit.");
+    }
+    let sha256 = hex::encode(Sha256::digest(bytes.as_slice()));
+    let mime = image_mime(&bytes)
+        .map(str::to_owned)
+        .unwrap_or(candidate.mime);
+    Ok((mime, bytes, sha256))
 }
 
 fn collect_image_candidates(
@@ -2048,35 +2073,42 @@ fn collect_image_candidates(
     }
 }
 
-fn redact_binary_payloads(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Object(object) => {
-            let kind = object
-                .get("type")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned);
-            for (key, child) in object.iter_mut() {
-                let redact = matches!(key.as_str(), "b64_json")
-                    || (key == "result" && kind.as_deref() == Some("image_generation_call"))
-                    || (key == "data" && child.as_str().is_some_and(looks_like_base64));
-                if redact {
-                    if let Some(text) = child.as_str() {
-                        *child = serde_json::Value::String(format!(
-                            "[binary payload omitted: {} chars]",
-                            text.len()
-                        ));
+struct RedactedReceipt<'a>(&'a serde_json::Value);
+
+impl serde::Serialize for RedactedReceipt<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{SerializeMap, SerializeSeq};
+        use serde_json::Value;
+        match self.0 {
+            Value::Object(object) => {
+                let image_call =
+                    object.get("type").and_then(Value::as_str) == Some("image_generation_call");
+                let mut map = serializer.serialize_map(Some(object.len()))?;
+                for (key, child) in object {
+                    if let Some(text) = child.as_str()
+                        && (key == "b64_json"
+                            || (key == "result" && image_call)
+                            || (key == "data" && looks_like_base64(text)))
+                    {
+                        map.serialize_entry(
+                            key,
+                            &format!("[binary payload omitted: {} chars]", text.len()),
+                        )?;
+                    } else {
+                        map.serialize_entry(key, &RedactedReceipt(child))?;
                     }
-                } else {
-                    redact_binary_payloads(child);
                 }
+                map.end()
             }
-        }
-        serde_json::Value::Array(items) => {
-            for child in items {
-                redact_binary_payloads(child);
+            Value::Array(items) => {
+                let mut sequence = serializer.serialize_seq(Some(items.len()))?;
+                for item in items {
+                    sequence.serialize_element(&RedactedReceipt(item))?;
+                }
+                sequence.end()
             }
+            scalar => scalar.serialize(serializer),
         }
-        _ => {}
     }
 }
 
@@ -2085,6 +2117,20 @@ fn looks_like_base64(value: &str) -> bool {
         && value.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=' | b'\r' | b'\n')
         })
+}
+
+pub(crate) fn image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else {
+        None
+    }
 }
 
 fn extension_for_mime(mime: &str) -> &'static str {
@@ -2120,6 +2166,60 @@ mod provider_transport_error_tests {
         }
         let error = Error::other("private-unknown-cause-canary");
         assert_eq!(transport_io_reason(&error), None);
+    }
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+
+    #[test]
+    fn decoded_image_mime_and_extension_follow_the_bytes() {
+        for (bytes, expected_mime, expected_extension) in [
+            (b"\xff\xd8\xff\xe0".as_slice(), "image/jpeg", "jpg"),
+            (b"RIFF\0\0\0\0WEBP", "image/webp", "webp"),
+            (b"\x89PNG\r\n\x1a\n", "image/png", "png"),
+        ] {
+            let (mime, decoded, sha256) = decode_image(ImageCandidate {
+                encoded: base64::engine::general_purpose::STANDARD.encode(bytes),
+                mime: "image/png".into(),
+            })
+            .unwrap();
+            assert_eq!(mime, expected_mime);
+            assert_eq!(extension_for_mime(&mime), expected_extension);
+            assert_eq!(decoded, bytes);
+            assert_eq!(sha256, hex::encode(Sha256::digest(bytes)));
+        }
+    }
+
+    #[test]
+    fn long_provider_text_keeps_outcome_and_recovery_warning_in_preview() {
+        let header =
+            "Provider outcome: completed.\nReceipt persistence failed. Retain the request ID.";
+        let preview = preview_with_header(header, &"界".repeat(MAX_TEXT_BYTES), MAX_TEXT_BYTES);
+        assert!(preview.starts_with(header));
+        assert!(preview.ends_with("…[truncated]"));
+        assert!(preview.len() <= MAX_TEXT_BYTES);
+    }
+
+    #[test]
+    fn receipt_redacts_binaries_while_retaining_the_borrowed_response() {
+        let response = serde_json::json!({
+            "data": [{"b64_json":"base64"}],
+            "output":[{"type":"image_generation_call","result":"image-data"}],
+            "status":"completed",
+        });
+        let receipt = serde_json::to_value(RedactedReceipt(&response)).unwrap();
+        assert_eq!(receipt["status"], "completed");
+        assert_eq!(
+            receipt["data"][0]["b64_json"],
+            "[binary payload omitted: 6 chars]"
+        );
+        assert_eq!(
+            receipt["output"][0]["result"],
+            "[binary payload omitted: 10 chars]"
+        );
+        assert_eq!(response["data"][0]["b64_json"], "base64");
     }
 }
 

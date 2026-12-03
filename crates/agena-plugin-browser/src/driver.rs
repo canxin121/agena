@@ -1,9 +1,12 @@
 //! Agena's request authorization and event consumers for the native CDP engine.
 
 mod diagnostics;
+mod evaluation;
+mod events;
+mod frames;
 mod navigation;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{
@@ -17,11 +20,15 @@ use agena_agent_browser::agena::{CdpClient, PageEngine, connect_cdp, is_session_
 use agena_plugin_host::sdk::{Result as SdkResult, host_api, permission_wait};
 use agena_plugin_host::{PluginError, sdk::PluginErrorKind};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, Notify, OwnedMutexGuard, RwLock, Semaphore, mpsc};
-use tokio::task::JoinSet;
+use tokio::sync::{Mutex, Notify, OwnedMutexGuard, RwLock, broadcast, mpsc};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+pub(crate) use capture::{CAPTURE_SLOTS, capture_dimensions, valid_pixels};
 use diagnostics::Diagnostics;
+use events::{enable_page_domains, install_page_policy, prepare_page, run_page_events};
+pub(crate) use frames::Document;
+mod capture;
 pub use diagnostics::{MAX_BODY_BYTES, ResponseBody};
 
 pub enum DomFormat {
@@ -31,39 +38,21 @@ pub enum DomFormat {
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
-const MAX_PENDING_REQUESTS: usize = 512;
 pub const CHROME_ERROR_DOCUMENT: &str = "chrome-error://chromewebdata/";
-const PAGE_EVENTS: &[&str] = &[
-    "Fetch.requestPaused",
-    "Page.frameNavigated",
-    "Page.navigatedWithinDocument",
-    "Page.windowOpen",
-    "Page.javascriptDialogOpening",
-    "Page.javascriptDialogClosed",
-    "Runtime.executionContextCreated",
-    "Runtime.executionContextDestroyed",
-    "Runtime.executionContextsCleared",
-    "Runtime.consoleAPICalled",
-    "Runtime.exceptionThrown",
-    "Log.entryAdded",
-    "Network.requestWillBeSent",
-    "Network.loadingFinished",
-    "Network.loadingFailed",
-    "Network.dataReceived",
-    "Network.responseReceived",
-    "Target.attachedToTarget",
-    "Target.detachedFromTarget",
-];
-const DOWNLOAD_EVENTS: &[&str] = &["Browser.downloadWillBegin", "Browser.downloadProgress"];
 
 pub type BrowserRequestPolicy =
     Arc<dyn Fn(String, bool) -> Pin<Box<dyn Future<Output = SdkResult<()>> + Send>> + Send + Sync>;
+pub struct PageContextFailure {
+    pub(crate) revoke: CancellationToken,
+    pub(crate) on_disposed: Box<dyn FnOnce() + Send + Sync>,
+}
 
 pub enum PageEvents {
     Activity {
         sender: mpsc::Sender<CdpEvent>,
         capture_console: bool,
         allow_popups: bool,
+        context_failure: PageContextFailure,
     },
     Network(mpsc::Sender<CdpEvent>),
 }
@@ -73,11 +62,13 @@ impl PageEvents {
         matches!(self, Self::Activity { .. })
     }
 
-    fn forward(&self, event: CdpEvent) -> Result<(), String> {
+    fn forward(&self, event: CdpEvent, main: bool, private: bool) -> Result<(), String> {
         let network_event = event.method.starts_with("Network.");
         match self {
             Self::Activity { sender, .. }
-                if event.method == "Page.frameNavigated"
+                if main
+                    && !private
+                    && event.method == "Page.frameNavigated"
                     && event.params.pointer("/frame/parentId").is_none() =>
             {
                 let _ = sender.try_send(event);
@@ -107,6 +98,7 @@ struct RequestScope {
     authority: RequestAuthority,
     denied_document: SyncMutex<Option<PluginError>>,
     finished: CancellationToken,
+    expires: Option<Instant>,
     popups: SyncMutex<Popups>,
     popup_changed: Notify,
 }
@@ -120,6 +112,21 @@ struct Popups {
 }
 
 impl RequestScope {
+    fn is_active(&self) -> bool {
+        !self.finished.is_cancelled() && self.expires.is_none_or(|expires| Instant::now() < expires)
+    }
+
+    async fn expired(&self) {
+        if let Some(expires) = self.expires {
+            tokio::select! {
+                _ = self.finished.cancelled() => {}
+                _ = tokio::time::sleep_until(expires) => {}
+            }
+        } else {
+            self.finished.cancelled().await;
+        }
+    }
+
     fn popups(&self) -> std::sync::MutexGuard<'_, Popups> {
         self.popups
             .lock()
@@ -131,7 +138,7 @@ pub struct PopupScope(Arc<RequestScope>);
 
 impl PopupScope {
     pub fn is_active(&self) -> bool {
-        !self.0.finished.is_cancelled()
+        self.0.is_active()
     }
 
     pub fn is_human(&self) -> bool {
@@ -166,6 +173,8 @@ struct PageEventsState {
     inherited_authority: Option<Arc<RequestScope>>,
     diagnostics: SyncMutex<Diagnostics>,
     private: std::sync::atomic::AtomicBool,
+    retain_diagnostics: std::sync::atomic::AtomicBool,
+    popup_announcements: SyncMutex<VecDeque<Arc<RequestScope>>>,
     saw_document: std::sync::atomic::AtomicBool,
     dialog: SyncMutex<Option<agena_plugin_sdk::browser::BrowserDialog>>,
 }
@@ -190,6 +199,7 @@ impl PageEventsState {
                     authority: popup.0.authority.clone(),
                     denied_document: SyncMutex::new(None),
                     finished: popup.0.finished.child_token(),
+                    expires: popup.0.expires,
                     popups: SyncMutex::default(),
                     popup_changed: Notify::new(),
                 })
@@ -198,6 +208,8 @@ impl PageEventsState {
             private: std::sync::atomic::AtomicBool::new(
                 popup.is_some_and(|popup| matches!(popup.0.authority, RequestAuthority::Human(_))),
             ),
+            retain_diagnostics: true.into(),
+            popup_announcements: SyncMutex::default(),
             saw_document: std::sync::atomic::AtomicBool::new(false),
             dialog: SyncMutex::default(),
         }
@@ -215,7 +227,7 @@ impl PageEventsState {
             .unwrap_or_else(|error| error.into_inner())
             .clone()
             .or_else(|| self.inherited_authority.clone())
-            .filter(|scope| !scope.finished.is_cancelled())
+            .filter(|scope| scope.is_active())
     }
 }
 
@@ -256,11 +268,17 @@ struct Connection {
     client: Arc<CdpClient>,
     closed: CancellationToken,
     page: Option<Page>,
+    explicit_targets: SyncMutex<HashSet<String>>,
+    target_created: Notify,
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
         self.closed.cancel();
+        if self.page.is_some() {
+            // The event task owns the page socket until the root closes its target.
+            return;
+        }
         let client = self.client.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move { client.close().await });
@@ -274,14 +292,30 @@ pub struct BrowserDriver(Arc<Connection>);
 pub struct BrowserTargetWatcher {
     root: Weak<Connection>,
     closed: CancellationToken,
-    events: mpsc::UnboundedReceiver<CdpEvent>,
+    events: broadcast::Receiver<CdpEvent>,
 }
 
 impl BrowserTargetWatcher {
     pub async fn next(&mut self) -> Option<(BrowserDriver, CdpEvent)> {
-        tokio::select! {
-            _ = self.closed.cancelled() => None,
-            event = self.events.recv() => Some((BrowserDriver(self.root.upgrade()?), event?)),
+        loop {
+            let event = tokio::select! {
+                _ = self.closed.cancelled() => return None,
+                event = self.events.recv() => event,
+            };
+            match event {
+                Ok(event) if event.method == "Target.attachedToTarget" => {
+                    return Some((BrowserDriver(self.root.upgrade()?), event));
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    // A lost attachment event may leave a target paused or unmanaged.
+                    self.closed.cancel();
+                    if let Some(root) = self.root.upgrade() {
+                        root.client.close().await;
+                    }
+                    return None;
+                }
+            }
         }
     }
 }
@@ -308,19 +342,100 @@ impl BrowserDriver {
             )
             .await
         {
-            let _ = self.dispose_context(id).await;
+            if self
+                .command_with_timeout(
+                    "Target.disposeBrowserContext",
+                    json!({"browserContextId":id}),
+                    Duration::from_secs(2),
+                )
+                .await
+                .is_err()
+            {
+                self.disconnect();
+            }
             return Err(error);
         }
         Ok(id.to_owned())
     }
 
-    pub async fn dispose_context(&self, context: &str) -> SdkResult<()> {
-        self.command(
-            "Target.disposeBrowserContext",
-            json!({"browserContextId": context}),
-        )
-        .await?;
-        Ok(())
+    pub(crate) async fn close_target(&self, id: &str) -> SdkResult<()> {
+        let missing = |error: &PluginError| {
+            error
+                .diagnostic_message()
+                .contains("No target with given id")
+        };
+        let mut failure = None;
+        for _ in 0..2 {
+            if self.is_closed() {
+                self.0.client.close().await;
+                return Ok(());
+            }
+            let result = self
+                .command_with_timeout(
+                    "Target.closeTarget",
+                    serde_json::json!({"targetId":id}),
+                    Duration::from_secs(2),
+                )
+                .await;
+            match result {
+                Ok(value) if value["success"] == true => return Ok(()),
+                Err(error) if missing(&error) => return Ok(()),
+                Err(error) => failure = Some(error),
+                Ok(_) => {}
+            }
+            if self
+                .command_with_timeout(
+                    "Target.getTargetInfo",
+                    serde_json::json!({"targetId":id}),
+                    Duration::from_secs(1),
+                )
+                .await
+                .is_err_and(|error| missing(&error))
+            {
+                return Ok(());
+            }
+        }
+        if self.is_closed() {
+            self.0.client.close().await;
+            return Ok(());
+        }
+        Err(failure.unwrap_or_else(|| {
+            PluginError::internal("Chrome did not acknowledge closing the page")
+        }))
+    }
+
+    pub async fn dispose_context(&self, id: &str) -> SdkResult<()> {
+        for attempt in 0..3 {
+            if self.is_closed() {
+                self.0.client.close().await;
+                return Ok(());
+            }
+            match self
+                .command_with_timeout(
+                    "Target.disposeBrowserContext",
+                    json!({"browserContextId": id}),
+                    Duration::from_secs(2),
+                )
+                .await
+            {
+                Ok(_) => return Ok(()),
+                Err(error)
+                    if error
+                        .diagnostic_message()
+                        .contains("Failed to find context") =>
+                {
+                    return Ok(());
+                }
+                Err(error) if attempt == 2 => {
+                    // This root owns disposeOnDetach contexts.
+                    self.0.closed.cancel();
+                    self.0.client.close().await;
+                    return Err(error);
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(100 << attempt)).await,
+            }
+        }
+        unreachable!()
     }
 
     pub async fn create_blank_target(&self, context: &str) -> SdkResult<String> {
@@ -332,10 +447,16 @@ impl BrowserDriver {
                 }),
             )
             .await?;
-        target["targetId"]
+        let id = target["targetId"]
             .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| PluginError::internal("Chrome returned no page ID"))
+            .ok_or_else(|| PluginError::internal("Chrome returned no page ID"))?;
+        self.0
+            .explicit_targets
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(id.to_owned());
+        self.0.target_created.notify_waiters();
+        Ok(id.to_owned())
     }
 
     pub async fn connect_root(
@@ -345,7 +466,7 @@ impl BrowserDriver {
         let client = connect(endpoint).await?;
         let closed = CancellationToken::new();
         if let Some(sender) = download_events {
-            let mut events = client.subscribe_methods(DOWNLOAD_EVENTS);
+            let mut events = client.subscribe();
             let client = client.clone();
             let stop = closed.clone();
             tokio::spawn(async move {
@@ -357,8 +478,10 @@ impl BrowserDriver {
                             if !client.is_connected() { break; }
                         }
                         event = events.recv() => {
-                            let Some(event) = event else { break };
-                            if sender.try_send(event).is_err() { break; }
+                            let Ok(event) = event else { break };
+                            if matches!(event.method.as_str(), "Browser.downloadWillBegin" | "Browser.downloadProgress")
+                                && sender.try_send(event).is_err()
+                            { break; }
                         }
                     }
                 }
@@ -370,29 +493,38 @@ impl BrowserDriver {
             client,
             closed,
             page: None,
+            explicit_targets: SyncMutex::default(),
+            target_created: Notify::new(),
         })))
     }
 
     pub async fn connect_page(
+        &self,
         endpoint: &str,
         target: &str,
+        context: &str,
         observer: PageEvents,
     ) -> SdkResult<Self> {
-        Self::connect_page_with_popup(endpoint, target, observer, None).await
+        self.connect_page_with_popup(endpoint, target, context, observer, None)
+            .await
     }
 
-    pub async fn connect_page_with_popup(
+    pub(crate) async fn connect_page_with_popup(
+        &self,
         endpoint: &str,
         target: &str,
+        context: &str,
         observer: PageEvents,
         popup: Option<&PopupScope>,
     ) -> SdkResult<Self> {
         let client = connect(endpoint).await?;
-        let events = client.subscribe_methods(PAGE_EVENTS);
+        let events = client.subscribe();
         let mut connection = Connection {
             client: client.clone(),
             closed: CancellationToken::new(),
             page: None,
+            explicit_targets: SyncMutex::default(),
+            target_created: Notify::new(),
         };
         let attached = async {
             let attached = client
@@ -409,9 +541,15 @@ impl BrowserDriver {
                 // A new noopener tab has no initialized renderer while Chrome
                 // holds it at the debugger barrier. Fetch and Target run in
                 // the browser process and can protect its initial navigation.
-                install_page_policy(&client, session).await?;
+                install_page_policy(&client, session, false).await?;
             } else {
-                prepare_page(&client, session, observer.retains_diagnostics()).await?;
+                prepare_page(
+                    &client,
+                    session,
+                    observer.retains_diagnostics(),
+                    matches!(observer, PageEvents::Network(_)),
+                )
+                .await?;
             }
             Ok::<_, String>(session.to_owned())
         };
@@ -426,12 +564,15 @@ impl BrowserDriver {
         let event_state = state.clone();
         let event_session = session.clone();
         let closed = connection.closed.clone();
+        let root = self.clone();
+        let event_target = target.to_owned();
+        let context = context.to_owned();
         tokio::spawn(async move {
             if let Err(error) = run_page_events(
                 &client,
                 events,
                 &event_session,
-                observer,
+                &observer,
                 event_state,
                 &closed,
             )
@@ -440,6 +581,26 @@ impl BrowserDriver {
                 tracing::debug!(%error, "browser page CDP event handler stopped");
             }
             closed.cancel();
+            // Losing the event consumer means interception can no longer be
+            // serviced. Keep the page session attached until its target is gone.
+            if let Err(error) = root.close_target(&event_target).await {
+                tracing::warn!(diagnostic = %error.diagnostic_message(), "failed to close unintercepted browser target");
+                if let PageEvents::Activity {
+                    context_failure, ..
+                } = &observer
+                {
+                    context_failure.revoke.cancel();
+                }
+                if let Err(error) = root.dispose_context(&context).await {
+                    tracing::warn!(diagnostic = %error.diagnostic_message(), "failed to dispose unintercepted browser context");
+                }
+                if let PageEvents::Activity {
+                    context_failure, ..
+                } = observer
+                {
+                    (context_failure.on_disposed)();
+                }
+            }
             client.close().await;
         });
         connection.page = Some(Page {
@@ -453,10 +614,7 @@ impl BrowserDriver {
     }
 
     pub async fn watch_new_pages(&self) -> SdkResult<BrowserTargetWatcher> {
-        let events = self
-            .0
-            .client
-            .subscribe_methods(&["Target.attachedToTarget"]);
+        let events = self.0.client.subscribe();
         self.command(
             "Target.setAutoAttach",
             json!({
@@ -470,6 +628,28 @@ impl BrowserDriver {
             closed: self.0.closed.clone(),
             events,
         })
+    }
+
+    pub(crate) async fn claim_blank_target(&self, id: &str) -> bool {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let created = self.0.target_created.notified();
+                tokio::pin!(created);
+                created.as_mut().enable();
+                if self
+                    .0
+                    .explicit_targets
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .remove(id)
+                {
+                    break;
+                }
+                created.await;
+            }
+        })
+        .await
+        .is_ok()
     }
 
     pub async fn resume_new_page(&self, session: &str) -> SdkResult<()> {
@@ -495,10 +675,17 @@ impl BrowserDriver {
     }
 
     pub fn popup_scope(&self) -> Option<PopupScope> {
-        let scope = self.0.page.as_ref()?.events.active_scope()?;
+        let state = &self.0.page.as_ref()?.events;
+        // A target can be reported on a different CDP socket before windowOpen.
+        // Wait for that announcement and use its captured scope, never a later call.
+        let scope = state
+            .popup_announcements
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .pop_front()?;
         {
             let mut popups = scope.popups();
-            if popups.started >= 8 {
+            if popups.started >= 8 || !scope.is_active() {
                 return None;
             }
             popups.started += 1;
@@ -506,6 +693,17 @@ impl BrowserDriver {
         }
         scope.popup_changed.notify_one();
         Some(PopupScope(scope))
+    }
+
+    pub(crate) fn has_popup_announcement(&self) -> bool {
+        self.0.page.as_ref().is_some_and(|page| {
+            !page
+                .events
+                .popup_announcements
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .is_empty()
+        })
     }
 
     pub async fn settle_popups(&self) -> Vec<String> {
@@ -533,14 +731,37 @@ impl BrowserDriver {
                     .await
                     .is_err()
                 {
-                    // A windowOpen announcement can refer to a reused window
-                    // or a popup Chrome chose not to open.
                     break;
                 }
             }
         })
         .await;
         scope.popups().opened.clone()
+    }
+
+    pub(crate) fn is_private(&self) -> bool {
+        self.0
+            .page
+            .as_ref()
+            .is_some_and(|page| page.events.private.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn invalidate_refs(&self) -> SdkResult<()> {
+        self.page()?
+            .events
+            .document_revision
+            .fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    pub(crate) fn stop_retaining_diagnostics(&self) -> SdkResult<()> {
+        let page = self.page()?;
+        let mut diagnostics = page.events.diagnostics();
+        page.events
+            .retain_diagnostics
+            .store(false, Ordering::Release);
+        *diagnostics = Diagnostics::new(&page.target);
+        Ok(())
     }
 
     pub fn saw_document_request(&self) -> SdkResult<bool> {
@@ -608,7 +829,13 @@ impl BrowserDriver {
     }
 
     pub fn disconnect(&self) {
-        self.0.closed.cancel();
+        if !self.0.closed.is_cancelled() {
+            self.0.closed.cancel();
+            if self.0.page.is_none() {
+                let client = self.0.client.clone();
+                tokio::spawn(async move { client.close().await });
+            }
+        }
     }
 
     pub fn authorize(&self, policy: BrowserRequestPolicy) -> SdkResult<BrowserAuthorization> {
@@ -618,16 +845,39 @@ impl BrowserDriver {
                 "Browser action needs an active tool call",
             )
         })?;
-        self.authorize_requests(RequestAuthority::Agent { context, policy })
+        self.authorize_requests(
+            RequestAuthority::Agent { context, policy },
+            None,
+            CancellationToken::new(),
+        )
     }
 
     pub fn authorize_human(&self, policy: BrowserRequestPolicy) -> SdkResult<BrowserAuthorization> {
-        self.authorize_requests(RequestAuthority::Human(policy))
+        self.authorize_requests(
+            RequestAuthority::Human(policy),
+            None,
+            CancellationToken::new(),
+        )
+    }
+
+    pub(crate) fn authorize_operator(
+        &self,
+        policy: BrowserRequestPolicy,
+        expires: Instant,
+        revoked: &CancellationToken,
+    ) -> SdkResult<BrowserAuthorization> {
+        self.authorize_requests(
+            RequestAuthority::Human(policy),
+            Some(expires),
+            revoked.child_token(),
+        )
     }
 
     fn authorize_requests(
         &self,
         request_authority: RequestAuthority,
+        expires: Option<Instant>,
+        finished: CancellationToken,
     ) -> SdkResult<BrowserAuthorization> {
         let page = self.page()?;
         self.ensure_connected()?;
@@ -644,7 +894,8 @@ impl BrowserDriver {
         let scope = Arc::new(RequestScope {
             authority: request_authority,
             denied_document: SyncMutex::new(None),
-            finished: CancellationToken::new(),
+            finished,
+            expires,
             popups: SyncMutex::default(),
             popup_changed: Notify::new(),
         });
@@ -709,44 +960,6 @@ impl BrowserDriver {
             .unwrap_or(Value::Null))
     }
 
-    pub async fn evaluate_script(
-        &self,
-        expression: &str,
-        frame_id: Option<&str>,
-        timeout: Duration,
-    ) -> SdkResult<Value> {
-        let page = self.page()?;
-        let context = if frame_id.is_some() {
-            self.frame_context(frame_id).await?
-        } else {
-            page.events
-                .frame_contexts
-                .read()
-                .await
-                .get(&page.target)
-                .cloned()
-        };
-        let mut params = json!({
-            "expression": expression, "returnByValue": true, "awaitPromise": true,
-            "timeout": timeout.as_millis() as u64,
-            "allowUnsafeEvalBlockedByCSP": false,
-        });
-        if let Some(context) = &context {
-            params["uniqueContextId"] = json!(context.unique_id);
-        }
-        self.command_in_session(
-            Some(
-                context
-                    .as_ref()
-                    .map_or(page.session.as_str(), |frame| frame.session.as_str()),
-            ),
-            "Runtime.evaluate",
-            params,
-            timeout + Duration::from_millis(250),
-        )
-        .await
-    }
-
     pub fn document_revision(&self) -> SdkResult<u64> {
         Ok(self
             .page()?
@@ -789,66 +1002,35 @@ impl BrowserDriver {
         })
     }
 
-    pub async fn frames(&self) -> SdkResult<Value> {
-        let page = self.page()?;
-        let tree = self.command("Page.getFrameTree", json!({})).await?;
-        let root = tree
-            .pointer("/frameTree/frame/id")
-            .and_then(Value::as_str)
-            .unwrap_or(&page.target);
-        let mut frames = BTreeMap::new();
-        collect_frames(&tree["frameTree"], None, root, &mut frames);
-        let sessions = page.events.frame_sessions.read().await.clone();
-        let mut detached = 0;
-        for session in sessions.values().take(128) {
-            match self
-                .command_in_session(
-                    Some(session),
-                    "Page.getFrameTree",
-                    json!({}),
-                    COMMAND_TIMEOUT,
-                )
-                .await
-            {
-                Ok(tree) => collect_frames(&tree["frameTree"], None, root, &mut frames),
-                Err(error) if is_session_detached_error(error.diagnostic_message()) => {
-                    detached += 1
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        let contexts = page.events.frame_contexts.read().await;
-        let truncated = frames.len() > 128 || sessions.len() > 128;
-        let frames: Vec<_> = frames
-            .into_iter()
-            .take(128)
-            .map(|(id, mut frame)| {
-                frame["context_ready"] = json!(contexts.contains_key(&id));
-                frame
-            })
-            .collect();
-        Ok(
-            json!({"frames": frames, "main_frame_id": root, "truncated": truncated, "detached": detached}),
-        )
-    }
-
     pub async fn document_response(
         &self,
     ) -> SdkResult<Result<(String, ResponseBody), &'static str>> {
+        Ok(self
+            .document_response_shared()
+            .await?
+            .map(|(url, body)| (url, Arc::unwrap_or_clone(body))))
+    }
+
+    pub(crate) async fn document_response_shared(
+        &self,
+    ) -> SdkResult<Result<(String, Arc<ResponseBody>), &'static str>> {
         let page = self.page()?;
         let frame = self.main_frame().await?;
         let loader = frame["loaderId"].as_str().unwrap_or_default();
-        let source = page.events.diagnostics().document(loader);
-        let Some(source) = source else {
+        let Some(source) = page.events.diagnostics().document(loader) else {
             return Ok(Err("not_captured"));
         };
         if !source.is_html() && source.entry_state() == "finished" {
             return Ok(Err("non_html"));
         }
-        Ok(source
-            .read(&self.0.client)
-            .await
-            .map(|body| (source.url().to_owned(), body)))
+        let result = source.read(&self.0.client).await;
+        let mut diagnostics = page.events.diagnostics();
+        if !page.events.private.load(Ordering::Acquire)
+            && page.events.retain_diagnostics.load(Ordering::Acquire)
+        {
+            diagnostics.save_body(&source.key, result.clone());
+        }
+        Ok(result.map(|body| (source.url().to_owned(), body)))
     }
 
     pub async fn main_frame(&self) -> SdkResult<Value> {
@@ -950,7 +1132,7 @@ impl BrowserDriver {
         let content = captured["content"]
             .as_str()
             .ok_or_else(|| PluginError::internal("Chrome returned no DOM content"))?;
-        let text = utf8_prefix(content, byte_limit);
+        let text = agena_domain::text::truncate_utf8_prefix(content, byte_limit).text;
         Ok((
             url.to_owned(),
             ResponseBody {
@@ -1003,7 +1185,7 @@ impl BrowserDriver {
             return self.action(command, timeout).await;
         }
         let page = self.page()?;
-        let events = self.0.client.subscribe_methods(navigation::SETTLE_EVENTS);
+        let events = self.0.client.subscribe();
         let deadline = permission_wait::Deadline::new(timeout);
         let result = self.action(command, deadline.remaining()).await?;
         if result["dialogOpened"] != true && self.dialog()?.is_none() {
@@ -1034,11 +1216,11 @@ impl BrowserDriver {
         }
     }
 
-    async fn call(
+    async fn call<T>(
         &self,
         timeout: Duration,
-        future: impl Future<Output = Result<Value, String>>,
-    ) -> SdkResult<Value> {
+        future: impl Future<Output = Result<T, String>>,
+    ) -> SdkResult<T> {
         self.check_document_failure()?;
         self.ensure_connected()?;
         let result = tokio::select! {
@@ -1068,36 +1250,6 @@ impl BrowserDriver {
     }
 }
 
-fn collect_frames(
-    tree: &Value,
-    parent: Option<&str>,
-    main: &str,
-    frames: &mut BTreeMap<String, Value>,
-) {
-    let frame = &tree["frame"];
-    let Some(id) = frame["id"].as_str() else {
-        return;
-    };
-    let parent = parent.or_else(|| frame["parentId"].as_str());
-    let entry = frames.entry(id.to_owned()).or_insert_with(|| {
-        json!({
-            "frame_id": id, "main": id == main, "parent_frame_id": parent,
-            "url": utf8_prefix(frame["url"].as_str().unwrap_or_default(), 2048),
-            "name": utf8_prefix(frame["name"].as_str().unwrap_or_default(), 256),
-        })
-    });
-    if entry["parent_frame_id"].is_null() && parent.is_some() {
-        entry["parent_frame_id"] = json!(parent);
-    }
-    for child in tree["childFrames"].as_array().into_iter().flatten() {
-        collect_frames(child, Some(id), main, frames);
-    }
-}
-
-fn utf8_prefix(text: &str, max_bytes: usize) -> &str {
-    agena_domain::text::truncate_utf8_prefix(text, max_bytes).text
-}
-
 async fn connect(endpoint: &str) -> SdkResult<Arc<CdpClient>> {
     command_result(permission_wait::timeout(CONNECT_TIMEOUT, connect_cdp(endpoint)).await)
         .map(Arc::new)
@@ -1122,417 +1274,24 @@ fn command_result<T, E>(result: Result<Result<T, String>, E>) -> SdkResult<T> {
         })
 }
 
-async fn prepare_page(client: &CdpClient, session: &str, diagnostics: bool) -> Result<(), String> {
-    install_page_policy(client, session).await?;
-    enable_page_domains(client, session, diagnostics).await
-}
-
-async fn enable_page_domains(
-    client: &CdpClient,
-    session: &str,
-    diagnostics: bool,
-) -> Result<(), String> {
-    let (total_bytes, resource_bytes) = if diagnostics {
-        (8 * MAX_BODY_BYTES, 2 * MAX_BODY_BYTES)
-    } else {
-        (65_536, 16_384)
-    };
-    for (method, params) in [
-        (
-            "Network.enable",
-            json!({
-                "maxTotalBufferSize": total_bytes, "maxResourceBufferSize": resource_bytes,
-            }),
-        ),
-        ("Page.enable", json!({})),
-        ("Runtime.enable", json!({})),
-        ("Network.setBypassServiceWorker", json!({"bypass": true})),
-        ("Network.setCacheDisabled", json!({"cacheDisabled": true})),
-    ] {
-        client
-            .send_command(method, Some(params), Some(session))
-            .await?;
-    }
-    if diagnostics {
-        client
-            .send_command("Log.enable", None, Some(session))
-            .await?;
-    }
-    Ok(())
-}
-
-async fn install_page_policy(client: &CdpClient, session: &str) -> Result<(), String> {
-    for (method, params) in [
-        (
-            "Fetch.enable",
-            json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}),
-        ),
-        (
-            "Target.setAutoAttach",
-            json!({
-                "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
-                "filter": [{"type": "iframe"}, {"exclude": true}],
-            }),
-        ),
-    ] {
-        client
-            .send_command(method, Some(params), Some(session))
-            .await?;
-    }
-    Ok(())
-}
-
-async fn run_page_events(
-    client: &Arc<CdpClient>,
-    mut events: mpsc::UnboundedReceiver<CdpEvent>,
-    session: &str,
-    observer: PageEvents,
-    state: Arc<PageEventsState>,
-    closed: &CancellationToken,
-) -> Result<(), String> {
-    let mut requests = JoinSet::new();
-    let mut body_reads = JoinSet::new();
-    let slots = Arc::new(Semaphore::new(16));
-    let mut heartbeat = tokio::time::interval(Duration::from_secs(1));
-    loop {
-        tokio::select! {
-            _ = closed.cancelled() => return Ok(()),
-            _ = heartbeat.tick() => {
-                if !client.is_connected() { return Ok(()); }
-            }
-            result = requests.join_next(), if !requests.is_empty() => {
-                if let Some(result) = result { result.map_err(|error| error.to_string())??; }
-            }
-            result = body_reads.join_next(), if !body_reads.is_empty() => {
-                if let Some(Ok((key, body))) = result {
-                    let mut diagnostics = state.diagnostics();
-                    if !state.private.load(Ordering::Acquire) {
-                        diagnostics.save_body(&key, body);
-                    }
-                }
-            }
-            event = events.recv() => {
-                let Some(event) = event else { return Ok(()); };
-                let main = event.session_id.as_deref() == Some(session);
-                if let PageEvents::Activity { capture_console, .. } = &observer
-                    && let Some(key) = {
-                        let mut diagnostics = state.diagnostics();
-                        if state.private.load(Ordering::Acquire) {
-                            None
-                        } else {
-                            diagnostics.record(&event, main, *capture_console)
-                        }
-                    }
-                    && body_reads.len() < 4
-                {
-                    let client = client.clone();
-                    body_reads.spawn(async move {
-                        let body = diagnostics::read_body(&client, &key).await;
-                        (key, body)
-                    });
-                }
-                match event.method.as_str() {
-                    "Fetch.requestPaused" => {
-                        let main_document = main
-                            && event.params["resourceType"] == "Document"
-                            && event.params["frameId"].as_str() == Some(state.main_frame.as_str());
-                        if main_document {
-                            state.saw_document.store(true, Ordering::Release);
-                        }
-                        let scope = state.active_scope();
-                        if requests.len() >= MAX_PENDING_REQUESTS {
-                            deny_document(scope.as_deref(), main_document, PluginError::internal("Too many pending browser requests"));
-                            decide_request(client, &event, false).await?;
-                            continue;
-                        }
-                        let client = client.clone();
-                        let slots = slots.clone();
-                        requests.spawn(async move {
-                            let _slot = slots.acquire_owned().await.map_err(|error| error.to_string())?;
-                            authorize_request(&client, &event, scope, main_document).await
-                        });
-                    }
-                    "Target.attachedToTarget" if event.params["targetInfo"]["type"] == "iframe" => {
-                        let Some(sid) = event.params["sessionId"].as_str() else { continue; };
-                        let Some(frame) = event.params["targetInfo"]["targetId"].as_str() else { continue; };
-                        if let Err(error) = prepare_page(client, sid, observer.retains_diagnostics()).await {
-                            if is_session_detached_error(&error) { continue; }
-                            return Err(error);
-                        }
-                        state.frame_sessions.write().await.insert(frame.to_owned(), sid.to_owned());
-                        client.send_command_no_wait("Runtime.runIfWaitingForDebugger", None, Some(sid)).await?;
-                    }
-                    "Target.detachedFromTarget" => {
-                        let detached = event.params["sessionId"].as_str();
-                        if detached == Some(session) { return Ok(()); }
-                        state.frame_sessions.write().await.retain(|_, sid| Some(sid.as_str()) != detached);
-                        state.frame_contexts.write().await.retain(|_, frame| Some(frame.session.as_str()) != detached);
-                    }
-                    "Runtime.executionContextCreated" => {
-                        let context = &event.params["context"];
-                        if context.pointer("/auxData/isDefault") == Some(&Value::Bool(true))
-                            && let (Some(frame), Some(session), Some(unique), Some(id)) = (
-                                context.pointer("/auxData/frameId").and_then(Value::as_str),
-                                event.session_id.as_deref(), context["uniqueId"].as_str(), context["id"].as_i64(),
-                            )
-                        {
-                            state.frame_contexts.write().await.insert(frame.to_owned(), FrameContext {
-                                session: session.to_owned(), unique_id: unique.to_owned(), id,
-                            });
-                        }
-                    }
-                    "Runtime.executionContextDestroyed" => {
-                        let id = event.params["executionContextId"].as_i64();
-                        let unique = event.params["executionContextUniqueId"].as_str();
-                        state.frame_contexts.write().await.retain(|_, frame| {
-                            Some(frame.session.as_str()) != event.session_id.as_deref()
-                                || unique.map_or(Some(frame.id) != id, |unique| frame.unique_id != unique)
-                        });
-                    }
-                    "Runtime.executionContextsCleared" => {
-                        state.frame_contexts.write().await.retain(|_, frame| {
-                            Some(frame.session.as_str()) != event.session_id.as_deref()
-                        });
-                    }
-                    "Page.windowOpen" => {
-                        if matches!(observer, PageEvents::Activity { allow_popups: true, .. })
-                            && event.params["userGesture"] == true
-                            && let Some(scope) = state.active_scope()
-                        {
-                            scope.popups().announced += 1;
-                            scope.popup_changed.notify_one();
-                        }
-                    }
-                    "Page.javascriptDialogOpening" if main => {
-                        let dialog = agena_plugin_sdk::browser::BrowserDialog {
-                            kind: event.params["type"].as_str().unwrap_or_default().to_owned(),
-                            message: utf8_prefix(event.params["message"].as_str().unwrap_or_default(), 1024).to_owned(),
-                        };
-                        *state.dialog.lock().unwrap_or_else(|error| error.into_inner()) = Some(dialog);
-                    }
-                    "Page.javascriptDialogClosed" if main => {
-                        state.dialog.lock().unwrap_or_else(|error| error.into_inner()).take();
-                    }
-                    _ => {
-                        if main && ((event.method == "Page.frameNavigated" && event.params.pointer("/frame/parentId").is_none())
-                            || event.method == "Page.navigatedWithinDocument"
-                        ) {
-                            state.document_revision.fetch_add(1, Ordering::Release);
-                        }
-                        if main && !state.private.load(Ordering::Acquire) {
-                            observer.forward(event)?;
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-async fn authorize_request(
-    client: &CdpClient,
-    event: &CdpEvent,
-    scope: Option<Arc<RequestScope>>,
-    main_document: bool,
-) -> Result<(), String> {
-    let Some(scope) = scope else {
-        return decide_request(client, event, false).await;
-    };
-    let url = event
-        .params
-        .pointer("/request/url")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let document = event.params["resourceType"] == "Document";
-    let check = async {
-        match &scope.authority {
-            RequestAuthority::Agent { context, policy } => {
-                host_api::run_in_isolated_host_callback_context(
-                    context.clone(),
-                    permission_wait::timeout(COMMAND_TIMEOUT, policy(url, document)),
-                )
-                .await
-            }
-            RequestAuthority::Human(policy) => {
-                permission_wait::timeout(COMMAND_TIMEOUT, policy(url, document)).await
-            }
-        }
-    };
-    let result = tokio::select! {
-        biased;
-        _ = scope.finished.cancelled() => return decide_request(client, event, false).await,
-        result = check => result.unwrap_or_else(|_| Err(PluginError::from_kind(PluginErrorKind::Timeout, "Browser request authorization timed out"))),
-    };
-    let allowed = result.is_ok() && !scope.finished.is_cancelled();
-    if let Err(error) = result {
-        deny_document(Some(&scope), main_document, error);
-    }
-    decide_request(client, event, allowed).await
-}
-
-fn deny_document(scope: Option<&RequestScope>, main_document: bool, error: PluginError) {
-    if let Some(scope) = scope.filter(|_| main_document) {
-        scope
-            .denied_document
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get_or_insert(error);
-    }
-}
-
-async fn decide_request(client: &CdpClient, event: &CdpEvent, allowed: bool) -> Result<(), String> {
-    let id = event.params["requestId"]
-        .as_str()
-        .ok_or("Browser request has no identity")?;
-    let (method, params) = if allowed {
-        ("Fetch.continueRequest", json!({"requestId": id}))
-    } else {
-        (
-            "Fetch.failRequest",
-            json!({"requestId": id, "errorReason": "BlockedByClient"}),
-        )
-    };
-    match client
-        .send_command(method, Some(params), event.session_id.as_deref())
-        .await
-    {
-        Ok(_) => Ok(()),
-        // Chrome can cancel a request or detach its frame during a host approval.
-        Err(error)
-            if is_session_detached_error(&error) || error.contains("Invalid InterceptionId") =>
-        {
-            Ok(())
-        }
-        Err(error) => Err(error),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::{accept_async, tungstenite::Message};
-
-    async fn next_decision(decisions: &mut mpsc::Receiver<String>) -> Option<String> {
-        tokio::time::timeout(Duration::from_secs(5), decisions.recv())
-            .await
-            .unwrap()
-    }
 
     #[tokio::test]
-    async fn browser_requests_use_only_the_active_tool_authority() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!(
-            "ws://{}/devtools/browser/test",
-            listener.local_addr().unwrap()
-        );
-        let (emit, mut pending_events) = mpsc::channel::<Value>(1);
-        let (observe, mut decisions) = mpsc::channel(1);
-        let server = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = accept_async(socket).await.unwrap();
-            loop {
-                tokio::select! {
-                    event = pending_events.recv() => {
-                        let Some(event) = event else { break };
-                        socket.send(Message::Text(event.to_string().into())).await.unwrap();
-                    }
-                    incoming = socket.next() => {
-                        let Some(Ok(Message::Text(message))) = incoming else { break };
-                        let command: Value = serde_json::from_str(&message).unwrap();
-                        let method = command["method"].as_str().unwrap();
-                        let result = if method == "Target.attachToTarget" {
-                            let attached = json!({
-                                "method": "Target.attachedToTarget",
-                                "params": {"sessionId": "page", "targetInfo": {"type": "page", "targetId": "target"}},
-                            });
-                            socket.send(Message::Text(attached.to_string().into())).await.unwrap();
-                            json!({"sessionId": "page"})
-                        } else {
-                            json!({})
-                        };
-                        let reply = json!({"id": command["id"], "result": result});
-                        socket.send(Message::Text(reply.to_string().into())).await.unwrap();
-                        if matches!(method, "Fetch.continueRequest" | "Fetch.failRequest") {
-                            observe.send(method.to_owned()).await.unwrap();
-                        }
-                    }
-                }
-            }
-        });
-        let calls = Arc::new(SyncMutex::new(Vec::new()));
-        let policy: BrowserRequestPolicy = Arc::new({
-            let calls = calls.clone();
-            move |url, _| {
-                let calls = calls.clone();
-                Box::pin(async move {
-                    let current = host_api::current_host_callback_context().unwrap();
-                    calls.lock().unwrap().push(current.call_id.unwrap());
-                    if url.ends_with("/deny") {
-                        return Err(PluginError::from_kind(
-                            PluginErrorKind::UserDeclined,
-                            "test decline",
-                        ));
-                    }
-                    Ok(())
-                })
-            }
-        });
-        let (events, _receiver) = mpsc::channel(1);
-        let page = BrowserDriver::connect_page(
-            &endpoint,
-            "target",
-            PageEvents::Activity {
-                sender: events,
-                capture_console: false,
-                allow_popups: false,
-            },
-        )
-        .await
-        .unwrap();
-        let pause = |suffix: &str, frame: &str| {
-            json!({
-                "method": "Fetch.requestPaused", "sessionId": "page",
-                "params": {"requestId": suffix, "frameId": frame, "resourceType": "Document", "request": {"url": format!("https://example.test/{suffix}")}},
-            })
+    async fn operator_request_authority_expires_while_its_scope_is_retained() {
+        let scope = RequestScope {
+            authority: RequestAuthority::Human(Arc::new(|_, _| Box::pin(async { Ok(()) }))),
+            denied_document: SyncMutex::new(None),
+            finished: CancellationToken::new(),
+            expires: Some(Instant::now()),
+            popups: SyncMutex::default(),
+            popup_changed: Notify::new(),
         };
-        emit.send(pause("between-calls", "target")).await.unwrap();
-        assert_eq!(
-            next_decision(&mut decisions).await.as_deref(),
-            Some("Fetch.failRequest")
-        );
-        assert!(calls.lock().unwrap().is_empty());
-        for (id, suffix, frame, expected) in [
-            (41, "deny", "target", "Fetch.failRequest"),
-            (42, "deny", "child", "Fetch.failRequest"),
-            (43, "allow", "target", "Fetch.continueRequest"),
-        ] {
-            host_api::run_in_isolated_host_callback_context(
-                host_api::HostCallbackContext {
-                    session_id: Some(31),
-                    call_id: Some(id),
-                    ..Default::default()
-                },
-                async {
-                    let _authorization = page.authorize(policy.clone()).unwrap();
-                    emit.send(pause(suffix, frame)).await.unwrap();
-                    assert_eq!(
-                        next_decision(&mut decisions).await.as_deref(),
-                        Some(expected)
-                    );
-                    let reply = page.command("Page.getNavigationHistory", json!({})).await;
-                    if suffix == "deny" && frame == "target" {
-                        assert_eq!(reply.unwrap_err().kind, PluginErrorKind::UserDeclined);
-                    } else {
-                        reply.unwrap();
-                    }
-                },
-            )
-            .await;
-        }
-        assert_eq!(*calls.lock().unwrap(), [41, 42, 43]);
-        drop(page);
-        server.abort();
+        assert!(!scope.finished.is_cancelled());
+        assert!(!scope.is_active());
+        tokio::time::timeout(Duration::from_millis(100), scope.expired())
+            .await
+            .unwrap();
     }
 }

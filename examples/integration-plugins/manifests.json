@@ -1,86 +1,103 @@
 {
+  "protocol_version": 3,
   "github_issues": {
+    "schema_version": 1,
+    "namespace": "example",
+    "name": "github_issues",
+    "version": "1.0.0",
+    "summary": "Read-only GitHub issue event source; no I/O without an enabled grant.",
+    "transports": [],
     "hooks": [
       "init",
       "shutdown"
     ],
-    "name": "github_issues",
-    "namespace": "example",
-    "schema_version": 1,
     "services": {
       "exports": [
         {
-          "api_version": 1,
           "id": "agena.integration",
+          "api_version": 1,
           "methods": [
             {
               "id": "describe",
               "input": {
+                "version": 1,
                 "root": {
-                  "constraints": {},
-                  "fields": [],
                   "id": "root",
-                  "kind": "object",
                   "path": "",
+                  "title": "Adapter Describe Request",
                   "required": true,
-                  "secret": false,
+                  "constraints": {},
                   "sensitive": false,
-                  "title": "Adapter Describe Request"
-                },
-                "version": 1
+                  "secret": false,
+                  "kind": "object",
+                  "fields": []
+                }
               },
               "output": {
+                "version": 1,
                 "root": {
+                  "id": "root",
+                  "path": "",
+                  "title": "Adapter Description",
+                  "required": true,
                   "constraints": {},
+                  "sensitive": false,
+                  "secret": false,
+                  "kind": "object",
                   "fields": [
                     {
+                      "id": "channel_context_version",
+                      "path": "/channel_context_version",
+                      "title": "Channel Context Version",
+                      "required": false,
                       "constraints": {
                         "minimum": 0.0
                       },
-                      "id": "channel_context_version",
-                      "kind": "integer",
-                      "path": "/channel_context_version",
-                      "required": false,
-                      "secret": false,
                       "sensitive": false,
-                      "title": "Channel Context Version"
+                      "secret": false,
+                      "kind": "integer"
                     },
                     {
-                      "constraints": {},
                       "id": "config_schema",
+                      "path": "/config_schema",
+                      "title": "Config Schema",
+                      "required": true,
+                      "constraints": {},
+                      "sensitive": false,
+                      "secret": false,
                       "kind": "json",
                       "max_bytes": 32768,
-                      "max_depth": 12,
-                      "path": "/config_schema",
-                      "required": true,
-                      "secret": false,
-                      "sensitive": false,
-                      "title": "Config Schema"
+                      "max_depth": 12
                     },
                     {
-                      "constraints": {},
                       "id": "description",
-                      "kind": "text",
                       "path": "/description",
+                      "title": "Description",
                       "required": true,
-                      "secret": false,
+                      "constraints": {},
                       "sensitive": false,
-                      "title": "Description"
+                      "secret": false,
+                      "kind": "text"
                     },
                     {
-                      "constraints": {},
-                      "description": "False means a lost send acknowledgement is not automatically retried.",
                       "id": "idempotent_send",
-                      "kind": "boolean",
                       "path": "/idempotent_send",
+                      "title": "Idempotent Send",
+                      "description": "False means a lost send acknowledgement is not automatically retried.",
                       "required": true,
-                      "secret": false,
+                      "constraints": {},
                       "sensitive": false,
-                      "title": "Idempotent Send"
+                      "secret": false,
+                      "kind": "boolean"
                     },
                     {
-                      "constraints": {},
                       "id": "kind",
+                      "path": "/kind",
+                      "title": "Kind",
+                      "required": true,
+                      "constraints": {},
+                      "sensitive": false,
+                      "secret": false,
                       "kind": "choice",
                       "options": [
                         {
@@ -93,104 +110,110 @@
                           "title": "Event Source",
                           "value": "event_source"
                         }
-                      ],
-                      "path": "/kind",
-                      "required": true,
-                      "secret": false,
-                      "sensitive": false,
-                      "title": "Kind"
+                      ]
                     },
                     {
+                      "id": "minimum_poll_seconds",
+                      "path": "/minimum_poll_seconds",
+                      "title": "Minimum Poll Seconds",
+                      "required": true,
                       "constraints": {
                         "minimum": 0.0
                       },
-                      "id": "minimum_poll_seconds",
-                      "kind": "integer",
-                      "path": "/minimum_poll_seconds",
-                      "required": true,
-                      "secret": false,
                       "sensitive": false,
-                      "title": "Minimum Poll Seconds"
+                      "secret": false,
+                      "kind": "integer"
                     },
                     {
-                      "constraints": {},
                       "id": "title",
-                      "kind": "text",
                       "path": "/title",
+                      "title": "Title",
                       "required": true,
-                      "secret": false,
+                      "constraints": {},
                       "sensitive": false,
-                      "title": "Title"
+                      "secret": false,
+                      "kind": "text"
                     }
-                  ],
-                  "id": "root",
-                  "kind": "object",
-                  "path": "",
-                  "required": true,
-                  "secret": false,
-                  "sensitive": false,
-                  "title": "Adapter Description"
-                },
-                "version": 1
+                  ]
+                }
               }
             },
             {
               "id": "poll",
               "input": {
+                "version": 1,
                 "root": {
+                  "id": "root",
+                  "path": "",
+                  "title": "Adapter Poll Request",
+                  "required": true,
                   "constraints": {},
+                  "sensitive": false,
+                  "secret": false,
+                  "kind": "object",
                   "fields": [
                     {
-                      "constraints": {},
                       "id": "binding_id",
-                      "kind": "text",
                       "path": "/binding_id",
+                      "title": "Binding ID",
                       "required": true,
-                      "secret": false,
+                      "constraints": {},
                       "sensitive": false,
-                      "title": "Binding ID"
+                      "secret": false,
+                      "kind": "text"
                     },
                     {
-                      "constraints": {},
+                      "id": "channel_identity",
+                      "path": "/channel_identity",
+                      "title": "Channel Identity",
                       "description": "The chat transport identity: tenant plus account. No room shape here.",
+                      "required": false,
+                      "constraints": {},
+                      "sensitive": false,
+                      "secret": false,
+                      "kind": "object",
                       "fields": [
                         {
-                          "constraints": {},
                           "id": "account",
-                          "kind": "text",
                           "path": "/channel_identity/account",
+                          "title": "Account",
                           "required": true,
-                          "secret": false,
+                          "constraints": {},
                           "sensitive": false,
-                          "title": "Account"
+                          "secret": false,
+                          "kind": "text"
                         },
                         {
-                          "constraints": {},
                           "id": "tenant",
-                          "kind": "text",
                           "path": "/channel_identity/tenant",
+                          "title": "Tenant",
                           "required": true,
-                          "secret": false,
+                          "constraints": {},
                           "sensitive": false,
-                          "title": "Tenant"
+                          "secret": false,
+                          "kind": "text"
                         }
-                      ],
-                      "id": "channel_identity",
-                      "kind": "object",
-                      "path": "/channel_identity",
-                      "required": false,
-                      "secret": false,
-                      "sensitive": false,
-                      "title": "Channel Identity"
+                      ]
                     },
                     {
-                      "constraints": {},
-                      "description": "Room shapes the binding authorizes. Empty means every shape; an adapter\nmay use it to narrow what it reports, but the host rechecks each event.",
                       "id": "channel_kinds",
+                      "path": "/channel_kinds",
+                      "title": "Channel Kinds",
+                      "description": "Room shapes the binding authorizes. Empty means every shape; an adapter\nmay use it to narrow what it reports, but the host rechecks each event.",
+                      "required": false,
+                      "constraints": {},
+                      "sensitive": false,
+                      "secret": false,
+                      "kind": "list",
                       "item": {
-                        "constraints": {},
-                        "description": "The shape of the conversation a message was sent in.\n\nThis is a property of the message, not of the binding: one platform account\nserves direct chats, groups and channels at the same time.\nThe shape of the conversation a message was sent in.\n\nThis is a property of the message, not of the binding: one platform account\nserves direct chats, multi-party rooms and broadcast channels at the same\ntime. Four mutually exclusive values cover every adapter surveyed:\n\n- `Direct` — a one-to-one conversation (Telegram private, WeCom single,\n  Weixin p2p, QQ c2c, DingTalk type 1, WhatsApp/Signal/iMessage/mail DM).\n- `Group` — a named, multi-party, interactive room. Group DMs (Slack MPIM,\n  Discord group DM, QQ temporary C2C from a group) and interactive channels\n  (Slack channel, Discord guild text, Feishu group) belong here because the\n  assistant behaves identically: shared transcript, mention-gated trigger,\n  several readers.\n- `Broadcast` — a one-to-many surface where posting is restricted to\n  owners/admins (Telegram channel, WhatsApp newsletter, Discord\n  announcement). The assistant may be unable to reply at all.\n\nVisibility (public vs private) is deliberately *not* a kind: only Slack and\nDiscord private threads expose it, and no policy branches on it. Threads are\na separate axis carried by the message's `thread` field, never folded into\nthis enum.",
                         "id": "channel_kinds_item",
+                        "path": "/channel_kinds/*",
+                        "title": "Channel Kinds Item",
+                        "description": "The shape of the conversation a message was sent in.\n\nThis is a property of the message, not of the binding: one platform account\nserves direct chats, groups and channels at the same time.\nThe shape of the conversation a message was sent in.\n\nThis is a property of the message, not of the binding: one platform account\nserves direct chats, multi-party rooms and broadcast channels at the same\ntime. Four mutually exclusive values cover every adapter surveyed:\n\n- `Direct` — a one-to-one conversation (Telegram private, WeCom single,\n  Weixin p2p, QQ c2c, DingTalk type 1, WhatsApp/Signal/iMessage/mail DM).\n- `Group` — a named, multi-party, interactive room. Group DMs (Slack MPIM,\n  Discord group DM, QQ temporary C2C from a group) and interactive channels\n  (Slack channel, Discord guild text, Feishu group) belong here because the\n  assistant behaves identically: shared transcript, mention-gated trigger,\n  several readers.\n- `Broadcast` — a one-to-many surface where posting is restricted to\n  owners/admins (Telegram channel, WhatsApp newsletter, Discord\n  announcement). The assistant may be unable to reply at all.\n\nVisibility (public vs private) is deliberately *not* a kind: only Slack and\nDiscord private threads expose it, and no policy branches on it. Threads are\na separate axis carried by the message's `thread` field, never folded into\nthis enum.",
+                        "required": true,
+                        "constraints": {},
+                        "sensitive": false,
+                        "secret": false,
                         "kind": "choice",
                         "options": [
                           {
@@ -208,212 +231,226 @@
                             "title": "Broadcast",
                             "value": "broadcast"
                           }
-                        ],
-                        "path": "/channel_kinds/*",
-                        "required": true,
-                        "secret": false,
-                        "sensitive": false,
-                        "title": "Channel Kinds Item"
-                      },
-                      "kind": "list",
-                      "path": "/channel_kinds",
-                      "required": false,
-                      "secret": false,
-                      "sensitive": false,
-                      "title": "Channel Kinds"
+                        ]
+                      }
                     },
                     {
-                      "constraints": {},
                       "id": "config",
-                      "kind": "json",
-                      "max_bytes": 32768,
-                      "max_depth": 12,
                       "path": "/config",
+                      "title": "Config",
                       "required": true,
-                      "secret": false,
-                      "sensitive": false,
-                      "title": "Config"
-                    },
-                    {
                       "constraints": {},
-                      "id": "cursor",
+                      "sensitive": false,
+                      "secret": false,
                       "kind": "json",
                       "max_bytes": 32768,
-                      "max_depth": 12,
-                      "path": "/cursor",
-                      "required": true,
-                      "secret": false,
-                      "sensitive": false,
-                      "title": "Cursor"
+                      "max_depth": 12
                     },
                     {
+                      "id": "cursor",
+                      "path": "/cursor",
+                      "title": "Cursor",
+                      "required": true,
+                      "constraints": {},
+                      "sensitive": false,
+                      "secret": false,
+                      "kind": "json",
+                      "max_bytes": 32768,
+                      "max_depth": 12
+                    },
+                    {
+                      "id": "limit",
+                      "path": "/limit",
+                      "title": "Limit",
+                      "required": true,
                       "constraints": {
                         "minimum": 0.0
                       },
-                      "id": "limit",
-                      "kind": "integer",
-                      "path": "/limit",
-                      "required": true,
-                      "secret": false,
                       "sensitive": false,
-                      "title": "Limit"
+                      "secret": false,
+                      "kind": "integer"
                     },
                     {
-                      "constraints": {},
                       "id": "not_before_ms",
-                      "kind": "integer",
                       "path": "/not_before_ms",
+                      "title": "Not Before Ms",
                       "required": true,
-                      "secret": false,
+                      "constraints": {},
                       "sensitive": false,
-                      "title": "Not Before Ms"
+                      "secret": false,
+                      "kind": "integer"
                     },
                     {
-                      "constraints": {},
                       "id": "now_ms",
-                      "kind": "integer",
                       "path": "/now_ms",
+                      "title": "Now Ms",
                       "required": true,
-                      "secret": false,
+                      "constraints": {},
                       "sensitive": false,
-                      "title": "Now Ms"
+                      "secret": false,
+                      "kind": "integer"
                     }
-                  ],
-                  "id": "root",
-                  "kind": "object",
-                  "path": "",
-                  "required": true,
-                  "secret": false,
-                  "sensitive": false,
-                  "title": "Adapter Poll Request"
-                },
-                "version": 1
+                  ]
+                }
               },
               "output": {
+                "version": 1,
                 "root": {
+                  "id": "root",
+                  "path": "",
+                  "title": "Adapter Batch",
+                  "required": true,
                   "constraints": {},
+                  "sensitive": false,
+                  "secret": false,
+                  "kind": "object",
                   "fields": [
                     {
-                      "constraints": {},
                       "id": "cursor",
+                      "path": "/cursor",
+                      "title": "Cursor",
+                      "required": true,
+                      "constraints": {},
+                      "sensitive": false,
+                      "secret": false,
                       "kind": "json",
                       "max_bytes": 32768,
-                      "max_depth": 12,
-                      "path": "/cursor",
-                      "required": true,
-                      "secret": false,
-                      "sensitive": false,
-                      "title": "Cursor"
+                      "max_depth": 12
                     },
                     {
-                      "constraints": {},
                       "id": "events",
+                      "path": "/events",
+                      "title": "Events",
+                      "required": true,
+                      "constraints": {},
+                      "sensitive": false,
+                      "secret": false,
+                      "kind": "list",
                       "item": {
+                        "id": "events_item",
+                        "path": "/events/*",
+                        "title": "Events Item",
+                        "required": true,
                         "constraints": {},
+                        "sensitive": false,
+                        "secret": false,
+                        "kind": "object",
                         "fields": [
                           {
-                            "constraints": {},
                             "id": "actor",
-                            "kind": "text",
                             "path": "/events/*/actor",
+                            "title": "Actor",
                             "required": true,
-                            "secret": false,
+                            "constraints": {},
                             "sensitive": false,
-                            "title": "Actor"
+                            "secret": false,
+                            "kind": "text"
                           },
                           {
-                            "constraints": {},
-                            "description": "Platform-supplied name for presentation. Authority always follows the\nstable actor id and host policy, never this changeable display label.",
                             "id": "actor_display_name",
-                            "kind": "text",
                             "path": "/events/*/actor_display_name",
+                            "title": "Actor Display Name",
+                            "description": "Platform-supplied name for presentation. Authority always follows the\nstable actor id and host policy, never this changeable display label.",
                             "required": false,
-                            "secret": false,
+                            "constraints": {},
                             "sensitive": false,
-                            "title": "Actor Display Name"
+                            "secret": false,
+                            "kind": "text"
                           },
                           {
-                            "constraints": {},
-                            "default": false,
                             "id": "bot",
-                            "kind": "boolean",
                             "path": "/events/*/bot",
+                            "title": "Bot",
                             "required": false,
-                            "secret": false,
+                            "default": false,
+                            "constraints": {},
                             "sensitive": false,
-                            "title": "Bot"
+                            "secret": false,
+                            "kind": "boolean"
                           },
                           {
+                            "id": "channel",
+                            "path": "/events/*/channel",
+                            "title": "Channel",
+                            "required": false,
                             "constraints": {},
+                            "sensitive": false,
+                            "secret": false,
+                            "kind": "object",
                             "fields": [
                               {
-                                "constraints": {},
-                                "description": "The installed adapter verifies these facts with its platform. A user\ncannot obtain membership just by putting an ID/role in message text.",
                                 "id": "actor_verified",
-                                "kind": "boolean",
                                 "path": "/events/*/channel/actor_verified",
+                                "title": "Actor Verified",
+                                "description": "The installed adapter verifies these facts with its platform. A user\ncannot obtain membership just by putting an ID/role in message text.",
                                 "required": true,
-                                "secret": false,
+                                "constraints": {},
                                 "sensitive": false,
-                                "title": "Actor Verified"
+                                "secret": false,
+                                "kind": "boolean"
                               },
                               {
-                                "constraints": {},
                                 "id": "addressed_to_bot",
-                                "kind": "boolean",
                                 "path": "/events/*/channel/addressed_to_bot",
+                                "title": "Addressed To Bot",
                                 "required": true,
-                                "secret": false,
+                                "constraints": {},
                                 "sensitive": false,
-                                "title": "Addressed To Bot"
+                                "secret": false,
+                                "kind": "boolean"
                               },
                               {
-                                "constraints": {},
+                                "id": "identity",
+                                "path": "/events/*/channel/identity",
+                                "title": "Identity",
                                 "description": "The chat transport identity: tenant plus account. No room shape here.",
+                                "required": true,
+                                "constraints": {},
+                                "sensitive": false,
+                                "secret": false,
+                                "kind": "object",
                                 "fields": [
                                   {
-                                    "constraints": {},
                                     "id": "account",
-                                    "kind": "text",
                                     "path": "/events/*/channel/identity/account",
+                                    "title": "Account",
                                     "required": true,
-                                    "secret": false,
+                                    "constraints": {},
                                     "sensitive": false,
-                                    "title": "Account"
+                                    "secret": false,
+                                    "kind": "text"
                                   },
                                   {
-                                    "constraints": {},
                                     "id": "tenant",
-                                    "kind": "text",
                                     "path": "/events/*/channel/identity/tenant",
+                                    "title": "Tenant",
                                     "required": true,
-                                    "secret": false,
+                                    "constraints": {},
                                     "sensitive": false,
-                                    "title": "Tenant"
+                                    "secret": false,
+                                    "kind": "text"
                                   }
-                                ],
-                                "id": "identity",
-                                "kind": "object",
-                                "path": "/events/*/channel/identity",
-                                "required": true,
-                                "secret": false,
-                                "sensitive": false,
-                                "title": "Identity"
+                                ]
                               },
                               {
-                                "constraints": {},
                                 "id": "is_member",
-                                "kind": "boolean",
                                 "path": "/events/*/channel/is_member",
+                                "title": "Is Member",
                                 "required": true,
-                                "secret": false,
+                                "constraints": {},
                                 "sensitive": false,
-                                "title": "Is Member"
+                                "secret": false,
+                                "kind": "boolean"
                               },
                               {
-                                "constraints": {},
-                                "description": "The shape of the room this specific message arrived in. It lives on the\nmessage, not on the account: one account serves direct chats, groups and\nbroadcast channels at once.",
                                 "id": "kind",
+                                "path": "/events/*/channel/kind",
+                                "title": "Kind",
+                                "description": "The shape of the room this specific message arrived in. It lives on the\nmessage, not on the account: one account serves direct chats, groups and\nbroadcast channels at once.",
+                                "required": true,
+                                "constraints": {},
+                                "sensitive": false,
+                                "secret": false,
                                 "kind": "choice",
                                 "options": [
                                   {
@@ -431,148 +468,115 @@
                                     "title": "Broadcast",
                                     "value": "broadcast"
                                   }
-                                ],
-                                "path": "/events/*/channel/kind",
-                                "required": true,
-                                "secret": false,
-                                "sensitive": false,
-                                "title": "Kind"
+                                ]
                               },
                               {
-                                "constraints": {},
                                 "id": "verified_at_ms",
-                                "kind": "integer",
                                 "path": "/events/*/channel/verified_at_ms",
+                                "title": "Verified At Ms",
                                 "required": true,
-                                "secret": false,
+                                "constraints": {},
                                 "sensitive": false,
-                                "title": "Verified At Ms"
+                                "secret": false,
+                                "kind": "integer"
                               }
-                            ],
-                            "id": "channel",
-                            "kind": "object",
-                            "path": "/events/*/channel",
-                            "required": false,
-                            "secret": false,
-                            "sensitive": false,
-                            "title": "Channel"
+                            ]
                           },
                           {
-                            "constraints": {},
-                            "default": null,
                             "id": "data",
+                            "path": "/events/*/data",
+                            "title": "Data",
+                            "required": false,
+                            "default": null,
+                            "constraints": {},
+                            "sensitive": false,
+                            "secret": false,
                             "kind": "json",
                             "max_bytes": 32768,
-                            "max_depth": 12,
-                            "path": "/events/*/data",
-                            "required": false,
-                            "secret": false,
-                            "sensitive": false,
-                            "title": "Data"
+                            "max_depth": 12
                           },
                           {
-                            "constraints": {},
                             "id": "event_type",
-                            "kind": "text",
                             "path": "/events/*/event_type",
+                            "title": "Event Type",
                             "required": true,
-                            "secret": false,
+                            "constraints": {},
                             "sensitive": false,
-                            "title": "Event Type"
+                            "secret": false,
+                            "kind": "text"
                           },
                           {
-                            "constraints": {},
-                            "description": "Stable PROVIDER event identity; a replay must keep identical content.",
                             "id": "id",
-                            "kind": "text",
                             "path": "/events/*/id",
+                            "title": "ID",
+                            "description": "Stable PROVIDER event identity; a replay must keep identical content.",
                             "required": true,
-                            "secret": false,
+                            "constraints": {},
                             "sensitive": false,
-                            "title": "ID"
+                            "secret": false,
+                            "kind": "text"
                           },
                           {
-                            "constraints": {},
                             "id": "occurred_at_ms",
-                            "kind": "integer",
                             "path": "/events/*/occurred_at_ms",
+                            "title": "Occurred At Ms",
                             "required": true,
-                            "secret": false,
+                            "constraints": {},
                             "sensitive": false,
-                            "title": "Occurred At Ms"
+                            "secret": false,
+                            "kind": "integer"
                           },
                           {
-                            "constraints": {},
-                            "description": "Exact repository/account-conversation identity selected by the grant.",
                             "id": "resource",
-                            "kind": "text",
                             "path": "/events/*/resource",
+                            "title": "Resource",
+                            "description": "Exact repository/account-conversation identity selected by the grant.",
                             "required": true,
-                            "secret": false,
+                            "constraints": {},
                             "sensitive": false,
-                            "title": "Resource"
+                            "secret": false,
+                            "kind": "text"
                           },
                           {
-                            "constraints": {},
                             "id": "text",
-                            "kind": "text",
                             "path": "/events/*/text",
+                            "title": "Text",
                             "required": true,
-                            "secret": false,
+                            "constraints": {},
                             "sensitive": false,
-                            "title": "Text"
+                            "secret": false,
+                            "kind": "text"
                           },
                           {
-                            "constraints": {},
-                            "default": null,
                             "id": "thread",
-                            "kind": "text",
                             "path": "/events/*/thread",
+                            "title": "Thread",
                             "required": false,
-                            "secret": false,
+                            "default": null,
+                            "constraints": {},
                             "sensitive": false,
-                            "title": "Thread"
+                            "secret": false,
+                            "kind": "text"
                           }
-                        ],
-                        "id": "events_item",
-                        "kind": "object",
-                        "path": "/events/*",
-                        "required": true,
-                        "secret": false,
-                        "sensitive": false,
-                        "title": "Events Item"
-                      },
-                      "kind": "list",
-                      "path": "/events",
-                      "required": true,
-                      "secret": false,
-                      "sensitive": false,
-                      "title": "Events"
+                        ]
+                      }
                     },
                     {
+                      "id": "retry_after_seconds",
+                      "path": "/retry_after_seconds",
+                      "title": "Retry After Seconds",
+                      "description": "Provider backoff wins over the configured poll interval.",
+                      "required": false,
+                      "default": null,
                       "constraints": {
                         "minimum": 0.0
                       },
-                      "default": null,
-                      "description": "Provider backoff wins over the configured poll interval.",
-                      "id": "retry_after_seconds",
-                      "kind": "integer",
-                      "path": "/retry_after_seconds",
-                      "required": false,
-                      "secret": false,
                       "sensitive": false,
-                      "title": "Retry After Seconds"
+                      "secret": false,
+                      "kind": "integer"
                     }
-                  ],
-                  "id": "root",
-                  "kind": "object",
-                  "path": "",
-                  "required": true,
-                  "secret": false,
-                  "sensitive": false,
-                  "title": "Adapter Batch"
-                },
-                "version": 1
+                  ]
+                }
               }
             }
           ]
@@ -580,140 +584,152 @@
       ]
     },
     "settings": {
+      "version": 1,
       "root": {
+        "id": "root",
+        "path": "",
+        "title": "Github Settings",
+        "required": true,
         "constraints": {},
+        "sensitive": false,
+        "secret": false,
+        "kind": "object",
         "fields": [
           {
-            "constraints": {},
-            "default": false,
             "id": "allow_loopback_http",
-            "kind": "boolean",
             "path": "/allow_loopback_http",
+            "title": "Allow Loopback HTTP",
             "required": false,
-            "secret": false,
+            "default": false,
+            "constraints": {},
             "sensitive": false,
-            "title": "Allow Loopback HTTP"
+            "secret": false,
+            "kind": "boolean"
           },
           {
-            "constraints": {},
-            "default": "",
             "id": "api_base",
-            "kind": "text",
             "path": "/api_base",
+            "title": "API Base",
             "required": false,
-            "secret": false,
+            "default": "",
+            "constraints": {},
             "sensitive": false,
-            "title": "API Base"
+            "secret": false,
+            "kind": "text"
           },
           {
-            "constraints": {},
-            "default": "",
             "id": "token_env",
-            "kind": "text",
             "path": "/token_env",
+            "title": "Token Env",
             "required": false,
-            "secret": false,
+            "default": "",
+            "constraints": {},
             "sensitive": false,
-            "title": "Token Env"
+            "secret": false,
+            "kind": "text"
           }
-        ],
-        "id": "root",
-        "kind": "object",
-        "path": "",
-        "required": true,
-        "secret": false,
-        "sensitive": false,
-        "title": "Github Settings"
-      },
-      "version": 1
-    },
-    "summary": "Read-only GitHub issue event source; no I/O without an enabled grant.",
-    "transports": [],
-    "version": "1.0.0"
+        ]
+      }
+    }
   },
-  "protocol_version": 3,
   "webhook_chat": {
+    "schema_version": 1,
+    "namespace": "example",
+    "name": "webhook_chat",
+    "version": "1.0.0",
+    "summary": "Signed webhook chat adapter with durable inbox and explicit outbound receipts.",
+    "transports": [],
     "hooks": [
       "init",
       "shutdown"
     ],
-    "name": "webhook_chat",
-    "namespace": "example",
-    "schema_version": 1,
     "services": {
       "exports": [
         {
-          "api_version": 1,
           "id": "agena.integration",
+          "api_version": 1,
           "methods": [
             {
               "id": "describe",
               "input": {
+                "version": 1,
                 "root": {
-                  "constraints": {},
-                  "fields": [],
                   "id": "root",
-                  "kind": "object",
                   "path": "",
+                  "title": "Adapter Describe Request",
                   "required": true,
-                  "secret": false,
+                  "constraints": {},
                   "sensitive": false,
-                  "title": "Adapter Describe Request"
-                },
-                "version": 1
+                  "secret": false,
+                  "kind": "object",
+                  "fields": []
+                }
               },
               "output": {
+                "version": 1,
                 "root": {
+                  "id": "root",
+                  "path": "",
+                  "title": "Adapter Description",
+                  "required": true,
                   "constraints": {},
+                  "sensitive": false,
+                  "secret": false,
+                  "kind": "object",
                   "fields": [
                     {
+                      "id": "channel_context_version",
+                      "path": "/channel_context_version",
+                      "title": "Channel Context Version",
+                      "required": false,
                       "constraints": {
                         "minimum": 0.0
                       },
-                      "id": "channel_context_version",
-                      "kind": "integer",
-                      "path": "/channel_context_version",
-                      "required": false,
-                      "secret": false,
                       "sensitive": false,
-                      "title": "Channel Context Version"
+                      "secret": false,
+                      "kind": "integer"
                     },
                     {
-                      "constraints": {},
                       "id": "config_schema",
+                      "path": "/config_schema",
+                      "title": "Config Schema",
+                      "required": true,
+                      "constraints": {},
+                      "sensitive": false,
+                      "secret": false,
                       "kind": "json",
                       "max_bytes": 32768,
-                      "max_depth": 12,
-                      "path": "/config_schema",
-                      "required": true,
-                      "secret": false,
-                      "sensitive": false,
-                      "title": "Config Schema"
+                      "max_depth": 12
                     },
                     {
-                      "constraints": {},
                       "id": "description",
-                      "kind": "text",
                       "path": "/description",
+                      "title": "Description",
                       "required": true,
-                      "secret": false,
+                      "constraints": {},
                       "sensitive": false,
-                      "title": "Description"
+                      "secret": false,
+                      "kind": "text"
                     },
                     {
-                      "constraints": {},
-                      "description": "False means a lost send acknowledgement is not automatically retried.",
                       "id": "idempotent_send",
-                      "kind": "boolean",
                       "path": "/idempotent_send",
+                      "title": "Idempotent Send",
+                      "description": "False means a lost send acknowledgement is not automatically retried.",
                       "required": true,
-                      "secret": false,
+                      "constraints": {},
                       "sensitive": false,
-                      "title": "Idempotent Send"
+                      "secret": false,
+                      "kind": "boolean"
                     },
                     {
-                      "constraints": {},
                       "id": "kind",
+                      "path": "/kind",
+                      "title": "Kind",
+                      "required": true,
+                      "constraints": {},
+                      "sensitive": false,
+                      "secret": false,
                       "kind": "choice",
                       "options": [
                         {
@@ -726,104 +742,110 @@
                           "title": "Event Source",
                           "value": "event_source"
                         }
-                      ],
-                      "path": "/kind",
-                      "required": true,
-                      "secret": false,
-                      "sensitive": false,
-                      "title": "Kind"
+                      ]
                     },
                     {
+                      "id": "minimum_poll_seconds",
+                      "path": "/minimum_poll_seconds",
+                      "title": "Minimum Poll Seconds",
+                      "required": true,
                       "constraints": {
                         "minimum": 0.0
                       },
-                      "id": "minimum_poll_seconds",
-                      "kind": "integer",
-                      "path": "/minimum_poll_seconds",
-                      "required": true,
-                      "secret": false,
                       "sensitive": false,
-                      "title": "Minimum Poll Seconds"
+                      "secret": false,
+                      "kind": "integer"
                     },
                     {
-                      "constraints": {},
                       "id": "title",
-                      "kind": "text",
                       "path": "/title",
+                      "title": "Title",
                       "required": true,
-                      "secret": false,
+                      "constraints": {},
                       "sensitive": false,
-                      "title": "Title"
+                      "secret": false,
+                      "kind": "text"
                     }
-                  ],
-                  "id": "root",
-                  "kind": "object",
-                  "path": "",
-                  "required": true,
-                  "secret": false,
-                  "sensitive": false,
-                  "title": "Adapter Description"
-                },
-                "version": 1
+                  ]
+                }
               }
             },
             {
               "id": "poll",
               "input": {
+                "version": 1,
                 "root": {
+                  "id": "root",
+                  "path": "",
+                  "title": "Adapter Poll Request",
+                  "required": true,
                   "constraints": {},
+                  "sensitive": false,
+                  "secret": false,
+                  "kind": "object",
                   "fields": [
                     {
-                      "constraints": {},
                       "id": "binding_id",
-                      "kind": "text",
                       "path": "/binding_id",
+                      "title": "Binding ID",
                       "required": true,
-                      "secret": false,
+                      "constraints": {},
                       "sensitive": false,
-                      "title": "Binding ID"
+                      "secret": false,
+                      "kind": "text"
                     },
                     {
-                      "constraints": {},
+                      "id": "channel_identity",
+                      "path": "/channel_identity",
+                      "title": "Channel Identity",
                       "description": "The chat transport identity: tenant plus account. No room shape here.",
+                      "required": false,
+                      "constraints": {},
+                      "sensitive": false,
+                      "secret": false,
+                      "kind": "object",
                       "fields": [
                         {
-                          "constraints": {},
                           "id": "account",
-                          "kind": "text",
                           "path": "/channel_identity/account",
+                          "title": "Account",
                           "required": true,
-                          "secret": false,
+                          "constraints": {},
                           "sensitive": false,
-                          "title": "Account"
+                          "secret": false,
+                          "kind": "text"
                         },
                         {
-                          "constraints": {},
                           "id": "tenant",
-                          "kind": "text",
                           "path": "/channel_identity/tenant",
+                          "title": "Tenant",
                           "required": true,
-                          "secret": false,
+                          "constraints": {},
                           "sensitive": false,
-                          "title": "Tenant"
+                          "secret": false,
+                          "kind": "text"
                         }
-                      ],
-                      "id": "channel_identity",
-                      "kind": "object",
-                      "path": "/channel_identity",
-                      "required": false,
-                      "secret": false,
-                      "sensitive": false,
-                      "title": "Channel Identity"
+                      ]
                     },
                     {
-                      "constraints": {},
-                      "description": "Room shapes the binding authorizes. Empty means every shape; an adapter\nmay use it to narrow what it reports, but the host rechecks each event.",
                       "id": "channel_kinds",
+                      "path": "/channel_kinds",
+                      "title": "Channel Kinds",
+                      "description": "Room shapes the binding authorizes. Empty means every shape; an adapter\nmay use it to narrow what it reports, but the host rechecks each event.",
+                      "required": false,
+                      "constraints": {},
+                      "sensitive": false,
+                      "secret": false,
+                      "kind": "list",
                       "item": {
-                        "constraints": {},
-                        "description": "The shape of the conversation a message was sent in.\n\nThis is a property of the message, not of the binding: one platform account\nserves direct chats, groups and channels at the same time.\nThe shape of the conversation a message was sent in.\n\nThis is a property of the message, not of the binding: one platform account\nserves direct chats, multi-party rooms and broadcast channels at the same\ntime. Four mutually exclusive values cover every adapter surveyed:\n\n- `Direct` — a one-to-one conversation (Telegram private, WeCom single,\n  Weixin p2p, QQ c2c, DingTalk type 1, WhatsApp/Signal/iMessage/mail DM).\n- `Group` — a named, multi-party, interactive room. Group DMs (Slack MPIM,\n  Discord group DM, QQ temporary C2C from a group) and interactive channels\n  (Slack channel, Discord guild text, Feishu group) belong here because the\n  assistant behaves identically: shared transcript, mention-gated trigger,\n  several readers.\n- `Broadcast` — a one-to-many surface where posting is restricted to\n  owners/admins (Telegram channel, WhatsApp newsletter, Discord\n  announcement). The assistant may be unable to reply at all.\n\nVisibility (public vs private) is deliberately *not* a kind: only Slack and\nDiscord private threads expose it, and no policy branches on it. Threads are\na separate axis carried by the message's `thread` field, never folded into\nthis enum.",
                         "id": "channel_kinds_item",
+                        "path": "/channel_kinds/*",
+                        "title": "Channel Kinds Item",
+                        "description": "The shape of the conversation a message was sent in.\n\nThis is a property of the message, not of the binding: one platform account\nserves direct chats, groups and channels at the same time.\nThe shape of the conversation a message was sent in.\n\nThis is a property of the message, not of the binding: one platform account\nserves direct chats, multi-party rooms and broadcast channels at the same\ntime. Four mutually exclusive values cover every adapter surveyed:\n\n- `Direct` — a one-to-one conversation (Telegram private, WeCom single,\n  Weixin p2p, QQ c2c, DingTalk type 1, WhatsApp/Signal/iMessage/mail DM).\n- `Group` — a named, multi-party, interactive room. Group DMs (Slack MPIM,\n  Discord group DM, QQ temporary C2C from a group) and interactive channels\n  (Slack channel, Discord guild text, Feishu group) belong here because the\n  assistant behaves identically: shared transcript, mention-gated trigger,\n  several readers.\n- `Broadcast` — a one-to-many surface where posting is restricted to\n  owners/admins (Telegram channel, WhatsApp newsletter, Discord\n  announcement). The assistant may be unable to reply at all.\n\nVisibility (public vs private) is deliberately *not* a kind: only Slack and\nDiscord private threads expose it, and no policy branches on it. Threads are\na separate axis carried by the message's `thread` field, never folded into\nthis enum.",
+                        "required": true,
+                        "constraints": {},
+                        "sensitive": false,
+                        "secret": false,
                         "kind": "choice",
                         "options": [
                           {
@@ -841,212 +863,226 @@
                             "title": "Broadcast",
                             "value": "broadcast"
                           }
-                        ],
-                        "path": "/channel_kinds/*",
-                        "required": true,
-                        "secret": false,
-                        "sensitive": false,
-                        "title": "Channel Kinds Item"
-                      },
-                      "kind": "list",
-                      "path": "/channel_kinds",
-                      "required": false,
-                      "secret": false,
-                      "sensitive": false,
-                      "title": "Channel Kinds"
+                        ]
+                      }
                     },
                     {
-                      "constraints": {},
                       "id": "config",
-                      "kind": "json",
-                      "max_bytes": 32768,
-                      "max_depth": 12,
                       "path": "/config",
+                      "title": "Config",
                       "required": true,
-                      "secret": false,
-                      "sensitive": false,
-                      "title": "Config"
-                    },
-                    {
                       "constraints": {},
-                      "id": "cursor",
+                      "sensitive": false,
+                      "secret": false,
                       "kind": "json",
                       "max_bytes": 32768,
-                      "max_depth": 12,
-                      "path": "/cursor",
-                      "required": true,
-                      "secret": false,
-                      "sensitive": false,
-                      "title": "Cursor"
+                      "max_depth": 12
                     },
                     {
+                      "id": "cursor",
+                      "path": "/cursor",
+                      "title": "Cursor",
+                      "required": true,
+                      "constraints": {},
+                      "sensitive": false,
+                      "secret": false,
+                      "kind": "json",
+                      "max_bytes": 32768,
+                      "max_depth": 12
+                    },
+                    {
+                      "id": "limit",
+                      "path": "/limit",
+                      "title": "Limit",
+                      "required": true,
                       "constraints": {
                         "minimum": 0.0
                       },
-                      "id": "limit",
-                      "kind": "integer",
-                      "path": "/limit",
-                      "required": true,
-                      "secret": false,
                       "sensitive": false,
-                      "title": "Limit"
+                      "secret": false,
+                      "kind": "integer"
                     },
                     {
-                      "constraints": {},
                       "id": "not_before_ms",
-                      "kind": "integer",
                       "path": "/not_before_ms",
+                      "title": "Not Before Ms",
                       "required": true,
-                      "secret": false,
+                      "constraints": {},
                       "sensitive": false,
-                      "title": "Not Before Ms"
+                      "secret": false,
+                      "kind": "integer"
                     },
                     {
-                      "constraints": {},
                       "id": "now_ms",
-                      "kind": "integer",
                       "path": "/now_ms",
+                      "title": "Now Ms",
                       "required": true,
-                      "secret": false,
+                      "constraints": {},
                       "sensitive": false,
-                      "title": "Now Ms"
+                      "secret": false,
+                      "kind": "integer"
                     }
-                  ],
-                  "id": "root",
-                  "kind": "object",
-                  "path": "",
-                  "required": true,
-                  "secret": false,
-                  "sensitive": false,
-                  "title": "Adapter Poll Request"
-                },
-                "version": 1
+                  ]
+                }
               },
               "output": {
+                "version": 1,
                 "root": {
+                  "id": "root",
+                  "path": "",
+                  "title": "Adapter Batch",
+                  "required": true,
                   "constraints": {},
+                  "sensitive": false,
+                  "secret": false,
+                  "kind": "object",
                   "fields": [
                     {
-                      "constraints": {},
                       "id": "cursor",
+                      "path": "/cursor",
+                      "title": "Cursor",
+                      "required": true,
+                      "constraints": {},
+                      "sensitive": false,
+                      "secret": false,
                       "kind": "json",
                       "max_bytes": 32768,
-                      "max_depth": 12,
-                      "path": "/cursor",
-                      "required": true,
-                      "secret": false,
-                      "sensitive": false,
-                      "title": "Cursor"
+                      "max_depth": 12
                     },
                     {
-                      "constraints": {},
                       "id": "events",
+                      "path": "/events",
+                      "title": "Events",
+                      "required": true,
+                      "constraints": {},
+                      "sensitive": false,
+                      "secret": false,
+                      "kind": "list",
                       "item": {
+                        "id": "events_item",
+                        "path": "/events/*",
+                        "title": "Events Item",
+                        "required": true,
                         "constraints": {},
+                        "sensitive": false,
+                        "secret": false,
+                        "kind": "object",
                         "fields": [
                           {
-                            "constraints": {},
                             "id": "actor",
-                            "kind": "text",
                             "path": "/events/*/actor",
+                            "title": "Actor",
                             "required": true,
-                            "secret": false,
+                            "constraints": {},
                             "sensitive": false,
-                            "title": "Actor"
+                            "secret": false,
+                            "kind": "text"
                           },
                           {
-                            "constraints": {},
-                            "description": "Platform-supplied name for presentation. Authority always follows the\nstable actor id and host policy, never this changeable display label.",
                             "id": "actor_display_name",
-                            "kind": "text",
                             "path": "/events/*/actor_display_name",
+                            "title": "Actor Display Name",
+                            "description": "Platform-supplied name for presentation. Authority always follows the\nstable actor id and host policy, never this changeable display label.",
                             "required": false,
-                            "secret": false,
+                            "constraints": {},
                             "sensitive": false,
-                            "title": "Actor Display Name"
+                            "secret": false,
+                            "kind": "text"
                           },
                           {
-                            "constraints": {},
-                            "default": false,
                             "id": "bot",
-                            "kind": "boolean",
                             "path": "/events/*/bot",
+                            "title": "Bot",
                             "required": false,
-                            "secret": false,
+                            "default": false,
+                            "constraints": {},
                             "sensitive": false,
-                            "title": "Bot"
+                            "secret": false,
+                            "kind": "boolean"
                           },
                           {
+                            "id": "channel",
+                            "path": "/events/*/channel",
+                            "title": "Channel",
+                            "required": false,
                             "constraints": {},
+                            "sensitive": false,
+                            "secret": false,
+                            "kind": "object",
                             "fields": [
                               {
-                                "constraints": {},
-                                "description": "The installed adapter verifies these facts with its platform. A user\ncannot obtain membership just by putting an ID/role in message text.",
                                 "id": "actor_verified",
-                                "kind": "boolean",
                                 "path": "/events/*/channel/actor_verified",
+                                "title": "Actor Verified",
+                                "description": "The installed adapter verifies these facts with its platform. A user\ncannot obtain membership just by putting an ID/role in message text.",
                                 "required": true,
-                                "secret": false,
+                                "constraints": {},
                                 "sensitive": false,
-                                "title": "Actor Verified"
+                                "secret": false,
+                                "kind": "boolean"
                               },
                               {
-                                "constraints": {},
                                 "id": "addressed_to_bot",
-                                "kind": "boolean",
                                 "path": "/events/*/channel/addressed_to_bot",
+                                "title": "Addressed To Bot",
                                 "required": true,
-                                "secret": false,
+                                "constraints": {},
                                 "sensitive": false,
-                                "title": "Addressed To Bot"
+                                "secret": false,
+                                "kind": "boolean"
                               },
                               {
-                                "constraints": {},
+                                "id": "identity",
+                                "path": "/events/*/channel/identity",
+                                "title": "Identity",
                                 "description": "The chat transport identity: tenant plus account. No room shape here.",
+                                "required": true,
+                                "constraints": {},
+                                "sensitive": false,
+                                "secret": false,
+                                "kind": "object",
                                 "fields": [
                                   {
-                                    "constraints": {},
                                     "id": "account",
-                                    "kind": "text",
                                     "path": "/events/*/channel/identity/account",
+                                    "title": "Account",
                                     "required": true,
-                                    "secret": false,
+                                    "constraints": {},
                                     "sensitive": false,
-                                    "title": "Account"
+                                    "secret": false,
+                                    "kind": "text"
                                   },
                                   {
-                                    "constraints": {},
                                     "id": "tenant",
-                                    "kind": "text",
                                     "path": "/events/*/channel/identity/tenant",
+                                    "title": "Tenant",
                                     "required": true,
-                                    "secret": false,
+                                    "constraints": {},
                                     "sensitive": false,
-                                    "title": "Tenant"
+                                    "secret": false,
+                                    "kind": "text"
                                   }
-                                ],
-                                "id": "identity",
-                                "kind": "object",
-                                "path": "/events/*/channel/identity",
-                                "required": true,
-                                "secret": false,
-                                "sensitive": false,
-                                "title": "Identity"
+                                ]
                               },
                               {
-                                "constraints": {},
                                 "id": "is_member",
-                                "kind": "boolean",
                                 "path": "/events/*/channel/is_member",
+                                "title": "Is Member",
                                 "required": true,
-                                "secret": false,
+                                "constraints": {},
                                 "sensitive": false,
-                                "title": "Is Member"
+                                "secret": false,
+                                "kind": "boolean"
                               },
                               {
-                                "constraints": {},
-                                "description": "The shape of the room this specific message arrived in. It lives on the\nmessage, not on the account: one account serves direct chats, groups and\nbroadcast channels at once.",
                                 "id": "kind",
+                                "path": "/events/*/channel/kind",
+                                "title": "Kind",
+                                "description": "The shape of the room this specific message arrived in. It lives on the\nmessage, not on the account: one account serves direct chats, groups and\nbroadcast channels at once.",
+                                "required": true,
+                                "constraints": {},
+                                "sensitive": false,
+                                "secret": false,
                                 "kind": "choice",
                                 "options": [
                                   {
@@ -1064,225 +1100,205 @@
                                     "title": "Broadcast",
                                     "value": "broadcast"
                                   }
-                                ],
-                                "path": "/events/*/channel/kind",
-                                "required": true,
-                                "secret": false,
-                                "sensitive": false,
-                                "title": "Kind"
+                                ]
                               },
                               {
-                                "constraints": {},
                                 "id": "verified_at_ms",
-                                "kind": "integer",
                                 "path": "/events/*/channel/verified_at_ms",
+                                "title": "Verified At Ms",
                                 "required": true,
-                                "secret": false,
+                                "constraints": {},
                                 "sensitive": false,
-                                "title": "Verified At Ms"
+                                "secret": false,
+                                "kind": "integer"
                               }
-                            ],
-                            "id": "channel",
-                            "kind": "object",
-                            "path": "/events/*/channel",
-                            "required": false,
-                            "secret": false,
-                            "sensitive": false,
-                            "title": "Channel"
+                            ]
                           },
                           {
-                            "constraints": {},
-                            "default": null,
                             "id": "data",
+                            "path": "/events/*/data",
+                            "title": "Data",
+                            "required": false,
+                            "default": null,
+                            "constraints": {},
+                            "sensitive": false,
+                            "secret": false,
                             "kind": "json",
                             "max_bytes": 32768,
-                            "max_depth": 12,
-                            "path": "/events/*/data",
-                            "required": false,
-                            "secret": false,
-                            "sensitive": false,
-                            "title": "Data"
+                            "max_depth": 12
                           },
                           {
-                            "constraints": {},
                             "id": "event_type",
-                            "kind": "text",
                             "path": "/events/*/event_type",
+                            "title": "Event Type",
                             "required": true,
-                            "secret": false,
+                            "constraints": {},
                             "sensitive": false,
-                            "title": "Event Type"
+                            "secret": false,
+                            "kind": "text"
                           },
                           {
-                            "constraints": {},
-                            "description": "Stable PROVIDER event identity; a replay must keep identical content.",
                             "id": "id",
-                            "kind": "text",
                             "path": "/events/*/id",
+                            "title": "ID",
+                            "description": "Stable PROVIDER event identity; a replay must keep identical content.",
                             "required": true,
-                            "secret": false,
+                            "constraints": {},
                             "sensitive": false,
-                            "title": "ID"
+                            "secret": false,
+                            "kind": "text"
                           },
                           {
-                            "constraints": {},
                             "id": "occurred_at_ms",
-                            "kind": "integer",
                             "path": "/events/*/occurred_at_ms",
+                            "title": "Occurred At Ms",
                             "required": true,
-                            "secret": false,
+                            "constraints": {},
                             "sensitive": false,
-                            "title": "Occurred At Ms"
+                            "secret": false,
+                            "kind": "integer"
                           },
                           {
-                            "constraints": {},
-                            "description": "Exact repository/account-conversation identity selected by the grant.",
                             "id": "resource",
-                            "kind": "text",
                             "path": "/events/*/resource",
+                            "title": "Resource",
+                            "description": "Exact repository/account-conversation identity selected by the grant.",
                             "required": true,
-                            "secret": false,
+                            "constraints": {},
                             "sensitive": false,
-                            "title": "Resource"
+                            "secret": false,
+                            "kind": "text"
                           },
                           {
-                            "constraints": {},
                             "id": "text",
-                            "kind": "text",
                             "path": "/events/*/text",
+                            "title": "Text",
                             "required": true,
-                            "secret": false,
+                            "constraints": {},
                             "sensitive": false,
-                            "title": "Text"
+                            "secret": false,
+                            "kind": "text"
                           },
                           {
-                            "constraints": {},
-                            "default": null,
                             "id": "thread",
-                            "kind": "text",
                             "path": "/events/*/thread",
+                            "title": "Thread",
                             "required": false,
-                            "secret": false,
+                            "default": null,
+                            "constraints": {},
                             "sensitive": false,
-                            "title": "Thread"
+                            "secret": false,
+                            "kind": "text"
                           }
-                        ],
-                        "id": "events_item",
-                        "kind": "object",
-                        "path": "/events/*",
-                        "required": true,
-                        "secret": false,
-                        "sensitive": false,
-                        "title": "Events Item"
-                      },
-                      "kind": "list",
-                      "path": "/events",
-                      "required": true,
-                      "secret": false,
-                      "sensitive": false,
-                      "title": "Events"
+                        ]
+                      }
                     },
                     {
+                      "id": "retry_after_seconds",
+                      "path": "/retry_after_seconds",
+                      "title": "Retry After Seconds",
+                      "description": "Provider backoff wins over the configured poll interval.",
+                      "required": false,
+                      "default": null,
                       "constraints": {
                         "minimum": 0.0
                       },
-                      "default": null,
-                      "description": "Provider backoff wins over the configured poll interval.",
-                      "id": "retry_after_seconds",
-                      "kind": "integer",
-                      "path": "/retry_after_seconds",
-                      "required": false,
-                      "secret": false,
                       "sensitive": false,
-                      "title": "Retry After Seconds"
+                      "secret": false,
+                      "kind": "integer"
                     }
-                  ],
-                  "id": "root",
-                  "kind": "object",
-                  "path": "",
-                  "required": true,
-                  "secret": false,
-                  "sensitive": false,
-                  "title": "Adapter Batch"
-                },
-                "version": 1
+                  ]
+                }
               }
             },
             {
               "id": "send",
               "input": {
+                "version": 1,
                 "root": {
+                  "id": "root",
+                  "path": "",
+                  "title": "Channel Delivery",
+                  "required": true,
                   "constraints": {},
+                  "sensitive": false,
+                  "secret": false,
+                  "kind": "object",
                   "fields": [
                     {
-                      "constraints": {},
                       "id": "binding_id",
-                      "kind": "text",
                       "path": "/binding_id",
+                      "title": "Binding ID",
                       "required": true,
-                      "secret": false,
+                      "constraints": {},
                       "sensitive": false,
-                      "title": "Binding ID"
+                      "secret": false,
+                      "kind": "text"
                     },
                     {
-                      "constraints": {},
+                      "id": "channel",
+                      "path": "/channel",
+                      "title": "Channel",
                       "description": "The chat transport identity: tenant plus account. No room shape here.",
+                      "required": false,
+                      "constraints": {},
+                      "sensitive": false,
+                      "secret": false,
+                      "kind": "object",
                       "fields": [
                         {
-                          "constraints": {},
                           "id": "account",
-                          "kind": "text",
                           "path": "/channel/account",
+                          "title": "Account",
                           "required": true,
-                          "secret": false,
+                          "constraints": {},
                           "sensitive": false,
-                          "title": "Account"
+                          "secret": false,
+                          "kind": "text"
                         },
                         {
-                          "constraints": {},
                           "id": "tenant",
-                          "kind": "text",
                           "path": "/channel/tenant",
+                          "title": "Tenant",
                           "required": true,
-                          "secret": false,
+                          "constraints": {},
                           "sensitive": false,
-                          "title": "Tenant"
+                          "secret": false,
+                          "kind": "text"
                         }
-                      ],
-                      "id": "channel",
-                      "kind": "object",
-                      "path": "/channel",
-                      "required": false,
-                      "secret": false,
-                      "sensitive": false,
-                      "title": "Channel"
+                      ]
                     },
                     {
-                      "constraints": {},
                       "id": "config",
+                      "path": "/config",
+                      "title": "Config",
+                      "required": true,
+                      "constraints": {},
+                      "sensitive": false,
+                      "secret": false,
                       "kind": "json",
                       "max_bytes": 32768,
-                      "max_depth": 12,
-                      "path": "/config",
-                      "required": true,
-                      "secret": false,
-                      "sensitive": false,
-                      "title": "Config"
+                      "max_depth": 12
                     },
                     {
-                      "constraints": {},
                       "id": "delivery_id",
-                      "kind": "text",
                       "path": "/delivery_id",
+                      "title": "Delivery ID",
                       "required": true,
-                      "secret": false,
+                      "constraints": {},
                       "sensitive": false,
-                      "title": "Delivery ID"
+                      "secret": false,
+                      "kind": "text"
                     },
                     {
-                      "constraints": {},
-                      "description": "Room shape of the conversation this reply belongs to. It lets an adapter\npick the right platform surface when one account serves several.",
                       "id": "kind",
+                      "path": "/kind",
+                      "title": "Kind",
+                      "description": "Room shape of the conversation this reply belongs to. It lets an adapter\npick the right platform surface when one account serves several.",
+                      "required": false,
+                      "constraints": {},
+                      "sensitive": false,
+                      "secret": false,
                       "kind": "choice",
                       "options": [
                         {
@@ -1300,61 +1316,61 @@
                           "title": "Broadcast",
                           "value": "broadcast"
                         }
-                      ],
-                      "path": "/kind",
-                      "required": false,
-                      "secret": false,
-                      "sensitive": false,
-                      "title": "Kind"
+                      ]
                     },
                     {
-                      "constraints": {},
                       "id": "resource",
-                      "kind": "text",
                       "path": "/resource",
+                      "title": "Resource",
                       "required": true,
-                      "secret": false,
+                      "constraints": {},
                       "sensitive": false,
-                      "title": "Resource"
+                      "secret": false,
+                      "kind": "text"
                     },
                     {
-                      "constraints": {},
                       "id": "text",
-                      "kind": "text",
                       "path": "/text",
+                      "title": "Text",
                       "required": true,
-                      "secret": false,
+                      "constraints": {},
                       "sensitive": false,
-                      "title": "Text"
+                      "secret": false,
+                      "kind": "text"
                     },
                     {
-                      "constraints": {},
                       "id": "thread",
-                      "kind": "text",
                       "path": "/thread",
+                      "title": "Thread",
                       "required": false,
-                      "secret": false,
+                      "constraints": {},
                       "sensitive": false,
-                      "title": "Thread"
+                      "secret": false,
+                      "kind": "text"
                     }
-                  ],
-                  "id": "root",
-                  "kind": "object",
-                  "path": "",
-                  "required": true,
-                  "secret": false,
-                  "sensitive": false,
-                  "title": "Channel Delivery"
-                },
-                "version": 1
+                  ]
+                }
               },
               "output": {
+                "version": 1,
                 "root": {
+                  "id": "root",
+                  "path": "",
+                  "title": "Channel Receipt",
+                  "required": true,
                   "constraints": {},
+                  "sensitive": false,
+                  "secret": false,
+                  "kind": "object",
                   "fields": [
                     {
-                      "constraints": {},
                       "id": "disposition",
+                      "path": "/disposition",
+                      "title": "Disposition",
+                      "required": true,
+                      "constraints": {},
+                      "sensitive": false,
+                      "secret": false,
                       "kind": "choice",
                       "options": [
                         {
@@ -1377,47 +1393,34 @@
                           "title": "Uncertain",
                           "value": "uncertain"
                         }
-                      ],
-                      "path": "/disposition",
-                      "required": true,
-                      "secret": false,
-                      "sensitive": false,
-                      "title": "Disposition"
+                      ]
                     },
                     {
-                      "constraints": {},
-                      "default": null,
                       "id": "remote_id",
-                      "kind": "text",
                       "path": "/remote_id",
+                      "title": "Remote ID",
                       "required": false,
-                      "secret": false,
+                      "default": null,
+                      "constraints": {},
                       "sensitive": false,
-                      "title": "Remote ID"
+                      "secret": false,
+                      "kind": "text"
                     },
                     {
+                      "id": "retry_after_seconds",
+                      "path": "/retry_after_seconds",
+                      "title": "Retry After Seconds",
+                      "required": false,
+                      "default": null,
                       "constraints": {
                         "minimum": 0.0
                       },
-                      "default": null,
-                      "id": "retry_after_seconds",
-                      "kind": "integer",
-                      "path": "/retry_after_seconds",
-                      "required": false,
-                      "secret": false,
                       "sensitive": false,
-                      "title": "Retry After Seconds"
+                      "secret": false,
+                      "kind": "integer"
                     }
-                  ],
-                  "id": "root",
-                  "kind": "object",
-                  "path": "",
-                  "required": true,
-                  "secret": false,
-                  "sensitive": false,
-                  "title": "Channel Receipt"
-                },
-                "version": 1
+                  ]
+                }
               }
             }
           ]
@@ -1425,124 +1428,121 @@
       ]
     },
     "settings": {
+      "version": 1,
       "root": {
+        "id": "root",
+        "path": "",
+        "title": "Chat Settings",
+        "required": true,
         "constraints": {},
+        "sensitive": false,
+        "secret": false,
+        "kind": "object",
         "fields": [
           {
-            "constraints": {},
-            "default": false,
             "id": "allow_loopback_http",
-            "kind": "boolean",
             "path": "/allow_loopback_http",
+            "title": "Allow Loopback HTTP",
             "required": false,
-            "secret": false,
+            "default": false,
+            "constraints": {},
             "sensitive": false,
-            "title": "Allow Loopback HTTP"
+            "secret": false,
+            "kind": "boolean"
           },
           {
-            "constraints": {},
-            "default": "",
             "id": "database_path",
-            "kind": "text",
             "path": "/database_path",
+            "title": "Database Path",
             "required": false,
-            "secret": false,
+            "default": "",
+            "constraints": {},
             "sensitive": false,
-            "title": "Database Path"
+            "secret": false,
+            "kind": "text"
           },
           {
-            "constraints": {},
-            "default": "",
             "id": "listen_host",
-            "kind": "text",
             "path": "/listen_host",
+            "title": "Listen Host",
             "required": false,
-            "secret": false,
+            "default": "",
+            "constraints": {},
             "sensitive": false,
-            "title": "Listen Host"
+            "secret": false,
+            "kind": "text"
           },
           {
-            "constraints": {
-              "maximum": 65535.0,
-              "minimum": 0.0
-            },
-            "default": 0,
             "id": "listen_port",
-            "kind": "integer",
             "path": "/listen_port",
+            "title": "Listen Port",
             "required": false,
-            "secret": false,
+            "default": 0,
+            "constraints": {
+              "minimum": 0.0,
+              "maximum": 65535.0
+            },
             "sensitive": false,
-            "title": "Listen Port"
+            "secret": false,
+            "kind": "integer"
           },
           {
-            "constraints": {},
-            "default": false,
             "id": "remote_idempotent",
-            "kind": "boolean",
             "path": "/remote_idempotent",
+            "title": "Remote Idempotent",
             "required": false,
-            "secret": false,
-            "sensitive": false,
-            "title": "Remote Idempotent"
-          },
-          {
-            "constraints": {},
-            "default": "",
-            "id": "reply_url",
-            "kind": "text",
-            "path": "/reply_url",
-            "required": false,
-            "secret": false,
-            "sensitive": false,
-            "title": "Reply URL"
-          },
-          {
-            "constraints": {},
-            "default": "",
-            "id": "secret_env",
-            "kind": "text",
-            "path": "/secret_env",
-            "required": false,
-            "secret": false,
-            "sensitive": false,
-            "title": "Secret Env"
-          },
-          {
-            "constraints": {},
             "default": false,
-            "id": "spool_only",
-            "kind": "boolean",
-            "path": "/spool_only",
-            "required": false,
-            "secret": false,
+            "constraints": {},
             "sensitive": false,
-            "title": "Spool Only"
+            "secret": false,
+            "kind": "boolean"
           },
           {
-            "constraints": {},
-            "default": null,
-            "id": "status_path",
-            "kind": "text",
-            "path": "/status_path",
+            "id": "reply_url",
+            "path": "/reply_url",
+            "title": "Reply URL",
             "required": false,
-            "secret": false,
+            "default": "",
+            "constraints": {},
             "sensitive": false,
-            "title": "Status Path"
+            "secret": false,
+            "kind": "text"
+          },
+          {
+            "id": "secret_env",
+            "path": "/secret_env",
+            "title": "Secret Env",
+            "required": false,
+            "default": "",
+            "constraints": {},
+            "sensitive": false,
+            "secret": false,
+            "kind": "text"
+          },
+          {
+            "id": "spool_only",
+            "path": "/spool_only",
+            "title": "Spool Only",
+            "required": false,
+            "default": false,
+            "constraints": {},
+            "sensitive": false,
+            "secret": false,
+            "kind": "boolean"
+          },
+          {
+            "id": "status_path",
+            "path": "/status_path",
+            "title": "Status Path",
+            "required": false,
+            "default": null,
+            "constraints": {},
+            "sensitive": false,
+            "secret": false,
+            "kind": "text"
           }
-        ],
-        "id": "root",
-        "kind": "object",
-        "path": "",
-        "required": true,
-        "secret": false,
-        "sensitive": false,
-        "title": "Chat Settings"
-      },
-      "version": 1
-    },
-    "summary": "Signed webhook chat adapter with durable inbox and explicit outbound receipts.",
-    "transports": [],
-    "version": "1.0.0"
+        ]
+      }
+    }
   }
 }

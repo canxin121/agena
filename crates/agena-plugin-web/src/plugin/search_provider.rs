@@ -185,8 +185,13 @@ async fn resolve_endpoint(
         agena_process::pinned_dns::resolve_async(host.trim_matches(['[', ']']), port),
     )
     .await
-    .map_err(|_| PluginError::internal("search endpoint DNS lookup timed out"))?
-    .map_err(|error| plugin_internal_error_with_context("resolve search endpoint", &error))?
+    .map_err(|_| {
+        PluginError::timeout_with_public_detail(
+            "search endpoint DNS lookup timed out",
+            "The search endpoint did not resolve in time.",
+        )
+    })?
+    .map_err(|error| PluginError::internal_error(&error))?
     .to_vec();
     if addresses.is_empty() {
         return Err(PluginError::internal(
@@ -219,10 +224,6 @@ impl WebPlugin {
             .api()
             .ok_or_else(|| PluginError::internal("search API backend was not selected"))?;
         let url = endpoint(&config.search)?;
-        state
-            .host
-            .require_pinned_http_permission(url.to_string())
-            .await?;
         let timeout = Duration::from_secs(config.fetch.request.timeout_secs);
         let key_env = config
             .search
@@ -242,52 +243,58 @@ impl WebPlugin {
                 })
             })
             .transpose()?;
-        let result = agena_plugin_host::sdk::permission_wait::timeout(timeout, async {
-            let route = resolve_endpoint(
-                &config.search,
-                &config.network,
-                &url,
-                timeout,
-                state.host.as_ref(),
-            )
-            .await?;
-            let _slot = state.fetch_coordinator.admit_http(&url).await;
-            search_api(
-                &input.query,
-                &SearchApiOptions {
-                    provider,
-                    endpoint: &url,
-                    route: &route,
-                    api_key: key.as_deref(),
-                    limit,
-                    timeout,
-                    user_agent: &self.user_agent,
-                    allowed_domains: &input.allowed_domains,
-                    blocked_domains: &input.blocked_domains,
-                },
-            )
+        let deadline = agena_plugin_host::sdk::permission_wait::Deadline::new(timeout);
+        let mut result = deadline
+            .run(async {
+                state
+                    .host
+                    .require_pinned_http_permission(url.to_string())
+                    .await?;
+                let route = resolve_endpoint(
+                    &config.search,
+                    &config.network,
+                    &url,
+                    deadline.remaining(),
+                    state.host.as_ref(),
+                )
+                .await?;
+                let _slot = state.fetch_coordinator.admit_http(&url).await;
+                search_api(
+                    &input.query,
+                    &SearchApiOptions {
+                        provider,
+                        endpoint: &url,
+                        route: &route,
+                        api_key: key.as_deref(),
+                        limit,
+                        timeout: deadline.remaining(),
+                        user_agent: &self.user_agent,
+                        allowed_domains: &input.allowed_domains,
+                        blocked_domains: &input.blocked_domains,
+                    },
+                )
+                .await
+                .map_err(crawl_error_to_plugin)
+            })
             .await
-            .map_err(crawl_error_to_plugin)
-        })
-        .await
-        .map_err(|_| {
-            PluginError::timeout_with_public_detail(
-                "search API active deadline elapsed, including DNS, admission and response",
-                "The search provider did not respond within the time budget.",
-            )
-        })??;
+            .map_err(|_| {
+                PluginError::timeout_with_public_detail(
+                    "search API active deadline elapsed, including DNS, admission and response",
+                    "The search provider did not respond within the time budget.",
+                )
+            })??;
+        super::search_output::bound_snippets(&mut result.results);
         let mut payload =
             serde_json::to_value(&result).map_err(|error| PluginError::internal_error(&error))?;
         payload["query"] = serde_json::json!(input.query);
         payload["engine"] = serde_json::json!(provider.label());
         payload["attempted_engines"] = serde_json::json!([provider.label()]);
         payload["engine_errors"] = serde_json::json!([]);
-        let mut text = format!(
-            "Found {} result(s) via {}. Fetch relevant URLs before using snippets as evidence.\n\n{}",
-            result.results.len(),
-            provider.label(),
-            results_to_text(&result.results)
-        );
+        let mut text = if result.results.is_empty() {
+            "No matching pages found.".into()
+        } else {
+            super::search_output::ranked_rows(&result.results)
+        };
         if result.truncated {
             text.push_str(
                 "\nSome additional results or snippet text were omitted by the output budget.",

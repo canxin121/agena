@@ -5,7 +5,9 @@ use std::future::Future;
 use std::time::Duration;
 
 use agena_plugin_host::PluginError;
-use agena_plugin_host::sdk::{Result as SdkResult, ToolInvokeOutput, permission_wait::Deadline};
+use agena_plugin_host::sdk::{
+    PluginErrorKind, Result as SdkResult, ToolInvokeOutput, permission_wait::Deadline,
+};
 use agena_web::{WebSearchEngine, WebSearchResponse, WebSearchResult, canonicalize_url};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde::Serialize;
@@ -85,7 +87,7 @@ pub(super) async fn search<F, Fut, Batch>(
     search_engine: F,
 ) -> SdkResult<HtmlSearchOutput>
 where
-    F: Fn(WebSearchEngine, usize, usize) -> Fut,
+    F: Fn(WebSearchEngine, usize, usize, Duration) -> Fut,
     Fut: Future<Output = SdkResult<Batch>>,
     Batch: Into<WebSearchResponse>,
 {
@@ -94,61 +96,94 @@ where
         .as_ref()
         .unwrap_or(&WebSearchEngineSelection::Auto);
     let engines = selection.engines();
-    // Keep each source in the caller's task to preserve its host authority.
-    let mut pending = engines.iter().copied().enumerate().map(|(index, engine)| {
+    let automatic = selection.is_auto();
+    let deadline = Deadline::new(timeout);
+    // Keep each future in the calling task to preserve its host authority.
+    let make_search = |index: usize| {
+        let engine = engines[index];
         let search_engine = &search_engine;
+        let deadline = &deadline;
         async move {
-            let outcome = agena_plugin_host::sdk::permission_wait::timeout(
-                timeout,
-                search_engine(
+            let outcome = deadline
+                .run(search_engine(
                     engine,
                     limits.max_results_per_engine,
                     limits.max_pages_per_engine,
-                ),
-            )
-            .await
-            .unwrap_or_else(|_| {
-                Err(super::search_error_to_plugin(
-                    agena_web::CrawlError::SearchUnavailable {
-                        provider: engine.label(),
-                        issue: agena_web::SearchIssue {
-                            kind: agena_web::SearchIssueKind::Timeout,
-                            message: format!(
-                                "search timed out after {} ms of active time, including DNS and queueing",
-                                timeout.as_millis()
-                            ),
-                            http_status: None,
-                            retry_after_secs: None,
-                        },
-                    },
+                    deadline.remaining(),
                 ))
-            }).map(Into::into);
+                .await
+                .unwrap_or_else(|_| {
+                    Err(super::search_error_to_plugin(
+                        agena_web::CrawlError::SearchUnavailable {
+                            provider: engine.label(),
+                            issue: agena_web::SearchIssue {
+                                kind: agena_web::SearchIssueKind::Timeout,
+                                message: "Search source exceeded the active deadline.".into(),
+                                http_status: None,
+                                retry_after_secs: None,
+                            },
+                        },
+                    ))
+                })
+                .map(Into::into);
             (index, outcome)
         }
-    }).collect::<FuturesUnordered<_>>();
-
+    };
+    let first_wave = if automatic {
+        3.min(engines.len())
+    } else {
+        engines.len()
+    };
+    let mut pending = FuturesUnordered::new();
+    for index in 0..first_wave {
+        pending.push(make_search(index));
+    }
+    let mut launched = first_wave;
     let mut outcomes = vec![None; engines.len()];
     let mut distinct = BTreeSet::new();
     let mut finish: Option<Deadline> = None;
     loop {
         let next = if let Some(deadline) = &finish {
             deadline.run(pending.next()).await.ok().flatten()
+        } else if automatic && launched < engines.len() {
+            match agena_plugin_host::sdk::permission_wait::timeout(
+                Duration::from_millis(300),
+                pending.next(),
+            )
+            .await
+            {
+                Ok(next) => next,
+                Err(_) => {
+                    pending.push(make_search(launched));
+                    launched += 1;
+                    continue;
+                }
+            }
         } else {
             pending.next().await
         };
         let Some((index, outcome)) = next else { break };
-        if let (Some(grace), None, Ok(batch)) = (grace, &finish, &outcome) {
-            distinct.extend(batch.results.iter().filter_map(|row| {
-                let url = canonicalize_url(&row.url).ok()?.to_string();
-                domain_allowed(&url, &input.allowed_domains, &input.blocked_domains).then_some(url)
-            }));
-            if distinct.len() >= limits.max_results {
+        let outcome = outcome.map(|mut batch: WebSearchResponse| {
+            let raw_count = batch.results.len();
+            let rows =
+                normalize_candidates(std::mem::take(&mut batch.results), input, engines[index]);
+            if automatic && finish.is_none() && grace.is_some() {
+                distinct.extend(rows.iter().map(|row| row.result.url.clone()));
+            }
+            (batch, raw_count, rows)
+        });
+        outcomes[index] = Some(outcome);
+        if automatic && finish.is_none() {
+            if let Some(grace) = grace
+                && distinct.len() >= limits.max_results
+            {
                 finish = Some(Deadline::new(grace));
+            } else if launched < engines.len() && pending.len() < first_wave {
+                pending.push(make_search(launched));
+                launched += 1;
             }
         }
-        outcomes[index] = Some(outcome);
     }
-    // Cancel any sources still pending after filling the result budget.
     drop(pending);
 
     // Process completed sources in selection order for stable ranking and diagnostics.
@@ -157,20 +192,22 @@ where
     let mut engine_errors = Vec::new();
     let mut engine_reports = Vec::new();
     let mut permission_error = None;
+    let mut timeout_error = None;
+    let mut unavailable = false;
     let mut skipped = false;
     for (engine, outcome) in engines.iter().copied().zip(outcomes) {
         match outcome {
-            Some(Ok(batch)) => {
+            Some(Ok((batch, raw_count, rows))) => {
                 engine_reports.push(EngineReport {
                     engine: engine.to_string(),
                     status: if !batch.warnings.is_empty() {
                         "partial"
-                    } else if batch.results.is_empty() {
+                    } else if raw_count == 0 {
                         "empty"
                     } else {
                         "ok"
                     },
-                    result_count: batch.results.len(),
+                    result_count: raw_count,
                     pages_fetched: batch.pages_fetched,
                     cache_hit: batch.cache_hit,
                     rendered: batch.rendered,
@@ -180,10 +217,10 @@ where
                     batch
                         .warnings
                         .iter()
-                        .map(|issue| format!("{engine}: {issue}")),
+                        .map(|issue| format!("{engine}: {:?}", issue.kind)),
                 );
                 successful_engines.push(engine.to_string());
-                batches.push((engine, batch.results));
+                batches.push((engine, rows));
             }
             Some(Err(error)) if engines.len() == 1 => return Err(error),
             Some(Err(error)) => {
@@ -201,13 +238,16 @@ where
                         .and_then(|data| data.get("search_issue"))
                         .and_then(|value| serde_json::from_value(value.clone()).ok()),
                 });
-                engine_errors.push(format!("{engine}: {}", error.diagnostic_message()));
-                if matches!(
-                    error.kind,
-                    agena_plugin_host::sdk::PluginErrorKind::PolicyDenied
-                        | agena_plugin_host::sdk::PluginErrorKind::UserDeclined
-                ) {
-                    permission_error.get_or_insert(error);
+                tracing::debug!(%engine, diagnostic = %error.diagnostic_message(), "search source failed");
+                engine_errors.push(format!("{engine}: unavailable"));
+                match error.kind {
+                    PluginErrorKind::PolicyDenied | PluginErrorKind::UserDeclined => {
+                        permission_error.get_or_insert(error);
+                    }
+                    PluginErrorKind::Timeout => {
+                        timeout_error.get_or_insert(error);
+                    }
+                    _ => unavailable = true,
                 }
             }
             None => {
@@ -229,23 +269,67 @@ where
     {
         return Err(error);
     }
+    if successful_engines.is_empty()
+        && !unavailable
+        && let Some(error) = timeout_error
+    {
+        return Err(error);
+    }
     super::ensure_search_available(successful_engines.len(), &engine_errors).map_err(
         |mut error| {
             error.diagnostic.data = Some(serde_json::json!({"engine_reports": engine_reports}));
             error
         },
     )?;
+    let mut results = merge_results(batches, limits.max_results);
+    super::search_output::bound_snippets(results.iter_mut().map(|row| &mut row.result));
     Ok(HtmlSearchOutput {
         query: input.query.trim().to_owned(),
         engine: selection.label(),
-        attempted_engines: engines.iter().map(ToString::to_string).collect(),
+        attempted_engines: engines
+            .iter()
+            .take(launched)
+            .map(ToString::to_string)
+            .collect(),
         successful_engines,
         limits,
-        results: merge_results(batches, input, limits.max_results),
+        results,
         partial: skipped || !engine_errors.is_empty(),
         engine_errors,
         engine_reports,
     })
+}
+
+#[derive(Clone)]
+struct Candidate {
+    position: usize,
+    result: WebSearchResult,
+}
+
+fn normalize_candidates(
+    results: Vec<WebSearchResult>,
+    input: &CrawlWebSearchInput,
+    engine: WebSearchEngine,
+) -> Vec<Candidate> {
+    let mut seen = BTreeSet::new();
+    results
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, mut result)| {
+            let url = canonicalize_url(&result.url).ok()?.to_string();
+            if !domain_allowed(&url, &input.allowed_domains, &input.blocked_domains)
+                || !seen.insert(url.clone())
+            {
+                return None;
+            }
+            result.url = url;
+            result.engine = engine.to_string();
+            Some(Candidate {
+                position: index + 1,
+                result,
+            })
+        })
+        .collect()
 }
 
 struct RankedResult {
@@ -255,8 +339,7 @@ struct RankedResult {
 }
 
 fn merge_results(
-    batches: Vec<(WebSearchEngine, Vec<WebSearchResult>)>,
-    input: &CrawlWebSearchInput,
+    batches: Vec<(WebSearchEngine, Vec<Candidate>)>,
     limit: usize,
 ) -> Vec<MergedResult> {
     // Reciprocal rank fusion: sum 1/(60 + rank), with one vote per engine/URL.
@@ -264,25 +347,9 @@ fn merge_results(
     const RRF_K: f64 = 60.0;
     let mut merged: BTreeMap<String, RankedResult> = BTreeMap::new();
     for (engine_index, (engine, results)) in batches.into_iter().enumerate() {
-        let mut seen = BTreeSet::new();
-        // Source adapters already enforce retrieval budgets. Keep every fetched
-        // candidate for filtering/fusion, including ranks below the final cap.
-        for (index, mut result) in results.into_iter().enumerate() {
-            let Ok(url) = canonicalize_url(&result.url) else {
-                continue;
-            };
-            // Preserve query values/order/repeated keys, path case, scheme and
-            // nondefault port. Fragments and default ports do not identify a
-            // different fetched document. Do not resolve result links here.
-            let url = url.to_string();
-            if !domain_allowed(&url, &input.allowed_domains, &input.blocked_domains)
-                || !seen.insert(url.clone())
-            {
-                continue;
-            }
-            result.url = url.clone();
-            result.engine = engine.to_string();
-            let position = (index + 1, engine_index);
+        for Candidate { position, result } in results {
+            let position = (position, engine_index);
+            let url = result.url.clone();
             let score = 1.0 / (RRF_K + position.0 as f64);
             match merged.entry(url) {
                 std::collections::btree_map::Entry::Vacant(entry) => {
@@ -325,16 +392,7 @@ fn merge_results(
 impl HtmlSearchOutput {
     pub(super) fn into_tool_output(self) -> SdkResult<ToolInvokeOutput> {
         let text = self.to_text();
-        let summary = if self.attempted_engines.len() > 1 {
-            format!(
-                "{} results · {}/{} engines",
-                self.results.len(),
-                self.successful_engines.len(),
-                self.attempted_engines.len()
-            )
-        } else {
-            format!("{} results · {}", self.results.len(), self.engine)
-        };
+        let summary = format!("{} results", self.results.len());
         let title = format!("web search {}", self.query);
         let payload =
             serde_json::to_value(self).map_err(|error| PluginError::internal_error(&error))?;
@@ -349,74 +407,19 @@ impl HtmlSearchOutput {
     }
 
     fn to_text(&self) -> String {
-        let mode = if self.attempted_engines.len() > 1 {
-            format!("{} (aggregated HTML)", self.engine)
-        } else {
-            self.engine.clone()
-        };
-        let mut lines = vec![format!(
-            "Found {} web search result(s) for '{}' via {mode}.",
-            self.results.len(),
-            self.query
-        )];
-        lines.push(format!(
-            "Attempted engines: {}. Successful engines: {}.",
-            self.attempted_engines.join(", "),
-            self.successful_engines.join(", ")
-        ));
-        lines.push(format!(
-            "HTML budgets: up to {} candidates and {} page(s) per engine, including the first; final cap {}. Filtering/deduplication may return fewer; no automatic refill or global offset.",
-            self.limits.max_results_per_engine,
-            self.limits.max_pages_per_engine,
-            self.limits.max_results,
-        ));
+        if self.results.is_empty() {
+            return if self.partial {
+                "No matches from the available search sources.".into()
+            } else {
+                "No matching pages found.".into()
+            };
+        }
+        let mut text =
+            super::search_output::ranked_rows(self.results.iter().map(|row| &row.result));
         if !self.engine_errors.is_empty() {
-            lines.push(format!(
-                "Search partially degraded: {}",
-                self.engine_errors.join("; ")
-            ));
-            if self.results.is_empty() {
-                lines.push("No usable results were returned by the available sources. Unavailable engines did not establish that no matches exist; try another selected engine or a broader query, and respect retry_after_secs instead of immediately repeating blocked requests.".into());
-            }
+            text.push_str("\nSome search sources were unavailable or returned partial results.");
         }
-        if self
-            .engine_reports
-            .iter()
-            .any(|report| report.status == "skipped")
-        {
-            lines.push("Additional search sources were skipped after the requested result count was reached.".into());
-        }
-        lines.push(format!(
-            "Source results before filtering: {}.",
-            self.engine_reports
-                .iter()
-                .map(|report| format!(
-                    "{}={} ({}, {} page(s){})",
-                    report.engine,
-                    report.result_count,
-                    report.status,
-                    report.pages_fetched,
-                    if report.cache_hit { ", cached" } else { "" }
-                ))
-                .collect::<Vec<_>>()
-                .join("; ")
-        ));
-        if !self.results.is_empty() {
-            lines.push("\nSnippets are previews, not fetched-page evidence. Fetch 1-3 relevant URLs before answering factual questions; use fetch with `prompt` for focused extraction. Multiple engines finding a URL does not independently verify its contents.".into());
-        }
-        for (index, merged) in self.results.iter().enumerate() {
-            let result = &merged.result;
-            lines.push(format!(
-                "\n{}. {}\nURL: {}\nSource: {}\nEngines: {}\nDescription: {}",
-                index + 1,
-                result.title,
-                result.url,
-                result.source,
-                merged.engines.join(", "),
-                result.description
-            ));
-        }
-        lines.join("\n")
+        text
     }
 }
 
@@ -435,6 +438,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn auto_does_not_launch_later_engines_when_primary_results_suffice() {
+        let input: CrawlWebSearchInput = serde_json::from_value(serde_json::json!({
+            "query": "fixture", "max_results": 1
+        }))
+        .unwrap();
+        let limits = HtmlSearchLimits::from_input(&input, &WebSearchConfig::default());
+        let output = search(
+            &input,
+            limits,
+            Duration::from_secs(2),
+            Some(Duration::from_millis(10)),
+            |engine, _, _, _| async move {
+                assert!(WebSearchEngine::ALL[..3].contains(&engine));
+                Ok(vec![result("https://example.org/found")])
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(output.attempted_engines.len(), 3);
+        assert_eq!(output.results.len(), 1);
+    }
+
+    #[tokio::test]
     async fn auto_grace_counts_distinct_filtered_results_and_releases_slow_sources() {
         let input: CrawlWebSearchInput = serde_json::from_value(serde_json::json!({
             "query": "fixture", "max_results": 2, "allowed_domains": ["example.org"]
@@ -448,7 +474,7 @@ mod tests {
                 limits,
                 Duration::from_secs(20),
                 Some(Duration::from_millis(15)),
-                |engine, _, _| async move {
+                |engine, _, _, _| async move {
                     let rows = match engine {
                         WebSearchEngine::DuckDuckGo => vec![
                             result("https://example.org/1"),

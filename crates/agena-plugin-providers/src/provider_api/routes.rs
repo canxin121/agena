@@ -3,7 +3,8 @@ use reqwest::Method;
 mod extensions;
 
 pub(super) fn resolve(provider: &str, family: F, input: &ResourceInput) -> Result<Route> {
-    if let Some(route) = extensions::resolve(provider, family, input)? {
+    let a = input.action.unwrap_or_else(|| default_action(family));
+    if let Some(route) = extensions::resolve(provider, family, a, input)? {
         return Ok(route);
     }
     let id = |prefix: &str| {
@@ -29,9 +30,9 @@ pub(super) fn resolve(provider: &str, family: F, input: &ResourceInput) -> Resul
         // A marker avoids accepting any caller-provided endpoint.
         Ok::<_, agena_plugin_sdk::PluginError>("{model}".to_owned())
     };
-    let a = input.action;
     let p = provider;
     let mut route = Route {
+        action: a,
         method: Method::GET,
         path: String::new(),
         model: false,
@@ -449,6 +450,21 @@ pub(super) fn resolve(provider: &str, family: F, input: &ResourceInput) -> Resul
     route.method = method;
     route.path = path;
     Ok(route)
+}
+
+pub(super) fn default_action(family: F) -> A {
+    match family {
+        F::Inference
+        | F::Images
+        | F::Transcription
+        | F::Speech
+        | F::Video
+        | F::Music
+        | F::Embeddings
+        | F::Moderation
+        | F::Tokens => A::Create,
+        _ => A::List,
+    }
 }
 
 fn require_create(action: A, family: F) -> Result<()> {

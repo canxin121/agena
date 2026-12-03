@@ -68,6 +68,7 @@ pub struct ChromeRuntime(Arc<BrowserState>);
 #[derive(Default)]
 struct BrowserState {
     process: Mutex<ProcessState>,
+    startup: Arc<tokio::sync::Mutex<()>>,
     activity: Mutex<BrowserActivity>,
     idle_janitor: OnceLock<()>,
 }
@@ -93,17 +94,48 @@ fn lock<T>(state: &Mutex<T>) -> SdkResult<MutexGuard<'_, T>> {
 impl ChromeRuntime {
     /// Start Chrome lazily and return its DevTools endpoint.
     pub async fn endpoint(&self, options: ChromeOptions) -> SdkResult<String> {
+        if let Some(endpoint) = self.warm_endpoint(&options)? {
+            return Ok(endpoint);
+        }
+        let startup = self.0.startup.clone().lock_owned().await;
+        if let Some(endpoint) = self.warm_endpoint(&options)? {
+            return Ok(endpoint);
+        }
         let permit = agena_plugin_support::BLOCKING_PLUGIN_WORKERS
             .acquire()
             .await
             .map_err(|error| PluginError::internal_error(&error))?;
         let runtime = self.clone();
         tokio::task::spawn_blocking(move || {
-            let _permit = permit;
+            let _permit = (permit, startup);
             runtime.start_or_reuse(&options)
         })
         .await
         .map_err(|error| PluginError::internal_error(&error))?
+    }
+
+    fn warm_endpoint(&self, options: &ChromeOptions) -> SdkResult<Option<String>> {
+        let mut state = match self.0.process.try_lock() {
+            Ok(state) => state,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
+            Err(error) => {
+                return Err(PluginError::internal(format!(
+                    "local Chrome state is unavailable: {error}"
+                )));
+            }
+        };
+        let endpoint = state
+            .browser
+            .as_mut()
+            .and_then(|browser| (!browser.has_exited()).then(|| browser.ws_url.clone()));
+        if endpoint.is_some() {
+            state.idle_timeout = options.idle_timeout;
+            lock(&self.0.activity)?.last_used = Some(Instant::now());
+            if options.idle_timeout.is_some() {
+                self.start_idle_janitor();
+            }
+        }
+        Ok(endpoint)
     }
 
     fn start_or_reuse(&self, options: &ChromeOptions) -> SdkResult<String> {

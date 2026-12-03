@@ -1,13 +1,13 @@
 //! Explicit, credential-free operations for a native skills worker.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    DeclaredSkill, Result, SkillError, SkillImport, SkillManager, SkillRoot, SkillScope,
-    SkillSource,
+    DeclaredSkill, Result, SkillError, SkillImport, SkillInstallPreview, SkillManager, SkillRoot,
+    SkillScope, SkillSource,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -24,11 +24,16 @@ pub struct SkillManagerSnapshot {
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SkillWorkerOperation {
     List,
+    Discover,
     ResolvePath {
         id: String,
     },
     Get {
         id: String,
+    },
+    GetResolved {
+        id: String,
+        document: PathBuf,
     },
     Create {
         scope: SkillScope,
@@ -52,6 +57,11 @@ pub enum SkillWorkerOperation {
         id: String,
         path: String,
     },
+    ReadResourceResolved {
+        id: String,
+        document: PathBuf,
+        path: String,
+    },
     WriteResource {
         id: String,
         path: String,
@@ -65,6 +75,10 @@ pub enum SkillWorkerOperation {
     },
     PreviewInstall {
         package: SkillImport,
+        scope: SkillScope,
+    },
+    PreviewDestination {
+        preview: SkillInstallPreview,
         scope: SkillScope,
     },
     Install {
@@ -91,13 +105,43 @@ impl SkillWorkerOperation {
     }
 
     pub fn execute(self, manager: SkillManager) -> Result<Value> {
+        self.execute_ref(&manager)
+    }
+
+    /// Native workers persist only bounded discovery metadata between calls.
+    pub fn execute_with_cache(
+        self,
+        manager: SkillManager,
+        cache: &Path,
+        scope: &str,
+    ) -> Result<Value> {
+        let manager = manager.with_worker_cache(cache, scope);
+        let result = self.execute_ref(&manager);
+        manager.save_worker_cache(cache);
+        result
+    }
+
+    pub const fn uses_discovery_cache(&self) -> bool {
+        matches!(
+            self,
+            Self::List
+                | Self::Discover
+                | Self::ResolvePath { .. }
+                | Self::Get { .. }
+                | Self::GetResolved { .. }
+        )
+    }
+
+    fn execute_ref(self, manager: &SkillManager) -> Result<Value> {
         fn value(value: impl Serialize) -> Result<Value> {
             serde_json::to_value(value).map_err(|error| SkillError::invalid(error.to_string()))
         }
         match self {
             Self::List => value(manager.list()?),
+            Self::Discover => value(manager.discover()?),
             Self::ResolvePath { id } => value(manager.resolve_path(&id)?),
             Self::Get { id } => value(manager.get(&id)?),
+            Self::GetResolved { id, document } => value(manager.get_resolved(&id, &document)?),
             Self::Create { scope, document } => value(manager.create(scope, &document)?),
             Self::Update {
                 id,
@@ -114,6 +158,9 @@ impl SkillWorkerOperation {
                 expected_revision,
             } => value(manager.set_enabled(&id, enabled, Some(&expected_revision))?),
             Self::ReadResource { id, path } => value(manager.read_resource(&id, &path)?),
+            Self::ReadResourceResolved { id, document, path } => {
+                value(manager.read_resource_resolved(&id, &document, &path)?)
+            }
             Self::WriteResource {
                 id,
                 path,
@@ -132,6 +179,9 @@ impl SkillWorkerOperation {
             } => value(manager.remove_resource(&id, &path, Some(&expected_revision))?),
             Self::PreviewInstall { package, scope } => {
                 value(manager.preview_install(&package, scope)?)
+            }
+            Self::PreviewDestination { preview, scope } => {
+                value(manager.preview_destination(preview, scope))
             }
             Self::Install {
                 package,

@@ -1,7 +1,9 @@
 //! Resource and inference APIs share the active provider connection. Paths are
 //! constructed from an allowlist; callers cannot supply endpoints or credentials.
 mod accounting;
+mod downloads;
 mod multipart;
+mod output;
 pub mod realtime;
 pub use realtime::execute_worker as execute_realtime_worker;
 #[cfg(test)]
@@ -9,9 +11,10 @@ mod performance_tests;
 mod routes;
 #[cfg(test)]
 mod tests;
-mod uploads;
+pub(crate) mod transfer;
+pub(crate) mod uploads;
 
-use super::cloud_media::Service;
+use super::cloud_media::{CLAUDE_FILES_BETA, Service};
 use super::official_service;
 use agena_macros::ToolInput;
 use agena_plugin_sdk::attachment::{AttachmentItem, AttachmentKind, AttachmentSource};
@@ -21,12 +24,13 @@ use futures_util::StreamExt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::collections::BTreeMap;
 
-const MAX_UPLOAD: u64 = 512 * 1024 * 1024;
-const MAX_DOWNLOAD: usize = 512 * 1024 * 1024;
+use downloads::{Download, OutputTarget};
+use transfer::{MAX_DOWNLOAD, MAX_UPLOAD};
+
 const MAX_INLINE_BINARY: usize = 96 * 1024 * 1024;
+const MAX_TRANSCRIPT_PREVIEW: usize = 4096;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -84,8 +88,14 @@ pub enum Action {
 #[serde(deny_unknown_fields)]
 pub struct ResourceInput {
     /// Operation. Each tool documents its supported actions. No automatic retries.
-    #[serde(default)]
-    pub action: Action,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_action",
+        skip_serializing_if = "Option::is_none"
+    )]
+    // Keep the catalog schema stable while Serde preserves omission for dispatch.
+    #[schemars(with = "Action", default = "default_action_in_schema")]
+    pub action: Option<Action>,
     /// Vendor resource ID, or its documented resource name (not an HTTP URL).
     #[serde(default)]
     pub id: Option<String>,
@@ -139,6 +149,17 @@ pub struct ResourceInput {
     #[serde(default)]
     pub last_event_id: Option<String>,
 }
+
+fn deserialize_action<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Action>, D::Error> {
+    Action::deserialize(deserializer).map(Some)
+}
+
+fn default_action_in_schema() -> Option<Action> {
+    Some(Action::List)
+}
+
 fn default_wait() -> u32 {
     20
 }
@@ -167,6 +188,7 @@ pub enum Family {
 }
 
 pub(super) struct Route {
+    action: Action,
     method: reqwest::Method,
     path: String,
     model: bool,
@@ -174,16 +196,21 @@ pub(super) struct Route {
     binary: bool,
 }
 
+#[derive(Default)]
 struct ResourceResponse {
     value: Value,
     request_duration_ms: Option<u64>,
+    attachments: Vec<AttachmentItem>,
+    batch_usage: accounting::BatchUsage,
+    persistence_warnings: Vec<String>,
+    accounting_warning: Option<String>,
 }
 
 impl ResourceResponse {
     fn unmeasured(value: Value) -> Self {
         Self {
             value,
-            request_duration_ms: None,
+            ..Self::default()
         }
     }
 }
@@ -228,31 +255,23 @@ fn segment(value: &str, prefix: &str) -> Result<String> {
     Ok(value.to_owned())
 }
 
+pub(crate) async fn invoke_connected<'a>(
+    service: impl Future<Output = Result<Service<'a>>>,
+    family: Family,
+    input: ResourceInput,
+) -> Result<ToolInvokeOutput> {
+    invoke(service.await?, family, input).await
+}
+
 pub async fn invoke(
     service: Service<'_>,
     family: Family,
-    mut input: ResourceInput,
+    input: ResourceInput,
 ) -> Result<ToolInvokeOutput> {
-    if input.action == Action::List
-        && matches!(
-            family,
-            Family::Inference
-                | Family::Images
-                | Family::Transcription
-                | Family::Speech
-                | Family::Video
-                | Family::Music
-                | Family::Embeddings
-                | Family::Moderation
-                | Family::Tokens
-        )
-    {
-        input.action = Action::Create;
-    }
     let route = routes::resolve(service.provider, family, &input)?;
     validate_input(&input)?;
     if input.stream
-        && (!matches!(family, Family::Inference | Family::Tasks) || input.action != Action::Create)
+        && (!matches!(family, Family::Inference | Family::Tasks) || route.action != Action::Create)
     {
         return Err(invalid(
             "stream is supported only for inference/response creation",
@@ -261,53 +280,52 @@ pub async fn invoke(
     if input.stream && !(1..=50).contains(&input.wait_seconds) {
         return Err(invalid("wait_seconds must be 1..50 for event streams"));
     }
-    if input.action == Action::Wait {
-        if !(1..=50).contains(&input.wait_seconds) {
-            return Err(invalid("wait_seconds must be 1..50"));
-        }
+    if route.action == Action::Wait && !(1..=50).contains(&input.wait_seconds) {
+        return Err(invalid("wait_seconds must be 1..50"));
+    }
+    let target = OutputTarget::authorize(&service, input.output_path.as_deref()).await?;
+    let mut preparation = official_service::ProviderHttpPreparation::default();
+    let response = if route.action == Action::Wait {
         let deadline =
             tokio::time::Instant::now() + std::time::Duration::from_secs(input.wait_seconds as u64);
-        let mut last: Option<Value> = None;
-        let response = loop {
-            let response =
-                match tokio::time::timeout_at(deadline, request(&service, family, &input, &route))
-                    .await
-                {
-                    Ok(Ok(response)) => response.value,
-                    Ok(Err(error)) => {
-                        if let Some(mut response) = last {
-                            response["poll_warning"] = json!(error.failure.user.fallback);
-                            break response;
-                        }
-                        return Err(error);
-                    }
-                    Err(_) => {
-                        let mut response = last.unwrap_or_else(
-                            || json!({"response":{"id":input.id,"status":"pending"}}),
-                        );
-                        response["poll_warning"] =
-                            json!("Polling deadline reached; no task was resubmitted.");
+        let mut last: Option<ResourceResponse> = None;
+        loop {
+            let current = match tokio::time::timeout_at(
+                deadline,
+                request(&service, family, &input, &route, &target, &mut preparation),
+            )
+            .await
+            {
+                Ok(Ok(response)) => response,
+                Ok(Err(error)) => {
+                    if let Some(mut response) = last {
+                        response.value["poll_warning"] = json!(error.failure.user.fallback);
                         break response;
                     }
-                };
-            if !pending(&response) || tokio::time::Instant::now() >= deadline {
-                break response;
+                    return Err(error);
+                }
+                Err(_) => {
+                    let mut response = last.unwrap_or_else(|| {
+                        ResourceResponse::unmeasured(
+                            json!({"response":{"id":input.id,"status":"pending"}}),
+                        )
+                    });
+                    response.value["poll_warning"] =
+                        json!("Polling deadline reached; no task was resubmitted.");
+                    break response;
+                }
+            };
+            if !pending(&current.value) || tokio::time::Instant::now() >= deadline {
+                break current;
             }
-            last = Some(response);
+            last = Some(current);
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             tokio::time::sleep(remaining.min(std::time::Duration::from_secs(2))).await;
-        };
-        return output(&service, family, &input, response, None).await;
-    }
-    let response = request(&service, family, &input, &route).await?;
-    output(
-        &service,
-        family,
-        &input,
-        response.value,
-        response.request_duration_ms,
-    )
-    .await
+        }
+    } else {
+        request(&service, family, &input, &route, &target, &mut preparation).await?
+    };
+    output::publish(&service, family, &input, &target, response).await
 }
 
 fn validate_input(input: &ResourceInput) -> Result<()> {
@@ -332,7 +350,7 @@ fn validate_input(input: &ResourceInput) -> Result<()> {
     {
         return Err(invalid("invalid last_event_id"));
     }
-    if matches!(input.action, Action::Events | Action::StreamEvents)
+    if matches!(input.action, Some(Action::Events | Action::StreamEvents))
         && !(1..=50).contains(&input.wait_seconds)
     {
         return Err(invalid("wait_seconds must be 1..50 for event streams"));
@@ -366,6 +384,8 @@ async fn request(
     family: Family,
     input: &ResourceInput,
     route: &Route,
+    target: &OutputTarget,
+    preparation: &mut official_service::ProviderHttpPreparation,
 ) -> Result<ResourceResponse> {
     let path = if route.path.contains("{model}") {
         let model = official_service::configured_model(
@@ -399,15 +419,14 @@ async fn request(
     if service.provider == "gemini" && route.binary {
         url.query_pairs_mut().append_pair("alt", "media");
     }
-    official_service::validate_provider_endpoint(service.host, url.as_str()).await?;
-    if family == Family::Knowledge && service.provider == "gemini" && input.action == Action::Upload
+    if family == Family::Knowledge && service.provider == "gemini" && route.action == Action::Upload
     {
         return uploads::file_search(service, input, &url)
             .await
             .map(ResourceResponse::unmeasured);
     }
     let mut body = Value::Object(input.parameters.clone().into_iter().collect());
-    if family == Family::Batches && service.provider == "claude" && input.action == Action::Create {
+    if family == Family::Batches && service.provider == "claude" && route.action == Action::Create {
         let requests = body
             .get_mut("requests")
             .and_then(Value::as_array_mut)
@@ -425,7 +444,7 @@ async fn request(
             params.entry("model").or_insert_with(|| json!(model));
         }
     }
-    if family == Family::Agents && input.action == Action::Create {
+    if family == Family::Agents && route.action == Action::Create {
         if service.provider == "chatgpt"
             && input.resource.as_deref().is_none_or(|r| r == "sessions")
         {
@@ -495,7 +514,7 @@ async fn request(
     }
     if service.provider == "gemini"
         && family == Family::Embeddings
-        && input.action == Action::CreateBatch
+        && route.action == Action::CreateBatch
     {
         let model = official_service::configured_model(
             input.model.clone(),
@@ -520,7 +539,7 @@ async fn request(
         match (service.provider, family) {
             ("chatgpt", Family::Images | Family::Transcription) => body["prompt"] = json!(prompt),
             ("chatgpt", Family::Speech) => body["input"] = json!(prompt),
-            ("chatgpt", Family::Tasks) if input.action == Action::Compact => {
+            ("chatgpt", Family::Tasks) if route.action == Action::Compact => {
                 body["input"] = json!([{"role":"user","content":prompt}])
             }
             ("claude", Family::Inference | Family::Tokens) => {
@@ -563,7 +582,7 @@ async fn request(
         family,
         Family::Inference | Family::Tasks | Family::Speech | Family::Video | Family::Music
     ) && route.method == reqwest::Method::POST
-        && input.action == Action::Create
+        && route.action == Action::Create
     {
         body["stream"] = json!(input.stream);
         if service.provider == "claude" {
@@ -573,35 +592,25 @@ async fn request(
                 .or_insert(json!(4096));
         }
     }
-    let client = official_service::authorized_provider_http_client(
-        service.host,
-        url.as_str(),
-        &service.connection,
-    )
-    .await?;
+    let client = preparation
+        .authorize(service.host, url.as_str(), &service.connection)
+        .await?;
+    let mut betas: Vec<_> = input.beta_headers.iter().map(String::as_str).collect();
+    match family {
+        Family::Files => betas.push(CLAUDE_FILES_BETA),
+        Family::Skills => betas.push("skills-2025-10-02"),
+        _ => {}
+    }
     let mut req = client
         .request(route.method.clone(), url)
-        .headers(official_service::provider_headers(&service.connection)?)
-        .header("x-agena-provider-api", service.provider);
+        .headers(service.headers(&betas)?);
     if let Some(last_event_id) = &input.last_event_id {
         req = req.header("last-event-id", last_event_id);
     }
     if family == Family::Agents && service.provider == "chatgpt" {
         req = req.header("openai-beta", "agents=v1");
     }
-    if service.provider == "claude" {
-        req = req.header("anthropic-version", service.anthropic_version);
-        let mut betas = input.beta_headers.clone();
-        if family == Family::Files {
-            betas.push("files-api-2025-04-14".into());
-        }
-        if family == Family::Skills {
-            betas.push("skills-2025-10-02".into());
-        }
-        if !betas.is_empty() {
-            req = req.header("anthropic-beta", betas.join(","));
-        }
-    }
+    let mut transfer_budget = None;
     if route.multipart {
         let mut form = reqwest::multipart::Form::new();
         for (key, value) in multipart::fields(body.as_object().unwrap())? {
@@ -624,19 +633,29 @@ async fn request(
         } else {
             MAX_UPLOAD
         };
-        let mut total = 0u64;
+        let mut remaining = MAX_UPLOAD;
+        let mut files = Vec::with_capacity(paths.len());
         for path in paths {
-            let local = authorized_input(
+            let local = transfer::UploadInput::authorize(
                 service,
                 path,
                 input.expected_sha256.as_deref(),
-                upload_limit,
+                remaining.min(upload_limit),
             )
             .await?;
-            total = total.saturating_add(local.len() as u64);
-            if total > MAX_UPLOAD {
-                return Err(invalid("upload inputs exceed 512 MiB"));
-            }
+            remaining -= local.size();
+            files.push((path, local));
+        }
+        // Reserve both directions together for transcription. A paid request
+        // can return a body before the HTTP stack releases its upload stream.
+        let download_limit = if route.binary || family == Family::Transcription {
+            MAX_DOWNLOAD
+        } else {
+            0
+        };
+        let budget = transfer::reserve(MAX_UPLOAD - remaining + download_limit).await?;
+        for (path, local) in files {
+            let local = local.snapshot(budget.clone()).await?;
             let skill_path = std::path::Path::new(path)
                 .strip_prefix(service.root)
                 .unwrap_or(std::path::Path::new(path));
@@ -648,7 +667,7 @@ async fn request(
             {
                 skill_path.to_string_lossy().replace('\\', "/")
             } else {
-                PathBuf::from(path)
+                std::path::Path::new(path)
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("input")
@@ -669,22 +688,19 @@ async fn request(
             } else {
                 "file"
             };
-            if matches!(field, "recording" | "audio_sample") && local.len() > 10 * 1024 * 1024 {
-                return Err(invalid("voice recordings must not exceed 10 MiB"));
-            }
             let mime = multipart::file_mime(&filename);
-            let part = reqwest::multipart::Part::bytes(local)
-                .file_name(filename)
-                .mime_str(mime)
-                .map_err(|e| PluginError::internal_error(&e))?;
-            form = form.part(field, part);
+            form = form.part(field, local.part(filename, mime)?);
         }
         req = req.multipart(form);
+        transfer_budget = Some(budget);
     } else if route.method != reqwest::Method::GET && route.method != reqwest::Method::DELETE {
         req = req.json(&body);
     }
+    let req = req
+        .build()
+        .map_err(|error| PluginError::invalid_params_error(&error))?;
     let request_started_at = std::time::Instant::now();
-    let response = client.send(req).await.map_err(|error| {
+    let response = client.execute(req).await.map_err(|error| {
         request_error(
             family,
             &route.method,
@@ -696,64 +712,55 @@ async fn request(
             ),
         )
     })?;
-    if response.status().is_success()
-        && response
-            .headers()
-            .get("content-type")
-            .and_then(|s| s.to_str().ok())
-            .is_some_and(|s| s.contains("text/event-stream"))
-    {
-        if !(1..=50).contains(&input.wait_seconds) {
-            return Err(invalid("wait_seconds must be 1..50 for event streams"));
-        }
-        return read_events(response, input.wait_seconds)
-            .await
-            .map(ResourceResponse::unmeasured);
-    }
-    let textual_transcription = family == Family::Transcription
-        && response.status().is_success()
-        && !response
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .contains("json");
-    if (route.binary || textual_transcription) && response.status().is_success() {
-        let mime = response
-            .headers()
-            .get("content-type")
-            .and_then(|s| s.to_str().ok())
-            .unwrap_or("application/octet-stream")
-            .to_owned();
-        let bytes = response_bytes(response, MAX_DOWNLOAD)
-            .await
-            .map_err(|error| request_error(family, &route.method, error))?;
-        let attachment = save_binary(service, input.output_path.as_deref(), &mime, bytes).await?;
-        return Ok(ResourceResponse::unmeasured(json!({"download":attachment})));
-    }
-    if response.status() == reqwest::StatusCode::NO_CONTENT {
-        return Ok(ResourceResponse::unmeasured(json!({"deleted":true})));
-    }
-    // Batch results are often JSONL, not a JSON object.
-    if input.action == Action::Results && response.status().is_success() {
-        let mime = response
-            .headers()
-            .get("content-type")
-            .and_then(|s| s.to_str().ok())
-            .unwrap_or("application/x-ndjson")
-            .to_owned();
-        let bytes = response_bytes(response, MAX_DOWNLOAD)
-            .await
-            .map_err(|error| request_error(family, &route.method, error))?;
-        let usage_entries = if service.provider == "claude" {
-            accounting::batch_results(&bytes)?
-        } else {
-            Vec::new()
+    if response.status().is_success() {
+        let request_id = || {
+            official_service::response_request_id(response.headers(), &service.connection.headers)
         };
-        let attachment = save_binary(service, input.output_path.as_deref(), &mime, bytes).await?;
-        return Ok(ResourceResponse::unmeasured(
-            json!({"download":attachment,"usage_entries":usage_entries}),
-        ));
+        let mime = response
+            .headers()
+            .get("content-type")
+            .and_then(|header| header.to_str().ok());
+        if mime.is_some_and(|mime| mime.contains("text/event-stream")) {
+            if !(1..=50).contains(&input.wait_seconds) {
+                return Err(invalid("wait_seconds must be 1..50 for event streams"));
+            }
+            let request_id = request_id();
+            let mut value = read_events(response, input.wait_seconds).await?;
+            value["request_id"] = json!(request_id);
+            return Ok(ResourceResponse::unmeasured(value));
+        }
+        let transcript =
+            family == Family::Transcription && !mime.is_some_and(|mime| mime.contains("json"));
+        if route.binary || route.action == Action::Results || transcript {
+            let mime = mime
+                .unwrap_or(if route.action == Action::Results {
+                    "application/x-ndjson"
+                } else if transcript {
+                    "text/plain"
+                } else {
+                    "application/octet-stream"
+                })
+                .to_owned();
+            let options = Download {
+                batch_results: route.action == Action::Results && service.provider == "claude",
+                transcript,
+                mime,
+                request_id: request_id(),
+            };
+            return Ok(options
+                .persist(service, target, response, transfer_budget)
+                .await);
+        }
+        if response.status() == reqwest::StatusCode::NO_CONTENT {
+            let mut receipt = json!({"request_id": request_id()});
+            let fact = if route.method == reqwest::Method::DELETE {
+                "deleted"
+            } else {
+                "acknowledged"
+            };
+            receipt[fact] = json!(true);
+            return Ok(ResourceResponse::unmeasured(receipt));
+        }
     }
     let (status, request_id, value) = official_service::read_json_response_bounded(
         response,
@@ -782,6 +789,7 @@ async fn request(
                 .as_millis()
                 .min(u128::from(u64::MAX)) as u64,
         ),
+        ..ResourceResponse::default()
     })
 }
 
@@ -879,128 +887,6 @@ pub(super) async fn authorized_input(
         expected,
     )
     .await
-}
-
-async fn response_bytes(response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
-    if response.content_length().is_some_and(|n| n > limit as u64) {
-        return Err(invalid("provider file exceeds download limit"));
-    }
-    let mut stream = response.bytes_stream();
-    let mut bytes = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|error| {
-            official_service::provider_transport_error("provider", "download", &error, None)
-        })?;
-        if bytes.len().saturating_add(chunk.len()) > limit {
-            return Err(invalid("provider file exceeds download limit"));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
-}
-
-pub(super) async fn save_binary(
-    service: &Service<'_>,
-    output: Option<&str>,
-    mime: &str,
-    bytes: Vec<u8>,
-) -> Result<AttachmentItem> {
-    let raw_pcm = mime.to_ascii_lowercase().starts_with("audio/pcm")
-        || mime.to_ascii_lowercase().starts_with("audio/l16");
-    let (mime, bytes) = if raw_pcm {
-        let rate = mime
-            .split(';')
-            .find_map(|v| {
-                v.trim()
-                    .strip_prefix("rate=")
-                    .and_then(|v| v.parse::<u32>().ok())
-            })
-            .unwrap_or(24000);
-        if !(8000..=192000).contains(&rate) || !bytes.len().is_multiple_of(2) {
-            return Err(invalid("invalid provider PCM format"));
-        }
-        ("audio/wav", realtime::wav(bytes, rate))
-    } else if mime.starts_with("image/") && bytes.starts_with(b"\xff\xd8\xff") {
-        ("image/jpeg", bytes)
-    } else if mime.starts_with("image/")
-        && bytes.starts_with(b"RIFF")
-        && bytes.get(8..12) == Some(b"WEBP")
-    {
-        ("image/webp", bytes)
-    } else if mime.starts_with("audio/")
-        && (bytes.starts_with(b"ID3")
-            || (bytes.len() > 1 && bytes[0] == 0xff && bytes[1] & 0xe0 == 0xe0))
-    {
-        ("audio/mpeg", bytes)
-    } else {
-        (mime, bytes)
-    };
-    let kind = if mime.starts_with("image/") {
-        AttachmentKind::Image
-    } else if mime.starts_with("audio/") {
-        AttachmentKind::Audio
-    } else if mime.starts_with("video/") {
-        AttachmentKind::Video
-    } else if mime.starts_with("application/pdf") {
-        AttachmentKind::Pdf
-    } else {
-        AttachmentKind::File
-    };
-    let extension = match mime.split(';').next().unwrap_or(mime).trim() {
-        "image/png" => "png",
-        "image/jpeg" => "jpg",
-        "image/webp" => "webp",
-        "audio/wav" | "audio/x-wav" => "wav",
-        "audio/mpeg" => "mp3",
-        "audio/ogg" => "ogg",
-        "audio/flac" => "flac",
-        "video/mp4" => "mp4",
-        "application/pdf" => "pdf",
-        "application/json" => "json",
-        "application/x-ndjson" | "application/jsonl" => "jsonl",
-        "text/plain" => "txt",
-        "text/csv" => "csv",
-        "text/vtt" => "vtt",
-        "application/x-subrip" => "srt",
-        "audio/opus" => "opus",
-        "audio/aac" => "aac",
-        _ => "bin",
-    };
-    let path = if let Some(output) = output {
-        let path = official_service::resolve_local_path(service.root, output)?;
-        agena_plugin_support::permissions::require_path(
-            service.host.as_ref(),
-            agena_domain::PathKind::Write,
-            &path.to_string_lossy(),
-        )
-        .await?;
-        path
-    } else {
-        agena_storage_layout::StorageLayout::current()
-            .artifacts_dir(service.root)
-            .join("provider-tools")
-            .join(service.provider)
-            .join(format!("{}.{}", uuid::Uuid::new_v4().simple(), extension))
-    };
-    let sha256 = hex::encode(Sha256::digest(&bytes));
-    let size_bytes = bytes.len() as u64;
-    agena_plugin_support::artifact_file::persist_new(path.clone(), bytes, "provider output")
-        .await?;
-    Ok(AttachmentItem {
-        kind,
-        mime: mime.into(),
-        source: AttachmentSource::LocalPath {
-            path: path.to_string_lossy().into_owned(),
-        },
-        filename: path.file_name().and_then(|n| n.to_str()).map(str::to_owned),
-        title: Some("Provider output".into()),
-        size_bytes: Some(size_bytes),
-        sha256: Some(sha256),
-        width: None,
-        height: None,
-        duration_ms: None,
-        page_count: None,
-    })
 }
 
 fn pending(value: &Value) -> bool {
@@ -1146,7 +1032,10 @@ fn synchronous_request_duration(
     response: &Value,
     duration_ms: Option<u64>,
 ) -> Option<u64> {
-    (input.action == Action::Create
+    (input
+        .action
+        .unwrap_or_else(|| routes::default_action(family))
+        == Action::Create
         && !input.stream
         && !pending(response)
         && performance_response_succeeded(response)
@@ -1164,107 +1053,6 @@ fn synchronous_request_duration(
         ))
     .then_some(duration_ms)
     .flatten()
-}
-
-async fn output(
-    service: &Service<'_>,
-    family: Family,
-    input: &ResourceInput,
-    mut response: Value,
-    request_duration_ms: Option<u64>,
-) -> Result<ToolInvokeOutput> {
-    let mut warnings = Vec::new();
-    let request_duration_ms =
-        synchronous_request_duration(family, input, &response, request_duration_ms);
-    let usage = accounting::metadata(
-        service,
-        family,
-        input,
-        &response,
-        request_duration_ms,
-        &mut warnings,
-    )
-    .await?;
-    if let Some(object) = response.as_object_mut() {
-        object.remove("usage_entries");
-    }
-    let mut attachments = Vec::new();
-    if let Some(download) = response.get("download") {
-        attachments.push(
-            serde_json::from_value(download.clone())
-                .map_err(|e| PluginError::internal_error(&e))?,
-        );
-    }
-    let mut candidates = Vec::new();
-    collect_binary(&mut response, &mut candidates);
-    for (mime, encoded) in candidates {
-        let output_path = if attachments.is_empty() {
-            input.output_path.as_deref()
-        } else {
-            None
-        };
-        let result = persist_binary_field(encoded, async |bytes| {
-            save_binary(service, output_path, &mime, bytes).await
-        })
-        .await;
-        match result {
-            Ok(attachment) => attachments.push(attachment),
-            Err(error) => warnings.push(error.failure.user.fallback),
-        }
-    }
-    let pending = pending(&response);
-    let vendor_response = response.get("response").unwrap_or(&response);
-    let resource_id = vendor_response
-        .get("id")
-        .or_else(|| vendor_response.get("name"))
-        .cloned()
-        .or_else(|| input.id.as_ref().map(|id| json!(id)));
-    let provider_status = vendor_response
-        .get("status")
-        .or_else(|| vendor_response.get("stop_reason"))
-        .cloned();
-    let receipt =
-        serde_json::to_vec_pretty(&response).map_err(|e| PluginError::internal_error(&e))?;
-    let receipt_path = agena_storage_layout::StorageLayout::current()
-        .artifacts_dir(service.root)
-        .join("provider-tools")
-        .join(service.provider)
-        .join(format!("{}.json", uuid::Uuid::new_v4().simple()));
-    let persisted = agena_plugin_support::artifact_file::persist_new(
-        receipt_path.clone(),
-        receipt,
-        "provider API receipt",
-    )
-    .await;
-    if let Err(error) = &persisted {
-        warnings.push(error.failure.user.fallback.clone());
-    }
-    let text =
-        serde_json::to_string_pretty(&response).map_err(|e| PluginError::internal_error(&e))?;
-    let preview = official_service::truncate_text(&text, 32 * 1024);
-    let small_response = if text.len() <= 128 * 1024 {
-        response
-    } else {
-        json!({"truncated":true,"preview":preview})
-    };
-    Ok(ToolInvokeOutput::from_parts(
-        format!("{} {family:?}", service.provider),
-        if pending {
-            "Provider task pending; retain the resource ID"
-        } else {
-            "Provider response received"
-        },
-        preview,
-        Some(
-            json!({"provider_id":service.connection.provider_id,"provider":service.provider,"response":small_response,
-            "execution_location":"vendor_cloud","local_workspace_automatically_available":false,
-            "pending":pending,"resource_id":resource_id,"provider_status":provider_status,
-            "receipt_path":persisted.is_ok().then(||receipt_path.to_string_lossy().into_owned()),
-            "persistence_warnings":warnings,"safe_to_reexecute_automatically":false,"local_actions_executed":false}),
-        ),
-        usage,
-        attachments,
-    ))
 }
 
 async fn persist_binary_field<T>(

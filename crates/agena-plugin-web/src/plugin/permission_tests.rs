@@ -14,7 +14,7 @@ async fn mixed_search_sources_keep_success_and_report_denied_sources() {
         limits,
         Duration::from_secs(1),
         None,
-        |engine, _, _| async move {
+        |engine, _, _, _| async move {
             if engine == WebSearchEngine::Bing {
                 Ok(WebSearchResponse::default())
             } else {

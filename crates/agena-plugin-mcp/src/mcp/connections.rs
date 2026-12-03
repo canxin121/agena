@@ -3,10 +3,14 @@
 mod tests;
 use super::*;
 use agena_domain::{PathKind, mcp_connections::*};
-use agena_mcp_client::{FileTokenStore, HttpAuth, McpToolPolicy, ServerSpec, management};
+use agena_mcp_client::{
+    FileTokenStore, HttpAuth, McpError, McpResult, McpToolPolicy, ServerSpec, management,
+};
 use agena_plugin_host::sdk::{
-    HostClient,
-    host_api::{HostMcpServerSpec, HostProcessResources},
+    HostClient, PluginErrorKind,
+    host_api::{
+        HostMcpServerSpec, HostPreparedProcessSandbox, HostProcessResources, PermissionQuery,
+    },
 };
 use agena_runtime_config::{
     McpHttpAuthConfig, McpServerConfig,
@@ -15,6 +19,7 @@ use agena_runtime_config::{
     },
 };
 use std::path::{Path, PathBuf};
+use std::{collections::BTreeSet, net::SocketAddr, sync::Mutex};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, ToolInput)]
 #[serde(deny_unknown_fields)]
@@ -93,8 +98,97 @@ pub(super) struct ConnectionBridgeInput {
 fn store_error(error: McpManagementError) -> PluginError {
     PluginError::invalid_params(error.message)
 }
-fn transport_error(error: agena_mcp_client::McpError) -> PluginError {
-    PluginError::invalid_params(error.user_message())
+const REMOTE_DIAGNOSTIC_LIMIT: usize = 1024;
+
+pub(super) fn cancelled() -> PluginError {
+    PluginError::from_kind(PluginErrorKind::Cancelled, "The MCP request was cancelled.")
+}
+
+pub(super) fn transport_error(error: McpError) -> PluginError {
+    let kind = match &error {
+        McpError::PermissionDenied | McpError::ToolDisallowed { .. } => {
+            PluginErrorKind::PolicyDenied
+        }
+        McpError::SamplingDeclined => PluginErrorKind::UserDeclined,
+        McpError::Timeout(_) => PluginErrorKind::Timeout,
+        // rmcp's default cancellation is flattened into Transport by the client.
+        McpError::Transport(message) if message == "request cancelled" => return cancelled(),
+        McpError::Transport(message) if message.contains("MCP HTTP DNS resolution timed out") => {
+            return PluginError::from_kind(
+                PluginErrorKind::Timeout,
+                "MCP HTTP DNS resolution timed out.",
+            );
+        }
+        McpError::Transport(message)
+            if message.contains("permission for an MCP network endpoint was not granted") =>
+        {
+            PluginErrorKind::PolicyDenied
+        }
+        McpError::Io(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            PluginErrorKind::PolicyDenied
+        }
+        McpError::Io(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+            PluginErrorKind::Timeout
+        }
+        McpError::CapabilityUnavailable { .. } | McpError::SamplingUnsupported => {
+            PluginErrorKind::CapabilityUnavailable
+        }
+        McpError::Auth(_) => PluginErrorKind::InvalidParams,
+        McpError::Transport(_)
+        | McpError::Http(_)
+        | McpError::Io(_)
+        | McpError::TransportClosed
+        | McpError::ServerNotConnected(_)
+        | McpError::Shutdown
+        | McpError::UnconfirmedClosure => PluginErrorKind::Disconnected,
+        McpError::Rpc { .. } | McpError::Malformed(_) | McpError::Serde(_) => {
+            PluginErrorKind::Internal
+        }
+    };
+    let public = match (kind, &error) {
+        (PluginErrorKind::PolicyDenied, McpError::Transport(_) | McpError::Io(_)) => {
+            McpError::PermissionDenied.user_message()
+        }
+        (PluginErrorKind::Timeout, McpError::Io(_)) => "The MCP request timed out.".into(),
+        _ => error.user_message(),
+    };
+    match error {
+        McpError::Rpc { code, message } => PluginError::from_kind_with_public_detail(
+            kind,
+            format!(
+                "MCP RPC error {code}. {}",
+                output::excerpt(&message, REMOTE_DIAGNOSTIC_LIMIT)
+            ),
+            public,
+        ),
+        _ => PluginError::from_kind(kind, public),
+    }
+}
+
+pub(super) fn tool_rejection(content: &[ContentBlock]) -> PluginError {
+    let mut diagnostic = String::new();
+    for block in content {
+        if diagnostic.len() >= REMOTE_DIAGNOSTIC_LIMIT {
+            break;
+        }
+        if let ContentBlock::Text { text, .. } = block {
+            if !diagnostic.is_empty() {
+                diagnostic.push('\n');
+            }
+            output::push_excerpt(&mut diagnostic, text, REMOTE_DIAGNOSTIC_LIMIT);
+        }
+    }
+    let detail = agena_failure::diagnostic::scrubbed_preserve(&diagnostic, 180);
+    let mut public = "The MCP server reported a tool error.".to_owned();
+    if !detail.is_empty() {
+        public.push(' ');
+        public.push_str(&detail);
+    }
+    // InvalidParams is the host's non-internal request failure kind. Keep the
+    // protocol-level rejection distinct on the plugin's typed error as well.
+    let mut error = PluginError::invalid_params_with_public_detail(diagnostic, public);
+    error.failure.code = agena_failure::FailureCode::new("mcp.tool_rejected");
+    error
 }
 async fn io<T: Send + 'static>(
     f: impl FnOnce() -> McpManagementResult<T> + Send + 'static,
@@ -104,17 +198,39 @@ async fn io<T: Send + 'static>(
         .map_err(|_| PluginError::internal("MCP configuration operation could not finish."))?
         .map_err(store_error)
 }
-fn output<T: Serialize>(label: &str, value: T) -> SdkResult<ToolInvokeOutput> {
+fn output<T: Serialize>(
+    label: &str,
+    summary: impl Into<String>,
+    text: impl Into<String>,
+    value: T,
+) -> SdkResult<ToolInvokeOutput> {
     let value = serde_json::to_value(value)
         .map_err(|_| PluginError::internal("Could not encode MCP management result."))?;
     Ok(ToolInvokeOutput::from_parts(
         label,
-        label,
-        serde_json::to_string_pretty(&value).unwrap_or_default(),
+        summary,
+        text,
         Some(value),
         BTreeMap::new(),
         vec![],
     ))
+}
+
+fn connection_detail_output(
+    label: &str,
+    detail: McpConnectionDetail,
+) -> SdkResult<ToolInvokeOutput> {
+    let summary = &detail.summary;
+    let name = output::excerpt(&summary.name, 128);
+    let scope = match summary.scope {
+        McpConnectionScope::Global => "global",
+        McpConnectionScope::Workspace => "workspace",
+    };
+    let text = format!(
+        "{name} uses {} in the {scope} scope. {} tools advertised.",
+        summary.transport, summary.tool_count,
+    );
+    output(label, format!("{name} · {}", summary.state), text, detail)
 }
 
 pub fn network_permission_target(target: &str) -> SdkResult<String> {
@@ -136,7 +252,15 @@ pub struct ConnectionNetworkAuthority {
     host: Arc<dyn HostClient>,
     context: agena_plugin_host::sdk::host_api::HostCallbackContext,
     cancellation: Option<agena_process::sandbox_http::WorkerCancellation>,
-    denial: std::sync::Mutex<Option<PluginError>>,
+    denial: Mutex<Option<PluginError>>,
+    catalog_grant: Mutex<Option<CatalogGrant>>,
+}
+
+#[derive(Clone)]
+pub(super) struct CatalogGrant {
+    origin: String,
+    addresses: BTreeSet<SocketAddr>,
+    policy: Option<[u8; 32]>,
 }
 #[async_trait::async_trait]
 impl agena_mcp_client::McpHttpNetworkAuthorizer for ConnectionNetworkAuthority {
@@ -147,6 +271,7 @@ impl agena_mcp_client::McpHttpNetworkAuthorizer for ConnectionNetworkAuthority {
     async fn authorize(&self, target: &str) -> agena_mcp_client::McpResult<()> {
         let target = network_permission_target(target)
             .map_err(|_| agena_mcp_client::McpError::PermissionDenied)?;
+        self.record_catalog_grant(&target, |_| true);
         if let Err(error) = agena_plugin_host::sdk::host_api::run_in_isolated_host_callback_context(
             self.context.clone(),
             self.host.require_network_permission(target),
@@ -167,17 +292,20 @@ impl agena_mcp_client::McpHttpNetworkAuthorizer for ConnectionNetworkAuthority {
     ) -> agena_mcp_client::McpResult<agena_process::sandbox::SandboxPolicy> {
         let target = network_permission_target(target)
             .map_err(|_| agena_mcp_client::McpError::PermissionDenied)?;
-        let result = agena_plugin_host::sdk::host_api::run_in_isolated_host_callback_context(
-            self.context.clone(),
-            self.host.prepare_worker_sandbox(HostProcessResources {
-                network: vec![target],
-                ..Default::default()
-            }),
-        )
-        .await;
-        match result {
-            Ok(prepared) => serde_json::from_value(prepared.policy)
-                .map_err(|_| agena_mcp_client::McpError::PermissionDenied),
+        match self.prepare_worker(&target).await {
+            Ok(prepared) => {
+                self.record_catalog_grant(&target, |grant| {
+                    let Some(policy) = policy_revision(&prepared) else {
+                        return false;
+                    };
+                    if grant.policy.is_some_and(|prior| prior != policy) {
+                        return false;
+                    }
+                    grant.policy = Some(policy);
+                    true
+                });
+                serde_json::from_value(prepared.policy).map_err(|_| McpError::PermissionDenied)
+            }
             Err(error) => {
                 if let Ok(mut denial) = self.denial.lock() {
                     *denial = Some(error);
@@ -190,18 +318,24 @@ impl agena_mcp_client::McpHttpNetworkAuthorizer for ConnectionNetworkAuthority {
     async fn authorize_resolved(
         &self,
         target: &str,
-        address: std::net::SocketAddr,
+        address: SocketAddr,
     ) -> agena_mcp_client::McpResult<bool> {
         let target = network_permission_target(target)
             .map_err(|_| agena_mcp_client::McpError::PermissionDenied)?;
         let result = agena_plugin_host::sdk::host_api::run_in_isolated_host_callback_context(
             self.context.clone(),
             self.host
-                .check_resolved_network_permission(target, address.to_string()),
+                .check_resolved_network_permission(target.clone(), address.to_string()),
         )
         .await;
         match result {
-            Ok(agena_plugin_host::sdk::host_api::PermissionQuery::Allow {}) => Ok(true),
+            Ok(PermissionQuery::Allow {}) => {
+                self.record_catalog_grant(&target, |grant| {
+                    grant.addresses.insert(address);
+                    grant.addresses.len() <= 32
+                });
+                Ok(true)
+            }
             Ok(_) => Ok(false),
             Err(error) => {
                 if let Ok(mut denial) = self.denial.lock() {
@@ -222,15 +356,99 @@ impl ConnectionNetworkAuthority {
             cancellation: agena_plugin_host::current_plugin_call_completion()
                 .map(|completion| completion.cancellation_token()),
             denial: Default::default(),
+            catalog_grant: Default::default(),
         }))
     }
 
-    pub fn finish<T>(&self, result: agena_mcp_client::McpResult<T>) -> SdkResult<T> {
-        if let Some(error) = self.denial.lock().ok().and_then(|mut denial| denial.take()) {
+    pub fn finish<T>(&self, result: McpResult<T>) -> SdkResult<T> {
+        let denial = self.denial.lock().ok().and_then(|mut denial| denial.take());
+        if result.is_err()
+            && self
+                .cancellation
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
+        {
+            return Err(cancelled());
+        }
+        if let Some(error) = denial {
             return Err(error);
         }
         result.map_err(transport_error)
     }
+
+    async fn prepare_worker(&self, origin: &str) -> SdkResult<HostPreparedProcessSandbox> {
+        agena_plugin_host::sdk::host_api::run_in_isolated_host_callback_context(
+            self.context.clone(),
+            self.host.prepare_worker_sandbox(HostProcessResources {
+                network: vec![origin.to_owned()],
+                ..Default::default()
+            }),
+        )
+        .await
+    }
+
+    pub(super) async fn policy_revision(&self, origin: &str) -> SdkResult<Option<[u8; 32]>> {
+        Ok(policy_revision(&self.prepare_worker(origin).await?))
+    }
+
+    pub(super) fn track_catalog(&self, origin: String) {
+        *self.catalog_grant.lock().unwrap_or_else(|e| e.into_inner()) = Some(CatalogGrant {
+            origin,
+            addresses: BTreeSet::new(),
+            policy: None,
+        });
+    }
+
+    fn record_catalog_grant(&self, origin: &str, update: impl FnOnce(&mut CatalogGrant) -> bool) {
+        let mut grant = self.catalog_grant.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(state) = grant.as_mut() else {
+            return;
+        };
+        if state.origin != origin || !update(state) {
+            *grant = None;
+        }
+    }
+
+    pub(super) fn catalog_grant(&self) -> Option<CatalogGrant> {
+        self.catalog_grant
+            .lock()
+            .ok()?
+            .take()
+            .filter(|grant| grant.policy.is_some() && !grant.addresses.is_empty())
+    }
+
+    pub(super) async fn allows_cached_catalog(&self, grant: &CatalogGrant) -> SdkResult<bool> {
+        if self.policy_revision(&grant.origin).await? != grant.policy {
+            return Ok(false);
+        }
+        for address in &grant.addresses {
+            let result = agena_mcp_client::McpHttpNetworkAuthorizer::authorize_resolved(
+                self,
+                &grant.origin,
+                *address,
+            )
+            .await;
+            if !self.finish(result)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+pub(super) fn policy_revision(prepared: &HostPreparedProcessSandbox) -> Option<[u8; 32]> {
+    if prepared.call_bound {
+        return None;
+    }
+    output::json_digest(&(
+        &prepared.scope,
+        &prepared.workspace_root,
+        &prepared.cwd,
+        &prepared.additional_working_directories,
+        &prepared.policy,
+        prepared.permission_snapshot.as_ref()?,
+    ))
+    .ok()
 }
 
 impl McpPlugin {
@@ -417,10 +635,15 @@ impl McpPlugin {
         };
         output(
             "MCP connection saved",
+            connection.as_ref().map_or_else(
+                || "Settings saved".into(),
+                |entry| format!("Saved {}", output::excerpt(&entry.summary.name, 128)),
+            ),
+            warning.as_deref().unwrap_or_default(),
             McpMutationResult {
                 saved: true,
                 connection,
-                warning,
+                warning: warning.clone(),
                 reload_task_id,
             },
         )
@@ -430,7 +653,31 @@ impl McpPlugin {
         let store = self.connection_catalog_store().await?;
         let mut catalog = io(move || store.list()).await?;
         management::project_catalog(&mut catalog, Some(&self.manager)).await;
-        output("MCP connections", catalog)
+        let count = catalog.connections.len();
+        let connected = catalog
+            .connections
+            .iter()
+            .filter(|item| item.state == "connected")
+            .count();
+        let mut text = catalog
+            .connections
+            .iter()
+            .take(12)
+            .map(|item| format!("- {} ({})", output::excerpt(&item.name, 128), item.state))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if count > 12 {
+            text.push_str(&format!("\n{} more connections in the result.", count - 12));
+        }
+        if count == 0 {
+            text = "No saved connections.".into();
+        }
+        output(
+            "MCP connections",
+            format!("{count} saved · {connected} connected"),
+            text,
+            catalog,
+        )
     }
     pub(super) async fn connection_get(&self, id: &str) -> SdkResult<ToolInvokeOutput> {
         let store = self.connection_catalog_store().await?;
@@ -439,7 +686,7 @@ impl McpPlugin {
             detail.config = Value::Null;
             detail.secret_paths.clear();
         }
-        output("MCP connection", detail)
+        connection_detail_output("MCP connection", detail)
     }
 
     async fn connection_detail(&self, id: &str) -> SdkResult<McpConnectionDetail> {
@@ -537,9 +784,24 @@ impl McpPlugin {
         input: McpImportPreviewRequest,
     ) -> SdkResult<ToolInvokeOutput> {
         let store = self.connection_store(None).await?;
+        let preview = io(move || store.preview_import(&input)).await?;
+        let valid = preview.candidates.iter().filter(|item| item.valid).count();
+        let conflicts = preview
+            .candidates
+            .iter()
+            .filter(|item| item.conflict)
+            .count();
         output(
             "MCP import preview",
-            io(move || store.preview_import(&input)).await?,
+            format!(
+                "{valid} of {} candidates are valid",
+                preview.candidates.len()
+            ),
+            format!(
+                "{conflicts} name conflicts and {} document errors.",
+                preview.errors.len()
+            ),
+            preview,
         )
     }
     pub(super) async fn connection_import(
@@ -568,15 +830,18 @@ impl McpPlugin {
             ),
         };
         let catalog = io(move || store.list()).await?;
+        let installed = catalog
+            .connections
+            .into_iter()
+            .filter(|c| ids.contains(&c.id))
+            .collect::<Vec<_>>();
         output(
             "MCP connections imported",
+            format!("{} connections installed", installed.len()),
+            warning.as_deref().unwrap_or_default(),
             McpImportResult {
-                installed: catalog
-                    .connections
-                    .into_iter()
-                    .filter(|c| ids.contains(&c.id))
-                    .collect(),
-                warning,
+                installed,
+                warning: warning.clone(),
                 reload_task_id,
             },
         )
@@ -602,18 +867,31 @@ impl McpPlugin {
         let cloned = store.clone();
         let token_store_enabled = io(move || cloned.token_store_enabled()).await?;
         let timeout = config.timeouts();
+        let result = management::test_connection_authorized(
+            &name,
+            spec,
+            store.workspace_root,
+            timeout.connect_ms,
+            timeout.request_ms,
+            token_store_enabled,
+            self.connection_network_authority()?,
+        )
+        .await;
+        let text = result.error.clone().unwrap_or_else(|| {
+            format!(
+                "The server advertised {} tools in {} ms.",
+                result.tool_count, result.elapsed_ms
+            )
+        });
         output(
             "MCP connection test",
-            management::test_connection_authorized(
-                &name,
-                spec,
-                store.workspace_root,
-                timeout.connect_ms,
-                timeout.request_ms,
-                token_store_enabled,
-                self.connection_network_authority()?,
-            )
-            .await,
+            if result.ok {
+                "Server responded"
+            } else {
+                "Connection failed"
+            },
+            text,
+            result,
         )
     }
     pub(super) async fn connection_reconnect(&self, id: &str) -> SdkResult<ToolInvokeOutput> {
@@ -639,12 +917,9 @@ impl McpPlugin {
         .await?;
         let name = detail.summary.name.clone();
         self.authorize_connection(&store, &name, &config).await?;
-        let manager = self.authorized_server_manager(&name, true).await?;
-        management::project_detail(&mut detail, Some(&manager)).await;
-        output(
-            "MCP connection reconnected in the current execution scope",
-            detail,
-        )
+        let connection = self.authorized_server_manager(&name, true).await?;
+        management::project_detail(&mut detail, Some(&connection.manager)).await;
+        connection_detail_output("MCP scoped reconnect", detail)
     }
     pub(super) async fn connection_credential(
         &self,
@@ -740,7 +1015,12 @@ impl McpPlugin {
                 authority.clone(),
             )
             .await;
-        output("MCP sign-in URL", authority.finish(result)?)
+        let start = authority.finish(result)?;
+        let text = format!(
+            "Open the authorization URL by {} to sign in.",
+            start.expires_at
+        );
+        output("MCP sign-in URL", "Authorization is ready", text, start)
     }
     pub(super) async fn connection_auth_complete(
         &self,

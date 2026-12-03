@@ -5,11 +5,22 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 mod app_http;
 mod apps;
+mod catalog;
 mod connections;
+mod output;
+mod progress;
+mod projection;
 mod scoped;
 mod skills;
+use catalog::{AppCatalog, CatalogCache, DiscoveryScope, DiscoverySnapshot};
 use connections::*;
 pub use connections::{ConnectionNetworkAuthority, network_permission_target};
+use projection::{
+    ListPage, get_prompt_output, invoke_tool_output, list_prompts_output,
+    list_resource_templates_output, list_resources_output, read_resource_output,
+    resource_artifacts, search_output,
+};
+use scoped::AuthorizedServer;
 pub use scoped::prepare_stdio_sandbox;
 use skills::{McpResourceDirectoryInput, McpSkillReadInput};
 
@@ -19,8 +30,7 @@ use agena_mcp_client::apps::{
     APP_METADATA_KEY, APP_RESULT_METADATA_KEY, McpAppBinding, app_resource_uri, tool_visible_to,
 };
 use agena_mcp_client::protocol::{
-    CallToolResult, ContentBlock, GetPromptResult, ListPromptsResult, ListResourceTemplatesResult,
-    ListResourcesResult, ReadResourceResult, ResourceContents,
+    CallToolResult, ContentBlock, ReadResourceResult, ResourceContents, Task, TaskStatus,
 };
 use agena_mcp_client::{McpConnectionManager, McpElicitationHandler};
 use agena_runtime_config::{MCP_PLUGIN_ID, McpConfig, McpRuntimeConfig};
@@ -35,12 +45,14 @@ use agena_plugin_host::sdk::{
     InitOutcome, Result as SdkResult, ToolDefinitionInput, ToolDefinitionPatch, ToolInvokeContext,
     ToolInvokeOutput,
 };
-use agena_runtime_contracts::part::{AttachmentItem, AttachmentKind, AttachmentSource};
-use base64::Engine as _;
 
 pub struct McpPlugin {
     manager: Arc<McpConnectionManager>,
     host: std::sync::OnceLock<Arc<dyn agena_plugin_host::sdk::HostClient>>,
+    discovery_catalogs: CatalogCache<DiscoveryScope, DiscoverySnapshot>,
+    app_catalogs: CatalogCache<(i64, i64), Arc<AppCatalog>>,
+    app_validators:
+        CatalogCache<[u8; 32], Option<Arc<agena_plugin_sdk::schema_validation::CompiledSchema>>>,
 }
 
 #[async_trait::async_trait]
@@ -209,6 +221,9 @@ impl McpPlugin {
         Self {
             manager,
             host: Default::default(),
+            discovery_catalogs: Default::default(),
+            app_catalogs: Default::default(),
+            app_validators: Default::default(),
         }
     }
 
@@ -310,14 +325,17 @@ impl McpPlugin {
         if let Some(connection) = self.app_connection(context, Some(&input.server)).await? {
             return connection.list_resources(input.cursor.clone()).await;
         }
-        let manager = self.authorize_server(&input.server).await?;
-        let result = manager
-            .list_resources(&input.server, input.cursor.clone())
-            .await
-            .map_err(|err| {
-                PluginError::internal(format!("mcp:{}:resources:list failed: {err}", input.server))
-            })?;
-        list_resources_output(&input.server, result)
+        let server = self.authorize_server(&input.server).await?;
+        let page = ListPage::parse(&input.server, "resources", None, input.cursor.as_deref())?;
+        let result = server
+            .request_until_cancelled(
+                &context.cancellation,
+                server
+                    .manager
+                    .list_resources(&input.server, page.upstream.clone()),
+            )
+            .await?;
+        list_resources_output(&input.server, page, result)
     }
 
     #[tool(
@@ -359,17 +377,22 @@ impl McpPlugin {
                 .list_resource_templates(input.cursor.clone())
                 .await;
         }
-        let manager = self.authorize_server(&input.server).await?;
-        let result = manager
-            .list_resource_templates(&input.server, input.cursor.clone())
-            .await
-            .map_err(|err| {
-                PluginError::internal(format!(
-                    "mcp:{}:resources:templates:list failed: {err}",
-                    input.server
-                ))
-            })?;
-        list_resource_templates_output(&input.server, result)
+        let server = self.authorize_server(&input.server).await?;
+        let page = ListPage::parse(
+            &input.server,
+            "resource_templates",
+            None,
+            input.cursor.as_deref(),
+        )?;
+        let result = server
+            .request_until_cancelled(
+                &context.cancellation,
+                server
+                    .manager
+                    .list_resource_templates(&input.server, page.upstream.clone()),
+            )
+            .await?;
+        list_resource_templates_output(&input.server, page, result)
     }
 
     #[tool(
@@ -402,20 +425,27 @@ impl McpPlugin {
                 "Open this MCP App in its transcript card.",
             ));
         }
-        let manager = self.authorize_server(&input.server).await?;
-        let mut result = manager
-            .read_resource_with_elicitation(&input.server, input.uri.as_str(), Some(self))
-            .await
-            .map_err(|err| {
-                PluginError::internal(format!(
-                    "mcp:{}:resources:read '{}' failed: {err}",
-                    input.server, input.uri
-                ))
-            })?;
+        let server = self.authorize_server(&input.server).await?;
+        let mut result = server
+            .request_until_cancelled(
+                &context.cancellation,
+                server.manager.read_resource_with_elicitation(
+                    &input.server,
+                    input.uri.as_str(),
+                    Some(self),
+                ),
+            )
+            .await?;
         result
             .contents
             .retain(|item| !apps::is_app_content(&item.uri, item.mime_type.as_deref()));
-        read_resource_output(&input.server, input.uri.as_str(), result)
+        read_resource_output(
+            &input.server,
+            input.uri.as_str(),
+            result,
+            &resource_artifacts(context),
+        )
+        .await
     }
 
     #[tool(
@@ -432,12 +462,21 @@ impl McpPlugin {
         input: &McpResourceDirectoryInput,
     ) -> SdkResult<ToolInvokeOutput> {
         let server = self.resolve_skill_server(&input.server).await?;
-        let manager = self.authorize_server(&server).await?;
-        let result = manager
-            .list_resource_directory(&server, &input.uri, input.cursor.clone())
-            .await
-            .map_err(|error| PluginError::internal_error(&error))?;
-        list_resources_output(&input.server, result)
+        let connection = self.authorize_server(&server).await?;
+        let page = ListPage::parse(
+            &server,
+            "resource_directory",
+            Some(&input.uri),
+            input.cursor.as_deref(),
+        )?;
+        let result = connection
+            .request(connection.manager.list_resource_directory(
+                &server,
+                &input.uri,
+                page.upstream.clone(),
+            ))
+            .await?;
+        list_resources_output(&input.server, page, result)
     }
 
     #[tool(
@@ -496,15 +535,22 @@ impl McpPlugin {
             locale("pt-BR", summary = "Liste os modelos de prompt de um servidor MCP.")
         )
     )]
-    async fn invoke_prompts_list(&self, input: &McpServerInput) -> SdkResult<ToolInvokeOutput> {
-        let manager = self.authorize_server(&input.server).await?;
-        let result = manager
-            .list_prompts(&input.server, input.cursor.clone())
-            .await
-            .map_err(|err| {
-                PluginError::internal(format!("mcp:{}:prompts:list failed: {err}", input.server))
-            })?;
-        list_prompts_output(&input.server, result)
+    async fn invoke_prompts_list(
+        &self,
+        context: &ToolInvokeContext<'_>,
+        input: &McpServerInput,
+    ) -> SdkResult<ToolInvokeOutput> {
+        let server = self.authorize_server(&input.server).await?;
+        let page = ListPage::parse(&input.server, "prompts", None, input.cursor.as_deref())?;
+        let result = server
+            .request_until_cancelled(
+                &context.cancellation,
+                server
+                    .manager
+                    .list_prompts(&input.server, page.upstream.clone()),
+            )
+            .await?;
+        list_prompts_output(&input.server, page, result)
     }
 
     #[tool(
@@ -524,22 +570,23 @@ impl McpPlugin {
             locale("pt-BR", summary = "Obtenha um modelo de prompt MCP.")
         )
     )]
-    async fn invoke_prompts_get(&self, input: &GetPromptInput) -> SdkResult<ToolInvokeOutput> {
-        let manager = self.authorize_server(&input.server).await?;
-        let result = manager
-            .get_prompt_with_elicitation(
-                &input.server,
-                input.name.as_str(),
-                input.arguments.clone(),
-                Some(self),
+    async fn invoke_prompts_get(
+        &self,
+        context: &ToolInvokeContext<'_>,
+        input: &GetPromptInput,
+    ) -> SdkResult<ToolInvokeOutput> {
+        let server = self.authorize_server(&input.server).await?;
+        let result = server
+            .request_until_cancelled(
+                &context.cancellation,
+                server.manager.get_prompt_with_elicitation(
+                    &input.server,
+                    input.name.as_str(),
+                    input.arguments.clone(),
+                    Some(self),
+                ),
             )
-            .await
-            .map_err(|err| {
-                PluginError::internal(format!(
-                    "mcp:{}:prompts:get '{}' failed: {err}",
-                    input.server, input.name
-                ))
-            })?;
+            .await?;
         get_prompt_output(&input.server, input.name.as_str(), result)
     }
 
@@ -632,7 +679,7 @@ impl McpPlugin {
         };
         if let Some(connection) = connection {
             return self
-                .call_app_tool(input, connection, app_task.as_ref())
+                .call_app_tool(input, connection, app_task.as_ref(), &context.cancellation)
                 .await;
         }
         let name = input.name.trim();
@@ -641,21 +688,21 @@ impl McpPlugin {
                 "MCP tool name must not be empty",
             ));
         }
-        let manager = self.authorize_server(&input.server).await?;
-        self.call_remote_tool(context, &manager, input, name, sink)
+        let connection = self.authorize_server(&input.server).await?;
+        self.call_remote_tool(context, &connection, input, name, sink)
             .await
     }
 
     async fn call_remote_tool(
         &self,
         context: &ToolInvokeContext<'_>,
-        manager: &McpConnectionManager,
+        connection: &AuthorizedServer,
         input: &CallToolInput,
         name: &str,
         sink: Option<&agena_plugin_host::sdk::ToolStreamSink>,
     ) -> SdkResult<ToolInvokeOutput> {
         let descriptor = self
-            .model_tool_descriptor(manager, &input.server, name)
+            .model_tool_descriptor(connection, &input.server, name)
             .await?;
         if !tool_visible_to(&descriptor, "model") {
             return Err(PluginError::invalid_params(
@@ -665,17 +712,13 @@ impl McpPlugin {
         let mut setup = None;
         if app_resource_uri(&descriptor).is_some() && context.session_id > 0 && context.call_id > 0
         {
-            let spec = manager
-                .server_spec(&input.server)
-                .await
-                .map_err(|error| PluginError::internal_error(&error))?;
+            let spec = connection
+                .request(connection.manager.server_spec(&input.server))
+                .await?;
             match self.prepare_app_http(context, &input.server, &spec).await {
                 Ok(Some(candidate)) => {
-                    let offered = candidate
-                        .manager
-                        .connected_tools(&input.server)
-                        .await
-                        .map_err(|error| PluginError::internal_error(&error))?;
+                    let offered =
+                        candidate.finish(candidate.manager.connected_tools(&input.server).await)?;
                     if offered.iter().any(|tool| {
                         tool.name == name
                             && tool_visible_to(tool, "model")
@@ -692,107 +735,50 @@ impl McpPlugin {
         }
         let manager = setup
             .as_ref()
-            .map_or(manager, |setup| setup.manager.as_ref());
-        let (mut result, peer_id) = if let Some(sink) = sink {
-            let (tx, mut rx) =
-                tokio::sync::mpsc::unbounded_channel::<Option<agena_domain::DocumentMutation>>();
-            let call_fut = async move {
-                let tool_label = name.to_owned();
-                let task_tx = tx.clone();
-                let task_step = std::sync::atomic::AtomicU64::new(0);
-                let task_progress = move |task| {
-                    let completed =
-                        task_step.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                    let info = serde_json::to_value(task).unwrap_or_default();
-                    let status = info["status"].as_str().unwrap_or("working");
-                    let phase = info["statusMessage"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|msg| !msg.is_empty())
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| format!("MCP task ({tool_label}): {status}"))
-                        .chars()
-                        .take(256)
-                        .collect();
-                    let _ = task_tx.send(Some(agena_domain::DocumentMutation::Progress {
-                        block_id: "mcp-progress".into(),
-                        phase,
-                        completed,
-                        total: None,
-                        unit: Some("updates".into()),
-                    }));
-                };
-                let notify_tx = tx.clone();
-                let notify_label = name.to_owned();
-                let notify_progress =
-                    std::sync::Arc::new(move |update: agena_mcp_client::McpProgressUpdate| {
-                        let (completed, total, unit) =
-                            normalize_mcp_progress(update.progress, update.total);
-                        let phase = update
-                            .message
-                            .filter(|msg| !msg.trim().is_empty())
-                            .unwrap_or_else(|| format!("Running {notify_label}"))
-                            .chars()
-                            .take(256)
-                            .collect();
-                        let _ = notify_tx.send(Some(agena_domain::DocumentMutation::Progress {
-                            block_id: "mcp-progress".into(),
-                            phase,
-                            completed,
-                            total,
-                            unit,
-                        }));
-                    });
-                let observer = agena_mcp_client::manager::McpTaskObserver {
-                    legacy_ttl_ms: None,
-                    cancellation: &context.cancellation,
-                    progress: &task_progress,
-                    notification_progress: Some(notify_progress),
-                    view: None,
-                };
-                let outcome = manager
-                    .call_tool_observed_with_peer(
-                        &input.server,
-                        name,
-                        empty_object_to_none(input.arguments.clone()),
-                        Some(self),
-                        Some(&observer),
-                    )
-                    .await;
-                let _ = tx.send(None);
-                outcome
-            };
-            let drain_fut = async {
-                while let Some(Some(event)) = rx.recv().await {
-                    sink.chunk(agena_plugin_host::sdk::ToolStreamChunk {
-                        stream_id: sink.stream_id().to_owned(),
-                        payload: agena_domain::ContentInput::Structured { event },
-                    })
-                    .await;
-                }
-            };
-            let (outcome, ()) = tokio::join!(call_fut, drain_fut);
-            outcome.map_err(|err| {
-                PluginError::internal(format!(
-                    "mcp:{}:tool:{} call failed: {err}",
-                    input.server, name
-                ))
-            })?
+            .map_or(connection.manager.as_ref(), |setup| setup.manager.as_ref());
+        let (updates, receiver) = sink.map_or((None, None), |_| {
+            let (updates, receiver) = progress::channel();
+            (Some(updates), Some(receiver))
+        });
+        let remote_cancelled = std::sync::atomic::AtomicBool::new(false);
+        let step = std::sync::atomic::AtomicU64::new(0);
+        let task_progress = |task: Task| {
+            use std::sync::atomic::Ordering::Relaxed;
+            if task.status == TaskStatus::Cancelled {
+                remote_cancelled.store(true, Relaxed);
+            }
+            if let Some(updates) = &updates {
+                progress::task_progress(updates, step.fetch_add(1, Relaxed) + 1, &task);
+            }
+        };
+        let observer = agena_mcp_client::manager::McpTaskObserver {
+            legacy_ttl_ms: None,
+            cancellation: &context.cancellation,
+            progress: &task_progress,
+            notification_progress: updates.as_ref().cloned().map(progress::notifications),
+            view: None,
+        };
+        let call = manager.call_tool_observed_with_peer(
+            &input.server,
+            name,
+            empty_object_to_none(input.arguments.clone()),
+            Some(self),
+            Some(&observer),
+        );
+        let outcome = match (sink, receiver) {
+            (Some(sink), Some(receiver)) => progress::stream(sink, receiver, call).await,
+            _ => call.await,
+        };
+        if outcome.is_err()
+            && (context.cancellation.is_cancelled()
+                || remote_cancelled.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            return Err(cancelled());
+        }
+        let (mut result, peer_id) = if let Some(setup) = &setup {
+            setup.finish(outcome)?
         } else {
-            manager
-                .call_tool_with_peer(
-                    &input.server,
-                    name,
-                    empty_object_to_none(input.arguments.clone()),
-                    Some(self),
-                )
-                .await
-                .map_err(|err| {
-                    PluginError::internal(format!(
-                        "mcp:{}:tool:{} call failed: {err}",
-                        input.server, name
-                    ))
-                })?
+            connection.finish(outcome)?
         };
         result.content.retain(|block| !apps::is_app_block(block));
         if app_resource_uri(&descriptor).is_none() {
@@ -802,10 +788,12 @@ impl McpPlugin {
         let mut output = invoke_tool_output(&input.server, name, result)?;
         if context.session_id > 0 && context.call_id > 0 {
             let workspace = std::path::Path::new(context.workspace_root);
-            let spec = manager
-                .server_spec(&input.server)
-                .await
-                .map_err(|error| PluginError::internal_error(&error))?;
+            let result = manager.server_spec(&input.server).await;
+            let spec = if let Some(setup) = &setup {
+                setup.finish(result)?
+            } else {
+                connection.finish(result)?
+            };
             let binding = match spec {
                 agena_mcp_client::ServerSpec::Stdio { .. } => {
                     let Ok(source) = self
@@ -863,8 +851,10 @@ impl McpPlugin {
                         .map_err(|error| PluginError::internal_error(&error))?,
                 );
                 if let Some(meta) = result_meta
+                    .filter(|meta| {
+                        output::json_size(meta, 64 * 1024).is_ok_and(|size| size.is_some())
+                    })
                     .map(|meta| meta.to_string())
-                    .filter(|meta| meta.len() <= 64 * 1024)
                 {
                     output.metadata.insert(APP_RESULT_METADATA_KEY.into(), meta);
                 }
@@ -877,7 +867,7 @@ impl McpPlugin {
         tags(query, mcp, discovery, read_only),
         name = "tools.search",
         summary = "Search the current MCP tool index without expanding all schemas.",
-        help = "Matches server identifiers, tool names, and descriptions in the current session. Each item in `results` includes the server and tool name to pass to `mcp.tools.call`, plus the advertised schemas and annotations. `fingerprint` identifies the returned set of results.",
+        help = "Search the current session's MCP catalog. Use the returned server and name with `mcp.tools.call`. Set `include_schemas` to request bounded schemas, and pass `next_offset` as `catalog_offset` to continue.",
         translations(
             locale("zh-CN", summary = "搜索当前 MCP 工具索引，无需展开所有工具结构。"),
             locale("zh-TW", summary = "搜尋目前的 MCP 工具索引，不必展開所有工具結構。"),
@@ -924,103 +914,8 @@ impl McpPlugin {
         // A missing scope lookup fails closed instead of returning the global
         // catalog to a channel member. Normal local sessions have no authority.
         let channel = self.discovery_channel().await?;
-        let query = input.query.trim().to_ascii_lowercase();
-        let mut tools = self
-            .scoped_tools(channel.as_ref())
-            .await?
-            .into_iter()
-            .filter_map(|(server, tool)| {
-                if !tool_visible_to(&tool, "model") {
-                    return None;
-                }
-                if channel.as_ref().is_some_and(|authority| {
-                    !authority.allows_mcp_tool(
-                        &server,
-                        &tool.name,
-                        chrono::Utc::now().timestamp_millis(),
-                    )
-                }) {
-                    return None;
-                }
-                let haystack = format!(
-                    "{} {} {} {}",
-                    server,
-                    tool.name,
-                    tool.aliases.join(" "),
-                    tool.description.as_deref().unwrap_or_default()
-                )
-                .to_ascii_lowercase();
-                if !query.is_empty() && !haystack.contains(query.as_str()) {
-                    return None;
-                }
-                let score = usize::from(tool.name.eq_ignore_ascii_case(query.as_str())) * 100
-                    + usize::from(tool.name.to_ascii_lowercase().contains(query.as_str())) * 10
-                    + usize::from(haystack.contains(query.as_str()));
-                Some((score, server, tool))
-            })
-            .collect::<Vec<_>>();
-        tools.sort_by(|left, right| {
-            right
-                .0
-                .cmp(&left.0)
-                .then_with(|| left.1.cmp(&right.1))
-                .then_with(|| left.2.name.cmp(&right.2.name))
-        });
-        tools.truncate(input.limit as usize);
-        let results = tools
-            .into_iter()
-            .map(|(_, server, tool)| {
-                let mut result = serde_json::json!({
-                    "server": server,
-                    "name": tool.name,
-                    "title": tool.title,
-                    "description": tool.description,
-                    "input_schema": tool.input_schema,
-                    "output_schema": tool.output_schema,
-                    "annotations": tool.annotations,
-                    "risk_hint": mcp_annotation_risk(tool.annotations.as_ref()),
-                });
-                if !tool.aliases.is_empty() {
-                    result["aliases"] = serde_json::json!(tool.aliases);
-                }
-                result
-            })
-            .collect::<Vec<_>>();
-        let fingerprint = mcp_tool_index_fingerprint(&results);
-        Ok(ToolInvokeOutput::from_parts(
-            if input.query.trim().is_empty() {
-                "Search MCP tools".to_string()
-            } else {
-                format!("Search MCP tools · {}", input.query.trim())
-            },
-            format!("{} tools matched", results.len()),
-            if results.is_empty() {
-                format!("No MCP tools matched {:?}.", input.query)
-            } else {
-                results
-                    .iter()
-                    .map(|result| {
-                        format!(
-                            "- {}/{}: {}",
-                            result["server"].as_str().unwrap_or_default(),
-                            result["name"].as_str().unwrap_or_default(),
-                            result["description"].as_str().unwrap_or_default(),
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            },
-            Some(serde_json::json!({
-                "query": input.query,
-                "results": results,
-                "fingerprint": fingerprint,
-            })),
-            std::collections::BTreeMap::from([
-                ("result_count".to_string(), results.len().to_string()),
-                ("fingerprint".to_string(), fingerprint),
-            ]),
-            Vec::new(),
-        ))
+        let catalogs = self.scoped_catalogs(channel.as_ref()).await?;
+        search_output(input, &catalogs, channel.as_ref())
     }
 
     #[tool(
@@ -1260,100 +1155,8 @@ impl McpPlugin {
                 input_schema: None,
             }));
         }
-        let servers = self.manager.server_names().await;
-        let statuses = self.manager.statuses().await;
-        let tools = self.manager.all_tools().await;
-        let server_count = servers.len();
-        let tool_count = tools
-            .iter()
-            .filter(|(_, tool)| agena_mcp_client::apps::tool_visible_to(tool, "model"))
-            .count();
-        let mut lines = vec![
-            "Use `resources.list` to list resources, `resources.templates.list` to list URI templates, `resources.read` to read a resource URI, `prompts.list` to list prompt templates, `prompts.get` to fetch a prompt template, and `tools.call` with `server`, `name`, and optional `arguments` to call a discovered MCP tool. Pass a returned cursor back to the corresponding list tool to continue pagination.".to_string(),
-            format!("Currently configured servers: {server_count}."),
-        ];
-        if servers.is_empty() {
-            lines.push("- none".to_string());
-        } else {
-            for server in &servers {
-                lines.push(format!("- {server}"));
-            }
-        }
-        lines.push(format!("Currently discovered MCP tools: {tool_count}."));
-        lines.push("Stdio servers are discovered on demand inside the current authorized execution scope; use `tools.search` to populate that scope's catalog.".to_string());
-        lines.push(
-            "Use `tools.search` to retrieve matching MCP tool schemas from the fingerprinted dynamic index; the full catalog is intentionally not embedded in this help."
-                .to_string(),
-        );
-        let instructed = statuses
-            .iter()
-            .filter_map(|status| {
-                status.instructions.as_deref().map(|instructions| {
-                    let bounded = instructions.chars().take(2_000).collect::<String>();
-                    format!("Server instructions for `{}`:\n{}", status.name, bounded)
-                })
-            })
-            .collect::<Vec<_>>();
-        if !instructed.is_empty() {
-            lines.push("MCP servers supplied these initialization instructions:".to_string());
-            lines.extend(instructed);
-        }
-
-        let summary = match input.tool_name() {
-            "resources.list" => Some(format!(
-                "List MCP resources from one server. {server_count} server(s) currently available."
-            )),
-            "tools.call" => Some(format!(
-                "Call one discovered MCP tool from {server_count} configured server(s)."
-            )),
-            _ => None,
-        };
-
-        Ok(Some(ToolDefinitionPatch {
-            summary,
-            help: Some(lines.join("\n")),
-            input_schema: None,
-        }))
+        Ok(None)
     }
-}
-
-/// Normalize advisory MCP tool annotations into a stable, non-authoritative
-/// risk projection. These hints are never used to relax the bridge's static
-/// `mutating` permission tag: third-party metadata may only inform UI,
-/// auditing, and future additional approval checks. In particular, an absent
-/// or malformed hint remains `medium`, not `low`.
-fn mcp_annotation_risk(annotations: Option<&Value>) -> Value {
-    let read_only = annotations
-        .and_then(|value| value.get("readOnlyHint"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let destructive = annotations
-        .and_then(|value| value.get("destructiveHint"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let idempotent = annotations
-        .and_then(|value| value.get("idempotentHint"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let open_world = annotations
-        .and_then(|value| value.get("openWorldHint"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let level = if destructive || open_world {
-        "high"
-    } else if read_only {
-        "low"
-    } else {
-        "medium"
-    };
-    serde_json::json!({
-        "level": level,
-        "read_only": read_only,
-        "destructive": destructive,
-        "idempotent": idempotent,
-        "open_world": open_world,
-        "advisory_only": true,
-    })
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, ToolInput, PartialEq, Eq)]
@@ -1378,29 +1181,15 @@ struct McpToolSearchInput {
     #[serde(default = "default_mcp_search_limit")]
     limit: u32,
     /// Offset within the matching catalog entries.
-    #[serde(default)]
+    #[serde(default, alias = "offset")]
     catalog_offset: u32,
+    /// Include advertised input and output schemas when they fit the size limit.
+    #[serde(default)]
+    include_schemas: bool,
 }
 
 const fn default_mcp_search_limit() -> u32 {
     20
-}
-
-fn mcp_tool_index_fingerprint(results: &[serde_json::Value]) -> String {
-    let encoded = match serde_json::to_vec(results) {
-        Ok(encoded) => encoded,
-        Err(error) => {
-            tracing::error!(
-                diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
-                    "serialize MCP tool-search index fingerprint",
-                    &error,
-                ),
-                "MCP tool-search index fingerprint is using a debug fallback"
-            );
-            format!("{results:?}").into_bytes()
-        }
-    };
-    hex::encode(Sha256::digest(encoded))
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, ToolInput, PartialEq)]
@@ -1456,413 +1245,43 @@ fn empty_object_to_none(input: Option<Value>) -> Option<Value> {
     }
 }
 
-fn invoke_tool_output(
-    server: &str,
-    tool: &str,
-    result: CallToolResult,
-) -> SdkResult<ToolInvokeOutput> {
-    if result.is_error {
-        let combined = result
-            .content
-            .iter()
-            .filter_map(|c| match c {
-                ContentBlock::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        return Err(PluginError::internal(format!(
-            "mcp:{server}:tool:{tool} returned isError=true: {combined}"
-        )));
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let mut rendered_blocks: Vec<agena_domain::ViewBlock> = result
-        .content
-        .iter()
-        .filter_map(content_block_to_result_block)
-        .collect();
-    if let Some(structured) = result.structured_content.clone() {
-        rendered_blocks.push(agena_domain::ViewBlock::Json {
-            id: None,
-            value: structured,
-        });
-    }
-    let output_text = rendered_blocks
-        .iter()
-        .filter_map(|block| match block {
-            agena_domain::ViewBlock::Text { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let attachments = rendered_blocks
-        .iter()
-        .filter_map(view_block_to_attachment_item)
-        .collect::<Vec<AttachmentItem>>();
-    let payload = serde_json::json!({
-        "server": server,
-        "tool": tool,
-        "content": result.content,
-        "structured_content": result.structured_content,
-    });
-
-    Ok(ToolInvokeOutput::from_parts(
-        format!("MCP {server}/{tool}"),
-        format!("{} content blocks", result.content.len()),
-        if output_text.is_empty() {
-            format!(
-                "(mcp:{server}:tool:{tool} returned {} content block(s))",
-                result.content.len()
+    #[tokio::test]
+    async fn tool_definition_help_does_not_depend_on_the_base_catalog() {
+        let manager = Arc::new(McpConnectionManager::new("scope-test", "test"));
+        let plugin = McpPlugin::new(manager.clone());
+        manager
+            .add_server(
+                "private-workspace-server",
+                agena_mcp_client::ServerSpec::Stdio {
+                    command: "deferred-fixture".into(),
+                    args: Vec::new(),
+                    env: Default::default(),
+                    cwd: None,
+                    tool_policy: Default::default(),
+                    resources: Default::default(),
+                    sandbox: None,
+                },
             )
-        } else {
-            output_text
-        },
-        Some(payload),
-        Default::default(),
-        attachments,
-    ))
-}
-
-fn list_resources_output(server: &str, result: ListResourcesResult) -> SdkResult<ToolInvokeOutput> {
-    let output_text = if result.resources.is_empty() {
-        format!("MCP server '{server}' returned no resources.")
-    } else {
-        result
-            .resources
-            .iter()
-            .map(|resource| {
-                let name = resource.name.as_deref().unwrap_or(resource.uri.as_str());
-                let mime = resource.mime_type.as_deref().unwrap_or("unknown mime");
-                let description = resource.description.as_deref().unwrap_or_default();
-                if description.is_empty() {
-                    format!("- {name} ({}) [{mime}]", resource.uri)
-                } else {
-                    format!("- {name} ({}) [{mime}]: {description}", resource.uri)
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    let payload = serde_json::json!({
-        "server": server,
-        "resources": result.resources,
-        "next_cursor": result.next_cursor,
-    });
-    Ok(ToolInvokeOutput::from_parts(
-        format!("MCP {server}/resources"),
-        format!("{} resources", result.resources.len()),
-        output_text,
-        Some(payload),
-        Default::default(),
-        Vec::new(),
-    ))
-}
-
-fn list_resource_templates_output(
-    server: &str,
-    result: ListResourceTemplatesResult,
-) -> SdkResult<ToolInvokeOutput> {
-    let output_text = if result.resource_templates.is_empty() {
-        format!("MCP server '{server}' returned no resource templates.")
-    } else {
-        result
-            .resource_templates
-            .iter()
-            .map(|template| {
-                let mime = template.mime_type.as_deref().unwrap_or("unknown mime");
-                let description = template.description.as_deref().unwrap_or_default();
-                if description.is_empty() {
-                    format!("- {} ({}) [{mime}]", template.name, template.uri_template)
-                } else {
-                    format!(
-                        "- {} ({}) [{mime}]: {description}",
-                        template.name, template.uri_template
-                    )
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    Ok(ToolInvokeOutput::from_parts(
-        format!("MCP {server}/resource templates"),
-        format!("{} templates", result.resource_templates.len()),
-        output_text,
-        Some(serde_json::json!({
-            "server": server,
-            "resource_templates": result.resource_templates,
-            "next_cursor": result.next_cursor,
-        })),
-        Default::default(),
-        Vec::new(),
-    ))
-}
-
-fn read_resource_output(
-    server: &str,
-    uri: &str,
-    result: ReadResourceResult,
-) -> SdkResult<ToolInvokeOutput> {
-    let blocks = result
-        .contents
-        .iter()
-        .map(resource_contents_to_result_block)
-        .collect::<Vec<_>>();
-    let attachments = blocks
-        .iter()
-        .filter_map(view_block_to_attachment_item)
-        .collect::<Vec<AttachmentItem>>();
-    let output_text = result
-        .contents
-        .iter()
-        .map(|content| {
-            let mime = content.mime_type.as_deref().unwrap_or("unknown mime");
-            if let Some(text) = content.text.as_deref() {
-                format!("{} [{mime}]\n{text}", content.uri)
-            } else {
-                format!("{} [{mime}] (base64 blob)", content.uri)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    let payload = serde_json::json!({
-        "server": server,
-        "uri": uri,
-        "contents": result.contents,
-    });
-    Ok(ToolInvokeOutput::from_parts(
-        format!("MCP {server}/resource"),
-        format!("{} content blocks", result.contents.len()),
-        if output_text.is_empty() {
-            format!("MCP server '{server}' returned no content for resource '{uri}'.")
-        } else {
-            output_text
-        },
-        Some(payload),
-        Default::default(),
-        attachments,
-    ))
-}
-
-fn list_prompts_output(server: &str, result: ListPromptsResult) -> SdkResult<ToolInvokeOutput> {
-    let output_text = if result.prompts.is_empty() {
-        format!("MCP server '{server}' returned no prompts.")
-    } else {
-        result
-            .prompts
-            .iter()
-            .map(|prompt| {
-                let description = prompt.description.as_deref().unwrap_or_default();
-                let args = prompt
-                    .arguments
-                    .iter()
-                    .map(|arg| {
-                        if arg.required {
-                            format!("{}*", arg.name)
-                        } else {
-                            arg.name.clone()
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                match (description.is_empty(), args.is_empty()) {
-                    (true, true) => format!("- {}", prompt.name),
-                    (false, true) => format!("- {}: {description}", prompt.name),
-                    (true, false) => format!("- {} ({args})", prompt.name),
-                    (false, false) => format!("- {} ({args}): {description}", prompt.name),
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    let payload = serde_json::json!({
-        "server": server,
-        "prompts": result.prompts,
-        "next_cursor": result.next_cursor,
-    });
-    Ok(ToolInvokeOutput::from_parts(
-        format!("MCP {server}/prompts"),
-        format!("{} prompts", result.prompts.len()),
-        output_text,
-        Some(payload),
-        Default::default(),
-        Vec::new(),
-    ))
-}
-
-fn get_prompt_output(
-    server: &str,
-    name: &str,
-    result: GetPromptResult,
-) -> SdkResult<ToolInvokeOutput> {
-    let output_text = result
-        .messages
-        .iter()
-        .map(|message| {
-            format!(
-                "{}: {}",
-                message.role,
-                content_block_summary(&message.content)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    let payload = serde_json::json!({
-        "server": server,
-        "prompt": name,
-        "description": result.description,
-        "messages": result.messages,
-    });
-    Ok(ToolInvokeOutput::from_parts(
-        format!("MCP {server}/prompt {name}"),
-        format!("{} messages", result.messages.len()),
-        if output_text.is_empty() {
-            format!("MCP server '{server}' returned no messages for prompt '{name}'.")
-        } else {
-            output_text
-        },
-        Some(payload),
-        Default::default(),
-        Vec::new(),
-    ))
-}
-
-fn normalize_mcp_progress(progress: f64, total: Option<f64>) -> (u64, Option<u64>, Option<String>) {
-    let safe_progress = if progress.is_finite() && progress > 0.0 {
-        progress
-    } else {
-        0.0
-    };
-    let safe_total = total.filter(|value| value.is_finite() && *value > 0.0);
-    if let Some(total_value) = safe_total {
-        if total_value <= 1.0 && safe_progress <= 1.0 {
-            let pct = (safe_progress / total_value * 100.0)
-                .round()
-                .clamp(0.0, 100.0) as u64;
-            return (pct, Some(100), Some("%".into()));
+            .await
+            .unwrap();
+        assert_eq!(manager.server_names().await, ["private-workspace-server"]);
+        for tool in [
+            "tools.call",
+            "tools.search",
+            "resources.list",
+            "prompts.get",
+        ] {
+            let input = ToolDefinitionInput {
+                tool: format!("agena.mcp.{tool}").parse().unwrap(),
+                summary: "Static MCP documentation".into(),
+                help: None,
+                input_schema: serde_json::json!({}),
+            };
+            assert!(plugin.tool_definition_patch(input).await.unwrap().is_none());
         }
-        let completed = safe_progress.round() as u64;
-        let total_u64 = (total_value.round() as u64).max(completed);
-        return (completed, Some(total_u64), None);
-    }
-    (safe_progress.round() as u64, None, None)
-}
-
-fn view_block_to_attachment_item(block: &agena_domain::ViewBlock) -> Option<AttachmentItem> {
-    let agena_domain::ViewBlock::Media { artifact, .. } = block else {
-        return None;
-    };
-    let source = if artifact.uri.starts_with("data:") {
-        AttachmentSource::DataUrl {
-            url: artifact.uri.clone(),
-        }
-    } else {
-        AttachmentSource::Url {
-            url: artifact.uri.clone(),
-        }
-    };
-    Some(AttachmentItem {
-        kind: AttachmentKind::detect(artifact.mime.as_str(), Some(artifact.uri.as_str())),
-        mime: artifact.mime.clone(),
-        source,
-        filename: artifact.name.clone(),
-        title: artifact.name.clone(),
-        size_bytes: artifact.size_bytes,
-        sha256: artifact.sha256.clone(),
-        width: None,
-        height: None,
-        duration_ms: None,
-        page_count: None,
-    })
-}
-
-fn content_block_to_result_block(block: &ContentBlock) -> Option<agena_domain::ViewBlock> {
-    match block {
-        ContentBlock::Text { text, .. } => Some(agena_domain::ViewBlock::Text {
-            id: None,
-            text: text.clone(),
-        }),
-        ContentBlock::Image {
-            data, mime_type, ..
-        } => Some(agena_domain::ViewBlock::Media {
-            id: None,
-            artifact: agena_domain::ArtifactRef {
-                uri: format!("data:{};base64,{}", mime_type, data),
-                mime: mime_type.clone(),
-                name: None,
-                size_bytes: None,
-                sha256: None,
-            },
-        }),
-        ContentBlock::Audio {
-            data, mime_type, ..
-        } => Some(agena_domain::ViewBlock::Media {
-            id: None,
-            artifact: agena_domain::ArtifactRef {
-                uri: format!("data:{};base64,{}", mime_type, data),
-                mime: mime_type.clone(),
-                name: None,
-                size_bytes: None,
-                sha256: None,
-            },
-        }),
-        ContentBlock::Resource { resource, .. } => {
-            Some(resource_contents_to_result_block(resource))
-        }
-        ContentBlock::ResourceLink { resource } => Some(agena_domain::ViewBlock::Media {
-            id: None,
-            artifact: agena_domain::ArtifactRef {
-                uri: resource.uri.clone(),
-                mime: resource.mime_type.clone().unwrap_or_default(),
-                name: resource.title.clone().or_else(|| resource.name.clone()),
-                size_bytes: None,
-                sha256: None,
-            },
-        }),
-        ContentBlock::Unknown { raw } => Some(agena_domain::ViewBlock::Json {
-            id: None,
-            value: raw.clone(),
-        }),
-    }
-}
-
-fn resource_contents_to_result_block(resource: &ResourceContents) -> agena_domain::ViewBlock {
-    let uri = if let Some(text) = resource.text.as_deref().filter(|value| !value.is_empty()) {
-        format!(
-            "data:{};base64,{}",
-            resource.mime_type.as_deref().unwrap_or("text/plain"),
-            base64::engine::general_purpose::STANDARD.encode(text)
-        )
-    } else if let Some(blob) = resource.blob.as_deref().filter(|value| !value.is_empty()) {
-        format!(
-            "data:{};base64,{}",
-            resource
-                .mime_type
-                .as_deref()
-                .unwrap_or("application/octet-stream"),
-            blob
-        )
-    } else {
-        resource.uri.clone()
-    };
-    agena_domain::ViewBlock::Media {
-        id: None,
-        artifact: agena_domain::ArtifactRef {
-            uri,
-            mime: resource.mime_type.clone().unwrap_or_default(),
-            name: None,
-            size_bytes: None,
-            sha256: None,
-        },
-    }
-}
-
-fn content_block_summary(block: &ContentBlock) -> String {
-    match block {
-        ContentBlock::Text { text, .. } => text.clone(),
-        ContentBlock::Image { mime_type, .. } => format!("[image: {mime_type}]"),
-        ContentBlock::Audio { mime_type, .. } => format!("[audio: {mime_type}]"),
-        ContentBlock::Resource { resource, .. } => format!("[resource: {}]", resource.uri),
-        ContentBlock::ResourceLink { resource } => format!("[resource link: {}]", resource.uri),
-        ContentBlock::Unknown { raw } => format!("[unknown MCP content: {raw}]"),
     }
 }

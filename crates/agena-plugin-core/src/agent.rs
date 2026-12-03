@@ -147,10 +147,7 @@ impl AgentPlugin {
             .get()
             .ok_or_else(|| PluginError::internal("agent plugin is not initialized"))?;
         let response = host.spawn_agent(input.clone()).await?;
-        let value = serde_json::to_value(&response)?;
-        let mut output = ToolInvokeOutput::text(serde_json::to_string(&value)?);
-        output.payload = Some(value);
-        Ok(output)
+        crate::reply::json_reply(response)
     }
     #[tool(
         tags(agent),
@@ -187,10 +184,7 @@ impl AgentPlugin {
             .get()
             .ok_or_else(|| PluginError::internal("agent plugin is not initialized"))?;
         let response = host.message_agent(input.clone()).await?;
-        let value = serde_json::to_value(&response)?;
-        let mut output = ToolInvokeOutput::text(serde_json::to_string(&value)?);
-        output.payload = Some(value);
-        Ok(output)
+        crate::reply::json_reply(response)
     }
     #[tool(
         tags(agent),
@@ -227,10 +221,7 @@ impl AgentPlugin {
             .get()
             .ok_or_else(|| PluginError::internal("agent plugin is not initialized"))?;
         let response = host.wait_agent(input.clone()).await?;
-        let value = serde_json::to_value(&response)?;
-        let mut output = ToolInvokeOutput::text(serde_json::to_string(&value)?);
-        output.payload = Some(value);
-        Ok(output)
+        crate::reply::json_reply(response)
     }
     #[tool(
         tags(agent),
@@ -276,10 +267,7 @@ impl AgentPlugin {
             .get()
             .ok_or_else(|| PluginError::internal("agent plugin is not initialized"))?;
         let response = host.followup_agent(input.clone()).await?;
-        let value = serde_json::to_value(&response)?;
-        let mut output = ToolInvokeOutput::text(serde_json::to_string(&value)?);
-        output.payload = Some(value);
-        Ok(output)
+        crate::reply::json_reply(response)
     }
     #[tool(
         tags(agent),
@@ -319,10 +307,7 @@ impl AgentPlugin {
             .get()
             .ok_or_else(|| PluginError::internal("agent plugin is not initialized"))?;
         let response = host.cancel_agent(input.clone()).await?;
-        let value = serde_json::to_value(&response)?;
-        let mut output = ToolInvokeOutput::text(serde_json::to_string(&value)?);
-        output.payload = Some(value);
-        Ok(output)
+        crate::reply::json_reply(response)
     }
 }
 

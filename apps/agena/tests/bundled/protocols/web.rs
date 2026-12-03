@@ -520,7 +520,7 @@ async fn web_tool_approval_auto_allow_once_cancel_fetch_many_and_remote_dns_prox
                 "tool AllowOnce bypassed private-address guard on web.fetch_many"
             );
 
-            // 5. Remote-DNS proxy cannot pin destination IPs; denied post-reload under allow and deny egress.
+            // 5. A proxy that cannot pin destination IPs blocks plugin activation.
             let proxy_hits = Arc::new(AtomicUsize::new(0));
             let proxy_counter = proxy_hits.clone();
             let proxy = case
@@ -545,6 +545,21 @@ async fn web_tool_approval_auto_allow_once_cancel_fetch_many_and_remote_dns_prox
             });
             case.write_config(SettingsLayer::Global, config).await?;
             case.settings().reload_and_wait().await?;
+            let plugin = user.client().plugin_inspect("agena.web").await?.plugin;
+            let blocked = plugin
+                .activation
+                .and_then(|activation| activation.blocked)
+                .context("remote-DNS proxy did not block web plugin activation")?;
+            assert_eq!(blocked.code, "initialization_failed");
+            let logs = user.client().plugin_logs("agena.web", None, 100).await?;
+            ensure!(
+                logs.logs.iter().any(|entry| {
+                    entry.source == "init"
+                        && entry.message.contains("network.proxy")
+                        && entry.message.contains("local DNS")
+                }),
+                "web plugin initialization did not diagnose the proxy constraint"
+            );
 
             allow_permissions(&user).await?;
             for offline in [false, true] {
@@ -564,7 +579,7 @@ async fn web_tool_approval_auto_allow_once_cancel_fetch_many_and_remote_dns_prox
                         json!({"query": format!("remote-dns-proxy-{offline}")}),
                     )
                     .await?;
-                denied.assert_failure_kind(ModelFeedbackKind::PermissionDenied)?;
+                denied.assert_failure_kind(ModelFeedbackKind::ToolUnavailable)?;
                 assert_eq!(
                     proxy_hits.load(Ordering::SeqCst),
                     0,

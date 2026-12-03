@@ -2,9 +2,9 @@
 //! tool calls additionally authorize their concrete filesystem and network effects.
 
 use std::{
-    collections::BTreeMap,
-    path::{Component, Path, PathBuf},
-    sync::{Arc, OnceLock},
+    collections::{BTreeMap, VecDeque},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 use agena_domain::PathKind;
@@ -23,11 +23,17 @@ use agena_skills::source::{
 use agena_skills::worker::{SkillWorkerOperation, SkillWorkerRequest};
 use agena_skills::{
     DeclaredSkill, SkillCatalog, SkillDetail, SkillDiscoverySettings, SkillError,
-    SkillInstallPreview, SkillManager, SkillScope, SkillSummary,
+    SkillInstallPreview, SkillManager, SkillResource, SkillScope, SkillSummary,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+
+mod presentation;
+
+const MAX_DISCOVERY_DIRECTORIES: usize = 8;
+static NATIVE_MUTATIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+type DiscoveryDirectories = VecDeque<(PathBuf, Arc<tempfile::TempDir>)>;
 
 pub const SKILLS_PLUGIN_ID: &str = "agena.skills";
 
@@ -37,6 +43,13 @@ pub struct SkillsPlugin {
     host: OnceLock<Arc<dyn HostClient>>,
     discovery: OnceLock<SkillDiscoverySettings>,
     mcp_manager: Option<Arc<agena_mcp_client::McpConnectionManager>>,
+    discovery_directories: Arc<Mutex<DiscoveryDirectories>>,
+    manifest_skills: Mutex<Option<ManifestSkills>>,
+}
+
+struct ManifestSkills {
+    host: Weak<agena_plugin_host::PluginHost>,
+    skills: Arc<Vec<DeclaredSkill>>,
 }
 
 struct BundledSkill {
@@ -161,12 +174,25 @@ struct ListInput {
     include_inactive: bool,
     offset: usize,
     limit: Option<usize>,
+    /// Resume the diagnostics page independently of the skill rows.
+    diagnostics_offset: usize,
+    /// Resume the configured roots page.
+    roots_offset: usize,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct GetInput {
     id: String,
+    /// Zero-based document byte position. Use next_document_offset to continue.
+    #[serde(default)]
+    document_offset: usize,
+    /// Resume the resource list using next_files_offset.
+    #[serde(default)]
+    files_offset: usize,
+    /// Resume package diagnostics using next_diagnostics_offset.
+    #[serde(default)]
+    diagnostics_offset: usize,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -358,13 +384,13 @@ impl Plugin for SkillsPlugin {
             definition::<ListInput>(
                 "list",
                 "Find available skills or inspect the skill library.",
-                "Search by name or description. By default return enabled, valid, effective entries. Set include_inactive to inspect disabled, invalid, and shadowed packages. IDs identify exact package copies; scope is global or workspace. Use get to load instructions only when relevant.",
+                "Search by name or description. By default return enabled, valid, effective entries. Set include_inactive to inspect disabled, invalid, and shadowed entries. Follow next_offset for skills and next_diagnostics_offset for diagnostics. Open a skill with get for its instructions, resource checks, and current package revision.",
                 read,
             ),
             definition::<GetInput>(
                 "get",
-                "Read a skill's full instructions and resource inventory.",
-                "Use an ID returned by list. Relative references resolve against the skill directory shown in path. Load supporting files with read_resource. allowed-tools is metadata and does not change existing tool permissions.",
+                "Read a skill's instructions and resource inventory.",
+                "Use an ID returned by list. Follow next_document_offset, next_files_offset, or next_diagnostics_offset using the corresponding input offsets. Resolve relative references against the shown skill directory and load supporting files with read_resource. allowed-tools is metadata and does not change existing tool permissions.",
                 read,
             ),
             definition::<SkillCreateRequest>(
@@ -424,7 +450,7 @@ impl Plugin for SkillsPlugin {
             definition::<SkillInstallRequest>(
                 "install",
                 "Install complete skill packages into the workspace or global library.",
-                "Preview first, then send selected candidate paths and expected_source_revision. Explicit replace=true is required for existing names. An empty selection installs all valid candidates. All resources and executable bits are preserved; installation never executes code. Global packages are available across projects.",
+                "Preview first, then pass the preview revision as expected_source_revision and supply any selected candidate paths. Explicit replace=true is required for existing names. An empty selection installs all valid candidates. All resources and executable bits are preserved; installation never executes code. Global packages are available across projects.",
                 write,
             ),
         ];
@@ -474,7 +500,8 @@ impl Plugin for SkillsPlugin {
         match input.tool_name.as_str() {
             "list" => {
                 let input: ListInput = parse(value)?;
-                let mut catalog: SkillCatalog = parse(self.run(SkillWorkerOperation::List).await?)?;
+                let mut catalog: SkillCatalog =
+                    parse(self.run(SkillWorkerOperation::Discover).await?)?;
                 if !Self::is_global_session()
                     && let Some(mcp) = &self.mcp_manager
                 {
@@ -482,67 +509,28 @@ impl Plugin for SkillsPlugin {
                     let (mcp_skills, mcp_diags) = mcp.skill_catalog_summaries(&disabled).await;
                     agena_skills::merge_mcp_skills(&mut catalog, mcp_skills, mcp_diags);
                 }
-                let query = input.query.unwrap_or_default().to_lowercase();
-                let mut skills = catalog
-                    .skills
-                    .into_iter()
-                    .filter(|skill| {
-                        input.scope.is_none_or(|scope| scope == skill.scope)
-                            && (input.include_inactive
-                                || (skill.enabled && skill.valid && !skill.shadowed))
-                            && (query.is_empty()
-                                || format!("{} {}", skill.name, skill.description)
-                                    .to_lowercase()
-                                    .contains(&query))
-                    })
-                    .collect::<Vec<_>>();
-                let total = skills.len();
-                let limit = input.limit.unwrap_or(100).clamp(1, 200);
-                let skills = skills
-                    .drain(..)
-                    .skip(input.offset)
-                    .take(limit)
-                    .collect::<Vec<_>>();
-                output(
-                    "Skill library",
-                    json!({"skills":skills,"total":total,"offset":input.offset,"limit":limit,"diagnostics":catalog.diagnostics,"roots":catalog.roots}),
-                    false,
-                )
+                presentation::catalog(catalog, input)
             }
             "get" => {
                 let input: GetInput = parse(value)?;
                 if input.id.starts_with("mcp-") {
-                    return self.get_mcp_skill(&input.id).await;
+                    return self.get_mcp_skill(&input).await;
                 }
-                self.authorize_id(&input.id, false).await?;
-                let detail: SkillDetail =
-                    parse(self.run(SkillWorkerOperation::Get { id: input.id }).await?)?;
-                let directory = detail
-                    .summary
-                    .path
-                    .strip_suffix("/SKILL.md")
-                    .unwrap_or(&detail.summary.path);
-                let text = format!(
-                    "Skill directory: {directory}\nResolve relative references against this directory.\n\n{}\n\nResources:\n{}",
-                    detail.document,
-                    detail
-                        .files
-                        .iter()
-                        .map(|file| format!("- {} ({} bytes)", file.path, file.size))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                );
-                Ok(ToolInvokeOutput::from_parts(
-                    format!("Skill: {}", detail.summary.name),
-                    "Skill instructions",
-                    text,
-                    Some(
-                        serde_json::to_value(detail)
-                            .map_err(|error| PluginError::internal_error(&error))?,
-                    ),
-                    BTreeMap::new(),
-                    Vec::new(),
-                ))
+                let manager = self.manager()?;
+                let document = self
+                    .authorize_id_with(manager.clone(), &input.id, false)
+                    .await?;
+                let detail: SkillDetail = parse(
+                    self.run_with_manager(
+                        manager,
+                        SkillWorkerOperation::GetResolved {
+                            id: input.id.clone(),
+                            document,
+                        },
+                    )
+                    .await?,
+                )?;
+                presentation::detail(detail, &input, None)
             }
             "create" => {
                 let input: SkillCreateRequest = parse(value)?;
@@ -567,21 +555,20 @@ impl Plugin for SkillsPlugin {
                     .await?;
                 self.require_path(&root.join(".agena-skill.json"), PathKind::Write)
                     .await?;
-                output(
+                presentation::mutation(
                     "Skill created",
                     self.run(SkillWorkerOperation::Create {
                         scope: input.scope,
                         document: input.document,
                     })
                     .await?,
-                    true,
                 )
             }
             "update" => {
                 let input: UpdateInput = parse(value)?;
                 revision(&input.expected_revision)?;
                 self.authorize_id(&input.id, true).await?;
-                output(
+                presentation::mutation(
                     "Skill updated",
                     self.run(SkillWorkerOperation::Update {
                         id: input.id,
@@ -589,7 +576,6 @@ impl Plugin for SkillsPlugin {
                         expected_revision: input.expected_revision,
                     })
                     .await?,
-                    true,
                 )
             }
             "remove" => {
@@ -611,20 +597,19 @@ impl Plugin for SkillsPlugin {
                     })
                     .await?,
                 )?;
-                output(
+                presentation::mutation(
                     "Skill removed",
                     SkillDeleteResult {
                         id: skill.id,
                         removed: true,
                     },
-                    true,
                 )
             }
             "set_enabled" => {
                 let input: EnabledInput = parse(value)?;
                 revision(&input.expected_revision)?;
                 self.authorize_id(&input.id, true).await?;
-                output(
+                presentation::mutation(
                     "Skill availability updated",
                     self.run(SkillWorkerOperation::SetEnabled {
                         id: input.id,
@@ -632,7 +617,6 @@ impl Plugin for SkillsPlugin {
                         expected_revision: input.expected_revision,
                     })
                     .await?,
-                    true,
                 )
             }
             "read_resource" => {
@@ -640,23 +624,31 @@ impl Plugin for SkillsPlugin {
                 if input.id.starts_with("mcp-") {
                     return self.read_mcp_skill_resource(&input.id, &input.path).await;
                 }
-                let document = self.authorize_id(&input.id, false).await?;
-                let resource = resource_path(&document, &input.path)?;
+                let manager = self.manager()?;
+                let document = self
+                    .authorize_id_with(manager.clone(), &input.id, false)
+                    .await?;
+                let resource =
+                    agena_skills::resource_target(&document, &input.path).map_err(skill_error)?;
                 self.require_path(&resource, PathKind::Read).await?;
-                output(
-                    "Skill resource",
-                    self.run(SkillWorkerOperation::ReadResource {
-                        id: input.id,
-                        path: input.path,
-                    })
+                let resource: SkillResource = parse(
+                    self.run_with_manager(
+                        manager,
+                        SkillWorkerOperation::ReadResourceResolved {
+                            id: input.id,
+                            document,
+                            path: input.path,
+                        },
+                    )
                     .await?,
-                    false,
-                )
+                )?;
+                presentation::resource(resource)
             }
             "write_resource" => {
                 let input: ResourceWriteInput = parse(value)?;
                 let document = self.authorize_id(&input.id, true).await?;
-                let resource = resource_path(&document, &input.path)?;
+                let resource =
+                    agena_skills::resource_target(&document, &input.path).map_err(skill_error)?;
                 self.require_path(&resource, PathKind::Read).await?;
                 self.require_path(&resource, PathKind::Write).await?;
                 let request = SkillResourceWriteRequest {
@@ -664,7 +656,7 @@ impl Plugin for SkillsPlugin {
                     content: input.content,
                     expected_revision: input.expected_revision,
                 };
-                output(
+                presentation::mutation(
                     "Skill resource saved",
                     self.run(SkillWorkerOperation::WriteResource {
                         id: input.id,
@@ -673,17 +665,17 @@ impl Plugin for SkillsPlugin {
                         expected_revision: request.expected_revision,
                     })
                     .await?,
-                    true,
                 )
             }
             "remove_resource" => {
                 let input: ResourceRemoveInput = parse(value)?;
                 revision(&input.expected_revision)?;
                 let document = self.authorize_id(&input.id, true).await?;
-                let resource = resource_path(&document, &input.path)?;
+                let resource =
+                    agena_skills::resource_target(&document, &input.path).map_err(skill_error)?;
                 self.require_path(&resource, PathKind::Read).await?;
                 self.require_path(&resource, PathKind::Write).await?;
-                output(
+                presentation::mutation(
                     "Skill resource removed",
                     self.run(SkillWorkerOperation::RemoveResource {
                         id: input.id,
@@ -691,16 +683,14 @@ impl Plugin for SkillsPlugin {
                         expected_revision: input.expected_revision,
                     })
                     .await?,
-                    true,
                 )
             }
             "validate" => {
                 let input: SkillValidationRequest = parse(value)?;
-                output(
-                    "Skill validation",
-                    agena_skills::validate_document(&input.document, input.name.as_deref()),
-                    false,
-                )
+                presentation::validation(agena_skills::validate_document(
+                    &input.document,
+                    input.name.as_deref(),
+                ))
             }
             "preview_install" | "install" => {
                 let preview_only = input.tool_name == "preview_install";
@@ -749,30 +739,32 @@ impl Plugin for SkillsPlugin {
                     move |request| execute_source_download(download_host.clone(), request),
                 )
                 .await?;
-                loaded
-                    .verify_revision(request.expected_source_revision.as_deref())
-                    .map_err(skill_error)?;
-                let preview: SkillInstallPreview = parse(
-                    self.run(SkillWorkerOperation::PreviewInstall {
-                        package: loaded.package.clone(),
-                        scope: request.scope,
-                    })
-                    .await?,
-                )?;
-                if preview_only {
-                    return output("Skill installation preview", preview, false);
+                let expected = request.expected_source_revision;
+                if !preview_only && expected.as_deref().is_none_or(str::is_empty) {
+                    return Err(PluginError::invalid_params(
+                        "Preview the installation and pass its revision as expected_source_revision.",
+                    ));
                 }
+                let (loaded, preview) = worker(move || {
+                    loaded.verify_revision(expected.as_deref())?;
+                    let preview = loaded.package.preview();
+                    Ok((loaded, preview))
+                })
+                .await?;
+                if preview_only {
+                    let preview: SkillInstallPreview = parse(
+                        self.run(SkillWorkerOperation::PreviewDestination {
+                            preview,
+                            scope: request.scope,
+                        })
+                        .await?,
+                    )?;
+                    return presentation::preview(preview);
+                }
+                let candidates = preview.select(&request.selected).map_err(skill_error)?;
                 let root = self.manager()?.managed_root(request.scope);
                 self.require_path(&root, PathKind::Write).await?;
-                for candidate in &preview.candidates {
-                    let selected = if request.selected.is_empty() {
-                        candidate.valid
-                    } else {
-                        request.selected.contains(&candidate.path)
-                    };
-                    if !selected || !candidate.valid {
-                        continue;
-                    }
+                for candidate in candidates {
                     let target = root.join(&candidate.name);
                     self.require_path(&target, PathKind::Read).await?;
                     self.require_path(&target.join("SKILL.md"), PathKind::Read)
@@ -786,19 +778,12 @@ impl Plugin for SkillsPlugin {
                         self.require_path(&target, PathKind::Read).await?;
                         self.authorize_tree_write(&target).await?;
                     }
-                    for file in loaded.package.files() {
-                        let relative = if candidate.path == "." {
-                            Some(file.path.as_str())
-                        } else {
-                            file.path.strip_prefix(&format!("{}/", candidate.path))
-                        };
-                        if let Some(relative) = relative {
-                            self.require_path(&target.join(relative), PathKind::Write)
-                                .await?;
-                        }
+                    for (relative, _) in loaded.package.package_files(&candidate.path) {
+                        self.require_path(&target.join(relative), PathKind::Write)
+                            .await?;
                     }
                 }
-                output(
+                presentation::mutation(
                     "Skills installed",
                     self.run(SkillWorkerOperation::Install {
                         package: loaded.package,
@@ -808,7 +793,6 @@ impl Plugin for SkillsPlugin {
                         source: loaded.source,
                     })
                     .await?,
-                    true,
                 )
             }
             name => Err(PluginError::not_implemented(format!(
@@ -825,10 +809,8 @@ impl SkillsPlugin {
 
     pub fn new_with_mcp(mcp_manager: Option<Arc<agena_mcp_client::McpConnectionManager>>) -> Self {
         Self {
-            workspace: OnceLock::new(),
-            host: OnceLock::new(),
-            discovery: OnceLock::new(),
             mcp_manager,
+            ..Self::default()
         }
     }
 
@@ -927,12 +909,12 @@ impl SkillsPlugin {
         Ok(false)
     }
 
-    async fn get_mcp_skill(&self, id: &str) -> SdkResult<ToolInvokeOutput> {
+    async fn get_mcp_skill(&self, input: &GetInput) -> SdkResult<ToolInvokeOutput> {
         let mcp = self.mcp_manager.as_ref().ok_or_else(|| {
             PluginError::invalid_params("MCP bridge is unavailable for remote skills.")
         })?;
         let (server, listed) = mcp
-            .find_skill_by_id(id)
+            .find_skill_by_id(&input.id)
             .await
             .ok_or_else(|| PluginError::invalid_params("MCP skill does not exist."))?;
         let (peer, skill) = mcp
@@ -951,36 +933,15 @@ impl SkillsPlugin {
         let disabled = self.disabled_skill_names();
         let summary =
             agena_mcp_client::build_mcp_skill_summary(&server, &skill, &disabled, consented);
-        let files = agena_mcp_client::mcp_skill_files(&skill);
         let detail = SkillDetail {
-            summary: summary.clone(),
-            document: document.clone(),
+            summary,
+            document,
             metadata: Some(agena_mcp_client::mcp_skill_metadata_from_frontmatter(
                 &skill,
             )),
-            files: files.clone(),
+            files: agena_mcp_client::mcp_skill_files(&skill),
         };
-        let text = format!(
-            "Skill base URI: {}\nResolve relative references against this URI or load supporting files with read_resource.\n\n{}\n\nResources:\n{}",
-            skill.base_uri(),
-            document,
-            files
-                .iter()
-                .map(|file| format!("- {} ({} bytes)", file.path, file.size))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-        Ok(ToolInvokeOutput::from_parts(
-            format!("Skill: {}", summary.name),
-            "MCP skill instructions",
-            text,
-            Some(
-                serde_json::to_value(detail)
-                    .map_err(|error| PluginError::internal_error(&error))?,
-            ),
-            BTreeMap::new(),
-            Vec::new(),
-        ))
+        presentation::detail(detail, input, Some(skill.base_uri()))
     }
 
     async fn read_mcp_skill_resource(
@@ -1015,15 +976,11 @@ impl SkillsPlugin {
             .map_err(|error| PluginError::internal_error(&error))?;
         use sha2::{Digest, Sha256};
         let revision = hex::encode(Sha256::digest(content.as_bytes()));
-        output(
-            "Skill resource",
-            agena_skills::SkillResource {
-                path: clean,
-                content,
-                revision,
-            },
-            false,
-        )
+        presentation::resource(SkillResource {
+            path: clean,
+            content,
+            revision,
+        })
     }
 
     fn is_global_session() -> bool {
@@ -1073,23 +1030,39 @@ impl SkillsPlugin {
         ))
     }
 
-    fn manager(&self) -> SdkResult<SkillManager> {
-        let mut declared = Vec::new();
-        if let Some(host) = agena_runtime_plugins::plugin_slot::current_plugin_host() {
-            for plugin in host.plugins() {
-                let id = plugin.key().to_string();
-                for skill in &plugin.manifest.skills {
-                    declared.push(DeclaredSkill {
-                        plugin_id: id.clone(),
-                        version: plugin.manifest.version.clone(),
-                        name: skill.name.clone(),
-                        description: skill.description.clone(),
-                        instructions: skill.instructions.clone(),
-                        aliases: skill.aliases.clone(),
-                    });
-                }
-            }
+    fn declared_skills(&self) -> SdkResult<Arc<Vec<DeclaredSkill>>> {
+        let Some(host) = agena_runtime_plugins::plugin_slot::current_plugin_host() else {
+            return Ok(Arc::default());
+        };
+        let identity = Arc::downgrade(&host);
+        let mut cached = self.manifest_skills.lock().map_err(PluginError::internal)?;
+        if let Some(current) = cached
+            .as_ref()
+            .filter(|current| current.host.ptr_eq(&identity))
+        {
+            return Ok(current.skills.clone());
         }
+        let mut declared = Vec::new();
+        for plugin in host.plugins() {
+            let id = plugin.key().to_string();
+            declared.extend(plugin.manifest.skills.iter().map(|skill| DeclaredSkill {
+                plugin_id: id.clone(),
+                version: plugin.manifest.version.clone(),
+                name: skill.name.clone(),
+                description: skill.description.clone(),
+                instructions: skill.instructions.clone(),
+                aliases: skill.aliases.clone(),
+            }));
+        }
+        let skills = Arc::new(declared);
+        *cached = Some(ManifestSkills {
+            host: identity,
+            skills: skills.clone(),
+        });
+        Ok(skills)
+    }
+
+    fn manager(&self) -> SdkResult<SkillManager> {
         let instance_root = agena_storage_layout::StorageLayout::current()
             .root()
             .to_path_buf();
@@ -1099,7 +1072,7 @@ impl SkillsPlugin {
             self.workspace_root()?
         };
         let mut manager = SkillManager::new(workspace, instance_root.join("skills"))
-            .with_declared_skills(declared);
+            .with_shared_declared_skills(self.declared_skills()?);
         if Self::is_global_session() {
             manager = manager.with_instance_only_roots();
         }
@@ -1121,7 +1094,9 @@ impl SkillsPlugin {
         let host = self.permission_host()?;
         if agena_plugin_support::sandbox_operations::enabled() {
             let mutation = operation.is_mutation();
+            let use_cache = operation.uses_discovery_cache();
             let snapshot = manager.worker_snapshot();
+            let workspace = use_cache.then(|| snapshot.workspace.clone());
             let resources = HostProcessResources {
                 reads: snapshot
                     .roots
@@ -1140,13 +1115,26 @@ impl SkillsPlugin {
                 },
                 ..Default::default()
             };
-            let input = serde_json::to_value(SkillWorkerRequest {
+            let request = SkillWorkerRequest {
                 manager: snapshot,
                 operation,
-            })
-            .map_err(|error| PluginError::internal_error(&error))?;
+            };
             if mutation {
-                return execute_mutation_worker(host, input, resources).await;
+                return execute_mutation_worker(host, request, resources).await;
+            }
+            let input = serde_json::to_value(request)
+                .map_err(|error| PluginError::internal_error(&error))?;
+            if let Some(workspace) = workspace {
+                let directories = self.discovery_directories.clone();
+                let cache = worker(move || discovery_directory(&directories, workspace)).await?;
+                return crate::sandbox_worker::execute_with_cache(
+                    host.as_ref(),
+                    "skills.manager",
+                    input,
+                    resources,
+                    cache.path(),
+                )
+                .await;
             }
             return agena_plugin_support::worker::execute_bundled_worker(
                 host.as_ref(),
@@ -1167,7 +1155,8 @@ impl SkillsPlugin {
         agena_plugin_support::permissions::require_path(
             self.permission_host()?.as_ref(),
             kind,
-            &path.to_string_lossy(),
+            path.to_str()
+                .ok_or_else(|| PluginError::invalid_params("Skill paths must be valid UTF-8"))?,
         )
         .await
     }
@@ -1229,6 +1218,32 @@ impl SkillsPlugin {
         }
         Ok(())
     }
+}
+
+fn discovery_directory(
+    directories: &Mutex<DiscoveryDirectories>,
+    workspace: PathBuf,
+) -> Result<Arc<tempfile::TempDir>, SkillError> {
+    let mut entries = directories
+        .lock()
+        .map_err(|error| SkillError::new(agena_skills::SkillErrorKind::Io, error.to_string()))?;
+    let entry = match entries
+        .iter()
+        .position(|(path, _)| path == &workspace)
+        .and_then(|index| entries.remove(index))
+    {
+        Some(entry) => entry,
+        None => {
+            let directory = tempfile::Builder::new()
+                .prefix("agena-native-worker-skill-discovery-")
+                .tempdir()?;
+            (workspace, Arc::new(directory))
+        }
+    };
+    let directory = entry.1.clone();
+    entries.push_front(entry);
+    entries.truncate(MAX_DISCOVERY_DIRECTORIES);
+    Ok(directory)
 }
 
 async fn execute_source_download(
@@ -1294,14 +1309,21 @@ async fn execute_source_worker(
 /// released only after that runner has terminated and reaped the child.
 async fn execute_mutation_worker(
     host: Arc<dyn HostClient>,
-    input: Value,
+    request: SkillWorkerRequest,
     resources: HostProcessResources,
 ) -> SdkResult<Value> {
     let prepared =
         agena_plugin_support::worker::prepare_bundled_worker(host.as_ref(), resources).await?;
     let cancel_on_drop = prepared.cancellation_token().drop_guard();
     let runtime = tokio::runtime::Handle::current();
-    let result = tokio::task::spawn_blocking(move || {
+    let permit = NATIVE_MUTATIONS
+        .acquire()
+        .await
+        .map_err(PluginError::internal)?;
+    let task = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let input =
+            serde_json::to_value(request).map_err(|error| PluginError::internal_error(&error))?;
         agena_skills::with_mutation_lock(|| {
             runtime.block_on(
                 agena_plugin_support::worker::execute_prepared_bundled_worker(
@@ -1312,9 +1334,11 @@ async fn execute_mutation_worker(
             )
         })
         .map_err(skill_error)?
-    })
-    .await
-    .map_err(|error| PluginError::internal_error(&error))?;
+    });
+    let _abort = agena_async::AbortOnDrop::new(&task);
+    let result = task
+        .await
+        .map_err(|error| PluginError::internal_error(&error))?;
     drop(cancel_on_drop);
     result
 }
@@ -1332,11 +1356,26 @@ pub fn execute_worker(operation: &str, mut input: Value) -> SdkResult<Value> {
                 "skills worker requires the host permission snapshot",
             )
         })?;
+    // The sandbox can expose different directory layouts under different
+    // permission snapshots. Reuse native discovery only for the same scope.
+    let cache_scope = if input.get("_agena_private_cache").is_some() {
+        use sha2::{Digest, Sha256};
+        let bytes = serde_json::to_vec(&snapshot).map_err(PluginError::internal)?;
+        hex::encode(Sha256::digest(bytes))
+    } else {
+        String::new()
+    };
     let snapshot: agena_runtime_tools::authorization::SandboxPermissionSnapshot =
         serde_json::from_value(snapshot)
             .map_err(|error| PluginError::invalid_params_error(&error))?;
     match operation {
         "skills.manager" => {
+            let cache = input
+                .as_object_mut()
+                .and_then(|object| object.remove("_agena_private_cache"))
+                .map(serde_json::from_value::<PathBuf>)
+                .transpose()
+                .map_err(|error| PluginError::invalid_params_error(&error))?;
             let request: SkillWorkerRequest = parse(input)?;
             let manager = SkillManager::from_worker_snapshot(request.manager).with_read_filter(
                 Arc::new(move |path| {
@@ -1346,7 +1385,13 @@ pub fn execute_worker(operation: &str, mut input: Value) -> SdkResult<Value> {
                     )
                 }),
             );
-            request.operation.execute(manager).map_err(skill_error)
+            match cache {
+                Some(cache) if request.operation.uses_discovery_cache() => request
+                    .operation
+                    .execute_with_cache(manager, &cache.join("discovery.json"), &cache_scope),
+                _ => request.operation.execute(manager),
+            }
+            .map_err(skill_error)
         }
         "skills.source" => {
             let request: SkillSourceOperation = parse(input)?;
@@ -1375,28 +1420,6 @@ async fn worker<T: Send + 'static>(
     .map_err(skill_error)
 }
 
-fn resource_path(document: &Path, relative: &str) -> SdkResult<PathBuf> {
-    let path = Path::new(relative);
-    if relative.is_empty()
-        || relative.contains('\\')
-        || path.is_absolute()
-        || path.components().any(|part| {
-            matches!(
-                part,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        })
-    {
-        return Err(PluginError::invalid_params(
-            "Resource paths must stay inside the skill directory.",
-        ));
-    }
-    document
-        .parent()
-        .map(|parent| parent.join(path))
-        .ok_or_else(|| PluginError::invalid_params("The skill has no resource directory."))
-}
-
 fn revision(value: &str) -> SdkResult<()> {
     if value.is_empty() {
         return Err(PluginError::invalid_params(
@@ -1416,26 +1439,6 @@ fn skill_error(error: SkillError) -> PluginError {
         agena_skills::SkillErrorKind::Io => PluginError::internal_error(&error),
         _ => PluginError::invalid_params_error(&error),
     }
-}
-
-fn output(title: &str, value: impl Serialize, changed: bool) -> SdkResult<ToolInvokeOutput> {
-    let payload =
-        serde_json::to_value(value).map_err(|error| PluginError::internal_error(&error))?;
-    let text = serde_json::to_string_pretty(&payload)
-        .map_err(|error| PluginError::internal_error(&error))?;
-    let metadata = if changed {
-        BTreeMap::from([("agena.effect".to_owned(), "skill_catalog".to_owned())])
-    } else {
-        BTreeMap::new()
-    };
-    Ok(ToolInvokeOutput::from_parts(
-        title,
-        title,
-        text,
-        Some(payload),
-        metadata,
-        Vec::new(),
-    ))
 }
 
 #[cfg(test)]

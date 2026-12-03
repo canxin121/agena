@@ -12,3 +12,25 @@ pub mod provider_api;
 
 #[cfg(test)]
 mod provider_connection_tests;
+
+#[cfg(test)]
+struct TestDirectory(std::path::PathBuf);
+
+#[cfg(test)]
+impl TestDirectory {
+    fn new() -> Self {
+        let path = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("agena-provider-test-{}", uuid::Uuid::new_v4()));
+        agena_storage_layout::secure_directory(&path).unwrap();
+        Self(path)
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}

@@ -1,7 +1,37 @@
 """Invoke only a selected, local MarkItDown converter; never auto-route input."""
+import os
 import pathlib
 import sys
 import zipfile
+
+def limit_resources():
+    try:
+        import resource
+    except ImportError:
+        return
+
+    limits = {
+        "RLIMIT_AS": 1024 * 1024 * 1024,
+        "RLIMIT_CPU": 30,
+        "RLIMIT_FSIZE": 16 * 1024 * 1024,
+        "RLIMIT_CORE": 0,
+    }
+    for name, maximum in limits.items():
+        limit = getattr(resource, name, None)
+        if limit is None:
+            continue
+        try:
+            soft, hard = resource.getrlimit(limit)
+            bounds = [value for value in (soft, hard, maximum) if value != resource.RLIM_INFINITY]
+            resource.setrlimit(limit, (min(bounds), hard))
+        except (OSError, ValueError):
+            # Some operating systems expose a limit without implementing it.
+            continue
+
+
+limit_resources()
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+os.environ["OMP_NUM_THREADS"] = "1"
 
 path = pathlib.Path(sys.argv[1])
 extension = sys.argv[2]

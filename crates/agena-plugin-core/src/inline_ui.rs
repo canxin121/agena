@@ -1,6 +1,8 @@
 //! Single-call core guide and versioned inline reply publication.
 mod errors;
-use agena_domain::{InlineDocument, InlinePhase, PreparedInlineUi, UiKind, ui_supported_operators};
+use agena_domain::{
+    InlineDocument, InlinePhase, InlineSnapshot, PreparedInlineUi, UiKind, ui_supported_operators,
+};
 use agena_macros::ToolInput;
 use agena_plugin_host::sdk::{
     PluginError, Result as SdkResult, ToolInvokeContext, ToolInvokeOutput,
@@ -239,19 +241,7 @@ impl InlineUiPlugin {
         .await
         .map_err(|error| PluginError::internal_error(&error))?
         .map_err(|error| PluginError::internal_error(&error))?;
-        let marker = prepared.marker();
-        Ok(ToolInvokeOutput::from_parts(
-            "Prepared inline content",
-            "Ready to embed in the answer; not displayed here.",
-            format!(
-                "Insert this entire inline-ui fenced block unchanged between prose paragraphs in your normal answer:\n{marker}\nThis preparation has not displayed the content. Do not print the document JSON or wrap the block in another fence."
-            ),
-            Some(
-                json!({"inline_ui_prepared": prepared, "revision": snapshot.revision, "phase": snapshot.phase}),
-            ),
-            Default::default(),
-            Vec::new(),
-        ))
+        Ok(prepare_receipt(prepared, &snapshot))
     }
     #[tool(
         tags(read_only),
@@ -335,8 +325,36 @@ impl InlineUiPlugin {
             .await
             .map_err(|error| PluginError::internal_error(&error))?
             .map_err(|error| invalid_update(&input.update, error))?;
-        Ok(ToolInvokeOutput::text(json!({"reference":snapshot.reference,"revision":snapshot.revision,"phase":snapshot.phase}).to_string()))
+        Ok(update_receipt(&snapshot))
     }
+}
+
+fn prepare_receipt(prepared: PreparedInlineUi, snapshot: &InlineSnapshot) -> ToolInvokeOutput {
+    let embed = prepared.marker();
+    ToolInvokeOutput::from_parts(
+        "Prepared inline content",
+        "Ready to embed in the answer; not displayed here.",
+        format!(
+            "Insert this entire inline-ui fenced block unchanged between prose paragraphs in your normal answer:\n{embed}\nThis preparation has not displayed the content. Do not print the document JSON or wrap the block in another fence."
+        ),
+        Some(json!({
+            "reference": prepared.reference,
+            "embed": embed,
+            "revision": snapshot.revision,
+            "phase": snapshot.phase,
+            "inline_ui_prepared": prepared,
+        })),
+        Default::default(),
+        Vec::new(),
+    )
+}
+
+fn update_receipt(snapshot: &InlineSnapshot) -> ToolInvokeOutput {
+    crate::reply::value_reply(json!({
+        "reference": snapshot.reference,
+        "revision": snapshot.revision,
+        "phase": snapshot.phase,
+    }))
 }
 
 const MAX_CORE_GUIDE_BYTES: usize = 24 * 1024;
@@ -482,5 +500,46 @@ fn topic_schema(kind: &str) -> SdkResult<Value> {
 impl Default for InlineUiPlugin {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+
+    #[test]
+    fn prepare_and_update_return_live_revision_fields() {
+        let snapshot = InlineSnapshot {
+            reference: "ui_7_0123456789abcdef0123456789abcdef".into(),
+            revision: 3,
+            phase: InlinePhase::Working,
+            updated_at_ms: 1,
+            last_call_id: 7,
+            document: InlineDocument::from_value(
+                json!({"version": 1, "blocks": [{"type": "paragraph", "id": "p", "text": "Hello"}]}),
+            )
+            .unwrap(),
+        };
+        let prepared = PreparedInlineUi {
+            reference: snapshot.reference.clone(),
+            document: snapshot.document.clone(),
+        };
+        let marker = prepared.marker();
+        let output = prepare_receipt(prepared.clone(), &snapshot);
+        assert!(output.output_text.contains(&marker));
+        assert_eq!(
+            output.payload.unwrap(),
+            json!({
+                "reference": snapshot.reference,
+                "embed": marker,
+                "revision": 3,
+                "phase": "working",
+                "inline_ui_prepared": prepared,
+            })
+        );
+        assert_eq!(
+            update_receipt(&snapshot).payload.unwrap(),
+            json!({"reference": snapshot.reference, "revision": 3, "phase": "working"})
+        );
     }
 }

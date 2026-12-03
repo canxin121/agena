@@ -157,9 +157,7 @@ impl CompanionPlugin {
             .get()
             .ok_or_else(|| PluginError::internal("assistant service unavailable"))?;
         let value = host.companion_operation(input.clone()).await?;
-        let mut output = ToolInvokeOutput::text(serde_json::to_string(&value)?);
-        output.payload = Some(value);
-        Ok(output)
+        Ok(crate::reply::value_reply(value))
     }
 }
 

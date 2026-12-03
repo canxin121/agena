@@ -166,6 +166,46 @@ fn routes_reject_url_and_path_injection_and_unsupported_actions() {
     );
 }
 
+#[test]
+fn omitted_action_defaults_and_explicit_list_stays_a_list() {
+    for (provider, family) in [
+        ("chatgpt", Family::Inference),
+        ("chatgpt", Family::Images),
+        ("chatgpt", Family::Transcription),
+        ("chatgpt", Family::Speech),
+        ("gemini", Family::Video),
+        ("gemini", Family::Music),
+        ("gemini", Family::Embeddings),
+        ("chatgpt", Family::Moderation),
+        ("claude", Family::Tokens),
+    ] {
+        let omitted = input(json!({}));
+        assert_eq!(omitted.action, None);
+        let route = routes::resolve(provider, family, &omitted).unwrap();
+        assert_eq!(route.method, reqwest::Method::POST);
+        assert_eq!(route.action, Action::Create);
+        let explicit_list = input(json!({"action":"list"}));
+        assert_eq!(explicit_list.action, Some(Action::List));
+        let error = routes::resolve(provider, family, &explicit_list)
+            .err()
+            .unwrap();
+        assert_eq!(error.kind, agena_plugin_sdk::PluginErrorKind::InvalidParams);
+        assert!(error.to_string().contains("action List"));
+    }
+    let files = routes::resolve("chatgpt", Family::Files, &input(json!({}))).unwrap();
+    assert_eq!(files.action, Action::List);
+    assert_eq!(files.method, reqwest::Method::GET);
+    assert!(serde_json::from_value::<ResourceInput>(json!({"action":null})).is_err());
+    let schema = ResourceInput::input_schema();
+    assert_eq!(schema["properties"]["action"]["$ref"], "#/$defs/Action");
+    assert_eq!(schema["properties"]["action"]["default"], "list");
+    assert!(
+        !schema["required"]
+            .as_array()
+            .is_some_and(|fields| fields.contains(&json!("action")))
+    );
+}
+
 #[tokio::test]
 async fn inline_media_is_extracted_and_redacted_without_following_remote_urls() {
     let mut response = json!({"steps":[{"content":[

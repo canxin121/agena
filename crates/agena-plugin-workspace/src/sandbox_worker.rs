@@ -1,24 +1,93 @@
 //! Narrow dispatch for the standalone MXC tool worker. Calling this entry
 //! point constructs no plugin host, configuration store, model or database.
 
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
-use agena_plugin_host::sdk::{PluginError, Result as SdkResult, ToolInvokeOutput};
+use agena_plugin_sdk::{
+    HostClient, PluginError, PluginErrorKind, Result as SdkResult, host_api::HostProcessResources,
+};
+use agena_plugin_support::worker as native;
+use agena_process::sandbox::{SandboxNetwork, SandboxPolicy};
 
-/// Execute an operation after the parent has authorized its concrete effects
-/// and started this worker with the corresponding OS sandbox policy.
-pub fn execute_sandbox_tool(
+pub use crate::fs::execute_sandbox_tool;
+
+/// Launch a local bundled worker with one plugin-owned cache mount. The
+/// standard worker client handles launches that need no persistent mount.
+pub(crate) async fn execute_with_cache(
+    host: &dyn HostClient,
     operation: &str,
-    input: serde_json::Value,
-    workspace_root: &Path,
-) -> SdkResult<ToolInvokeOutput> {
-    match operation {
-        "fs.write" | "fs.replace" | "fs.read_many" | "fs.stat" => {
-            crate::fs::execute_sandbox_tool(operation, input, workspace_root)
+    mut input: serde_json::Value,
+    resources: HostProcessResources,
+    cache: &Path,
+) -> SdkResult<serde_json::Value> {
+    if native::network_operation(operation)? {
+        return Err(PluginError::internal("cached native workers must be local"));
+    }
+    let completion = agena_plugin_host::current_plugin_call_completion();
+    let prepared = host.prepare_worker_sandbox(resources).await?;
+    let snapshot = prepared.permission_snapshot.ok_or_else(|| {
+        PluginError::internal("native worker preparation did not supply a permission snapshot")
+    })?;
+    if prepared.call_bound && completion.is_none() {
+        return Err(PluginError::from_kind(
+            PluginErrorKind::PolicyDenied,
+            "call-bound worker requires its originating call lifetime",
+        ));
+    }
+    let mut policy: SandboxPolicy = serde_json::from_value(prepared.policy)
+        .map_err(|error| PluginError::internal_error(&error))?;
+    policy.network = SandboxNetwork::Disabled;
+    // This path comes from our TempDir, never the model or the caller's file
+    // grants. It is owned by this plugin and mounted into the corresponding
+    // worker only. The live worker snapshot still gates all source I/O.
+    let cache = cache
+        .canonicalize()
+        .map_err(|error| PluginError::internal_error(&error))?;
+    policy.private_paths.push(cache.clone());
+    policy.readwrite_paths.push(cache.clone());
+    input["_agena_permission_snapshot"] = snapshot;
+    input["_agena_private_cache"] =
+        serde_json::to_value(cache).map_err(|error| PluginError::internal_error(&error))?;
+    let request = serde_json::to_vec(&native::Request {
+        operation: operation.to_owned(),
+        input,
+    })
+    .map_err(|error| PluginError::internal_error(&error))?;
+    if request.len() > native::MAX_TRANSFER {
+        return Err(PluginError::invalid_params(
+            "bundled worker request exceeds 256 MiB",
+        ));
+    }
+    let (_scratch, command) = agena_process::worker::command(native::ARGUMENT, &policy)
+        .map_err(|error| PluginError::internal_error(&error))?;
+    let cancellation = completion.as_ref().map(|call| call.cancellation_token());
+    let output = agena_process::output_with_input_cancellable(
+        command,
+        &request,
+        Duration::from_secs(180),
+        native::MAX_TRANSFER,
+        cancellation,
+    )
+    .await
+    .map_err(|error| {
+        if error.kind() == std::io::ErrorKind::Interrupted {
+            PluginError::from_kind(PluginErrorKind::Cancelled, error)
+        } else {
+            PluginError::internal_error(&error)
         }
-        _ => Err(PluginError::invalid_params(format!(
-            "unsupported sandbox worker operation: {operation}"
-        ))),
+    })?;
+    if !output.status.success() {
+        return Err(PluginError::internal(format!(
+            "MXC {operation} worker failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    match serde_json::from_slice(&output.stdout)
+        .map_err(|error| PluginError::internal_error(&error))?
+    {
+        native::Response::Ok { result } => Ok(result),
+        native::Response::Error { error } => Err(error),
     }
 }
 

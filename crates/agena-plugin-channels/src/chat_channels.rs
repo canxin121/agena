@@ -127,7 +127,7 @@ impl ChatChannel {
         if let Connection::Discord(config) = account {
             return state.api.poll_discord(account, config, &request).await;
         }
-        let batch = inbox::poll(&*state.host, account, &request).await?;
+        let batch = inbox::poll(state.host.clone(), self.platform, account, &request).await?;
         if !batch.events.is_empty() {
             state.api.authenticate(account).await?;
         }
@@ -163,7 +163,7 @@ impl ChatChannel {
             webhooks::Decoded::Reply(reply) => Ok(reply),
             webhooks::Decoded::Messages(messages) => {
                 if !messages.is_empty() {
-                    inbox::append(state.host.clone(), messages).await?;
+                    inbox::append(state.host.clone(), self.platform, messages).await?;
                 }
                 Ok(ChannelWebhookResponse::Accepted)
             }

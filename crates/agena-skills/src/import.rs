@@ -2,6 +2,7 @@ use std::{
     collections::BTreeMap,
     io::{Cursor, Read},
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 use serde::{Deserialize, Serialize};
@@ -9,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     MAX_ARCHIVE_BYTES, MAX_DOCUMENT_BYTES, MAX_PACKAGE_BYTES, MAX_PACKAGE_DEPTH, MAX_PACKAGE_FILES,
-    Result, STATE_FILE, SkillError, SkillInstallCandidate, validate_document,
+    Result, STATE_FILE, SkillError, SkillInstallCandidate, SkillInstallPreview, validate_document,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,6 +27,7 @@ pub struct SkillImportFile {
 #[derive(Debug, Clone)]
 pub struct SkillImport {
     pub(crate) files: BTreeMap<String, SkillImportFile>,
+    revision: OnceLock<String>,
 }
 
 impl Serialize for SkillImport {
@@ -117,7 +119,10 @@ impl SkillImport {
                 parent = candidate.parent();
             }
         }
-        Ok(Self { files: collected })
+        Ok(Self {
+            files: collected,
+            revision: OnceLock::new(),
+        })
     }
 
     pub fn from_folder(path: &Path) -> Result<Self> {
@@ -238,14 +243,27 @@ impl SkillImport {
     }
 
     pub fn revision(&self) -> String {
-        let mut digest = Sha256::new();
-        for (path, file) in &self.files {
-            digest.update(path.as_bytes());
-            digest.update([0, u8::from(file.executable)]);
-            digest.update((file.content.len() as u64).to_le_bytes());
-            digest.update(&file.content);
+        self.revision
+            .get_or_init(|| {
+                let mut digest = Sha256::new();
+                for (path, file) in &self.files {
+                    digest.update(path.as_bytes());
+                    digest.update([0, u8::from(file.executable)]);
+                    digest.update((file.content.len() as u64).to_le_bytes());
+                    digest.update(&file.content);
+                }
+                hex::encode(digest.finalize())
+            })
+            .clone()
+    }
+
+    /// Validate candidate documents and compute the revision without copying
+    /// the package's resources or consulting the destination filesystem.
+    pub fn preview(&self) -> SkillInstallPreview {
+        SkillInstallPreview {
+            revision: self.revision(),
+            candidates: self.candidates(),
         }
-        hex::encode(digest.finalize())
     }
 
     pub(crate) fn candidates(&self) -> Vec<SkillInstallCandidate> {
@@ -301,16 +319,20 @@ impl SkillImport {
             .collect()
     }
 
-    pub(crate) fn package_files(&self, candidate: &str) -> Vec<&SkillImportFile> {
+    /// Relative paths and files under a candidate package, in source order.
+    pub fn package_files<'a>(
+        &'a self,
+        candidate: &str,
+    ) -> impl Iterator<Item = (&'a str, &'a SkillImportFile)> + 'a {
         let prefix = if candidate == "." {
             String::new()
         } else {
             format!("{candidate}/")
         };
-        self.files
-            .values()
-            .filter(|file| file.path.starts_with(&prefix))
-            .collect()
+        let start = prefix.clone();
+        self.files.range(start..).map_while(move |(path, file)| {
+            path.strip_prefix(&prefix).map(|relative| (relative, file))
+        })
     }
 
     fn strip_archive_wrapper(&mut self) {
@@ -324,6 +346,7 @@ impl SkillImport {
         if !self.files.keys().all(|path| path.starts_with(&prefix)) {
             return;
         }
+        self.revision.take();
         self.files = std::mem::take(&mut self.files)
             .into_values()
             .map(|mut file| {
@@ -352,8 +375,9 @@ pub(crate) fn safe_relative(path: &str) -> Result<String> {
 }
 
 pub(crate) fn ignored_path(path: &str) -> bool {
+    use crate::manager::resource_transaction::{JOURNAL, LOCK};
     path.split('/')
-        .any(|part| matches!(part, ".git" | ".hg" | ".svn" | STATE_FILE))
+        .any(|part| matches!(part, ".git" | ".hg" | ".svn" | STATE_FILE | JOURNAL | LOCK))
 }
 
 pub(crate) fn read_bounded(reader: &mut impl Read, limit: usize) -> Result<Vec<u8>> {
@@ -382,13 +406,12 @@ fn collect_folder(
             "Skill source exceeds the directory depth limit",
         ));
     }
-    let mut children = std::fs::read_dir(directory)?.collect::<std::io::Result<Vec<_>>>()?;
-    children.sort_by_key(|entry| entry.file_name());
-    for child in children {
+    for child in std::fs::read_dir(directory)? {
         *entries += 1;
         if *entries > MAX_PACKAGE_FILES {
             return Err(SkillError::too_large("Skill source exceeds 10,000 entries"));
         }
+        let child = child?;
         let child_path = child.path();
         let relative = child_path
             .strip_prefix(root)

@@ -69,6 +69,17 @@ pub(super) async fn require_upstream_permission(
     preview.validate().await.map_err(denied)
 }
 
+pub(super) async fn require_operator_permission(
+    preview: &ManagedPreviewTarget,
+    network: &dyn agena_plugin_sdk::browser::BrowserNetworkAuthority,
+) -> SdkResult<()> {
+    preview.validate().await.map_err(denied)?;
+    network
+        .require(preview.upstream_url().as_str(), &[])
+        .await?;
+    preview.validate().await.map_err(denied)
+}
+
 /// True skips only the public-IP prohibition. Both the run lease and ordinary
 /// user/host permission must have passed before the request can continue.
 pub(super) async fn authorize_request(
@@ -145,6 +156,13 @@ mod tests {
         }
     }
 
+    #[async_trait]
+    impl agena_plugin_sdk::browser::BrowserNetworkAuthority for PermissionHost {
+        async fn require(&self, target: &str, _: &[std::net::SocketAddr]) -> SdkResult<()> {
+            self.require_network_permission(target.to_owned()).await
+        }
+    }
+
     struct Lease(AtomicBool);
     impl ManagedPreviewLease for Lease {
         fn validate(&self) -> futures_util::future::BoxFuture<'_, Result<(), String>> {
@@ -170,6 +188,35 @@ mod tests {
             ),
             lease,
         )
+    }
+
+    #[tokio::test]
+    async fn stored_operator_authority_checks_live_permissions_and_preview_lease() {
+        let (preview, lease) = target();
+        let authority = PermissionHost::allowed();
+        require_operator_permission(&preview, &authority)
+            .await
+            .unwrap();
+        authority.allowed.store(false, Ordering::Release);
+        let denied = require_operator_permission(&preview, &authority)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            denied.kind,
+            agena_plugin_host::sdk::PluginErrorKind::PolicyDenied
+        );
+        lease.0.store(false, Ordering::Release);
+        let denied = require_operator_permission(&preview, &authority)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            denied.kind,
+            agena_plugin_host::sdk::PluginErrorKind::PolicyDenied
+        );
+        assert_eq!(
+            authority.requests.lock().unwrap().as_slice(),
+            ["http://127.0.0.1:5173/"; 2]
+        );
     }
 
     #[tokio::test]

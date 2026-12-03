@@ -4,24 +4,39 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use crate::workflow::{SessionRenameToolInput, WorkflowPlugin, WorkflowPluginConfig};
-use agena_plugin_host::PluginError;
+use crate::workflow::{SessionRenameToolInput, WorkflowPlugin};
 use agena_plugin_host::sdk::host_api::{
     HostClient, HostContextStatusRequest, HostContextStatusResponse, HostProcessResources,
-    HostSessionReadRequest, HostSessionSearchRequest,
+    HostSessionReadRequest, HostSessionSearchRequest, ToolDescriptor,
 };
 use agena_plugin_host::sdk::{
     InitContext, InitOutcome, Result as SdkResult, ToolInvokeContext, ToolInvokeOutput,
 };
+use agena_plugin_host::{PluginError, PluginHost};
 
 pub const SESSION_PLUGIN_ID: &str = "agena.session";
 
 pub struct SessionPlugin {
     inner: WorkflowPlugin,
-    host: OnceLock<Arc<dyn HostClient>>,
+    catalog_digest: Mutex<Option<ToolCatalogDigest>>,
+}
+
+struct ToolCatalogDigest {
+    registry: Weak<PluginHost>,
+    generation: u64,
+    tools: Vec<ToolDescriptor>,
+    summary: serde_json::Value,
+}
+
+fn same_tool_descriptor(left: &ToolDescriptor, right: &ToolDescriptor) -> bool {
+    left.name == right.name
+        && left.plugin_id == right.plugin_id
+        && left.summary == right.summary
+        && left.help == right.help
+        && left.input_schema == right.input_schema
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, ToolInput)]
@@ -181,7 +196,7 @@ impl SessionPlugin {
     pub fn new() -> Self {
         Self {
             inner: WorkflowPlugin::new(),
-            host: OnceLock::new(),
+            catalog_digest: Mutex::new(None),
         }
     }
 
@@ -242,12 +257,8 @@ impl SessionPlugin {
             )
         )
     )]
-    async fn init(&self, ctx: InitContext, host: Arc<dyn HostClient>) -> SdkResult<InitOutcome> {
-        self.host
-            .set(Arc::clone(&host))
-            .map_err(|_| PluginError::internal("session plugin initialized more than once"))?;
-        self.inner
-            .initialize(ctx, WorkflowPluginConfig::default(), host)?;
+    async fn init(&self, _ctx: InitContext, host: Arc<dyn HostClient>) -> SdkResult<InitOutcome> {
+        self.inner.initialize_host(host)?;
         Ok(InitOutcome::ack(agena_plugin_host::sdk::Plugin::manifest(
             self,
         )))
@@ -287,9 +298,8 @@ impl SessionPlugin {
         ))
     )]
     async fn search(&self, input: &HostSessionSearchRequest) -> SdkResult<serde_json::Value> {
-        self.host
-            .get()
-            .ok_or_else(|| PluginError::internal("session plugin invoked before init"))?
+        self.inner
+            .host()?
             .search_session_transcript(input.clone())
             .await
     }
@@ -305,9 +315,8 @@ impl SessionPlugin {
         ))
     )]
     async fn read(&self, input: &HostSessionReadRequest) -> SdkResult<serde_json::Value> {
-        self.host
-            .get()
-            .ok_or_else(|| PluginError::internal("session plugin invoked before init"))?
+        self.inner
+            .host()?
             .read_session_transcript(input.clone())
             .await
     }
@@ -359,23 +368,6 @@ impl SessionPlugin {
         )
     )]
     async fn environment(&self, context: &ToolInvokeContext<'_>) -> SdkResult<ToolInvokeOutput> {
-        let git_sandbox = if context.is_global() {
-            None
-        } else {
-            let prepared = self
-                .host
-                .get()
-                .ok_or_else(|| PluginError::internal("session plugin invoked before init"))?
-                .prepare_process_sandbox(HostProcessResources {
-                    cwd: Some(context.workspace_root.to_string()),
-                    ..Default::default()
-                })
-                .await?;
-            let policy: agena_process::sandbox::SandboxPolicy =
-                serde_json::from_value(prepared.policy)
-                    .map_err(|error| PluginError::internal_error(&error))?;
-            Some((prepared.cwd, policy))
-        };
         let workspace_root = context.workspace_root.to_string();
         let mut lines = vec![if context.is_global() {
             "Working directory: none".into()
@@ -385,29 +377,25 @@ impl SessionPlugin {
         let mut git_branch = None::<String>;
         let mut git_short_sha = None::<String>;
         let mut git_dirty = None;
-        let worker_permit = agena_plugin_support::BLOCKING_PLUGIN_WORKERS
-            .acquire()
-            .await
-            .map_err(|error| {
-                PluginError::internal(agena_failure::diagnostic::format_error_chain_with_context(
-                    "acquire a session environment worker",
-                    &error,
-                ))
-            })?;
-        let facts = tokio::task::spawn_blocking(move || {
-            let _worker_permit = worker_permit;
-            match git_sandbox {
-                Some((workspace, policy)) => git_facts(Path::new(&workspace), &policy),
-                None => Ok(None),
-            }
-        })
-        .await
-        .map_err(|error| {
-            PluginError::internal(agena_failure::diagnostic::format_error_chain_with_context(
-                "Git session environment inspection task failed",
-                &error,
-            ))
-        })?;
+        let facts = if context.is_global() {
+            Ok(None)
+        } else {
+            let prepared = self
+                .inner
+                .host()?
+                .prepare_process_sandbox(HostProcessResources {
+                    cwd: Some(workspace_root.clone()),
+                    ..Default::default()
+                })
+                .await?;
+            let policy: agena_process::sandbox::SandboxPolicy =
+                serde_json::from_value(prepared.policy)
+                    .map_err(|error| PluginError::internal_error(&error))?;
+            crate::blocking::run("Git session environment inspection", move || {
+                Ok(git_facts(Path::new(&prepared.cwd), &policy))
+            })
+            .await?
+        };
         let mut git_error = None;
         let facts = match facts {
             Ok(facts) => facts,
@@ -462,21 +450,7 @@ impl SessionPlugin {
             "Available host CLIs: {}. Detailed usage: session.executables.",
             cli_inventory.available_names().join(", ")
         ));
-        let catalog = match self.inner.host() {
-            Ok(host) => match host.list_tools().await {
-                Ok(mut tools) => {
-                    tools.sort_by(|a, b| a.name.cmp(&b.name));
-                    let bytes = serde_json::to_vec(&tools)
-                        .map_err(|error| PluginError::internal_error(&error))?;
-                    Some(
-                        serde_json::json!({"status":"available","count":tools.len(),"sha256":hex::encode(Sha256::digest(&bytes)),
-                        "interactive_shell":tools.iter().any(|tool|tool.name.ends_with("shell.write")),"output_recovery":tools.iter().any(|tool|tool.name.ends_with("fs.read"))}),
-                    )
-                }
-                Err(_) => None,
-            },
-            Err(_) => None,
-        };
+        let catalog = self.visible_tool_catalog().await?;
         let build = serde_json::json!({
             "package_version": env!("CARGO_PKG_VERSION"),
             "target": agena_build_fingerprint::tool_build_target(),
@@ -603,10 +577,7 @@ impl SessionPlugin {
             }
         });
         if input.probe_versions {
-            let host = self
-                .host
-                .get()
-                .ok_or_else(|| PluginError::internal("session plugin invoked before init"))?;
+            let host = self.inner.host()?;
             for tool in &inventory.tools {
                 if let Some(path) = &tool.executable {
                     host.require_path_permission(
@@ -667,13 +638,57 @@ impl SessionPlugin {
         ))
     }
 
+    async fn visible_tool_catalog(&self) -> SdkResult<Option<serde_json::Value>> {
+        let registry = agena_runtime_plugins::plugin_slot::current_plugin_host()
+            .map(|host| (Arc::downgrade(&host), host.tool_registry_generation()));
+        let Ok(mut tools) = self.inner.host()?.list_tools().await else {
+            return Ok(None);
+        };
+        // Visibility can vary within one registry generation with session
+        // scope and permissions. Only the digest of identical descriptors is reusable.
+        tools.sort_by(|left, right| left.name.cmp(&right.name));
+        let mut cached = self
+            .catalog_digest
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((registry, generation)) = &registry
+            && let Some(cached) = cached.as_ref()
+            && *generation == cached.generation
+            && registry.ptr_eq(&cached.registry)
+            && tools.len() == cached.tools.len()
+            && tools
+                .iter()
+                .zip(&cached.tools)
+                .all(|(a, b)| same_tool_descriptor(a, b))
+        {
+            return Ok(Some(cached.summary.clone()));
+        }
+        let bytes =
+            serde_json::to_vec(&tools).map_err(|error| PluginError::internal_error(&error))?;
+        let summary = serde_json::json!({
+            "status": "available",
+            "count": tools.len(),
+            "sha256": hex::encode(Sha256::digest(&bytes)),
+            "interactive_shell": tools.iter().any(|tool| tool.name.ends_with("shell.write")),
+            "output_recovery": tools.iter().any(|tool| tool.name.ends_with("fs.read")),
+        });
+        if let Some((registry, generation)) = registry {
+            *cached = Some(ToolCatalogDigest {
+                registry,
+                generation,
+                tools,
+                summary: summary.clone(),
+            });
+        }
+        Ok(Some(summary))
+    }
+
     async fn execution_snapshot(
         &self,
         context: &ToolInvokeContext<'_>,
     ) -> SdkResult<HostContextStatusResponse> {
-        self.host
-            .get()
-            .ok_or_else(|| PluginError::internal("session plugin invoked before init"))?
+        self.inner
+            .host()?
             .get_context_status(HostContextStatusRequest {
                 session_id: Some(context.session_id),
             })

@@ -345,8 +345,36 @@ impl LspPlugin {
                 })
                 .collect(),
         };
-        let body = serde_json::to_string_pretty(&summary)
-            .map_err(|err| PluginError::internal_error(&err))?;
+        let body = if summary.servers.is_empty() {
+            "No language servers configured.".into()
+        } else {
+            summary
+                .servers
+                .iter()
+                .map(|server| {
+                    let availability = match server.command_available {
+                        Some(true) => "available",
+                        Some(false) => "unavailable",
+                        None => "availability inconclusive",
+                    };
+                    let extensions = if server.file_extensions.is_empty() {
+                        "all files".into()
+                    } else {
+                        server.file_extensions.join(", ")
+                    };
+                    let mut row = format!(
+                        "{} · {} ({availability}) · {extensions}",
+                        server.name, server.command
+                    );
+                    if !server.running_roots.is_empty() {
+                        row.push_str("\n  Running in ");
+                        row.push_str(&server.running_roots.join(", "));
+                    }
+                    row
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
         Ok(ToolInvokeOutput {
             title: "Language servers".to_string(),
             summary: format!("{} configured servers", summary.servers.len()),

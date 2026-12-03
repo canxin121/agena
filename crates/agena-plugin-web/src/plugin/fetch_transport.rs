@@ -6,7 +6,34 @@ use moka::{
     future::Cache,
     ops::compute::{CompResult, Op},
 };
-use tokio::sync::SemaphorePermit;
+use tokio::sync::{Semaphore, SemaphorePermit};
+
+// Reserve bytes for the streaming buffer, decoded source, extraction input
+// and parser output before opening a response. Large pages queue together
+// with small reads without admitting 64 maximum-size bodies at once.
+const BYTE_UNIT: usize = 64 * 1024;
+const MEMORY_BYTES: usize = 256 * 1024 * 1024;
+static PAGE_MEMORY: Semaphore = Semaphore::const_new(MEMORY_BYTES / BYTE_UNIT);
+
+fn admission_units(max_body_bytes: usize) -> usize {
+    max_body_bytes
+        .saturating_mul(6)
+        .saturating_add(1024 * 1024)
+        .div_ceil(BYTE_UNIT)
+}
+
+pub(super) async fn admit(max_body_bytes: usize) -> SdkResult<SemaphorePermit<'static>> {
+    let units = admission_units(max_body_bytes);
+    if units > MEMORY_BYTES / BYTE_UNIT {
+        return Err(PluginError::invalid_params(
+            "Page byte budget exceeds fetch admission capacity",
+        ));
+    }
+    PAGE_MEMORY
+        .acquire_many(units as u32)
+        .await
+        .map_err(|error| PluginError::internal_error(&error))
+}
 
 const ROBOTS_BYTES: usize = 512 * 1024;
 const REDIRECTS: usize = 10;
@@ -52,6 +79,7 @@ pub(super) struct Source {
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     pub decoding_errors: bool,
+    pub admission: SemaphorePermit<'static>,
 }
 
 async fn checked_route<F, Fut>(url: &url::Url, resolve: &F) -> SdkResult<WebHttpRoute>
@@ -125,13 +153,23 @@ fn redirect(response: &reqwest::Response, current_url: &url::Url) -> SdkResult<O
 async fn bounded_body(
     mut response: reqwest::Response,
     maximum: usize,
+    sniff_binary: bool,
 ) -> SdkResult<(Vec<u8>, bool)> {
     let mut body = Vec::with_capacity(maximum.min(64 * 1024));
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|error| PluginError::internal_error(&error.without_url()))?
+        .map_err(|error| crawl_error_to_plugin(agena_web::CrawlError::Http(error.without_url())))?
     {
+        if sniff_binary && body.len() < 16 {
+            let mut header = [0; 16];
+            header[..body.len()].copy_from_slice(&body);
+            let n = chunk.len().min(header.len() - body.len());
+            header[body.len()..body.len() + n].copy_from_slice(&chunk[..n]);
+            if binary_signature(&header[..body.len() + n]) {
+                return Err(binary_response());
+            }
+        }
         let remaining = maximum.saturating_sub(body.len());
         body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
         if chunk.len() > remaining {
@@ -139,6 +177,47 @@ async fn bounded_body(
         }
     }
     Ok((body, false))
+}
+
+fn binary_response() -> PluginError {
+    PluginError::invalid_params(
+        "Page body is binary. Download it explicitly and use an appropriate document reader.",
+    )
+}
+
+fn binary_signature(bytes: &[u8]) -> bool {
+    [
+        b"%PDF-".as_slice(),
+        b"\x89PNG\r\n\x1a\n",
+        b"\xff\xd8\xff",
+        b"PK\x03\x04",
+        b"\x1f\x8b",
+        b"GIF87a",
+        b"GIF89a",
+    ]
+    .into_iter()
+    .any(|magic| bytes.starts_with(magic))
+}
+
+fn binary_content_type(content_type: &str) -> bool {
+    let media = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    (media.starts_with("image/") && media != "image/svg+xml")
+        || media.starts_with("audio/")
+        || media.starts_with("video/")
+        || media.starts_with("font/")
+        || matches!(
+            media.as_str(),
+            "application/pdf"
+                | "application/zip"
+                | "application/gzip"
+                | "application/x-7z-compressed"
+                | "application/wasm"
+        )
 }
 
 enum RobotsHop {
@@ -165,7 +244,7 @@ async fn read_robots(response: reqwest::Response, url: &url::Url) -> SdkResult<R
             status.as_u16()
         )));
     }
-    let (bytes, truncated) = bounded_body(response, ROBOTS_BYTES).await?;
+    let (bytes, truncated) = bounded_body(response, ROBOTS_BYTES, false).await?;
     if truncated {
         return Err(PluginError::internal(
             "robots.txt exceeds the 512 KiB parsing budget; fetch did not continue",
@@ -276,6 +355,20 @@ impl HttpTransport {
         Fut: Future<Output = SdkResult<agena_web::WebHttpRoute>>,
     {
         let operation = async {
+            let admission = admit(options.max_body_bytes).await?;
+            let routes = Mutex::new(BTreeMap::<url::Url, WebHttpRoute>::new());
+            let scoped_route = |target: url::Url| {
+                let routes = &routes;
+                let resolve = &resolve;
+                async move {
+                    if let Some(route) = routes.lock().await.get(&target).cloned() {
+                        return Ok(route);
+                    }
+                    let route = resolve(target.clone()).await?;
+                    routes.lock().await.insert(target, route.clone());
+                    Ok(route)
+                }
+            };
             let mut url = initial.clone();
             let mut visited = BTreeSet::new();
             let mut policies = BTreeMap::new();
@@ -288,7 +381,7 @@ impl HttpTransport {
                     if let std::collections::btree_map::Entry::Vacant(entry) =
                         policies.entry(origin.clone())
                     {
-                        entry.insert(self.robots(&url, options, pacing, &resolve).await?);
+                        entry.insert(self.robots(&url, options, pacing, &scoped_route).await?);
                     }
                     if let Some(Some(parser)) = policies.get(&origin)
                         && !agena_web::robots_allows(parser, &options.user_agent, url.as_str())
@@ -298,7 +391,7 @@ impl HttpTransport {
                         ));
                     }
                 }
-                let route = checked_route(&url, &resolve).await?;
+                let route = checked_route(&url, &scoped_route).await?;
                 let (response, _slot) = self.send(&url, options, pacing, &route).await?;
                 if let Some(next) = redirect(&response, &url)? {
                     url = next;
@@ -315,24 +408,36 @@ impl HttpTransport {
                 let content_type = header(reqwest::header::CONTENT_TYPE).unwrap_or_default();
                 let etag = header(reqwest::header::ETAG);
                 let last_modified = header(reqwest::header::LAST_MODIFIED);
-                let (bytes, truncated) = bounded_body(response, options.max_body_bytes).await?;
-                let (body, decoding_errors) =
-                    agena_web::decode_response_body(&bytes, &content_type);
-                if body.contains('\0') || bytes.starts_with(b"%PDF-") {
-                    return Err(PluginError::invalid_params(
-                        "page body is binary; download it explicitly and use an appropriate document reader",
-                    ));
+                if binary_content_type(&content_type) {
+                    return Err(binary_response());
                 }
-                return Ok(Source {
-                    final_url: url,
-                    status,
-                    content_type,
-                    body,
-                    truncated,
-                    etag,
-                    last_modified,
-                    decoding_errors,
-                });
+                let (bytes, truncated) =
+                    bounded_body(response, options.max_body_bytes, true).await?;
+                let permit = agena_plugin_support::BLOCKING_PLUGIN_WORKERS
+                    .acquire()
+                    .await
+                    .map_err(|error| PluginError::internal_error(&error))?;
+                return tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    let (body, decoding_errors) =
+                        agena_web::decode_response_body(&bytes, &content_type);
+                    if body.contains('\0') {
+                        return Err(binary_response());
+                    }
+                    Ok(Source {
+                        final_url: url,
+                        status,
+                        content_type,
+                        body,
+                        truncated,
+                        etag,
+                        last_modified,
+                        decoding_errors,
+                        admission,
+                    })
+                })
+                .await
+                .map_err(|error| PluginError::internal_error(&error))?;
             }
             Err(PluginError::internal(
                 "fetch redirect loop or ten-redirect budget exceeded",
@@ -340,12 +445,34 @@ impl HttpTransport {
         };
         agena_plugin_host::sdk::permission_wait::timeout(options.timeout, operation)
             .await
-            .map_err(|_| {
-                PluginError::internal(
-                    "fetch deadline exceeded, including robots, DNS, redirects and body streaming",
-                )
-            })?
+            .map_err(|_| content::fetch_timeout())?
     }
+}
+
+fn exceeds_markup_budget(body: &str, content_type: &str) -> bool {
+    let media = content_type.split(';').next().unwrap_or_default().trim();
+    let html = media.eq_ignore_ascii_case("text/html")
+        || media.eq_ignore_ascii_case("application/xhtml+xml")
+        || (media.is_empty() || media.eq_ignore_ascii_case("application/octet-stream"))
+            && (body.trim_start().starts_with('<')
+                || body
+                    .as_bytes()
+                    .windows(5)
+                    .any(|window| window.eq_ignore_ascii_case(b"<html")));
+    if !html {
+        return false;
+    }
+    // DOM extraction checks actual elements after parsing. Bound the amount
+    // of markup presented to the parser so allocating the tree is also safe.
+    body.bytes()
+        .filter(|&byte| byte == b'<')
+        .nth(100_000)
+        .is_some()
+        || body
+            .bytes()
+            .filter(|&byte| byte == b'=')
+            .nth(200_000)
+            .is_some()
 }
 
 pub(super) async fn extract(
@@ -358,8 +485,28 @@ pub(super) async fn extract(
         .await
         .map_err(|error| PluginError::internal_error(&error))?;
     let decoding_errors = source.decoding_errors;
-    let (mut page, body) = tokio::task::spawn_blocking(move || {
+    let (mut page, body, _admission) = tokio::task::spawn_blocking(move || {
         let _permit = permit;
+        if exceeds_markup_budget(&source.body, &source.content_type) {
+            let mut page = agena_web::extract_page_from_body(
+                &requested,
+                &source.final_url,
+                "text/plain",
+                source.status,
+                true,
+                false,
+                "",
+                source.etag,
+                source.last_modified,
+            );
+            page.content_type = source.content_type;
+            page.content_status = agena_web::PageContentStatus::TooComplex;
+            page.extraction_strategy = "markup_budget".into();
+            page.raw_html_hash.clear();
+            page.warnings
+                .push("HTML exceeded the parser's markup budget.".into());
+            return (page, String::new(), source.admission);
+        }
         let page = agena_web::extract_page_from_body(
             &requested,
             &source.final_url,
@@ -371,7 +518,7 @@ pub(super) async fn extract(
             source.etag,
             source.last_modified,
         );
-        (page, source.body)
+        (page, source.body, source.admission)
     })
     .await
     .map_err(|error| PluginError::internal_error(&error))?;
@@ -390,6 +537,30 @@ pub(super) async fn extract(
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn binary_probe_preserves_text_types_and_recognizes_signatures() {
+        assert!(binary_content_type("Application/PDF; version=1"));
+        assert!(!binary_content_type("image/svg+xml"));
+        assert!(!binary_content_type("application/octet-stream"));
+        assert!(binary_signature(b"%PDF-1.7"));
+        assert!(!binary_signature(b"ordinary UTF-8"));
+    }
+
+    #[test]
+    fn byte_admission_excludes_two_maximum_size_pages_and_html_preflight_limits_markup() {
+        let pool = Semaphore::new(MEMORY_BYTES / BYTE_UNIT);
+        let large = admission_units(32 * 1024 * 1024) as u32;
+        let _permit = pool.try_acquire_many(large).unwrap();
+        assert!(pool.try_acquire_many(large).is_err());
+        assert!(
+            pool.try_acquire_many(admission_units(1024 * 1024) as u32)
+                .is_ok()
+        );
+        let markup = "<i>".repeat(100_001);
+        assert!(exceeds_markup_budget(&markup, "text/html"));
+        assert!(!exceeds_markup_budget(&markup, "text/plain"));
+    }
 
     #[tokio::test]
     async fn robots_and_keep_alive_are_reused_without_reusing_authorization() {

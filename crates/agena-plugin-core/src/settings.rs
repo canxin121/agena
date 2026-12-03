@@ -1,8 +1,10 @@
 //! `agena.settings` plugin: inspect and edit Agena's layered `agena.json` files.
 
+mod redaction;
+
 use std::{
-    path::PathBuf,
-    sync::{Arc, OnceLock, RwLock},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock, RwLock},
 };
 
 use agena_macros::ToolInput;
@@ -10,17 +12,19 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
-use agena_plugin_host::PluginError;
 use agena_plugin_host::sdk::host_api::{HostClient, HostConfigReloadRequestResponse};
 use agena_plugin_host::sdk::{Result as SdkResult, ToolInvokeOutput, ToolTag};
+use agena_plugin_host::{PluginError, PluginHost};
 use agena_runtime_config::{
-    ConfigError, ConfigSettingsDeleteInput, ConfigSettingsEditOptions, ConfigSettingsGetInput,
-    ConfigSettingsLayer, ConfigSettingsListInput, ConfigSettingsPatchInput,
+    ConfigError, ConfigSettingsDeleteInput, ConfigSettingsEditOptions, ConfigSettingsEditResponse,
+    ConfigSettingsLayer, ConfigSettingsListResponse, ConfigSettingsPatchInput,
     ConfigSettingsPathInput, ConfigSettingsReadResponse, ConfigSettingsSetInput,
-    ConfigSettingsSource, ConfigSettingsValidateResponse, delete_layered_file_setting,
-    list_file_settings, list_json_path, patch_layered_file_settings, read_file_setting,
-    set_layered_file_setting, validate_layered_file_settings,
+    ConfigSettingsSource, ProcessEnvironment, RuntimeConfigSettingsError,
+    config_error_to_settings_error, delete_runtime_file_setting, list_json_path,
+    patch_runtime_file_settings, read_file_setting, set_runtime_file_setting,
+    settings_error_to_config_error, validate_layered_config_text, validate_layered_file_settings,
 };
+use agena_runtime_plugins::plugin_slot::current_plugin_host;
 
 pub const SETTINGS_PLUGIN_ID: &str = "agena.settings";
 
@@ -229,6 +233,43 @@ struct SettingsPatchToolInput {
     reload: Option<bool>,
 }
 
+enum SettingsEdit {
+    Set {
+        path: String,
+        value: JsonValue,
+    },
+    Delete {
+        path: String,
+    },
+    Patch {
+        path: Option<String>,
+        changes: JsonValue,
+    },
+}
+
+impl SettingsEdit {
+    fn path(&self) -> Option<&str> {
+        match self {
+            Self::Set { path, .. } | Self::Delete { path } => Some(path),
+            Self::Patch { path, .. } => path.as_deref(),
+        }
+    }
+
+    fn copy(&self) -> EditCopy {
+        let (title, text) = match self {
+            Self::Set { .. } => ("Settings updated", "Updated settings value."),
+            Self::Delete { .. } => ("Settings deleted", "Deleted settings value."),
+            Self::Patch { .. } => ("Settings patched", "Patched settings."),
+        };
+        EditCopy { title, text }
+    }
+}
+
+struct EditCopy {
+    title: &'static str,
+    text: &'static str,
+}
+
 #[derive(Debug, Clone)]
 struct SettingsConfigMeta {
     global_path: PathBuf,
@@ -240,6 +281,11 @@ struct SettingsConfigMeta {
 
 impl SettingsConfigMeta {
     fn from_value(meta: &JsonValue) -> SdkResult<Self> {
+        let mut applied_layers = meta
+            .get("applied_layers")
+            .cloned()
+            .unwrap_or_else(|| JsonValue::Array(Vec::new()));
+        redaction::redact_value(&mut applied_layers, None, false);
         Ok(Self {
             global_path: required_meta_path(meta, "config_path")?,
             global_found: meta
@@ -251,10 +297,7 @@ impl SettingsConfigMeta {
                 .get("project_config_found")
                 .and_then(JsonValue::as_bool)
                 .unwrap_or(false),
-            applied_layers: meta
-                .get("applied_layers")
-                .cloned()
-                .unwrap_or_else(|| JsonValue::Array(Vec::new())),
+            applied_layers,
         })
     }
 
@@ -490,9 +533,15 @@ impl SettingsPlugin {
         SettingsConfigMeta::from_value(&meta)
     }
 
-    async fn effective_config_value(&self, path: Option<&str>) -> SdkResult<JsonValue> {
-        let host = self.host()?;
-        host.read_config(effective_host_path(path)).await
+    async fn effective_document(&self, registry: Option<&PluginHost>) -> SdkResult<JsonValue> {
+        let mut document = self.host()?.read_config(None).await?;
+        if let Some(config) = document.get_mut("config") {
+            redaction::redact_config(config, registry);
+        }
+        if let Some(meta) = document.get_mut("meta") {
+            redaction::redact_value(meta, None, false);
+        }
+        Ok(document)
     }
 
     #[tool(
@@ -563,6 +612,7 @@ impl SettingsPlugin {
         let source = self.read_source(input.source)?;
         let layer = self.read_layer(input.layer)?;
         let scope = self.effective_scope(input.scope, source)?;
+        let registry = current_plugin_host();
         let response = match source {
             ConfigSettingsSource::File => {
                 if scope == Some(SettingsScope::Meta) {
@@ -573,27 +623,19 @@ impl SettingsPlugin {
                 let (config_path, _) = meta.file(layer);
                 self.require_file(config_path, agena_domain::PathKind::Read)
                     .await?;
-                read_file_setting(
-                    config_path.clone(),
-                    ConfigSettingsGetInput {
-                        target: ConfigSettingsPathInput {
-                            path: input.path.clone(),
-                        },
-                        source,
-                    },
-                )
-                .map_err(map_err)?
+                let config_path = config_path.clone();
+                crate::blocking::run("settings file read", move || {
+                    read_projected_file(config_path, input.path, registry.as_deref())
+                })
+                .await?
             }
             ConfigSettingsSource::Effective => {
+                let path = resolve_effective_settings_path(scope, input.path.as_deref())?;
+                let document = self.effective_document(registry.as_deref()).await?;
                 let (config_path, config_found) = meta.file(SettingsLayer::Global);
                 ConfigSettingsReadResponse {
                     revision: None,
-                    value: self
-                        .effective_config_value(
-                            resolve_effective_settings_path(scope, input.path.as_deref())?
-                                .as_deref(),
-                        )
-                        .await?,
+                    value: project(&document, path.as_deref())?,
                     config_path: config_path.clone(),
                     config_found,
                     source,
@@ -645,6 +687,7 @@ impl SettingsPlugin {
         let recursive = input
             .recursive
             .unwrap_or(self.config()?.reads.list_recursive);
+        let registry = current_plugin_host();
         let response = match source {
             ConfigSettingsSource::File => {
                 if scope == Some(SettingsScope::Meta) {
@@ -655,28 +698,30 @@ impl SettingsPlugin {
                 let (config_path, _) = meta.file(layer);
                 self.require_file(config_path, agena_domain::PathKind::Read)
                     .await?;
-                list_file_settings(
-                    config_path.clone(),
-                    ConfigSettingsListInput {
-                        target: ConfigSettingsPathInput {
-                            path: input.path.clone(),
-                        },
+                let config_path = config_path.clone();
+                crate::blocking::run("settings file list", move || {
+                    let mut file = read_document(config_path)?;
+                    redaction::redact_config(&mut file.value, registry.as_deref());
+                    let items = list_json_path(&file.value, input.path.as_deref(), recursive)
+                        .map_err(map_err)?;
+                    Ok(ConfigSettingsListResponse {
+                        revision: file.revision,
+                        config_path: file.config_path,
+                        config_found: file.config_found,
                         source,
-                        recursive,
-                    },
-                )
-                .map_err(map_err)?
+                        path: input.path,
+                        items,
+                    })
+                })
+                .await?
             }
             ConfigSettingsSource::Effective => {
-                let value = self.host()?.read_config(None).await?;
-                let items = list_json_path(
-                    &value,
-                    resolve_effective_settings_path(scope, input.path.as_deref())?.as_deref(),
-                    recursive,
-                )
-                .map_err(map_err)?;
+                let path = resolve_effective_settings_path(scope, input.path.as_deref())?;
+                let document = self.effective_document(registry.as_deref()).await?;
+                let items =
+                    list_json_path(&document, path.as_deref(), recursive).map_err(map_err)?;
                 let (config_path, config_found) = meta.file(SettingsLayer::Global);
-                agena_runtime_config::ConfigSettingsListResponse {
+                ConfigSettingsListResponse {
                     revision: None,
                     config_path: config_path.clone(),
                     config_found,
@@ -764,20 +809,34 @@ impl SettingsPlugin {
     async fn inspect(&self, input: SettingsInspectToolInput) -> SdkResult<ToolInvokeOutput> {
         let meta = self.config_meta().await?;
         self.require_layers(&meta, None).await?;
-        let global = inspect_file_value(&meta, SettingsLayer::Global, input.path.clone())?;
-        let workspace = inspect_file_value(&meta, SettingsLayer::Workspace, input.path.clone())?;
+        let registry = current_plugin_host();
         let effective_path =
             resolve_effective_settings_path(Some(SettingsScope::Config), input.path.as_deref())?;
-        let effective = self
-            .effective_config_value(effective_path.as_deref())
-            .await?;
-        let response = SettingsInspectResponse {
-            path: input.path,
-            global,
-            workspace,
-            effective,
-            applied_layers: meta.applied_layers,
-        };
+        let effective = project(
+            &self.effective_document(registry.as_deref()).await?,
+            effective_path.as_deref(),
+        )?;
+        let path = input.path.clone();
+        let response = crate::blocking::run("settings inspection", move || {
+            Ok(SettingsInspectResponse {
+                global: inspect_file_value(
+                    meta.global_path,
+                    SettingsLayer::Global,
+                    path.clone(),
+                    registry.as_deref(),
+                )?,
+                workspace: inspect_file_value(
+                    meta.workspace_path,
+                    SettingsLayer::Workspace,
+                    path.clone(),
+                    registry.as_deref(),
+                )?,
+                path,
+                effective,
+                applied_layers: meta.applied_layers,
+            })
+        })
+        .await?;
         output(
             "Settings inspection",
             "Inspected global, workspace, and effective settings values.",
@@ -848,30 +907,15 @@ impl SettingsPlugin {
         )
     )]
     async fn set(&self, input: SettingsSetToolInput) -> SdkResult<ToolInvokeOutput> {
-        let layer = self.edit_layer(input.layer)?;
-        let meta = self.config_meta().await?;
         let mut options = self.edit_options(input.dry_run, input.validate, input.reload)?;
-        options.expected_revision = input.expected_revision.clone();
-        self.require_layers(&meta, (!options.dry_run).then_some(layer))
-            .await?;
-        let reload = options.reload;
-        let response = set_layered_file_setting(
-            meta.global_path.clone(),
-            meta.workspace_path.clone(),
-            layer,
-            ConfigSettingsSetInput {
+        options.expected_revision = input.expected_revision;
+        self.run_edit(
+            input.layer,
+            options,
+            SettingsEdit::Set {
                 path: input.path,
                 value: input.value,
-                options,
             },
-        )
-        .map_err(map_err)?;
-        self.edit_output(
-            "Settings updated",
-            "Updated settings value.",
-            response,
-            reload,
-            layer,
         )
         .await
     }
@@ -939,29 +983,12 @@ impl SettingsPlugin {
         )
     )]
     async fn delete(&self, input: SettingsDeleteToolInput) -> SdkResult<ToolInvokeOutput> {
-        let layer = self.edit_layer(input.layer)?;
-        let meta = self.config_meta().await?;
         let mut options = self.edit_options(input.dry_run, input.validate, input.reload)?;
-        options.expected_revision = input.expected_revision.clone();
-        self.require_layers(&meta, (!options.dry_run).then_some(layer))
-            .await?;
-        let reload = options.reload;
-        let response = delete_layered_file_setting(
-            meta.global_path.clone(),
-            meta.workspace_path.clone(),
-            layer,
-            ConfigSettingsDeleteInput {
-                path: input.path,
-                options,
-            },
-        )
-        .map_err(map_err)?;
-        self.edit_output(
-            "Settings deleted",
-            "Deleted settings value.",
-            response,
-            reload,
-            layer,
+        options.expected_revision = input.expected_revision;
+        self.run_edit(
+            input.layer,
+            options,
+            SettingsEdit::Delete { path: input.path },
         )
         .await
     }
@@ -1029,30 +1056,15 @@ impl SettingsPlugin {
         )
     )]
     async fn patch(&self, input: SettingsPatchToolInput) -> SdkResult<ToolInvokeOutput> {
-        let layer = self.edit_layer(input.layer)?;
-        let meta = self.config_meta().await?;
         let mut options = self.edit_options(input.dry_run, input.validate, input.reload)?;
-        options.expected_revision = input.expected_revision.clone();
-        self.require_layers(&meta, (!options.dry_run).then_some(layer))
-            .await?;
-        let reload = options.reload;
-        let response = patch_layered_file_settings(
-            meta.global_path.clone(),
-            meta.workspace_path.clone(),
-            layer,
-            ConfigSettingsPatchInput {
-                target: ConfigSettingsPathInput { path: input.path },
+        options.expected_revision = input.expected_revision;
+        self.run_edit(
+            input.layer,
+            options,
+            SettingsEdit::Patch {
+                path: input.path,
                 changes: input.changes,
-                options,
             },
-        )
-        .map_err(map_err)?;
-        self.edit_output(
-            "Settings patched",
-            "Patched settings.",
-            response,
-            reload,
-            layer,
         )
         .await
     }
@@ -1082,12 +1094,11 @@ impl SettingsPlugin {
         let layer = self.read_layer(input.layer)?;
         let meta = self.config_meta().await?;
         self.require_layers(&meta, None).await?;
-        let response: ConfigSettingsValidateResponse = validate_layered_file_settings(
-            meta.global_path.clone(),
-            meta.workspace_path.clone(),
-            layer,
-        )
-        .map_err(map_err)?;
+        let response = crate::blocking::run("settings validation", move || {
+            validate_layered_file_settings(meta.global_path, meta.workspace_path, layer)
+                .map_err(map_err)
+        })
+        .await?;
         output_with_layer(
             "Settings valid",
             "Settings file is valid.",
@@ -1096,72 +1107,29 @@ impl SettingsPlugin {
         )
     }
 
-    async fn edit_output<T>(
+    async fn run_edit(
         &self,
-        title: &str,
-        text: &str,
-        response: T,
-        reload: bool,
-        layer: SettingsLayer,
-    ) -> SdkResult<ToolInvokeOutput>
-    where
-        T: Serialize,
-    {
-        let mut payload =
-            serde_json::to_value(&response).map_err(|err| PluginError::internal_error(&err))?;
-        let needs_reload = payload
-            .get("reload_required")
-            .and_then(JsonValue::as_bool)
-            .unwrap_or(false)
-            && reload;
-        let dry_run = payload
-            .get("dry_run")
-            .and_then(JsonValue::as_bool)
-            .unwrap_or(false);
-        payload["committed"] = JsonValue::Bool(!dry_run);
-        let mut text = if needs_reload {
-            match self.host()?.request_config_reload().await {
-                Ok(request) => {
-                    insert_reload_request(&mut payload, request);
-                    payload["activation_state"] = JsonValue::String("queued".into());
-                    format!(
-                        "{text} Configuration saved; runtime reload queued, not yet confirmed active."
-                    )
-                }
-                Err(error) => {
-                    payload["activation_state"] = JsonValue::String("request_failed".into());
-                    payload["activation_warning"] =
-                        JsonValue::String(error.failure.user.fallback.clone());
-                    format!(
-                        "{text} Configuration was saved, but reload request failed: {}. Do not repeat the file edit; retry activation separately.",
-                        error.failure.user.fallback
-                    )
-                }
-            }
+        layer: Option<SettingsLayer>,
+        options: ConfigSettingsEditOptions,
+        edit: SettingsEdit,
+    ) -> SdkResult<ToolInvokeOutput> {
+        let layer = self.edit_layer(layer)?;
+        let meta = self.config_meta().await?;
+        self.require_layers(&meta, (!options.dry_run).then_some(layer))
+            .await?;
+        let host = self.host()?;
+        let registry = current_plugin_host();
+        let copy = edit.copy();
+        let response = crate::blocking::run("settings edit", move || {
+            apply_edit(meta, layer, options, edit, registry)
+        })
+        .await?;
+        let reload = if !response.dry_run && response.reload_required {
+            Some(host.request_config_reload().await)
         } else {
-            payload["activation_state"] = JsonValue::String(
-                if dry_run {
-                    "not_committed"
-                } else {
-                    "not_requested"
-                }
-                .into(),
-            );
-            text.to_owned()
+            None
         };
-        if let Some(revision) = payload.get("after_revision").and_then(JsonValue::as_str) {
-            text.push_str(&format!("\nResult document revision: {revision}"));
-        }
-        insert_settings_layer(&mut payload, layer);
-        redact_settings_payload(&mut payload);
-        Ok(ToolInvokeOutput::from_parts(
-            title,
-            text.clone(),
-            text,
-            Some(payload),
-            std::collections::BTreeMap::from([("agena.effect".to_string(), "config".to_string())]),
-            Vec::new(),
-        ))
+        edit_output(response, copy, layer, reload)
     }
 }
 
@@ -1184,31 +1152,136 @@ fn required_meta_path(meta: &JsonValue, field: &str) -> SdkResult<PathBuf> {
         .ok_or_else(|| PluginError::internal(format!("host config meta is missing {field}")))
 }
 
+fn read_document(config_path: PathBuf) -> SdkResult<ConfigSettingsReadResponse> {
+    read_file_setting(config_path, Default::default()).map_err(map_err)
+}
+
+fn apply_edit(
+    meta: SettingsConfigMeta,
+    layer: SettingsLayer,
+    mut options: ConfigSettingsEditOptions,
+    edit: SettingsEdit,
+    registry: Option<Arc<PluginHost>>,
+) -> SdkResult<ConfigSettingsEditResponse> {
+    let config_path = meta.file(layer).0.clone();
+    let mut before = read_document(config_path.clone())?;
+    // Tie the redaction context to the document the settings transaction edits.
+    // A concurrent replacement must never supply a different secret context.
+    if options.expected_revision.is_none() {
+        options.expected_revision = before.revision;
+    }
+    let path = edit.path().map(str::to_owned);
+    redaction::redact_config(&mut before.value, registry.as_deref());
+    let previous = project(&before.value, path.as_deref())?;
+    let current = Arc::new(Mutex::new(None));
+    let capture = Arc::clone(&current);
+    let validate = move |_: &Path, text: &str| {
+        validate_layered_config_text(
+            &meta.global_path,
+            &meta.workspace_path,
+            layer,
+            text,
+            &ProcessEnvironment,
+        )
+        .map_err(config_error_to_settings_error)?;
+        let mut document: JsonValue = serde_json::from_str(text)
+            .map_err(|error| RuntimeConfigSettingsError::internal_error(&error))?;
+        redaction::redact_config(&mut document, registry.as_deref());
+        let projected = agena_runtime_config::get_json_path(&document, path.as_deref())?;
+        *capture
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(projected);
+        Ok(())
+    };
+    let result = match edit {
+        SettingsEdit::Set { path, value } => set_runtime_file_setting(
+            config_path,
+            ConfigSettingsSetInput {
+                path,
+                value,
+                options,
+            },
+            Some(&validate),
+        ),
+        SettingsEdit::Delete { path } => delete_runtime_file_setting(
+            config_path,
+            ConfigSettingsDeleteInput { path, options },
+            Some(&validate),
+        ),
+        SettingsEdit::Patch { path, changes } => patch_runtime_file_settings(
+            config_path,
+            ConfigSettingsPatchInput {
+                target: ConfigSettingsPathInput { path },
+                changes,
+                options,
+            },
+            Some(&validate),
+        ),
+    };
+    let mut response = result.map_err(|error| map_err(settings_error_to_config_error(error)))?;
+    response.previous = previous;
+    response.current = current
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .ok_or_else(|| PluginError::internal("settings validator omitted the proposed value"))?;
+    Ok(response)
+}
+
+fn project(document: &JsonValue, path: Option<&str>) -> SdkResult<JsonValue> {
+    agena_domain::get_json_path(document, path)
+        .map_err(|error| PluginError::invalid_params_error(&error))
+}
+
+fn read_projected_file(
+    config_path: PathBuf,
+    path: Option<String>,
+    registry: Option<&PluginHost>,
+) -> SdkResult<ConfigSettingsReadResponse> {
+    let mut file = read_document(config_path)?;
+    let override_path = if file.config_found {
+        agena_domain::config_setting_override_path(&file.value, path.as_deref())
+            .map_err(|error| PluginError::invalid_params_error(&error))?
+    } else {
+        None
+    };
+    file.requires_group_reset = Some(
+        agena_domain::config_setting_requires_group_reset(
+            &file.value,
+            path.as_deref(),
+            override_path.as_deref(),
+        )
+        .map_err(|error| PluginError::invalid_params_error(&error))?,
+    );
+    file.has_override = Some(override_path.is_some());
+    file.override_path = override_path;
+    redaction::redact_config(&mut file.value, registry);
+    file.value = project(&file.value, path.as_deref())?;
+    file.path = path;
+    Ok(file)
+}
+
 fn inspect_file_value(
-    meta: &SettingsConfigMeta,
+    config_path: PathBuf,
     layer: SettingsLayer,
     path: Option<String>,
+    registry: Option<&PluginHost>,
 ) -> SdkResult<SettingsInspectFileValue> {
-    let (config_path, config_found) = meta.file(layer);
-    let response = read_file_setting(
-        config_path.clone(),
-        ConfigSettingsGetInput {
-            target: ConfigSettingsPathInput { path: path.clone() },
-            source: ConfigSettingsSource::File,
-        },
-    )
-    .map_err(map_err)?;
-    let defined = match path.as_deref() {
-        Some(_) => !response.value.is_null(),
-        None => config_found,
+    let mut file = read_document(config_path)?;
+    redaction::redact_config(&mut file.value, registry);
+    let value = project(&file.value, path.as_deref())?;
+    let defined = if path.is_some() {
+        !value.is_null()
+    } else {
+        file.config_found
     };
     Ok(SettingsInspectFileValue {
         layer,
-        config_path: config_path.clone(),
-        config_found,
+        config_path: file.config_path,
+        config_found: file.config_found,
         path,
         defined,
-        value: response.value,
+        value,
     })
 }
 
@@ -1273,6 +1346,59 @@ fn insert_settings_layer(payload: &mut JsonValue, layer: SettingsLayer) {
     }
 }
 
+fn edit_output(
+    response: ConfigSettingsEditResponse,
+    copy: EditCopy,
+    layer: SettingsLayer,
+    reload: Option<SdkResult<HostConfigReloadRequestResponse>>,
+) -> SdkResult<ToolInvokeOutput> {
+    let mut payload =
+        serde_json::to_value(&response).map_err(|error| PluginError::internal_error(&error))?;
+    payload["committed"] = JsonValue::Bool(!response.dry_run);
+    insert_settings_layer(&mut payload, layer);
+
+    let (title, summary, revision_label) = if response.dry_run {
+        payload["activation_state"] = JsonValue::String("not_committed".into());
+        (
+            "Settings change preview",
+            "Previewed settings change.",
+            "Proposed document revision",
+        )
+    } else {
+        payload["activation_state"] = JsonValue::String("not_requested".into());
+        (copy.title, copy.text, "Result document revision")
+    };
+    let mut text = summary.to_owned();
+    if !response.dry_run {
+        match reload {
+            Some(Ok(request)) => {
+                insert_reload_request(&mut payload, request);
+                payload["activation_state"] = JsonValue::String("queued".into());
+                text.push_str(" Configuration saved. Runtime reload queued.");
+            }
+            Some(Err(error)) => {
+                payload["activation_state"] = JsonValue::String("request_failed".into());
+                payload["activation_warning"] =
+                    JsonValue::String(error.failure.user.fallback.clone());
+                text.push_str(&format!(
+                    " Configuration saved. Runtime reload request failed: {}. Retry activation separately.",
+                    error.failure.user.fallback
+                ));
+            }
+            None => {}
+        }
+    }
+    text.push_str(&format!("\n{revision_label}: {}", response.after_revision));
+    Ok(ToolInvokeOutput::from_parts(
+        title,
+        summary,
+        text,
+        Some(payload),
+        std::collections::BTreeMap::from([("agena.effect".to_string(), "config".to_string())]),
+        Vec::new(),
+    ))
+}
+
 fn output_with_layer<T>(
     title: &str,
     text: impl Into<String>,
@@ -1291,7 +1417,6 @@ where
     if let Some(revision) = payload.get("revision").and_then(JsonValue::as_str) {
         text.push_str(&format!("\nPersisted document revision: {revision}"));
     }
-    redact_settings_payload(&mut payload);
     Ok(ToolInvokeOutput::from_parts(
         title,
         text.clone(),
@@ -1309,135 +1434,21 @@ where
     output_with_layer(title, text, payload, None)
 }
 
-fn redact_settings_payload(value: &mut JsonValue) {
-    redact_settings_value(value, None, false);
-}
-
-fn redact_settings_value(value: &mut JsonValue, key_hint: Option<&str>, secret_context: bool) {
-    let secret_context = secret_context
-        || is_inline_secret_source(value)
-        || (key_hint.is_some_and(is_sensitive_container_key)
-            && !is_environment_secret_source(value));
-    match value {
-        JsonValue::Object(object) => {
-            let path_hint = object
-                .get("path")
-                .and_then(JsonValue::as_str)
-                .map(ToOwned::to_owned);
-            for (key, child) in object.iter_mut() {
-                if path_hint.as_deref().is_some_and(|_| {
-                    matches!(key.as_str(), "value" | "previous" | "current" | "effective")
-                }) {
-                    redact_settings_value_for_path(
-                        child,
-                        path_hint.as_deref().expect("checked above"),
-                    );
-                    continue;
-                }
-                let child_context = secret_context
-                    || is_inline_secret_source(child)
-                    || (is_sensitive_container_key(key) && !is_environment_secret_source(child));
-                redact_settings_value(child, Some(key.as_str()), child_context);
-            }
-        }
-        JsonValue::Array(items) => {
-            for item in items {
-                redact_settings_value(item, key_hint, secret_context);
-            }
-        }
-        JsonValue::Null => {}
-        _ if is_sensitive_scalar_key(key_hint, secret_context) => {
-            *value = JsonValue::String("<redacted>".to_string());
-        }
-        _ => {}
-    }
-}
-
-fn redact_settings_value_for_path(value: &mut JsonValue, path: &str) {
-    let Ok(segments) = agena_runtime_config::parse_settings_path(path) else {
-        redact_settings_value(value, None, false);
-        return;
-    };
-    let key_hint = segments.last().map(String::as_str);
-    let parent_segments = &segments[..segments.len().saturating_sub(1)];
-    let secret_context = parent_segments
-        .iter()
-        .any(|segment| is_sensitive_container_key(segment))
-        || (key_hint.is_some_and(|key| normalize_sensitive_key(key) == "value")
-            && parent_segments
-                .iter()
-                .any(|segment| normalize_sensitive_key(segment) == "source")
-            && parent_segments.iter().any(|segment| {
-                matches!(
-                    normalize_sensitive_key(segment).as_str(),
-                    "auth" | "access" | "api_key"
-                )
-            }));
-    redact_settings_value(value, key_hint, secret_context);
-}
-
-fn is_sensitive_scalar_key(key: Option<&str>, secret_context: bool) -> bool {
-    let Some(key) = key else {
-        return false;
-    };
-    let normalized = normalize_sensitive_key(key);
-    let compact = normalized.replace('_', "");
-    is_sensitive_container_key(&normalized)
-        || compact == "accesskeyid"
-        || normalized == "authorization"
-        || normalized == "proxy_authorization"
-        || normalized == "token"
-        || normalized.ends_with("_token")
-        || normalized == "secret"
-        || normalized.ends_with("_secret")
-        || normalized.starts_with("secret_")
-        || normalized == "password"
-        || normalized.ends_with("_password")
-        || normalized.contains("cookie")
-        || normalized.contains("signature")
-        || compact.contains("privatekey")
-        || (secret_context
-            && matches!(
-                normalized.as_str(),
-                "value" | "key" | "access" | "refresh" | "data"
-            ))
-}
-
-fn is_sensitive_container_key(key: &str) -> bool {
-    let normalized = normalize_sensitive_key(key);
-    let compact = normalized.replace('_', "");
-    matches!(compact.as_str(), "apikey" | "xapikey")
-        || normalized == "credential"
-        || normalized.ends_with("_credential")
-}
-
-fn normalize_sensitive_key(key: &str) -> String {
-    key.trim().to_ascii_lowercase().replace(['-', '.'], "_")
-}
-
-fn is_environment_secret_source(value: &JsonValue) -> bool {
-    value
-        .as_object()
-        .and_then(|object| object.get("kind"))
-        .and_then(JsonValue::as_str)
-        .is_some_and(|kind| kind.eq_ignore_ascii_case("env"))
-}
-
-fn is_inline_secret_source(value: &JsonValue) -> bool {
-    value
-        .as_object()
-        .and_then(|object| object.get("kind"))
-        .and_then(JsonValue::as_str)
-        .is_some_and(|kind| kind.eq_ignore_ascii_case("inline"))
-        && value.get("value").is_some()
-}
-
 fn map_err(error: ConfigError) -> PluginError {
     match error {
-        ConfigError::Validation(detail) => PluginError::invalid_params_with_public_detail(
-            format!("config validation failed: {detail}"),
-            format!("Invalid settings: {detail}"),
-        ),
+        ConfigError::Settings(error)
+            if error.kind()
+                == agena_runtime_config::RuntimeConfigSettingsErrorKind::InvalidInput =>
+        {
+            map_err(ConfigError::Validation(error.diagnostic().to_owned()))
+        }
+        ConfigError::Validation(mut detail) => {
+            redaction::scrub_url_userinfo(&mut detail);
+            PluginError::invalid_params_with_public_detail(
+                format!("config validation failed: {detail}"),
+                format!("Invalid settings: {detail}"),
+            )
+        }
         ConfigError::ParseFile { path, source } => PluginError::invalid_params_with_public_detail(
             format!("failed to parse config file {}: {source}", path.display()),
             format!("Invalid settings JSON: {source}"),
@@ -1449,5 +1460,57 @@ fn map_err(error: ConfigError) -> PluginError {
 impl Default for SettingsPlugin {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn dry_run_receipt_uses_preview_copy_and_proposed_revision() {
+        let response = ConfigSettingsEditResponse {
+            before_revision: "persisted".into(),
+            after_revision: "proposed".into(),
+            config_path: PathBuf::from("agena.json"),
+            config_found: true,
+            operation: "set".into(),
+            path: Some("proxy".into()),
+            dry_run: true,
+            changed: true,
+            created: false,
+            deleted: false,
+            validated: true,
+            reload_requested: true,
+            reload_required: false,
+            reload: None,
+            previous: json!("https://old-proxy.example"),
+            current: json!("https://new-proxy.example"),
+        };
+        let output = edit_output(
+            response,
+            SettingsEdit::Set {
+                path: "proxy".into(),
+                value: JsonValue::Null,
+            }
+            .copy(),
+            SettingsLayer::Global,
+            Some(Ok(HostConfigReloadRequestResponse {
+                task_id: "unexpected-reload".to_owned(),
+                started: true,
+            })),
+        )
+        .unwrap();
+        assert_eq!(output.title, "Settings change preview");
+        assert_eq!(output.summary, "Previewed settings change.");
+        assert_eq!(
+            output.output_text,
+            "Previewed settings change.\nProposed document revision: proposed"
+        );
+        let payload = output.payload.unwrap();
+        assert_eq!(payload["committed"], false);
+        assert_eq!(payload["activation_state"], "not_committed");
+        assert!(payload.get("reload_task").is_none());
     }
 }

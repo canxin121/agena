@@ -20,6 +20,7 @@ use super::official_service::{
     ProviderUsageKind, configured_model, dedup_strings, endpoint, merge_object_options, post_json,
     provider_output,
 };
+use super::provider_api::{Family, ResourceInput, invoke_connected};
 use agena_plugin_host::sdk::ToolInvokeContext;
 
 pub const CLAUDE_PLUGIN_ID: &str = "agena.claude";
@@ -96,13 +97,13 @@ struct ClaudeToolInput {
 
 impl ClaudeToolsPlugin {
     async fn media_service(&self) -> SdkResult<Service<'_>> {
-        Service::new(
+        Service::connected(
             "claude",
             self.workspace_root()?,
             self.host()?,
-            self.host()?.builtin_provider_connection().await?,
             self.config()?.anthropic_version.as_str(),
         )
+        .await
     }
 
     pub fn new() -> Self {
@@ -379,16 +380,8 @@ impl ClaudeToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 Anthropic Claude 模型，否则显式传入 model。资源管理操作无需模型。支持 list、get、wait、delete、download。OpenAI/Claude 还支持 upload：path 指定本地文件，parameters.purpose 按厂商要求填写。Gemini 使用 file_upload 上传。download 将实际字节保存为附件或新的 output_path；Claude 仅支持下载厂商生成的文件。id 属于当前 provider，列表与管理接口不需要模型。"
         ))
     )]
-    async fn api_files(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Files,
-            input,
-        )
-        .await
+    async fn api_files(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Files, input).await
     }
 
     #[tool(
@@ -402,16 +395,8 @@ impl ClaudeToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 Anthropic Claude 模型，否则显式传入 model。资源管理操作无需模型。默认 create；prompt 或 parameters 中填写厂商原生 input/messages，可组合托管工具、远程 MCP、工具搜索、编程式调用、云端 Skills 或客户端工具声明。返回的工具调用是数据，不会自动执行本机操作。需要本地执行时，使用正常 Agena 工具及其权限，再显式提交厂商格式的调用结果。顶层 stream=true 可接收限时 SSE，wait_seconds 为 1..50，保留完整事件与 SSE 游标。"
         ))
     )]
-    async fn api_inference(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Inference,
-            input,
-        )
-        .await
+    async fn api_inference(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Inference, input).await
     }
 
     #[tool(
@@ -425,16 +410,8 @@ impl ClaudeToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 Anthropic Claude 模型，否则显式传入 model。资源管理操作无需模型。支持 create、list、get、wait、cancel；Claude/Gemini 支持 delete，Claude 支持 results 并保存 JSONL。parameters 使用官方批处理格式。Claude requests[].params 未指定 model 时沿用顶层 model 或当前模型；OpenAI 输入 JSONL 中的各行模型由文件内容决定。OpenAI output_file_id 和 Gemini 输出文件可用 files.download 下载。wait 有时限且不会重建任务。"
         ))
     )]
-    async fn api_batches(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Batches,
-            input,
-        )
-        .await
+    async fn api_batches(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Batches, input).await
     }
 
     #[tool(
@@ -448,16 +425,8 @@ impl ClaudeToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 Anthropic Claude 模型，否则显式传入 model。资源管理操作无需模型。默认 create；parameters 使用厂商的 input/messages/contents 格式。只计算输入 token，不生成文本。"
         ))
     )]
-    async fn api_count_tokens(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Tokens,
-            input,
-        )
-        .await
+    async fn api_count_tokens(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Tokens, input).await
     }
 
     #[tool(
@@ -471,16 +440,8 @@ impl ClaudeToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 Anthropic Claude 模型，否则显式传入 model。资源管理操作无需模型。resource=agents（默认）支持 create/list/get/update/archive/list_versions/get_version；sessions 支持 create/list/get/wait/update/delete/archive/events/create_event/stream_events；environments 支持 create/list/get/update/delete/archive；deployments 支持 create/list/get/update/archive/run/pause/unpause；deployment_runs 支持 list/get。sessions/resources 支持 create/list/get/update/delete，sessions/threads 支持 list/get/archive/events/stream_events；id 为会话，item_id 为资源或 thread。事件流保留 SSE 元信息，可用 last_event_id 续接，wait_seconds 限制等待。官方 beta 特性通过 beta_headers 指定。"
         ))
     )]
-    async fn api_agents(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Agents,
-            input,
-        )
-        .await
+    async fn api_agents(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Agents, input).await
     }
 
     #[tool(
@@ -494,16 +455,8 @@ impl ClaudeToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 Anthropic Claude 模型，否则显式传入 model。资源管理操作无需模型。支持 create/list/get/delete/create_version/list_versions/get_version/delete_version。创建使用 path 或 paths 上传 SKILL.md 及依赖文件，相对目录结构会保留。id 为 Skill，item_id 为版本。执行时使用 inference，传 parameters.container.skills、官方 code_execution 工具和需要的 beta_headers；生成的文件用 files.download 下载。这里管理的是 Claude 云端 Skill。"
         ))
     )]
-    async fn api_skills(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Skills,
-            input,
-        )
-        .await
+    async fn api_skills(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Skills, input).await
     }
 
     #[tool(

@@ -12,8 +12,13 @@ pub(super) async fn watch(
     let weak_state = Arc::downgrade(state);
     tokio::spawn(async move {
         let mut adoptions = JoinSet::new();
+        let mut reap = tokio::time::interval(Duration::from_secs(30));
         loop {
             tokio::select! {
+                _ = reap.tick() => {
+                    let Some(state) = weak_state.upgrade() else { break };
+                    state.reap_contexts(host.clone()).await;
+                }
                 _ = adoptions.join_next(), if !adoptions.is_empty() => {}
                 event = watcher.next() => {
                     let Some((root, event)) = event else { break };
@@ -21,32 +26,39 @@ pub(super) async fn watch(
                     let info = &event.params["targetInfo"];
                     let Some(id) = info["targetId"].as_str() else { continue };
                     let Some(session) = event.params["sessionId"].as_str() else { continue };
+                    if info["browserContextId"].is_null() || event.params["waitingForDebugger"] != true {
+                        continue;
+                    }
                     if info["openerId"].is_null() {
-                        if event.params["waitingForDebugger"] == true {
-                            // Agena creates explicit targets at about:blank, then attaches
-                            // their request policy before issuing the initial navigation.
-                            let result = if info["url"] == "about:blank" {
-                                root.resume_new_page(session).await
-                            } else {
-                                close_unmanaged(&root, id).await
-                            };
-                            if let Err(error) = result {
+                        if root.claim_blank_target(id).await {
+                            if let Err(error) = root.resume_new_page(session).await {
                                 log_secondary_plugin_failure("initialize browser target", &error);
                                 let _ = close_unmanaged(&root, id).await;
                             }
+                        } else if let Err(error) = close_unmanaged(&root, id).await {
+                            log_secondary_plugin_failure("close unmanaged browser target", &error);
+                            root.disconnect();
                         }
                         continue;
                     }
                     let opening = OpeningTarget { root: root.clone(), target: Some(id.to_owned()) };
-                    if event.params["waitingForDebugger"] != true || adoptions.len() >= 16 {
+                    if adoptions.len() >= 16 {
                         drop(opening);
                         continue;
                     }
-                    let info = info.clone();
+                    let Some(opener) = find_opener(&state, info).await else { continue };
+                    if opener.preview.is_some() || opener.context.is_retiring() {
+                        continue;
+                    }
+                    let Ok(popup_guard) = opener.context.popup_gate.clone().try_read_owned() else { continue };
+                    // Chrome reports the target and windowOpen on separate sockets.
+                    // Associate the target with the announcement before starting setup.
+                    let Some(authority) = popup_authority(&opener.driver).await else { continue };
                     let session = session.to_owned();
                     let host = host.clone();
                     adoptions.spawn(async move {
-                        if let Err(error) = adopt(state, opening, &session, &info, host).await {
+                        let _guard = popup_guard;
+                        if let Err(error) = adopt(state, opening, &session, opener, authority, host).await {
                             log_secondary_plugin_failure("adopt browser popup", &error);
                         }
                     });
@@ -63,6 +75,18 @@ pub(super) async fn watch(
     Ok(())
 }
 
+async fn popup_authority(driver: &BrowserDriver) -> Option<crate::driver::PopupScope> {
+    tokio::time::timeout(Duration::from_millis(350), async {
+        while !driver.has_popup_announcement() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        driver.popup_scope()
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 async fn close_unmanaged(root: &BrowserDriver, id: &str) -> SdkResult<()> {
     root.command_with_timeout(
         "Target.closeTarget",
@@ -77,29 +101,23 @@ async fn adopt(
     state: Arc<BrowserSessions>,
     mut opening: OpeningTarget,
     paused_session: &str,
-    info: &Value,
+    opener: Arc<BrowserPage>,
+    authority: crate::driver::PopupScope,
     host: Arc<dyn HostClient>,
 ) -> SdkResult<()> {
-    let Some(opener) = find_opener(&state, info).await else {
-        return Ok(());
-    };
-    if opener.preview.is_some() {
-        return Ok(());
-    }
-    let Some(authority) = opener.driver.popup_scope() else {
-        return Ok(());
-    };
     let id = opening.target.as_deref().expect("paused target").to_owned();
     let (sender, events) = mpsc::channel(512);
     let driver = permission_wait::timeout(
         Duration::from_secs(5),
-        BrowserDriver::connect_page_with_popup(
+        opener.context.root.connect_page_with_popup(
             &opener.context.endpoint,
             &id,
+            &opener.context.id,
             PageEvents::Activity {
                 sender,
                 capture_console: opener.capture_console,
                 allow_popups: true,
+                context_failure: state.page_context_failure(&opener.context, host.clone()),
             },
             Some(&authority),
         ),
@@ -141,12 +159,8 @@ async fn adopt(
             || "Browser popup".to_owned(),
             |url| format!("Browser · {}", browser_title_target(&url)),
         );
-    let public_url = if authority.is_human() {
-        url::Url::parse(&url)
-            .ok()
-            .filter(|url| url.has_host())
-            .map(|url| url.origin().ascii_serialization())
-            .unwrap_or_default()
+    let public_url = if authority.is_human() || opener.driver.is_private() {
+        String::new()
     } else {
         url.clone()
     };
@@ -158,6 +172,7 @@ async fn adopt(
     let page = Arc::new(BrowserPage {
         id: id.clone(),
         owner: opener.owner.clone(),
+        last_actor: Mutex::new(opener.last_actor.lock().await.clone()),
         opener_id: Some(opener.id.clone()),
         context: opener.context.clone(),
         driver,
@@ -166,6 +181,7 @@ async fn adopt(
         uploads: Mutex::default(),
         gate: Arc::new(Mutex::new(())),
         control: opener.control.clone(),
+        publish_gate: Mutex::default(),
         activity: Mutex::new(PageActivity {
             started_at_ms: chrono::Utc::now().timestamp_millis(),
             title,
@@ -173,10 +189,17 @@ async fn adopt(
             status: None,
         }),
     });
+    if opener.driver.is_private() {
+        page.driver.make_private()?;
+    }
+    if authority.callback_context().session_id != opener.owner.session_id {
+        page.driver.stop_retaining_diagnostics()?;
+    }
     page.verify_url(&url).await?;
     {
         let mut pages = state.pages.lock().await;
-        if !pages.contains_key(&opener.id) || !authority.is_active() {
+        if !pages.contains_key(&opener.id) || !authority.is_active() || opener.context.is_retiring()
+        {
             return Ok(());
         }
         pages.insert(id.clone(), page.clone());

@@ -153,13 +153,29 @@ fn numeric_chat_id(value: &str) -> Result<String> {
         .ok_or_else(|| invalid("Enter the numeric Telegram chat ID"))
 }
 
-fn room_kind(room: &Room) -> Option<ConversationKind> {
+pub(super) fn room_kind(room: &Room) -> Option<ConversationKind> {
     match room.kind.as_str() {
         "direct" => Some(ConversationKind::Direct),
         "group" => Some(ConversationKind::Group),
         "broadcast" => Some(ConversationKind::Broadcast),
         _ => None,
     }
+}
+
+pub(super) fn binding_allows_delivery(
+    binding: &IntegrationBinding,
+    request: &ChannelDelivery,
+    now: i64,
+) -> bool {
+    binding.state == BindingState::Enabled
+        && !binding.spec.expired_at(now)
+        && binding.spec.resource.matches(&request.resource)
+        && binding.spec.channel_policy.as_ref().is_some_and(|policy| {
+            request.channel.as_ref() == Some(&policy.identity)
+                && request.kind.is_some_and(|kind| policy.serves(kind))
+                && (policy.thread_mode != ChannelThreadMode::Exact
+                    || binding.spec.thread == request.thread)
+        })
 }
 
 impl TelegramPlugin {
@@ -210,14 +226,14 @@ impl TelegramPlugin {
 
     /// The host checks this binding in the selected AI Bot's scope. Adapter
     /// requests deliberately contain no caller-supplied source-session authority.
-    pub(in super::super) async fn require_binding_owner(
+    pub(super) async fn owned_binding(
         &self,
         bot: &ResolvedBot,
         binding_id: &str,
-    ) -> Result<()> {
+    ) -> Result<Option<IntegrationBinding>> {
         // Unit transport fixtures can run without an Application.
         if self.host.get().is_none() {
-            return Ok(());
+            return Ok(None);
         }
         let ai_bot_id = bot
             .ai_bot_id
@@ -250,7 +266,7 @@ impl TelegramPlugin {
                 "This Telegram binding belongs to a different local AI Bot",
             ));
         }
-        Ok(())
+        Ok(Some(detail.binding))
     }
 
     pub(in super::super) async fn add_manual_chat(
@@ -272,15 +288,12 @@ impl TelegramPlugin {
                 "Chat title must contain at most 120 characters without control characters",
             ));
         }
-        let selection = BotSelection {
-            bot_id: Some(bot_id),
-        };
-        let resolved = self.resolve_bot(&selection, None).await?;
-        let gate = self.account_lock(&resolved.id);
-        let _account = gate.lock().await;
-        let resolved = self.resolve_bot(&selection, None).await?;
-        let key = stream_key(&resolved);
+        let gates = self.bot_locks(&bot_id);
+        let _account = gates.poll.lock().await;
+        let resolved = self.resolve_bot_by_id(&bot_id, None).await?;
+        let key = stream_key(&bot_id, &resolved.connection);
         let mut stream: Stream = self.read_record(&key).await?;
+        stream.enforce_access(resolved.access());
         if !stream.rooms.contains_key(&chat_id) && stream.rooms.len() >= MAX_ROOMS {
             return Err(invalid("Telegram discovered-chat limit reached"));
         }
@@ -291,9 +304,22 @@ impl TelegramPlugin {
         });
         room.kind = kind.as_str().to_owned();
         if !title.is_empty() || room.title.is_empty() {
-            room.title = if title.is_empty() { chat_id } else { title };
+            room.title = if title.is_empty() {
+                chat_id.clone()
+            } else {
+                title
+            };
+        }
+        let excluded = resolved
+            .access()
+            .is_some_and(|access| !access.allows(&chat_id, kind));
+        if excluded {
+            room.details = RoomDetails::default();
         }
         let room = room.clone();
+        if excluded {
+            stream.discard_room_updates(chat_id.parse::<i64>().expect("validated chat ID"));
+        }
         self.write_record(&key, &stream).await?;
         Ok(result(
             "Telegram chat added",
@@ -312,7 +338,7 @@ impl TelegramPlugin {
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
-                let registry: Registry = match worker.read_record("bots").await {
+                let registry = match worker.bot_registry().await {
                     Ok(registry) => registry,
                     Err(error) => {
                         if let Ok(host) = worker.host() {
@@ -326,11 +352,11 @@ impl TelegramPlugin {
                         continue;
                     }
                 };
-                futures_util::stream::iter(registry.bots.into_keys())
+                futures_util::stream::iter(registry.bots.keys())
                     .for_each_concurrent(4, |id| {
                         let worker = &worker;
                         async move {
-                            let _ = worker.synchronize_managed_bot(&id, true).await;
+                            let _ = worker.synchronize_managed_bot(id, true).await;
                         }
                     })
                     .await;
@@ -345,6 +371,7 @@ impl TelegramPlugin {
             host: OnceLock::new(),
             registry_lock: self.registry_lock.clone(),
             account_locks: self.account_locks.clone(),
+            registry_snapshot: self.registry_snapshot.clone(),
             settings: PluginSettings::new(),
             identities: self.identities.clone(),
             background: Mutex::new(None),
@@ -382,8 +409,8 @@ impl TelegramPlugin {
     /// or offset exists for discovery. The routing lock serializes reconciliation
     /// without holding the account lock while invoking host integration services.
     pub(super) async fn synchronize_managed_bot(&self, id: &str, fetch: bool) -> Result<()> {
-        let gate = self.account_lock(&format!("routing:{id}"));
-        let _routing = gate.lock().await;
+        let gates = self.bot_locks(id);
+        let _routing = gates.routing.lock().await;
         let mut state: RoutingState = self.read_record(&routing_key(id)).await?;
         let outcome = self.reconcile_bot(id, fetch, &mut state).await;
         state.last_reconciled_ms = chrono::Utc::now().timestamp_millis();
@@ -393,10 +420,7 @@ impl TelegramPlugin {
     }
 
     async fn reconcile_bot(&self, id: &str, fetch: bool, state: &mut RoutingState) -> Result<()> {
-        let selection = BotSelection {
-            bot_id: Some(id.to_owned()),
-        };
-        let mut resolved = self.resolve_bot(&selection, None).await?;
+        let mut resolved = self.resolve_bot_by_id(id, None).await?;
         let ai_bot_id = resolved
             .ai_bot_id
             .ok_or_else(|| invalid("Select a local AI Bot"))?;
@@ -411,8 +435,8 @@ impl TelegramPlugin {
             || profile.local_session_id != resolved.source_session_id
         {
             let (ai_bot, source) = self.resolve_local_ai_bot(ai_bot_id).await?;
-            let gate = self.account_lock(id);
-            let _account = gate.lock().await;
+            let gates = self.bot_locks(id);
+            let _account = gates.poll.lock().await;
             let _registry = self.registry_lock.lock().await;
             let mut registry: Registry = self.read_record("bots").await?;
             let stored = registry
@@ -431,18 +455,26 @@ impl TelegramPlugin {
                 // from the retired route must not replay into the new one.
                 stored.access_since_ms = chrono::Utc::now().timestamp_millis();
                 stored.chat_since_ms.clear();
+                resolved = stored.resolved();
+                registry.advance_revision()?;
+                let _submission = gates.submission.lock().await;
+                self.write_record("bots", &registry).await?;
             }
-            resolved = stored.resolved();
-            self.write_record("bots", &registry).await?;
         }
         let rooms = {
-            let gate = self.account_lock(id);
-            let _account = gate.lock().await;
-            let current = self.resolve_bot(&selection, None).await?;
-            let mut stream: Stream = self.read_record(&stream_key(&current)).await?;
-            if fetch && current.enabled {
-                self.bot_identity(&current.connection, false).await?;
-                self.collect_updates(&current, &mut stream, false).await?;
+            let gates = self.bot_locks(id);
+            let _account = gates.poll.lock().await;
+            let key = stream_key(id, &resolved.connection);
+            let mut stream: Stream = self.read_record(&key).await?;
+            let scrubbed = stream.enforce_access(resolved.access());
+            let collected = if fetch && resolved.enabled {
+                self.bot_identity(&resolved.connection, false).await?;
+                self.collect_updates(&resolved, &mut stream, false).await?
+            } else {
+                Collection::Skipped
+            };
+            if scrubbed || !matches!(collected, Collection::Skipped) {
+                self.commit_poll(&key, &stream, collected).await?;
             }
             stream.rooms
         };

@@ -4,9 +4,10 @@
 //! visible text participates: attachments, reasoning and tool payloads remain
 //! opaque and are preserved by the caller's original message projection.
 
-use agena_domain::text::{
-    MarkerPlacement, truncate_head_tail_scalars, truncate_scalars_prefix, truncate_utf8_prefix,
-};
+use std::sync::LazyLock;
+
+use agena_domain::text::{MarkerPlacement, truncate_head_tail_scalars, truncate_scalars_prefix};
+use agena_memory_index::MemoryExcerptAnchor;
 use agena_plugin_host::{ChatMessage, ChatMessagesTransformInput};
 
 const MAX_QUERY_CHARS: usize = 2048;
@@ -18,17 +19,36 @@ pub(super) struct RetrievalQuery {
     pub used_history: bool,
 }
 
-pub(super) fn visible_text(message: &ChatMessage) -> String {
-    match &message.content {
-        serde_json::Value::String(text) => text.clone(),
-        serde_json::Value::Array(parts) => parts
-            .iter()
+fn text_parts(message: &ChatMessage) -> impl DoubleEndedIterator<Item = &str> {
+    message.content.as_str().into_iter().chain(
+        message
+            .content
+            .as_array()
+            .into_iter()
+            .flatten()
             .filter(|part| part.get("type").and_then(serde_json::Value::as_str) == Some("text"))
-            .filter_map(|part| part.get("text").and_then(serde_json::Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
+            .filter_map(|part| part.get("text").and_then(serde_json::Value::as_str)),
+    )
+}
+
+fn visible_text(message: &ChatMessage, limit: usize) -> String {
+    if let Some(text) = message.content.as_str() {
+        return bounded_query_text(text.trim(), limit);
     }
+    let chars = || text_parts(message).flat_map(|part| part.chars().chain(std::iter::once('\n')));
+    let prefix = chars().take(limit + 2).collect::<String>();
+    if prefix.trim_end().chars().count() <= limit && prefix.chars().count() <= limit + 1 {
+        return prefix.trim().to_owned();
+    }
+    if limit < 6 {
+        return truncate_chars(prefix.trim(), limit);
+    }
+    let (head, tail) = ((limit - 3) / 3, limit - 3 - (limit - 3) / 3);
+    let head = truncate_scalars_prefix(prefix.trim_start(), head).text;
+    let tail = chars().rev().skip(1).take(tail).collect::<Vec<_>>();
+    let mut text = format!("{head}\n…\n");
+    text.extend(tail.into_iter().rev());
+    text
 }
 
 pub(super) fn plan_query(
@@ -39,14 +59,13 @@ pub(super) fn plan_query(
         .messages
         .iter()
         .rposition(|message| message.role == "user")?;
-    let text = visible_text(&input.messages[latest]);
-    if skips_memory(&text) {
+    let message = &input.messages[latest];
+    if text_parts(message).any(skips_memory) {
         return None;
     }
-    let text = text.trim();
+    let mut query = visible_text(message, MAX_QUERY_CHARS);
     let needs_context =
-        text.chars().take(context_threshold).count() < context_threshold || is_followup(text);
-    let mut query = bounded_query_text(text, MAX_QUERY_CHARS);
+        query.chars().take(context_threshold).count() < context_threshold || is_followup(&query);
     let mut remaining = MAX_QUERY_CHARS - query.chars().count();
     let mut used_history = false;
     if needs_context && remaining > 0 {
@@ -56,27 +75,25 @@ pub(super) fn plan_query(
             let relevant = matches!(message.role.as_str(), "user" if users < 2)
                 || matches!(message.role.as_str(), "assistant" if assistants < 1);
             if relevant {
-                let prior = visible_text(message);
-                let prior = prior.trim();
-                if !prior.is_empty() && !skips_memory(prior) {
-                    let separator = usize::from(!query.is_empty());
-                    let budget = remaining
-                        .saturating_sub(separator)
-                        .min(MAX_HISTORY_PART_CHARS);
-                    if budget == 0 {
-                        break;
-                    }
+                let separator = usize::from(!query.is_empty());
+                let budget = remaining
+                    .saturating_sub(separator)
+                    .min(MAX_HISTORY_PART_CHARS);
+                if budget == 0 {
+                    break;
+                }
+                let prior = visible_text(message, budget);
+                if !prior.is_empty() && !text_parts(message).any(skips_memory) {
                     if message.role == "user" {
                         users += 1;
                     } else {
                         assistants += 1;
                     }
-                    let part = bounded_query_text(prior, budget);
                     if separator != 0 {
                         query.push('\n');
                     }
-                    query.push_str(&part);
-                    remaining -= part.chars().count() + separator;
+                    query.push_str(&prior);
+                    remaining -= prior.chars().count() + separator;
                     used_history = true;
                 }
             }
@@ -123,25 +140,19 @@ fn is_followup(text: &str) -> bool {
     .any(|prefix| lowered.starts_with(prefix))
 }
 
-pub(super) fn skips_memory(text: &str) -> bool {
-    let lowered = text.to_ascii_lowercase();
-    [
-        "ignore memory",
-        "don't use memory",
-        "do not use memory",
-        "not use memory",
-        "without memory",
-        "不要用记忆",
-        "不要使用记忆",
-        "不使用记忆",
-        "不用记忆",
-        "不要读取记忆",
-        "不要调用记忆",
-        "忽略记忆",
-        "不要参考历史记忆",
-    ]
-    .iter()
-    .any(|phrase| lowered.contains(phrase))
+fn skips_memory(text: &str) -> bool {
+    // A user's opt-out applies even when it is in text omitted from the query.
+    static OPT_OUT: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::RegexBuilder::new(concat!(
+            "ignore memory|don't use memory|do not use memory|not use memory|without memory|",
+            "不要用记忆|不要使用记忆|不使用记忆|不用记忆|不要读取记忆|不要调用记忆|",
+            "忽略记忆|不要参考历史记忆"
+        ))
+        .case_insensitive(true)
+        .build()
+        .expect("valid memory opt-out patterns")
+    });
+    OPT_OUT.is_match(text)
 }
 
 pub(super) fn truncate_chars(text: &str, limit: usize) -> String {
@@ -151,50 +162,75 @@ pub(super) fn truncate_chars(text: &str, limit: usize) -> String {
 /// A model-independent estimate: ASCII word runs use four bytes per token;
 /// punctuation and non-ASCII text are budgeted conservatively. Callers also
 /// enforce a byte cap, so high-entropy strings cannot grow an unbounded prompt.
-pub(super) fn estimated_tokens(text: &str) -> usize {
-    let mut tokens = 0usize;
+fn consume_budget(
+    chars: impl Iterator<Item = char>,
+    max_tokens: usize,
+    max_bytes: usize,
+) -> (usize, usize) {
+    let mut tokens = 0;
+    let mut bytes = 0;
     let mut ascii_run = 0usize;
-    for ch in text.chars() {
-        if ch.is_ascii_alphanumeric() {
+    for ch in chars {
+        let width = ch.len_utf8();
+        let cost = if ch.is_ascii_alphanumeric() {
+            let cost = usize::from(ascii_run.is_multiple_of(4));
             ascii_run += 1;
+            cost
         } else {
-            tokens += ascii_run.div_ceil(4);
             ascii_run = 0;
-            tokens += if ch.is_ascii_whitespace() {
+            if ch.is_ascii_whitespace() {
                 0
             } else {
-                ch.len_utf8().min(3)
-            };
+                width.min(3)
+            }
+        };
+        if cost > max_tokens - tokens || width > max_bytes - bytes {
+            break;
         }
+        tokens += cost;
+        bytes += width;
     }
-    tokens + ascii_run.div_ceil(4)
+    (bytes, tokens)
+}
+
+pub(super) fn estimated_tokens(text: &str) -> usize {
+    consume_budget(text.chars(), usize::MAX, usize::MAX).1
 }
 
 /// Return a UTF-8-safe prefix fitting both the estimated token and byte budgets.
 pub(super) fn fit_to_budget(text: &str, tokens: usize) -> String {
-    if tokens == 0 {
-        return String::new();
+    let (bytes, _) = consume_budget(text.chars(), tokens, tokens.saturating_mul(4));
+    text[..bytes].to_owned()
+}
+
+pub(super) fn fit_evidence(
+    text: &str,
+    anchor: Option<MemoryExcerptAnchor>,
+    tokens: usize,
+    bytes: usize,
+) -> &str {
+    let bytes = bytes.min(tokens.saturating_mul(4));
+    let Some(anchor) = anchor
+        .filter(|anchor| anchor.start < anchor.end && text.get(anchor.start..anchor.end).is_some())
+    else {
+        return &text[..consume_budget(text.chars(), tokens, bytes).0];
+    };
+    let evidence = &text[anchor.start..anchor.end];
+    let (matched, match_tokens) = consume_budget(evidence.chars(), tokens, bytes);
+    if matched != evidence.len() {
+        return &evidence[..matched];
     }
-    let text = truncate_utf8_prefix(text, tokens.saturating_mul(4)).text;
-    if estimated_tokens(text) <= tokens {
-        return text.to_owned();
-    }
-    let boundaries = text
-        .char_indices()
-        .map(|(i, _)| i)
-        .chain(std::iter::once(text.len()))
-        .collect::<Vec<_>>();
-    let mut low = 0;
-    let mut high = boundaries.len() - 1;
-    while low < high {
-        let mid = low + (high - low).div_ceil(2);
-        if estimated_tokens(&text[..boundaries[mid]]) <= tokens {
-            low = mid;
-        } else {
-            high = mid - 1;
-        }
-    }
-    text[..boundaries[low]].to_string()
+    let (before, before_tokens) = consume_budget(
+        text[..anchor.start].chars().rev(),
+        (tokens / 4).min(tokens - match_tokens),
+        (bytes / 4).min(bytes - matched),
+    );
+    let (after, _) = consume_budget(
+        text[anchor.end..].chars(),
+        tokens - match_tokens - before_tokens,
+        bytes - matched - before,
+    );
+    &text[anchor.start - before..anchor.end + after]
 }
 
 #[cfg(test)]

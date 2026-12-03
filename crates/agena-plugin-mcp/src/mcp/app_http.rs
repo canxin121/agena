@@ -42,6 +42,15 @@ pub(super) struct AppHttpSetup {
     authority: Arc<AppSetupAuthority>,
 }
 
+impl AppHttpSetup {
+    pub fn finish<T>(&self, result: McpResult<T>) -> SdkResult<T> {
+        self.authority
+            .current()
+            .map_err(transport_error)?
+            .finish(result)
+    }
+}
+
 impl Drop for AppHttpSetup {
     fn drop(&mut self) {
         self.authority
@@ -77,11 +86,11 @@ impl McpPlugin {
         let authority = Arc::new(AppSetupAuthority(Mutex::new(Some(original.clone()))));
         let workspace =
             (!context.workspace_root.is_empty()).then(|| Path::new(context.workspace_root));
-        let manager = self
-            .manager
-            .for_app_http_scope_in_workspace(server, authority.clone(), workspace)
-            .await
-            .map_err(|error| PluginError::internal_error(&error))?;
+        let manager = original.finish(
+            self.manager
+                .for_app_http_scope_in_workspace(server, authority.clone(), workspace)
+                .await,
+        )?;
         let setup = AppHttpSetup { manager, authority };
         self.refresh_http_roots(&setup.manager, &original).await?;
         original.finish(setup.manager.reconnect(server).await)?;

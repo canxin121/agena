@@ -1,9 +1,8 @@
 impl WorkflowPlugin {
     pub(crate) fn new() -> Self {
         Self {
-            host: RwLock::new(None),
+            host: OnceLock::new(),
             config: OnceLock::new(),
-            workspace_root: OnceLock::new(),
         }
     }
 
@@ -13,43 +12,11 @@ impl WorkflowPlugin {
             .ok_or_else(|| PluginError::internal("workflow plugin invoked before init"))
     }
 
-    pub(crate) fn host(&self) -> SdkResult<Arc<dyn HostClient>> {
+    pub(crate) fn host(&self) -> SdkResult<&dyn HostClient> {
         self.host
-            .read()
-            .map_err(|_| PluginError::internal("workflow plugin host lock poisoned"))?
-            .clone()
-            .ok_or_else(|| PluginError::internal("workflow plugin invoked before init"))
-    }
-
-    pub(in crate::workflow) fn workspace_root(&self) -> SdkResult<&Path> {
-        self.workspace_root
             .get()
-            .map(PathBuf::as_path)
-            .ok_or_else(|| PluginError::internal("workflow plugin workspace root not initialized"))
-    }
-
-    pub(in crate::workflow) fn host_ask_user_questions(
-        input: &AskUserToolInput,
-    ) -> Vec<HostAskUserQuestion> {
-        input
-            .questions
-            .iter()
-            .map(|question| HostAskUserQuestion {
-                header: question.header.clone(),
-                question: question.question.clone(),
-                options: question
-                    .options
-                    .iter()
-                    .map(|option| HostAskUserOption {
-                        custom: option.custom,
-                        label: option.label.clone(),
-                        description: option.description.clone(),
-                    })
-                    .collect(),
-                multiple: question.multiple,
-                allow_custom: question.allow_custom,
-            })
-            .collect()
+            .map(Arc::as_ref)
+            .ok_or_else(|| PluginError::internal("workflow plugin invoked before init"))
     }
 
     pub(in crate::workflow) fn pretty_json_text(payload: &serde_json::Value) -> String {
@@ -130,34 +97,12 @@ impl WorkflowPlugin {
         ))
     }
 
-    pub(in crate::workflow) async fn load_active_plan(&self) -> SdkResult<Option<WorkflowPlan>> {
-        let response = self
-            .host()?
-            .storage_get(HostStorageGetRequest {
-                scope: HostStorageScope::Session,
-                visibility: HostStorageVisibility::Shared,
-                namespace: PLAN_NAMESPACE.to_string(),
-                key: PLAN_KEY_ACTIVE.to_string(),
-            })
-            .await?;
-        let Some(value) = response.value else {
-            return Ok(None);
-        };
-        serde_json::from_str::<WorkflowPlan>(&value)
-            .map(Some)
-            .map_err(|err| PluginError::internal(format!("invalid stored plan payload: {err}")))
-    }
-
-    pub(in crate::workflow) async fn sync_plan_display(
+    pub(super) async fn sync_plan_display(
         &self,
+        session_id: i64,
         plan: Option<&WorkflowPlan>,
     ) -> SdkResult<()> {
         let host = self.host()?;
-        let session_id = host
-            .get_session(HostGetSessionRequest::default())
-            .await?
-            .session
-            .id;
         // The plan contribution is qualified by the contributing session so
         // the UI never renders one session's plan while another session is
         // active.
@@ -183,11 +128,6 @@ impl WorkflowPlugin {
             }
         }
         Ok(())
-    }
-
-    pub(in crate::workflow) fn plan_payload(plan: &WorkflowPlan) -> SdkResult<serde_json::Value> {
-        serde_json::to_value(serde_json::json!({ "plan": plan }))
-            .map_err(|err| PluginError::internal_error(&err))
     }
 
     pub(in crate::workflow) fn validate_plan_objective(value: &str) -> SdkResult<String> {
@@ -288,7 +228,7 @@ impl WorkflowPlugin {
             title,
             objective,
             phase: WorkflowPlanPhase::Planning,
-            autorun,
+            autorun: !steps.is_empty() && autorun,
             document_markdown: document_markdown
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
@@ -550,10 +490,9 @@ impl WorkflowPlugin {
     pub(in crate::workflow) fn plan_current_text(plan: &WorkflowPlan) -> String {
         match Self::next_actionable_step(plan) {
             Some((index, step)) => format!(
-                "Current step {}: '{}' (step {}).\nGoal: {}\nStatus: {}.",
+                "Current step {}: '{}'.\nGoal: {}\nStatus: {}.",
                 index + 1,
                 step.title,
-                index + 1,
                 Self::step_goal(step),
                 Self::plan_step_status_label(step.status)
             ),
@@ -570,25 +509,61 @@ impl WorkflowPlugin {
         format!("Revision: {}\n{text}", plan.revision)
     }
 
-    pub(in crate::workflow) fn plan_get_payload(
-        plan: &WorkflowPlan,
-        view: PlanGetView,
-    ) -> serde_json::Value {
-        match Self::next_actionable_step(plan) {
-            Some((index, step)) => serde_json::json!({
-                "plan": plan,
-                "view": view,
-                "current_step": step,
-                "current_step_index": index,
-                "current_step_goal": Self::step_goal(step),
-            }),
-            None => serde_json::json!({
-                "plan": plan,
-                "view": view,
-                "current_step": serde_json::Value::Null,
-                "current_step_goal": serde_json::Value::Null,
-            }),
+    fn compact_plan(plan: &WorkflowPlan) -> serde_json::Value {
+        let (done, total, checked, checks) = Self::plan_progress_counts(plan);
+        let mut projection = serde_json::json!({
+            "plan_id": plan.plan_id,
+            "title": plan.title,
+            "objective": plan.objective,
+            "revision": plan.revision,
+            "phase": plan.phase,
+            "autorun": plan.autorun,
+            "has_document_markdown": !plan.document_markdown.is_empty(),
+            "progress": { "completed_steps": done, "total_steps": total, "completed_checks": checked, "total_checks": checks },
+        });
+        if let Some(warning) = &plan.display_warning {
+            projection["display_warning"] = serde_json::json!(warning);
         }
+        projection
+    }
+
+    pub(super) fn plan_payload(plan: &WorkflowPlan) -> serde_json::Value {
+        let mut projection = Self::compact_plan(plan);
+        // Existing write receipts expose structured check status under plan.steps.
+        projection["steps"] = serde_json::json!(plan.steps);
+        serde_json::json!({
+            "plan": projection,
+            "step": Self::next_actionable_step(plan).map(|(index, _)| index + 1),
+        })
+    }
+
+    pub(super) fn plan_get_payload(plan: &WorkflowPlan, view: PlanGetView) -> serde_json::Value {
+        use serde_json::{Value, json};
+
+        let projection = if view == PlanGetView::Full {
+            json!(plan)
+        } else {
+            Self::compact_plan(plan)
+        };
+        let mut payload = json!({
+            "plan": projection,
+            "view": view,
+            "step": Value::Null,
+            "current_step": Value::Null,
+            "current_step_goal": Value::Null,
+        });
+        if let Some((index, step)) = Self::next_actionable_step(plan) {
+            // The editable step uses the same 1-based numbering as plan.edit.
+            payload["step"] = json!(index + 1);
+            payload["current_step_index"] = json!(index);
+            payload["current_step_goal"] = json!(Self::step_goal(step));
+            payload["current_step"] = if view == PlanGetView::Summary {
+                json!({"title": step.title, "status": step.status, "executor": step.executor})
+            } else {
+                json!(step)
+            };
+        }
+        payload
     }
 
     pub(in crate::workflow) fn cascade_terminal_step_status(
@@ -797,7 +772,7 @@ impl WorkflowPlugin {
         match phase {
             WorkflowPlanPhase::Completed => Self::ensure_plan_ready_for_completion(plan),
             WorkflowPlanPhase::Active | WorkflowPlanPhase::Blocked => {
-                if Self::plan_completion_blocker(plan).is_none() {
+                if !plan.steps.is_empty() && Self::plan_completion_blocker(plan).is_none() {
                     return Err(PluginError::invalid_params(format!(
                         "cannot move the plan to {}: every step and check is already complete. Reopen one with plan.edit, or move the plan to completed instead.",
                         Self::plan_phase_label(phase)
@@ -819,265 +794,64 @@ impl WorkflowPlugin {
             return Self::mark_plan_completed(plan, completion_summary);
         }
         plan.phase = phase;
-        Ok(())
-    }
-
-    pub(in crate::workflow) fn review_decision(
-        response: &agena_plugin_host::sdk::host_api::AskUserResponse,
-    ) -> Option<String> {
-        response
-            .answers
-            .get("decision")
-            .and_then(|values| values.first())
-            .cloned()
-            .or_else(|| {
-                response
-                    .answers
-                    .values()
-                    .find_map(|values| values.first().cloned())
-            })
-            .or_else(|| {
-                response
-                    .answers
-                    .get("reply")
-                    .and_then(|values| values.first())
-                    .cloned()
-            })
-            .or_else(|| {
-                let reply = response.reply.trim();
-                (!reply.is_empty()).then_some(reply.to_string())
-            })
-    }
-
-    /// Resolve a host ask_user response into a review decision string. A
-    /// cancelled or timed-out request (no decision content) resolves to
-    /// "keep in planning": the plan was already returned to planning before
-    /// the review, so a missed review never strands the plan in a requested
-    /// phase waiting forever.
-    pub(in crate::workflow) fn review_decision_from_response(
-        response: &agena_plugin_host::sdk::host_api::AskUserResponse,
-    ) -> String {
-        if response.cancelled {
-            return PLAN_REVIEW_DECISION_KEEP_PLANNING.to_string();
-        }
-        Self::review_decision(response)
-            .unwrap_or_else(|| PLAN_REVIEW_DECISION_KEEP_PLANNING.to_string())
-    }
-
-    /// Apply a review decision to the plan. Approvals move the plan to the
-    /// requested phase; every other decision (keep in planning, reject, free
-    /// text feedback, timeout fallback) leaves it in planning so the agent can
-    /// revise and propose again.
-    pub(in crate::workflow) fn apply_review_decision(
-        plan: &mut WorkflowPlan,
-        decision: &str,
-        phase: WorkflowPlanPhase,
-        requested_autorun: Option<bool>,
-        completion_summary: Option<&str>,
-    ) -> SdkResult<()> {
-        match decision {
-            PLAN_REVIEW_DECISION_APPROVE_ACTIVE_AUTORUN_ON => {
-                Self::set_plan_phase(plan, phase, completion_summary)?;
-                plan.autorun = true;
-            }
-            PLAN_REVIEW_DECISION_APPROVE_ACTIVE_AUTORUN_OFF
-            | PLAN_REVIEW_DECISION_APPROVE_REQUESTED_PAUSE => {
-                Self::set_plan_phase(plan, phase, completion_summary)?;
-                plan.autorun = false;
-            }
-            PLAN_REVIEW_DECISION_APPROVE | PLAN_REVIEW_DECISION_APPROVE_REQUESTED => {
-                Self::set_plan_phase(plan, phase, completion_summary)?;
-                if let Some(autorun) = requested_autorun {
-                    plan.autorun = autorun;
-                }
-            }
-            PLAN_REVIEW_DECISION_CANCELLED => {
-                Self::set_plan_phase(plan, WorkflowPlanPhase::Cancelled, None)?;
-            }
-            _ => {
-                plan.phase = WorkflowPlanPhase::Planning;
-            }
+        if plan.steps.is_empty() {
+            plan.autorun = false;
         }
         Ok(())
-    }
-
-    pub(in crate::workflow) fn phase_review_request(
-        plan: &WorkflowPlan,
-        phase: WorkflowPlanPhase,
-        requested_autorun: Option<bool>,
-        _completion_summary: Option<&str>,
-        review_kind: PlanReviewKind,
-    ) -> AskUserRequest {
-        let requested_auto = requested_autorun.unwrap_or(plan.autorun);
-        let mut options = if phase == WorkflowPlanPhase::Active {
-            let approve_on = HostAskUserOption {
-                custom: false,
-                label: PLAN_REVIEW_DECISION_APPROVE_ACTIVE_AUTORUN_ON.to_string(),
-                description: "Approve the plan, move it to active, and keep autorun on."
-                    .to_string(),
-            };
-            let approve_off = HostAskUserOption {
-                custom: false,
-                label: PLAN_REVIEW_DECISION_APPROVE_ACTIVE_AUTORUN_OFF.to_string(),
-                description: "Approve the plan, move it to active, and keep autorun off."
-                    .to_string(),
-            };
-            if requested_auto {
-                vec![approve_on, approve_off]
-            } else {
-                vec![approve_off, approve_on]
-            }
-        } else {
-            vec![HostAskUserOption {
-                custom: false,
-                label: PLAN_REVIEW_DECISION_APPROVE.to_string(),
-                description: match phase {
-                    WorkflowPlanPhase::Blocked => {
-                        "Approve the plan and move it to blocked.".to_string()
-                    }
-                    WorkflowPlanPhase::Completed => {
-                        "Approve the plan and mark it completed.".to_string()
-                    }
-                    WorkflowPlanPhase::Planning => {
-                        "Approve the plan and return it to planning.".to_string()
-                    }
-                    WorkflowPlanPhase::Cancelled => "Approve the plan and cancel it.".to_string(),
-                    WorkflowPlanPhase::Active => unreachable!(),
-                },
-            }]
-        };
-        options.extend([
-            HostAskUserOption {
-                custom: false,
-                label: PLAN_REVIEW_DECISION_KEEP_PLANNING.to_string(),
-                description: "Return to planning so the plan can be edited further.".to_string(),
-            },
-            HostAskUserOption {
-                custom: false,
-                label: PLAN_REVIEW_DECISION_REJECT.to_string(),
-                description: "Reject the current plan and mark the review as rejected.".to_string(),
-            },
-            HostAskUserOption {
-                custom: false,
-                label: PLAN_REVIEW_DECISION_CANCELLED.to_string(),
-                description: "Cancel the plan entirely and stop work on it.".to_string(),
-            },
-        ]);
-        // The review dialog renders this body above the decision options, so
-        // the user sees the plan they are approving. The plan markdown is the
-        // same full document `plan.get` with `PlanGetView::Full` produces.
-        let body_markdown = Self::workflow_plan_markdown(plan);
-        AskUserRequest {
-            title: match review_kind {
-                PlanReviewKind::Creation => "Approve New Plan".to_string(),
-                PlanReviewKind::StatusChange => "Review Plan Status Change".to_string(),
-            },
-            kind: "review".to_string(),
-            body_markdown,
-            auto_resolution_ms: None,
-            questions: vec![HostAskUserQuestion {
-                header: "Decision".to_string(),
-                question: format!(
-                    "Choose whether this plan should move to {}, or type feedback for the agent to revise the plan.",
-                    Self::plan_phase_label(phase)
-                ),
-                options,
-                multiple: false,
-                allow_custom: true,
-            }],
-            prompt: String::new(),
-            options: Vec::new(),
-            allow_free_text: true,
-        }
-    }
-
-    pub(in crate::workflow) async fn review_plan_status_transition(
-        &self,
-        mut plan: WorkflowPlan,
-        phase: WorkflowPlanPhase,
-        requested_autorun: Option<bool>,
-        completion_summary: Option<&str>,
-        review_kind: PlanReviewKind,
-    ) -> SdkResult<ToolInvokeOutput> {
-        Self::set_plan_phase(&mut plan, WorkflowPlanPhase::Planning, None)?;
-        self.update_active_plan(&mut plan).await?;
-
-        let response = self
-            .host()?
-            .ask_user(Self::phase_review_request(
-                &plan,
-                phase,
-                requested_autorun,
-                completion_summary,
-                review_kind,
-            ))
-            .await?;
-
-        let decision = Self::review_decision_from_response(&response);
-        Self::apply_review_decision(
-            &mut plan,
-            &decision,
-            phase,
-            requested_autorun,
-            completion_summary,
-        )?;
-        self.update_active_plan(&mut plan).await?;
-
-        let output_text = if Self::is_review_feedback_decision(&decision) {
-            Self::plan_output_text(
-                format!(
-                    "Plan review decision: {decision}. The user left feedback instead of picking an option; revise the plan content with plan.set or update progress/notes with plan.edit, then request review again via plan.review or an applicable plan.phase transition."
-                )
-                .as_str(),
-                &plan,
-            )
-        } else {
-            Self::plan_output_text(format!("Plan review decision: {decision}.").as_str(), &plan)
-        };
-        // The review dialog already displays the complete plan. Keep the tool
-        // result compact so accepting a review does not render the plan twice.
-        let payload = serde_json::json!({
-            "decision": decision,
-            "phase": plan.phase,
-            "revision": plan.revision,
-        });
-        Ok(ToolInvokeOutput::from_parts(
-            "plan review",
-            format!("{decision} · {:?}", plan.phase),
-            output_text,
-            Some(payload),
-            std::collections::BTreeMap::new(),
-            Vec::new(),
-        ))
-    }
-
-    pub(in crate::workflow) fn is_review_feedback_decision(decision: &str) -> bool {
-        !matches!(
-            decision,
-            PLAN_REVIEW_DECISION_APPROVE
-                | PLAN_REVIEW_DECISION_APPROVE_ACTIVE_AUTORUN_ON
-                | PLAN_REVIEW_DECISION_APPROVE_ACTIVE_AUTORUN_OFF
-                | PLAN_REVIEW_DECISION_APPROVE_REQUESTED
-                | PLAN_REVIEW_DECISION_APPROVE_REQUESTED_PAUSE
-                | PLAN_REVIEW_DECISION_KEEP_PLANNING
-                | PLAN_REVIEW_DECISION_REJECT
-                | PLAN_REVIEW_DECISION_CANCELLED
-        )
     }
 }
+
 use super::{
-    Arc, AskUserRequest, AskUserToolInput, ContributionKind, HostAskUserOption,
-    HostAskUserQuestion, HostClient, HostDisplayContributeRequest, HostDisplayRemoveRequest,
-    HostGetSessionRequest, HostRenameSessionRequest, HostSession, HostStorageGetRequest,
-    HostStorageScope, HostStorageVisibility, OnceLock, PLAN_DISPLAY_CONTRIBUTION_ID,
-    PLAN_KEY_ACTIVE, PLAN_NAMESPACE, PLAN_REVIEW_DECISION_APPROVE,
-    PLAN_REVIEW_DECISION_APPROVE_ACTIVE_AUTORUN_OFF,
-    PLAN_REVIEW_DECISION_APPROVE_ACTIVE_AUTORUN_ON, PLAN_REVIEW_DECISION_APPROVE_REQUESTED,
-    PLAN_REVIEW_DECISION_APPROVE_REQUESTED_PAUSE, PLAN_REVIEW_DECISION_CANCELLED,
-    PLAN_REVIEW_DECISION_KEEP_PLANNING, PLAN_REVIEW_DECISION_REJECT, Path, PathBuf, PlanEditInput,
-    PlanEditTarget, PlanGetView, PlanPhaseInput, PlanReviewKind, PluginDisplayContent,
-    PluginDisplayContribution, PluginError, RwLock, SdkResult, SessionRenameToolInput,
-    SessionToolResponse, ToolInvokeOutput, WorkflowPlan, WorkflowPlanCheckpoint,
-    WorkflowPlanExecutor, WorkflowPlanPhase, WorkflowPlanStep, WorkflowPlanStepInput,
-    WorkflowPlanStepStatus, WorkflowPlugin, WorkflowPluginConfig,
+    Arc, ContributionKind, HostClient, HostDisplayContributeRequest, HostDisplayRemoveRequest,
+    HostGetSessionRequest, HostRenameSessionRequest, HostSession, OnceLock,
+    PLAN_DISPLAY_CONTRIBUTION_ID, PlanEditInput, PlanEditTarget, PlanGetView, PlanPhaseInput,
+    PluginDisplayContent, PluginDisplayContribution, PluginError, SdkResult,
+    SessionRenameToolInput, SessionToolResponse, ToolInvokeOutput, WorkflowPlan,
+    WorkflowPlanCheckpoint, WorkflowPlanExecutor, WorkflowPlanPhase, WorkflowPlanStep,
+    WorkflowPlanStepInput, WorkflowPlanStepStatus, WorkflowPlugin, WorkflowPluginConfig,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn projections_use_editable_step_numbers_and_reserve_markdown_for_full() {
+        let plan: WorkflowPlan = serde_json::from_value(json!({
+            "document_markdown": "Full plan",
+            "steps": [
+                {"title": "First", "description": "", "status": "completed", "executor": "ai"},
+                {"title": "Second", "description": "Do this", "status": "pending", "executor": "ai"}
+            ]
+        }))
+        .unwrap();
+        let current = WorkflowPlugin::plan_get_payload(&plan, PlanGetView::Current);
+        let summary = WorkflowPlugin::plan_get_payload(&plan, PlanGetView::Summary);
+        let full = WorkflowPlugin::plan_get_payload(&plan, PlanGetView::Full);
+        let write = WorkflowPlugin::plan_payload(&plan);
+        assert_eq!(current["current_step_index"], 1);
+        assert_eq!(current["current_step_goal"], "Do this");
+        for payload in [&current, &summary, &write] {
+            assert_eq!(payload["step"], 2);
+            assert!(payload["plan"].get("document_markdown").is_none());
+        }
+        assert!(current["plan"].get("steps").is_none());
+        assert!(summary["plan"].get("steps").is_none());
+        assert_eq!(full["plan"]["document_markdown"], "Full plan");
+        assert_eq!(write["plan"]["steps"][0]["status"], "completed");
+    }
+
+    #[test]
+    fn document_only_plan_can_be_activated_manually() {
+        let mut plan = WorkflowPlan {
+            phase: WorkflowPlanPhase::Planning,
+            document_markdown: "Manual plan".into(),
+            autorun: true,
+            ..Default::default()
+        };
+        WorkflowPlugin::set_plan_phase(&mut plan, WorkflowPlanPhase::Active, None).unwrap();
+        assert_eq!(plan.phase, WorkflowPlanPhase::Active);
+        assert!(!plan.autorun);
+    }
+}

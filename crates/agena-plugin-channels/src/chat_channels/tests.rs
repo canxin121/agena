@@ -16,7 +16,7 @@ use agena_plugin_sdk::{
         EventSubscription, HostStorageGetRequest, HostStorageGetResponse, HostStorageSetRequest,
         LogLevel, NoopHostClient,
     },
-    integration::ConversationKind,
+    integration::{ConversationKind, ExternalEvent},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use cbc::cipher::{BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
@@ -128,6 +128,24 @@ fn new_poll(identity: ChannelIdentity, now_ms: i64) -> AdapterPollRequest {
         channel_identity: Some(identity),
         channel_kinds: Vec::new(),
     }
+}
+
+fn inbox_event(identity: &ChannelIdentity, id: &str, now: i64) -> ExternalEvent {
+    webhooks::to_event(
+        identity,
+        webhooks::Message {
+            id: id.into(),
+            resource: "C123",
+            actor: "U456",
+            kind: ConversationKind::Group,
+            thread: None,
+            text: "fixture message",
+            addressed: true,
+            occurred_at_ms: now,
+        },
+        now,
+    )
+    .unwrap()
 }
 
 fn invoke(method: &str, input: Value) -> PluginServiceInvokeInput {
@@ -399,37 +417,45 @@ async fn dropped_acknowledgement_keeps_the_writer_serialized() {
     let connection = slack();
     let identity = connection.identity();
     let now = chrono::Utc::now().timestamp_millis();
-    let message = |id: &str| {
-        vec![
-            webhooks::to_event(
-                &identity,
-                webhooks::Message {
-                    id: id.into(),
-                    resource: "C123",
-                    actor: "U456",
-                    kind: ConversationKind::Group,
-                    thread: None,
-                    text: "fixture message",
-                    addressed: true,
-                    occurred_at_ms: now,
-                },
-                now,
-            )
-            .unwrap(),
-        ]
-    };
-    let first = tokio::spawn(inbox::append(store.clone(), message("first")));
+    let platform = ChatPlatform::Slack;
+    let first = tokio::spawn(inbox::append(
+        store.clone(),
+        platform,
+        vec![inbox_event(&identity, "first", now)],
+    ));
     pause.entered.notified().await;
     first.abort();
     assert!(first.await.unwrap_err().is_cancelled());
-    let second = tokio::spawn(inbox::append(store.clone(), message("second")));
+    let second = tokio::spawn(inbox::append(
+        store.clone(),
+        platform,
+        vec![inbox_event(&identity, "second", now)],
+    ));
     tokio::task::yield_now().await;
     assert!(!second.is_finished());
+    let other = ChannelIdentity {
+        account: "U789".into(),
+        ..identity.clone()
+    };
+    let unrelated = tokio::time::timeout(
+        Duration::from_secs(1),
+        inbox::append(
+            store.clone(),
+            platform,
+            vec![inbox_event(&other, "independent", now)],
+        ),
+    )
+    .await;
     pause.resume.notify_one();
+    unrelated
+        .expect("another account can commit while this write is paused")
+        .unwrap();
     second.await.unwrap().unwrap();
     let mut request = new_poll(identity, now);
     request.limit = 2;
-    let batch = inbox::poll(&*store, &connection, &request).await.unwrap();
+    let batch = inbox::poll(store, platform, &connection, &request)
+        .await
+        .unwrap();
     assert_eq!(
         batch
             .events
@@ -438,6 +464,192 @@ async fn dropped_acknowledgement_keeps_the_writer_serialized() {
             .collect::<Vec<_>>(),
         ["first", "second"]
     );
+}
+
+fn update_inbox(store: &Storage, update: impl FnOnce(&mut Value)) {
+    let mut records = store.records.lock().unwrap();
+    assert_eq!(records.len(), 1);
+    let record = records.values_mut().next().unwrap();
+    let mut value = serde_json::from_str(record).unwrap();
+    update(&mut value);
+    *record = serde_json::to_string(&value).unwrap();
+}
+
+#[tokio::test]
+async fn inbox_replays_each_binding_and_deduplicates_retained_payloads() {
+    let store = Arc::new(Storage::default());
+    let connection = slack();
+    let identity = connection.identity();
+    let platform = ChatPlatform::Slack;
+    let now = chrono::Utc::now().timestamp_millis();
+    let first_event = inbox_event(&identity, "first", now);
+    let second_event = inbox_event(&identity, "second", now);
+    inbox::append(
+        store.clone(),
+        platform,
+        vec![first_event.clone(), second_event.clone()],
+    )
+    .await
+    .unwrap();
+    let mut fast = new_poll(identity.clone(), now);
+    let mut slow = fast.clone();
+    slow.binding_id = "slow".into();
+    let poll = async |request: &AdapterPollRequest| {
+        inbox::poll(store.clone(), platform, &connection, request).await
+    };
+    let first = poll(&fast).await.unwrap();
+    assert_eq!(first.events[0].id, "first");
+    assert_eq!(poll(&slow).await.unwrap().cursor, first.cursor);
+    assert_eq!(poll(&fast).await.unwrap().events, first.events);
+
+    fast.cursor = first.cursor.clone();
+    let second = poll(&fast).await.unwrap();
+    assert_eq!(second.events[0].id, "second");
+    assert_eq!(second.cursor["retention_floor"], 0);
+    fast.cursor = second.cursor;
+    assert!(poll(&fast).await.unwrap().events.is_empty());
+
+    slow.cursor = first.cursor.clone();
+    let batch = poll(&slow).await.unwrap();
+    assert_eq!(batch.events[0].id, "second");
+    assert_eq!(batch.cursor["retention_floor"], 0);
+    slow.cursor = batch.cursor;
+    assert_eq!(poll(&slow).await.unwrap().cursor["retention_floor"], 0);
+    inbox::append(
+        store.clone(),
+        platform,
+        vec![
+            first_event,
+            second_event,
+            inbox_event(&identity, "third", now),
+        ],
+    )
+    .await
+    .unwrap();
+    let batch = poll(&slow).await.unwrap();
+    assert_eq!(batch.events.len(), 1);
+    assert_eq!(batch.events[0].id, "third");
+    assert_eq!(batch.cursor["after"], 3);
+
+    update_inbox(&store, |value| {
+        for row in &mut value["events"].as_array_mut().unwrap()[..2] {
+            row["received_ms"] = json!(now - inbox::RETENTION_MS - 1);
+        }
+    });
+    let lagging = AdapterPollRequest {
+        binding_id: "lagging".into(),
+        cursor: first.cursor,
+        ..fast.clone()
+    };
+    let error = poll(&lagging).await.unwrap_err();
+    assert_eq!(error.kind, agena_plugin_sdk::PluginErrorKind::InvalidParams);
+    assert!(error.to_string().contains("through sequence 2"));
+    let fresh = AdapterPollRequest {
+        binding_id: "fresh".into(),
+        cursor: Value::Null,
+        not_before_ms: chrono::Utc::now().timestamp_millis() + 1,
+        ..fast
+    };
+    assert_eq!(poll(&fresh).await.unwrap().cursor["after"], 3);
+}
+
+#[tokio::test]
+async fn first_poll_after_upgrade_keeps_unseen_siblings_behind_the_fast_binding() {
+    let store = Arc::new(Storage::default());
+    let connection = slack();
+    let identity = connection.identity();
+    let platform = ChatPlatform::Slack;
+    let now = chrono::Utc::now().timestamp_millis();
+    inbox::append(
+        store.clone(),
+        platform,
+        vec![
+            inbox_event(&identity, "one", now),
+            inbox_event(&identity, "two", now),
+        ],
+    )
+    .await
+    .unwrap();
+    // Restore the storage shape that shipped before consumer tracking.
+    update_inbox(&store, |value| {
+        value
+            .as_object_mut()
+            .unwrap()
+            .retain(|key, _| matches!(key.as_str(), "next_sequence" | "events"))
+    });
+    let mut fast = new_poll(identity, now);
+    let mut sibling = fast.clone();
+    sibling.binding_id = "sibling".into();
+    fast.cursor = json!({"after": 2});
+    sibling.cursor = json!({"after": 1});
+    let first = inbox::poll(store.clone(), platform, &connection, &fast)
+        .await
+        .unwrap();
+    assert!(first.events.is_empty());
+    assert_eq!(first.cursor["retention_floor"], 0);
+    let second = inbox::poll(store.clone(), platform, &connection, &sibling)
+        .await
+        .unwrap();
+    assert_eq!(second.events[0].id, "two");
+    assert_eq!(second.cursor["after"], 2);
+    sibling.binding_id = "first-poll".into();
+    sibling.cursor = Value::Null;
+    let first_poll = inbox::poll(store, platform, &connection, &sibling)
+        .await
+        .unwrap();
+    assert_eq!(first_poll.events[0].id, "one");
+    assert_eq!(first_poll.cursor["retention_floor"], 0);
+}
+
+#[tokio::test]
+async fn inbox_capacity_refusal_is_visible_and_expiry_allows_a_replay() {
+    let store = Arc::new(Storage::default());
+    let connection = slack();
+    let identity = connection.identity();
+    let platform = ChatPlatform::Slack;
+    let now = chrono::Utc::now().timestamp_millis();
+    let events = (0..inbox::MAX_RECORDS)
+        .map(|id| inbox_event(&identity, &format!("event-{id}"), now))
+        .collect();
+    inbox::append(store.clone(), platform, events)
+        .await
+        .unwrap();
+    let overflow = inbox_event(&identity, "overflow", now);
+    let error = inbox::append(store.clone(), platform, vec![overflow.clone()])
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("event capacity"));
+
+    let mut request = new_poll(identity, now);
+    let batch = inbox::poll(store.clone(), platform, &connection, &request)
+        .await
+        .unwrap();
+    assert_eq!(batch.events[0].id, "event-0");
+    assert_eq!(batch.cursor["capacity"], "records");
+    request.cursor = batch.cursor;
+    let batch = inbox::poll(store.clone(), platform, &connection, &request)
+        .await
+        .unwrap();
+    assert_eq!(batch.cursor["retention_floor"], 0);
+    assert_eq!(batch.cursor["capacity"], "records");
+    update_inbox(&store, |value| {
+        value["events"][0]["received_ms"] = json!(now - inbox::RETENTION_MS - 1);
+    });
+    let batch = inbox::poll(store.clone(), platform, &connection, &request)
+        .await
+        .unwrap();
+    assert_eq!(batch.cursor["retention_floor"], 1);
+    assert!(batch.cursor["capacity"].is_null());
+    inbox::append(store.clone(), platform, vec![overflow])
+        .await
+        .unwrap();
+    let record: Value =
+        serde_json::from_str(store.records.lock().unwrap().values().next().unwrap()).unwrap();
+    assert_eq!(
+        record["events"].as_array().unwrap().last().unwrap()["event"]["id"],
+        "overflow"
+    );
+    assert_eq!(record["next_sequence"], inbox::MAX_RECORDS + 1);
 }
 
 #[tokio::test]
@@ -462,7 +674,6 @@ async fn discord_verifies_identity_and_preserves_cursor_on_rate_limit() {
             "id":new_message_id.to_string(),"type":0,"channel_id":"456","author":{"id":"300"},
             "mentions":[{"id":"123"}], "content":"hello"}]),
         ),
-        ("GET /channels/456 ", 200, json!({"id":"456","type":0})),
         ("GET /channels/456/messages?", 429, json!({"retry_after":2})),
         ("POST /channels/456/messages ", 200, json!({"id":"111"})),
     ])
@@ -497,6 +708,95 @@ async fn discord_verifies_identity_and_preserves_cursor_on_rate_limit() {
         .await
         .unwrap();
     assert_eq!(reply.disposition, SendDisposition::Sent);
+}
+
+#[tokio::test]
+async fn discord_skips_inaccessible_and_mismatched_rooms_and_rechecks_access() {
+    let config = config::Discord {
+        name: "discord-rooms".into(),
+        bot_user_id: "123".into(),
+        token_env: FIXTURE_ENV.into(),
+        rooms: ["401", "402", "403", "456"]
+            .into_iter()
+            .map(|id| config::DiscordRoom {
+                id: id.into(),
+                kind: ConversationKind::Group,
+            })
+            .collect(),
+    };
+    let message_id = (((NOW - 1_420_070_400_000 - 1000) as u64) << 22) + 123;
+    let message = |id: u64| {
+        json!([{
+            "id": id.to_string(), "type": 0, "channel_id": "456", "author": {"id": "300"}, "content": "hello",
+        }])
+    };
+    let api = fixture(&[
+        ("GET /users/@me ", 200, json!({"id":"123","bot":true})),
+        ("GET /channels/401 ", 403, json!({})),
+        ("GET /channels/402 ", 404, json!({})),
+        ("GET /channels/403 ", 200, json!({"id":"403","type":1})),
+        ("GET /channels/456 ", 200, json!({"id":"456","type":0})),
+        ("GET /channels/456/messages?", 200, message(message_id)),
+        ("GET /channels/456/messages?", 200, message(message_id + 1)),
+        ("GET /channels/456/messages?", 403, json!({})),
+        ("GET /channels/401 ", 403, json!({})),
+        ("GET /channels/402 ", 404, json!({})),
+        ("GET /channels/403 ", 200, json!({"id":"403","type":1})),
+        ("GET /channels/456 ", 200, json!({"id":"456","type":0})),
+        ("GET /channels/456/messages?", 200, message(message_id + 2)),
+    ])
+    .await;
+    let account = Connection::Discord(config);
+    let Connection::Discord(config) = &account else {
+        unreachable!()
+    };
+    let api = PlatformApi::new().unwrap().with_endpoint(api);
+    let mut poll = new_poll(account.identity(), NOW);
+    for id in [message_id, message_id + 1] {
+        let batch = api.poll_discord(&account, config, &poll).await.unwrap();
+        assert_eq!(batch.events.len(), 1);
+        assert_eq!(batch.events[0].id, format!("discord:{id}"));
+        assert_eq!(batch.cursor["after"], json!({"456": id}));
+        assert_eq!(batch.retry_after_seconds, None);
+        poll.cursor = batch.cursor;
+    }
+    let blocked = api.poll_discord(&account, config, &poll).await.unwrap();
+    assert!(blocked.events.is_empty());
+    assert_eq!(blocked.cursor, poll.cursor);
+    assert_eq!(blocked.retry_after_seconds, Some(60));
+    poll.now_ms += 60_000;
+    let resumed = api.poll_discord(&account, config, &poll).await.unwrap();
+    assert_eq!(resumed.events.len(), 1);
+    assert_eq!(resumed.events[0].id, format!("discord:{}", message_id + 2));
+}
+
+#[tokio::test]
+async fn concurrent_discord_calls_share_the_verification_result_for_each_account() {
+    let account = Connection::Discord(config::Discord {
+        name: "discord-auth".into(),
+        bot_user_id: "123".into(),
+        token_env: FIXTURE_ENV.into(),
+        rooms: vec![],
+    });
+    for id in ["123", "456"] {
+        let api = fixture(&[("GET /users/@me ", 200, json!({"id": id,"bot":true}))]).await;
+        let api = PlatformApi::new().unwrap().with_endpoint(api);
+        let (first, second, third) = tokio::join!(
+            api.authenticate(&account),
+            api.authenticate(&account),
+            api.authenticate(&account)
+        );
+        if id == "123" {
+            let credential = first.unwrap();
+            assert_eq!(second.unwrap(), credential);
+            assert_eq!(third.unwrap(), credential);
+        } else {
+            let error = first.unwrap_err();
+            assert_eq!(error.kind, agena_plugin_sdk::PluginErrorKind::InvalidParams);
+            assert_eq!(second.unwrap_err(), error);
+            assert_eq!(third.unwrap_err(), error);
+        }
+    }
 }
 
 async fn fixture(routes: &[(&'static str, u16, Value)]) -> String {

@@ -3,7 +3,7 @@
 //! remain unknown rather than being silently interpreted as completion.
 use serde_json::Value;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Outcome {
+pub(crate) enum Outcome {
     Completed,
     Pending,
     Refused,
@@ -12,7 +12,7 @@ pub(super) enum Outcome {
     Unknown,
 }
 impl Outcome {
-    pub(super) fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Completed => "completed",
             Self::Pending => "pending_calls",
@@ -23,7 +23,7 @@ impl Outcome {
         }
     }
 }
-pub(super) fn classify(provider: &str, value: &Value, pending: bool) -> Outcome {
+pub(crate) fn classify(provider: &str, value: &Value, pending: bool) -> Outcome {
     if value.get("error").is_some_and(|error| !error.is_null()) {
         return Outcome::Failed;
     }

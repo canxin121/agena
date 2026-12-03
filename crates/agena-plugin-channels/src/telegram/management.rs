@@ -20,6 +20,53 @@ const MAX_ROOMS: usize = 1000;
 const MAX_UPDATES: usize = 2048;
 const MAX_STREAM_BYTES: usize = 8 * 1024 * 1024;
 const RETENTION_MS: i64 = 7 * 86_400_000;
+const STREAM_FULL: &str =
+    "Telegram inbox is full. Resume lagging bindings before fetching more updates.";
+const DEFAULT_IDENTITY_CHANGED: &str =
+    "The default Telegram bot already has another identity. Add a new bot for this identity.";
+
+pub(super) struct SubmissionGuard {
+    _lock: tokio::sync::OwnedMutexGuard<()>,
+    gates: Arc<BotLocks>,
+}
+
+pub(super) struct SubmissionPolicy {
+    enabled: bool,
+    access: ChatAccess,
+}
+
+impl SubmissionGuard {
+    pub(super) fn check(&self, request: &ChannelDelivery) -> std::result::Result<(), ApiFailure> {
+        let pending = self
+            .gates
+            .pending_access
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if pending.as_ref().is_some_and(|policy| {
+            !policy.enabled
+                || !request
+                    .kind
+                    .is_some_and(|kind| policy.access.allows(&request.resource, kind))
+        }) {
+            return Err(ApiFailure::from_plugin(invalid(
+                "Pending Telegram settings revoke this delivery",
+            )));
+        }
+        Ok(())
+    }
+}
+
+struct PendingAccess<'a>(&'a BotLocks);
+
+impl Drop for PendingAccess<'_> {
+    fn drop(&mut self) {
+        self.0
+            .pending_access
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+    }
+}
 
 #[derive(
     Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
@@ -92,6 +139,22 @@ struct Registry {
     retired: std::collections::BTreeSet<String>,
 }
 
+impl Registry {
+    fn advance_revision(&mut self) -> Result<()> {
+        self.revision = self
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| PluginError::internal("Telegram registry revision overflow"))?;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct RegistrySnapshot {
+    record: Option<String>,
+    registry: Arc<Registry>,
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct ResolvedBot {
     pub id: String,
@@ -111,25 +174,41 @@ impl ResolvedBot {
             .copied()
             .unwrap_or(self.access_since_ms)
     }
+
+    fn access(&self) -> Option<&ChatAccess> {
+        self.ai_bot_id.map(|_| &self.chat_access)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub(super) struct Room {
     pub chat_id: String,
     pub title: String,
-    pub username: Option<String>,
     pub kind: String,
     pub first_seen_ms: i64,
     pub last_seen_ms: i64,
-    pub messages_seen: u64,
-    pub last_sender_id: Option<String>,
-    pub last_sender_name: Option<String>,
-    #[serde(default)]
-    pub last_sender_is_bot: bool,
-    pub last_text: String,
-    pub topics: BTreeMap<String, String>,
-    pub bot_membership: Option<Value>,
-    pub description: Option<String>,
+    #[serde(flatten, skip_serializing_if = "RoomDetails::is_empty")]
+    details: RoomDetails,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+struct RoomDetails {
+    username: Option<String>,
+    messages_seen: u64,
+    last_sender_id: Option<String>,
+    last_sender_name: Option<String>,
+    last_sender_is_bot: bool,
+    last_text: String,
+    topics: BTreeMap<String, String>,
+    bot_membership: Option<Value>,
+    description: Option<String>,
+}
+
+impl RoomDetails {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -138,6 +217,21 @@ struct BufferedUpdate {
     received_at_ms: i64,
     update_id: i64,
     value: Value,
+}
+
+impl BufferedUpdate {
+    fn preview(&self) -> Value {
+        let post = self.value.get("channel_post");
+        let message = self.value.get("message").or(post);
+        json!({
+            "sequence": self.sequence,
+            "received_at_ms": self.received_at_ms,
+            "chat_id": message.and_then(|m| m.pointer("/chat/id")).and_then(Value::as_i64).map(|id| id.to_string()),
+            "sender_id": message.and_then(|m| message_sender(m, post.is_some())).map(|(id, _, _)| id),
+            "text": message.and_then(message_text).unwrap_or_default().chars().take(2000).collect::<String>(),
+            "update_id": self.update_id,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -161,6 +255,8 @@ struct Stream {
     updates: Vec<BufferedUpdate>,
     rooms: BTreeMap<String, Room>,
     consumers: BTreeMap<String, Consumer>,
+    #[serde(default)]
+    scrubbed_access: Option<ChatAccess>,
 }
 impl Default for Stream {
     fn default() -> Self {
@@ -177,11 +273,40 @@ impl Default for Stream {
             updates: vec![],
             rooms: BTreeMap::new(),
             consumers: BTreeMap::new(),
+            scrubbed_access: None,
         }
     }
 }
 
 impl Stream {
+    fn enforce_access(&mut self, access: Option<&ChatAccess>) -> bool {
+        let Some(access) = access else {
+            return false;
+        };
+        if self.scrubbed_access.as_ref() == Some(access) {
+            return false;
+        }
+        for room in self.rooms.values_mut() {
+            if !routing::room_kind(room).is_some_and(|kind| access.allows(&room.chat_id, kind)) {
+                room.details = RoomDetails::default();
+            }
+        }
+        // Policy removal leaves sequence gaps. Keep the retention floor where
+        // it is so earlier messages from other rooms remain replayable.
+        self.updates.retain(|row| {
+            update_chat(&row.value).is_some_and(|(_, _, id, kind)| {
+                kind.is_some_and(|kind| access.allows(&id.to_string(), kind))
+            })
+        });
+        self.scrubbed_access = Some(access.clone());
+        true
+    }
+
+    fn discard_room_updates(&mut self, chat_id: i64) {
+        self.updates
+            .retain(|row| update_chat(&row.value).is_none_or(|(_, _, id, _)| id != chat_id));
+    }
+
     fn prune(&mut self, now: i64) {
         self.consumers
             .retain(|_, consumer| now.saturating_sub(consumer.seen_at_ms) <= RETENTION_MS);
@@ -207,6 +332,7 @@ impl Stream {
     }
 
     fn append(&mut self, updates: &[Value], now: i64, access: Option<&ChatAccess>) -> Result<()> {
+        self.enforce_access(access);
         for update in updates {
             let Some(id) = update.get("update_id").and_then(Value::as_i64) else {
                 return Err(PluginError::internal(
@@ -219,6 +345,11 @@ impl Stream {
             if self.offset.is_some_and(|offset| id < offset) {
                 continue;
             }
+            let admitted = self.observe(update, now, access);
+            self.offset = Some(next);
+            if !admitted {
+                continue;
+            }
             if serde_json::to_vec(update)
                 .map_err(|e| PluginError::internal_error(&e))?
                 .len()
@@ -227,29 +358,6 @@ impl Stream {
                 return Err(PluginError::internal(
                     "Telegram update exceeds the durable inbox limit; it has not been acknowledged",
                 ));
-            }
-            self.observe(update, now);
-            // Discovery is durable even for excluded chats. Only currently
-            // admitted rooms consume the replay inbox; discovering a busy,
-            // disabled room cannot fill another room's delivery queue.
-            let admitted = access.is_none_or(|access| {
-                let message = update
-                    .get("message")
-                    .or_else(|| update.get("channel_post"))
-                    .or_else(|| update.get("my_chat_member"))
-                    .or_else(|| update.get("chat_member"));
-                message
-                    .and_then(|message| message.get("chat"))
-                    .is_some_and(|chat| {
-                        chat.get("id")
-                            .and_then(Value::as_i64)
-                            .zip(conversation_kind(chat.get("type").and_then(Value::as_str)))
-                            .is_some_and(|(id, kind)| access.allows(&id.to_string(), kind))
-                    })
-            });
-            self.offset = Some(next);
-            if !admitted {
-                continue;
             }
             self.updates.push(BufferedUpdate {
                 sequence: self.next_sequence,
@@ -261,49 +369,30 @@ impl Stream {
                 .next_sequence
                 .checked_add(1)
                 .ok_or_else(|| PluginError::internal("Telegram inbox sequence overflow"))?;
-            self.offset = Some(next);
         }
-        if self.updates.len() > MAX_UPDATES
-            || serde_json::to_vec(self)
-                .map_err(|e| PluginError::internal_error(&e))?
-                .len()
-                > MAX_STREAM_BYTES
-        {
-            return Err(PluginError::internal(
-                "Telegram inbox is full; resume lagging bindings before fetching more updates",
-            ));
+        if self.updates.len() > MAX_UPDATES {
+            return Err(PluginError::internal(STREAM_FULL));
         }
         Ok(())
     }
 
-    fn observe(&mut self, update: &Value, now: i64) {
-        let Some(message) = update
-            .get("message")
-            .or_else(|| update.get("channel_post"))
-            .or_else(|| update.get("my_chat_member"))
-            .or_else(|| update.get("chat_member"))
-        else {
-            return;
+    fn observe(&mut self, update: &Value, now: i64, access: Option<&ChatAccess>) -> bool {
+        let Some((message, chat, chat_id, kind)) = update_chat(update) else {
+            return access.is_none();
         };
-        let Some(chat) = message.get("chat") else {
-            return;
-        };
-        let Some(id) = chat
-            .get("id")
-            .and_then(Value::as_i64)
-            .map(|id| id.to_string())
-        else {
-            return;
-        };
+        let id = chat_id.to_string();
+        let admitted =
+            access.is_none_or(|access| kind.is_some_and(|kind| access.allows(&id, kind)));
         if !self.rooms.contains_key(&id) && self.rooms.len() >= MAX_ROOMS {
-            return;
+            return admitted;
         }
         let entry = self.rooms.entry(id.clone()).or_insert_with(|| Room {
             chat_id: id,
             first_seen_ms: now,
             ..Default::default()
         });
-        entry.kind = conversation_kind(chat.get("type").and_then(Value::as_str))
+        let previous_kind = routing::room_kind(entry);
+        entry.kind = kind
             .map(|kind| kind.as_str().to_string())
             .unwrap_or_else(|| "unknown".into());
         entry.title = chat
@@ -312,50 +401,44 @@ impl Stream {
             .map(bounded_text)
             .or_else(|| display_name(chat))
             .unwrap_or_else(|| entry.chat_id.clone());
-        entry.username = chat
+        entry.last_seen_ms = now;
+        if !admitted {
+            entry.details = RoomDetails::default();
+            if previous_kind.is_some_and(|kind| {
+                access.is_some_and(|access| access.allows(&entry.chat_id, kind))
+            }) {
+                self.discard_room_updates(chat_id);
+            }
+            return false;
+        }
+        let details = &mut entry.details;
+        details.username = chat
             .get("username")
             .and_then(Value::as_str)
             .map(bounded_text);
-        entry.last_seen_ms = now;
         if update.get("my_chat_member").is_some() {
-            entry.bot_membership = message.get("new_chat_member").cloned();
+            details.bot_membership = message.get("new_chat_member").cloned();
         }
         if message.get("message_id").is_some() {
-            entry.messages_seen = entry.messages_seen.saturating_add(1);
-            entry.last_text = message_text(message)
+            details.messages_seen = details.messages_seen.saturating_add(1);
+            details.last_text = message_text(message)
                 .unwrap_or_default()
                 .chars()
                 .take(500)
                 .collect();
-            // Anonymous group and channel posts use the authoring chat identity.
-            let sender_chat = message
-                .get("sender_chat")
-                .or_else(|| update.get("channel_post").map(|_| chat));
-            if let Some(sender) = sender_chat {
-                entry.last_sender_id = sender
-                    .get("id")
-                    .and_then(Value::as_i64)
-                    .map(|id| format!("channel:{id}"));
-                entry.last_sender_name = sender
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .map(bounded_text)
-                    .or_else(|| display_name(sender));
-                entry.last_sender_is_bot = false;
+            if let Some((id, name, is_bot)) =
+                message_sender(message, update.get("channel_post").is_some())
+            {
+                details.last_sender_id = Some(id);
+                details.last_sender_name = name;
+                details.last_sender_is_bot = is_bot;
             } else {
-                let sender = message.get("from");
-                entry.last_sender_id = sender
-                    .and_then(|v| v.get("id"))
-                    .and_then(Value::as_i64)
-                    .map(|id| id.to_string());
-                entry.last_sender_name = sender.and_then(display_name);
-                entry.last_sender_is_bot = sender
-                    .and_then(|v| v.get("is_bot"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
+                details.last_sender_id = None;
+                details.last_sender_name = None;
+                details.last_sender_is_bot = false;
             }
             if let Some(thread) = message.get("message_thread_id").and_then(Value::as_i64)
-                && (entry.topics.len() < 100 || entry.topics.contains_key(&thread.to_string()))
+                && (details.topics.len() < 100 || details.topics.contains_key(&thread.to_string()))
             {
                 let key = thread.to_string();
                 let name = message
@@ -364,27 +447,56 @@ impl Stream {
                     .and_then(|v| v.get("name"))
                     .and_then(Value::as_str)
                     .map(bounded_text)
-                    .or_else(|| entry.topics.get(&key).cloned())
+                    .or_else(|| details.topics.get(&key).cloned())
                     .unwrap_or_else(|| key.clone());
-                entry.topics.insert(key, name);
+                details.topics.insert(key, name);
             }
         }
+        true
     }
 }
 
-fn stream_key(bot: &ResolvedBot) -> String {
+fn update_chat(update: &Value) -> Option<(&Value, &Value, i64, Option<ConversationKind>)> {
+    let message = update
+        .get("message")
+        .or_else(|| update.get("channel_post"))
+        .or_else(|| update.get("my_chat_member"))
+        .or_else(|| update.get("chat_member"))?;
+    let chat = message.get("chat")?;
+    let id = chat.get("id").and_then(Value::as_i64)?;
+    let kind = conversation_kind(chat.get("type").and_then(Value::as_str));
+    Some((message, chat, id, kind))
+}
+
+fn stream_key(id: &str, connection: &TelegramConfig) -> String {
     // Names and credentials can rotate; bot identity and API origin cannot.
     format!(
         "inbox-{}",
         hex::encode(Sha256::digest(
             format!(
                 "{}\0{}\0{}",
-                bot.id,
-                bot.connection.account.to_ascii_lowercase(),
-                bot.connection.api_base
+                id,
+                connection.account.to_ascii_lowercase(),
+                connection.api_base
             )
             .as_bytes()
         ))
+    )
+}
+fn matches_identity(config: &TelegramConfig, identity: &ChannelIdentity) -> bool {
+    identity.tenant == TENANT && config.account.eq_ignore_ascii_case(&identity.account)
+}
+
+fn decode_record<T: DeserializeOwned + Default>(value: Option<&str>) -> Result<T> {
+    value.map_or_else(
+        || Ok(T::default()),
+        |value| {
+            serde_json::from_str(value).map_err(|_| {
+                PluginError::internal(
+                    "Telegram state could not be decoded; existing records were preserved",
+                )
+            })
+        },
     )
 }
 fn invalid(message: impl Into<String>) -> PluginError {
@@ -396,14 +508,20 @@ fn result(summary: &str, output: Value) -> CommandResult {
     result
 }
 
+enum Collection {
+    Skipped,
+    Updates,
+    Backoff(Option<PluginError>),
+}
+
 impl TelegramPlugin {
     pub(super) fn host(&self) -> Result<&Arc<dyn HostClient>> {
         self.host
             .get()
             .ok_or_else(|| PluginError::internal("Telegram host storage is not initialized"))
     }
-    async fn read_record<T: DeserializeOwned + Default>(&self, key: &str) -> Result<T> {
-        let response = self
+    async fn read_record_value(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
             .host()?
             .storage_get(HostStorageGetRequest {
                 scope: HostStorageScope::Global,
@@ -411,36 +529,65 @@ impl TelegramPlugin {
                 namespace: NAMESPACE.into(),
                 key: key.into(),
             })
-            .await?;
-        response.value.map_or_else(
-            || Ok(T::default()),
-            |value| {
-                serde_json::from_str(&value).map_err(|_| {
-                    PluginError::internal(
-                        "Telegram state could not be decoded; existing records were preserved",
-                    )
-                })
-            },
-        )
+            .await?
+            .value)
+    }
+    async fn read_record<T: DeserializeOwned + Default>(&self, key: &str) -> Result<T> {
+        decode_record(self.read_record_value(key).await?.as_deref())
     }
     async fn write_record<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
+        let value = serde_json::to_string(value).map_err(|e| PluginError::internal_error(&e))?;
+        self.write_record_value(key, value).await
+    }
+    async fn write_record_value(&self, key: &str, value: String) -> Result<()> {
         self.host()?
             .storage_set(HostStorageSetRequest {
                 scope: HostStorageScope::Global,
                 visibility: HostStorageVisibility::Private,
                 namespace: NAMESPACE.into(),
                 key: key.into(),
-                value: serde_json::to_string(value).map_err(|e| PluginError::internal_error(&e))?,
+                value,
             })
             .await
     }
-    pub(super) fn account_lock(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        self.account_locks
+    fn bot_locks(&self, id: &str) -> Arc<BotLocks> {
+        let mut locks = self.account_locks.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(bot) = locks.get(id).and_then(Weak::upgrade) {
+            return bot;
+        }
+        locks.retain(|_, lock| lock.strong_count() != 0);
+        let bot = Arc::new(BotLocks::default());
+        locks.insert(id.into(), Arc::downgrade(&bot));
+        bot
+    }
+    async fn commit_poll(&self, key: &str, stream: &Stream, collected: Collection) -> Result<()> {
+        let value = serde_json::to_string(stream).map_err(|e| PluginError::internal_error(&e))?;
+        if matches!(collected, Collection::Updates) && value.len() > MAX_STREAM_BYTES {
+            return Err(PluginError::internal(STREAM_FULL));
+        }
+        self.write_record_value(key, value).await?;
+        if let Collection::Backoff(Some(error)) = collected {
+            return Err(error);
+        }
+        Ok(())
+    }
+    async fn bot_registry(&self) -> Result<Arc<Registry>> {
+        // Read the durable record so another plugin instance's changes are
+        // visible. Reuse its decoded snapshot while the record is unchanged.
+        let record = if self.host.get().is_some() {
+            self.read_record_value("bots").await?
+        } else {
+            None
+        };
+        let mut snapshot = self
+            .registry_snapshot
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(id.into())
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone()
+            .unwrap_or_else(|e| e.into_inner());
+        if record != snapshot.record {
+            snapshot.registry = Arc::new(decode_record(record.as_deref())?);
+            snapshot.record = record;
+        }
+        Ok(snapshot.registry.clone())
     }
     fn legacy_bot(&self) -> Result<ResolvedBot> {
         Ok(ResolvedBot {
@@ -458,56 +605,106 @@ impl TelegramPlugin {
                 .ok_or_else(|| PluginError::internal("Telegram plugin was not initialized"))?,
         })
     }
-    pub(super) async fn resolve_bot(
+    async fn selected_bot_id(
         &self,
         selection: &BotSelection,
         identity: Option<&ChannelIdentity>,
-    ) -> Result<ResolvedBot> {
-        // Direct unit fixtures intentionally lack a host. They still validate
-        // credentials before attempting transport. Runtime instances always
-        // have a host through init.
-        let registry: Registry = if self.host.get().is_some() {
-            self.read_record("bots").await?
-        } else {
-            Registry::default()
+    ) -> Result<String> {
+        if let Some(id) = &selection.bot_id {
+            return Ok(id.clone());
+        }
+        let Some(identity) = identity else {
+            return Ok("default".into());
         };
-        let mut bots = registry
+        let registry = self.bot_registry().await?;
+        let selected = registry
             .bots
             .values()
-            .map(StoredBot::resolved)
-            .collect::<Vec<_>>();
-        if !registry.bots.contains_key("default") && !registry.retired.contains("default") {
-            bots.push(self.legacy_bot()?);
+            .find(|bot| matches_identity(&bot.config.connection, identity));
+        if let Some(bot) = selected {
+            return Ok(bot.config.id.clone());
         }
-        let selected = if let Some(id) = selection.bot_id.as_ref() {
-            bots.into_iter().find(|bot| &bot.id == id)
-        } else if let Some(identity) = identity {
-            bots.into_iter().find(|bot| {
-                identity.tenant == TENANT
-                    && bot
-                        .connection
-                        .account
-                        .eq_ignore_ascii_case(&identity.account)
-            })
+        Ok("default".into())
+    }
+
+    async fn resolve_bot_by_id(
+        &self,
+        id: &str,
+        identity: Option<&ChannelIdentity>,
+    ) -> Result<ResolvedBot> {
+        let registry = self.bot_registry().await?;
+        let bot = if let Some(stored) = registry.bots.get(id) {
+            stored.resolved()
+        } else if id == "default" && !registry.retired.contains(id) {
+            self.legacy_bot()?
         } else {
-            bots.into_iter().find(|bot| bot.id == "default")
+            return Err(invalid(
+                "Telegram bot was removed or its account does not match this binding",
+            ));
         };
-        let bot = selected.ok_or_else(|| {
-            invalid("Telegram bot was removed or its account does not match this binding")
-        })?;
         bot.connection.validate()?;
-        if let Some(identity) = identity
-            && (identity.tenant != TENANT
-                || !bot
-                    .connection
-                    .account
-                    .eq_ignore_ascii_case(&identity.account))
-        {
+        if identity.is_some_and(|identity| !matches_identity(&bot.connection, identity)) {
             return Err(invalid(
                 "Telegram binding identity does not match the selected bot",
             ));
         }
         Ok(bot)
+    }
+
+    pub(super) async fn prepare_delivery(
+        &self,
+        request: &ChannelDelivery,
+    ) -> std::result::Result<(TelegramConfig, String, SubmissionGuard), ApiFailure> {
+        let selection = BotSelection::deserialize(&request.config).map_err(|_| {
+            ApiFailure::from_plugin(invalid("Telegram binding config may only select bot_id"))
+        })?;
+        let id = self
+            .selected_bot_id(&selection, request.channel.as_ref())
+            .await
+            .map_err(ApiFailure::from_plugin)?;
+        let gates = self.bot_locks(&id);
+        let submission = SubmissionGuard {
+            _lock: gates.submission.clone().lock_owned().await,
+            gates,
+        };
+        submission.check(request)?;
+        let bot = self
+            .resolve_bot_by_id(&id, request.channel.as_ref())
+            .await
+            .map_err(ApiFailure::from_plugin)?;
+        let rejected = || {
+            ApiFailure::from_plugin(invalid(
+                "Current Telegram binding policy does not allow this delivery",
+            ))
+        };
+        if !bot.enabled
+            || (self.host.get().is_some()
+                && !request
+                    .kind
+                    .is_some_and(|kind| bot.chat_access.allows(&request.resource, kind)))
+        {
+            return Err(rejected());
+        }
+        let token = self
+            .credential(&bot.connection)
+            .await
+            .map_err(ApiFailure::from_plugin)?;
+        self.bot_identity_with_token(&bot.connection, &token, false)
+            .await?;
+        if let Some(binding) = self
+            .owned_binding(&bot, &request.binding_id)
+            .await
+            .map_err(ApiFailure::from_plugin)?
+            && !routing::binding_allows_delivery(
+                &binding,
+                request,
+                chrono::Utc::now().timestamp_millis(),
+            )
+        {
+            return Err(rejected());
+        }
+        // Hold the submission gate through delivery without waiting for inbox collection.
+        Ok((bot.connection, token, submission))
     }
     pub(super) async fn credential(&self, config: &TelegramConfig) -> Result<String> {
         if let Some(name) = config.credential_secret.as_ref() {
@@ -517,11 +714,13 @@ impl TelegramPlugin {
         config.token()
     }
     pub(super) async fn bot_catalog(&self) -> Result<CommandResult> {
-        let registry: Registry = self.read_record("bots").await?;
+        let registry = self.bot_registry().await?;
         let mut bots = Vec::new();
         for bot in registry.bots.values() {
             let resolved = bot.resolved();
-            let stream: Stream = self.read_record(&stream_key(&resolved)).await?;
+            let stream: Stream = self
+                .read_record(&stream_key(&resolved.id, &resolved.connection))
+                .await?;
             bots.push(json!({ "id": bot.config.id, "name": bot.config.name, "enabled": bot.config.enabled,
                 "connection": bot.config.connection, "credential_kind": bot.config.credential_kind,
                 "has_token": bot.secret_name.is_some() || bot.config.connection.token().is_ok(),
@@ -537,7 +736,9 @@ impl TelegramPlugin {
             && !registry.retired.contains("default")
             && (!legacy.connection.account.is_empty() || registry.bots.is_empty())
         {
-            let stream: Stream = self.read_record(&stream_key(&legacy)).await?;
+            let stream: Stream = self
+                .read_record(&stream_key(&legacy.id, &legacy.connection))
+                .await?;
             bots.insert(0, json!({ "id":"default", "name":"Default bot", "enabled":true,
                 "connection":legacy.connection, "credential_kind":"environment", "has_token":legacy.connection.token().is_ok(),
                 "managed":false, "updated_at_ms":0, "verification":stream.verification,
@@ -586,10 +787,9 @@ impl TelegramPlugin {
             return Err(invalid("Unknown Telegram credential source"));
         }
 
-        let routing_gate = self.account_lock(&format!("routing:{}", bot.id));
-        let _routing = routing_gate.lock().await;
-        let gate = self.account_lock(&bot.id);
-        let _account = gate.lock().await;
+        let gates = self.bot_locks(&bot.id);
+        let _routing = gates.routing.lock().await;
+        let _account = gates.poll.lock().await;
         let _transaction = self.registry_lock.lock().await;
         let mut registry: Registry = self.read_record("bots").await?;
         if registry.revision != expected_revision {
@@ -616,6 +816,25 @@ impl TelegramPlugin {
             ));
         }
         let old = registry.bots.get(&bot.id);
+        let legacy_bound =
+            bot.id == "default" && old.is_none() && !legacy.connection.account.is_empty();
+        // An existing credential can only be loaded or probed after the
+        // connection's saved destination has been checked.
+        if old.is_some_and(|old| old.config.connection.api_base != bot.connection.api_base) {
+            return Err(invalid(
+                "The saved Telegram API endpoint is fixed. Add a new bot to use a different endpoint.",
+            ));
+        }
+        if legacy_bound
+            && (legacy.connection.api_base.trim().trim_end_matches('/') != bot.connection.api_base
+                || (!bot.connection.account.is_empty()
+                    && !legacy
+                        .connection
+                        .account
+                        .eq_ignore_ascii_case(&bot.connection.account)))
+        {
+            return Err(invalid(DEFAULT_IDENTITY_CHANGED));
+        }
         let old_secret = old.and_then(|old| old.secret_name.clone());
         let supplied = token
             .map(|value| value.trim().to_owned())
@@ -626,7 +845,6 @@ impl TelegramPlugin {
             || old.is_some_and(|old| {
                 old.config.credential_kind != bot.credential_kind
                     || old.config.connection.bot_token_env != bot.connection.bot_token_env
-                    || old.config.connection.api_base != bot.connection.api_base
             });
         if verify {
             let credential = if bot.credential_kind == "vault" {
@@ -701,26 +919,18 @@ impl TelegramPlugin {
                 "This Telegram username already belongs to the default bot",
             ));
         }
-        if old.is_some_and(|old| {
-            old.config.connection.account != bot.connection.account
-                || old.config.connection.api_base != bot.connection.api_base
-        }) {
+        if old.is_some_and(|old| old.config.connection.account != bot.connection.account) {
             return Err(invalid(
                 "This token belongs to a different Telegram bot; add a new bot instead",
             ));
         }
-        if bot.id == "default"
-            && old.is_none()
-            && !legacy.connection.account.is_empty()
-            && (!legacy
+        if legacy_bound
+            && !legacy
                 .connection
                 .account
                 .eq_ignore_ascii_case(&bot.connection.account)
-                || legacy.connection.api_base.trim_end_matches('/') != bot.connection.api_base)
         {
-            return Err(invalid(
-                "The default Telegram bot already has another identity; add a new bot",
-            ));
+            return Err(invalid(DEFAULT_IDENTITY_CHANGED));
         }
         let (ai_bot, source_session_id) = if !bot.enabled
             && let Some(old) = old.filter(|old| old.config.ai_bot_id == Some(ai_bot_id))
@@ -731,18 +941,15 @@ impl TelegramPlugin {
             self.resolve_local_ai_bot(ai_bot_id).await?
         };
         let now = chrono::Utc::now().timestamp_millis();
-        let previous_stream = if let Some(old) = old {
-            self.read_record::<Stream>(&stream_key(&old.resolved()))
-                .await?
-        } else {
-            Stream::default()
-        };
+        let key = stream_key(&bot.id, &bot.connection);
+        let mut stream: Stream = self.read_record(&key).await?;
         let (access_since_ms, chat_since_ms) =
             if old.is_some_and(|old| old.source_session_id != Some(source_session_id)) {
                 (now, BTreeMap::new())
             } else {
-                routing::admission_clock(old, &bot, &previous_stream.rooms, now)
+                routing::admission_clock(old, &bot, &stream.rooms, now)
             };
+        registry.advance_revision()?;
         let secret_name = if bot.credential_kind == "vault" {
             if let Some(value) = supplied.as_ref() {
                 let name = format!("telegram-{}-{}", bot.id, uuid::Uuid::new_v4());
@@ -761,10 +968,6 @@ impl TelegramPlugin {
         } else {
             None
         };
-        registry.revision = registry
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| PluginError::internal("Telegram registry revision overflow"))?;
         registry.bots.insert(
             bot.id.clone(),
             StoredBot {
@@ -777,6 +980,17 @@ impl TelegramPlugin {
                 chat_since_ms,
             },
         );
+        // An admitted request may already be on the wire. Notify the sender
+        // before waiting for the gate so it can stop at the next HTTP request.
+        *gates
+            .pending_access
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(SubmissionPolicy {
+            enabled: bot.enabled,
+            access: bot.chat_access.clone(),
+        });
+        let pending = PendingAccess(&gates);
+        let submission = gates.submission.lock().await;
         if let Err(error) = self.write_record("bots", &registry).await {
             if secret_name != old_secret
                 && let Some(name) = secret_name
@@ -796,12 +1010,15 @@ impl TelegramPlugin {
                 .secret_delete(HostSecretDeleteRequest { name })
                 .await;
         }
+        drop(pending);
+        drop(submission);
+        let scrubbed = stream.enforce_access(Some(&bot.chat_access));
         if verify {
-            let resolved = registry.bots[&bot.id].resolved();
-            let mut stream: Stream = self.read_record(&stream_key(&resolved)).await?;
             stream.verification = None;
             stream.last_error = None;
-            self.write_record(&stream_key(&resolved), &stream).await?;
+        }
+        if verify || scrubbed {
+            self.write_record(&key, &stream).await?;
         }
         Ok(result(
             "Telegram bot saved",
@@ -816,10 +1033,9 @@ impl TelegramPlugin {
         expected_revision: u64,
         id: String,
     ) -> Result<CommandResult> {
-        let routing_gate = self.account_lock(&format!("routing:{id}"));
-        let _routing = routing_gate.lock().await;
-        let gate = self.account_lock(&id);
-        let _account = gate.lock().await;
+        let gates = self.bot_locks(&id);
+        let _routing = gates.routing.lock().await;
+        let _account = gates.poll.lock().await;
         let _transaction = self.registry_lock.lock().await;
         let mut registry: Registry = self.read_record("bots").await?;
         if registry.revision != expected_revision {
@@ -839,7 +1055,8 @@ impl TelegramPlugin {
         let secret = old.secret_name.clone();
         registry.bots.remove(&id);
         registry.retired.insert(id.clone());
-        registry.revision += 1;
+        registry.advance_revision()?;
+        let _submission = gates.submission.lock().await;
         self.write_record("bots", &registry).await?;
         if let Some(name) = secret {
             let _ = self
@@ -857,26 +1074,29 @@ impl TelegramPlugin {
         input: BotSelection,
         synchronize: bool,
     ) -> Result<CommandResult> {
-        let resolved = self.resolve_bot(&input, None).await?;
+        let id = self.selected_bot_id(&input, None).await?;
         if synchronize {
+            let resolved = self.resolve_bot_by_id(&id, None).await?;
             if !resolved.enabled {
                 return Err(invalid("Enable this bot before synchronizing its inbox"));
             }
-            self.synchronize_managed_bot(&resolved.id, true).await?;
+            self.synchronize_managed_bot(&id, true).await?;
         }
-        let gate = self.account_lock(&resolved.id);
-        let _account = gate.lock().await;
-        let resolved = self.resolve_bot(&input, None).await?;
-        let key = stream_key(&resolved);
-        let stream: Stream = self.read_record(&key).await?;
-        let recent = stream.updates.iter().rev().take(100).map(|item| {
-            let message = item.value.get("message").or_else(|| item.value.get("channel_post"));
-            json!({"sequence":item.sequence,"received_at_ms":item.received_at_ms,
-                "chat_id":message.and_then(|m|m.pointer("/chat/id")).and_then(Value::as_i64).map(|id|id.to_string()),
-                "sender_id":message.and_then(|m|m.pointer("/from/id")).and_then(Value::as_i64).map(|id|id.to_string()),
-                "text":message.and_then(message_text).unwrap_or_default().chars().take(2000).collect::<String>(),
-                "update_id":item.update_id})
-        }).collect::<Vec<_>>();
+        let gates = self.bot_locks(&id);
+        let _account = gates.poll.lock().await;
+        let resolved = self.resolve_bot_by_id(&id, None).await?;
+        let key = stream_key(&id, &resolved.connection);
+        let mut stream: Stream = self.read_record(&key).await?;
+        if stream.enforce_access(resolved.access()) {
+            self.write_record(&key, &stream).await?;
+        }
+        let recent = stream
+            .updates
+            .iter()
+            .rev()
+            .take(100)
+            .map(BufferedUpdate::preview)
+            .collect::<Vec<_>>();
         Ok(result(
             "Telegram inbox loaded",
             json!({"bot_id":resolved.id,"rooms":stream.rooms.values().collect::<Vec<_>>(),
@@ -888,10 +1108,11 @@ impl TelegramPlugin {
         ))
     }
     pub(super) async fn verify_bot(&self, input: BotSelection) -> Result<CommandResult> {
-        let resolved = self.resolve_bot(&input, None).await?;
-        let gate = self.account_lock(&resolved.id);
-        let _account = gate.lock().await;
-        let resolved = self.resolve_bot(&input, None).await?;
+        let id = self.selected_bot_id(&input, None).await?;
+        let gates = self.bot_locks(&id);
+        let _account = gates.poll.lock().await;
+        let resolved = self.resolve_bot_by_id(&id, None).await?;
+        let key = stream_key(&id, &resolved.connection);
         // Keep both read-only probes within one transport timeout, rather than
         // spending two full timeout windows inside one host command lease.
         let (identity, webhook) = tokio::join!(
@@ -901,7 +1122,6 @@ impl TelegramPlugin {
         let bot = match identity {
             Ok(bot) => bot,
             Err(error) => {
-                let key = stream_key(&resolved);
                 let mut stream: Stream = self.read_record(&key).await?;
                 stream.verification = None;
                 stream.last_error = Some(error.to_string());
@@ -909,33 +1129,42 @@ impl TelegramPlugin {
                 return Err(error);
             }
         };
+        let mut summary = format!(
+            "Connected to @{} (Telegram bot ID {})",
+            bot.username, bot.id
+        );
         let (webhook_active, pending, warning) = match webhook {
-            Ok(value) => (
-                value
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| !s.is_empty()),
-                value.get("pending_update_count").and_then(Value::as_i64),
-                None,
-            ),
-            Err(failure) => (
-                false,
-                None,
-                Some(failure.into_error("getWebhookInfo").to_string()),
-            ),
+            Ok(value) => match value.get("url").and_then(Value::as_str) {
+                Some(url) => (
+                    Some(!url.is_empty()),
+                    value.get("pending_update_count").and_then(Value::as_u64),
+                    None,
+                ),
+                None => (
+                    None,
+                    None,
+                    Some("Telegram getWebhookInfo returned an invalid webhook status"),
+                ),
+            },
+            Err(_) => (None, None, Some("Telegram getWebhookInfo failed")),
         };
-        let report = json!({"bot_id":bot.id.to_string(),"username":bot.username,"checked_at_ms":chrono::Utc::now().timestamp_millis(),"webhook_active":webhook_active,"pending_updates":pending,"webhook_warning":warning});
-        let key = stream_key(&resolved);
+        let webhook_status = match webhook_active {
+            Some(true) => "active",
+            Some(false) => "inactive",
+            None => {
+                summary = format!(
+                    "Verified @{} (Telegram bot ID {}). Webhook status is unknown because the getWebhookInfo probe failed.",
+                    bot.username, bot.id
+                );
+                "unknown"
+            }
+        };
+        let report = json!({"bot_id":bot.id.to_string(),"username":bot.username,"checked_at_ms":chrono::Utc::now().timestamp_millis(),"webhook_status":webhook_status,"webhook_active":webhook_active,"pending_updates":pending,"webhook_warning":warning});
         let mut stream: Stream = self.read_record(&key).await?;
         stream.verification = Some(report.clone());
         stream.last_error = None;
         self.write_record(&key, &stream).await?;
-        let mut output = CommandResult::succeeded(format!(
-            "Connected to @{} (Telegram bot ID {})",
-            bot.username, bot.id
-        ));
-        output.output = Some(report);
-        Ok(output)
+        Ok(result(&summary, report))
     }
     pub(super) async fn inspect_room(
         &self,
@@ -948,10 +1177,10 @@ impl TelegramPlugin {
         {
             return Err(invalid("Enter a numeric chat ID or public @username"));
         }
-        let resolved = self.resolve_bot(&input, None).await?;
-        let gate = self.account_lock(&resolved.id);
-        let _account = gate.lock().await;
-        let resolved = self.resolve_bot(&input, None).await?;
+        let bot_id = self.selected_bot_id(&input, None).await?;
+        let gates = self.bot_locks(&bot_id);
+        let _account = gates.poll.lock().await;
+        let resolved = self.resolve_bot_by_id(&bot_id, None).await?;
         let bot = self.bot_identity(&resolved.connection, false).await?;
         let chat = self
             .call(&resolved.connection, "getChat", json!({"chat_id":chat_id}))
@@ -973,17 +1202,19 @@ impl TelegramPlugin {
         .await
         .ok()
         .and_then(std::result::Result::ok);
-        let key = stream_key(&resolved);
+        let key = stream_key(&bot_id, &resolved.connection);
         let mut stream: Stream = self.read_record(&key).await?;
+        stream.enforce_access(resolved.access());
         if !stream.rooms.contains_key(&id) && stream.rooms.len() >= MAX_ROOMS {
             return Err(invalid("Telegram discovered-chat limit reached"));
         }
-        stream.observe(
+        let admitted = stream.observe(
             &json!({"my_chat_member":{"chat":chat,"new_chat_member":membership}}),
             chrono::Utc::now().timestamp_millis(),
+            resolved.access(),
         );
-        if let Some(room) = stream.rooms.get_mut(&id) {
-            room.description = chat
+        if admitted && let Some(room) = stream.rooms.get_mut(&id) {
+            room.details.description = chat
                 .get("description")
                 .and_then(Value::as_str)
                 .map(bounded_text);
@@ -999,12 +1230,12 @@ impl TelegramPlugin {
         bot: &ResolvedBot,
         stream: &mut Stream,
         immediate: bool,
-    ) -> Result<()> {
+    ) -> Result<Collection> {
         let now = chrono::Utc::now().timestamp_millis();
         if now < stream.retry_at_ms
             || (!immediate && now.saturating_sub(stream.last_poll_ms) < 1000)
         {
-            return Ok(());
+            return Ok(Collection::Skipped);
         }
         stream.prune(now);
         let available = MAX_UPDATES.saturating_sub(stream.updates.len()).min(100);
@@ -1022,12 +1253,11 @@ impl TelegramPlugin {
                 let rows = value.as_array().ok_or_else(|| {
                     PluginError::internal("Telegram getUpdates returned an invalid batch")
                 })?;
-                stream.append(rows, now, bot.ai_bot_id.map(|_| &bot.chat_access))?;
+                stream.append(rows, now, bot.access())?;
                 stream.last_error = None;
                 stream.retry_at_ms = 0;
                 stream.last_poll_ms = now;
-                // Persist BEFORE the next network request confirms this offset.
-                self.write_record(&stream_key(bot), stream).await?;
+                Ok(Collection::Updates)
             }
             Err(failure) => {
                 let transient = failure.transient();
@@ -1036,39 +1266,35 @@ impl TelegramPlugin {
                 stream.last_error = Some(message.clone());
                 stream.retry_at_ms = now.saturating_add(backoff.saturating_mul(1000));
                 stream.last_poll_ms = now;
-                self.write_record(&stream_key(bot), stream).await?;
-                if !transient {
-                    return Err(PluginError::internal(message));
-                }
+                Ok(Collection::Backoff(
+                    (!transient).then(|| PluginError::internal(message)),
+                ))
             }
         }
-        Ok(())
     }
     pub(super) async fn poll_shared(&self, request: &AdapterPollRequest) -> Result<AdapterBatch> {
-        let input: BotSelection = serde_json::from_value(request.config.clone())
+        let input = BotSelection::deserialize(&request.config)
             .map_err(|_| invalid("Telegram binding config may only select bot_id"))?;
+        let id = self
+            .selected_bot_id(&input, request.channel_identity.as_ref())
+            .await?;
+        let gates = self.bot_locks(&id);
+        let _account = gates.poll.lock().await;
         let resolved = self
-            .resolve_bot(&input, request.channel_identity.as_ref())
+            .resolve_bot_by_id(&id, request.channel_identity.as_ref())
             .await?;
         if !resolved.enabled {
             return Err(invalid("This Telegram bot is disabled"));
         }
-        // Validate the credential first; it also preserves the explicit error
-        // for uninitialized test fixtures rather than hiding it behind storage.
-        self.credential(&resolved.connection).await?;
-        let gate = self.account_lock(&resolved.id);
-        let _account = gate.lock().await;
-        let resolved = self
-            .resolve_bot(&input, request.channel_identity.as_ref())
-            .await?;
-        if !resolved.enabled {
-            return Err(invalid("This Telegram bot is disabled"));
-        }
-        self.require_binding_owner(&resolved, &request.binding_id)
-            .await?;
-        let bot = self.bot_identity(&resolved.connection, false).await?;
-        let key = stream_key(&resolved);
+        let token = self.credential(&resolved.connection).await?;
+        let _binding = self.owned_binding(&resolved, &request.binding_id).await?;
+        let bot = self
+            .bot_identity_with_token(&resolved.connection, &token, false)
+            .await
+            .map_err(|failure| failure.into_error("getMe"))?;
+        let key = stream_key(&id, &resolved.connection);
         let mut stream: Stream = self.read_record(&key).await?;
+        stream.enforce_access(resolved.access());
         if let Some(id) = request.cursor.get("stream_id").and_then(Value::as_str)
             && id != stream.id
         {
@@ -1103,14 +1329,22 @@ impl TelegramPlugin {
         );
         // Drain this binding's retained data before acquiring new upstream data.
         // A busy account cannot starve slower consumers or fill its own queue.
-        if !stream.updates.iter().any(|row| row.sequence > cursor) {
-            self.collect_updates(&resolved, &mut stream, false).await?;
-        }
+        let collected = if stream
+            .updates
+            .last()
+            .is_none_or(|row| row.sequence <= cursor)
+        {
+            self.collect_updates(&resolved, &mut stream, false).await?
+        } else {
+            Collection::Skipped
+        };
+        // Commit the incoming acknowledgement and any new upstream offset
+        // together before another getUpdates can confirm that offset.
+        self.commit_poll(&key, &stream, collected).await?;
         let legacy_offset = request.cursor.get("offset").and_then(Value::as_i64);
-        let mut next = cursor;
+        let mut next = stream.next_sequence - 1;
         let mut events = Vec::new();
         for row in stream.updates.iter().filter(|row| row.sequence > cursor) {
-            next = row.sequence;
             if legacy_offset.is_some_and(|offset| row.update_id < offset) {
                 continue;
             }
@@ -1127,10 +1361,10 @@ impl TelegramPlugin {
                 events.push(event);
             }
             if events.len() >= request.limit.clamp(1, 100) as usize {
+                next = row.sequence;
                 break;
             }
         }
-        self.write_record(&key, &stream).await?;
         Ok(AdapterBatch {
             events,
             cursor: json!({"stream_id":stream.id,"sequence":next}),
@@ -1160,82 +1394,4 @@ pub(super) fn validate_secret_token(token: &str) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn replay_buffer_is_independent_for_two_chat_bindings() {
-        let mut state = Stream::default();
-        state.append(&[json!({"update_id":1,"message":{"message_id":1,"date":1,"chat":{"id":11,"type":"private"},"from":{"id":11},"text":"one"}}), json!({"update_id":2,"message":{"message_id":1,"date":1,"chat":{"id":22,"type":"private"},"from":{"id":22},"text":"two"}})],1000,None).unwrap();
-        assert_eq!(state.offset, Some(3));
-        assert_eq!(
-            state.updates.iter().filter(|row| row.sequence > 0).count(),
-            2
-        );
-        // Reading A does not remove either entry before B commits its cursor.
-        state.consumers.insert(
-            "a".into(),
-            Consumer {
-                acknowledged: 2,
-                seen_at_ms: 1000,
-            },
-        );
-        state.consumers.insert(
-            "b".into(),
-            Consumer {
-                acknowledged: 0,
-                seen_at_ms: 1000,
-            },
-        );
-        state.prune(1001);
-        assert_eq!(state.updates.len(), 2);
-        assert_eq!(state.rooms.len(), 2);
-        let restored: Stream =
-            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
-        assert_eq!(restored.id, state.id);
-        assert_eq!(restored.offset, Some(3));
-    }
-    #[test]
-    fn backlog_expiry_advances_an_explicit_floor() {
-        let mut state = Stream::default();
-        state.append(&[json!({"update_id":5})], 1, None).unwrap();
-        state.prune(RETENTION_MS + 2);
-        assert!(state.updates.is_empty());
-        assert_eq!(state.floor, 1);
-    }
-    #[test]
-    fn directory_uses_the_authoring_chat_for_anonymous_messages() {
-        let mut state = Stream::default();
-        state.observe(
-            &json!({"message":{"message_id":1,"chat":{"id":-8,"type":"supergroup"},
-            "from":{"id":77,"first_name":"Compatibility User"},
-            "sender_chat":{"id":-8,"title":"Anonymous Group"},"text":"message"}}),
-            1,
-        );
-        assert_eq!(
-            state.rooms["-8"].last_sender_id.as_deref(),
-            Some("channel:-8")
-        );
-        assert_eq!(
-            state.rooms["-8"].last_sender_name.as_deref(),
-            Some("Anonymous Group")
-        );
-        state.observe(
-            &json!({"channel_post":{"message_id":1,"chat":{"id":-9,"type":"channel","title":"News"},
-            "from":{"id":77,"first_name":"Compatibility User"},"text":"post"}}),
-            2,
-        );
-        assert_eq!(
-            state.rooms["-9"].last_sender_id.as_deref(),
-            Some("channel:-9")
-        );
-        assert_eq!(state.rooms["-9"].last_sender_name.as_deref(), Some("News"));
-    }
-
-    #[test]
-    fn credentials_and_ids_are_never_confused() {
-        assert!(validate_secret_token("123:abc").is_ok());
-        for token in ["BOT_TOKEN", "123:abc/steal", "123:abc?x", "123:abc\n"] {
-            assert!(validate_secret_token(token).is_err());
-        }
-    }
-}
+mod tests;

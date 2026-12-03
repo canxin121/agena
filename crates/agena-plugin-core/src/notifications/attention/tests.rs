@@ -72,9 +72,9 @@ async fn fixture() -> (
     (kernel, observer, host)
 }
 
-async fn observe_pending(service: &mut Observer, _reader: &KernelReader, watch: &mut KernelWatch) {
+async fn observe_pending(service: &mut Observer, watch: &mut KernelWatch) {
     while let Some(change) = watch.try_recv().unwrap() {
-        service.observe(&change).await.unwrap();
+        service.observe_batch([&*change], None).await.unwrap();
     }
 }
 
@@ -126,13 +126,13 @@ async fn long_executions_and_lost_finish_events_recover_after_restart_with_stabl
     let sid = session(&kernel).await;
     let mut watch = kernel.ports.reader.watch_all(None).unwrap();
     let attempt = attempt(&kernel, sid).await;
-    observe_pending(&mut service, &kernel.ports.reader, &mut watch).await;
+    observe_pending(&mut service, &mut watch).await;
     for _ in 0..130 {
         attempt
             .notice(RequestId::new(), "progress".into())
             .await
             .unwrap();
-        observe_pending(&mut service, &kernel.ports.reader, &mut watch).await;
+        observe_pending(&mut service, &mut watch).await;
     }
     attempt
         .finish(RequestId::new(), ExecutionPhase::Succeeded)
@@ -144,12 +144,88 @@ async fn long_executions_and_lost_finish_events_recover_after_restart_with_stabl
     let mut restored = Observer::load(service.source.clone(), service.host.clone())
         .await
         .unwrap();
-    restored.recover().await.unwrap();
-    restored.observe(&finish).await.unwrap();
+    restored.recover(None, true).await.unwrap();
+    restored.observe_batch([&*finish], None).await.unwrap();
     let state = restored.state;
     assert_eq!(state.recent.len(), 1);
     assert_eq!(
         state.recent[0].attention.as_ref().unwrap().kind,
         AttentionKind::Completed
     );
+}
+
+#[tokio::test]
+async fn a_cursor_reset_recovers_executions_that_started_and_finished_in_the_gap() {
+    let (kernel, mut service, host) = fixture().await;
+    let sid = session(&kernel).await;
+    let watch = service.watch(true).await.unwrap();
+    drop(watch);
+    let original = service.state.cursor.clone().unwrap();
+    assert!(service.state.active.is_empty());
+
+    let mut completed = BTreeSet::new();
+    for phase in [ExecutionPhase::Succeeded, ExecutionPhase::Failed] {
+        let attempt = attempt(&kernel, sid).await;
+        completed.insert(format!(
+            "execution:{}:{}",
+            attempt.execution_id(),
+            attempt.generation().get()
+        ));
+        attempt.finish(RequestId::new(), phase).await.unwrap();
+    }
+
+    // An old epoch cannot replay these events. Neither execution was in the
+    // observer's active set, so recovery must find them from committed history.
+    service.state.cursor.as_mut().unwrap().epoch = agena_domain::KernelEpoch::new();
+    service.watch(false).await.unwrap();
+    assert_ne!(service.state.cursor, Some(original));
+    assert_eq!(
+        service
+            .state
+            .unpublished
+            .keys()
+            .cloned()
+            .collect::<BTreeSet<_>>(),
+        completed,
+    );
+    let restored = Observer::load(service.source.clone(), service.host.clone())
+        .await
+        .unwrap();
+    assert_eq!(restored.state.cursor, service.state.cursor);
+    assert_eq!(restored.state.unpublished, service.state.unpublished);
+    service.flush().await.unwrap();
+    service.recover(None, false).await.unwrap();
+    service.flush().await.unwrap();
+    assert_eq!(host.notifications.lock().unwrap().len(), 2);
+    assert!(service.state.unpublished.is_empty());
+}
+
+#[test]
+fn finalized_history_cannot_evict_live_requests() {
+    let sid = SessionId::try_from(1).unwrap();
+    let mut state = AttentionState::default();
+    for index in 0..HISTORY_LIMIT + 16 {
+        state.record(notification(
+            format!("request:{index}"),
+            AttentionKind::Question,
+            sid,
+            "Test",
+            1,
+        ));
+        state.record(notification(
+            format!("execution:{index}"),
+            AttentionKind::Completed,
+            sid,
+            "Test",
+            1,
+        ));
+    }
+    assert_eq!(state.pending[&sid].len(), HISTORY_LIMIT + 16);
+    assert_eq!(state.recent.len(), HISTORY_LIMIT);
+    let mut pending = state.pending[&sid].keys().cloned().collect::<BTreeSet<_>>();
+    assert!(pending.remove("request:0"));
+    state.resolve_requests(sid, &pending);
+    assert_eq!(state.pending[&sid].len(), HISTORY_LIMIT + 15);
+    assert!(attention(&state.unpublished["request:0"]).resolved);
+    assert!(attention(state.recent.back().unwrap()).resolved);
 }

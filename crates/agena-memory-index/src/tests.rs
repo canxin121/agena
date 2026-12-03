@@ -659,3 +659,49 @@ fn missing_segment_is_rebuilt_from_current_source_records() {
         current
     );
 }
+
+#[test]
+fn authorized_generations_remain_pinned_and_skip_unchanged_commits() {
+    let (_temp, index) = fixture();
+    let first = [crate::RevisionedMemoryDocument {
+        revision: "one".into(),
+        document: document("first", "First", "shared_anchor first"),
+    }];
+    let second = [crate::RevisionedMemoryDocument {
+        revision: "two".into(),
+        document: document("second", "Second", "shared_anchor second"),
+    }];
+    let metas = || {
+        tantivy::Index::open_in_dir(index.data_dir())
+            .unwrap()
+            .load_metas()
+            .unwrap()
+    };
+    assert_eq!(
+        index.search_snapshot("shared_anchor", 1, &first).unwrap()[0]
+            .document
+            .id,
+        "first"
+    );
+    let before = metas();
+    index.search_snapshot("shared_anchor", 1, &first).unwrap();
+    assert_eq!(before.opstamp, metas().opstamp);
+
+    let begin = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for (documents, expected) in [(&first, "first"), (&second, "second")] {
+            let begin = &begin;
+            let index = &index;
+            scope.spawn(move || {
+                for _ in 0..3 {
+                    begin.wait();
+                    let hits = index
+                        .search_snapshot("shared_anchor", 1, documents)
+                        .unwrap();
+                    assert_eq!(hits.len(), 1);
+                    assert_eq!(hits[0].document.id, expected);
+                }
+            });
+        }
+    });
+}

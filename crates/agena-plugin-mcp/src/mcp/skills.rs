@@ -40,11 +40,14 @@ impl McpPlugin {
         input: &McpServerInput,
     ) -> SdkResult<ToolInvokeOutput> {
         let server = self.resolve_skill_server(&input.server).await?;
-        let manager = self.authorize_server(&server).await?;
-        let page = manager
-            .list_skills(&server, input.cursor.clone())
-            .await
-            .map_err(|error| PluginError::internal_error(&error))?;
+        let connection = self.authorize_server(&server).await?;
+        let page = connection
+            .request(
+                connection
+                    .manager
+                    .list_skills(&server, input.cursor.clone()),
+            )
+            .await?;
         let mut skills = Vec::with_capacity(page.skills.len());
         for skill in page.skills {
             let files = match &skill.resources {
@@ -103,11 +106,10 @@ impl McpPlugin {
             ));
         }
         let server = self.resolve_skill_server(&input.server).await?;
-        let manager = self.authorize_server(&server).await?;
-        let skill = manager
-            .get_skill(&server, &input.uri)
-            .await
-            .map_err(|error| PluginError::internal_error(&error))?;
+        let connection = self.authorize_server(&server).await?;
+        let skill = connection
+            .request(connection.manager.get_skill(&server, &input.uri))
+            .await?;
         let files = match &skill.resources {
             McpSkillResources::Files(files) => {
                 Some(files.iter().map(|file| &file.uri).collect::<Vec<_>>())
@@ -181,9 +183,18 @@ impl McpPlugin {
             .await?;
             let allow_version = !dynamic && answer.reply == "Allow this version";
             let allow_once = answer.reply == "Allow once";
-            if answer.cancelled || answer.timed_out || (!allow_once && !allow_version) {
+            if answer.cancelled {
+                return Err(cancelled());
+            }
+            if answer.timed_out {
                 return Err(PluginError::from_kind(
-                    PluginErrorKind::PolicyDenied,
+                    PluginErrorKind::Timeout,
+                    "MCP skill approval timed out",
+                ));
+            }
+            if !allow_once && !allow_version {
+                return Err(PluginError::from_kind(
+                    PluginErrorKind::UserDeclined,
                     "MCP skill read declined",
                 ));
             }
@@ -207,10 +218,13 @@ impl McpPlugin {
                 consented = true;
             }
         }
-        let result = manager
-            .read_skill_file(&server, &skill, uri, Some(self))
-            .await
-            .map_err(|error| PluginError::internal_error(&error))?;
+        let result = connection
+            .request(
+                connection
+                    .manager
+                    .read_skill_file(&server, &skill, uri, Some(self)),
+            )
+            .await?;
         if result
             .contents
             .iter()
@@ -220,7 +234,8 @@ impl McpPlugin {
                 "Open this MCP App in its transcript card.",
             ));
         }
-        let body = read_resource_output(&input.server, uri, result)?;
+        let body =
+            read_resource_output(&input.server, uri, result, &resource_artifacts(context)).await?;
         let manifest = json!({
             "server": input.server,
             "skill_uri": input.uri,
@@ -246,8 +261,13 @@ impl McpPlugin {
             input.server, body.output_text,
         );
         let mut payload = manifest;
-        if let Some(content) = body.payload {
-            payload["contents"] = content["contents"].clone();
+        if let Some(Value::Object(mut content)) = body.payload {
+            if let Some(contents) = content.remove("contents") {
+                payload["contents"] = contents;
+            }
+            if let Some(truncated) = content.remove("truncated") {
+                payload["truncated"] = truncated;
+            }
         }
         Ok(ToolInvokeOutput::from_parts(
             format!("MCP {}/skill", input.server),

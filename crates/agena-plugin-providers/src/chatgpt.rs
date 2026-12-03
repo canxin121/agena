@@ -21,6 +21,7 @@ use super::official_service::{
     merge_object_options, post_json, provider_output, read_image_input_bounded,
     read_json_response_bounded, resolve_local_path, stable_cache_key,
 };
+use super::provider_api::{Family, ResourceInput, invoke_connected};
 use agena_plugin_host::sdk::ToolInvokeContext;
 
 pub const CHATGPT_PLUGIN_ID: &str = "agena.chatgpt";
@@ -162,15 +163,55 @@ struct ChatGptImageEditInput {
     options: BTreeMap<String, serde_json::Value>,
 }
 
+fn image_edit_form(
+    model: &str,
+    prompt: String,
+    mut options: BTreeMap<String, serde_json::Value>,
+) -> SdkResult<reqwest::multipart::Form> {
+    super::official_service::hosted::validate_options(&options, "options")?;
+    let format = match options.remove("output_format") {
+        None => "png".to_owned(),
+        Some(serde_json::Value::String(format))
+            if matches!(format.as_str(), "png" | "jpeg" | "webp") =>
+        {
+            format
+        }
+        Some(_) => {
+            return Err(PluginError::invalid_params(
+                "options.output_format must be png, jpeg, or webp",
+            ));
+        }
+    };
+    let mut form = reqwest::multipart::Form::new()
+        .text("model", model.to_owned())
+        .text("prompt", prompt)
+        .text("output_format", format);
+    for (key, value) in options {
+        if matches!(key.as_str(), "model" | "prompt" | "image") {
+            return Err(PluginError::invalid_params(format!(
+                "options.{key} is protected"
+            )));
+        }
+        form = form.text(
+            key,
+            match value {
+                serde_json::Value::String(value) => value,
+                value => value.to_string(),
+            },
+        );
+    }
+    Ok(form)
+}
+
 impl ChatGptToolsPlugin {
     async fn media_service(&self) -> SdkResult<Service<'_>> {
-        Service::new(
+        Service::connected(
             "chatgpt",
             self.workspace_root()?,
             self.host()?,
-            self.host()?.builtin_provider_connection().await?,
             "2023-06-01",
         )
+        .await
     }
 
     pub fn new() -> Self {
@@ -466,16 +507,8 @@ impl ChatGptToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 OpenAI 模型，否则显式传入 model。资源管理操作无需模型。支持 list、get、wait、delete、download。OpenAI/Claude 还支持 upload：path 指定本地文件，parameters.purpose 按厂商要求填写。Gemini 使用 file_upload 上传。download 将实际字节保存为附件或新的 output_path；Claude 仅支持下载厂商生成的文件。id 属于当前 provider，列表与管理接口不需要模型。"
         ))
     )]
-    async fn api_files(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Files,
-            input,
-        )
-        .await
+    async fn api_files(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Files, input).await
     }
 
     #[tool(
@@ -489,16 +522,8 @@ impl ChatGptToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 OpenAI 模型，否则显式传入 model。资源管理操作无需模型。默认 create；prompt 或 parameters 中填写厂商原生 input/messages，可组合托管工具、远程 MCP、工具搜索、编程式调用、云端 Skills 或客户端工具声明。返回的工具调用是数据，不会自动执行本机操作。需要本地执行时，使用正常 Agena 工具及其权限，再显式提交厂商格式的调用结果。顶层 stream=true 可接收限时 SSE，wait_seconds 为 1..50，保留完整事件与 SSE 游标。"
         ))
     )]
-    async fn api_inference(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Inference,
-            input,
-        )
-        .await
+    async fn api_inference(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Inference, input).await
     }
 
     #[tool(
@@ -512,16 +537,8 @@ impl ChatGptToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 OpenAI 模型，否则显式传入 model。资源管理操作无需模型。支持 create、list、get、wait、cancel；Claude/Gemini 支持 delete，Claude 支持 results 并保存 JSONL。parameters 使用官方批处理格式。Claude requests[].params 未指定 model 时沿用顶层 model 或当前模型；OpenAI 输入 JSONL 中的各行模型由文件内容决定。OpenAI output_file_id 和 Gemini 输出文件可用 files.download 下载。wait 有时限且不会重建任务。"
         ))
     )]
-    async fn api_batches(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Batches,
-            input,
-        )
-        .await
+    async fn api_batches(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Batches, input).await
     }
 
     #[tool(
@@ -535,16 +552,8 @@ impl ChatGptToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 OpenAI 模型，否则显式传入 model。资源管理操作无需模型。默认 create；parameters 使用厂商的 input/messages/contents 格式。只计算输入 token，不生成文本。"
         ))
     )]
-    async fn api_count_tokens(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Tokens,
-            input,
-        )
-        .await
+    async fn api_count_tokens(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Tokens, input).await
     }
 
     #[tool(
@@ -558,16 +567,8 @@ impl ChatGptToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 OpenAI 模型，否则显式传入 model。资源管理操作无需模型。resource=agents 支持 create/list/get/update/delete；sessions（默认）支持 create/list/get/wait/update/delete/events/create_event/items；environments 支持 create/list/get/add_file/list_files。新增 sessions/artifacts 支持 list/get/download/delete，sessions/turns、sessions/subagents、sessions/subagents/turns 支持 list/get/items，sessions/traces 支持 list。嵌套资源 id 为会话，item_id 为产物、turn 或子智能体；子智能体 turn 另用 sub_item_id。download 保存真实文件。事件流由 wait_seconds 限时，可传 last_event_id 续接。资源查询无需模型。"
         ))
     )]
-    async fn api_agents(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Agents,
-            input,
-        )
-        .await
+    async fn api_agents(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Agents, input).await
     }
 
     #[tool(
@@ -581,16 +582,8 @@ impl ChatGptToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 OpenAI 模型，否则显式传入 model。资源管理操作无需模型。OpenAI 支持 create/list/get/wait/update/delete/search，以及 add_file/list_files/get_file/update_file/delete_file/download_file/create_batch/get_batch/cancel_batch/list_batch_files。id 为向量库，item_id 为文件或文件批次；先上传 purpose=assistants，再 add_file，等待索引完成后搜索。Gemini 支持 create/list/get/delete/import_file/list_files/get_file/delete_file；id 为 File Search Store，item_id 为文档。import_file 使用 parameters.fileName，返回的操作交给 operations.get/wait。上传文件本身不会自动建立知识库索引。"
         ))
     )]
-    async fn api_knowledge(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Knowledge,
-            input,
-        )
-        .await
+    async fn api_knowledge(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Knowledge, input).await
     }
 
     #[tool(
@@ -604,16 +597,8 @@ impl ChatGptToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 OpenAI 模型，否则显式传入 model。资源管理操作无需模型。支持 create/list/get/delete/upload/add_file/list_files/get_file/delete_file/download_file。id 为容器，item_id 为文件。upload 使用 path；也可 add_file 引用 parameters.file_id。下载保存实际字节，容器中的文件不会自动出现在本地工作区。"
         ))
     )]
-    async fn api_containers(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Containers,
-            input,
-        )
-        .await
+    async fn api_containers(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Containers, input).await
     }
 
     #[tool(
@@ -627,16 +612,8 @@ impl ChatGptToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 OpenAI 模型，否则显式传入 model。资源管理操作无需模型。支持 create/get/wait/cancel/delete/items/compact。compact 调用 Responses 压缩接口，parameters.input 为待压缩消息，可传 instructions。create 可传 background/tools，顶层 stream=true 开启有时限的 SSE。后续查询使用 id；wait_seconds 为 1..50。SSE 保留事件类型、事件 ID 和重连等待值；查询不会重建任务。"
         ))
     )]
-    async fn api_responses(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Tasks,
-            input,
-        )
-        .await
+    async fn api_responses(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Tasks, input).await
     }
 
     #[tool(
@@ -657,16 +634,8 @@ impl ChatGptToolsPlugin {
             )
         )
     )]
-    async fn api_image_generate(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Images,
-            input,
-        )
-        .await
+    async fn api_image_generate(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Images, input).await
     }
 
     #[tool(
@@ -680,16 +649,8 @@ impl ChatGptToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 OpenAI 模型，否则显式传入 model。资源管理操作无需模型。默认 create；path 指定获准读取的音频，resource=translations 选择翻译，否则转写。parameters 支持 language、prompt、response_format、时间戳和说话人字段，具体依模型而定。文本、JSON 和字幕均保留为结果文件。"
         ))
     )]
-    async fn api_transcription(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Transcription,
-            input,
-        )
-        .await
+    async fn api_transcription(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Transcription, input).await
     }
 
     #[tool(
@@ -703,16 +664,8 @@ impl ChatGptToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 OpenAI 模型，否则显式传入 model。资源管理操作无需模型。默认 create，prompt 为待朗读文本。OpenAI 使用 parameters.voice 等官方语音字段。Gemini 使用 parameters.generation_config.speech_config，复杂输入和 speech_metadata 放入 parameters.input；自动设置 response_format.type=audio。必须使用支持语音合成的模型。output_path 可指定新的输出文件。"
         ))
     )]
-    async fn api_speech(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Speech,
-            input,
-        )
-        .await
+    async fn api_speech(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Speech, input).await
     }
 
     #[tool(
@@ -726,16 +679,8 @@ impl ChatGptToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 OpenAI 模型，否则显式传入 model。资源管理操作无需模型。默认 create，需要嵌入模型。OpenAI 使用 parameters.input，可选 dimensions/encoding_format；Gemini 使用 parameters.content，按模型支持传 taskType/title/outputDimensionality。大向量保存在完整响应文件中。"
         ))
     )]
-    async fn api_embeddings(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Embeddings,
-            input,
-        )
-        .await
+    async fn api_embeddings(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Embeddings, input).await
     }
 
     #[tool(
@@ -749,16 +694,8 @@ impl ChatGptToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 OpenAI 模型，否则显式传入 model。资源管理操作无需模型。默认 create；parameters.input 为待审核的文本或图像。需使用兼容的内容审核模型；结果保留分类、分数和标记。"
         ))
     )]
-    async fn api_moderation(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Moderation,
-            input,
-        )
-        .await
+    async fn api_moderation(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Moderation, input).await
     }
 
     #[tool(
@@ -772,16 +709,8 @@ impl ChatGptToolsPlugin {
             help = "复用当前 provider 连接，无需单独配置。需要模型的操作默认使用当前会话模型，须为支持该操作的 OpenAI 模型，否则显式传入 model。资源管理操作无需模型。resource=conversations 管理对话及 items；fine_tuning/jobs 管理微调任务，支持 create/list/get/wait/cancel/events/pause/unpause；fine_tuning/jobs/checkpoints 用 list 查看检查点；fine_tuning/checkpoints/permissions 支持 create/list/delete；fine_tuning/alpha/graders 支持 run/validate。evals 支持 create/list/get/update/delete/create_run/list_runs/get_run/cancel_run/delete_run；evals/runs/output_items 支持 list/get，id 为 eval、item_id 为 run，get 另需 sub_item_id。uploads 支持 create/add_part/complete/cancel。audio/voice_consents 支持 create/list/get/update/delete，创建时 path 为授权录音，parameters 包含 name/language；audio/voices 支持 create/delete，录音方式使用 path 和 name/consent，文字方式使用 parameters.type=prompt/name/prompt，无需文件。录音上限 10 MiB。资源管理不要求聊天模型。"
         ))
     )]
-    async fn api_platform(
-        &self,
-        input: super::provider_api::ResourceInput,
-    ) -> SdkResult<ToolInvokeOutput> {
-        super::provider_api::invoke(
-            self.media_service().await?,
-            super::provider_api::Family::Platform,
-            input,
-        )
-        .await
+    async fn api_platform(&self, input: ResourceInput) -> SdkResult<ToolInvokeOutput> {
+        invoke_connected(self.media_service(), Family::Platform, input).await
     }
 
     #[tool(
@@ -1454,7 +1383,6 @@ impl ChatGptToolsPlugin {
         )
     )]
     async fn image_edit(&self, input: ChatGptImageEditInput) -> SdkResult<ToolInvokeOutput> {
-        super::official_service::hosted::validate_options(&input.options, "options")?;
         let connection = self.host()?.builtin_provider_connection().await?;
         let model = configured_model(
             input.model,
@@ -1462,25 +1390,13 @@ impl ChatGptToolsPlugin {
             "chatgpt.image_edit",
         )?;
         let url = endpoint(&connection.base_url, "images/edits")?;
-        super::official_service::validate_provider_endpoint(self.host()?, url.as_str()).await?;
-        let mut form = reqwest::multipart::Form::new()
-            .text("model", model.clone())
-            .text("prompt", input.prompt)
-            .text("output_format", "png");
-        for (key, value) in input.options {
-            if matches!(key.as_str(), "model" | "prompt" | "image") {
-                return Err(PluginError::invalid_params(format!(
-                    "options.{key} is protected"
-                )));
-            }
-            form = form.text(
-                key,
-                match value {
-                    serde_json::Value::String(value) => value,
-                    value => value.to_string(),
-                },
-            );
-        }
+        let mut form = image_edit_form(&model, input.prompt, input.options)?;
+        let client = super::official_service::authorized_provider_http_client(
+            self.host()?,
+            url.as_str(),
+            &connection,
+        )
+        .await?;
         let mut image_input_bytes = 0_u64;
         for source in input.images {
             let path = resolve_local_path(self.workspace_root()?, source.as_str())?;
@@ -1492,29 +1408,25 @@ impl ChatGptToolsPlugin {
                 .and_then(|value| value.to_str())
                 .unwrap_or("image.png")
                 .to_owned();
-            let mime = match path
-                .extension()
-                .and_then(|value| value.to_str())
-                .map(str::to_ascii_lowercase)
-                .as_deref()
-            {
-                Some("jpg" | "jpeg") => "image/jpeg",
-                Some("webp") => "image/webp",
-                Some("gif") => "image/gif",
-                _ => "image/png",
-            };
+            let mime = super::official_service::image_mime(&bytes).unwrap_or_else(|| {
+                match path
+                    .extension()
+                    .and_then(|value| value.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .as_deref()
+                {
+                    Some("jpg" | "jpeg") => "image/jpeg",
+                    Some("webp") => "image/webp",
+                    Some("gif") => "image/gif",
+                    _ => "image/png",
+                }
+            });
             let part = reqwest::multipart::Part::bytes(bytes)
                 .file_name(filename)
                 .mime_str(mime)
                 .map_err(|error| PluginError::internal(format!("invalid image MIME: {error}")))?;
             form = form.part("image[]", part);
         }
-        let client = super::official_service::authorized_provider_http_client(
-            self.host()?,
-            url.as_str(),
-            &connection,
-        )
-        .await?;
         let request = client
             .post(url)
             .headers(super::official_service::provider_headers(&connection)?)
@@ -1570,5 +1482,53 @@ impl ChatGptToolsPlugin {
 impl Default for ChatGptToolsPlugin {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod image_edit_tests {
+    use super::*;
+    use futures_util::TryStreamExt;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn image_edit_sends_exactly_one_validated_output_format() {
+        for (options, expected) in [
+            (BTreeMap::new(), "png"),
+            (
+                BTreeMap::from([("output_format".to_owned(), json!("webp"))]),
+                "webp",
+            ),
+            (
+                BTreeMap::from([("output_format".to_owned(), json!("jpeg"))]),
+                "jpeg",
+            ),
+        ] {
+            let form = image_edit_form("fixture-model", "edit".into(), options).unwrap();
+            let bytes = form
+                .into_stream()
+                .try_fold(Vec::new(), |mut bytes, chunk| async move {
+                    bytes.extend_from_slice(&chunk);
+                    Ok(bytes)
+                })
+                .await
+                .unwrap();
+            let body = String::from_utf8(bytes).unwrap();
+            assert_eq!(body.matches("name=\"output_format\"").count(), 1);
+            assert!(
+                body.contains(&format!("name=\"output_format\"\r\n\r\n{expected}\r\n")),
+                "{body}"
+            );
+        }
+        for value in [json!("gif"), json!(["png", "jpeg"]), json!(null)] {
+            assert!(
+                image_edit_form(
+                    "fixture-model",
+                    "edit".into(),
+                    BTreeMap::from([("output_format".into(), value)]),
+                )
+                .is_err()
+            );
+        }
     }
 }

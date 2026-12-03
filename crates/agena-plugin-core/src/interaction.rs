@@ -1,14 +1,16 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use crate::workflow::{WorkflowPlugin, WorkflowPluginConfig};
+use crate::workflow::invoke_ask_user;
 use agena_plugin_host::sdk::host_api::HostClient;
-use agena_plugin_host::sdk::{InitContext, InitOutcome, Result as SdkResult, ToolInvokeOutput};
+use agena_plugin_host::sdk::{
+    InitContext, InitOutcome, PluginError, Result as SdkResult, ToolInvokeOutput,
+};
 use agena_runtime_contracts::part::{AskUserToolInput, InteractionNotifyToolInput};
 
 pub const INTERACTION_PLUGIN_ID: &str = "agena.interaction";
 
 pub struct InteractionPlugin {
-    inner: WorkflowPlugin,
+    host: OnceLock<Arc<dyn HostClient>>,
 }
 
 #[agena_plugin_host::sdk::agena_plugin(
@@ -37,7 +39,7 @@ pub struct InteractionPlugin {
 impl InteractionPlugin {
     pub fn new() -> Self {
         Self {
-            inner: WorkflowPlugin::new(),
+            host: OnceLock::new(),
         }
     }
 
@@ -98,9 +100,10 @@ impl InteractionPlugin {
             )
         )
     )]
-    async fn init(&self, ctx: InitContext, host: Arc<dyn HostClient>) -> SdkResult<InitOutcome> {
-        self.inner
-            .initialize(ctx, WorkflowPluginConfig::default(), host)?;
+    async fn init(&self, _ctx: InitContext, host: Arc<dyn HostClient>) -> SdkResult<InitOutcome> {
+        self.host
+            .set(host)
+            .map_err(|_| PluginError::internal("interaction plugin host already initialized"))?;
         Ok(InitOutcome::ack(agena_plugin_host::sdk::Plugin::manifest(
             self,
         )))
@@ -164,7 +167,11 @@ impl InteractionPlugin {
         )
     )]
     async fn ask(&self, input: &AskUserToolInput) -> SdkResult<ToolInvokeOutput> {
-        self.inner.invoke_ask_user(input).await
+        let host = self
+            .host
+            .get()
+            .ok_or_else(|| PluginError::internal("interaction plugin invoked before init"))?;
+        invoke_ask_user(host.as_ref(), input).await
     }
 
     #[tool(

@@ -344,6 +344,26 @@ impl DesktopPlugin {
                 window: &current[&id],
             })
             .collect::<Vec<_>>();
+        let body = if listed.is_empty() {
+            "No permitted desktop windows are visible.".into()
+        } else {
+            listed
+                .iter()
+                .map(|row| {
+                    let window = row.window;
+                    let title = if window.title.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {}", window.title)
+                    };
+                    format!(
+                        "{} · {}×{}{title} · {}",
+                        window.application, window.width, window.height, row.window_id
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
         let payload = serde_json::json!({ "windows": listed });
         let summary = format!("{} permitted desktop windows", listed.len());
         handles.insert(
@@ -356,7 +376,7 @@ impl DesktopPlugin {
         Ok(ToolInvokeOutput::from_parts(
             "Desktop windows",
             summary,
-            payload.to_string(),
+            body,
             Some(payload),
             Default::default(),
             Vec::new(),

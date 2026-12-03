@@ -1,15 +1,14 @@
 //! Shared implementation for the agent/tools/interaction/planning/repo/session plugins.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock};
 
 use agena_plugin_host::PluginError;
 use agena_plugin_host::sdk::host_api::{
     AskUserOption as HostAskUserOption, AskUserQuestion as HostAskUserQuestion, AskUserRequest,
     HostClient, HostDisplayContributeRequest, HostDisplayRemoveRequest, HostGetSessionRequest,
-    HostRenameSessionRequest, HostSession, HostStorageDeleteRequest, HostStorageGetRequest,
-    HostStorageScope, HostStorageSetRequest, HostStorageVisibility,
+    HostRenameSessionRequest, HostSession, HostStorageGetRequest, HostStorageScope,
+    HostStorageVisibility,
 };
 use agena_plugin_host::sdk::{
     CommandBeforeInput, CommandBeforeResponse, ContributionKind, PluginDisplayContent,
@@ -23,6 +22,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 mod plan_storage;
+mod review;
 mod workflow_plan;
 mod workflow_runtime;
 
@@ -58,19 +58,11 @@ pub(crate) use planning_tools::{
     WorkflowPlanStep, WorkflowPlanStepInput, WorkflowPlanStepStatus,
 };
 pub(crate) use runtime_tools::{SessionRenameToolInput, SessionToolResponse};
+pub(crate) use workflow_runtime::invoke_ask_user;
 
 const PLAN_NAMESPACE: &str = "workflow_plan";
 const PLAN_KEY_ACTIVE: &str = "active";
 const PLAN_DISPLAY_CONTRIBUTION_ID: &str = "plan";
-const PLAN_REVIEW_DECISION_APPROVE: &str = "Approve";
-const PLAN_REVIEW_DECISION_APPROVE_ACTIVE_AUTORUN_ON: &str = "Approve with autorun on";
-const PLAN_REVIEW_DECISION_APPROVE_ACTIVE_AUTORUN_OFF: &str = "Approve with autorun off";
-const PLAN_REVIEW_DECISION_APPROVE_REQUESTED: &str = "Approve requested status";
-const PLAN_REVIEW_DECISION_APPROVE_REQUESTED_PAUSE: &str =
-    "Approve requested status with auto-continue off";
-const PLAN_REVIEW_DECISION_KEEP_PLANNING: &str = "Keep in planning";
-const PLAN_REVIEW_DECISION_REJECT: &str = "Reject";
-const PLAN_REVIEW_DECISION_CANCELLED: &str = "Cancel plan";
 
 #[derive(Debug)]
 enum PlanEditTarget {
@@ -93,29 +85,26 @@ pub(crate) enum PlanReviewKind {
 }
 
 pub(crate) struct WorkflowPlugin {
-    host: RwLock<Option<Arc<dyn HostClient>>>,
+    host: OnceLock<Arc<dyn HostClient>>,
     config: OnceLock<WorkflowPluginConfig>,
-    workspace_root: OnceLock<PathBuf>,
 }
 
 impl WorkflowPlugin {
     pub(crate) fn initialize(
         &self,
-        ctx: agena_plugin_host::sdk::InitContext,
         config: WorkflowPluginConfig,
         host: Arc<dyn HostClient>,
     ) -> SdkResult<()> {
         self.config
             .set(config)
             .map_err(|_| PluginError::internal("workflow plugin config already initialized"))?;
-        self.workspace_root.set(ctx.workspace_root).map_err(|_| {
-            PluginError::internal("workflow plugin workspace root already initialized")
-        })?;
-        *self
-            .host
-            .write()
-            .map_err(|_| PluginError::internal("workflow plugin host lock poisoned"))? = Some(host);
-        Ok(())
+        self.initialize_host(host)
+    }
+
+    pub(crate) fn initialize_host(&self, host: Arc<dyn HostClient>) -> SdkResult<()> {
+        self.host
+            .set(host)
+            .map_err(|_| PluginError::internal("workflow plugin host already initialized"))
     }
 
     pub(crate) async fn tool_execute_before_hook(
@@ -187,7 +176,7 @@ impl WorkflowPlugin {
         // The session's model-turn budget bounds plan autorun independently
         // of the general stop-hook reentry guard.
         let Some(plan) = self.load_active_plan().await? else {
-            if let Err(error) = self.sync_plan_display(None).await {
+            if let Err(error) = self.sync_plan_display(input.session_id, None).await {
                 tracing::warn!(
                     target: "agena::workflow",
                     diagnostic = %error.diagnostic_message(),
@@ -199,7 +188,7 @@ impl WorkflowPlugin {
         // The display sync is cosmetic. A failure here must not abort the
         // stop hook, which would hide the plan autorun continuation (and, at
         // the dispatch level, every other plugin's hook run) from the run.
-        if let Err(error) = self.sync_plan_display(Some(&plan)).await {
+        if let Err(error) = self.sync_plan_display(input.session_id, Some(&plan)).await {
             tracing::warn!(
                 target: "agena::workflow",
                 plan = %plan.title,
@@ -231,13 +220,21 @@ impl WorkflowPlugin {
         &self,
         _input: agena_plugin_host::AgentCancelInput,
     ) -> SdkResult<()> {
-        let Some(mut plan) = self.load_active_plan().await? else {
-            return Ok(());
-        };
-        if plan.autorun {
+        for _ in 0..4 {
+            let Some(previous) = self.load_plan_record().await? else {
+                return Ok(());
+            };
+            if !previous.plan.autorun {
+                return Ok(());
+            }
+            let mut plan = previous.plan.clone();
             plan.autorun = false;
-            self.update_active_plan(&mut plan).await?;
+            if self.try_save_plan(&mut plan, Some(&previous)).await? {
+                return Ok(());
+            }
         }
-        Ok(())
+        Err(PluginError::invalid_params(
+            "the plan kept changing while cancellation was pausing autorun",
+        ))
     }
 }

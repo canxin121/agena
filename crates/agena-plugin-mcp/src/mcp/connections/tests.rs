@@ -199,6 +199,7 @@ async fn http_permission_events_hide_query_and_restore_the_original_call() {
         },
         cancellation: None,
         denial: Default::default(),
+        catalog_grant: Default::default(),
     };
     let target = "https://api.example:8443/mcp/private?api_key=secret#secret";
     assert!(authority.authorize(target).await.is_err());
@@ -216,4 +217,48 @@ async fn http_permission_events_hide_query_and_restore_the_original_call() {
         ]
     );
     assert!(super::network_permission_target("https://user:secret@api.example/mcp").is_err());
+}
+
+#[test]
+fn scoped_network_failures_keep_the_host_decision_and_transport_kind() {
+    use agena_mcp_client::McpError;
+    use agena_plugin_sdk::PluginErrorKind;
+
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let authority = super::ConnectionNetworkAuthority {
+        host: Arc::new(NetworkEvents::default()),
+        context: Default::default(),
+        cancellation: Some(cancel.clone()),
+        denial: Default::default(),
+        catalog_grant: Default::default(),
+    };
+    let declined = PluginError::from_kind(PluginErrorKind::UserDeclined, "Network access declined");
+    *authority.denial.lock().unwrap() = Some(declined.clone());
+    let wrapped = McpError::Transport("the transport lost the original host error".into());
+    assert_eq!(authority.finish::<()>(Err(wrapped)).unwrap_err(), declined);
+
+    for (error, expected) in [
+        (McpError::PermissionDenied, PluginErrorKind::PolicyDenied),
+        (
+            McpError::Timeout("request expired".into()),
+            PluginErrorKind::Timeout,
+        ),
+        (
+            McpError::Transport("request cancelled".into()),
+            PluginErrorKind::Cancelled,
+        ),
+    ] {
+        assert_eq!(
+            authority.finish::<()>(Err(error)).unwrap_err().kind,
+            expected
+        );
+    }
+    cancel.cancel();
+    assert_eq!(
+        authority
+            .finish::<()>(Err(McpError::TransportClosed))
+            .unwrap_err()
+            .kind,
+        PluginErrorKind::Cancelled,
+    );
 }

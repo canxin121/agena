@@ -1,8 +1,9 @@
 //! The operator and the agent take turns owning a conversation's browser.
 
 mod viewport;
+pub(super) use viewport::RecentFrame;
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use agena_plugin_host::sdk::{host_api::AskUserRequest, permission_wait};
 use agena_plugin_sdk::browser::{
@@ -28,14 +29,15 @@ pub(super) struct ControlState {
     pub(super) controller: tokio::sync::OnceCell<Arc<dyn BrowserController>>,
     human: Option<HumanControl>,
     help: Option<HelpRequest>,
+    operator_network: Option<Arc<dyn BrowserNetworkAuthority>>,
 }
 
 struct HumanControl {
     id: Uuid,
     expires: Instant,
     context: Arc<BrowserContext>,
-    _authorizations: Vec<BrowserAuthorization>,
-    exclusive: OwnedRwLockWriteGuard<bool>,
+    authorizations: Vec<BrowserAuthorization>,
+    exclusive: OwnedRwLockWriteGuard<()>,
     _chrome: ChromeLease,
     _deadline: DropGuard,
 }
@@ -49,6 +51,9 @@ struct HelpRequest {
 
 impl ControlState {
     fn shows_page(&self, session_id: i64, page: &BrowserPage) -> bool {
+        if page.context.is_retiring() {
+            return false;
+        }
         if let Some(human) = &self.human {
             return Arc::ptr_eq(&human.context, &page.context);
         }
@@ -79,7 +84,9 @@ impl ControlState {
         self.human
             .as_ref()
             .filter(|control| {
-                Some(control.id) == id && (!check_expiry || Instant::now() < control.expires)
+                Some(control.id) == id
+                    && !control.context.is_retiring()
+                    && (!check_expiry || Instant::now() < control.expires)
             })
             .ok_or_else(control_denied)
     }
@@ -198,9 +205,15 @@ impl BrowserSessions {
                 thumbnail,
             } => {
                 let control = control.read().await;
-                if control.human.is_some() || control_id.is_some() {
-                    control.check_id(control_id.as_deref().unwrap_or_default(), true)?;
-                }
+                let expires = if control.human.is_some() || control_id.is_some() {
+                    Some(
+                        control
+                            .check_id(control_id.as_deref().unwrap_or_default(), true)?
+                            .expires,
+                    )
+                } else {
+                    None
+                };
                 let _lease = self.lease()?;
                 let page = self.operator_page(session_id, &page_id, &control).await?;
                 let _context = control
@@ -208,26 +221,55 @@ impl BrowserSessions {
                     .is_none()
                     .then(|| page.context.access())
                     .transpose()?;
-                page.verify_preview_lease().await?;
-                viewport::frame(&page, thumbnail).await
+                before_expiry(expires, async {
+                    let before =
+                        operator_document(&page, control.operator_network.as_ref(), fake_ip_ranges)
+                            .await?;
+                    let result = viewport::frame(&page, thumbnail, &self.recent_frame).await?;
+                    if let Some(before) = before {
+                        let after = operator_document(
+                            &page,
+                            control.operator_network.as_ref(),
+                            fake_ip_ranges,
+                        )
+                        .await?;
+                        if after.as_ref() != Some(&before) {
+                            return Err(document_changed());
+                        }
+                    }
+                    Ok(result)
+                })
+                .await
             }
             BrowserControlCommand::TakeControl { page_id } => {
                 let network = network.ok_or_else(control_denied)?;
-                let (id, ended) = self
-                    .take_control(session_id, &page_id, &control, network, fake_ip_ranges)
+                let (id, expires, ended, retired) = self
+                    .take_control(
+                        session_id,
+                        &page_id,
+                        &control,
+                        network,
+                        fake_ip_ranges,
+                        host.as_ref(),
+                    )
                     .await?;
                 let state = Arc::downgrade(self);
                 tokio::spawn(async move {
                     tokio::select! {
                         _ = ended.cancelled() => return,
-                        _ = tokio::time::sleep(CONTROL_TIME) => {},
+                        _ = retired.cancelled() => {},
+                        _ = tokio::time::sleep_until(expires) => {},
                     }
                     if let Some(state) = state.upgrade() {
                         let mut guard = control.write().await;
-                        if guard.human.as_ref().is_some_and(|human| human.id == id)
-                            && let Err(error) = state.discard(&mut guard, host.as_ref()).await
-                        {
-                            log_secondary_plugin_failure("expire browser control", &error);
+                        if guard.human.as_ref().is_some_and(|human| human.id == id) {
+                            if retired.is_cancelled() {
+                                guard.human.take();
+                                guard.operator_network.take();
+                                *state.recent_frame.lock().await = None;
+                            } else {
+                                drop(state.discard(&mut guard, host));
+                            }
                         }
                     }
                 });
@@ -241,42 +283,70 @@ impl BrowserSessions {
                 events,
             } => {
                 let control = control.read().await;
-                control.check_id(&control_id, true)?;
-                let page = self.operator_page(session_id, &page_id, &control).await?;
-                let _gate = self.lock_page(&page).await?;
-                page.verify_preview_lease().await?;
-                viewport::input(&page, events).await?;
-                Ok(BrowserControlResult::Done)
+                let expires = control.check_id(&control_id, true)?.expires;
+                before_expiry(Some(expires), async {
+                    let page = self.operator_page(session_id, &page_id, &control).await?;
+                    let _gate = self.lock_page(&page).await?;
+                    let before =
+                        operator_document(&page, control.operator_network.as_ref(), fake_ip_ranges)
+                            .await?;
+                    if let Some(before) = before
+                        && page.driver.documents().await? != before
+                    {
+                        return Err(document_changed());
+                    }
+                    page.verify_preview_lease().await?;
+                    viewport::input(&page, events, expires).await?;
+                    Ok(BrowserControlResult::Done)
+                })
+                .await
             }
             BrowserControlCommand::ReturnControl {
                 control_id,
                 page_id,
             } => {
                 let mut control = control.write().await;
-                control.check_id(&control_id, true)?;
-                let pages = self.operator_pages(session_id, &control).await;
-                let returned_page = page_id
-                    .as_ref()
-                    .or_else(|| control.help.as_ref().map(|help| &help.page_id))
-                    .and_then(|id| pages.iter().find(|page| &page.id == id))
-                    .or_else(|| pages.first())
-                    .map(|page| page.id.clone())
-                    .ok_or_else(closed)?;
-                tokio::time::timeout(Duration::from_secs(8), async {
+                let human = control.check_id(&control_id, true)?;
+                let expires = human.expires;
+                let context = human.context.clone();
+                let inspection = async {
+                    // An adoption holds this gate until it has registered its tab
+                    // or arranged to close it. While held exclusively, no new
+                    // popup can join the set being checked for handback.
+                    let popups = context.popup_gate.clone().write_owned().await;
+                    let pages = self.operator_pages(session_id, &control).await;
+                    let returned = select_returned_page(
+                        page_id.as_deref(),
+                        control.help.as_ref().map(|help| help.page_id.as_str()),
+                        pages.iter().map(|page| page.id.as_str()),
+                    )?
+                    .to_owned();
+                    let mut checked = Vec::new();
                     for page in &pages {
-                        viewport::check_for_credentials(page).await?;
-                        page.driver.make_private()?;
+                        verify_live_tab(page).await?;
+                        let documents = page.driver.documents().await?;
+                        viewport::check_for_credentials(page, &documents).await?;
+                        checked.push((page, documents));
                     }
-                    Ok::<_, PluginError>(())
-                })
-                .await
-                .map_err(|_| {
-                    PluginError::from_kind(
-                        PluginErrorKind::Timeout,
-                        "Chrome did not finish checking the pages. Try again or discard the pages.",
-                    )
-                })??;
+                    for (page, documents) in checked {
+                        verify_live_tab(page).await?;
+                        if page.driver.documents().await? != documents {
+                            return Err(document_changed());
+                        }
+                    }
+                    Ok((returned, popups))
+                };
+                let (returned_page, _popups) = before_expiry(Some(expires), async {
+                    tokio::time::timeout(Duration::from_secs(8), inspection).await.map_err(|_| {
+                        PluginError::timeout_with_public_detail(
+                            "browser handback timed out during live frame verification",
+                            "Chrome did not finish checking the pages. Try again or discard the pages.",
+                        )
+                    })?
+                }).await?;
+                control.check_id(&control_id, true)?;
                 control.human.take();
+                *self.recent_frame.lock().await = None;
                 if let Some(help) = &mut control.help {
                     help.returned_page = Some(returned_page);
                 }
@@ -285,10 +355,13 @@ impl BrowserSessions {
             BrowserControlCommand::Close { control_id } => {
                 let mut control = control.write_owned().await;
                 control.check_id(&control_id, false)?;
-                let state = self.clone();
-                tokio::spawn(async move { state.discard(&mut control, host.as_ref()).await })
-                    .await
-                    .map_err(|error| PluginError::internal_error(&error))??;
+                let cleanup = self.discard(&mut control, host);
+                drop(control);
+                if let Some(cleanup) = cleanup {
+                    cleanup
+                        .await
+                        .map_err(|error| PluginError::internal_error(&error))??;
+                }
                 Ok(BrowserControlResult::Done)
             }
         }
@@ -301,7 +374,8 @@ impl BrowserSessions {
         control: &Control,
         network: Arc<dyn BrowserNetworkAuthority>,
         fake_ip_ranges: &[String],
-    ) -> SdkResult<(Uuid, CancellationToken)> {
+        host: &dyn HostClient,
+    ) -> SdkResult<(Uuid, Instant, CancellationToken, CancellationToken)> {
         let mut control = tokio::time::timeout(Duration::from_secs(8), control.write())
             .await
             .map_err(|_| {
@@ -317,10 +391,18 @@ impl BrowserSessions {
         let target = self.operator_page(session_id, page_id, &control).await?;
         let context = target.context.clone();
         let exclusive = context.take_control(Duration::from_secs(8)).await?;
-        self.operator_page(session_id, page_id, &control)
-            .await?
-            .verify_preview_lease()
-            .await?;
+        let _popups = tokio::time::timeout(
+            Duration::from_secs(8),
+            context.popup_gate.clone().write_owned(),
+        )
+        .await
+        .map_err(|_| {
+            PluginError::timeout_with_public_detail(
+                "browser popup adoption did not drain",
+                "A browser tab is still opening. Try taking control again.",
+            )
+        })?;
+        operator_document(&target, Some(&network), fake_ip_ranges).await?;
         let pages = self
             .pages
             .lock()
@@ -329,21 +411,34 @@ impl BrowserSessions {
             .filter(|page| Arc::ptr_eq(&page.context, &context) && !page.driver.is_closed())
             .cloned()
             .collect::<Vec<_>>();
+        let expires = Instant::now() + CONTROL_TIME;
         let mut authorizations = Vec::new();
         for page in pages {
             // Suppression starts before a single operator input can reach CDP.
-            page.driver.make_private()?;
+            page.make_private().await?;
             self.content.lock().await.remove_page(&page.id);
             let policy = operator_policy(page.preview.clone(), fake_ip_ranges, network.clone());
-            authorizations.push(page.driver.authorize_human(policy)?);
+            authorizations.push(page.driver.authorize_operator(
+                policy,
+                expires,
+                &context.retiring,
+            )?);
+            page.publish(BackgroundActivityStatus::Running, None, host)
+                .await;
         }
         let id = Uuid::new_v4();
         let ended = CancellationToken::new();
+        if context.is_retiring() {
+            return Err(closed());
+        }
+        let retired = context.retiring.clone();
+        *self.recent_frame.lock().await = None;
+        control.operator_network = Some(network);
         control.human = Some(HumanControl {
             id,
-            expires: Instant::now() + CONTROL_TIME,
+            expires,
             context,
-            _authorizations: authorizations,
+            authorizations,
             exclusive,
             _chrome: chrome,
             _deadline: ended.clone().drop_guard(),
@@ -351,22 +446,131 @@ impl BrowserSessions {
         if let Some(help) = &mut control.help {
             help.returned_page = None;
         }
-        Ok((id, ended))
+        Ok((id, expires, ended, retired))
     }
 
-    async fn discard(&self, control: &mut ControlState, host: &dyn HostClient) -> SdkResult<()> {
-        if let Some(human) = &mut control.human {
-            self.dispose_context(
-                &human.context,
-                &mut human.exclusive,
-                host,
-                "Browser control ended.",
-            )
-            .await?;
+    fn discard(
+        self: &Arc<Self>,
+        control: &mut ControlState,
+        host: Arc<dyn HostClient>,
+    ) -> Option<tokio::task::JoinHandle<SdkResult<Vec<String>>>> {
+        let human = control.human.take()?;
+        for authorization in &human.authorizations {
+            authorization.cancel_requests();
         }
-        control.human.take();
-        Ok(())
+        Some(self.retire_context(
+            human.context,
+            human.exclusive,
+            host,
+            "Browser control ended.",
+        ))
     }
+}
+
+async fn before_expiry<T>(
+    expires: Option<Instant>,
+    action: impl Future<Output = SdkResult<T>>,
+) -> SdkResult<T> {
+    let Some(expires) = expires else {
+        return action.await;
+    };
+    let result = tokio::select! {
+        biased;
+        _ = tokio::time::sleep_until(expires) => return Err(control_denied()),
+        result = action => result?,
+    };
+    if Instant::now() >= expires {
+        return Err(control_denied());
+    }
+    Ok(result)
+}
+
+async fn operator_document(
+    page: &BrowserPage,
+    network: Option<&Arc<dyn BrowserNetworkAuthority>>,
+    fake_ip_ranges: &[String],
+) -> SdkResult<Option<Vec<crate::driver::Document>>> {
+    if page.preview.is_none() && !page.shared() {
+        return Ok(None);
+    }
+    let network = network.ok_or_else(|| {
+        PluginError::from_kind(
+            PluginErrorKind::PolicyDenied,
+            "Take control to authorize this browser view.",
+        )
+    })?;
+    let documents = page.driver.documents().await?;
+    let policy = operator_policy(None, fake_ip_ranges, network.clone());
+    let mut checked = BTreeSet::new();
+    for document in &documents {
+        let raw = if matches!(document.url.as_str(), "about:blank" | "about:srcdoc") {
+            document.origin.as_deref().ok_or_else(control_denied)?
+        } else {
+            &document.url
+        };
+        if !checked.insert(raw) {
+            continue;
+        }
+        if let Some(preview) = &page.preview {
+            let url = prepare_fetch_url(raw)
+                .map_err(|error| managed_preview::denied(error.to_string()))?;
+            preview
+                .validate_url(&url)
+                .await
+                .map_err(managed_preview::denied)?;
+        } else {
+            policy(raw.to_owned(), true).await?;
+        }
+    }
+    drop(checked);
+    if let Some(preview) = &page.preview {
+        managed_preview::require_operator_permission(preview, network.as_ref()).await?;
+    }
+    if page.driver.documents().await? != documents {
+        return Err(document_changed());
+    }
+    page.verify_preview_lease().await?;
+    Ok(Some(documents))
+}
+
+async fn verify_live_tab(page: &BrowserPage) -> SdkResult<()> {
+    let target = page
+        .context
+        .root
+        .command_with_timeout(
+            "Target.getTargetInfo",
+            serde_json::json!({"targetId": page.id}),
+            Duration::from_secs(2),
+        )
+        .await?;
+    let info = &target["targetInfo"];
+    if info["targetId"] != page.id
+        || info["browserContextId"] != page.context.id
+        || page.driver.is_closed()
+    {
+        return Err(closed());
+    }
+    page.verify_preview_lease().await
+}
+
+fn document_changed() -> PluginError {
+    PluginError::invalid_params(
+        "A browser document changed during inspection. Try again once the pages finish loading.",
+    )
+}
+
+fn select_returned_page<'a>(
+    selected: Option<&str>,
+    preferred: Option<&str>,
+    mut pages: impl Iterator<Item = &'a str> + Clone,
+) -> SdkResult<&'a str> {
+    if let Some(selected) = selected {
+        return pages.find(|page| *page == selected).ok_or_else(closed);
+    }
+    preferred
+        .and_then(|preferred| pages.clone().find(|page| *page == preferred))
+        .or_else(|| pages.next())
+        .ok_or_else(closed)
 }
 
 fn operator_policy(
@@ -383,10 +587,8 @@ fn operator_policy(
             let url = prepare_fetch_url(&raw).map_err(PluginError::invalid_params)?;
             if managed_preview::within_scope(preview.as_ref(), &url, document).await? {
                 let preview = preview.expect("scope matching requires a preview");
-                network
-                    .require(preview.upstream_url().as_str(), &[])
-                    .await?;
-                return preview.validate().await.map_err(managed_preview::denied);
+                return managed_preview::require_operator_permission(&preview, network.as_ref())
+                    .await;
             }
             network.require(url.as_str(), &[]).await?;
             let addresses =
@@ -495,5 +697,29 @@ impl BrowserPlugin {
             message.into(),
             serde_json::json!({"status": status, "session_id": returned.as_deref().unwrap_or(page_id)}),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_handback_requires_the_selected_tab() {
+        let pages = ["first", "second"];
+        assert_eq!(
+            select_returned_page(Some("second"), Some("first"), pages.into_iter()).unwrap(),
+            "second"
+        );
+        assert_eq!(
+            select_returned_page(Some("missing"), Some("first"), pages.into_iter())
+                .unwrap_err()
+                .kind,
+            PluginErrorKind::Disconnected
+        );
+        assert_eq!(
+            select_returned_page(None, Some("missing"), pages.into_iter()).unwrap(),
+            "first"
+        );
     }
 }

@@ -1,9 +1,15 @@
+mod config;
 mod content;
+mod crawl;
 mod fetch_transport;
+mod page_cache;
 mod rendered_fetch;
 mod search_aggregate;
+mod search_output;
 mod search_provider;
 mod search_selection;
+use config::*;
+use crawl::{PluginPageFetcher, format_crawl_run};
 use search_provider::WebSearchBackend;
 use search_selection::WebSearchEngineSelection;
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,12 +23,12 @@ use agena_web::{
     BrowserRenderOptions, CrawlPageFetcher, CrawlRunOptions, CrawlRunReport, CrawlStore,
     CrawlStoreRetention, FetchedPage, WebFetchCoordinator, WebFetchCoordinatorConfig,
     WebFetchOptions, WebSearchCoordinator, WebSearchEngine, WebSearchOptions, WebSearchResponse,
-    crawl_site, prepare_fetch_url, preview_text, results_to_text,
+    crawl_site, prepare_fetch_url,
 };
 use futures_util::StreamExt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, Semaphore, mpsc};
+use tokio::sync::{Mutex, mpsc};
 
 use agena_plugin_browser::runtime::{ChromeOptions, ChromeRuntime, ChromeSandbox};
 use agena_plugin_support::network_policy::{
@@ -38,597 +44,12 @@ use agena_plugin_host::sdk::{
 pub const WEB_PLUGIN_ID: &str = "agena.web";
 const MAX_FETCH_BATCH: u32 = 16;
 const DEFAULT_FETCH_BATCH_CONCURRENCY: u32 = 8;
-static HTTP_PAGE_FETCHES: Semaphore = Semaphore::const_new(64);
 
 fn web_storage_root(context: &ToolInvokeContext<'_>, project: &Path) -> PathBuf {
     if context.is_global() {
         agena_storage_layout::StorageLayout::current().session_assets_dir(context.session_id)
     } else {
         project.to_path_buf()
-    }
-}
-
-fn plugin_internal_error_with_context(
-    context: &str,
-    error: &(dyn std::error::Error + 'static),
-) -> PluginError {
-    PluginError::internal(agena_failure::diagnostic::format_error_chain_with_context(
-        context, error,
-    ))
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-pub struct WebConfig {
-    pub network: network_policy::WebNetworkConfig,
-    pub fetch: WebFetchConfig,
-    pub crawl: WebCrawlConfig,
-    pub search: WebSearchConfig,
-    pub store: WebStoreConfig,
-    pub browser: WebRenderConfig,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-/// Fetch configuration of the web plugin.
-pub struct WebFetchConfig {
-    pub extractor: agena_web::ExtractionBackend,
-    #[serde(default = "default_web_fetch_enabled")]
-    pub enabled: bool,
-    pub request: WebRequestConfig,
-    pub cache: WebFetchCacheConfig,
-}
-
-impl Default for WebFetchConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            extractor: agena_web::ExtractionBackend::default(),
-            request: WebRequestConfig::default(),
-            cache: WebFetchCacheConfig::default(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-/// Request behavior of the web plugin.
-pub struct WebRequestConfig {
-    pub delay_ms: u64,
-    pub timeout_secs: u64,
-    pub max_body_bytes: u64,
-    pub respect_robots_txt: bool,
-}
-
-impl Default for WebRequestConfig {
-    fn default() -> Self {
-        Self {
-            delay_ms: 400,
-            timeout_secs: 30,
-            max_body_bytes: 5 * 1024 * 1024,
-            respect_robots_txt: true,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-/// Cache configuration of the web plugin.
-pub struct WebFetchCacheConfig {
-    pub ttl_secs: u64,
-    pub capacity: u64,
-}
-
-impl Default for WebFetchCacheConfig {
-    fn default() -> Self {
-        Self {
-            ttl_secs: 15 * 60,
-            capacity: 128,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-/// Crawl configuration of the web plugin.
-pub struct WebCrawlConfig {
-    pub defaults: WebCrawlDefaultsConfig,
-    pub limits: WebCrawlLimitsConfig,
-    pub indexing: WebCrawlIndexingConfig,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-/// Default crawl settings of the web plugin.
-pub struct WebCrawlDefaultsConfig {
-    pub max_pages: u32,
-    pub concurrency: u32,
-    pub max_depth: u32,
-    pub same_host_only: bool,
-}
-
-impl Default for WebCrawlDefaultsConfig {
-    fn default() -> Self {
-        Self {
-            max_pages: 10,
-            concurrency: 4,
-            max_depth: 1,
-            same_host_only: true,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-/// Crawl limits of the web plugin.
-pub struct WebCrawlLimitsConfig {
-    pub max_pages: u32,
-    pub concurrency: u32,
-    pub max_depth: u32,
-}
-
-impl Default for WebCrawlLimitsConfig {
-    fn default() -> Self {
-        Self {
-            max_pages: 100,
-            concurrency: 16,
-            max_depth: 4,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-/// Indexing settings of the web plugin.
-pub struct WebCrawlIndexingConfig {
-    pub document_cache_ttl_secs: u64,
-    pub chunk_chars: u32,
-    pub near_duplicate_hamming_distance: u32,
-}
-
-impl Default for WebCrawlIndexingConfig {
-    fn default() -> Self {
-        Self {
-            document_cache_ttl_secs: 24 * 60 * 60,
-            chunk_chars: 1800,
-            near_duplicate_hamming_distance: 3,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-/// Search settings of the web plugin.
-pub struct WebSearchConfig {
-    pub default_limit: u32,
-    pub max_limit: u32,
-    /// Default candidate budget for each HTML engine, independent of the final limit.
-    pub default_results_per_engine: u32,
-    pub max_results_per_engine: u32,
-    /// Default page budget for each HTML engine, including its first page.
-    pub default_pages_per_engine: u32,
-    pub max_pages_per_engine: u32,
-    /// Overall active budget for an automatic one-page HTML search.
-    #[schemars(range(min = 1, max = 120))]
-    pub auto_timeout_secs: u64,
-    /// Time to collect additional engines once enough distinct, filtered results are available.
-    /// Zero waits for all engines within the overall budget.
-    #[schemars(range(max = 30000))]
-    pub auto_grace_ms: u64,
-    pub provider: WebSearchBackend,
-    /// Full API search endpoint. SearXNG requires an explicit endpoint.
-    pub endpoint: Option<String>,
-    /// Environment variable name only; credentials never belong in settings.
-    pub api_key_env: Option<String>,
-    /// Allow a configured SearXNG endpoint on a private network.
-    pub allow_private_endpoint: bool,
-}
-
-impl Default for WebSearchConfig {
-    fn default() -> Self {
-        Self {
-            default_limit: 5,
-            max_limit: 20,
-            default_results_per_engine: 10,
-            max_results_per_engine: 50,
-            default_pages_per_engine: 1,
-            max_pages_per_engine: 5,
-            auto_timeout_secs: 8,
-            auto_grace_ms: 750,
-            provider: WebSearchBackend::default(),
-            endpoint: None,
-            api_key_env: None,
-            allow_private_endpoint: false,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-/// Store settings of the web plugin.
-pub struct WebStoreConfig {
-    pub retention: WebStoreRetentionConfig,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-/// Retention settings of the web plugin store.
-pub struct WebStoreRetentionConfig {
-    pub max_documents: u32,
-    pub max_bytes: u64,
-}
-
-impl Default for WebStoreRetentionConfig {
-    fn default() -> Self {
-        Self {
-            max_documents: 200,
-            max_bytes: 100 * 1024 * 1024,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-/// Chrome settings for ephemeral page rendering.
-pub struct WebRenderConfig {
-    pub enabled: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub executable_path: Option<String>,
-    pub wait: WebRenderWaitConfig,
-    /// Seconds of inactivity after which the managed browser process is shut
-    /// down automatically. `0` disables idle auto-close.
-    #[serde(default = "default_web_browser_idle_timeout_secs")]
-    pub idle_timeout_secs: u64,
-}
-
-impl Default for WebRenderConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            executable_path: None,
-            wait: WebRenderWaitConfig::default(),
-            idle_timeout_secs: default_web_browser_idle_timeout_secs(),
-        }
-    }
-}
-
-impl WebRenderConfig {
-    fn chrome_options(&self) -> ChromeOptions {
-        ChromeOptions::new(
-            self.executable_path.as_deref(),
-            self.wait.timeout_secs,
-            self.idle_timeout_secs,
-            ChromeSandbox::Automatic,
-        )
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-/// Readiness conditions for rendered fetches.
-pub struct WebRenderWaitConfig {
-    pub for_network_idle: bool,
-    pub timeout_secs: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub for_selector: Option<String>,
-    pub delay_ms: u64,
-}
-
-impl Default for WebRenderWaitConfig {
-    fn default() -> Self {
-        Self {
-            for_network_idle: true,
-            timeout_secs: 10,
-            for_selector: None,
-            delay_ms: 0,
-        }
-    }
-}
-
-fn default_web_fetch_enabled() -> bool {
-    true
-}
-
-fn default_web_browser_idle_timeout_secs() -> u64 {
-    300
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn is_true(value: &bool) -> bool {
-    *value
-}
-
-fn web_settings_metadata() -> &'static [(&'static str, &'static str, &'static str)] {
-    &[
-        (
-            "",
-            "Web Plugin Config",
-            "Fetch, crawl, search, embedded cache, and browser defaults for the agena.web plugin.",
-        ),
-        (
-            "/fetch",
-            "Fetch",
-            "Controls direct page fetch operations, request throttling, and fetch cache behavior.",
-        ),
-        (
-            "/network",
-            "Network",
-            "HTTP/SOCKS proxy selection, public-address validation and trusted local Fake-IP DNS routing.",
-        ),
-        (
-            "/network/proxy",
-            "HTTP / SOCKS Proxy",
-            "Optional proxy URL for HTTP(S) requests. Omit to use HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and OS settings; NO_PROXY remains effective. An empty string forces direct access. Supports HTTP(S), SOCKS4/4a/5/5h.",
-        ),
-        (
-            "/network/fake_ip_ranges",
-            "Additional Fake-IP Ranges",
-            "Common TUN Fake-IP pools (198.18.0.0/15, fc00::/18 and fdfe:dcba:9876::/64) work automatically. Add exact custom synthetic CIDRs here if needed. Accepts subnets of 198.18.0.0/15, fc00::/18 and IPv6 ULA /64 or narrower. Applies to public hostname DNS answers.",
-        ),
-        (
-            "/fetch/extractor",
-            "HTML Extractor",
-            "Readability (local Rust default) or optional local Trafilatura via AGENA_EXTRACT_PYTHON. No remote extraction or automatic dependency installation.",
-        ),
-        (
-            "/fetch/enabled",
-            "Enabled",
-            "Allows web.fetch and web.crawl to run. Disable this to turn off network page retrieval.",
-        ),
-        (
-            "/fetch/request",
-            "Request",
-            "Default timing, timeout, and body-size limits for HTTP page fetches.",
-        ),
-        (
-            "/fetch/request/delay_ms",
-            "Delay (ms)",
-            "Minimum delay between fetches to the same host.",
-        ),
-        (
-            "/fetch/request/timeout_secs",
-            "Timeout (sec)",
-            "Maximum time allowed for one fetch request before it fails.",
-        ),
-        (
-            "/fetch/request/max_body_bytes",
-            "Max Body Bytes",
-            "Largest response body accepted from a fetched page.",
-        ),
-        (
-            "/fetch/request/respect_robots_txt",
-            "Respect robots.txt",
-            "Honors robots.txt restrictions during fetch and crawl operations.",
-        ),
-        (
-            "/fetch/cache",
-            "Cache",
-            "Short-lived cache for fetched page content and metadata.",
-        ),
-        (
-            "/fetch/cache/ttl_secs",
-            "TTL (sec)",
-            "How long cached fetch results stay valid.",
-        ),
-        (
-            "/fetch/cache/capacity",
-            "Capacity",
-            "Maximum number of cached fetch results kept in memory.",
-        ),
-        (
-            "/crawl",
-            "Crawl",
-            "Defaults, limits, and indexing behavior for site crawls.",
-        ),
-        (
-            "/crawl/defaults",
-            "Defaults",
-            "Default crawl options used when callers omit them.",
-        ),
-        (
-            "/crawl/defaults/concurrency",
-            "Concurrent Pages",
-            "Default simultaneous page reads per crawl, capped by the configured crawl limit.",
-        ),
-        (
-            "/crawl/limits/concurrency",
-            "Maximum Concurrent Pages",
-            "Upper bound on crawl concurrency (default 16, maximum 32).",
-        ),
-        (
-            "/crawl/defaults/max_pages",
-            "Max Pages",
-            "Default page limit for one crawl run.",
-        ),
-        (
-            "/crawl/defaults/max_depth",
-            "Max Depth",
-            "Default traversal depth for one crawl run.",
-        ),
-        (
-            "/crawl/defaults/same_host_only",
-            "Same Host Only",
-            "Keeps crawls on the original host unless the caller opts out.",
-        ),
-        (
-            "/crawl/limits",
-            "Limits",
-            "Hard upper bounds enforced for crawl requests.",
-        ),
-        (
-            "/crawl/limits/max_pages",
-            "Max Pages Limit",
-            "Largest page count any crawl request may ask for.",
-        ),
-        (
-            "/crawl/limits/max_depth",
-            "Max Depth Limit",
-            "Largest traversal depth any crawl request may ask for.",
-        ),
-        (
-            "/crawl/indexing",
-            "Indexing",
-            "Controls how crawled documents are cached and chunked before storage.",
-        ),
-        (
-            "/crawl/indexing/document_cache_ttl_secs",
-            "Document Cache TTL (sec)",
-            "How long indexed crawl documents stay in the crawl document cache.",
-        ),
-        (
-            "/crawl/indexing/chunk_chars",
-            "Chunk Size (chars)",
-            "Target character size for indexed text chunks.",
-        ),
-        (
-            "/crawl/indexing/near_duplicate_hamming_distance",
-            "Near-Duplicate Distance",
-            "Similarity threshold used when suppressing near-duplicate crawl content.",
-        ),
-        (
-            "/search",
-            "Search",
-            "Search backend, credentials and result limits.",
-        ),
-        (
-            "/search/provider",
-            "Search Provider",
-            "Use the free HTML engines, a configured Brave/Tavily/Exa API, or SearXNG. API failures do not silently switch providers.",
-        ),
-        (
-            "/search/endpoint",
-            "Search API Endpoint",
-            "Full search URL. Required for SearXNG; hosted providers use their official endpoint by default.",
-        ),
-        (
-            "/search/api_key_env",
-            "API Key Environment Variable",
-            "Name of the server environment variable holding the credential, never the credential itself.",
-        ),
-        (
-            "/search/allow_private_endpoint",
-            "Allow Private SearXNG Endpoint",
-            "Permit only the configured SearXNG search endpoint on a private network. Page fetching keeps its public-network policy.",
-        ),
-        (
-            "/search/default_limit",
-            "Default Output Limit",
-            "Final result limit when max_results is omitted (default 5). Independent of HTML retrieval budgets.",
-        ),
-        (
-            "/search/max_limit",
-            "Max Output Limit",
-            "Largest final result limit a caller may request (default 20, ceiling 50). Does not trigger extra HTML pages.",
-        ),
-        (
-            "/search/default_results_per_engine",
-            "Default Candidates Per Engine",
-            "Distinct candidates to collect from each HTML engine before domain filtering (default 10). Independent of the final result limit.",
-        ),
-        (
-            "/search/max_results_per_engine",
-            "Max Candidates Per Engine",
-            "Largest candidate budget callers may request for each HTML engine (default and ceiling 50).",
-        ),
-        (
-            "/search/default_pages_per_engine",
-            "Default Pages Per Engine",
-            "Search result pages to fetch from each HTML engine, including its first page (default 1). Stops earlier at the candidate budget or a page with no new URLs.",
-        ),
-        (
-            "/search/max_pages_per_engine",
-            "Max Pages Per Engine",
-            "Largest page budget callers may request for each HTML engine (default and ceiling 5). API providers do not use HTML budgets.",
-        ),
-        (
-            "/search/auto_timeout_secs",
-            "Automatic HTML Search Timeout (sec)",
-            "Active time budget for automatic one-page HTML searches (default 8 seconds), capped by the fetch timeout.",
-        ),
-        (
-            "/search/auto_grace_ms",
-            "Extra Time for Search Sources (ms)",
-            "Time to collect more HTML engines once enough distinct results pass the domain filters in automatic one-page mode (default 750 ms). Zero waits until all engines finish or the search times out.",
-        ),
-        (
-            "/store",
-            "Cache",
-            "Retention defaults for the embedded crawl document cache.",
-        ),
-        (
-            "/store/retention",
-            "Retention",
-            "Maximum document count and byte size retained in the local crawl cache.",
-        ),
-        (
-            "/store/retention/max_documents",
-            "Max Documents",
-            "Maximum number of cached crawl documents retained locally.",
-        ),
-        (
-            "/store/retention/max_bytes",
-            "Max Bytes",
-            "Maximum total byte size retained by the local crawl cache.",
-        ),
-        (
-            "/browser",
-            "Rendering",
-            "Optional browser rendering support for JavaScript-heavy pages.",
-        ),
-        (
-            "/browser/enabled",
-            "Enabled",
-            "Allows rendered fetches and crawls to use a local browser.",
-        ),
-        (
-            "/browser/executable_path",
-            "Executable Path",
-            "Optional browser executable path. Leave unset to use the default browser resolution logic.",
-        ),
-        (
-            "/browser/idle_timeout_secs",
-            "Idle Timeout (sec)",
-            "Seconds of inactivity before the managed browser process is closed automatically. 0 disables auto-close.",
-        ),
-        (
-            "/browser/wait",
-            "Wait",
-            "Browser rendering wait strategy applied before capturing page content.",
-        ),
-        (
-            "/browser/wait/for_network_idle",
-            "Wait for Network Idle",
-            "Waits for the page network to go idle before reading rendered content.",
-        ),
-        (
-            "/browser/wait/timeout_secs",
-            "Timeout (sec)",
-            "Maximum browser wait time before rendered capture fails.",
-        ),
-        (
-            "/browser/wait/for_selector",
-            "Wait for Selector",
-            "Optional CSS selector that must appear before rendered capture continues.",
-        ),
-        (
-            "/browser/wait/delay_ms",
-            "Extra Delay (ms)",
-            "Additional delay after wait conditions succeed before capturing the page.",
-        ),
-    ]
-}
-
-fn default_web_config() -> WebConfig {
-    WebConfig {
-        network: network_policy::WebNetworkConfig::default(),
-        fetch: WebFetchConfig::default(),
-        crawl: WebCrawlConfig::default(),
-        search: WebSearchConfig::default(),
-        store: WebStoreConfig::default(),
-        browser: WebRenderConfig::default(),
     }
 }
 
@@ -650,7 +71,7 @@ struct WebPluginState {
     fetch_coordinator: Arc<WebFetchCoordinator>,
     http_transport: Arc<fetch_transport::HttpTransport>,
     search_coordinator: WebSearchCoordinator,
-    snapshots: agena_web::PageSnapshots,
+    pages: page_cache::PageCache,
     host: Arc<dyn HostClient>,
 }
 
@@ -658,12 +79,12 @@ impl WebPluginState {
     fn new(config: WebConfig, host: Arc<dyn HostClient>) -> Self {
         Self {
             fetch_coordinator: Arc::new(WebFetchCoordinator::new(WebFetchCoordinatorConfig {
-                cache_ttl: Duration::from_secs(config.fetch.cache.ttl_secs),
-                cache_capacity: config.fetch.cache.capacity,
+                cache_ttl: Duration::ZERO,
+                cache_capacity: 0,
                 per_host_delay: Duration::from_millis(config.fetch.request.delay_ms),
             })),
             http_transport: Arc::default(),
-            snapshots: agena_web::PageSnapshots::default(),
+            pages: page_cache::PageCache::new(&config.fetch.cache),
             search_coordinator: WebSearchCoordinator::new(Duration::from_millis(
                 config.fetch.request.delay_ms,
             )),
@@ -1033,87 +454,9 @@ impl WebPlugin {
         })
     }
 
-    async fn validate_network_target(&self, url: &url::Url) -> SdkResult<()> {
-        let state = self.state()?;
-        network_policy::require_browser_target(
-            url,
-            &state.config.network.fake_ip_ranges,
-            state.host.as_ref(),
-        )
-        .await
-    }
-
-    async fn fetch_page_with_extractor(
-        &self,
-        url: &url::Url,
-        use_cache: bool,
-        render_js: bool,
-        extractor: agena_web::ExtractionBackend,
-    ) -> SdkResult<FetchedPage> {
-        if render_js {
-            rendered_fetch::require_runtime()?;
-        }
-        let state = self.state()?;
-        if !state.config.fetch.enabled {
-            return Err(PluginError::internal(
-                "web fetching is disabled by plugin config `fetch.enabled`",
-            ));
-        }
-        let require_page_permission = |target: String| async move {
-            if render_js {
-                state.host.require_network_permission(target).await
-            } else {
-                state.host.require_pinned_http_permission(target).await
-            }
-        };
-        require_page_permission(url.to_string()).await?;
-        // Alternate per-call extractors must not pollute the configured cache.
-        let use_cache = use_cache && extractor == state.config.fetch.extractor;
-        let page = state
-            .fetch_coordinator
-            .fetch_or_cached(url, render_js, use_cache, || async {
-                let mut options = self.web_fetch_options()?;
-                options.extractor = extractor;
-                if render_js {
-                    Box::pin(rendered_fetch::fetch(self, url, &options)).await
-                } else {
-                    let _slot = HTTP_PAGE_FETCHES
-                        .acquire()
-                        .await
-                        .expect("page admission is never closed");
-                    let source = state
-                        .http_transport
-                        .fetch(
-                            url,
-                            &options,
-                            &state.fetch_coordinator,
-                            |target| async move {
-                                state
-                                    .host
-                                    .require_pinned_http_permission(target.to_string())
-                                    .await?;
-                                resolve_public_http_route(
-                                    &target,
-                                    &state.config.network,
-                                    state.host.as_ref(),
-                                )
-                                .await
-                            },
-                        )
-                        .await?;
-                    fetch_transport::extract(source, url.clone(), extractor).await
-                }
-            })
-            .await?;
-        if !page.final_url.is_empty() {
-            require_page_permission(page.final_url.clone()).await?;
-        }
-        Ok(page)
-    }
-
     #[tool(
         summary = "Fetch one web page and inspect its actual content.",
-        help = "Read actual page evidence after search. Markdown preserves main content, sibling articles, code, tables and resolved links. Returns content_status, extraction_strategy, final_url, warnings, page_id and next_offset. max_chars defaults to 8000 (maximum 24000); continue long pages with web.read without refetching. prompt adds relevant excerpts from the full snapshot. Use fetch_many for independent known URLs. Omit render_js for HTTP first and one JavaScript-shell browser retry when browser.enabled; false forces HTTP, true forces an isolated browser. One shared fetch deadline includes admission, HTTP, rendering and extraction. Blocked/empty/partial pages are not reusable cache entries. Read statuses before using the text as evidence.",
+        help = "Read actual page evidence after search. Markdown preserves main content, sibling articles, code, tables and resolved links. Returns content_status, extraction_strategy, final_url, warnings, page_id and next_offset. max_chars covers Markdown, focus excerpts and URLs together (default 8000, maximum 24000). Continue long pages with web.read. prompt selects excerpts from the full snapshot. Use fetch_many for independent known URLs. Omit render_js for HTTP first and one JavaScript-shell browser retry when browser.enabled; false forces HTTP, true requires browser.enabled and runs an isolated browser. One shared fetch deadline includes admission, HTTP, rendering and extraction. Blocked/empty/partial pages are not reusable cache entries. Read statuses before using the text as evidence.",
         tags(network, read_only),
         translations(
             locale("ar-SA", summary = "اجلب صفحة ويب واحدة وافحص محتواها الفعلي."),
@@ -1152,7 +495,7 @@ impl WebPlugin {
 
     #[tool(
         summary = "Read several independent web pages concurrently.",
-        help = "Fetch 1–16 known URLs concurrently (default concurrency 8, maximum 16), deduplicating normalized URLs in input order. Use after search to gather independent sources in one call. Each result includes its own status/error, content_status, bounded Markdown, page_id and next_offset for web.read. Failures do not discard other pages; partial also flags unreadable or truncated sources. Per-host pacing and global HTTP/browser limits still apply. Omit render_js for HTTP first and one conditional JavaScript-shell browser retry if enabled; true forces browser, false forces HTTP. No CAPTCHA bypass. max_chars is per page (default 4000, maximum 8000).",
+        help = "Fetch 1–16 known URLs concurrently (default concurrency 8, maximum 16), deduplicating normalized URLs in input order. Use after search to gather independent sources in one call. Each result includes its own status/error, content_status, bounded Markdown, page_id and next_offset for web.read. Failures do not discard other pages; partial also flags unreadable or truncated sources. Per-host pacing and global HTTP/browser limits still apply. Omit render_js for HTTP first and one conditional JavaScript-shell browser retry if enabled; true requires browser.enabled, false forces HTTP. No CAPTCHA bypass. max_chars is per page (default 4000, maximum 8000).",
         stream = invoke_fetch_many_stream,
         tags(network, read_only),
     translations(
@@ -1292,12 +635,7 @@ impl WebPlugin {
     )]
     async fn invoke_read(&self, input: &ReadPageInput) -> SdkResult<ToolInvokeOutput> {
         let max_chars = content::bounded(input.max_chars, 8000, 24000, "max_chars")?;
-        let page = self
-            .state()?
-            .snapshots
-            .get(&input.page_id)
-            .await
-            .map_err(crawl_error_to_plugin)?;
+        let page = self.state()?.pages.snapshot(&input.page_id).await?;
         self.authorize_page(&page).await?;
         self.slice_output(&input.page_id, &page, input.offset, max_chars, None)
     }
@@ -1348,63 +686,12 @@ impl WebPlugin {
         context: &ToolInvokeContext<'_>,
         input: &QueryCrawlInput,
     ) -> SdkResult<ToolInvokeOutput> {
-        if input.query.trim().is_empty() || input.query.chars().count() > 4096 {
-            return Err(PluginError::invalid_params(
-                "query must contain 1–4096 characters",
-            ));
-        }
-        let limit = content::bounded(input.max_results, 5, 20, "max_results")?;
-        let hits = self
-            .store(context)?
-            .search_async(input.query.clone(), limit)
-            .await
-            .map_err(crawl_error_to_plugin)?;
-        let mut results = Vec::new();
-        let mut omitted_count = 0usize;
-        for (hit, document) in hits {
-            if document.truncated
-                || !(200..300).contains(&document.status)
-                || document.content_status != agena_web::PageContentStatus::Readable
-            {
-                omitted_count += 1;
-                continue;
-            }
-            let fetched_at = document.fetched_at;
-            let read_offset = document
-                .chunks
-                .get(hit.chunk_index as usize)
-                .and_then(|chunk| document.markdown.find(chunk))
-                .map(|byte| document.markdown[..byte].chars().count())
-                .unwrap_or(0);
-            let page = document.into_fetched_page();
-            if self.authorize_page(&page).await.is_err() {
-                omitted_count += 1;
-                continue;
-            }
-            let page_id = self
-                .state()?
-                .snapshots
-                .insert(page)
-                .await
-                .map_err(crawl_error_to_plugin)?;
-            results.push(serde_json::json!({"hit":hit,"fetched_at":fetched_at,"page_id":page_id,"read_offset":read_offset}));
-        }
-        let payload = serde_json::json!({"results":results,"omitted_count":omitted_count,"source":"local_crawl_index"});
-        let text = serde_json::to_string_pretty(&payload)
-            .map_err(|error| PluginError::internal_error(&error))?;
-        Ok(ToolInvokeOutput::from_parts(
-            "web query",
-            format!("{} local hit(s)", results.len()),
-            text,
-            Some(payload),
-            BTreeMap::new(),
-            Vec::new(),
-        ))
+        self.query_crawl(context, input).await
     }
 
     #[tool(
         summary = "Crawl a site and cache indexed pages locally.",
-        help = "Traverse links breadth first with bounded concurrency (default 4, maximum 32, capped by crawl.limits.concurrency). max_pages counts attempts and cache hits, including failures. same_host_only defaults true. Per-host pacing, robots, depth and URL-discovery budgets still apply. Omit render_js for HTTP first with conditional rendering when enabled; true forces browser and false forces HTTP. Report includes per-URL page_errors and effective concurrency. Only complete, readable 2xx documents enter storage. Use web.query to locate evidence in the resulting local index and web.read to read it.",
+        help = "Traverse links breadth first with bounded concurrency (default 4, maximum 32, capped by crawl.limits.concurrency). max_pages counts attempts and cache hits, including failures. same_host_only defaults true. Per-host pacing, robots, depth and URL-discovery budgets still apply. Omit render_js for HTTP first with conditional rendering when enabled; true requires browser.enabled and false forces HTTP. Report includes per-URL page_errors and effective concurrency. Only complete, readable 2xx documents enter storage. Use web.query to locate evidence in the resulting local index and web.read to read it.",
         stream = invoke_crawl_stream,
         tags(network, discovery, mutate),
     translations(
@@ -1452,6 +739,12 @@ impl WebPlugin {
             prepare_fetch_url(input.start_url.as_str()).map_err(crawl_error_to_plugin)?;
         let store = self.store(context)?;
         let config = self.config()?;
+        if input.render_js == Some(true) && !config.browser.enabled {
+            return Err(PluginError::configuration_required(
+                "web.crawl",
+                "Enable browser.enabled to use render_js: true.",
+            ));
+        }
         let options = CrawlRunOptions {
             extraction_backend: config.fetch.extractor,
             concurrency: content::bounded(
@@ -1491,6 +784,9 @@ impl WebPlugin {
         let report = crawl_site(&start_url, &store, &options, &fetcher)
             .await
             .map_err(crawl_error_to_plugin)?;
+        if report.pruned_document_count != 0 {
+            crawl::prune_offsets(&store).await;
+        }
         let text = format_crawl_run(&report);
         let summary = format!(
             "{} indexed · {} cached · {} failures",
@@ -1510,7 +806,7 @@ impl WebPlugin {
 
     #[tool(
         summary = "Find candidate public-web pages to fetch.",
-        help = "Discover candidate pages; fetch 1-3 relevant URLs for factual answers. Omit engine or use auto for the configured provider (HTML, Brave, Tavily, Exa or SearXNG). HTML auto searches eight free public websites (DuckDuckGo, Bing, Baidu, Yandex, Google, Yahoo, Brave and Naver) concurrently, deduplicates URLs and combines rankings. Set engine to one name or a comma-separated list such as baidu,google to search only those HTML websites, overriding API settings. Case and surrounding spaces are ignored; duplicates run once in first-occurrence order. auto must stand alone; empty and unknown names are errors. max_results caps the final total; max_results_per_engine and max_pages_per_engine independently cap each selected HTML source (defaults: 10 candidates, 1 page including the first). Increase both source budgets for deeper retrieval; filtering or a larger final limit never triggers extra pages. No global offset or continuation cursor. Effective limits appear in the HTML response. Each result's engines lists contributing engines. The source field identifies the publisher. Multi-engine HTML searches preserve successful sources with partial and engine_errors; all selected engines failing is an error. A single engine's failure is returned directly. Inspect engine_reports for per-source result counts, page counts, cache hits and structured issues. Automatic one-page HTML searches have an 8-second active budget and wait 750 ms for extra engines after reaching max_results with distinct, domain-matching URLs. Outstanding engines are marked skipped and the response is partial. Both timings are configurable. Explicit engine selections and multi-page searches wait within the configured fetch timeout. Request starts are paced per engine. Up to four requests to the same engine can overlap, and successful identical queries are reused for two minutes. Rate limits honor Retry-After and verification failures enter cooldown: respect retry_after_secs, use other working sources and avoid bursts of overlapping queries. Verification and unknown pages are failures, not empty results. A confirmed JavaScript shell gets one browser attempt per page when browser.enabled and the current tool session supports rendering. Later-page failures preserve earlier results with partial diagnostics. Browser rendering does not solve human verification or consent. API providers return at most 20 results without switching providers and reject HTML-only budget arguments. Domain filters accept bare hostnames; exclusions win. Snippets are previews, not fetched-page evidence.",
+        help = "Discover candidate pages; fetch 1-3 relevant URLs for factual answers. Omit engine or use auto for the configured provider (HTML, Brave, Tavily, Exa or SearXNG). HTML auto starts with DuckDuckGo, Bing and Baidu, then opens additional sources when the first sources are slow or return too few matches. Auto deduplicates URLs and combines rankings. Set engine to one name or a comma-separated list such as baidu,google to search only those HTML websites, overriding API settings. Case and surrounding spaces are ignored; duplicates run once in first-occurrence order. auto must stand alone; empty and unknown names are errors. max_results caps the final total; max_results_per_engine and max_pages_per_engine independently cap each selected HTML source (defaults: 10 candidates, 1 page including the first). Increase both source budgets for deeper retrieval; filtering or a larger final limit never triggers extra pages. No global offset or continuation cursor. Effective limits appear in the HTML response. Each result's engines lists contributing engines. The source field identifies the publisher. Multi-engine HTML searches preserve successful sources with partial and engine_errors; all selected engines failing is an error. A single engine's failure is returned directly. Inspect engine_reports for per-source result counts, page counts, cache hits and structured issues. Automatic one-page HTML searches have an 8-second active budget and wait 750 ms for extra engines after reaching max_results with distinct, domain-matching URLs. Unused sources appear as skipped in engine_reports. Both timings are configurable. Explicit engine selections and multi-page searches wait within the configured fetch timeout. Request starts are paced per engine. Up to four requests to the same engine can overlap, and successful identical queries are reused for two minutes. Rate limits honor Retry-After and verification failures enter cooldown: respect retry_after_secs, use other working sources and avoid bursts of overlapping queries. Verification and unknown pages are failures, not empty results. A confirmed JavaScript shell gets one browser attempt per page when browser.enabled and the current tool session supports rendering. Later-page failures preserve earlier results with partial diagnostics. Browser rendering does not solve human verification or consent. API providers return at most 20 results without switching providers and reject HTML-only budget arguments. Domain filters accept bare hostnames; exclusions win. Snippets are previews, not fetched-page evidence.",
         tags(network, discovery, read_only),
         translations(
             locale("ar-SA", summary = "اعثر على صفحات ويب عامة مرشحة لجلبها."),
@@ -1576,8 +872,8 @@ impl WebPlugin {
             limits,
             timeout,
             grace,
-            |engine, source_limit, max_pages| {
-                Box::pin(self.search_with_engine(query, source_limit, max_pages, engine, timeout))
+            |engine, source_limit, max_pages, remaining| {
+                Box::pin(self.search_with_engine(query, source_limit, max_pages, engine, remaining))
             },
         )
         .await?
@@ -1668,384 +964,64 @@ fn ensure_search_available(successes: usize, failures: &[String]) -> SdkResult<(
 }
 
 fn plugin_error_to_crawl(error: PluginError) -> agena_web::CrawlError {
-    if matches!(
-        error.kind,
-        agena_plugin_host::sdk::PluginErrorKind::PolicyDenied
-            | agena_plugin_host::sdk::PluginErrorKind::UserDeclined
-    ) {
-        agena_web::CrawlError::AccessRejected(Box::new(error))
-    } else {
-        agena_web::CrawlError::InvalidInput(error.diagnostic_message().to_owned())
+    use agena_plugin_host::sdk::PluginErrorKind;
+    match error.kind {
+        PluginErrorKind::PolicyDenied | PluginErrorKind::UserDeclined => {
+            agena_web::CrawlError::AccessRejected(Box::new(error))
+        }
+        PluginErrorKind::Timeout => {
+            agena_web::CrawlError::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, error))
+        }
+        _ => agena_web::CrawlError::InvalidInput(error.diagnostic_message().to_owned()),
     }
 }
 
 fn crawl_error_to_plugin(err: agena_web::CrawlError) -> PluginError {
-    if let agena_web::CrawlError::AccessRejected(source) = err {
-        return match source.downcast::<PluginError>() {
+    match err {
+        agena_web::CrawlError::AccessRejected(source) => match source.downcast::<PluginError>() {
             Ok(error) => *error,
             Err(error) => PluginError::internal(error.to_string()),
-        };
+        },
+        agena_web::CrawlError::Io(error) if error.kind() == std::io::ErrorKind::TimedOut => error
+            .get_ref()
+            .and_then(|error| error.downcast_ref::<PluginError>())
+            .cloned()
+            .unwrap_or_else(content::fetch_timeout),
+        agena_web::CrawlError::Http(error) if error.is_timeout() => content::fetch_timeout(),
+        agena_web::CrawlError::InvalidInput(ref message)
+            if message.starts_with("HTML extraction timed out") =>
+        {
+            content::fetch_timeout()
+        }
+        _ => PluginError::internal_error(&err),
     }
-    PluginError::internal_error(&err)
 }
 
 fn search_error_to_plugin(err: agena_web::CrawlError) -> PluginError {
     if matches!(err, agena_web::CrawlError::AccessRejected(_)) {
         return crawl_error_to_plugin(err);
     }
-    let mut error = PluginError::internal_error(&err);
     if let agena_web::CrawlError::SearchUnavailable { issue, .. } = &err {
+        let mut error = if issue.kind == agena_web::SearchIssueKind::Timeout {
+            PluginError::timeout_with_public_detail(
+                err.to_string(),
+                "The search source exceeded its time budget.",
+            )
+        } else {
+            PluginError::internal_error(&err)
+        };
         error.diagnostic.data = Some(serde_json::json!({"search_issue": issue}));
         error.failure.recovery = agena_failure::RecoveryDirective::ChooseAlternative;
         error.failure.retry = agena_failure::RetryDirective::UseAlternative;
+        return error;
     }
-    error
-}
-
-struct PluginPageFetcher<'a> {
-    plugin: &'a WebPlugin,
-    render_js: Option<bool>,
-}
-
-impl CrawlPageFetcher for PluginPageFetcher<'_> {
-    fn authorize_cached<'a>(
-        &'a self,
-        requested_url: &'a url::Url,
-        document: &'a agena_web::StoredDocument,
-    ) -> Pin<Box<dyn Future<Output = Result<(), agena_web::CrawlError>> + Send + 'a>> {
-        Box::pin(async move {
-            let state = self.plugin.state().map_err(plugin_error_to_crawl)?;
-            // Legacy documents have no final URL; do not infer it from an HTML
-            // canonical hint, which need not be the transport destination.
-            if document.final_url.is_empty() {
-                return Err(agena_web::CrawlError::InvalidInput(
-                    "cached document predates transport URL tracking; crawl with use_cache=false"
-                        .into(),
-                ));
-            }
-            let mut checked = BTreeSet::new();
-            for url in [requested_url.as_str(), &document.url, &document.final_url] {
-                if checked.insert(url) {
-                    state
-                        .host
-                        .require_network_permission(url.to_owned())
-                        .await
-                        .map_err(plugin_error_to_crawl)?;
-                }
-            }
-            Ok(())
-        })
-    }
-
-    fn fetch_page<'a>(
-        &'a self,
-        url: &'a url::Url,
-        use_cache: bool,
-        _render_js: bool,
-    ) -> Pin<Box<dyn Future<Output = Result<FetchedPage, agena_web::CrawlError>> + Send + 'a>> {
-        Box::pin(async move {
-            self.plugin
-                .fetch_selected(url, use_cache, self.render_js, None)
-                .await
-                .map_err(plugin_error_to_crawl)
-        })
-    }
+    crawl_error_to_plugin(err)
 }
 
 fn clamp_limit(limit: Option<u32>, default_limit: usize, max_limit: usize) -> usize {
     limit
         .unwrap_or(default_limit as u32)
         .clamp(1, max_limit as u32) as usize
-}
-
-fn parse_web_config(value: serde_json::Value) -> SdkResult<WebConfig> {
-    let config = if value.is_null() {
-        WebConfig::default()
-    } else {
-        serde_json::from_value(value).map_err(|error| {
-            plugin_internal_error_with_context("invalid web plugin config", &error)
-        })?
-    };
-    validate_web_config(&config)?;
-    Ok(config)
-}
-
-fn validate_web_config(web: &WebConfig) -> SdkResult<()> {
-    network_policy::validate_config(&web.network)?;
-    if web.fetch.request.max_body_bytes > 32 * 1024 * 1024 || web.fetch.request.timeout_secs > 120 {
-        return Err(PluginError::invalid_params(
-            "fetch.request allows at most 32 MiB and 120 seconds",
-        ));
-    }
-    if !(1..=agena_web::MAX_CRAWL_CONCURRENCY).contains(&web.crawl.limits.concurrency)
-        || web.crawl.defaults.concurrency == 0
-        || web.crawl.defaults.concurrency > web.crawl.limits.concurrency
-    {
-        return Err(PluginError::invalid_params(format!(
-            "crawl concurrency requires 1 <= defaults.concurrency <= limits.concurrency <= {}",
-            agena_web::MAX_CRAWL_CONCURRENCY
-        )));
-    }
-    if web.crawl.limits.max_pages > 1000 || web.crawl.limits.max_depth > 16 {
-        return Err(PluginError::invalid_params(
-            "crawl limits allow at most 1000 pages and depth 16",
-        ));
-    }
-    search_provider::validate_config(&web.search)?;
-    for (label, value) in [
-        ("crawl.defaults.max_pages", web.crawl.defaults.max_pages),
-        ("crawl.limits.max_pages", web.crawl.limits.max_pages),
-        ("crawl.limits.max_depth", web.crawl.limits.max_depth),
-        ("crawl.indexing.chunk_chars", web.crawl.indexing.chunk_chars),
-        (
-            "crawl.indexing.near_duplicate_hamming_distance",
-            web.crawl.indexing.near_duplicate_hamming_distance,
-        ),
-        ("search.default_limit", web.search.default_limit),
-        ("search.max_limit", web.search.max_limit),
-    ] {
-        if value == 0 {
-            return Err(PluginError::internal(format!(
-                "web plugin config `{label}` must be greater than 0"
-            )));
-        }
-    }
-    for (label, value) in [
-        ("fetch.request.delay_ms", web.fetch.request.delay_ms),
-        ("fetch.request.timeout_secs", web.fetch.request.timeout_secs),
-        (
-            "fetch.request.max_body_bytes",
-            web.fetch.request.max_body_bytes,
-        ),
-        ("browser.wait.timeout_secs", web.browser.wait.timeout_secs),
-        (
-            "crawl.indexing.document_cache_ttl_secs",
-            web.crawl.indexing.document_cache_ttl_secs,
-        ),
-        ("fetch.cache.ttl_secs", web.fetch.cache.ttl_secs),
-        ("fetch.cache.capacity", web.fetch.cache.capacity),
-        ("store.retention.max_bytes", web.store.retention.max_bytes),
-    ] {
-        if value == 0 {
-            return Err(PluginError::internal(format!(
-                "web plugin config `{label}` must be greater than 0"
-            )));
-        }
-    }
-    if web.store.retention.max_documents == 0 {
-        return Err(PluginError::internal(
-            "web plugin config `store.retention.max_documents` must be greater than 0",
-        ));
-    }
-    if web.crawl.defaults.max_pages > web.crawl.limits.max_pages {
-        return Err(PluginError::internal(
-            "web plugin config `crawl.defaults.max_pages` must be less than or equal to `crawl.limits.max_pages`",
-        ));
-    }
-    if web.crawl.defaults.max_depth > web.crawl.limits.max_depth {
-        return Err(PluginError::internal(
-            "web plugin config `crawl.defaults.max_depth` must be less than or equal to `crawl.limits.max_depth`",
-        ));
-    }
-    if web.search.default_limit > web.search.max_limit {
-        return Err(PluginError::internal(
-            "web plugin config `search.default_limit` must be less than or equal to `search.max_limit`",
-        ));
-    }
-    web.browser.chrome_options().validate()?;
-    if web
-        .browser
-        .wait
-        .for_selector
-        .as_deref()
-        .is_some_and(|value| value.trim().is_empty())
-    {
-        return Err(PluginError::internal(
-            "web plugin config `browser.wait.for_selector` must not be empty when set",
-        ));
-    }
-    Ok(())
-}
-
-fn format_fetched_page(page: &FetchedPage, focus: Option<&str>) -> String {
-    let mut lines = vec![format!("Title: {}", page.title)];
-    lines.push(format!("URL: {}", page.canonical_url));
-    lines.push(format!(
-        "Status: {} · Content: {:?} · Strategy: {}",
-        page.status, page.content_status, page.extraction_strategy
-    ));
-    lines.push(format!(
-        "Rendered: {}",
-        if page.rendered { "yes" } else { "no" }
-    ));
-    lines.push(format!("Final URL: {}", page.final_url));
-    lines.push(format!(
-        "Extractor: {}",
-        match page.extraction_backend {
-            agena_web::ExtractionBackend::Readability => "readability",
-            agena_web::ExtractionBackend::Trafilatura => "trafilatura",
-        }
-    ));
-    for warning in &page.warnings {
-        lines.push(format!("Warning: {warning}"));
-    }
-    if let Some(etag) = &page.etag {
-        lines.push(format!("ETag: {etag}"));
-    }
-    if let Some(last_modified) = &page.last_modified {
-        lines.push(format!("Last-Modified: {last_modified}"));
-    }
-    lines.push(String::new());
-    let focus = focus.map(str::trim).filter(|value| !value.is_empty());
-    if let Some(focus) = focus {
-        lines.push(format!("Focus: {focus}"));
-        lines.push(String::new());
-        let excerpts = focused_page_excerpts(page.markdown.as_str(), focus);
-        if excerpts.is_empty() {
-            lines.push(
-                "No strongly matching excerpt was found for that focus; returning a general page preview."
-                    .to_string(),
-            );
-            lines.push(String::new());
-            lines.push(preview_text(page.markdown.as_str(), 3000));
-        } else {
-            lines.push("Relevant excerpts:".to_string());
-            for (index, excerpt) in excerpts.iter().enumerate() {
-                lines.push(format!("{}. {}", index + 1, excerpt));
-            }
-        }
-    } else {
-        lines.push(page.markdown.clone());
-    }
-    lines.join("\n")
-}
-
-fn focused_page_excerpts(markdown: &str, focus: &str) -> Vec<String> {
-    let focus = focus.trim();
-    if focus.is_empty() {
-        return Vec::new();
-    }
-    let terms = focus_terms(focus);
-    if terms.is_empty() {
-        return Vec::new();
-    }
-    let mut scored_blocks: Vec<(usize, usize, String)> = markdown
-        .split("\n\n")
-        .enumerate()
-        .filter_map(|(index, block)| {
-            let trimmed = block.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            let score = score_focus_block(trimmed, terms.as_slice());
-            (score > 0).then(|| (score, index, preview_text(trimmed, 700)))
-        })
-        .collect();
-    scored_blocks.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
-    scored_blocks.truncate(3);
-    scored_blocks
-        .into_iter()
-        .map(|(_, _, block)| block)
-        .collect()
-}
-
-fn focus_terms(focus: &str) -> Vec<String> {
-    let mut terms = Vec::new();
-    let normalized_focus = focus.trim().to_lowercase();
-    if !normalized_focus.is_empty() {
-        terms.push(normalized_focus);
-    }
-
-    let mut token = String::new();
-    for ch in focus.chars() {
-        if ch.is_alphanumeric() {
-            token.extend(ch.to_lowercase());
-        } else if !token.is_empty() {
-            push_focus_term(&mut terms, &mut token);
-        }
-    }
-    if !token.is_empty() {
-        push_focus_term(&mut terms, &mut token);
-    }
-
-    terms.sort();
-    terms.dedup();
-    terms
-}
-
-fn push_focus_term(terms: &mut Vec<String>, token: &mut String) {
-    let keep = token.chars().count() >= 3
-        || token
-            .chars()
-            .any(|ch| !ch.is_ascii() && !ch.is_whitespace());
-    if keep {
-        terms.push(std::mem::take(token));
-    } else {
-        token.clear();
-    }
-}
-
-fn score_focus_block(block: &str, terms: &[String]) -> usize {
-    let normalized = block.to_lowercase();
-    let mut score = 0;
-    for term in terms {
-        if normalized.contains(term) {
-            score += if term.contains(' ') || term.chars().count() > 12 {
-                4
-            } else {
-                1
-            };
-        }
-    }
-    score
-}
-
-fn format_crawl_run(output: &CrawlRunReport) -> String {
-    let mut lines = vec![format!(
-        "Crawled from {} via {} (rendered: {}). New pages indexed: {}. Cached pages reused: {}. Exact duplicates skipped: {}. Near duplicates skipped: {}. Old pages pruned: {} ({} bytes). Failures: {}. Total cached documents: {}.",
-        output.start_url,
-        output.engine,
-        if output.rendered { "yes" } else { "no" },
-        output.stored_count,
-        output.cached_count,
-        output.duplicate_count,
-        output.near_duplicate_count,
-        output.pruned_document_count,
-        output.pruned_document_bytes,
-        output.failure_count,
-        output.total_documents
-    )];
-    lines.push(format!(
-        "Fetch attempts: {}. Discovered URLs: {}. Partial/truncated: {}.",
-        output.attempted_count, output.discovered_count, output.truncated
-    ));
-    for document in &output.documents {
-        lines.push(format!(
-            "- {} [{} chunk(s), depth {}] {}",
-            document.title, document.chunk_count, document.depth, document.url
-        ));
-    }
-    lines.push(format!(
-        "Concurrency: {}. Search these documents with web.query, then continue with web.read.",
-        output.concurrency
-    ));
-    for error in &output.page_errors {
-        lines.push(format!(
-            "- Failed {}: {} (HTTP {:?}, content {:?})",
-            error.url, error.reason, error.status, error.content_status
-        ));
-    }
-    if !output.failures.is_empty() {
-        lines.push("Failures:".to_string());
-        lines.extend(
-            output
-                .failures
-                .iter()
-                .take(5)
-                .map(|failure| format!("- {}", failure.user.fallback)),
-        );
-    }
-    lines.join("\n")
 }
 
 fn domain_allowed(url: &str, allow: &[String], block: &[String]) -> bool {

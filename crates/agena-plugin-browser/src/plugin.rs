@@ -1,6 +1,7 @@
 mod browser_tools;
 mod downloads;
 mod managed_preview;
+mod screenshots;
 mod sessions;
 mod uploads;
 
@@ -13,14 +14,13 @@ use agena_domain::{BackgroundActivity, BackgroundActivityKind, BackgroundActivit
 use agena_plugin_host::sdk::attachment::{AttachmentItem, AttachmentKind, AttachmentSource};
 use agena_plugin_host::sdk::{
     Result as SdkResult, ToolInvokeContext, ToolInvokeOutput, async_trait,
-    browser::BrowserController,
+    browser::BrowserController, permission_wait::Deadline,
 };
 use agena_plugin_host::{
     PluginError,
     sdk::host_api::{self, HostClient},
 };
 use agena_web::{managed_preview::ManagedPreviewTarget, prepare_fetch_url};
-use base64::Engine as _;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, mpsc};
@@ -81,9 +81,8 @@ impl BrowserConfig {
         let config: Self = if value.is_null() {
             Self::default()
         } else {
-            serde_json::from_value(value).map_err(|error| {
-                plugin_internal_error_with_context("invalid browser plugin settings", &error)
-            })?
+            serde_json::from_value(value)
+                .map_err(|error| PluginError::invalid_params_error(&error))?
         };
         config.chrome_options().validate()?;
         network_policy::validate_fake_ip_ranges(&config.fake_ip_ranges)?;
@@ -806,14 +805,17 @@ impl BrowserPlugin {
         context: &ToolInvokeContext<'_>,
         input: &BrowserClickInput,
     ) -> SdkResult<ToolInvokeOutput> {
-        let access = self.browser_access(context, &input.session_id).await?;
+        let deadline = Deadline::new(Duration::from_millis(input.timeout_ms));
+        let access = self
+            .browser_access_until(context, &input.session_id, false, &deadline)
+            .await?;
         self.run_browser_command(
             &access,
             "click",
             serde_json::json!({
                 "action": "click", "selector": input.selector, "frameId": input.frame_id,
             }),
-            input.timeout_ms,
+            &deadline,
             input.return_snapshot,
         )
         .await
@@ -823,7 +825,7 @@ impl BrowserPlugin {
         tags(network, interactive, mutate),
         name = "type",
         summary = "Fill an editable browser element by @ref or CSS selector, optionally pressing Enter.",
-        help = "After submitting with press_enter, inspect the resulting page. Use browser.snapshot when return_snapshot is false. When the page requires verification or sign-in, read tools_help for browser.request_takeover and invoke it for this page before ending the task.",
+        help = "After submitting with press_enter, inspect the resulting page. Use browser.snapshot when return_snapshot is false.",
         translations(
             locale(
                 "ar-SA",
@@ -860,7 +862,7 @@ impl BrowserPlugin {
             locale(
                 "zh-CN",
                 summary = "填写由 CSS 或最新快照引用选定的浏览器输入框，可选择按回车。",
-                help = "按回车提交后查看页面结果。return_snapshot 为 false 时可调用 browser.snapshot 查看。遇到需要用户完成的验证或登录，先用 tools_help 查看 browser.request_takeover，再为当前页面发起接管请求。"
+                help = "按回车提交后查看页面结果。return_snapshot 为 false 时可调用 browser.snapshot 查看。"
             ),
             locale(
                 "zh-TW",
@@ -873,11 +875,14 @@ impl BrowserPlugin {
         context: &ToolInvokeContext<'_>,
         input: &BrowserTypeInput,
     ) -> SdkResult<ToolInvokeOutput> {
-        let access = self.browser_access(context, &input.session_id).await?;
+        let deadline = Deadline::new(Duration::from_millis(input.timeout_ms));
+        let access = self
+            .browser_access_until(context, &input.session_id, false, &deadline)
+            .await?;
         self.run_browser_command(&access, "fill", serde_json::json!({
             "action": "fill", "selector": input.selector, "value": input.text, "pressEnter": input.press_enter,
             "frameId": input.frame_id,
-        }), input.timeout_ms, input.return_snapshot).await
+        }), &deadline, input.return_snapshot).await
     }
 
     #[tool(
@@ -940,7 +945,10 @@ impl BrowserPlugin {
                 "Supply at most one of selector, text, url or load_state. state requires selector.",
             ));
         }
-        let access = self.browser_access(context, &input.session_id).await?;
+        let deadline = Deadline::new(Duration::from_millis(input.timeout_ms));
+        let access = self
+            .browser_access_until(context, &input.session_id, false, &deadline)
+            .await?;
         let mut command = serde_json::json!({"action": "wait", "timeout": input.timeout_ms, "frameId": input.frame_id});
         if let Some(selector) = &input.selector {
             command["selector"] = serde_json::json!(selector);
@@ -957,14 +965,8 @@ impl BrowserPlugin {
                     .unwrap_or(BrowserLoadState::DomContentLoaded)
             );
         }
-        self.run_browser_command(
-            &access,
-            "wait",
-            command,
-            input.timeout_ms,
-            input.return_snapshot,
-        )
-        .await
+        self.run_browser_command(&access, "wait", command, &deadline, input.return_snapshot)
+            .await
     }
 
     #[tool(
@@ -1028,111 +1030,7 @@ impl BrowserPlugin {
         context: &ToolInvokeContext<'_>,
         input: &BrowserScreenshotInput,
     ) -> SdkResult<ToolInvokeOutput> {
-        let access = self.browser_access(context, &input.session_id).await?;
-        let full_page = input.full_page;
-        let capture_slot = access.page.driver.lock_capture().await?;
-        let capture = async move {
-            let _slot = capture_slot;
-            let screenshot = access
-                .page
-                .driver
-                .command(
-                    "Page.captureScreenshot",
-                    serde_json::json!({"format": "png", "captureBeyondViewport": full_page}),
-                )
-                .await?;
-            Ok::<_, PluginError>((access, screenshot))
-        };
-        let (access, screenshot) = if full_page {
-            // A cancelled tool can leave the CDP command in flight. Keep the
-            // capture slot and page access while the command is pending.
-            let callback = host_api::current_host_callback_context().unwrap_or_default();
-            tokio::spawn(host_api::run_in_isolated_host_callback_context(
-                callback, capture,
-            ))
-            .await
-            .map_err(|error| PluginError::internal_error(&error))??
-        } else {
-            capture.await?
-        };
-        access.page.verify_committed_url().await?;
-        let encoded = screenshot["data"]
-            .as_str()
-            .ok_or_else(|| PluginError::internal("Chrome returned no screenshot data"))?;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(encoded)
-            .map_err(|error| {
-                plugin_internal_error_with_context("invalid screenshot data", &error)
-            })?;
-        let path = match input.path.as_deref() {
-            Some(path) if Path::new(path).is_absolute() => PathBuf::from(path),
-            Some(_) if context.is_global() => {
-                return Err(PluginError::invalid_params(
-                    "global sessions require an explicit full absolute path",
-                ));
-            }
-            Some(path) => self.workspace_root()?.join(path),
-            None => browser_artifacts_root(
-                context,
-                if context.is_global() {
-                    Path::new("")
-                } else {
-                    self.workspace_root()?
-                },
-            )
-            .join("browser")
-            .join(format!("{}.png", uuid::Uuid::new_v4())),
-        };
-        if input.path.is_some() {
-            self.state()?
-                .host
-                .require_path_permission(
-                    agena_plugin_host::sdk::host_api::PathPermissionQuery::write(
-                        path.to_string_lossy(),
-                    ),
-                )
-                .await?;
-        }
-        let size_bytes = bytes.len() as u64;
-        agena_plugin_support::artifact_file::persist_replace_or_create(
-            path.clone(),
-            bytes,
-            "browser screenshot",
-        )
-        .await?;
-        let attachment = AttachmentItem {
-            kind: AttachmentKind::Image,
-            mime: "image/png".to_string(),
-            source: AttachmentSource::LocalPath {
-                path: path.to_string_lossy().to_string(),
-            },
-            filename: path
-                .file_name()
-                .and_then(|value| value.to_str())
-                .map(ToOwned::to_owned),
-            title: Some(format!("Browser screenshot {}", input.session_id)),
-            size_bytes: Some(size_bytes),
-            sha256: None,
-            width: None,
-            height: None,
-            duration_ms: None,
-            page_count: None,
-        };
-        Ok(ToolInvokeOutput::from_parts(
-            "browser screenshot",
-            format!("image/png · {size_bytes} bytes"),
-            format!("Saved browser screenshot to '{}'.", path.display()),
-            Some(serde_json::json!({
-                "session_id": input.session_id,
-                "path": path,
-                "size_bytes": size_bytes,
-            })),
-            std::collections::BTreeMap::from([
-                ("agena.effect".to_string(), "file_changes".to_string()),
-                ("path".to_string(), path.to_string_lossy().to_string()),
-            ]),
-            vec![attachment],
-        ))
+        self.capture_browser_screenshot(context, input).await
     }
 
     #[tool(
@@ -1188,84 +1086,7 @@ impl BrowserPlugin {
         context: &ToolInvokeContext<'_>,
         input: &BrowserDownloadInput,
     ) -> SdkResult<ToolInvokeOutput> {
-        let access = self.browser_access(context, &input.session_id).await?;
-        let preview = access.page.preview.clone();
-        const MAX_DOWNLOAD_BYTES: u64 = 100 * 1024 * 1024;
-        let trigger = match (&input.url, &input.selector, &input.frame_id) {
-            (Some(url), None, None) => {
-                let url = prepare_fetch_url(url).map_err(PluginError::invalid_params)?;
-                self.validate_browser_destination(preview.as_ref(), &url)
-                    .await?;
-                downloads::DownloadTrigger::Navigate(url.to_string())
-            }
-            (None, Some(selector), frame_id) => downloads::DownloadTrigger::Click {
-                selector: selector.clone(),
-                frame_id: frame_id.clone(),
-            },
-            _ => {
-                return Err(PluginError::invalid_params(
-                    "Supply exactly one of url and selector. frame_id requires selector.",
-                ));
-            }
-        };
-        let download_dir = browser_artifacts_root(
-            context,
-            if context.is_global() {
-                Path::new("")
-            } else {
-                self.workspace_root()?
-            },
-        )
-        .join("browser/downloads")
-        .join(uuid::Uuid::new_v4().simple().to_string());
-        let result = downloads::transfer(
-            access,
-            trigger,
-            download_dir,
-            MAX_DOWNLOAD_BYTES,
-            Duration::from_millis(input.timeout_ms),
-            self.browser_state.download_gate.clone(),
-        )
-        .await?;
-        if let Some(preview) = &preview {
-            preview.validate().await.map_err(managed_preview::denied)?;
-        }
-        let filename = result.filename.clone().or_else(|| {
-            result
-                .path
-                .file_name()
-                .and_then(|value| value.to_str())
-                .map(str::to_owned)
-        });
-        let attachment = AttachmentItem {
-            kind: AttachmentKind::detect("", filename.as_deref()),
-            mime: "application/octet-stream".into(),
-            source: AttachmentSource::LocalPath {
-                path: result.path.display().to_string(),
-            },
-            filename: filename.clone(),
-            title: Some("Browser download".into()),
-            size_bytes: Some(result.size),
-            sha256: None,
-            width: None,
-            height: None,
-            duration_ms: None,
-            page_count: None,
-        };
-        Ok(ToolInvokeOutput::from_parts(
-            "browser download",
-            format!("{} bytes · completed GUID {}", result.size, result.guid),
-            format!(
-                "Saved completed browser download at {}.\n{}",
-                result.path.display(),
-                result.warnings.join("\n")
-            ),
-            Some(
-                serde_json::json!({"session_id":input.session_id,"url":result.url,"filename":filename,"path":result.path,"size_bytes":result.size,"download_guid":result.guid,"state":"completed","cleanup_warnings":result.warnings}),
-            ),
-            Default::default(),
-            vec![attachment],
-        ))
+        self.download_browser_file(context, input).await
     }
 
     #[tool(
@@ -1536,15 +1357,6 @@ fn browser_artifacts_root(context: &ToolInvokeContext<'_>, project: &Path) -> Pa
     } else {
         layout.artifacts_dir(project)
     }
-}
-
-fn plugin_internal_error_with_context(
-    context: &str,
-    error: &(dyn std::error::Error + 'static),
-) -> PluginError {
-    PluginError::internal(agena_failure::diagnostic::format_error_chain_with_context(
-        context, error,
-    ))
 }
 
 fn log_secondary_plugin_failure(operation: &str, error: &PluginError) {

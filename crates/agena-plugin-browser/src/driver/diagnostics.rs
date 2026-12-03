@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc};
 
 use base64::Engine as _;
 use serde::Serialize;
@@ -46,9 +46,9 @@ pub struct ResponseBody {
 }
 
 pub(super) struct BodySource {
-    key: RequestKey,
+    pub(super) key: RequestKey,
     pub(super) entry: NetworkEntry,
-    captured: Option<Result<ResponseBody, &'static str>>,
+    captured: Option<Result<Arc<ResponseBody>, &'static str>>,
 }
 
 impl BodySource {
@@ -67,7 +67,7 @@ impl BodySource {
         self.entry.state
     }
 
-    pub(super) async fn read(&self, client: &CdpClient) -> Result<ResponseBody, &'static str> {
+    pub(super) async fn read(&self, client: &CdpClient) -> Result<Arc<ResponseBody>, &'static str> {
         match self.entry.state {
             "failed" => return Err("request_failed"),
             "finished" => {}
@@ -111,17 +111,11 @@ impl Diagnostics {
         }
     }
 
-    pub(super) fn record(
-        &mut self,
-        event: &CdpEvent,
-        main: bool,
-        capture_console: bool,
-    ) -> Option<RequestKey> {
+    pub(super) fn record(&mut self, event: &CdpEvent, main: bool, capture_console: bool) {
         match event.method.as_str() {
             "Page.frameNavigated" if main && event.params.pointer("/frame/parentId").is_none() => {
                 let frame = &event.params["frame"];
                 self.main_frame = string(&frame["id"], 128);
-                None
             }
             "Network.requestWillBeSent"
             | "Network.responseReceived"
@@ -129,23 +123,29 @@ impl Diagnostics {
             | "Network.loadingFailed" => self.network_event(event, main),
             "Runtime.consoleAPICalled" | "Runtime.exceptionThrown" | "Log.entryAdded" => {
                 self.log(event, capture_console);
-                None
             }
-            _ => None,
+            _ => {}
         }
     }
 
-    fn network_event(&mut self, event: &CdpEvent, main: bool) -> Option<RequestKey> {
+    fn network_event(&mut self, event: &CdpEvent, main: bool) {
         let p = &event.params;
+        let (Some(session), Some(id)) = (event.session_id.as_deref(), p["requestId"].as_str())
+        else {
+            return;
+        };
         let key = RequestKey {
-            session: event.session_id.as_deref()?.to_owned(),
-            id: p["requestId"].as_str()?.to_owned(),
+            session: session.to_owned(),
+            id: id.to_owned(),
         };
         let index = self.requests.iter().position(|entry| entry.key == key);
         let timestamp = p["timestamp"].as_f64();
         self.seq += 1;
         let mut request = match index {
-            Some(index) => self.requests.remove(index)?,
+            Some(index) => self
+                .requests
+                .remove(index)
+                .expect("located diagnostic request"),
             None if event.method == "Network.requestWillBeSent" => Request {
                 key: key.clone(),
                 loader_id: String::new(),
@@ -165,7 +165,7 @@ impl Diagnostics {
                     redirects: 0,
                 },
             },
-            _ => return None,
+            _ => return,
         };
         request.entry.seq = self.seq;
         match event.method.as_str() {
@@ -207,7 +207,6 @@ impl Diagnostics {
         request.entry.duration_ms = timestamp
             .zip(request.started)
             .map(|(now, start)| ((now - start).max(0.0) * 1_000.0).round());
-        let mut capture = None;
         if main
             && request.entry.resource_type == "Document"
             && request.entry.frame_id == self.main_frame
@@ -217,9 +216,6 @@ impl Diagnostics {
                 entry: request.entry.clone(),
                 captured: None,
             };
-            if source.entry.state == "finished" && source.is_html() {
-                capture = Some(key);
-            }
             if let Some((_, entry)) = self
                 .documents
                 .iter_mut()
@@ -238,18 +234,18 @@ impl Diagnostics {
             self.requests.pop_front();
         }
         self.requests.push_back(request);
-        capture
     }
 
     pub(super) fn save_body(
         &mut self,
         key: &RequestKey,
-        result: Result<ResponseBody, &'static str>,
+        result: Result<Arc<ResponseBody>, &'static str>,
     ) {
-        if let Some((_, source)) = self
-            .documents
-            .iter_mut()
-            .find(|(_, source)| &source.key == key)
+        if result.is_ok()
+            && let Some((_, source)) = self
+                .documents
+                .iter_mut()
+                .find(|(_, source)| &source.key == key)
         {
             source.captured = Some(result);
         }
@@ -381,8 +377,10 @@ impl Diagnostics {
 pub(super) async fn read_body(
     client: &CdpClient,
     key: &RequestKey,
-) -> Result<ResponseBody, &'static str> {
-    let response = tokio::time::timeout(
+) -> Result<Arc<ResponseBody>, &'static str> {
+    static BODY_READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+    let slot = BODY_READS.try_acquire().map_err(|_| "busy")?;
+    let mut response = tokio::time::timeout(
         std::time::Duration::from_secs(3),
         client.send_command(
             "Network.getResponseBody",
@@ -399,21 +397,34 @@ pub(super) async fn read_body(
             "unavailable"
         }
     })?;
-    let body = response["body"].as_str().ok_or("unavailable")?;
-    let decoded;
-    let text = if response["base64Encoded"] == true {
-        decoded = base64::engine::general_purpose::STANDARD
-            .decode(body)
-            .map_err(|_| "unavailable")?;
-        std::str::from_utf8(&decoded).map_err(|_| "non_text")?
-    } else {
-        body
+    let Value::String(body) = response["body"].take() else {
+        return Err("unavailable");
     };
-    let capped = super::utf8_prefix(text, MAX_BODY_BYTES);
-    Ok(ResponseBody {
-        text: capped.to_owned(),
-        truncated: capped.len() < text.len(),
+    let encoded = response["base64Encoded"] == true;
+    if encoded && body.len() > MAX_BODY_BYTES.div_ceil(3) * 4 {
+        return Err("too_large");
+    }
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        let text = if encoded {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(body)
+                .map_err(|_| "unavailable")?;
+            String::from_utf8(bytes).map_err(|_| "non_text")?
+        } else {
+            body
+        };
+        let prefix = agena_domain::text::truncate_utf8_prefix(&text, MAX_BODY_BYTES);
+        let truncated = prefix.truncated;
+        let text = if truncated {
+            prefix.text.to_owned()
+        } else {
+            text
+        };
+        Ok(Arc::new(ResponseBody { text, truncated }))
     })
+    .await
+    .map_err(|_| "unavailable")?
 }
 
 fn url_text(value: &Value) -> String {
@@ -432,7 +443,9 @@ fn url_text(value: &Value) -> String {
 }
 
 fn prefix(text: &str, max_bytes: usize) -> String {
-    super::utf8_prefix(text, max_bytes).to_owned()
+    agena_domain::text::truncate_utf8_prefix(text, max_bytes)
+        .text
+        .to_owned()
 }
 
 fn string(value: &Value, limit: usize) -> String {
@@ -449,7 +462,10 @@ pub fn console_text(args: &Value) -> String {
                 .as_str()
                 .or_else(|| arg["description"].as_str());
             value.map_or_else(
-                || prefix(&arg["value"].to_string(), 256),
+                || match &arg["value"] {
+                    Value::Null | Value::Number(_) | Value::Bool(_) => arg["value"].to_string(),
+                    _ => arg["type"].as_str().unwrap_or_default().to_owned(),
+                },
                 |s| prefix(s, 256),
             )
         })

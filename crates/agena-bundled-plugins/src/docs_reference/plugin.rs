@@ -1,9 +1,27 @@
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::sync::LazyLock;
 
 use agena_plugin_sdk::{PluginManifest, SettingsContract};
 use serde_json::Value;
 
 use super::{cell_text, code_cell, default_cell, nonempty, session_kinds, yes_or_no};
+
+// The bundled command summaries are single-line messages in the English
+// client catalog. Read the catalog without linking the terminal UI.
+static ENGLISH_COMMAND_SUMMARIES: LazyLock<BTreeMap<&str, &str>> = LazyLock::new(|| {
+    include_str!("../../../agena-tui/locales/en-US/main.ftl")
+        .lines()
+        .filter_map(|line| {
+            let (key, text) = line.split_once(" = ")?;
+            if key.starts_with("command-") && key.ends_with("-summary") {
+                nonempty(Some(text)).map(|text| (key, text))
+            } else {
+                None
+            }
+        })
+        .collect()
+});
 
 pub(super) fn render_declarations(out: &mut String, id: &str, manifest: &PluginManifest) {
     if let Some(settings) = &manifest.settings {
@@ -11,16 +29,33 @@ pub(super) fn render_declarations(out: &mut String, id: &str, manifest: &PluginM
     }
     if !manifest.commands.is_empty() {
         writeln!(out, "### Commands\n").unwrap();
-        writeln!(out, "| Command ID | Slash spellings | Sessions | Summary |").unwrap();
-        writeln!(out, "| --- | --- | --- | --- |").unwrap();
+        writeln!(
+            out,
+            "| Command ID | Slash spellings | Usage | Sessions | Summary |"
+        )
+        .unwrap();
+        writeln!(out, "| --- | --- | --- | --- | --- |").unwrap();
         for command in &manifest.commands {
-            let spellings = command.invocation_names().map(|name| format!("/{name}"));
-            let summary = nonempty(command.docs.summary.as_deref())
+            let mut spellings = command
+                .invocation_names()
+                .map(|name| format!("/{name}"))
+                .peekable();
+            let usage = match (spellings.peek(), nonempty(command.docs.usage.as_deref())) {
+                (Some(slash), Some(arguments)) => code_cell(&format!("{slash} {arguments}")),
+                (None, Some(arguments)) => code_cell(arguments),
+                (_, None) => "—".into(),
+            };
+            let summary = command
+                .docs
+                .summary_key
+                .as_deref()
+                .and_then(|key| ENGLISH_COMMAND_SUMMARIES.get(key).copied())
+                .or_else(|| nonempty(command.docs.summary.as_deref()))
                 .or_else(|| (command.title != command.id).then_some(command.title.as_str()))
                 .unwrap_or("");
             writeln!(
                 out,
-                "| {} | {} | {} | {} |",
+                "| {} | {} | {usage} | {} | {} |",
                 code_cell(&command.id),
                 code_list(spellings),
                 session_kinds(command.applies_to),
@@ -196,5 +231,47 @@ fn code_list(values: impl IntoIterator<Item = impl AsRef<str>>) -> String {
         "—".into()
     } else {
         entries.join(", ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agena_plugin_sdk::Plugin;
+
+    #[test]
+    fn command_reference_resolves_summary_keys_and_declared_usage() {
+        let mut manifest = crate::tool::new_commands_plugin().manifest();
+        let rewind = manifest
+            .commands
+            .iter_mut()
+            .find(|command| command.id == "rewind")
+            .unwrap();
+        rewind.docs.summary = Some("literal fallback".into());
+        let mut reference = String::new();
+        render_declarations(&mut reference, "agena.commands", &manifest);
+        let rewind_row = reference
+            .lines()
+            .find(|line| line.starts_with("| `rewind` |"))
+            .unwrap();
+        assert_eq!(
+            rewind_row,
+            "| `rewind` | `/rewind`, `/backtrack` | `/rewind [message_id] [in-place]` | Project, Bot | Retract a user message and every later message, as a new branch or in place |"
+        );
+
+        manifest
+            .commands
+            .iter_mut()
+            .find(|command| command.id == "rewind")
+            .unwrap()
+            .docs
+            .summary_key = Some("command-fixture-summary".into());
+        reference.clear();
+        render_declarations(&mut reference, "agena.commands", &manifest);
+        let rewind_row = reference
+            .lines()
+            .find(|line| line.starts_with("| `rewind` |"))
+            .unwrap();
+        assert!(rewind_row.ends_with("| literal fallback |"));
     }
 }

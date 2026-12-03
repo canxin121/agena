@@ -110,8 +110,7 @@ impl PlanPlugin {
             ctx.settings.clone(),
             "invalid planning config",
         )?;
-        self.inner
-            .initialize(ctx, WorkflowPluginConfig { plan }, host)?;
+        self.inner.initialize(WorkflowPluginConfig { plan }, host)?;
         Ok(InitOutcome::ack(agena_plugin_host::sdk::Plugin::manifest(
             self,
         )))

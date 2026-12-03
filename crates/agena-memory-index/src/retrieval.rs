@@ -2,7 +2,10 @@ use std::{collections::BTreeSet, iter::Peekable, ops::Range, str::CharIndices};
 
 use agena_domain::text::{MarkerPlacement, truncate_head_tail_scalars, truncate_scalars_prefix};
 
-use crate::{DEFAULT_EXCERPT_CHARS, MemoryExcerpt, MemorySearchDocument, MemorySearchHit};
+use crate::{
+    DEFAULT_EXCERPT_CHARS, MemoryExcerpt, MemoryExcerptAnchor, MemorySearchDocument,
+    MemorySearchEvidence, MemorySearchHit, MemorySearchSummary,
+};
 
 const MAX_QUERY_CHARS: usize = 4096;
 const MAX_WORD_TERMS: usize = 64;
@@ -195,16 +198,68 @@ impl LiteralQuery {
 
     pub fn hit(&self, document: MemorySearchDocument, score: f32) -> MemorySearchHit {
         let excerpt = excerpt(&document.body, self, DEFAULT_EXCERPT_CHARS);
-        let (_, matched_terms) = self.evidence(&format!(
-            "{}\n{}\n{}\n{}",
-            document.name, document.description, document.path, excerpt.text
-        ));
+        let matched_terms = self.matched_terms(
+            &document.name,
+            &document.description,
+            &document.path,
+            &excerpt,
+        );
         MemorySearchHit {
             document,
             score,
             excerpt,
             matched_terms,
         }
+    }
+
+    pub fn evidence_hit(
+        &self,
+        document: &MemorySearchDocument,
+        score: f32,
+        max_chars: usize,
+    ) -> MemorySearchEvidence {
+        let excerpt = excerpt(&document.body, self, max_chars.min(1024));
+        let anchor = if self.is_empty() {
+            None
+        } else {
+            self.anchor(&excerpt.text, 0..excerpt.text.len())
+                .map(|range| MemoryExcerptAnchor {
+                    start: range.start,
+                    end: range.end,
+                })
+        };
+        let summary = MemorySearchSummary {
+            id: document.id.clone(),
+            name: truncate_scalars_prefix(&document.name, 256).text.to_owned(),
+            description: truncate_scalars_prefix(&document.description, 320)
+                .text
+                .to_owned(),
+            kind: document.kind,
+            path: document.path.clone(),
+        };
+        let matched_terms =
+            self.matched_terms(&summary.name, &summary.description, &summary.path, &excerpt);
+        MemorySearchEvidence {
+            document: summary,
+            score,
+            excerpt,
+            anchor,
+            matched_terms,
+        }
+    }
+
+    fn matched_terms(
+        &self,
+        name: &str,
+        description: &str,
+        path: &str,
+        excerpt: &MemoryExcerpt,
+    ) -> Vec<String> {
+        if self.is_empty() {
+            return Vec::new();
+        }
+        self.evidence(&format!("{name}\n{description}\n{path}\n{}", excerpt.text))
+            .1
     }
 }
 

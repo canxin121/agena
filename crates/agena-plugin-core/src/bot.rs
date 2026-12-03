@@ -203,9 +203,7 @@ impl BotPlugin {
             .get()
             .ok_or_else(|| PluginError::internal("Bot service not initialized"))?;
         let value = host.bot_operation(request.clone()).await?;
-        let mut result = ToolInvokeOutput::text(serde_json::to_string(&value)?);
-        result.payload = Some(value);
-        Ok(result)
+        Ok(crate::reply::value_reply(value))
     }
 
     #[tool(
@@ -260,9 +258,7 @@ impl BotPlugin {
             .get()
             .ok_or_else(|| PluginError::internal("Bot service not initialized"))?;
         let value = host.bot_profile_operation(request.clone()).await?;
-        let mut result = ToolInvokeOutput::text(serde_json::to_string(&value)?);
-        result.payload = Some(value);
-        Ok(result)
+        Ok(crate::reply::value_reply(value))
     }
 
     #[tool(
@@ -321,9 +317,7 @@ impl BotPlugin {
             .get()
             .ok_or_else(|| PluginError::internal("integration host is unavailable"))?;
         let value = host.manage_integrations(input.clone()).await?;
-        let mut output = ToolInvokeOutput::text(serde_json::to_string(&value)?);
-        output.payload = Some(value);
-        Ok(output)
+        Ok(crate::reply::value_reply(value))
     }
 }
 

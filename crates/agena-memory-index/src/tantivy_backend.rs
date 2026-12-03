@@ -20,7 +20,8 @@ use tantivy::{
 };
 
 use super::{
-    MAX_SEARCH_RESULTS, MemoryIndexError, MemorySearchDocument, MemorySearchHit, validate_documents,
+    DEFAULT_EXCERPT_CHARS, MAX_SEARCH_RESULTS, MemoryIndexError, MemorySearchDocument,
+    MemorySearchEvidence, MemorySearchHit, RevisionedMemoryDocument, validate_documents,
 };
 use crate::retrieval::{LiteralQuery, MAX_WORD_BYTES, WordSpans, cjk_text, lowercase, sort_hits};
 
@@ -35,6 +36,8 @@ const CACHE_LOCK: &str = ".index.lock";
 struct IndexManifest {
     format: String,
     documents: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    source_revisions: BTreeMap<String, String>,
 }
 
 impl IndexManifest {
@@ -47,6 +50,31 @@ impl IndexManifest {
         Ok(Self {
             format: CACHE_FORMAT.to_owned(),
             documents,
+            source_revisions: BTreeMap::new(),
+        })
+    }
+
+    fn from_revisioned(
+        documents: &[RevisionedMemoryDocument],
+        previous: Option<&Self>,
+    ) -> Result<Self, MemoryIndexError> {
+        validate_documents(documents.iter().map(|entry| &entry.document))?;
+        let mut hashes = BTreeMap::new();
+        let mut revisions = BTreeMap::new();
+        for entry in documents {
+            let id = &entry.document.id;
+            let hash = previous
+                .filter(|previous| previous.source_revisions.get(id) == Some(&entry.revision))
+                .and_then(|previous| previous.documents.get(id))
+                .cloned()
+                .map_or_else(|| document_hash(&entry.document), Ok)?;
+            hashes.insert(id.clone(), hash);
+            revisions.insert(id.clone(), entry.revision.clone());
+        }
+        Ok(Self {
+            format: CACHE_FORMAT.to_owned(),
+            documents: hashes,
+            source_revisions: revisions,
         })
     }
 
@@ -103,9 +131,7 @@ impl MemoryIndex {
         documents: &[MemorySearchDocument],
     ) -> Result<(), MemoryIndexError> {
         let manifest = IndexManifest::from_documents(documents)?;
-        let _lock = self.lock_cache(true)?.ok_or_else(|| {
-            MemoryIndexError::InvalidCache("cache lock was not created".to_owned())
-        })?;
+        let _lock = self.write_lock()?;
         let (schema, fields) = build_schema();
         if let Some(snapshot) = self.open_current(&schema)? {
             if snapshot.manifest == manifest {
@@ -131,9 +157,7 @@ impl MemoryIndex {
         documents: &[MemorySearchDocument],
     ) -> Result<(), MemoryIndexError> {
         let manifest = IndexManifest::from_documents(documents)?;
-        let _lock = self.lock_cache(true)?.ok_or_else(|| {
-            MemoryIndexError::InvalidCache("cache lock was not created".to_owned())
-        })?;
+        let _lock = self.write_lock()?;
         let (schema, fields) = build_schema();
         self.rebuild(&schema, &fields, documents, &manifest)
     }
@@ -158,39 +182,83 @@ impl MemoryIndex {
         let Some(snapshot) = self.open_current(&schema)? else {
             return Ok(Vec::new());
         };
-        let limit = limit.min(MAX_SEARCH_RESULTS);
-        let searcher = snapshot.reader.searcher();
-        let parsed_query = literal_query(&query, &fields);
-        let collector = TopDocs::with_limit(limit).order_by_score();
-        let top_docs: Vec<(f32, DocAddress)> = searcher
-            .search(&parsed_query, &collector)
-            .map_err(search_cache_error)?;
-        let mut hits = Vec::with_capacity(top_docs.len());
-        for (score, address) in top_docs {
-            let stored = searcher
-                .doc::<TantivyDocument>(address)
-                .map_err(search_cache_error)?;
-            let encoded = stored
-                .get_first(fields.document)
-                .and_then(|value| value.as_str())
-                .ok_or_else(|| {
-                    MemoryIndexError::InvalidCache("record payload is missing".to_owned())
-                })?;
-            let document: MemorySearchDocument =
-                serde_json::from_str(encoded).map_err(|error| {
-                    MemoryIndexError::InvalidCache(format!("record payload is invalid: {error}"))
-                })?;
-            let hash = document_hash(&document)?;
-            if snapshot.manifest.documents.get(&document.id) != Some(&hash) {
-                return Err(MemoryIndexError::InvalidCache(
-                    "record payload does not match its current manifest".to_owned(),
-                ));
-            }
-            hits.push(query.hit(document, score));
-        }
+        let mut hits = search_current(&snapshot, &fields, &query, limit, |document, score| {
+            Ok(query.hit(document, score))
+        })?;
         sort_hits(&mut hits);
-        hits.truncate(limit);
         Ok(hits)
+    }
+
+    /// Apply a caller-authorized snapshot incrementally and rank against that
+    /// exact generation. Other callers cannot replace the corpus between its
+    /// synchronization and top-K selection. The cache is rebuilt on damage.
+    pub fn search_snapshot(
+        &self,
+        query: &str,
+        limit: usize,
+        documents: &[RevisionedMemoryDocument],
+    ) -> Result<Vec<MemorySearchEvidence>, MemoryIndexError> {
+        let query = LiteralQuery::new(query);
+        if limit == 0 || query.is_empty() || documents.is_empty() {
+            return Ok(Vec::new());
+        }
+        let _lock = self.write_lock()?;
+        let (schema, fields) = build_schema();
+        let current = self.open_current(&schema)?;
+        let source = || documents.iter().map(|entry| &entry.document);
+        let authorized = source()
+            .map(|document| (document.id.as_str(), document))
+            .collect::<BTreeMap<_, _>>();
+        let read_generation = |snapshot: &CacheSnapshot| {
+            search_current(snapshot, &fields, &query, limit, |document, score| {
+                let source = authorized
+                    .get(document.id.as_str())
+                    .filter(|source| ***source == document)
+                    .ok_or_else(|| {
+                        MemoryIndexError::InvalidCache(
+                            "index hit disagrees with the authorized generation".into(),
+                        )
+                    })?;
+                Ok(query.evidence_hit(source, score, DEFAULT_EXCERPT_CHARS))
+            })
+        };
+        if let Some(mut snapshot) = current {
+            let manifest = IndexManifest::from_revisioned(documents, Some(&snapshot.manifest))?;
+            let synchronize = || {
+                if snapshot.manifest != manifest {
+                    commit_documents(
+                        &snapshot.index,
+                        &fields,
+                        source(),
+                        &manifest,
+                        Some(&snapshot.manifest),
+                    )
+                    .map_err(|error| match error {
+                        MemoryIndexError::Tantivy(error) => search_cache_error(error),
+                        other => other,
+                    })?;
+                    snapshot.reader.reload().map_err(search_cache_error)?;
+                    snapshot.manifest = manifest;
+                }
+                read_generation(&snapshot)
+            };
+            match synchronize() {
+                Err(MemoryIndexError::InvalidCache(_)) => {}
+                other => return other.map(order_evidence),
+            }
+        }
+        // Recompute hashes from the authorized bytes when repairing corruption.
+        let manifest = IndexManifest::from_revisioned(documents, None)?;
+        self.rebuild(&schema, &fields, source(), &manifest)?;
+        let snapshot = self.open_current(&schema)?.ok_or_else(|| {
+            MemoryIndexError::InvalidCache("index could not be opened after rebuild".into())
+        })?;
+        read_generation(&snapshot).map(order_evidence)
+    }
+
+    fn write_lock(&self) -> Result<fs::File, MemoryIndexError> {
+        self.lock_cache(true)?
+            .ok_or_else(|| MemoryIndexError::InvalidCache("cache lock was not created".to_owned()))
     }
 
     fn lock_cache(&self, write: bool) -> Result<Option<fs::File>, MemoryIndexError> {
@@ -282,11 +350,11 @@ impl MemoryIndex {
         }
     }
 
-    fn rebuild(
+    fn rebuild<'a>(
         &self,
         schema: &Schema,
         fields: &MemoryIndexFields,
-        documents: &[MemorySearchDocument],
+        documents: impl IntoIterator<Item = &'a MemorySearchDocument>,
         manifest: &IndexManifest,
     ) -> Result<(), MemoryIndexError> {
         // Build completely before replacing the cache. The stable lock outside
@@ -319,10 +387,59 @@ impl MemoryIndex {
     }
 }
 
+fn search_current<T>(
+    snapshot: &CacheSnapshot,
+    fields: &MemoryIndexFields,
+    query: &LiteralQuery,
+    limit: usize,
+    mut project: impl FnMut(MemorySearchDocument, f32) -> Result<T, MemoryIndexError>,
+) -> Result<Vec<T>, MemoryIndexError> {
+    let searcher = snapshot.reader.searcher();
+    let parsed_query = literal_query(query, fields);
+    let collector = TopDocs::with_limit(limit.min(MAX_SEARCH_RESULTS)).order_by_score();
+    let top_docs: Vec<(f32, DocAddress)> = searcher
+        .search(&parsed_query, &collector)
+        .map_err(search_cache_error)?;
+    let mut hits = Vec::with_capacity(top_docs.len());
+    for (score, address) in top_docs {
+        let stored = searcher
+            .doc::<TantivyDocument>(address)
+            .map_err(search_cache_error)?;
+        let encoded = stored
+            .get_first(fields.document)
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| {
+                MemoryIndexError::InvalidCache("record payload is missing".to_owned())
+            })?;
+        let document: MemorySearchDocument = serde_json::from_str(encoded).map_err(|error| {
+            MemoryIndexError::InvalidCache(format!("record payload is invalid: {error}"))
+        })?;
+        let hash = document_hash(&document)?;
+        if snapshot.manifest.documents.get(&document.id) != Some(&hash) {
+            return Err(MemoryIndexError::InvalidCache(
+                "record payload does not match its current manifest".to_owned(),
+            ));
+        }
+        hits.push(project(document, score)?);
+    }
+    Ok(hits)
+}
+
+fn order_evidence(mut hits: Vec<MemorySearchEvidence>) -> Vec<MemorySearchEvidence> {
+    hits.sort_by(|left, right| {
+        right
+            .score
+            .total_cmp(&left.score)
+            .then_with(|| left.document.name.cmp(&right.document.name))
+            .then_with(|| left.document.id.cmp(&right.document.id))
+    });
+    hits
+}
+
 fn document_hash(document: &MemorySearchDocument) -> Result<String, MemoryIndexError> {
-    Ok(blake3::hash(&serde_json::to_vec(document)?)
-        .to_hex()
-        .to_string())
+    let mut digest = blake3::Hasher::new();
+    serde_json::to_writer(&mut digest, document)?;
+    Ok(digest.finalize().to_hex().to_string())
 }
 
 fn search_cache_error(error: TantivyError) -> MemoryIndexError {
@@ -357,10 +474,10 @@ fn invalid_cache_error(error: &TantivyError) -> bool {
     }
 }
 
-fn commit_documents(
+fn commit_documents<'a>(
     index: &Index,
     fields: &MemoryIndexFields,
-    documents: &[MemorySearchDocument],
+    documents: impl IntoIterator<Item = &'a MemorySearchDocument>,
     manifest: &IndexManifest,
     previous: Option<&IndexManifest>,
 ) -> Result<(), MemoryIndexError> {

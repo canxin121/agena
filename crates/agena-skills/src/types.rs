@@ -206,6 +206,64 @@ pub struct SkillInstallPreview {
     pub candidates: Vec<SkillInstallCandidate>,
 }
 
+impl SkillInstallPreview {
+    /// Validate the complete selection before requesting destination access.
+    pub fn select(&self, selected: &[String]) -> crate::Result<Vec<&SkillInstallCandidate>> {
+        use crate::SkillError;
+        use std::collections::BTreeSet;
+
+        let candidates = if selected.is_empty() {
+            self.candidates
+                .iter()
+                .filter(|candidate| candidate.valid)
+                .collect::<Vec<_>>()
+        } else {
+            let available = self
+                .candidates
+                .iter()
+                .map(|entry| (entry.path.as_str(), entry))
+                .collect::<BTreeMap<_, _>>();
+            let mut paths = BTreeSet::new();
+            selected
+                .iter()
+                .map(|path| {
+                    if !paths.insert(path.as_str()) {
+                        return Err(SkillError::invalid(
+                            "A skill candidate was selected more than once",
+                        ));
+                    }
+                    let candidate = available.get(path.as_str()).ok_or_else(|| {
+                        SkillError::invalid(format!("Unknown skill candidate '{path}'"))
+                    })?;
+                    if !candidate.valid {
+                        return Err(SkillError::invalid(format!(
+                            "Skill '{}' is invalid: {}",
+                            candidate.name,
+                            candidate.diagnostics.join("; ")
+                        )));
+                    }
+                    Ok(*candidate)
+                })
+                .collect::<crate::Result<Vec<_>>>()?
+        };
+        if candidates.is_empty() {
+            return Err(SkillError::invalid(
+                "Source contains no valid selected skills",
+            ));
+        }
+        let mut names = BTreeSet::new();
+        for candidate in &candidates {
+            if !names.insert(&candidate.name) {
+                return Err(SkillError::conflict(format!(
+                    "Source contains multiple skills named '{}'; select one",
+                    candidate.name
+                )));
+            }
+        }
+        Ok(candidates)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SkillInstallResult {
     pub installed: Vec<SkillSummary>,

@@ -194,8 +194,12 @@ impl ReportPlugin {
                         |end| format!("{}:{}-{end}", finding.file, finding.line),
                     );
                 lines.push(format!(
-                    "- [{}] {} — {} (confidence {:.2})\n  {}",
-                    finding.severity, location, finding.title, finding.confidence, finding.body
+                    "- [{}] {} — {} (confidence {:.2})\n\n{}",
+                    finding.severity,
+                    location,
+                    finding.title,
+                    finding.confidence,
+                    indent_finding_body(&finding.body)
                 ));
             }
         }
@@ -243,8 +247,33 @@ impl ReportPlugin {
     }
 }
 
+fn indent_finding_body(body: &str) -> String {
+    let mut indented = String::new();
+    for line in body.split_inclusive('\n') {
+        if !line.trim_end_matches(['\r', '\n']).is_empty() {
+            indented.push_str("  ");
+        }
+        indented.push_str(line);
+    }
+    indented
+}
+
 impl Default for ReportPlugin {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::indent_finding_body;
+
+    #[test]
+    fn paragraphs_and_fenced_evidence_remain_inside_the_finding() {
+        let body = "Observed this behavior.\n\n```text\n  evidence\n```\n\n- Another detail";
+        assert_eq!(
+            indent_finding_body(body),
+            "  Observed this behavior.\n\n  ```text\n    evidence\n  ```\n\n  - Another detail"
+        );
     }
 }

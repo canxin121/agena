@@ -1,12 +1,12 @@
 use super::*;
 
-pub(super) fn resolve(p: &str, family: F, input: &ResourceInput) -> Result<Option<Route>> {
-    let a = input.action;
+pub(super) fn resolve(p: &str, family: F, a: A, input: &ResourceInput) -> Result<Option<Route>> {
     let resource = input.resource.as_deref().unwrap_or("");
     let id = || required(input.id.as_deref(), "id");
     let item = || required(input.item_id.as_deref(), "item_id");
     let sub = || required(input.sub_item_id.as_deref(), "sub_item_id");
     let mut route = Route {
+        action: a,
         method: Method::GET,
         path: String::new(),
         model: false,

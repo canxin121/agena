@@ -20,7 +20,7 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
 };
 
@@ -221,14 +221,23 @@ static TELEGRAM_SETTINGS_METADATA: &[(&str, &str, &str)] = &[
 #[derive(Default)]
 struct TelegramLocks {
     registry: Arc<tokio::sync::Mutex<()>>,
-    accounts: Arc<Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    accounts: Arc<Mutex<BTreeMap<String, Weak<BotLocks>>>>,
+}
+
+#[derive(Default)]
+struct BotLocks {
+    poll: tokio::sync::Mutex<()>,
+    routing: tokio::sync::Mutex<()>,
+    submission: Arc<tokio::sync::Mutex<()>>,
+    pending_access: Mutex<Option<management::SubmissionPolicy>>,
 }
 
 pub struct TelegramPlugin {
     client: OnceLock<reqwest::Client>,
     host: OnceLock<Arc<dyn agena_plugin_sdk::host_api::HostClient>>,
     registry_lock: Arc<tokio::sync::Mutex<()>>,
-    account_locks: Arc<Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    account_locks: Arc<Mutex<BTreeMap<String, Weak<BotLocks>>>>,
+    registry_snapshot: Arc<Mutex<management::RegistrySnapshot>>,
     /// The legacy default connection. Additional bots live in private host
     /// storage with separate credential references. Bindings select a stable
     /// bot ID and room; they can never supply an endpoint or secret.
@@ -281,6 +290,7 @@ impl TelegramPlugin {
             host: OnceLock::new(),
             registry_lock: locks.registry.clone(),
             account_locks: locks.accounts.clone(),
+            registry_snapshot: Default::default(),
             settings: PluginSettings::new(),
             identities: Arc::new(Mutex::new(BTreeMap::new())),
             background: Mutex::new(None),
@@ -306,6 +316,7 @@ impl TelegramPlugin {
             reqwest::Client::builder()
                 // A redirect would carry the token in the path to another host.
                 .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
                 .timeout(HTTP_TIMEOUT)
                 .build()
                 .expect("Telegram HTTP client must build")
@@ -550,66 +561,52 @@ impl TelegramPlugin {
 
     #[service("agena.integration", version = 1, method = "send")]
     async fn send(&self, request: &ChannelDelivery) -> Result<ChannelReceipt> {
-        let selection: BotSelection =
-            serde_json::from_value(request.config.clone()).map_err(|_| {
-                PluginError::invalid_params("Telegram binding config may only select bot_id")
-            })?;
-        let resolved = self
-            .resolve_bot(&selection, request.channel.as_ref())
-            .await?;
-        let gate = self.account_lock(&resolved.id);
-        let _account = gate.lock().await;
-        let resolved = self
-            .resolve_bot(&selection, request.channel.as_ref())
-            .await?;
-        if !resolved.enabled {
-            return Ok(receipt(SendDisposition::Rejected, None));
-        }
-        self.require_binding_owner(&resolved, &request.binding_id)
-            .await?;
-        if self.host.get().is_some()
-            && !request
-                .kind
-                .is_some_and(|kind| resolved.chat_access.allows(&request.resource, kind))
-        {
-            return Ok(receipt(SendDisposition::Rejected, None));
-        }
-        let config = resolved.connection;
-        self.bot_identity(&config, false).await?;
+        let deadline = tokio::time::Instant::now() + HTTP_TIMEOUT;
         let chunks = split_markdown(&request.text, SEND_CHUNK_UNITS);
         if chunks.is_empty() {
             return Ok(receipt(SendDisposition::Rejected, None));
         }
+        let (config, token, submission) =
+            match tokio::time::timeout_at(deadline, self.prepare_delivery(request)).await {
+                Ok(Ok(prepared)) => prepared,
+                Ok(Err(failure)) => {
+                    // Credential and binding checks cannot have sent a message.
+                    let disposition = match failure.receipt_disposition() {
+                        SendDisposition::Uncertain => SendDisposition::Retryable,
+                        disposition => disposition,
+                    };
+                    return Ok(failure.into_receipt(disposition, None));
+                }
+                Err(_) => return Ok(receipt(SendDisposition::Retryable, None)),
+            };
         let mut anchor: Option<String> = None;
-        for (sent, chunk) in chunks.iter().enumerate() {
-            let value = match self
-                .send_chunk(&config, &request.resource, request.thread.as_deref(), chunk)
-                .await
+        for chunk in &chunks {
+            if tokio::time::Instant::now() >= deadline {
+                let disposition = if anchor.is_some() {
+                    SendDisposition::Uncertain
+                } else {
+                    SendDisposition::Retryable
+                };
+                return Ok(receipt(disposition, anchor));
+            }
+            match tokio::time::timeout_at(
+                deadline,
+                self.send_chunk(&config, &token, request, chunk, &submission),
+            )
+            .await
             {
-                Ok(value) => value,
-                Err(failure) => {
-                    // Some chunks reached the room. Replaying the delivery
-                    // would repeat them, so the only honest verdict is that
-                    // its final state is unknown.
-                    let disposition = if sent > 0 {
+                Ok(Ok(id)) => {
+                    anchor.get_or_insert(id);
+                }
+                Ok(Err(failure)) => {
+                    let disposition = if anchor.is_some() {
                         SendDisposition::Uncertain
                     } else {
                         failure.receipt_disposition()
                     };
-                    return Ok(ChannelReceipt {
-                        disposition,
-                        remote_id: anchor,
-                        retry_after_seconds: (disposition == SendDisposition::Retryable)
-                            .then_some(failure.retry_after)
-                            .flatten(),
-                    });
+                    return Ok(failure.into_receipt(disposition, anchor));
                 }
-            };
-            if anchor.is_none() {
-                anchor = value
-                    .get("message_id")
-                    .and_then(Value::as_i64)
-                    .map(|id| id.to_string());
+                Err(_) => return Ok(receipt(SendDisposition::Uncertain, anchor)),
             }
         }
         Ok(receipt(SendDisposition::Sent, anchor))
@@ -620,29 +617,43 @@ impl TelegramPlugin {
     async fn send_chunk(
         &self,
         config: &TelegramConfig,
-        chat_id: &str,
-        thread: Option<&str>,
+        token: &str,
+        request: &ChannelDelivery,
         chunk: &str,
-    ) -> std::result::Result<Value, ApiFailure> {
+        submission: &management::SubmissionGuard,
+    ) -> std::result::Result<String, ApiFailure> {
+        submission.check(request)?;
+        let chat_id = &request.resource;
         let mut body = json!({
             "chat_id": chat_id,
             "text": markdown_to_html(chunk),
             "parse_mode": "HTML",
             "disable_web_page_preview": true,
         });
-        if let Some(thread) = thread {
+        if let Some(thread) = &request.thread {
             body["message_thread_id"] = json!(thread);
         }
-        match self.call(config, "sendMessage", body).await {
+        let message = match self
+            .call_with_token(config, token, "sendMessage", body)
+            .await
+        {
             Err(failure) if failure.mentions_entity_parsing() => {
+                submission.check(request)?;
                 let mut plain = json!({ "chat_id": chat_id, "text": chunk });
-                if let Some(thread) = thread {
+                if let Some(thread) = &request.thread {
                     plain["message_thread_id"] = json!(thread);
                 }
-                self.call(config, "sendMessage", plain).await
+                self.call_with_token(config, token, "sendMessage", plain)
+                    .await
             }
             outcome => outcome,
-        }
+        }?;
+        message
+            .get("message_id")
+            .and_then(Value::as_i64)
+            .filter(|&id| id > 0)
+            .map(|id| id.to_string())
+            .ok_or_else(|| ApiFailure::unconfirmed(None, "Telegram returned no usable message ID"))
     }
 
     /// The bot behind this token, verified against the configured account.
@@ -651,12 +662,23 @@ impl TelegramPlugin {
         config: &TelegramConfig,
         force_refresh: bool,
     ) -> Result<BotIdentity> {
-        use sha2::{Digest, Sha256};
         let credential = self.credential(config).await?;
+        self.bot_identity_with_token(config, &credential, force_refresh)
+            .await
+            .map_err(|failure| failure.into_error("getMe"))
+    }
+
+    async fn bot_identity_with_token(
+        &self,
+        config: &TelegramConfig,
+        token: &str,
+        force_refresh: bool,
+    ) -> std::result::Result<BotIdentity, ApiFailure> {
+        use sha2::{Digest, Sha256};
         let key = format!(
             "{}|{}",
             config.api_base.trim(),
-            hex::encode(Sha256::digest(credential.as_bytes()))
+            hex::encode(Sha256::digest(token.as_bytes()))
         );
         if !force_refresh {
             let cached = self
@@ -666,24 +688,23 @@ impl TelegramPlugin {
                 .get(&key)
                 .cloned();
             if let Some(bot) = cached {
-                return verify_account(config, bot);
+                return verify_account(config, bot).map_err(ApiFailure::from_plugin);
             }
         }
         let value = self
-            .call(config, "getMe", json!({}))
-            .await
-            .map_err(|failure| failure.into_error("getMe"))?;
-        let id = value
-            .get("id")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| PluginError::internal("Telegram getMe returned no bot identity"))?;
+            .call_with_token(config, token, "getMe", json!({}))
+            .await?;
+        let id = value.get("id").and_then(Value::as_i64).ok_or_else(|| {
+            ApiFailure::unconfirmed(None, "Telegram getMe returned no bot identity")
+        })?;
         let username = value
             .get("username")
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| PluginError::internal("Telegram bot has no username"))?
+            .ok_or_else(|| ApiFailure::unconfirmed(None, "Telegram bot has no username"))?
             .to_owned();
-        let bot = verify_account(config, BotIdentity { id, username })?;
+        let bot = verify_account(config, BotIdentity { id, username })
+            .map_err(ApiFailure::from_plugin)?;
         self.identities
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -732,50 +753,48 @@ impl TelegramPlugin {
             .json(&body)
             .send()
             .await
-            .map_err(|error| ApiFailure {
-                transport: true,
-                status: None,
-                code: None,
-                description: if error.is_timeout() {
-                    "the request to Telegram timed out".into()
-                } else {
-                    "Telegram is unreachable from this host".into()
-                },
-                retry_after: None,
-            })?;
+            .map_err(ApiFailure::from_request_error)?;
         let status = response.status().as_u16();
+        let retry_after_header = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|header| header.to_str().ok())
+            .and_then(|seconds| seconds.parse().ok());
         // Bound untrusted/self-hosted API bodies without buffering an entire
         // oversized response. A failed read does not confirm any new offset.
+        let unreadable_body = |description| ApiFailure {
+            retry_after: retry_after_header,
+            ..ApiFailure::unconfirmed(Some(status), description)
+        };
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| ApiFailure {
-            transport: true,
-            status: Some(status),
-            code: None,
-            description: "the Telegram response body was truncated".into(),
-            retry_after: None,
-        })? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| unreadable_body("the Telegram response body was truncated"))?
+        {
             if bytes.len().saturating_add(chunk.len()) > 8 * 1024 * 1024 {
-                return Err(ApiFailure {
-                    transport: true,
-                    status: Some(status),
-                    code: None,
-                    description: "Telegram response exceeds the 8 MiB limit".into(),
-                    retry_after: None,
-                });
+                return Err(unreadable_body("Telegram response exceeds the 8 MiB limit"));
             }
             bytes.extend_from_slice(&chunk);
         }
-        let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        if (200..300).contains(&status) && value.get("ok").and_then(Value::as_bool) == Some(true) {
-            return Ok(value.get("result").cloned().unwrap_or(Value::Null));
+        let mut value: Value = serde_json::from_slice(&bytes)
+            .map_err(|_| unreadable_body("Telegram returned an invalid JSON response"))?;
+        let ok = value.get("ok").and_then(Value::as_bool);
+        if (200..300).contains(&status) {
+            match ok {
+                Some(true) => return Ok(value["result"].take()),
+                Some(false) => {}
+                None => return Err(unreadable_body("Telegram response has no acknowledgement")),
+            }
         }
         Err(ApiFailure {
-            transport: false,
+            kind: ApiFailureKind::Response,
             status: Some(status),
-            code: value
-                .get("error_code")
-                .and_then(Value::as_i64)
-                .or_else(|| Some(i64::from(status))),
+            code: if ok == Some(false) {
+                value.get("error_code").and_then(Value::as_i64)
+            } else {
+                None
+            },
             description: value
                 .get("description")
                 .and_then(Value::as_str)
@@ -784,8 +803,9 @@ impl TelegramPlugin {
             retry_after: value
                 .get("parameters")
                 .and_then(|parameters| parameters.get("retry_after"))
-                .and_then(Value::as_i64)
-                .and_then(|seconds| u32::try_from(seconds).ok()),
+                .and_then(Value::as_u64)
+                .and_then(|seconds| u32::try_from(seconds).ok())
+                .or(retry_after_header),
         })
     }
 
@@ -838,29 +858,7 @@ impl TelegramPlugin {
         if occurred_at_ms < request.not_before_ms {
             return None;
         }
-        // sender_chat is the disclosed identity when an anonymous administrator
-        // or linked channel posts on behalf of a chat. Telegram can also include
-        // a compatibility "from" user; it must never acquire that user's grant.
-        // Channel posts always belong to the publishing channel.
-        let sender_chat = if channel_post {
-            Some(chat)
-        } else {
-            message.get("sender_chat")
-        };
-        let (actor, sender_name, sender_is_bot) = if let Some(sender) = sender_chat {
-            (
-                format!("channel:{}", sender.get("id").and_then(Value::as_i64)?),
-                display_name(sender),
-                false,
-            )
-        } else {
-            let from = message.get("from")?;
-            (
-                from.get("id").and_then(Value::as_i64)?.to_string(),
-                display_name(from),
-                from.get("is_bot").and_then(Value::as_bool).unwrap_or(false),
-            )
-        };
+        let (actor, sender_name, sender_is_bot) = message_sender(message, channel_post)?;
         let text = message_text(message)?;
         let thread = match kind {
             // A private chat has no topics, and the host refuses a thread on a
@@ -992,6 +990,27 @@ fn conversation_kind(chat_type: Option<&str>) -> Option<ConversationKind> {
         Some("channel") => Some(ConversationKind::Broadcast),
         _ => None,
     }
+}
+
+fn message_sender(message: &Value, channel_post: bool) -> Option<(String, Option<String>, bool)> {
+    // Channel posts belong to the publishing channel. For other messages,
+    // Telegram discloses anonymous authors as sender_chat alongside a
+    // compatibility user that must never supply the sender's identity.
+    let sender_chat = if channel_post {
+        message.get("chat")
+    } else {
+        message.get("sender_chat")
+    };
+    if let Some(sender) = sender_chat {
+        let id = sender.get("id").and_then(Value::as_i64)?;
+        return Some((format!("channel:{id}"), display_name(sender), false));
+    }
+    let from = message.get("from")?;
+    Some((
+        from.get("id").and_then(Value::as_i64)?.to_string(),
+        display_name(from),
+        from.get("is_bot").and_then(Value::as_bool).unwrap_or(false),
+    ))
 }
 
 /// True when this message names the bot, using only server-produced evidence.
@@ -1156,20 +1175,58 @@ fn receipt(disposition: SendDisposition, remote_id: Option<String>) -> ChannelRe
 
 /// One failed Bot API round-trip, and the honest thing to do about it.
 struct ApiFailure {
-    transport: bool,
+    kind: ApiFailureKind,
     status: Option<u16>,
     code: Option<i64>,
     description: String,
     retry_after: Option<u32>,
 }
 
+#[derive(Clone, Copy)]
+enum ApiFailureKind {
+    RejectedBeforeSend,
+    UnavailableBeforeSend,
+    Unconfirmed,
+    Response,
+}
+
 impl ApiFailure {
     fn from_plugin(error: PluginError) -> Self {
+        use agena_plugin_sdk::PluginErrorKind;
+        let mut failure = Self::unconfirmed(None, error.to_string());
+        failure.kind = match error.kind {
+            PluginErrorKind::InvalidParams
+            | PluginErrorKind::PolicyDenied
+            | PluginErrorKind::UserDeclined => ApiFailureKind::RejectedBeforeSend,
+            _ => ApiFailureKind::UnavailableBeforeSend,
+        };
+        failure
+    }
+
+    fn from_request_error(error: reqwest::Error) -> Self {
+        if error.is_builder() {
+            return Self::from_plugin(PluginError::invalid_params("Invalid Telegram API request"));
+        }
+        if error.is_timeout() {
+            return Self::unconfirmed(None, "the request to Telegram timed out");
+        }
+        let mut failure = Self::unconfirmed(
+            None,
+            "the connection to Telegram closed before acknowledgement",
+        );
+        if error.is_connect() {
+            failure.kind = ApiFailureKind::UnavailableBeforeSend;
+            failure.description = "could not connect to Telegram".into();
+        }
+        failure
+    }
+
+    fn unconfirmed(status: Option<u16>, description: impl Into<String>) -> Self {
         Self {
-            transport: false,
-            status: None,
+            kind: ApiFailureKind::Unconfirmed,
+            status,
             code: None,
-            description: error.to_string(),
+            description: description.into(),
             retry_after: None,
         }
     }
@@ -1177,22 +1234,51 @@ impl ApiFailure {
     /// A failure that says nothing about the grant and should simply be
     /// retried: rate limits, provider outages and unreachable networks.
     fn transient(&self) -> bool {
-        self.transport || matches!(self.code, Some(429)) || matches!(self.code, Some(500..=599))
+        match self.rejection_code() {
+            Some(code) => code == 429,
+            None => {
+                matches!(
+                    self.kind,
+                    ApiFailureKind::Unconfirmed | ApiFailureKind::UnavailableBeforeSend
+                ) || matches!(self.status, Some(500..=599))
+                    || matches!(self.code, Some(500..=599))
+            }
+        }
     }
 
     fn mentions_entity_parsing(&self) -> bool {
-        self.code == Some(400) && self.description.contains("can't parse entities")
+        self.rejection_code() == Some(400) && self.description.contains("can't parse entities")
+    }
+
+    fn rejection_code(&self) -> Option<i64> {
+        match self.status {
+            Some(status @ 400..=499) => Some(i64::from(status)),
+            Some(200..=299) => self.code.filter(|code| (400..=499).contains(code)),
+            _ => None,
+        }
     }
 
     fn receipt_disposition(&self) -> SendDisposition {
-        if self.transient() {
-            SendDisposition::Retryable
-        } else if matches!(self.code, Some(400..=499)) {
-            // Telegram refused the message itself: retrying the same text
-            // would be refused again.
-            SendDisposition::Rejected
-        } else {
-            SendDisposition::Uncertain
+        match (self.kind, self.rejection_code()) {
+            (ApiFailureKind::UnavailableBeforeSend, _) | (_, Some(429)) => {
+                SendDisposition::Retryable
+            }
+            (ApiFailureKind::RejectedBeforeSend, _) | (_, Some(_)) => SendDisposition::Rejected,
+            _ => SendDisposition::Uncertain,
+        }
+    }
+
+    fn into_receipt(
+        self,
+        disposition: SendDisposition,
+        remote_id: Option<String>,
+    ) -> ChannelReceipt {
+        ChannelReceipt {
+            disposition,
+            remote_id,
+            retry_after_seconds: self
+                .retry_after
+                .filter(|_| disposition == SendDisposition::Retryable),
         }
     }
 

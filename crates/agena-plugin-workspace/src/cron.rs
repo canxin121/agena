@@ -3,21 +3,24 @@
 //! The model-visible schedule tools execute through the same plugin tool
 //! surface as every other tool.
 
-use std::sync::{Arc, RwLock};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use agena_plugin_host::PluginError;
 use agena_plugin_host::sdk::host_api::HostClient;
 use agena_plugin_host::sdk::{Result as SdkResult, ToolInvokeOutput};
 use agena_runtime_contracts::part::{
     CronCreateToolInput, CronDeleteToolInput, CronHistoryToolInput, CronJobControlToolInput,
-    CronListToolInput, CronUpdateToolInput,
+    CronUpdateToolInput,
 };
-use agena_runtime_tools::tool::router;
+use agena_runtime_tools::tool::{CronListToolInput, router};
 
 pub const CRON_PLUGIN_ID: &str = "agena.cron";
 
 pub struct CronPlugin {
-    host: RwLock<Option<Arc<dyn HostClient>>>,
+    initialized: AtomicBool,
 }
 
 #[agena_plugin_host::sdk::agena_plugin(
@@ -27,26 +30,26 @@ pub struct CronPlugin {
     display_name = "Scheduled Tasks",
     icon = agena_plugin_support::icons::cron(),
     authors = ["canxin121"],
-    help = "Schedule recurring cron-style wakeups and one-time tasks, then inspect or manage their lifecycle. Scheduled work is executed by the runtime scheduler.",
+    help = "Create recurring session wakeups and manage scheduled jobs, including existing one-time jobs. Use shell.spawn to start a one-time command now and receive its completion notification.",
     tags(agena_plugin_host::sdk::ToolTag::Scheduler, agena_plugin_host::sdk::ToolTag::Goal),
-    summary = "Cron-style and one-shot wakeup scheduling tools.",
+    summary = "Create recurring wakeups and manage session schedules.",
     translations(
-        locale("zh-CN", summary = "创建周期性或一次性的定时唤醒任务。", help = "创建周期性或一次性的定时任务，并查看和管理任务状态。运行时调度器负责按计划唤醒和执行。"),
-        locale("zh-TW", summary = "建立週期性或單次執行的排程喚醒工作。"),
-        locale("ja-JP", summary = "定期または一度だけのセッション起動をスケジュールします。"),
-        locale("ko-KR", summary = "반복 또는 일회성 세션 깨우기를 예약합니다."),
-        locale("fr-FR", summary = "Planifier des réveils récurrents ou ponctuels de la session."),
-        locale("de-DE", summary = "Wiederkehrende oder einmalige Sitzungsweckrufe planen."),
-        locale("es-ES", summary = "Programa avisos periódicos o puntuales para reactivar la sesión."),
-        locale("hi-IN", summary = "बार-बार या एक बार होने वाले सत्र वेकअप शेड्यूल करें।"),
-        locale("ar-SA", summary = "جدول تنبيهات دورية أو لمرة واحدة لإيقاظ الجلسة."),
-        locale("pt-BR", summary = "Agende despertares recorrentes ou pontuais da sessão.")
+        locale("zh-CN", summary = "创建周期性唤醒和管理会话任务。", help = "创建周期性唤醒，并管理会话中已有的定时任务（包括一次性任务）。立即运行一次命令并接收完成通知时，使用 shell.spawn。"),
+        locale("zh-TW", summary = "建立週期性喚醒並管理排程工作。"),
+        locale("ja-JP", summary = "定期的なセッション起動を作成し、予定を管理します。"),
+        locale("ko-KR", summary = "반복 세션 깨우기를 예약하고 일정을 관리합니다."),
+        locale("fr-FR", summary = "Planifier des réveils récurrents et gérer les tâches de la session."),
+        locale("de-DE", summary = "Wiederkehrende Sitzungsweckrufe planen und Termine verwalten."),
+        locale("es-ES", summary = "Programa avisos periódicos y gestiona las tareas de la sesión."),
+        locale("hi-IN", summary = "सत्र के आवर्ती वेकअप तय करें और शेड्यूल प्रबंधित करें।"),
+        locale("ar-SA", summary = "جدول تنبيهات دورية لإيقاظ الجلسة وأدر مهامها."),
+        locale("pt-BR", summary = "Agende despertares recorrentes e gerencie as tarefas da sessão.")
     ),
 )]
 impl CronPlugin {
     pub fn new() -> Self {
         Self {
-            host: RwLock::new(None),
+            initialized: AtomicBool::new(false),
         }
     }
 
@@ -110,29 +113,35 @@ impl CronPlugin {
     async fn init(
         &self,
         _ctx: agena_plugin_host::sdk::InitContext,
-        host: Arc<dyn HostClient>,
+        _host: Arc<dyn HostClient>,
     ) -> SdkResult<agena_plugin_host::sdk::InitOutcome> {
-        *self
-            .host
-            .write()
-            .map_err(|_| PluginError::internal("cron plugin host lock poisoned"))? = Some(host);
+        self.initialized.store(true, Ordering::Release);
         Ok(agena_plugin_host::sdk::InitOutcome::ack(
             agena_plugin_host::sdk::Plugin::manifest(self),
         ))
     }
 
-    fn host(&self) -> SdkResult<Arc<dyn HostClient>> {
-        self.host
-            .read()
-            .map_err(|_| PluginError::internal("cron plugin host lock poisoned"))?
-            .clone()
-            .ok_or_else(|| PluginError::internal("cron plugin invoked before init"))
+    fn dispatch<T: serde::Serialize>(
+        &self,
+        tool: &str,
+        context: &agena_plugin_host::sdk::ToolInvokeContext<'_>,
+        args: T,
+    ) -> SdkResult<ToolInvokeOutput> {
+        if !self.initialized.load(Ordering::Acquire) {
+            return Err(PluginError::internal("cron plugin invoked before init"));
+        }
+        router::invoke_tool(
+            tool,
+            serde_json::to_value(args).map_err(|err| PluginError::invalid_params_error(&err))?,
+            context.session_id,
+            context.call_id,
+        )
     }
 
     #[tool(
         tags(query, scheduler, discovery, read_only),
         summary = "List registered cron jobs and wakeups.",
-        help = "List every scheduled job registered in this session. Jobs are session-only — they exist for this session's lifetime and are gone when it ends — and recurring jobs auto-expire after seven days. Use this to review schedules you created; never poll it waiting for a job to fire.",
+        help = "List recurring and one-time jobs registered in this session. Jobs are session-only — they exist for this session's lifetime and are gone when it ends — and recurring jobs auto-expire after seven days. Use next_offset to continue the list. To retrieve a full prompt, select a job by id and set include_prompt=true. Use this to review schedules you created; never poll it waiting for a job to fire.",
         translations(
             locale(
                 "zh-CN",
@@ -191,18 +200,12 @@ impl CronPlugin {
         context: &agena_plugin_host::sdk::ToolInvokeContext<'_>,
         args: CronListToolInput,
     ) -> SdkResult<ToolInvokeOutput> {
-        let _ = self.host()?;
-        router::invoke_tool(
-            "cron_list",
-            serde_json::to_value(args).map_err(|err| PluginError::invalid_params_error(&err))?,
-            context.session_id,
-            context.call_id,
-        )
+        self.dispatch("cron_list", context, args)
     }
 
     #[tool(
         tags(mutate, scheduler),
-        summary = "Create one cron schedule.",
+        summary = "Create a recurring cron schedule.",
         help = "Schedule a recurring wake with a 6-field cron expression (second minute hour day-of-month month day-of-week). Always pass the IANA timezone from environment_context; wall-clock fields are evaluated in that timezone and returned times are explicit RFC 3339 instants. When the job fires while the session is idle, its prompt is appended chronologically as a typed system_notification and wakes the model; never use it to poll. Jobs are session-only and auto-expire after seven days. When the exact time does not matter, avoid :00 and :30 to reduce clumping.",
         translations(
             locale(
@@ -262,13 +265,7 @@ impl CronPlugin {
         context: &agena_plugin_host::sdk::ToolInvokeContext<'_>,
         args: CronCreateToolInput,
     ) -> SdkResult<ToolInvokeOutput> {
-        let _ = self.host()?;
-        router::invoke_tool(
-            "cron_create",
-            serde_json::to_value(args).map_err(|err| PluginError::invalid_params_error(&err))?,
-            context.session_id,
-            context.call_id,
-        )
+        self.dispatch("cron_create", context, args)
     }
 
     #[tool(
@@ -333,13 +330,7 @@ impl CronPlugin {
         context: &agena_plugin_host::sdk::ToolInvokeContext<'_>,
         args: CronDeleteToolInput,
     ) -> SdkResult<ToolInvokeOutput> {
-        let _ = self.host()?;
-        router::invoke_tool(
-            "cron_delete",
-            serde_json::to_value(args).map_err(|err| PluginError::invalid_params_error(&err))?,
-            context.session_id,
-            context.call_id,
-        )
+        self.dispatch("cron_delete", context, args)
     }
 
     #[tool(
@@ -404,13 +395,7 @@ impl CronPlugin {
         context: &agena_plugin_host::sdk::ToolInvokeContext<'_>,
         args: CronUpdateToolInput,
     ) -> SdkResult<ToolInvokeOutput> {
-        let _ = self.host()?;
-        router::invoke_tool(
-            "cron_update",
-            serde_json::to_value(args).map_err(|err| PluginError::invalid_params_error(&err))?,
-            context.session_id,
-            context.call_id,
-        )
+        self.dispatch("cron_update", context, args)
     }
 
     #[tool(
@@ -475,13 +460,7 @@ impl CronPlugin {
         context: &agena_plugin_host::sdk::ToolInvokeContext<'_>,
         args: CronJobControlToolInput,
     ) -> SdkResult<ToolInvokeOutput> {
-        let _ = self.host()?;
-        router::invoke_tool(
-            "cron_pause",
-            serde_json::to_value(args).map_err(|err| PluginError::invalid_params_error(&err))?,
-            context.session_id,
-            context.call_id,
-        )
+        self.dispatch("cron_pause", context, args)
     }
 
     #[tool(
@@ -546,13 +525,7 @@ impl CronPlugin {
         context: &agena_plugin_host::sdk::ToolInvokeContext<'_>,
         args: CronJobControlToolInput,
     ) -> SdkResult<ToolInvokeOutput> {
-        let _ = self.host()?;
-        router::invoke_tool(
-            "cron_resume",
-            serde_json::to_value(args).map_err(|err| PluginError::invalid_params_error(&err))?,
-            context.session_id,
-            context.call_id,
-        )
+        self.dispatch("cron_resume", context, args)
     }
 
     #[tool(
@@ -617,18 +590,38 @@ impl CronPlugin {
         context: &agena_plugin_host::sdk::ToolInvokeContext<'_>,
         args: CronHistoryToolInput,
     ) -> SdkResult<ToolInvokeOutput> {
-        let _ = self.host()?;
-        router::invoke_tool(
-            "cron_history",
-            serde_json::to_value(args).map_err(|err| PluginError::invalid_params_error(&err))?,
-            context.session_id,
-            context.call_id,
-        )
+        self.dispatch("cron_history", context, args)
     }
 }
 
 impl Default for CronPlugin {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agena_plugin_host::sdk::Plugin;
+
+    #[test]
+    fn declared_cron_list_schema_includes_paging_and_prompt_selection() {
+        let manifest = CronPlugin::new().manifest();
+        let list = manifest
+            .tools
+            .iter()
+            .find(|tool| tool.name == "list")
+            .unwrap();
+        let schema = &list.contract.input_schema;
+        let input = serde_json::json!({"offset":2,"limit":7,"id":"job","include_prompt":true});
+        assert_eq!(schema, &CronListToolInput::input_schema());
+        for key in ["offset", "limit", "id", "include_prompt"] {
+            assert!(schema["properties"].get(key).is_some());
+        }
+        assert_eq!(
+            serde_json::to_value(CronListToolInput::parse_input(input.clone()).unwrap()).unwrap(),
+            input
+        );
     }
 }

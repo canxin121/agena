@@ -270,6 +270,7 @@
 //! | GET | `/api/v1/sessions/{session_id}/storage/operation` | `session_storage_operation()` |
 //! | POST | `/api/v1/sessions/{session_id}/storage/preview` | `preview_session_storage()` |
 //! | POST | `/api/v1/sessions/{session_id}/storage/cleanup` | `confirm_session_storage()` |
+//! | GET,POST | `/api/v1/browser` | `list_all_browsers()`, `control_global_browser()` |
 //! | GET,POST | `/api/v1/sessions/{session_id}/browser` | `list_browser_tabs()`, `control_browser()` |
 //! | GET | `/api/v1/sessions/{session_id}/shell/processes` | `list_shell_processes()` |
 //! | GET,DELETE | `/api/v1/sessions/{session_id}/shell/processes/{process_id}` | `get_shell_process()`, `stop_shell_process()` |

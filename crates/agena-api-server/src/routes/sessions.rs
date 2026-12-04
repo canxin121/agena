@@ -34,6 +34,10 @@ pub(super) fn routes() -> Router<AppState> {
                 .layer(DefaultBodyLimit::max(64 * 1024)),
         )
         .route(
+            "/api/v1/sessions/{session_id}/browser/stream",
+            get(rest::stream_session_browser),
+        )
+        .route(
             "/api/v1/sessions/{session_id}/shell/processes",
             get(rest::list_shell_processes),
         )

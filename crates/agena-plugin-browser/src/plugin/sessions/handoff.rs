@@ -1,5 +1,6 @@
 //! The operator and the agent take turns owning a conversation's browser.
 
+mod stream;
 mod viewport;
 pub(super) use viewport::RecentFrame;
 
@@ -7,8 +8,8 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use agena_plugin_host::sdk::{host_api::AskUserRequest, permission_wait};
 use agena_plugin_sdk::browser::{
-    BrowserControlCommand, BrowserControlResult, BrowserHelpRequest, BrowserNetworkAuthority,
-    BrowserTab,
+    BrowserContextSummary, BrowserContextTab, BrowserControlCommand, BrowserControlResult,
+    BrowserHelpRequest, BrowserNetworkAuthority, BrowserTab,
 };
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 use tokio::time::Instant;
@@ -56,6 +57,9 @@ impl ControlState {
         }
         if let Some(human) = &self.human {
             return Arc::ptr_eq(&human.context, &page.context);
+        }
+        if session_id == 0 {
+            return true;
         }
         page.owner.session_id == Some(session_id)
             || self.help.as_ref().is_some_and(|help| {
@@ -199,6 +203,112 @@ impl BrowserSessions {
                     }),
                 })
             }
+            BrowserControlCommand::ListAll => {
+                if session_id != 0 {
+                    return Err(control_denied());
+                }
+                let control = control.read().await;
+                let browser_running = self.any_browser_running().await;
+                let live_contexts = self.live_contexts().await;
+                let live_pages: Vec<Arc<BrowserPage>> = self
+                    .pages
+                    .lock()
+                    .await
+                    .values()
+                    .filter(|page| !page.driver.is_closed() && !page.context.is_retiring())
+                    .cloned()
+                    .collect();
+                let active_controls: Vec<Arc<Control>> = self
+                    .controls
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .values()
+                    .filter_map(std::sync::Weak::upgrade)
+                    .collect();
+                let mut help_by_page = BTreeMap::<String, BrowserHelpRequest>::new();
+                for ctrl in active_controls {
+                    if let Ok(guard) = ctrl.try_read()
+                        && let Some(help) = &guard.help
+                    {
+                        help_by_page.insert(
+                            help.page_id.clone(),
+                            BrowserHelpRequest {
+                                page_id: help.page_id.clone(),
+                                reason: help.reason.clone(),
+                                ready_to_resume: guard.human.is_none()
+                                    && help.returned_page.is_some(),
+                            },
+                        );
+                    }
+                }
+                let mut seen_ids = std::collections::BTreeSet::new();
+                let mut contexts = Vec::with_capacity(live_contexts.len());
+                for ctx in live_contexts {
+                    seen_ids.insert(ctx.id.clone());
+                    let ctx_human_control = ctx.is_exclusive_locked()
+                        || control
+                            .human
+                            .as_ref()
+                            .is_some_and(|human| Arc::ptr_eq(&human.context, &ctx));
+                    let mut tabs = Vec::new();
+                    for page in live_pages
+                        .iter()
+                        .filter(|page| Arc::ptr_eq(&page.context, &ctx))
+                    {
+                        let (title, url) = if ctx_human_control {
+                            (format!("Tab {}", tabs.len() + 1), String::new())
+                        } else {
+                            let activity = page.activity.lock().await;
+                            (activity.title.clone(), activity.url.clone())
+                        };
+                        tabs.push(BrowserContextTab {
+                            page_id: page.id.clone(),
+                            opener_page_id: page.opener_id.clone(),
+                            title,
+                            url,
+                            owner_session_id: page.owner.session_id,
+                            keep_alive: page.is_keep_alive(),
+                            help: help_by_page.get(&page.id).cloned(),
+                        });
+                    }
+                    let ctx_name = ctx.name();
+                    contexts.push(BrowserContextSummary {
+                        context_id: ctx.id.clone(),
+                        default: ctx_name.is_none(),
+                        name: ctx_name,
+                        scope: ctx.owner.scope_str().to_owned(),
+                        persistent: ctx.is_persistent(),
+                        running: true,
+                        keep_alive: ctx.is_keep_alive(),
+                        human_control: ctx_human_control,
+                        owner_session_id: ctx.owner.owner_session_id(),
+                        tabs,
+                    });
+                }
+                for record in self.persisted_records() {
+                    if seen_ids.contains(&record.id) {
+                        continue;
+                    }
+                    let owner = record.owner.to_context_owner();
+                    contexts.push(BrowserContextSummary {
+                        context_id: record.id,
+                        name: Some(record.name),
+                        scope: owner.scope_str().to_owned(),
+                        default: false,
+                        persistent: true,
+                        running: false,
+                        keep_alive: record.keep_alive,
+                        human_control: false,
+                        owner_session_id: owner.owner_session_id(),
+                        tabs: Vec::new(),
+                    });
+                }
+                Ok(BrowserControlResult::Overview {
+                    browser_running,
+                    contexts,
+                    human_control: control.human.is_some(),
+                })
+            }
             BrowserControlCommand::Frame {
                 page_id,
                 control_id,
@@ -214,25 +324,19 @@ impl BrowserSessions {
                 } else {
                     None
                 };
-                let _lease = self.lease()?;
                 let page = self.operator_page(session_id, &page_id, &control).await?;
+                let _lease = page.context.lease()?;
                 let _context = control
                     .human
                     .is_none()
                     .then(|| page.context.access())
                     .transpose()?;
+                let frame_network = control.operator_network.as_ref().or(network.as_ref());
                 before_expiry(expires, async {
-                    let before =
-                        operator_document(&page, control.operator_network.as_ref(), fake_ip_ranges)
-                            .await?;
+                    let before = operator_document(&page, frame_network, fake_ip_ranges).await?;
                     let result = viewport::frame(&page, thumbnail, &self.recent_frame).await?;
                     if let Some(before) = before {
-                        let after = operator_document(
-                            &page,
-                            control.operator_network.as_ref(),
-                            fake_ip_ranges,
-                        )
-                        .await?;
+                        let after = operator_document(&page, frame_network, fake_ip_ranges).await?;
                         if after.as_ref() != Some(&before) {
                             return Err(document_changed());
                         }
@@ -328,15 +432,24 @@ impl BrowserSessions {
                         viewport::check_for_credentials(page, &documents).await?;
                         checked.push((page, documents));
                     }
+                    let mut restored = Vec::with_capacity(checked.len());
                     for (page, documents) in checked {
                         verify_live_tab(page).await?;
                         if page.driver.documents().await? != documents {
                             return Err(document_changed());
                         }
+                        if let Some(main_url) = documents
+                            .iter()
+                            .find(|doc| doc.is_main())
+                            .or_else(|| documents.first())
+                            .map(|doc| doc.url.clone())
+                        {
+                            restored.push((page.clone(), main_url));
+                        }
                     }
-                    Ok((returned, popups))
+                    Ok((returned, popups, restored))
                 };
-                let (returned_page, _popups) = before_expiry(Some(expires), async {
+                let (returned_page, _popups, restored_pages) = before_expiry(Some(expires), async {
                     tokio::time::timeout(Duration::from_secs(8), inspection).await.map_err(|_| {
                         PluginError::timeout_with_public_detail(
                             "browser handback timed out during live frame verification",
@@ -345,6 +458,21 @@ impl BrowserSessions {
                     })?
                 }).await?;
                 control.check_id(&control_id, true)?;
+                for (page, main_url) in restored_pages {
+                    let mut meta = page.activity.lock().await;
+                    meta.url = main_url.clone();
+                    meta.title = url::Url::parse(&main_url)
+                        .ok()
+                        .filter(|parsed| matches!(parsed.scheme(), "http" | "https"))
+                        .map(|parsed| format!("Browser · {}", browser_title_target(&parsed)))
+                        .unwrap_or_else(|| {
+                            if main_url == "about:blank" || main_url.is_empty() {
+                                "Browser · New Tab".to_owned()
+                            } else {
+                                "Browser tab".to_owned()
+                            }
+                        });
+                }
                 control.human.take();
                 *self.recent_frame.lock().await = None;
                 if let Some(help) = &mut control.help {
@@ -362,6 +490,351 @@ impl BrowserSessions {
                         .await
                         .map_err(|error| PluginError::internal_error(&error))??;
                 }
+                Ok(BrowserControlResult::Done)
+            }
+            BrowserControlCommand::CreateContext {
+                name,
+                persistent,
+                keep_alive,
+            } => {
+                if session_id != 0 {
+                    return Err(control_denied());
+                }
+                let trimmed = name.trim();
+                if trimmed.is_empty() || trimmed.chars().count() > 128 {
+                    return Err(PluginError::invalid_params(
+                        "Context name must be between 1 and 128 characters.",
+                    ));
+                }
+                if !persistent {
+                    return Err(PluginError::invalid_params(
+                        "Only persistent contexts can be created from the global browser view.",
+                    ));
+                }
+                self.create_persisted_context(
+                    &ContextOwner::Global,
+                    trimmed.to_owned(),
+                    keep_alive,
+                )?;
+                Ok(BrowserControlResult::Done)
+            }
+            BrowserControlCommand::RenameContext { context_id, name } => {
+                if session_id != 0 {
+                    return Err(control_denied());
+                }
+                self.rename_context_by_id(&context_id, name).await?;
+                Ok(BrowserControlResult::Done)
+            }
+            BrowserControlCommand::CloseContext { context_id } => {
+                if session_id != 0 {
+                    return Err(control_denied());
+                }
+                self.delete_context_by_id(&context_id, host, "Browser context closed.")
+                    .await?;
+                Ok(BrowserControlResult::Done)
+            }
+            BrowserControlCommand::OpenTab { context_id, url } => {
+                if session_id != 0 {
+                    return Err(control_denied());
+                }
+                let network = network.ok_or_else(control_denied)?;
+                let browser_context = if let Ok(live) = self.live_context(&context_id).await {
+                    live
+                } else if let Some(record) = self.persisted_record(&context_id) {
+                    let sandbox_network = if matches!(record.owner.to_context_owner(), ContextOwner::Global)
+                        && let Some(override_policy) = self.global_network_override()
+                    {
+                        Some(agena_process::sandbox::SandboxNetwork::Native {
+                            policy: override_policy.resolved(),
+                        })
+                    } else {
+                        network
+                            .sandbox_network_policy()
+                            .await
+                            .ok()
+                            .flatten()
+                            .map(|policy| agena_process::sandbox::SandboxNetwork::Native { policy })
+                    };
+                    self.ensure_persistent_context_live(&record, host.clone(), sandbox_network)
+                        .await?
+                } else {
+                    return Err(PluginError::invalid_params("Browser context was not found."));
+                };
+                let _lease = browser_context.lease()?;
+                let _context_guard = browser_context.access()?;
+                let normalized_url = match url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(raw) => Some(normalize_operator_url(raw)?),
+                    None => None,
+                };
+                let mut opening = OpeningTarget::create(
+                    &browser_context.root,
+                    browser_context.cdp_context_id(),
+                )
+                .await?;
+                let id = opening.target.clone().expect("newly opened target");
+                let (events, event_rx) = mpsc::channel(512);
+                let driver = browser_context
+                    .root
+                    .connect_page(
+                        &browser_context.endpoint,
+                        &id,
+                        browser_context.cdp_context_id(),
+                        PageEvents::Activity {
+                            sender: events,
+                            capture_console: false,
+                            allow_popups: true,
+                            context_failure: self
+                                .page_context_failure(&browser_context, host.clone()),
+                        },
+                    )
+                    .await?;
+                let initial_url = normalized_url
+                    .as_ref()
+                    .map(|u| u.to_string())
+                    .unwrap_or_else(|| "about:blank".to_owned());
+                let initial_title = normalized_url
+                    .as_ref()
+                    .map(|u| format!("Browser · {}", browser_title_target(u)))
+                    .unwrap_or_else(|| "Browser · New Tab".to_owned());
+                let page = Arc::new(BrowserPage {
+                    id: id.clone(),
+                    last_actor: Mutex::new(BrowserOwner {
+                        workspace: PathBuf::new(),
+                        session_id: None,
+                    }),
+                    owner: BrowserOwner {
+                        workspace: PathBuf::new(),
+                        session_id: None,
+                    },
+                    opener_id: None,
+                    context: browser_context.clone(),
+                    driver,
+                    capture_console: false,
+                    preview: None,
+                    uploads: Mutex::default(),
+                    gate: Arc::new(Mutex::new(())),
+                    control: self.control(0),
+                    publish_gate: Mutex::default(),
+                    activity: Mutex::new(PageActivity {
+                        started_at_ms: chrono::Utc::now().timestamp_millis(),
+                        title: initial_title,
+                        url: initial_url,
+                        status: None,
+                    }),
+                    keep_alive: std::sync::Mutex::new(None),
+                });
+                if let Some(target_url) = normalized_url {
+                    let policy = operator_policy(None, fake_ip_ranges, network);
+                    let _auth = page.driver.authorize_human(policy)?;
+                    let _ = page
+                        .driver
+                        .action_and_settle(
+                            navigation_command(&target_url, 15_000),
+                            Duration::from_secs(15),
+                        )
+                        .await?;
+                }
+                {
+                    let mut pages = self.pages.lock().await;
+                    if page.driver.is_closed()
+                        || page.context.root.is_closed()
+                        || page.context.is_retiring()
+                    {
+                        return Err(closed());
+                    }
+                    pages.insert(page.id.clone(), page.clone());
+                }
+                self.observe(&page, event_rx, host.clone());
+                opening.target = None;
+                *self.recent_frame.lock().await = None;
+                Ok(BrowserControlResult::TabOpened {
+                    page_id: id,
+                    context_id: browser_context.id.clone(),
+                })
+            }
+            BrowserControlCommand::CloseTab { page_id } => {
+                if session_id != 0 {
+                    return Err(control_denied());
+                }
+                let page = self
+                    .pages
+                    .lock()
+                    .await
+                    .get(&page_id)
+                    .cloned()
+                    .ok_or_else(closed)?;
+                let _lease = page.context.lease()?;
+                let control_guard = control.read().await;
+                let controlled_here = control_guard
+                    .human
+                    .as_ref()
+                    .is_some_and(|human| Arc::ptr_eq(&human.context, &page.context));
+                let _context_guard = (!controlled_here)
+                    .then(|| page.context.access())
+                    .transpose()?;
+                drop(control_guard);
+                self.close(
+                    &page,
+                    BackgroundActivityStatus::Stopped,
+                    "Browser tab closed.",
+                    host.as_ref(),
+                )
+                .await?;
+                *self.recent_frame.lock().await = None;
+                Ok(BrowserControlResult::Done)
+            }
+            BrowserControlCommand::Navigate {
+                page_id,
+                url,
+                control_id,
+            } => {
+                if session_id != 0 {
+                    return Err(control_denied());
+                }
+                let target_url = normalize_operator_url(&url)?;
+                let control_guard = control.read().await;
+                let page = self
+                    .operator_page(session_id, &page_id, &control_guard)
+                    .await?;
+                let _lease = page.context.lease()?;
+                let controlled_here = control_guard
+                    .human
+                    .as_ref()
+                    .is_some_and(|human| Arc::ptr_eq(&human.context, &page.context));
+                if controlled_here {
+                    control_guard.check_id(control_id.as_deref().unwrap_or_default(), true)?;
+                }
+                let _context_guard = (!controlled_here)
+                    .then(|| page.context.access())
+                    .transpose()?;
+                let _auth = if !controlled_here {
+                    let network = network.ok_or_else(control_denied)?;
+                    let policy = operator_policy(page.preview.clone(), fake_ip_ranges, network);
+                    Some(page.driver.authorize_human(policy)?)
+                } else {
+                    None
+                };
+                if controlled_here {
+                    page.driver
+                        .command_with_timeout(
+                            "Page.navigate",
+                            serde_json::json!({ "url": target_url.as_str() }),
+                            Duration::from_secs(15),
+                        )
+                        .await?;
+                } else {
+                    page.driver
+                        .action_and_settle(
+                            navigation_command(&target_url, 15_000),
+                            Duration::from_secs(15),
+                        )
+                        .await?;
+                }
+                {
+                    let mut activity = page.activity.lock().await;
+                    activity.url = target_url.to_string();
+                    activity.title = format!("Browser · {}", browser_title_target(&target_url));
+                }
+                *self.recent_frame.lock().await = None;
+                Ok(BrowserControlResult::Done)
+            }
+            BrowserControlCommand::Back {
+                ref page_id,
+                ref control_id,
+            }
+            | BrowserControlCommand::Forward {
+                ref page_id,
+                ref control_id,
+            }
+            | BrowserControlCommand::Reload {
+                ref page_id,
+                ref control_id,
+            } => {
+                if session_id != 0 {
+                    return Err(control_denied());
+                }
+                let is_back = matches!(command, BrowserControlCommand::Back { .. });
+                let is_reload = matches!(command, BrowserControlCommand::Reload { .. });
+                let control_guard = control.read().await;
+                let page = self
+                    .operator_page(session_id, page_id, &control_guard)
+                    .await?;
+                let _lease = page.context.lease()?;
+                let controlled_here = control_guard
+                    .human
+                    .as_ref()
+                    .is_some_and(|human| Arc::ptr_eq(&human.context, &page.context));
+                if controlled_here {
+                    control_guard.check_id(control_id.as_deref().unwrap_or_default(), true)?;
+                }
+                let _context_guard = (!controlled_here)
+                    .then(|| page.context.access())
+                    .transpose()?;
+                let _auth = if !controlled_here {
+                    let network = network.ok_or_else(control_denied)?;
+                    let policy = operator_policy(page.preview.clone(), fake_ip_ranges, network);
+                    Some(page.driver.authorize_human(policy)?)
+                } else {
+                    None
+                };
+                if is_reload {
+                    page.driver
+                        .command_with_timeout(
+                            "Page.reload",
+                            serde_json::json!({}),
+                            Duration::from_secs(10),
+                        )
+                        .await?;
+                } else {
+                    let history = page
+                        .driver
+                        .command_with_timeout(
+                            "Page.getNavigationHistory",
+                            serde_json::json!({}),
+                            Duration::from_secs(5),
+                        )
+                        .await?;
+                    let current_index = history["currentIndex"].as_i64().unwrap_or(-1);
+                    let target_index = if is_back {
+                        current_index - 1
+                    } else {
+                        current_index + 1
+                    };
+                    if target_index >= 0
+                        && let Some(entry_id) = history["entries"]
+                            .as_array()
+                            .and_then(|entries| entries.get(target_index as usize))
+                            .and_then(|entry| entry["id"].as_i64())
+                    {
+                        page.driver
+                            .command_with_timeout(
+                                "Page.navigateToHistoryEntry",
+                                serde_json::json!({ "entryId": entry_id }),
+                                Duration::from_secs(10),
+                            )
+                            .await?;
+                    }
+                }
+                *self.recent_frame.lock().await = None;
+                Ok(BrowserControlResult::Done)
+            }
+            BrowserControlCommand::SetTabKeepAlive {
+                page_id,
+                keep_alive,
+            } => {
+                let control = control.read().await;
+                let page = self.operator_page(session_id, &page_id, &control).await?;
+                page.set_keep_alive(keep_alive)?;
+                Ok(BrowserControlResult::Done)
+            }
+            BrowserControlCommand::SetContextKeepAlive {
+                context_id,
+                keep_alive,
+            } => {
+                if session_id != 0 {
+                    return Err(control_denied());
+                }
+                self.set_context_keep_alive(&context_id, keep_alive).await?;
                 Ok(BrowserControlResult::Done)
             }
         }
@@ -387,9 +860,9 @@ impl BrowserSessions {
         if control.human.is_some() {
             return Err(control_denied());
         }
-        let chrome = self.lease()?;
         let target = self.operator_page(session_id, page_id, &control).await?;
         let context = target.context.clone();
+        let chrome = context.lease()?;
         let exclusive = context.take_control(Duration::from_secs(8)).await?;
         let _popups = tokio::time::timeout(
             Duration::from_secs(8),
@@ -503,8 +976,24 @@ async fn operator_document(
     let policy = operator_policy(None, fake_ip_ranges, network.clone());
     let mut checked = BTreeSet::new();
     for document in &documents {
-        let raw = if matches!(document.url.as_str(), "about:blank" | "about:srcdoc") {
-            document.origin.as_deref().ok_or_else(control_denied)?
+        if document.url.starts_with("chrome-error://") && page.preview.is_none() {
+            // Chrome error pages (failed navigation or blocked/unreachable iframes) hold no
+            // remote network content; never block operator takeover/reload/handback on them.
+            continue;
+        }
+        let raw = if matches!(document.url.as_str(), "about:blank" | "about:srcdoc")
+            || document.url.starts_with("data:")
+            || document.url.starts_with("blob:")
+        {
+            let origin = document
+                .origin
+                .as_deref()
+                .filter(|origin| origin.starts_with("http://") || origin.starts_with("https://"));
+            match origin {
+                Some(origin) => origin,
+                None if page.preview.is_none() => continue,
+                None => return Err(control_denied()),
+            }
         } else {
             &document.url
         };
@@ -545,12 +1034,25 @@ async fn verify_live_tab(page: &BrowserPage) -> SdkResult<()> {
         .await?;
     let info = &target["targetInfo"];
     if info["targetId"] != page.id
-        || info["browserContextId"] != page.context.id
+        || !page.context.matches_target_context(info)
         || page.driver.is_closed()
     {
         return Err(closed());
     }
     page.verify_preview_lease().await
+}
+
+fn normalize_operator_url(raw: &str) -> SdkResult<url::Url> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(PluginError::invalid_params("URL cannot be empty."));
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_owned()
+    } else {
+        format!("https://{trimmed}")
+    };
+    prepare_fetch_url(&with_scheme).map_err(PluginError::invalid_params)
 }
 
 fn document_changed() -> PluginError {
@@ -589,6 +1091,12 @@ fn operator_policy(
                 let preview = preview.expect("scope matching requires a preview");
                 return managed_preview::require_operator_permission(&preview, network.as_ref())
                     .await;
+            }
+            #[cfg(test)]
+            if fake_ip_ranges.iter().any(|r| r == "__test_allow_loopback__")
+                && url.host_str() == Some("127.0.0.1")
+            {
+                return network.require(url.as_str(), &[]).await;
             }
             network.require(url.as_str(), &[]).await?;
             let addresses =

@@ -62,6 +62,35 @@ pub trait RuntimeControlService: Send + Sync {
         ))
     }
 
+    async fn global_browser_control(
+        &self,
+        _command: agena_plugin_sdk::browser::BrowserControlCommand,
+    ) -> agena_plugin_sdk::error::Result<agena_plugin_sdk::browser::BrowserControlResult> {
+        Err(agena_plugin_sdk::PluginError::from_kind(
+            agena_plugin_sdk::PluginErrorKind::HostUnavailable,
+            "Browser control is unavailable",
+        ))
+    }
+
+    async fn browser_stream(
+        &self,
+        _session_id: i64,
+    ) -> agena_plugin_sdk::error::Result<agena_plugin_sdk::browser::BrowserStreamHandle> {
+        Err(agena_plugin_sdk::PluginError::from_kind(
+            agena_plugin_sdk::PluginErrorKind::HostUnavailable,
+            "Browser stream is unavailable",
+        ))
+    }
+
+    async fn global_browser_stream(
+        &self,
+    ) -> agena_plugin_sdk::error::Result<agena_plugin_sdk::browser::BrowserStreamHandle> {
+        Err(agena_plugin_sdk::PluginError::from_kind(
+            agena_plugin_sdk::PluginErrorKind::HostUnavailable,
+            "Browser stream is unavailable",
+        ))
+    }
+
     fn session_processes(&self, _session_id: i64) -> Vec<agena_domain::ProcessSummary> {
         Vec::new()
     }

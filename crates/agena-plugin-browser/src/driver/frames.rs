@@ -15,6 +15,10 @@ pub(crate) struct Document {
 }
 
 impl Document {
+    pub(crate) fn is_main(&self) -> bool {
+        self.parent.is_none()
+    }
+
     pub(crate) fn from_frame(frame: &Value, parent: Option<&str>) -> SdkResult<Self> {
         let required = |key| {
             frame[key]
@@ -62,13 +66,18 @@ impl BrowserDriver {
     }
 
     pub(crate) async fn documents(&self) -> SdkResult<Vec<Document>> {
-        let frames = self.live_frames().await?;
+        let mut frames = self.live_frames().await?;
         if frames.truncated || frames.detached != 0 {
             return Err(PluginError::invalid_params(
                 "The live frame tree changed or exceeds the browser frame limit",
             ));
         }
-        Ok(frames.documents.into_values().collect())
+        let mut ordered = Vec::with_capacity(frames.documents.len());
+        if let Some(main) = frames.documents.remove(&frames.main) {
+            ordered.push(main);
+        }
+        ordered.extend(frames.documents.into_values());
+        Ok(ordered)
     }
 
     pub(crate) async fn evaluate_in_frame_world(

@@ -387,7 +387,12 @@ impl RuntimeSnapshot {
         let global_host_client =
             super::host_client::RuntimeHostClient::candidate(generation, &global_resolution)?;
         let browser_sessions = previous.as_ref().map_or_else(
-            || BrowserSessionPool::new(host_client.clone()),
+            || {
+                BrowserSessionPool::with_storage(
+                    host_client.clone(),
+                    global_internal_root.join("browser-contexts"),
+                )
+            },
             |previous| previous.browser_sessions.clone(),
         );
         let desktop_windows = previous
@@ -650,6 +655,25 @@ impl RuntimeSnapshot {
 
     pub(super) fn global_plugin_manager(&self) -> Arc<PluginHost> {
         Arc::clone(&self.global_plugins)
+    }
+
+    pub(super) fn browser_controller(
+        &self,
+    ) -> Arc<dyn agena_plugin_sdk::browser::BrowserController> {
+        let fake_ip_ranges = self
+            .global_plugin_config
+            .list
+            .get(browser_plugin_id())
+            .and_then(|entry| entry.settings.get("fake_ip_ranges"))
+            .and_then(|value| value.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.browser_sessions.controller(fake_ip_ranges)
     }
 
     /// Apply a prepared shared-manager update only while the caller owns the

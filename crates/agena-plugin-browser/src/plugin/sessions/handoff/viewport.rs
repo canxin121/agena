@@ -166,16 +166,29 @@ pub(super) async fn input(
     events: Vec<BrowserInput>,
     expires: Instant,
 ) -> SdkResult<()> {
+    input_with_dimensions(page, events, expires, None).await
+}
+
+pub(super) async fn input_with_dimensions(
+    page: &BrowserPage,
+    events: Vec<BrowserInput>,
+    expires: Instant,
+    cached_dimensions: Option<(u32, u32)>,
+) -> SdkResult<()> {
     if events.is_empty() || events.len() > 32 {
         return Err(invalid_input());
     }
-    let (width, height) = if events.iter().any(|event| {
+    let needs_dimensions = events.iter().any(|event| {
         matches!(
             event,
             BrowserInput::Pointer { .. } | BrowserInput::Wheel { .. }
         )
-    }) {
-        dimensions(page).await?
+    });
+    let (width, height) = if needs_dimensions {
+        match cached_dimensions.filter(|&(w, h)| w > 0 && h > 0) {
+            Some(dims) => dims,
+            None => dimensions(page).await?,
+        }
     } else {
         (0, 0)
     };

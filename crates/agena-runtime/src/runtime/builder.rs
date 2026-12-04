@@ -709,6 +709,85 @@ impl agena_plugin_sdk::browser::BrowserNetworkAuthority for BrowserOperatorNetwo
         }
         Ok(())
     }
+
+    async fn sandbox_network_policy(
+        &self,
+    ) -> agena_plugin_sdk::error::Result<Option<agena_domain::NetworkPermissionConfig>> {
+        let Some(manager) = self.manager.upgrade() else {
+            return Ok(None);
+        };
+        let Ok((executor, _)) = manager
+            .host_callback_executor(Some(self.session_id), None)
+            .await
+        else {
+            return Ok(None);
+        };
+        if !executor.sandbox_enabled() {
+            return Ok(None);
+        }
+        let snapshot = executor.sandbox_permission_snapshot();
+        Ok(snapshot.native_network_policy(None).ok())
+    }
+}
+
+struct GlobalBrowserOperatorNetwork {
+    manager: std::sync::Weak<SessionManager>,
+}
+
+#[async_trait::async_trait]
+impl agena_plugin_sdk::browser::BrowserNetworkAuthority for GlobalBrowserOperatorNetwork {
+    async fn require(
+        &self,
+        target: &str,
+        addresses: &[std::net::SocketAddr],
+    ) -> agena_plugin_sdk::error::Result<()> {
+        use agena_plugin_sdk::{PluginError, PluginErrorKind};
+
+        let denied = || {
+            PluginError::from_kind(
+                PluginErrorKind::PolicyDenied,
+                "The instance network policy does not authorize this browser request",
+            )
+        };
+        let manager = self.manager.upgrade().ok_or_else(denied)?;
+        let executor = manager.global_tool_executor();
+        if addresses.is_empty() {
+            let check = executor
+                .network_permission_check_async(target)
+                .await
+                .map_err(|_| denied())?;
+            return match check.decision {
+                agena_domain::PermissionDecision::Deny { .. } => Err(denied()),
+                _ => Ok(()),
+            };
+        }
+        let policy = executor.sandbox_permission_snapshot();
+        let target = target.parse().map_err(|_| denied())?;
+        for address in addresses {
+            let resolved = address.to_string().parse().map_err(|_| denied())?;
+            if matches!(
+                policy.authorize_resolved_network_address(&target, &resolved),
+                agena_domain::PermissionDecision::Deny { .. }
+            ) {
+                return Err(denied());
+            }
+        }
+        Ok(())
+    }
+
+    async fn sandbox_network_policy(
+        &self,
+    ) -> agena_plugin_sdk::error::Result<Option<agena_domain::NetworkPermissionConfig>> {
+        let Some(manager) = self.manager.upgrade() else {
+            return Ok(None);
+        };
+        let executor = manager.global_tool_executor();
+        if !executor.sandbox_enabled() {
+            return Ok(None);
+        }
+        let snapshot = executor.sandbox_permission_snapshot();
+        Ok(snapshot.native_network_policy(None).ok())
+    }
 }
 
 impl agena_runtime::ModelCatalogRuntimeService for AgenaRuntime {
@@ -1459,6 +1538,78 @@ impl agena_runtime::RuntimeControlService for AgenaRuntime {
         controller
             .browser_control(session_id, command, network)
             .await
+    }
+
+    async fn global_browser_control(
+        &self,
+        command: agena_plugin_sdk::browser::BrowserControlCommand,
+    ) -> agena_plugin_sdk::error::Result<agena_plugin_sdk::browser::BrowserControlResult> {
+        use agena_plugin_sdk::browser::BrowserControlCommand;
+        use agena_plugin_sdk::{PluginError, PluginErrorKind};
+
+        let controller = self.current_snapshot().browser_controller();
+        let network = if matches!(
+            command,
+            BrowserControlCommand::Frame { .. }
+                | BrowserControlCommand::TakeControl { .. }
+                | BrowserControlCommand::OpenTab { .. }
+                | BrowserControlCommand::Navigate { .. }
+                | BrowserControlCommand::Back { .. }
+                | BrowserControlCommand::Forward { .. }
+                | BrowserControlCommand::Reload { .. }
+        ) {
+            let manager = self.session_manager().ok_or_else(|| {
+                PluginError::from_kind(
+                    PluginErrorKind::HostUnavailable,
+                    "Session runtime unavailable",
+                )
+            })?;
+            Some(Arc::new(GlobalBrowserOperatorNetwork {
+                manager: Arc::downgrade(&manager),
+            })
+                as Arc<
+                    dyn agena_plugin_sdk::browser::BrowserNetworkAuthority,
+                >)
+        } else {
+            None
+        };
+        controller.browser_control(0, command, network).await
+    }
+
+    async fn browser_stream(
+        &self,
+        session_id: i64,
+    ) -> agena_plugin_sdk::error::Result<agena_plugin_sdk::browser::BrowserStreamHandle> {
+        use agena_plugin_sdk::{PluginError, PluginErrorKind};
+
+        let controller = self
+            .activities
+            .browser_controller(session_id)
+            .ok_or_else(|| {
+                PluginError::from_kind(
+                    PluginErrorKind::Disconnected,
+                    "The browser is no longer running",
+                )
+            })?;
+        let network = self.session_manager().map(|manager| {
+            Arc::new(BrowserOperatorNetwork {
+                manager: Arc::downgrade(&manager),
+                session_id,
+            }) as Arc<dyn agena_plugin_sdk::browser::BrowserNetworkAuthority>
+        });
+        controller.browser_stream(session_id, network).await
+    }
+
+    async fn global_browser_stream(
+        &self,
+    ) -> agena_plugin_sdk::error::Result<agena_plugin_sdk::browser::BrowserStreamHandle> {
+        let controller = self.current_snapshot().browser_controller();
+        let network = self.session_manager().map(|manager| {
+            Arc::new(GlobalBrowserOperatorNetwork {
+                manager: Arc::downgrade(&manager),
+            }) as Arc<dyn agena_plugin_sdk::browser::BrowserNetworkAuthority>
+        });
+        controller.browser_stream(0, network).await
     }
 
     fn session_processes(&self, session_id: i64) -> Vec<agena_domain::ProcessSummary> {

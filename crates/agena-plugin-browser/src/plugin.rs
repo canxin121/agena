@@ -38,6 +38,147 @@ use uploads::BrowserUploadInput;
 
 pub const BROWSER_PLUGIN_ID: &str = "agena.browser";
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum BrowserNetworkAction {
+    Allow,
+    Deny,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum BrowserNetworkProtocol {
+    #[default]
+    Any,
+    Tcp,
+    Udp,
+    Icmp,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BrowserNetworkRuleConfig {
+    /// Destination IP address, CIDR block (e.g. 10.0.0.0/8), or '*' for any destination.
+    to: String,
+    /// Transport protocol. Defaults to 'any'.
+    #[serde(default)]
+    protocol: BrowserNetworkProtocol,
+    /// Optional port numbers or ranges (e.g. "443", "8000-8080"). Omit to match all ports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ports: Option<Vec<String>>,
+    /// Optional excluded subnet CIDRs within `to`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    except: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct BrowserNetworkConfig {
+    /// Default outbound (egress) action when no allow/deny rule matches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default: Option<BrowserNetworkAction>,
+    /// Default inbound (ingress) action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inbound: Option<BrowserNetworkAction>,
+    /// Whether connections to host loopback (127.0.0.1 / ::1) are allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host_loopback: Option<BrowserNetworkAction>,
+    /// Outbound destinations explicitly allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    allow: Option<Vec<BrowserNetworkRuleConfig>>,
+    /// Outbound destinations explicitly denied (takes precedence over allow).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deny: Option<Vec<BrowserNetworkRuleConfig>>,
+}
+
+impl BrowserNetworkConfig {
+    fn is_empty(&self) -> bool {
+        self.default.is_none()
+            && self.inbound.is_none()
+            && self.host_loopback.is_none()
+            && self.allow.is_none()
+            && self.deny.is_none()
+    }
+
+    fn to_domain(&self) -> SdkResult<agena_domain::NetworkPermissionConfig> {
+        let mut doc = serde_json::Map::new();
+        doc.insert("version".to_string(), serde_json::json!(2));
+        if let Some(default) = self.default {
+            doc.insert(
+                "default".to_string(),
+                serde_json::to_value(default).map_err(|e| PluginError::invalid_params_error(&e))?,
+            );
+        }
+        if let Some(inbound) = self.inbound {
+            doc.insert(
+                "inbound".to_string(),
+                serde_json::to_value(inbound).map_err(|e| PluginError::invalid_params_error(&e))?,
+            );
+        }
+        if let Some(host_loopback) = self.host_loopback {
+            doc.insert(
+                "hostLoopback".to_string(),
+                serde_json::to_value(host_loopback)
+                    .map_err(|e| PluginError::invalid_params_error(&e))?,
+            );
+        }
+        let encode_rules = |rules: &[BrowserNetworkRuleConfig]| -> SdkResult<serde_json::Value> {
+            let mut out = Vec::with_capacity(rules.len());
+            for rule in rules {
+                let mut item = serde_json::Map::new();
+                item.insert("to".to_string(), serde_json::Value::String(rule.to.trim().to_string()));
+                if rule.protocol != BrowserNetworkProtocol::Any {
+                    item.insert(
+                        "protocol".to_string(),
+                        serde_json::to_value(rule.protocol)
+                            .map_err(|e| PluginError::invalid_params_error(&e))?,
+                    );
+                }
+                if let Some(except) = &rule.except {
+                    let cleaned: Vec<String> = except
+                        .iter()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if !cleaned.is_empty() {
+                        item.insert("except".to_string(), serde_json::json!(cleaned));
+                    }
+                }
+                if let Some(ports) = &rule.ports {
+                    let encoded: Vec<serde_json::Value> = ports
+                        .iter()
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| {
+                            if let Ok(port) = s.parse::<u16>() {
+                                serde_json::Value::from(port)
+                            } else {
+                                serde_json::Value::String(s.to_string())
+                            }
+                        })
+                        .collect();
+                    if !encoded.is_empty() {
+                        item.insert("ports".to_string(), serde_json::Value::Array(encoded));
+                    }
+                }
+                out.push(serde_json::Value::Object(item));
+            }
+            Ok(serde_json::Value::Array(out))
+        };
+        if let Some(allow) = &self.allow {
+            doc.insert("allow".to_string(), encode_rules(allow)?);
+        }
+        if let Some(deny) = &self.deny {
+            doc.insert("deny".to_string(), encode_rules(deny)?);
+        }
+        let parsed: agena_domain::NetworkPermissionConfig =
+            serde_json::from_value(serde_json::Value::Object(doc))
+                .map_err(|error| PluginError::invalid_params_error(&error))?;
+        parsed.validate().map_err(PluginError::invalid_params)?;
+        Ok(parsed)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct BrowserConfig {
@@ -53,6 +194,12 @@ struct BrowserConfig {
     capture_console_text: bool,
     /// Additional synthetic DNS ranges owned by the local TUN proxy.
     fake_ip_ranges: Vec<String>,
+    /// Isolate Chrome inside Agena's native MXC process & network sandbox on supported Linux hosts.
+    mxc_sandbox: bool,
+    /// Optional network policy override for global browser contexts. Inherits the
+    /// instance global network policy when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    network: Option<BrowserNetworkConfig>,
 }
 
 impl Default for BrowserConfig {
@@ -63,6 +210,8 @@ impl Default for BrowserConfig {
             idle_timeout_secs: 300,
             capture_console_text: false,
             fake_ip_ranges: Vec::new(),
+            mxc_sandbox: true,
+            network: None,
         }
     }
 }
@@ -75,6 +224,7 @@ impl BrowserConfig {
             self.idle_timeout_secs,
             ChromeSandbox::Required,
         )
+        .with_mxc_sandbox(self.mxc_sandbox)
     }
 
     fn parse(value: serde_json::Value) -> SdkResult<Self> {
@@ -86,7 +236,15 @@ impl BrowserConfig {
         };
         config.chrome_options().validate()?;
         network_policy::validate_fake_ip_ranges(&config.fake_ip_ranges)?;
+        let _ = config.network_policy()?;
         Ok(config)
+    }
+
+    fn network_policy(&self) -> SdkResult<Option<agena_domain::NetworkPermissionConfig>> {
+        match &self.network {
+            Some(network) if !network.is_empty() => Ok(Some(network.to_domain()?)),
+            _ => Ok(None),
+        }
     }
 }
 
@@ -118,6 +276,91 @@ fn browser_settings_metadata() -> &'static [(&'static str, &'static str, &'stati
             "Synthetic DNS Ranges",
             "Additional Fake-IP ranges owned by the local TUN proxy.",
         ),
+        (
+            "/mxc_sandbox",
+            "MXC Sandbox",
+            "Isolate Chrome inside Agena's native MXC process and network sandbox on supported Linux hosts.",
+        ),
+        (
+            "/network",
+            "Global Browser Network Policy",
+            "Optional network policy override for global browser contexts. Inherits the instance global network policy when omitted.",
+        ),
+        (
+            "/network/default",
+            "Default Outbound Action",
+            "Default egress action when no allow or deny rule matches (allow or deny).",
+        ),
+        (
+            "/network/inbound",
+            "Inbound Action",
+            "Default ingress action for incoming connections (allow or deny).",
+        ),
+        (
+            "/network/hostLoopback",
+            "Host Loopback Access",
+            "Whether global browser contexts can connect to host loopback (127.0.0.1 / ::1).",
+        ),
+        (
+            "/network/allow",
+            "Allowed Destinations",
+            "Outbound destinations explicitly permitted for global browser contexts.",
+        ),
+        (
+            "/network/allow/*",
+            "Allow Rule",
+            "Allowed destination CIDR/IP, protocol, ports, and optional exclusions.",
+        ),
+        (
+            "/network/allow/*/to",
+            "Destination",
+            "Target IP address, CIDR block (e.g. 10.0.0.0/8), or '*' for any destination.",
+        ),
+        (
+            "/network/allow/*/protocol",
+            "Protocol",
+            "Transport protocol for this rule (any, tcp, udp, or icmp).",
+        ),
+        (
+            "/network/allow/*/ports",
+            "Ports",
+            "Optional port numbers or ranges (e.g. 443 or 8000-8080). Omit to match all ports.",
+        ),
+        (
+            "/network/allow/*/except",
+            "Excluded Subnets",
+            "Optional subnet CIDRs excluded from the destination range.",
+        ),
+        (
+            "/network/deny",
+            "Denied Destinations",
+            "Outbound destinations explicitly blocked (takes precedence over allowed destinations).",
+        ),
+        (
+            "/network/deny/*",
+            "Deny Rule",
+            "Denied destination CIDR/IP, protocol, ports, and optional exclusions.",
+        ),
+        (
+            "/network/deny/*/to",
+            "Destination",
+            "Target IP address, CIDR block (e.g. 10.0.0.0/8), or '*' for any destination.",
+        ),
+        (
+            "/network/deny/*/protocol",
+            "Protocol",
+            "Transport protocol for this rule (any, tcp, udp, or icmp).",
+        ),
+        (
+            "/network/deny/*/ports",
+            "Ports",
+            "Optional port numbers or ranges (e.g. 443 or 8000-8080). Omit to match all ports.",
+        ),
+        (
+            "/network/deny/*/except",
+            "Excluded Subnets",
+            "Optional subnet CIDRs excluded from the destination range.",
+        ),
     ]
 }
 
@@ -145,11 +388,22 @@ impl BrowserSessionPool {
         Self(Arc::new(BrowserSessions::with_activity_host(activity_host)))
     }
 
+    pub fn with_storage(activity_host: Arc<dyn HostClient>, storage_dir: PathBuf) -> Self {
+        Self(Arc::new(BrowserSessions::with_activity_host_and_storage(
+            activity_host,
+            Some(storage_dir),
+        )))
+    }
+
     pub fn plugin(&self) -> BrowserPlugin {
         BrowserPlugin {
             state: OnceLock::new(),
             browser_state: self.0.clone(),
         }
+    }
+
+    pub fn controller(&self, fake_ip_ranges: Vec<String>) -> Arc<dyn BrowserController> {
+        self.0.controller(fake_ip_ranges)
     }
 }
 
@@ -253,8 +507,11 @@ impl BrowserPlugin {
         ctx: agena_plugin_host::sdk::InitContext,
         host: Arc<dyn HostClient>,
     ) -> SdkResult<agena_plugin_host::sdk::InitOutcome> {
+        let config = BrowserConfig::parse(ctx.settings)?;
+        self.browser_state.set_chrome_options(config.chrome_options());
+        self.browser_state.set_global_network_override(config.network_policy()?);
         let state = BrowserPluginState {
-            config: BrowserConfig::parse(ctx.settings)?,
+            config,
             workspace_root: ctx.workspace_root,
             host,
             generation_lease: std::sync::Mutex::new(Some(self.browser_state.attach_plugin().await)),
@@ -419,7 +676,7 @@ impl BrowserPlugin {
         tags(interactive, mutate),
         name = "create_context",
         summary = "Create a named Chrome context with independent cookies and website storage.",
-        help = "Use scope session for this conversation, workspace for conversations in its workspace, bot for conversations owned by the current AI Bot, or global for all conversations in this instance. Eligible conversations can open, use, and close tabs in the context. A repeat with the same name and scope returns the existing context. Set keep_alive to retain the context during idle periods. Contexts last for the current Chrome process.",
+        help = "Use scope session for this conversation, workspace for conversations in its workspace, bot for conversations owned by the current AI Bot, or global for all conversations in this instance. Eligible conversations can open, use, and close tabs in the context. A repeat with the same name and scope returns the existing context. Persistent contexts (default) save cookies, logins, and website storage to disk across Agena restarts. Set persistent=false for a temporary in-memory context, and keep_alive to keep Chrome running during idle periods.",
         translations(locale(
             "zh-CN",
             summary = "创建一个有独立 Cookie 和网站存储的命名 Chrome 上下文。"
@@ -449,6 +706,23 @@ impl BrowserPlugin {
         input: &BrowserContextInput,
     ) -> SdkResult<ToolInvokeOutput> {
         self.close_browser_context(context, &input.context_id).await
+    }
+
+    #[tool(
+        tags(interactive, mutate),
+        name = "keep_alive",
+        summary = "Enable or disable idle auto-close protection (keep-alive) for a browser tab or context.",
+        help = "Supply exactly one of session_id (a tab from browser.open/browser.list) or context_id (a context from browser.contexts), together with keep_alive: true/false. When keep_alive is true, the tab or context holds a browser lease so idle timeout will not automatically close it. Set keep_alive: false to allow normal idle shutdown.",
+        translations(
+            locale("zh-CN", summary = "为浏览器标签页或上下文开启/关闭防空闲自动关闭（常驻保护）。")
+        )
+    )]
+    async fn browser_keep_alive(
+        &self,
+        context: &ToolInvokeContext<'_>,
+        input: &BrowserKeepAliveInput,
+    ) -> SdkResult<ToolInvokeOutput> {
+        self.set_keep_alive(context, input).await
     }
 
     #[tool(
@@ -1128,9 +1402,27 @@ struct BrowserOpenInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(max_chars = 128)]
     context_id: Option<String>,
+    /// Prevent idle auto-close for this tab by holding a keep-alive lease until disabled or the tab closes.
+    #[serde(default)]
+    keep_alive: bool,
     #[serde(default = "default_browser_action_timeout_ms")]
     #[schemars(range(min = 1, max = 120000))]
     timeout_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, agena_plugin_sdk::ToolInput)]
+#[serde(deny_unknown_fields)]
+struct BrowserKeepAliveInput {
+    /// Page ID returned by browser.open or browser.list. Supply exactly one of session_id or context_id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(max_chars = 128)]
+    session_id: Option<String>,
+    /// Context ID returned by browser.contexts. Supply exactly one of session_id or context_id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(max_chars = 128)]
+    context_id: Option<String>,
+    /// True to keep the tab/context alive and prevent idle auto-close; false to allow normal idle auto-close.
+    keep_alive: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, agena_plugin_sdk::ToolInput)]
@@ -1188,9 +1480,16 @@ struct BrowserContextCreateInput {
     name: String,
     #[serde(default)]
     scope: BrowserContextScope,
+    /// Persist cookies, logins, and website storage on disk across Agena restarts.
+    #[serde(default = "default_persistent_context")]
+    persistent: bool,
     /// Keep Chrome running while this context exists, even during inactivity.
     #[serde(default)]
     keep_alive: bool,
+}
+
+fn default_persistent_context() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, agena_plugin_sdk::ToolInput)]
@@ -1367,4 +1666,60 @@ fn log_secondary_plugin_failure(operation: &str, error: &PluginError) {
         diagnostic = %error.diagnostic_message(),
         "secondary browser plugin operation failed"
     );
+}
+
+#[cfg(test)]
+mod manifest_validation_tests {
+    use super::*;
+    use agena_plugin_host::sdk::{Plugin as _, PluginKey};
+
+    #[test]
+    fn browser_plugin_manifest_and_settings_validate_cleanly() {
+        let plugin = BrowserPlugin::new();
+        let manifest = plugin.manifest();
+        let key: PluginKey = BROWSER_PLUGIN_ID.parse().expect("valid plugin key");
+
+        for tool in &manifest.tools {
+            if let Err(err) = agena_plugin_host::registry::validate_tool_definition(&key, tool) {
+                panic!("tool `{}` failed validation: {err}", tool.name);
+            }
+        }
+        if let Some(settings) = &manifest.settings {
+            let network_node = match &settings.root.kind {
+                agena_plugin_host::sdk::SettingsNodeKind::Object { fields } => fields
+                    .iter()
+                    .find(|field| field.id == "network")
+                    .expect("network field present in settings contract"),
+                other => panic!("expected root object settings contract, got {other:?}"),
+            };
+            assert!(
+                matches!(network_node.kind, agena_plugin_host::sdk::SettingsNodeKind::Object { .. }),
+                "network setting must be a structured Object form, not raw JSON: {:?}",
+                network_node.kind
+            );
+            for sample in [
+                serde_json::json!({}),
+                serde_json::json!({ "mxc_sandbox": true, "network": null }),
+                serde_json::json!({
+                    "mxc_sandbox": true,
+                    "network": {
+                        "default": "allow",
+                        "inbound": "deny",
+                        "hostLoopback": "deny",
+                        "allow": [{ "to": "*", "protocol": "tcp", "ports": ["443", "8000-8080"] }],
+                        "deny": [{ "to": "10.0.0.0/8" }]
+                    }
+                }),
+            ] {
+                settings
+                    .validate_value(&sample)
+                    .unwrap_or_else(|err| panic!("settings {sample} failed contract validation: {err}"));
+                BrowserConfig::parse(sample.clone())
+                    .unwrap_or_else(|err| panic!("BrowserConfig::parse failed for {sample}: {err}"));
+            }
+        }
+        let serialized = serde_json::to_value(&manifest).expect("serialize manifest");
+        let _roundtrip: agena_plugin_host::sdk::PluginManifest =
+            serde_json::from_value(serialized).expect("deserialize manifest");
+    }
 }

@@ -379,6 +379,11 @@ impl SessionManager {
     pub fn access_control_config(&self) -> agena_domain::AccessControlConfig {
         self.global_state.load().config.access_control.clone()
     }
+    /// Instance-global tool executor carrying only global permissions (never a
+    /// startup project workspace override).
+    pub fn global_tool_executor(&self) -> ToolExecutor {
+        self.global_state.load().executor.clone()
+    }
     pub fn verify_channel_session(
         &self,
         id: i64,

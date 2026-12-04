@@ -221,14 +221,16 @@ async fn transfer(
             .await?
             .id;
         mode.armed = true;
-        root.command(
-            "Browser.setDownloadBehavior",
-            json!({
-                "behavior":"allowAndName", "downloadPath":staging.path(), "eventsEnabled":true,
-                "browserContextId":mode.context.id,
-            }),
-        )
-        .await?;
+        let mut download_params = json!({
+            "behavior": "allowAndName",
+            "downloadPath": staging.path(),
+            "eventsEnabled": true,
+        });
+        if let Some(cdp_context_id) = mode.context.cdp_context_id() {
+            download_params["browserContextId"] = json!(cdp_context_id);
+        }
+        root.command("Browser.setDownloadBehavior", download_params)
+            .await?;
         state.started = true;
         let action = trigger_download(page, &trigger, deadline.remaining());
         tokio::pin!(action);
@@ -237,7 +239,7 @@ async fn transfer(
         loop {
             tokio::select! {
                 event = events.recv() => match event {
-                    Some(event) => state.record(&root, &mode.context.id, &frame, event).await?,
+                    Some(event) => state.record(&root, mode.context.cdp_context_id(), &frame, event).await?,
                     None => return Err(PluginError::internal("Download event stream closed before completion")),
                 },
                 result = &mut action, if !action_finished => {
@@ -273,19 +275,21 @@ async fn transfer(
                 ));
             }
             if let Some(guid) = &state.guid
-                && let Err(error) = cancel_download(&root, &mode.context.id, guid).await
+                && let Err(error) = cancel_download(&root, mode.context.cdp_context_id(), guid).await
             {
                 state.warnings.push(error.failure.user.fallback);
             }
         }
     }
     let reset = if mode.armed {
+        let mut reset_params = json!({"behavior": "deny"});
+        if let Some(cdp_context_id) = mode.context.cdp_context_id() {
+            reset_params["browserContextId"] = json!(cdp_context_id);
+        }
         let reset = root
             .command_with_timeout(
                 "Browser.setDownloadBehavior",
-                json!({
-                    "behavior":"deny", "browserContextId":mode.context.id,
-                }),
+                reset_params,
                 Duration::from_secs(2),
             )
             .await;
@@ -331,7 +335,7 @@ async fn transfer(
                 && let Some(unmatched) = download_guid(&event.params)
                 && unmatched != guid
             {
-                cancel_download(&root, &access.page.context.id, unmatched).await?;
+                cancel_download(&root, access.page.context.cdp_context_id(), unmatched).await?;
             }
         }
         if completed_artifact(staging.path(), &guid).await? != Some(size) {
@@ -361,7 +365,7 @@ impl Transfer {
     async fn record(
         &mut self,
         root: &BrowserDriver,
-        context: &str,
+        context: Option<&str>,
         frame: &str,
         event: crate::driver::CdpEvent,
     ) -> SdkResult<()> {
@@ -443,13 +447,15 @@ async fn trigger_download(
     Ok(())
 }
 
-async fn cancel_download(root: &BrowserDriver, context: &str, guid: &str) -> SdkResult<()> {
+async fn cancel_download(root: &BrowserDriver, context: Option<&str>, guid: &str) -> SdkResult<()> {
+    let mut params = json!({"guid": guid});
+    if let Some(context) = context {
+        params["browserContextId"] = json!(context);
+    }
     match root
         .command_with_timeout(
             "Browser.cancelDownload",
-            json!({
-                "guid":guid, "browserContextId":context,
-            }),
+            params,
             Duration::from_secs(2),
         )
         .await

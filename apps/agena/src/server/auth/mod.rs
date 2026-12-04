@@ -693,6 +693,24 @@ pub(crate) async fn require_server_auth(
                 return next.run(req).await;
             }
 
+            // Browser WebSocket API cannot set custom Authorization headers; allow
+            // bearer token via Sec-WebSocket-Protocol (`agena-auth.<token>`) on upgrades.
+            if headers
+                .get(header::UPGRADE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+                && let Some(protocols) = headers
+                    .get(header::SEC_WEBSOCKET_PROTOCOL)
+                    .and_then(|v| v.to_str().ok())
+                && let Some(token) = protocols
+                    .split(',')
+                    .map(str::trim)
+                    .find_map(|p| p.strip_prefix("agena-auth."))
+                && is_session_valid(inner, token)
+            {
+                return next.run(req).await;
+            }
+
             (
                 StatusCode::UNAUTHORIZED,
                 Json(agena_api::ApiError::authentication_required(

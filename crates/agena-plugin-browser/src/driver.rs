@@ -438,15 +438,29 @@ impl BrowserDriver {
         unreachable!()
     }
 
-    pub async fn create_blank_target(&self, context: &str) -> SdkResult<String> {
-        let target = self
-            .command(
-                "Target.createTarget",
-                json!({
-                    "url": "about:blank", "browserContextId": context,
-                }),
-            )
-            .await?;
+    pub async fn deny_default_downloads(&self) -> SdkResult<()> {
+        self.command(
+            "Browser.setDownloadBehavior",
+            json!({
+                "behavior": "deny",
+            }),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn close_browser(&self) {
+        let _ = self
+            .command_with_timeout("Browser.close", json!({}), Duration::from_secs(2))
+            .await;
+    }
+
+    pub async fn create_blank_target(&self, context: Option<&str>) -> SdkResult<String> {
+        let mut params = json!({ "url": "about:blank" });
+        if let Some(context) = context {
+            params["browserContextId"] = json!(context);
+        }
+        let target = self.command("Target.createTarget", params).await?;
         let id = target["targetId"]
             .as_str()
             .ok_or_else(|| PluginError::internal("Chrome returned no page ID"))?;
@@ -502,7 +516,7 @@ impl BrowserDriver {
         &self,
         endpoint: &str,
         target: &str,
-        context: &str,
+        context: Option<&str>,
         observer: PageEvents,
     ) -> SdkResult<Self> {
         self.connect_page_with_popup(endpoint, target, context, observer, None)
@@ -513,7 +527,7 @@ impl BrowserDriver {
         &self,
         endpoint: &str,
         target: &str,
-        context: &str,
+        context: Option<&str>,
         observer: PageEvents,
         popup: Option<&PopupScope>,
     ) -> SdkResult<Self> {
@@ -566,7 +580,7 @@ impl BrowserDriver {
         let closed = connection.closed.clone();
         let root = self.clone();
         let event_target = target.to_owned();
-        let context = context.to_owned();
+        let context = context.map(str::to_owned);
         tokio::spawn(async move {
             if let Err(error) = run_page_events(
                 &client,
@@ -578,7 +592,7 @@ impl BrowserDriver {
             )
             .await
             {
-                tracing::debug!(%error, "browser page CDP event handler stopped");
+                tracing::warn!(target = %event_target, %error, "browser page CDP event handler stopped; closing target");
             }
             closed.cancel();
             // Losing the event consumer means interception can no longer be
@@ -591,8 +605,12 @@ impl BrowserDriver {
                 {
                     context_failure.revoke.cancel();
                 }
-                if let Err(error) = root.dispose_context(&context).await {
-                    tracing::warn!(diagnostic = %error.diagnostic_message(), "failed to dispose unintercepted browser context");
+                if let Some(context) = context.as_deref() {
+                    if let Err(error) = root.dispose_context(context).await {
+                        tracing::warn!(diagnostic = %error.diagnostic_message(), "failed to dispose unintercepted browser context");
+                    }
+                } else {
+                    root.disconnect();
                 }
                 if let PageEvents::Activity {
                     context_failure, ..
@@ -826,6 +844,14 @@ impl BrowserDriver {
 
     pub fn is_closed(&self) -> bool {
         self.0.closed.is_cancelled() || !self.0.client.is_connected()
+    }
+
+    pub fn subscribe_cdp(&self) -> broadcast::Receiver<CdpEvent> {
+        self.0.client.subscribe()
+    }
+
+    pub fn cdp_session_id(&self) -> Option<String> {
+        self.0.page.as_ref().map(|page| page.session.clone())
     }
 
     pub fn disconnect(&self) {

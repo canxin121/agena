@@ -25,12 +25,28 @@ pub(super) enum ContextOwner {
 }
 
 impl ContextOwner {
-    fn scope(&self) -> BrowserContextScope {
+    pub(super) fn scope(&self) -> BrowserContextScope {
         match self {
             Self::Session(_) => BrowserContextScope::Session,
             Self::Workspace(_) => BrowserContextScope::Workspace,
             Self::Bot(_) => BrowserContextScope::Bot,
             Self::Global => BrowserContextScope::Global,
+        }
+    }
+
+    pub(super) fn scope_str(&self) -> &'static str {
+        match self {
+            Self::Session(_) => "session",
+            Self::Workspace(_) => "workspace",
+            Self::Bot(_) => "bot",
+            Self::Global => "global",
+        }
+    }
+
+    pub(super) fn owner_session_id(&self) -> Option<i64> {
+        match self {
+            Self::Session(owner) => owner.session_id,
+            _ => None,
         }
     }
 
@@ -46,17 +62,20 @@ impl ContextOwner {
 
 pub(in crate::plugin) struct BrowserContext {
     pub(crate) id: String,
+    cdp_context_id: Option<String>,
+    persistent: bool,
+    chrome: ChromeRuntime,
     pub(crate) endpoint: String,
     pub(super) root: BrowserDriver,
     pub(super) owner: ContextOwner,
-    name: Option<String>,
+    name: std::sync::Mutex<Option<String>>,
     // A human takeover holds the write guard for its duration. Page calls
     // hold a read guard so retiring a context cannot race an active action.
     gate: Arc<RwLock<()>>,
     pub(super) popup_gate: Arc<RwLock<()>>,
     pub(super) retiring: tokio_util::sync::CancellationToken,
     last_used: std::sync::Mutex<tokio::time::Instant>,
-    keep_alive: Option<ChromeLease>,
+    keep_alive: std::sync::Mutex<Option<ChromeLease>>,
 }
 
 impl BrowserContext {
@@ -119,9 +138,65 @@ impl BrowserContext {
         self.retiring.is_cancelled()
     }
 
+    pub(super) fn name(&self) -> Option<String> {
+        self.name
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    pub(super) fn set_name(&self, name: Option<String>) {
+        *self.name.lock().unwrap_or_else(|error| error.into_inner()) = name;
+    }
+
+    pub(in crate::plugin) fn cdp_context_id(&self) -> Option<&str> {
+        self.cdp_context_id.as_deref()
+    }
+
+    pub(super) fn is_persistent(&self) -> bool {
+        self.persistent
+    }
+
+    pub(super) fn matches_target_context(&self, info: &Value) -> bool {
+        match self.cdp_context_id.as_deref() {
+            Some(cdp_id) => info["browserContextId"].as_str() == Some(cdp_id),
+            None => true,
+        }
+    }
+
+    pub(super) fn lease(&self) -> SdkResult<ChromeLease> {
+        self.chrome.lease()
+    }
+
+    pub(super) fn is_keep_alive(&self) -> bool {
+        self.keep_alive
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_some()
+    }
+
+    pub(super) fn set_keep_alive(&self, enabled: bool) -> SdkResult<bool> {
+        let mut guard = self
+            .keep_alive
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if enabled {
+            if guard.is_none() {
+                *guard = Some(self.chrome.lease()?);
+            }
+        } else {
+            *guard = None;
+        }
+        Ok(guard.is_some())
+    }
+
+    pub(super) fn is_exclusive_locked(&self) -> bool {
+        self.gate.try_read().is_err()
+    }
+
     fn idle(&self) -> bool {
-        self.name.is_none()
-            && self.keep_alive.is_none()
+        self.name().is_none()
+            && !self.is_keep_alive()
             && self
                 .last_used
                 .lock()
@@ -131,12 +206,15 @@ impl BrowserContext {
     }
 
     fn summary(&self) -> Value {
+        let name = self.name();
         json!({
             "context_id": self.id,
             "scope": self.owner.scope(),
-            "name": self.name,
-            "default": self.name.is_none(),
-            "keep_alive": self.keep_alive.is_some(),
+            "name": name,
+            "default": name.is_none(),
+            "persistent": self.persistent,
+            "running": true,
+            "keep_alive": self.is_keep_alive(),
         })
     }
 }
@@ -180,7 +258,7 @@ impl Drop for CreatingContext {
 }
 
 impl BrowserSessions {
-    async fn live_root_generation(&self) -> Option<u64> {
+    pub(super) async fn live_root_generation(&self) -> Option<u64> {
         self.root
             .lock()
             .await
@@ -197,14 +275,42 @@ impl BrowserSessions {
         let root = self.root.lock().await;
         let context =
             root.as_ref()?.contexts.values().find(|context| {
-                context.active() && &context.owner == owner && &context.name == name
+                context.active() && &context.owner == owner && &context.name() == name
             })?;
         context.touch();
         Some(context.clone())
     }
 
-    async fn live_contexts(&self) -> Vec<Arc<BrowserContext>> {
-        self.root
+    pub(super) async fn set_context_keep_alive(
+        &self,
+        context_id: &str,
+        keep_alive: bool,
+    ) -> SdkResult<bool> {
+        let mut found = false;
+        if let Some(store) = &self.storage
+            && store.get(context_id).is_some()
+        {
+            store.set_keep_alive(context_id, keep_alive)?;
+            found = true;
+        }
+        if let Some(ctx) = self
+            .live_contexts()
+            .await
+            .into_iter()
+            .find(|ctx| ctx.id == context_id)
+        {
+            ctx.set_keep_alive(keep_alive)?;
+            found = true;
+        }
+        if !found {
+            return Err(missing_context());
+        }
+        Ok(keep_alive)
+    }
+
+    pub(super) async fn live_contexts(&self) -> Vec<Arc<BrowserContext>> {
+        let mut contexts: Vec<Arc<BrowserContext>> = self
+            .root
             .lock()
             .await
             .as_ref()
@@ -216,11 +322,19 @@ impl BrowserSessions {
                     .cloned()
                     .collect()
             })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let persistent = self.persistent.lock().await;
+        for entry in persistent.values() {
+            if let Some(context) = entry.context.as_ref().filter(|ctx| ctx.active()) {
+                contexts.push(context.clone());
+            }
+        }
+        contexts
     }
 
-    async fn live_context(&self, id: &str) -> SdkResult<Arc<BrowserContext>> {
-        self.root
+    pub(super) async fn live_context(&self, id: &str) -> SdkResult<Arc<BrowserContext>> {
+        if let Some(context) = self
+            .root
             .lock()
             .await
             .as_ref()
@@ -228,7 +342,216 @@ impl BrowserSessions {
             .and_then(|root| root.contexts.get(id))
             .filter(|context| context.active())
             .cloned()
+        {
+            return Ok(context);
+        }
+        self.persistent
+            .lock()
+            .await
+            .get(id)
+            .and_then(|entry| entry.context.as_ref())
+            .filter(|context| context.active())
+            .cloned()
             .ok_or_else(missing_context)
+    }
+
+    pub(super) fn persisted_records(&self) -> Vec<store::PersistedContextRecord> {
+        self.storage
+            .as_ref()
+            .map(store::PersistentContextStore::list)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn persisted_record(&self, id: &str) -> Option<store::PersistedContextRecord> {
+        self.storage.as_ref()?.get(id)
+    }
+
+    pub(super) fn create_persisted_context(
+        &self,
+        owner: &ContextOwner,
+        name: String,
+        keep_alive: bool,
+    ) -> SdkResult<(store::PersistedContextRecord, bool)> {
+        let store = self.storage.as_ref().ok_or_else(|| {
+            PluginError::invalid_params("Persistent browser context storage is not configured.")
+        })?;
+        store.create_or_get(owner, name, keep_alive)
+    }
+
+    pub(super) async fn clear_closed_persistent_context(&self, id: &str) {
+        let mut persistent = self.persistent.lock().await;
+        if let Some(entry) = persistent.get_mut(id)
+            && entry
+                .context
+                .as_ref()
+                .is_some_and(|ctx| ctx.root.is_closed())
+        {
+            entry.context = None;
+        }
+    }
+
+    pub(super) async fn any_browser_running(&self) -> bool {
+        if self.live_root_generation().await.is_some() {
+            return true;
+        }
+        let persistent = self.persistent.lock().await;
+        persistent
+            .values()
+            .any(|entry| entry.context.as_ref().is_some_and(|ctx| ctx.active()))
+    }
+
+    pub(super) async fn rename_context_by_id(&self, id: &str, name: String) -> SdkResult<()> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() || trimmed.chars().count() > 128 {
+            return Err(PluginError::invalid_params(
+                "Context name must be between 1 and 128 characters.",
+            ));
+        }
+        let new_name = trimmed.to_owned();
+        if let Some(store) = self.storage.as_ref()
+            && store.get(id).is_some()
+        {
+            store.rename(id, new_name.clone())?;
+            if let Ok(live) = self.live_context(id).await {
+                live.set_name(Some(new_name));
+            }
+            return Ok(());
+        }
+        let live = self.live_context(id).await?;
+        let existing = self.live_contexts().await;
+        if existing.iter().any(|ctx| {
+            ctx.id != live.id
+                && ctx.owner == live.owner
+                && ctx.name().as_deref() == Some(new_name.as_str())
+        }) {
+            return Err(PluginError::invalid_params(
+                "A browser context with that name already exists in this scope.",
+            ));
+        }
+        live.set_name(Some(new_name));
+        Ok(())
+    }
+
+    pub(super) async fn ensure_persistent_context_live(
+        self: &Arc<Self>,
+        record: &store::PersistedContextRecord,
+        host: Arc<dyn HostClient>,
+        sandbox_network: Option<agena_process::sandbox::SandboxNetwork>,
+    ) -> SdkResult<Arc<BrowserContext>> {
+        let (chrome, start_lock) = {
+            let mut persistent = self.persistent.lock().await;
+            let entry = persistent
+                .entry(record.id.clone())
+                .or_insert_with(|| PersistentRuntimeEntry {
+                    chrome: ChromeRuntime::default(),
+                    start_lock: Arc::new(Mutex::new(())),
+                    context: None,
+                });
+            if let Some(context) = entry.context.as_ref().filter(|ctx| ctx.active()) {
+                context.touch();
+                return Ok(context.clone());
+            }
+            (entry.chrome.clone(), entry.start_lock.clone())
+        };
+        let _start = start_lock.lock().await;
+        if let Some(context) = self
+            .persistent
+            .lock()
+            .await
+            .get(&record.id)
+            .and_then(|entry| entry.context.as_ref())
+            .filter(|ctx| ctx.active())
+            .cloned()
+        {
+            context.touch();
+            return Ok(context);
+        }
+        let store = self.storage.as_ref().ok_or_else(missing_context)?;
+        let profile_dir = store.ensure_profile_dir(&record.id)?;
+        let options = self
+            .chrome_options()
+            .with_profile(profile_dir)
+            .with_sandbox_network(sandbox_network);
+        let endpoint = chrome.endpoint(options).await?;
+        let driver = BrowserDriver::connect_root(&endpoint, None).await?;
+        if let Err(error) = driver.deny_default_downloads().await {
+            driver.disconnect();
+            return Err(error);
+        }
+        if let Err(error) = popups::watch(self, &driver, host, Some(record.id.clone())).await {
+            driver.disconnect();
+            return Err(error);
+        }
+        let keep_alive = record.keep_alive.then(|| chrome.lease()).transpose()?;
+        let context = Arc::new(BrowserContext {
+            id: record.id.clone(),
+            cdp_context_id: None,
+            persistent: true,
+            chrome: chrome.clone(),
+            endpoint,
+            root: driver,
+            owner: record.owner.to_context_owner(),
+            name: std::sync::Mutex::new(Some(record.name.clone())),
+            gate: Arc::default(),
+            popup_gate: Arc::default(),
+            retiring: Default::default(),
+            last_used: std::sync::Mutex::new(tokio::time::Instant::now()),
+            keep_alive: std::sync::Mutex::new(keep_alive),
+        });
+        let mut persistent = self.persistent.lock().await;
+        if let Some(entry) = persistent.get_mut(&record.id) {
+            entry.context = Some(context.clone());
+        }
+        Ok(context)
+    }
+
+    pub(super) async fn delete_context_by_id(
+        self: &Arc<Self>,
+        id: &str,
+        host: Arc<dyn HostClient>,
+        message: &'static str,
+    ) -> SdkResult<Vec<String>> {
+        let closed_pages = if let Ok(context) = self.live_context(id).await {
+            self.close_context(context, host, message).await?
+        } else if self.persisted_record(id).is_some() {
+            Vec::new()
+        } else {
+            return Err(missing_context());
+        };
+        if let Some(store) = self.storage.as_ref()
+            && store.remove(id)?.is_some()
+        {
+            let entry = self.persistent.lock().await.remove(id);
+            if let Some(entry) = entry {
+                let _ = entry.chrome.shutdown().await;
+            }
+            let id_owned = id.to_owned();
+            let dir = store.profile_dir(&id_owned).ok();
+            if let Some(dir) = dir {
+                let _ = tokio::task::spawn_blocking(move || {
+                    for attempt in 0..3 {
+                        if !dir.exists() {
+                            break;
+                        }
+                        match std::fs::remove_dir_all(&dir) {
+                            Ok(()) => break,
+                            Err(_) if attempt < 2 => {
+                                std::thread::sleep(Duration::from_millis(100));
+                            }
+                            Err(error) => {
+                                tracing::warn!(
+                                    path = %dir.display(),
+                                    %error,
+                                    "failed to remove persistent browser profile directory"
+                                );
+                            }
+                        }
+                    }
+                })
+                .await;
+            }
+        }
+        Ok(closed_pages)
     }
 
     pub(super) async fn private_contexts(&self, owner: &BrowserOwner) -> Vec<Arc<BrowserContext>> {
@@ -272,7 +595,13 @@ impl BrowserSessions {
         host: &dyn HostClient,
         message: &str,
     ) -> SdkResult<Vec<String>> {
-        let disposed = context.root.dispose_context(&context.id).await;
+        let disposed = if let Some(cdp_id) = context.cdp_context_id() {
+            context.root.dispose_context(cdp_id).await
+        } else {
+            context.root.close_browser().await;
+            context.root.disconnect();
+            context.chrome.shutdown().await
+        };
         let pages = self.finish_disposed_context(context, host, message).await;
         disposed?;
         Ok(pages)
@@ -291,7 +620,12 @@ impl BrowserSessions {
             self.content.lock().await.remove_page(&page.id);
         }
         drop(popup_guard);
-        if let Some(root) = self.root.lock().await.as_mut() {
+        if context.is_persistent() {
+            let mut persistent = self.persistent.lock().await;
+            if let Some(entry) = persistent.get_mut(&context.id) {
+                entry.context = None;
+            }
+        } else if let Some(root) = self.root.lock().await.as_mut() {
             root.contexts.remove(&context.id);
         }
         for page in &pages {
@@ -419,11 +753,37 @@ impl BrowserPlugin {
         caller: &BrowserOwner,
         id: &str,
     ) -> SdkResult<Arc<BrowserContext>> {
-        let context = self.browser_state.live_context(id).await?;
-        if !self.can_access_context(caller, &context).await? {
+        if let Ok(context) = self.browser_state.live_context(id).await {
+            if !self.can_access_context(caller, &context).await? {
+                return Err(missing_context());
+            }
+            return Ok(context);
+        }
+        let Some(record) = self.browser_state.persisted_record(id) else {
+            return Err(missing_context());
+        };
+        let owner = record.owner.to_context_owner();
+        let bot = if matches!(&owner, ContextOwner::Bot(_)) {
+            self.bot_id().await?
+        } else {
+            None
+        };
+        if !owner.visible(caller, bot) {
             return Err(missing_context());
         }
-        Ok(context)
+        let host = self.browser_state.activity_host(&self.state()?.host);
+        let sandbox_network = if matches!(record.owner.to_context_owner(), ContextOwner::Global) {
+            resolve_global_sandbox_network(
+                self.browser_state.global_network_override(),
+                &self.state()?.host,
+            )
+            .await
+        } else {
+            resolve_host_sandbox_network(&self.state()?.host).await
+        };
+        self.browser_state
+            .ensure_persistent_context_live(&record, host, sandbox_network)
+            .await
     }
 
     pub(super) async fn visible_contexts(
@@ -457,13 +817,18 @@ impl BrowserPlugin {
             return Ok(generation);
         }
         let generation = state.root_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let sandbox_network = resolve_host_sandbox_network(&self.state()?.host).await;
         let endpoint = state
             .local
-            .endpoint(self.config()?.chrome_options())
+            .endpoint(
+                self.config()?
+                    .chrome_options()
+                    .with_sandbox_network(sandbox_network),
+            )
             .await?;
         let driver = BrowserDriver::connect_root(&endpoint, None).await?;
         let host = state.activity_host(&self.state()?.host);
-        popups::watch(state, &driver, host).await?;
+        popups::watch(state, &driver, host, None).await?;
         let mut root = state.root.lock().await;
         if generation != state.root_generation.load(Ordering::Acquire) {
             driver.disconnect();
@@ -537,17 +902,21 @@ impl BrowserPlugin {
             .as_mut()
             .filter(|root| root.generation == generation && !root.driver.is_closed())
             .ok_or_else(missing_context)?;
+        let cdp_id = created.id.take().expect("Chrome returned a context ID");
         let context = Arc::new(BrowserContext {
-            id: created.id.take().expect("Chrome returned a context ID"),
+            id: cdp_id.clone(),
+            cdp_context_id: Some(cdp_id),
+            persistent: false,
+            chrome: state.local.clone(),
             endpoint,
             root: driver,
             owner,
-            name,
+            name: std::sync::Mutex::new(name),
             gate: Arc::default(),
             popup_gate: Arc::default(),
             retiring: Default::default(),
             last_used: std::sync::Mutex::new(tokio::time::Instant::now()),
-            keep_alive,
+            keep_alive: std::sync::Mutex::new(keep_alive),
         });
         root.contexts.insert(context.id.clone(), context.clone());
         Ok((context, true))
@@ -567,12 +936,42 @@ impl BrowserPlugin {
         call: &ToolInvokeContext<'_>,
     ) -> SdkResult<ToolInvokeOutput> {
         let caller = browser_owner(call)?;
-        let contexts: Vec<_> = self
-            .visible_contexts(&caller, None)
-            .await?
+        let live = self.visible_contexts(&caller, None).await?;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut contexts: Vec<Value> = live
             .iter()
-            .map(|context| context.summary())
+            .map(|context| {
+                seen.insert(context.id.clone());
+                context.summary()
+            })
             .collect();
+        let persisted = self.browser_state.persisted_records();
+        let needs_bot = persisted
+            .iter()
+            .any(|record| matches!(&record.owner, store::PersistedOwner::Bot { .. }));
+        let bot = if needs_bot {
+            self.bot_id().await?
+        } else {
+            None
+        };
+        for record in persisted {
+            if seen.contains(&record.id) {
+                continue;
+            }
+            let owner = record.owner.to_context_owner();
+            if !owner.visible(&caller, bot) {
+                continue;
+            }
+            contexts.push(json!({
+                "context_id": record.id,
+                "scope": owner.scope(),
+                "name": record.name,
+                "default": false,
+                "persistent": true,
+                "running": false,
+                "keep_alive": record.keep_alive,
+            }));
+        }
         let summary = format!("{} browser contexts", contexts.len());
         let text = if contexts.is_empty() {
             "No accessible browser contexts.".into()
@@ -583,7 +982,14 @@ impl BrowserPlugin {
                     let name = row["name"].as_str().unwrap_or("Default");
                     let id = row["context_id"].as_str().unwrap_or_default();
                     let scope = row["scope"].as_str().unwrap_or_default();
-                    format!("- {name} · {scope} · {id}")
+                    let persistent = row["persistent"].as_bool().unwrap_or(false);
+                    let running = row["running"].as_bool().unwrap_or(true);
+                    let tag = match (persistent, running) {
+                        (true, true) => " · persistent · running",
+                        (true, false) => " · persistent · saved",
+                        (false, _) => "",
+                    };
+                    format!("- {name} · {scope}{tag} · {id}")
                 })
                 .collect::<Vec<_>>()
                 .join("\n")
@@ -623,6 +1029,37 @@ impl BrowserPlugin {
             }
             BrowserContextScope::Global => ContextOwner::Global,
         };
+        if input.persistent && self.browser_state.storage.is_some() {
+            let (record, created) = self.browser_state.create_persisted_context(
+                &owner,
+                input.name.clone(),
+                input.keep_alive,
+            )?;
+            let running = self.browser_state.live_context(&record.id).await.is_ok();
+            let data = json!({
+                "context_id": record.id,
+                "scope": owner.scope(),
+                "name": record.name,
+                "default": false,
+                "persistent": true,
+                "running": running,
+                "keep_alive": record.keep_alive,
+                "created": created,
+            });
+            let summary = if created {
+                "Persistent browser context created"
+            } else {
+                "Persistent browser context reused"
+            };
+            return Ok(ToolInvokeOutput::from_parts(
+                "Create browser context",
+                summary,
+                format!("{} · persistent · {}", input.name, record.id),
+                Some(data),
+                Default::default(),
+                Vec::new(),
+            ));
+        }
         let _lease = self.browser_state.lease()?;
         let keep_alive = input
             .keep_alive
@@ -654,12 +1091,28 @@ impl BrowserPlugin {
         id: &str,
     ) -> SdkResult<ToolInvokeOutput> {
         let _control = handoff::agent_access(self.browser_state.control(call.session_id)).await?;
-        let context = self.accessible_context(&browser_owner(call)?, id).await?;
-        let _lease = self.browser_state.lease()?;
+        let caller = browser_owner(call)?;
+        if let Ok(context) = self.browser_state.live_context(id).await {
+            if !self.can_access_context(&caller, &context).await? {
+                return Err(missing_context());
+            }
+        } else if let Some(record) = self.browser_state.persisted_record(id) {
+            let owner = record.owner.to_context_owner();
+            let bot = if matches!(&owner, ContextOwner::Bot(_)) {
+                self.bot_id().await?
+            } else {
+                None
+            };
+            if !owner.visible(&caller, bot) {
+                return Err(missing_context());
+            }
+        } else {
+            return Err(missing_context());
+        }
         let host = self.browser_state.activity_host(&self.state()?.host);
         let closed = self
             .browser_state
-            .close_context(context, host, "Browser context closed.")
+            .delete_context_by_id(id, host, "Browser context closed.")
             .await?;
         Ok(browser_output(
             "Close browser context",
@@ -732,22 +1185,25 @@ mod tests {
                 let root = BrowserDriver::connect_root(&root_endpoint, None).await.unwrap();
                 let context = Arc::new(BrowserContext {
                     id: "context".into(),
+                    cdp_context_id: Some("context".into()),
+                    persistent: false,
+                    chrome: ChromeRuntime::default(),
                     endpoint,
                     root,
                     owner: ContextOwner::Global,
-                    name: None,
+                    name: std::sync::Mutex::new(None),
                     gate: Arc::default(),
                     popup_gate: Arc::default(),
                     retiring: Default::default(),
                     last_used: std::sync::Mutex::new(tokio::time::Instant::now()),
-                    keep_alive: None,
+                    keep_alive: std::sync::Mutex::new(None),
                 });
                 let _takeover = context.take_control(Duration::from_secs(1)).await.unwrap();
                 let operator_authority = context.retiring.child_token();
                 let state = Arc::new(BrowserSessions::default());
                 let (sender, _events) = mpsc::channel(1);
                 let page = context.root.connect_page(
-                    &context.endpoint, "target", &context.id,
+                    &context.endpoint, "target", context.cdp_context_id(),
                     PageEvents::Activity {
                         sender,
                         capture_console: false,
@@ -787,4 +1243,55 @@ mod tests {
             }).await.expect("interception cleanup completes while the takeover guard is held");
         }
     }
+}
+
+async fn resolve_host_sandbox_network(
+    host: &Arc<dyn HostClient>,
+) -> Option<agena_process::sandbox::SandboxNetwork> {
+    if !agena_process::sandbox_browser::is_supported() {
+        return None;
+    }
+    let prepared = host
+        .prepare_worker_sandbox(agena_plugin_host::sdk::host_api::HostProcessResources::default())
+        .await
+        .ok()?;
+    let policy: agena_process::sandbox::SandboxPolicy =
+        serde_json::from_value(prepared.policy).ok()?;
+    if policy.disabled {
+        return None;
+    }
+    Some(policy.network)
+}
+
+async fn resolve_global_sandbox_network(
+    override_policy: Option<agena_domain::NetworkPermissionConfig>,
+    host: &Arc<dyn HostClient>,
+) -> Option<agena_process::sandbox::SandboxNetwork> {
+    if !agena_process::sandbox_browser::is_supported() {
+        return None;
+    }
+    if let Some(policy) = override_policy {
+        return Some(agena_process::sandbox::SandboxNetwork::Native {
+            policy: policy.resolved(),
+        });
+    }
+    // Check whether global sandbox is enabled and read global permission.network
+    // directly so a global context never inherits whichever session woke it up.
+    if let Ok(val) = host.read_config(Some("sandbox".to_owned())).await
+        && val.as_bool() == Some(false)
+    {
+        return None;
+    }
+    if let Ok(val) = host
+        .read_config(Some("permission.network".to_owned()))
+        .await
+        && let Ok(policy) = serde_json::from_value::<agena_domain::NetworkPermissionConfig>(val)
+    {
+        return Some(agena_process::sandbox::SandboxNetwork::Native {
+            policy: policy.resolved(),
+        });
+    }
+    Some(agena_process::sandbox::SandboxNetwork::Native {
+        policy: agena_domain::NetworkPermissionConfig::default().resolved(),
+    })
 }

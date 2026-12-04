@@ -1,10 +1,18 @@
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 
 use crate::{AppState, rest};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .route(
+            "/api/v1/browser",
+            get(rest::list_all_browsers)
+                .post(rest::control_global_browser)
+                .layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route("/api/v1/browser/stream", get(rest::stream_global_browser))
         .route("/api/v1/runtime", get(rest::get_runtime_status))
         .route("/api/v1/runtime/reload", post(rest::reload_runtime))
         .route(

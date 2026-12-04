@@ -6,6 +6,9 @@ mod observation;
 pub(super) use observation::default_return_snapshot;
 pub(super) mod handoff;
 mod popups;
+mod store;
+#[cfg(test)]
+mod e2e_tests;
 
 use super::*;
 use crate::driver::{
@@ -29,6 +32,10 @@ pub(super) type BrowserOwner = agena_runtime_tools::TerminalOwner;
 #[derive(Default)]
 pub(super) struct BrowserSessions {
     local: ChromeRuntime,
+    chrome_options: std::sync::Mutex<Option<ChromeOptions>>,
+    global_network_override: std::sync::Mutex<Option<agena_domain::NetworkPermissionConfig>>,
+    storage: Option<store::PersistentContextStore>,
+    persistent: Mutex<BTreeMap<String, PersistentRuntimeEntry>>,
     activity_host: Option<Arc<dyn HostClient>>,
     plugin_generations: Mutex<std::sync::Weak<()>>,
     root: Mutex<Option<BrowserRoot>>,
@@ -39,6 +46,12 @@ pub(super) struct BrowserSessions {
     recent_frame: Mutex<Option<handoff::RecentFrame>>,
     pub(super) content: Mutex<super::browser_tools::ContentCache>,
     controls: std::sync::Mutex<BTreeMap<i64, std::sync::Weak<handoff::Control>>>,
+}
+
+pub(super) struct PersistentRuntimeEntry {
+    pub(super) chrome: ChromeRuntime,
+    pub(super) start_lock: Arc<Mutex<()>>,
+    pub(super) context: Option<Arc<BrowserContext>>,
 }
 
 struct BrowserRoot {
@@ -62,6 +75,38 @@ pub(super) struct BrowserPage {
     control: Arc<handoff::Control>,
     activity: Mutex<PageActivity>,
     publish_gate: Mutex<()>,
+    keep_alive: std::sync::Mutex<Option<ChromeLease>>,
+}
+
+impl BrowserPage {
+    pub(super) fn is_keep_alive(&self) -> bool {
+        self.keep_alive
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_some()
+    }
+
+    pub(super) fn set_keep_alive(&self, enabled: bool) -> SdkResult<bool> {
+        let mut guard = self
+            .keep_alive
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if enabled {
+            if guard.is_none() {
+                *guard = Some(self.context.lease()?);
+            }
+        } else {
+            *guard = None;
+        }
+        Ok(guard.is_some())
+    }
+
+    pub(super) fn clear_keep_alive(&self) {
+        *self
+            .keep_alive
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+    }
 }
 
 struct PageActivity {
@@ -91,14 +136,34 @@ impl BrowserAccess {
 
 impl BrowserSessions {
     pub(super) fn with_activity_host(host: Arc<dyn HostClient>) -> Self {
+        Self::with_activity_host_and_storage(host, None)
+    }
+
+    pub(super) fn with_activity_host_and_storage(
+        host: Arc<dyn HostClient>,
+        storage_dir: Option<PathBuf>,
+    ) -> Self {
         Self {
             activity_host: Some(host),
+            storage: storage_dir.map(store::PersistentContextStore::open),
             ..Self::default()
         }
     }
 
     pub(super) fn activity_host(&self, fallback: &Arc<dyn HostClient>) -> Arc<dyn HostClient> {
         self.activity_host.as_ref().unwrap_or(fallback).clone()
+    }
+
+    pub(super) fn controller(
+        self: &Arc<Self>,
+        fake_ip_ranges: Vec<String>,
+    ) -> Arc<dyn BrowserController> {
+        let fallback: Arc<dyn HostClient> = Arc::new(agena_plugin_sdk::host_api::NoopHostClient);
+        Arc::new(SessionBrowserController {
+            state: Arc::downgrade(self),
+            host: self.activity_host(&fallback),
+            fake_ip_ranges,
+        })
     }
 
     pub(super) async fn attach_plugin(&self) -> Arc<()> {
@@ -120,6 +185,38 @@ impl BrowserSessions {
             self.shutdown(host).await?;
         }
         Ok(())
+    }
+
+    pub(super) fn set_chrome_options(&self, options: ChromeOptions) {
+        *self
+            .chrome_options
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(options);
+    }
+
+    pub(super) fn chrome_options(&self) -> ChromeOptions {
+        self.chrome_options
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+            .unwrap_or_else(|| BrowserConfig::default().chrome_options())
+    }
+
+    pub(super) fn set_global_network_override(
+        &self,
+        network: Option<agena_domain::NetworkPermissionConfig>,
+    ) {
+        *self
+            .global_network_override
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = network;
+    }
+
+    pub(super) fn global_network_override(&self) -> Option<agena_domain::NetworkPermissionConfig> {
+        self.global_network_override
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
     }
 
     pub(super) fn lease(&self) -> SdkResult<ChromeLease> {
@@ -168,6 +265,7 @@ impl BrowserSessions {
         message: &str,
         host: &dyn HostClient,
     ) {
+        page.clear_keep_alive();
         self.pages.lock().await.remove(&page.id);
         self.content.lock().await.remove_page(&page.id);
         page.publish(status, Some(message), host).await;
@@ -182,9 +280,21 @@ impl BrowserSessions {
         if let Some(root) = &root {
             root.driver.disconnect();
         }
+        let persistent_entries = std::mem::take(&mut *self.persistent.lock().await);
         let pages = std::mem::take(&mut *self.pages.lock().await);
         *self.content.lock().await = Default::default();
-        let stopped = self.local.shutdown().await;
+        let mut stopped = self.local.shutdown().await;
+        for (_, entry) in persistent_entries {
+            if let Some(ctx) = entry.context {
+                ctx.root.close_browser().await;
+                ctx.root.disconnect();
+            }
+            if let Err(error) = entry.chrome.shutdown().await {
+                if stopped.is_ok() {
+                    stopped = Err(error);
+                }
+            }
+        }
         for page in pages.values() {
             page.publish(
                 BackgroundActivityStatus::Stopped,
@@ -297,6 +407,15 @@ impl BrowserController for SessionBrowserController {
             )
             .await
     }
+
+    async fn browser_stream(
+        &self,
+        session_id: i64,
+        network: Option<Arc<dyn agena_plugin_sdk::browser::BrowserNetworkAuthority>>,
+    ) -> SdkResult<agena_plugin_sdk::browser::BrowserStreamHandle> {
+        let state = self.state.upgrade().ok_or_else(handoff::closed)?;
+        Ok(state.open_operator_stream(session_id, network, self.fake_ip_ranges.clone()))
+    }
 }
 
 /// Close an incompletely opened page even if the invoking tool was cancelled.
@@ -306,12 +425,12 @@ struct OpeningTarget {
 }
 
 impl OpeningTarget {
-    async fn create(root: &BrowserDriver, context: &str) -> SdkResult<Self> {
+    async fn create(root: &BrowserDriver, context: Option<&str>) -> SdkResult<Self> {
         let root = root.clone();
-        let context = context.to_owned();
+        let context = context.map(str::to_owned);
         // Dropping the returned guard closes a target created after caller cancellation.
         tokio::spawn(async move {
-            let target = root.create_blank_target(&context).await?;
+            let target = root.create_blank_target(context.as_deref()).await?;
             Ok(Self {
                 root,
                 target: Some(target),
@@ -435,7 +554,7 @@ impl BrowserPlugin {
         let control = handoff::agent_access(self.browser_state.control(context.session_id)).await?;
         let caller = browser_owner(context)?;
         let page = self.visible_page(&caller, target).await?;
-        let lease = self.browser_state.lease()?;
+        let lease = page.context.lease()?;
         let context_use = if download {
             page.context.download_access().await?
         } else {
@@ -491,7 +610,15 @@ impl BrowserPlugin {
         page: &BrowserPage,
         document: &Document,
     ) -> SdkResult<()> {
-        if document.url == "about:blank" || document.url == "about:srcdoc" {
+        if document.url.starts_with("chrome-error://") && page.preview.is_none() {
+            // Chrome error pages (failed navigations or blocked/unreachable iframes) hold no
+            // remote network content; never block inspection, screenshots, or recovery on them.
+            return Ok(());
+        }
+        if matches!(document.url.as_str(), "about:blank" | "about:srcdoc")
+            || document.url.starts_with("data:")
+            || document.url.starts_with("blob:")
+        {
             if let Some(origin) = document
                 .origin
                 .as_deref()
@@ -501,6 +628,11 @@ impl BrowserPlugin {
                 return self
                     .validate_browser_destination(page.preview.as_ref(), &url)
                     .await;
+            }
+            if page.preview.is_none()
+                && (document.url.starts_with("data:") || document.url.starts_with("blob:"))
+            {
+                return Ok(());
             }
             return Err(PluginError::from_kind(
                 PluginErrorKind::PolicyDenied,
@@ -634,14 +766,14 @@ impl BrowserPlugin {
         self.validate_browser_destination(preview.as_ref(), &url)
             .await?;
         self.ensure_browser_controller(&agent_access).await?;
-        let _lease = self.browser_state.lease()?;
         let host = self.browser_state.activity_host(&self.state()?.host);
         let browser_context = match selected {
             Some(context) => context,
             None => self.default_context(owner.clone()).await?,
         };
+        let _lease = browser_context.lease()?;
         let _context = browser_context.access()?;
-        let mut opening = OpeningTarget::create(&browser_context.root, &browser_context.id).await?;
+        let mut opening = OpeningTarget::create(&browser_context.root, browser_context.cdp_context_id()).await?;
         let id = opening.target.clone().expect("newly opened target");
         let (events, event_rx) = mpsc::channel(512);
         let capture_console = self.config()?.capture_console_text;
@@ -650,7 +782,7 @@ impl BrowserPlugin {
             .connect_page(
                 &browser_context.endpoint,
                 &id,
-                &browser_context.id,
+                browser_context.cdp_context_id(),
                 PageEvents::Activity {
                     sender: events,
                     capture_console,
@@ -680,7 +812,11 @@ impl BrowserPlugin {
                 url: url.to_string(),
                 status: None,
             }),
+            keep_alive: std::sync::Mutex::new(None),
         });
+        if input.keep_alive {
+            page.set_keep_alive(true)?;
+        }
         let _authorization = page
             .driver
             .authorize(self.browser_request_policy(page.preview.clone())?)?;
@@ -707,11 +843,86 @@ impl BrowserPlugin {
         Ok(snapshot.output("Open browser page", serde_json::json!({
             "session_id": page.id,
             "context_id": page.context.id,
+            "keep_alive": page.is_keep_alive(),
             "preview_id": page.preview.as_ref().map(ManagedPreviewTarget::preview_id),
             "preview_generation": page.preview.as_ref().map(ManagedPreviewTarget::generation),
             "managed_preview_network_policy": page.preview.as_ref().map(|_| managed_preview::POLICY_DESCRIPTION),
             "snapshot": snapshot,
         })))
+    }
+
+    pub(super) async fn set_keep_alive(
+        &self,
+        context: &ToolInvokeContext<'_>,
+        input: &BrowserKeepAliveInput,
+    ) -> SdkResult<ToolInvokeOutput> {
+        let owner = browser_owner(context)?;
+        match (input.session_id.as_deref(), input.context_id.as_deref()) {
+            (Some(page_id), None) => {
+                let visible = self.visible_contexts(&owner, None).await?;
+                let page = self
+                    .browser_state
+                    .pages
+                    .lock()
+                    .await
+                    .get(page_id)
+                    .filter(|page| {
+                        !page.driver.is_closed()
+                            && visible
+                                .iter()
+                                .any(|ctx| Arc::ptr_eq(ctx, &page.context))
+                    })
+                    .cloned()
+                    .ok_or_else(|| {
+                        PluginError::invalid_params(
+                            "Browser tab was not found. Use browser.list to inspect active tabs.",
+                        )
+                    })?;
+                let enabled = page.set_keep_alive(input.keep_alive)?;
+                let verb = if enabled { "enabled" } else { "disabled" };
+                Ok(browser_output(
+                    "Browser keep-alive",
+                    format!("Keep-alive {verb} for tab {}", page.id),
+                    serde_json::json!({
+                        "session_id": page.id,
+                        "context_id": page.context.id,
+                        "keep_alive": enabled,
+                    }),
+                ))
+            }
+            (None, Some(context_id)) => {
+                let visible = self.visible_contexts(&owner, None).await?;
+                let is_live_visible = visible.iter().any(|ctx| ctx.id == context_id);
+                let is_persisted_visible = self
+                    .browser_state
+                    .persisted_records()
+                    .into_iter()
+                    .any(|record| {
+                        record.id == context_id && record.owner.to_context_owner().visible(&owner, None)
+                    });
+                if !is_live_visible && !is_persisted_visible {
+                    return Err(PluginError::invalid_params(
+                        "Browser context was not found. Use browser.contexts to inspect available contexts.",
+                    ));
+                }
+                let enabled = self
+                    .browser_state
+                    .set_context_keep_alive(context_id, input.keep_alive)
+                    .await?;
+                let verb = if enabled { "enabled" } else { "disabled" };
+                Ok(browser_output(
+                    "Browser keep-alive",
+                    format!("Keep-alive {verb} for context {context_id}"),
+                    serde_json::json!({
+                        "context_id": context_id,
+                        "keep_alive": enabled,
+                    }),
+                ))
+            }
+            _ => Err(PluginError::invalid_params(
+                "Supply exactly one of session_id or context_id.",
+            )),
+        }
     }
 
     pub(super) async fn list_browsers(
@@ -771,6 +982,7 @@ impl BrowserPlugin {
             sessions.push(serde_json::json!({
                 "session_id": page.id, "opener_session_id": page.opener_id,
                 "context_id": page.context.id, "title": title, "url": url, "attached": true,
+                "keep_alive": page.is_keep_alive(),
             }));
         }
         let running = self.browser_state.local.running().await?;

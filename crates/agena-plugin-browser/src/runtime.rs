@@ -1,5 +1,10 @@
 pub use agena_agent_browser::agena::ChromeSandbox;
-use agena_agent_browser::agena::{ChromeProcess, launch_chrome};
+use agena_agent_browser::agena::{ChromeProcess, launch_chrome_with_profile};
+use agena_process::sandbox::SandboxNetwork;
+use agena_process::sandbox_browser::{
+    SandboxedChromeLaunch, SandboxedChromeProcess, is_supported as mxc_browser_supported,
+    launch_sandboxed_chrome,
+};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
@@ -19,6 +24,15 @@ pub struct ChromeOptions {
     /// How long the managed browser may stay idle before it is shut down
     /// automatically. `None` disables idle auto-close.
     pub idle_timeout: Option<Duration>,
+    /// Optional persistent Chrome user-data-dir. When `None`, a temporary
+    /// profile directory is created and removed on exit.
+    pub profile_dir: Option<PathBuf>,
+    /// Whether to isolate Chrome inside Agena's native MXC process & network
+    /// sandbox when supported by the host and enabled by instance policy.
+    pub mxc_sandbox: bool,
+    /// Active native MXC network policy to enforce on the sandboxed Chrome
+    /// process. When `None`, falls back to direct Chrome launch.
+    pub sandbox_network: Option<SandboxNetwork>,
 }
 
 impl ChromeOptions {
@@ -33,7 +47,25 @@ impl ChromeOptions {
             executable_path: executable_path.map(|path| PathBuf::from(path.trim())),
             startup_timeout: Duration::from_secs(startup_secs),
             idle_timeout: (idle_secs > 0).then(|| Duration::from_secs(idle_secs)),
+            profile_dir: None,
+            mxc_sandbox: true,
+            sandbox_network: None,
         }
+    }
+
+    pub fn with_profile(mut self, profile_dir: PathBuf) -> Self {
+        self.profile_dir = Some(profile_dir);
+        self
+    }
+
+    pub fn with_mxc_sandbox(mut self, enabled: bool) -> Self {
+        self.mxc_sandbox = enabled;
+        self
+    }
+
+    pub fn with_sandbox_network(mut self, network: Option<SandboxNetwork>) -> Self {
+        self.sandbox_network = network;
+        self
     }
 
     pub fn validate(&self) -> SdkResult<()> {
@@ -55,10 +87,105 @@ impl ChromeOptions {
     }
 }
 
-fn start_browser(options: &ChromeOptions) -> SdkResult<ChromeProcess> {
+enum ManagedChrome {
+    Direct(ChromeProcess),
+    Sandboxed(SandboxedChromeProcess),
+}
+
+impl ManagedChrome {
+    fn ws_url(&self) -> &str {
+        match self {
+            Self::Direct(process) => &process.ws_url,
+            Self::Sandboxed(process) => &process.ws_url,
+        }
+    }
+
+    fn has_exited(&mut self) -> bool {
+        match self {
+            Self::Direct(process) => process.has_exited(),
+            Self::Sandboxed(process) => process.has_exited(),
+        }
+    }
+
+    fn graceful_shutdown(&mut self, timeout: Duration) {
+        match self {
+            Self::Direct(process) => process.graceful_shutdown(timeout),
+            Self::Sandboxed(process) => process.terminate_gracefully(timeout),
+        }
+    }
+}
+
+fn build_mxc_chrome_args(profile_dir: &Path) -> Vec<String> {
+    vec![
+        "--headless=new".to_owned(),
+        // Outer isolation (user/pid/ipc/uts/net namespaces + nftables + filesystem)
+        // is enforced by MXC; Chromium's nested userns sandbox conflicts with bwrap.
+        "--no-sandbox".to_owned(),
+        "--disable-gpu".to_owned(),
+        "--disable-dev-shm-usage".to_owned(),
+        "--disable-background-networking".to_owned(),
+        "--dns-prefetch-disable".to_owned(),
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_owned(),
+        "--no-first-run".to_owned(),
+        "--no-default-browser-check".to_owned(),
+        "--disable-sync".to_owned(),
+        "--disable-extensions".to_owned(),
+        "--disable-default-apps".to_owned(),
+        "--remote-debugging-port=0".to_owned(),
+        "--remote-debugging-address=127.0.0.1".to_owned(),
+        format!("--user-data-dir={}", profile_dir.display()),
+        "about:blank".to_owned(),
+    ]
+}
+
+fn start_browser(options: &ChromeOptions) -> SdkResult<ManagedChrome> {
     let executable = find_browser_executable(options.executable_path.as_deref())?;
-    launch_chrome(&executable, options.startup_timeout, options.sandbox)
-        .map_err(|error| PluginError::from_kind(PluginErrorKind::HostUnavailable, error))
+    if options.mxc_sandbox
+        && mxc_browser_supported()
+        && let Some(network) = options.sandbox_network.clone()
+    {
+        let (profile_dir, temp_profile_dir) = if let Some(dir) = options.profile_dir.clone() {
+            (dir, None)
+        } else {
+            let dir = std::env::temp_dir().join(format!(
+                "agena-chrome-mxc-profile-{}",
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&dir).map_err(|error| {
+                PluginError::from_kind(
+                    PluginErrorKind::HostUnavailable,
+                    format!("Failed to create temporary Chrome profile directory: {error}"),
+                )
+            })?;
+            (dir.clone(), Some(dir))
+        };
+        let chrome_args = build_mxc_chrome_args(&profile_dir);
+        let process = launch_sandboxed_chrome(SandboxedChromeLaunch {
+            chrome_executable: executable,
+            chrome_args,
+            profile_dir,
+            temp_profile_dir,
+            startup_timeout: options.startup_timeout,
+            network,
+        })
+        .map_err(|error| {
+            PluginError::from_kind(
+                PluginErrorKind::HostUnavailable,
+                format!("Failed to launch MXC-sandboxed Chrome: {error}"),
+            )
+        })?;
+        tracing::info!(ws_url = %process.ws_url, "launched Chrome inside MXC sandbox");
+        return Ok(ManagedChrome::Sandboxed(process));
+    }
+
+    launch_chrome_with_profile(
+        &executable,
+        options.startup_timeout,
+        options.sandbox,
+        options.profile_dir.as_deref(),
+    )
+    .map(ManagedChrome::Direct)
+    .map_err(|error| PluginError::from_kind(PluginErrorKind::HostUnavailable, error))
 }
 
 /// A lazily started Chrome process owned by the Browser session pool.
@@ -75,8 +202,9 @@ struct BrowserState {
 
 #[derive(Default)]
 struct ProcessState {
-    browser: Option<ChromeProcess>,
+    browser: Option<ManagedChrome>,
     idle_timeout: Option<Duration>,
+    persistent: bool,
 }
 
 #[derive(Default)]
@@ -127,7 +255,7 @@ impl ChromeRuntime {
         let endpoint = state
             .browser
             .as_mut()
-            .and_then(|browser| (!browser.has_exited()).then(|| browser.ws_url.clone()));
+            .and_then(|browser| (!browser.has_exited()).then(|| browser.ws_url().to_owned()));
         if endpoint.is_some() {
             state.idle_timeout = options.idle_timeout;
             lock(&self.0.activity)?.last_used = Some(Instant::now());
@@ -140,9 +268,10 @@ impl ChromeRuntime {
 
     fn start_or_reuse(&self, options: &ChromeOptions) -> SdkResult<String> {
         let mut state = lock(&self.0.process)?;
-        if state.browser.as_mut().is_none_or(ChromeProcess::has_exited) {
+        if state.browser.as_mut().is_none_or(ManagedChrome::has_exited) {
             state.browser = None;
             state.browser = Some(start_browser(options)?);
+            state.persistent = options.profile_dir.is_some();
         }
         state.idle_timeout = options.idle_timeout;
         lock(&self.0.activity)?.last_used = Some(Instant::now());
@@ -153,8 +282,7 @@ impl ChromeRuntime {
             .browser
             .as_ref()
             .expect("Chrome initialized")
-            .ws_url
-            .clone())
+            .ws_url().to_owned())
     }
 
     pub async fn running(&self) -> SdkResult<bool> {
@@ -188,10 +316,15 @@ impl ChromeRuntime {
 
     fn stop(&self) -> SdkResult<()> {
         let mut state = lock(&self.0.process)?;
-        let browser = state.browser.take();
+        let mut browser = state.browser.take();
+        let persistent = state.persistent;
         state.idle_timeout = None;
+        state.persistent = false;
         lock(&self.0.activity)?.last_used = None;
         // Reap the current Chrome before another endpoint call can spawn one.
+        if persistent && let Some(ref mut process) = browser {
+            process.graceful_shutdown(Duration::from_secs(5));
+        }
         drop(browser);
         drop(state);
         Ok(())
@@ -228,10 +361,15 @@ fn shutdown_if_idle(browser: &BrowserState) -> SdkResult<()> {
     {
         return Ok(());
     }
-    let browser = state.browser.take();
+    let mut browser = state.browser.take();
+    let persistent = state.persistent;
     state.idle_timeout = None;
+    state.persistent = false;
     activity.last_used = None;
     drop(activity);
+    if persistent && let Some(ref mut process) = browser {
+        process.graceful_shutdown(Duration::from_secs(5));
+    }
     drop(browser);
     drop(state);
     Ok(())

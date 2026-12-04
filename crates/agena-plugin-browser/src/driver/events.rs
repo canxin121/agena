@@ -3,6 +3,26 @@ use tokio::{sync::Semaphore, task::JoinSet};
 
 const MAX_PENDING_REQUESTS: usize = 512;
 
+fn is_transient_interception_error(error: &str) -> bool {
+    is_session_detached_error(error)
+        || error.contains("Invalid InterceptionId")
+        || error.contains("Invalid parameters")
+        || error.contains("Request is not paused")
+        || error.contains("Not paused")
+        || error.contains("Cannot find request")
+        || error.contains("Request not found")
+        || error.contains("No such request")
+        || error.contains("No resource with given identifier")
+        || error.contains("Fetch domain is not enabled")
+        || error.contains("Target closed")
+        || error.contains("No target with given id")
+        || error.contains("Inspected target navigated or closed")
+}
+
+fn is_unsupported_cdp_method_error(error: &str) -> bool {
+    error.contains("wasn't found") || error.contains("Method not found")
+}
+
 pub(super) async fn prepare_page(
     client: &CdpClient,
     session: &str,
@@ -23,26 +43,37 @@ pub(super) async fn enable_page_domains(
     } else {
         (65_536, 16_384)
     };
-    for (method, params) in [
+    for (method, params, optional) in [
         (
             "Network.enable",
             json!({
                 "maxTotalBufferSize": total_bytes, "maxResourceBufferSize": resource_bytes, "maxPostDataSize": 0,
             }),
+            false,
         ),
-        ("Page.enable", json!({})),
-        ("Runtime.enable", json!({})),
-        ("Network.setBypassServiceWorker", json!({"bypass": true})),
-        ("Network.setCacheDisabled", json!({"cacheDisabled": true})),
+        ("Page.enable", json!({}), false),
+        ("Runtime.enable", json!({}), false),
+        ("Network.setBypassServiceWorker", json!({"bypass": true}), true),
+        ("Network.setCacheDisabled", json!({"cacheDisabled": true}), true),
     ] {
-        client
+        if let Err(error) = client
             .send_command(method, Some(params), Some(session))
-            .await?;
+            .await
+        {
+            if optional && is_unsupported_cdp_method_error(&error) {
+                tracing::debug!(session, method, %error, "ignoring unsupported optional CDP domain method");
+                continue;
+            }
+            return Err(error);
+        }
     }
     if diagnostics {
-        client
-            .send_command("Log.enable", None, Some(session))
-            .await?;
+        if let Err(error) = client.send_command("Log.enable", None, Some(session)).await {
+            if !is_unsupported_cdp_method_error(&error) {
+                return Err(error);
+            }
+            tracing::debug!(session, %error, "ignoring unsupported Log.enable on frame");
+        }
     }
     Ok(())
 }
@@ -55,7 +86,7 @@ pub(super) async fn install_page_policy(
     let filter = if disposable {
         json!([{"type": "iframe"}, {"type": "worker"}, {"type": "shared_worker"}, {"type": "service_worker"}, {"exclude": true}])
     } else {
-        json!([{"type": "iframe"}, {"exclude": true}])
+        json!([{"type": "iframe"}, {"type": "worker"}, {"type": "shared_worker"}, {"exclude": true}])
     };
     for (method, params) in [
         (
@@ -170,18 +201,89 @@ pub(super) async fn run_page_events(
                         let Some(sid) = event.params["sessionId"].as_str() else { continue; };
                         let Some(frame) = event.params["targetInfo"]["targetId"].as_str() else { continue; };
                         if attached.len() >= 128 { return Err("Browser attached frame budget exceeded".into()); }
-                        if let Err(error) = prepare_page(client, sid, observer.retains_diagnostics(), disposable).await {
-                            if is_session_detached_error(&error) { continue; }
-                            return Err(error);
+                        match tokio::time::timeout(
+                            Duration::from_secs(5),
+                            prepare_page(client, sid, observer.retains_diagnostics(), disposable),
+                        )
+                        .await
+                        {
+                            Ok(Ok(())) => {}
+                            Ok(Err(error)) if is_transient_interception_error(&error) => continue,
+                            Ok(Err(error)) => return Err(error),
+                            Err(_) => {
+                                tracing::warn!(session = sid, frame, "timed out preparing child iframe; skipping");
+                                continue;
+                            }
                         }
                         attached.insert(sid.to_owned());
                         state.frame_sessions.write().await.insert(frame.to_owned(), sid.to_owned());
-                        client.send_command_no_wait("Runtime.runIfWaitingForDebugger", None, Some(sid)).await?;
+                        if let Err(error) = client.send_command_no_wait("Runtime.runIfWaitingForDebugger", None, Some(sid)).await {
+                            if is_transient_interception_error(&error) {
+                                attached.remove(sid);
+                                state.frame_sessions.write().await.remove(frame);
+                                continue;
+                            }
+                            return Err(error);
+                        }
                     }
                     "Target.attachedToTarget" if disposable => {
                         // Worker targets stay paused for the lifetime of the context.
                         if event.params["waitingForDebugger"] != true {
                             return Err("A rendered worker started before policy installation".into());
+                        }
+                    }
+                    "Target.attachedToTarget"
+                        if matches!(
+                            event.params["targetInfo"]["type"].as_str(),
+                            Some("worker" | "shared_worker")
+                        ) =>
+                    {
+                        let Some(sid) = event.params["sessionId"].as_str() else {
+                            continue;
+                        };
+                        if attached.len() >= 128 {
+                            return Err("Browser attached target budget exceeded".into());
+                        }
+                        match tokio::time::timeout(
+                            Duration::from_secs(5),
+                            client.send_command(
+                                "Fetch.enable",
+                                Some(json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]})),
+                                Some(sid),
+                            ),
+                        )
+                        .await
+                        {
+                            Ok(Ok(_)) => {}
+                            Ok(Err(error)) if is_transient_interception_error(&error) => continue,
+                            Ok(Err(error)) if is_unsupported_cdp_method_error(&error) => {
+                                // Dedicated Web Workers in Chrome do not expose the Fetch domain;
+                                // their requests are already governed by parent frame interception
+                                // and MXC network policy. Resume the worker instead of killing the tab.
+                                tracing::debug!(
+                                    session = sid,
+                                    %error,
+                                    "worker target does not support Fetch.enable; resuming worker"
+                                );
+                            }
+                            Ok(Err(error)) => return Err(error),
+                            Err(_) => {
+                                tracing::warn!(session = sid, "timed out enabling Fetch on worker; skipping");
+                                continue;
+                            }
+                        }
+                        attached.insert(sid.to_owned());
+                        if let Err(error) = client
+                            .send_command_no_wait("Runtime.runIfWaitingForDebugger", None, Some(sid))
+                            .await
+                        {
+                            if is_transient_interception_error(&error)
+                                || is_unsupported_cdp_method_error(&error)
+                            {
+                                attached.remove(sid);
+                                continue;
+                            }
+                            return Err(error);
                         }
                     }
                     "Target.detachedFromTarget" => {
@@ -201,7 +303,13 @@ pub(super) async fn run_page_events(
                         {
                             let mut contexts = state.frame_contexts.write().await;
                             if contexts.len() >= 256 && !contexts.contains_key(frame) {
-                                return Err("Browser frame context budget exceeded".into());
+                                if let Some(evict_key) = contexts
+                                    .keys()
+                                    .find(|key| key.as_str() != state.main_frame.as_str())
+                                    .cloned()
+                                {
+                                    contexts.remove(&evict_key);
+                                }
                             }
                             contexts.insert(frame.to_owned(), FrameContext {
                                 session: session.to_owned(), unique_id: unique.to_owned(), id,
@@ -338,10 +446,16 @@ async fn decide_request(client: &CdpClient, event: &CdpEvent, allowed: bool) -> 
         .await
     {
         Ok(_) => Ok(()),
-        // Chrome can cancel a request or detach its frame during a host approval.
+        // Chrome can cancel a request, navigate, or detach its frame during a host approval,
+        // replying with protocol errors like "Invalid InterceptionId", "Invalid state for
+        // continueInterceptedRequest", or "Session ... detached". As long as the CDP socket
+        // is still connected, a protocol rejection on a single stale Fetch request must never
+        // tear down the entire tab.
         Err(error)
-            if is_session_detached_error(&error) || error.contains("Invalid InterceptionId") =>
+            if is_transient_interception_error(&error)
+                || (client.is_connected() && error.starts_with("CDP error (Fetch.")) =>
         {
+            tracing::debug!(method, %error, "ignoring stale Fetch interception decision error");
             Ok(())
         }
         Err(error) => Err(error),
@@ -437,7 +551,7 @@ mod tests {
             .connect_page(
                 &endpoint,
                 "target",
-                "context",
+                Some("context"),
                 PageEvents::Activity {
                     sender: events,
                     capture_console: false,
@@ -495,4 +609,30 @@ mod tests {
         server.abort();
         root_server.abort();
     }
+
+    #[test]
+    fn worker_unsupported_fetch_and_transient_errors_are_classified() {
+        assert!(is_unsupported_cdp_method_error(
+            "CDP error (Fetch.enable): 'Fetch.enable' wasn't found"
+        ));
+        assert!(is_unsupported_cdp_method_error(
+            "CDP error (Fetch.enable): Method not found"
+        ));
+        assert!(!is_unsupported_cdp_method_error(
+            "CDP error (Fetch.enable): internal error"
+        ));
+        assert!(is_transient_interception_error(
+            "CDP error (Fetch.continueRequest): Invalid InterceptionId."
+        ));
+        assert!(is_transient_interception_error(
+            "CDP error (Fetch.continueRequest): Request is not paused"
+        ));
+        assert!(is_transient_interception_error(
+            "CDP error (Runtime.runIfWaitingForDebugger): Target closed"
+        ));
+        assert!(!is_transient_interception_error(
+            "Browser CDP event buffer overflow"
+        ));
+    }
+
 }

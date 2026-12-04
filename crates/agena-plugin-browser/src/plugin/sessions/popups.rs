@@ -7,6 +7,7 @@ pub(super) async fn watch(
     state: &Arc<BrowserSessions>,
     root: &BrowserDriver,
     host: Arc<dyn HostClient>,
+    fixed_context_id: Option<String>,
 ) -> SdkResult<()> {
     let mut watcher = root.watch_new_pages().await?;
     let weak_state = Arc::downgrade(state);
@@ -26,7 +27,9 @@ pub(super) async fn watch(
                     let info = &event.params["targetInfo"];
                     let Some(id) = info["targetId"].as_str() else { continue };
                     let Some(session) = event.params["sessionId"].as_str() else { continue };
-                    if info["browserContextId"].is_null() || event.params["waitingForDebugger"] != true {
+                    if (fixed_context_id.is_none() && info["browserContextId"].is_null())
+                        || event.params["waitingForDebugger"] != true
+                    {
                         continue;
                     }
                     if info["openerId"].is_null() {
@@ -46,7 +49,7 @@ pub(super) async fn watch(
                         drop(opening);
                         continue;
                     }
-                    let Some(opener) = find_opener(&state, info).await else { continue };
+                    let Some(opener) = find_opener(&state, info, fixed_context_id.as_deref()).await else { continue };
                     if opener.preview.is_some() || opener.context.is_retiring() {
                         continue;
                     }
@@ -66,9 +69,13 @@ pub(super) async fn watch(
             }
         }
         if let Some(state) = weak_state.upgrade() {
-            let mut root = state.root.lock().await;
-            if root.as_ref().is_some_and(|root| root.driver.is_closed()) {
-                root.take();
+            if let Some(ctx_id) = fixed_context_id.as_deref() {
+                state.clear_closed_persistent_context(ctx_id).await;
+            } else {
+                let mut root = state.root.lock().await;
+                if root.as_ref().is_some_and(|root| root.driver.is_closed()) {
+                    root.take();
+                }
             }
         }
     });
@@ -112,7 +119,7 @@ async fn adopt(
         opener.context.root.connect_page_with_popup(
             &opener.context.endpoint,
             &id,
-            &opener.context.id,
+            opener.context.cdp_context_id(),
             PageEvents::Activity {
                 sender,
                 capture_console: opener.capture_console,
@@ -188,6 +195,7 @@ async fn adopt(
             url: public_url,
             status: None,
         }),
+        keep_alive: std::sync::Mutex::new(None),
     });
     if opener.driver.is_private() {
         page.driver.make_private()?;
@@ -212,8 +220,12 @@ async fn adopt(
     Ok(())
 }
 
-async fn find_opener(state: &BrowserSessions, info: &Value) -> Option<Arc<BrowserPage>> {
-    let context = info["browserContextId"].as_str()?;
+async fn find_opener(
+    state: &BrowserSessions,
+    info: &Value,
+    fixed_context_id: Option<&str>,
+) -> Option<Arc<BrowserPage>> {
+    let context = fixed_context_id.or_else(|| info["browserContextId"].as_str())?;
     let opener_id = info["openerId"].as_str()?;
     let pages = {
         let pages = state.pages.lock().await;

@@ -192,7 +192,7 @@ async fn render(
     let context = root.create_context().await?;
     let operation = async {
         let mut watcher = root.watch_new_pages().await?;
-        let id = root.create_blank_target(&context).await?;
+        let id = root.create_blank_target(Some(&context)).await?;
         let next_target = async {
             while let Some((root, event)) = watcher.next().await {
                 let info = &event.params["targetInfo"];
@@ -237,7 +237,7 @@ async fn render(
         let capture = async {
             let (events, mut stream) = mpsc::channel(1024);
             let page = root
-                .connect_page(endpoint, &id, &context, PageEvents::Network(events))
+                .connect_page(endpoint, &id, Some(&context), PageEvents::Network(events))
                 .await?;
             let request_policy = policy.clone();
             let authorize: BrowserRequestPolicy = Arc::new(move |raw, document| {

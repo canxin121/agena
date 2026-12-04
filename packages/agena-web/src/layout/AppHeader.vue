@@ -78,6 +78,7 @@ const mobileTitle = computed(() => {
     sessions: String(t('nav.chat')),
     files: String(t('nav.files')),
     preview: String(t('nav.preview')),
+    browser: String(t('nav.browser')),
     terminal: String(t('nav.terminal')),
     git: String(t('nav.git')),
   }
@@ -91,6 +92,7 @@ const mobileTitle = computed(() => {
     diff: String(t('nav.diff')),
     files: String(t('nav.files')),
     preview: String(t('nav.preview')),
+    browser: String(t('nav.browser')),
     terminal: String(t('nav.terminal')),
     git: String(t('nav.git')),
   }
@@ -104,6 +106,7 @@ const mobilePanelToggleLabel = computed(() => {
     .toLowerCase()
   if (panel === 'files') return String(t('header.openFilesPanel'))
   if (panel === 'preview') return String(t('header.openPreviewPanel'))
+  if (panel === 'browser') return String(t('header.openBrowserPanel'))
   if (panel === 'terminal') return String(t('header.openTerminalPanel'))
   if (panel === 'git') return String(t('header.openSourceControlPanel'))
   if (panel === 'settings') return String(t('header.openSettingsPanel'))

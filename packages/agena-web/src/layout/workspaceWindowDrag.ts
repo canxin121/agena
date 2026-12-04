@@ -3,7 +3,7 @@ export const WORKSPACE_WINDOW_TEMPLATE_DRAG_MIME = 'application/x-agena-workspac
 const WORKSPACE_WINDOW_TEMPLATE_TEXT_PREFIX = 'agena-workspace-window-template:'
 
 export type WorkspaceWindowTemplateDragData = {
-  tab: 'chat' | 'files' | 'preview' | 'terminal' | 'git' | 'settings' | 'plugins'
+  tab: 'chat' | 'files' | 'preview' | 'browser' | 'terminal' | 'git' | 'settings' | 'plugins'
   query?: Record<string, string>
   title?: string
   matchKeys?: string[]
@@ -72,6 +72,7 @@ function normalizeTemplateTab(raw: unknown): WorkspaceWindowTemplateDragData['ta
     value === 'chat' ||
     value === 'files' ||
     value === 'preview' ||
+    value === 'browser' ||
     value === 'terminal' ||
     value === 'git' ||
     value === 'settings' ||

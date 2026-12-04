@@ -3,7 +3,14 @@ import { RiPlugLine, RiRobot2Line } from '@remixicon/vue'
 import { computed, type Component } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { RiChat4Line, RiFolder6Line, RiTerminalBoxLine, RiGitMergeLine, RiGlobalLine } from '@remixicon/vue'
+import {
+  RiChat4Line,
+  RiFolder6Line,
+  RiTerminalBoxLine,
+  RiGitMergeLine,
+  RiGlobalLine,
+  RiWindowLine,
+} from '@remixicon/vue'
 import { cn } from '@/lib/utils'
 import { MAIN_TABS, mainTabFromPath, type NavigationMainTabId } from '@/app/navigation/mainTabs'
 
@@ -16,6 +23,7 @@ const TAB_ICONS: Record<NavigationMainTabId, Component> = {
   bot: RiRobot2Line,
   files: RiFolder6Line,
   preview: RiGlobalLine,
+  browser: RiWindowLine,
   terminal: RiTerminalBoxLine,
   git: RiGitMergeLine,
 }

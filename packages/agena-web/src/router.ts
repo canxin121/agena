@@ -66,6 +66,11 @@ const routes: RouteRecordRaw[] = [
     meta: { shellSidebar: 'none', mobilePanel: 'preview' },
   },
   {
+    path: '/browser',
+    component: () => import('./pages/BrowserPage.vue'),
+    meta: { shellSidebar: 'none', mobilePanel: 'browser' },
+  },
+  {
     path: '/git',
     component: () => import('./pages/GitPage.vue'),
     meta: { shellSidebar: 'none', mobilePanel: 'git' },

@@ -1,4 +1,14 @@
-export type MainTabId = 'chat' | 'acp' | 'files' | 'preview' | 'terminal' | 'git' | 'settings' | 'bot' | 'plugins'
+export type MainTabId =
+  | 'chat'
+  | 'acp'
+  | 'files'
+  | 'preview'
+  | 'browser'
+  | 'terminal'
+  | 'git'
+  | 'settings'
+  | 'bot'
+  | 'plugins'
 export type NavigationMainTabId = Exclude<MainTabId, 'settings' | 'plugins'>
 export type PrimaryMainTabId = Exclude<MainTabId, 'plugins'>
 
@@ -14,6 +24,7 @@ export const WORKSPACE_MAIN_TABS: MainTabDef[] = [
   { id: 'acp', path: '/acp', labelKey: 'nav.acp' },
   { id: 'files', path: '/files', labelKey: 'nav.files' },
   { id: 'preview', path: '/preview', labelKey: 'nav.preview' },
+  { id: 'browser', path: '/browser', labelKey: 'nav.browser' },
   { id: 'terminal', path: '/terminal', labelKey: 'nav.terminal' },
   { id: 'git', path: '/git', labelKey: 'nav.git' },
   { id: 'plugins', path: '/plugins', labelKey: 'nav.plugins' },

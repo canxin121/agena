@@ -11,6 +11,7 @@ import {
   RiMore2Line,
   RiSettings3Line,
   RiTerminalBoxLine,
+  RiWindowLine,
 } from '@remixicon/vue'
 
 import { WORKSPACE_MAIN_TABS, type MainTabId } from '@/app/navigation/mainTabs'
@@ -46,6 +47,7 @@ const TAB_ICONS: Record<MainTabId, Component> = {
   acp: RiPlugLine,
   files: RiFolder6Line,
   preview: RiGlobalLine,
+  browser: RiWindowLine,
   plugins: RiApps2Line,
   terminal: RiTerminalBoxLine,
   git: RiGitMergeLine,

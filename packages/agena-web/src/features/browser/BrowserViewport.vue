@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
@@ -8,15 +8,83 @@ import { useToastsStore } from '@/stores/toasts'
 import type { BrowserFrame, BrowserInput } from './api'
 import { useBrowserCopy } from './copy'
 
-const props = defineProps<{ frame: BrowserFrame | null; interactive: boolean }>()
-const emit = defineEmits<{ input: [event: BrowserInput] }>()
+const props = withDefaults(
+  defineProps<{ frame: BrowserFrame | null; interactive: boolean; fill?: boolean }>(),
+  { fill: false },
+)
+const emit = defineEmits<{
+  input: [event: BrowserInput]
+  'viewport-resize': [size: { width: number; height: number }]
+}>()
 const t = useBrowserCopy()
 const { t: translate } = useI18n()
 const toasts = useToastsStore()
 const TEXT_CHUNK_LIMIT = 4096
 const TEXT_INPUT_LIMIT = 16_384
+const stage = ref<HTMLElement>()
 const viewport = ref<HTMLImageElement>()
 const keyboard = ref<HTMLTextAreaElement>()
+const stageWidth = ref(0)
+const stageHeight = ref(0)
+let resizeObserver: ResizeObserver | null = null
+let resizeEmitTimer: ReturnType<typeof setTimeout> | undefined
+
+const frameSrc = computed(() => {
+  if (props.frame?.objectUrl) return props.frame.objectUrl
+  if (props.frame?.jpeg) return 'data:image/jpeg;base64,' + props.frame.jpeg
+  return ''
+})
+
+// Fit the <img> tightly to the available stage while preserving exact aspect ratio,
+// so the image scales up cleanly on large screens AND getBoundingClientRect() has zero letterbox offset.
+const fittedImageStyle = computed<Record<string, string>>(() => {
+  const sw = stageWidth.value
+  const sh = stageHeight.value
+  const fw = props.frame?.width || 0
+  const fh = props.frame?.height || 0
+  if (!sw || !sh || !fw || !fh) {
+    return props.fill ? { width: '100%', height: '100%', objectFit: 'contain' } : {}
+  }
+  const scale = Math.min(sw / fw, sh / fh)
+  const w = Math.max(1, Math.floor(fw * scale))
+  const h = Math.max(1, Math.floor(fh * scale))
+  return {
+    width: `${w}px`,
+    height: `${h}px`,
+  }
+})
+
+function updateStageSize() {
+  const el = stage.value
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  const w = Math.floor(rect.width)
+  const h = Math.floor(rect.height)
+  if (w <= 0 || h <= 0) return
+  if (w !== stageWidth.value || h !== stageHeight.value) {
+    stageWidth.value = w
+    stageHeight.value = h
+    if (resizeEmitTimer !== undefined) clearTimeout(resizeEmitTimer)
+    resizeEmitTimer = setTimeout(() => {
+      resizeEmitTimer = undefined
+      emit('viewport-resize', { width: w, height: h })
+    }, 220)
+  }
+}
+
+onMounted(() => {
+  updateStageSize()
+  if (typeof ResizeObserver !== 'undefined' && stage.value) {
+    resizeObserver = new ResizeObserver(() => updateStageSize())
+    resizeObserver.observe(stage.value)
+  }
+})
+
+onBeforeUnmount(() => {
+  if (resizeEmitTimer !== undefined) clearTimeout(resizeEmitTimer)
+  resizeObserver?.disconnect()
+  resizeObserver = null
+})
 const dialogPanel = ref<HTMLElement>()
 const dialogId = useId()
 const dialogValue = ref('')
@@ -138,6 +206,16 @@ function releaseKeyboard() {
   if (keyboard.value) keyboard.value.value = ''
 }
 
+watch(
+  () => props.interactive,
+  (active) => {
+    if (!active) {
+      pointer = undefined
+      releaseKeyboard()
+    }
+  },
+)
+
 function text(value: string) {
   if (!props.interactive || props.frame?.dialog || !value) return
   // Bound each message without splitting a Unicode code point.
@@ -232,16 +310,24 @@ watch(
 </script>
 
 <template>
-  <div class="space-y-2">
-    <div class="relative grid min-h-36 place-items-center overflow-hidden rounded-md border border-border bg-muted/50">
+  <div :class="fill ? 'flex h-full min-h-0 w-full flex-col gap-1.5' : 'space-y-2'">
+    <div
+      ref="stage"
+      :class="
+        fill
+          ? 'relative flex min-h-0 flex-1 w-full items-center justify-center overflow-hidden rounded-md border border-border bg-muted/40'
+          : 'relative flex min-h-[320px] h-[65dvh] max-h-[75dvh] w-full items-center justify-center overflow-hidden rounded-md border border-border bg-muted/40'
+      "
+    >
       <img
-        v-if="frame?.jpeg"
+        v-if="frameSrc"
         ref="viewport"
-        :src="'data:image/jpeg;base64,' + frame.jpeg"
+        :src="frameSrc"
         :alt="t('preview')"
         :draggable="false"
+        :style="fittedImageStyle"
         :class="interactive ? 'cursor-crosshair touch-none' : ''"
-        class="block max-h-[55dvh] max-w-full select-none"
+        class="block select-none"
         data-testid="browser-viewport"
         @pointerdown="sendPointer($event, 'down')"
         @pointerup="sendPointer($event, 'up')"
@@ -304,7 +390,7 @@ watch(
         @paste="paste"
       />
     </div>
-    <div v-if="interactive && !frame?.dialog" class="flex flex-wrap items-center gap-2">
+    <div v-if="interactive && !frame?.dialog" class="flex shrink-0 flex-wrap items-center gap-2">
       <Button size="xs" variant="outline" @click="focusKeyboard">{{ t('keyboard') }}</Button>
       <p class="text-xs text-muted-foreground">{{ t('keyboardHint') }}</p>
     </div>

@@ -11,7 +11,7 @@ import { useWorkspaceSidebarHost } from './workspaceSidebarHost'
 defineOptions({ inheritAttrs: false })
 const props = withDefaults(
   defineProps<{
-    panel: 'files' | 'terminal' | 'git' | 'preview' | 'settings'
+    panel: 'files' | 'terminal' | 'git' | 'preview' | 'browser' | 'settings'
     mode?: 'page' | 'embedded' | 'hosted-only' | 'local'
     visible?: boolean
     keepMounted?: boolean

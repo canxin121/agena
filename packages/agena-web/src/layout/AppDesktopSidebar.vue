@@ -13,6 +13,7 @@ import {
   RiPlugLine,
   RiSettings3Line,
   RiTerminalBoxLine,
+  RiWindowLine,
 } from '@remixicon/vue'
 
 import ChatSidebar from '@/layout/ChatSidebar.vue'
@@ -78,6 +79,7 @@ const NAV_ICONS: Record<PrimaryMainTabId, Component> = {
   acp: RiPlugLine,
   files: RiFolder6Line,
   preview: RiGlobalLine,
+  browser: RiWindowLine,
   terminal: RiTerminalBoxLine,
   git: RiGitMergeLine,
   settings: RiSettings3Line,

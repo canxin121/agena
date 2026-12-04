@@ -13,6 +13,7 @@ pub mod bounded_io;
 pub mod pinned_dns;
 pub mod pty;
 pub mod sandbox;
+pub mod sandbox_browser;
 pub mod sandbox_check;
 pub mod sandbox_file;
 pub mod sandbox_http;

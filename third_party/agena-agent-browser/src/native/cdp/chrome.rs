@@ -104,6 +104,22 @@ impl ChromeProcess {
 
         self.kill();
     }
+
+    /// Ask Chrome to exit cleanly (SIGTERM on Unix) so cookies and storage flush
+    /// to disk, then fall back to kill() after timeout.
+    pub fn graceful_shutdown(&mut self, timeout: Duration) {
+        if self.has_exited() {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            let pid = self.child.id() as i32;
+            unsafe {
+                libc::kill(pid, libc::SIGTERM);
+            }
+        }
+        self.wait_or_kill(timeout);
+    }
 }
 
 impl Drop for ChromeProcess {
@@ -826,9 +842,19 @@ pub(crate) fn launch_agena_chrome(
     timeout: Duration,
     sandbox: ChromeSandbox,
 ) -> Result<ChromeProcess, String> {
+    launch_agena_chrome_with_profile(chrome_path, timeout, sandbox, None)
+}
+
+pub(crate) fn launch_agena_chrome_with_profile(
+    chrome_path: &Path,
+    timeout: Duration,
+    sandbox: ChromeSandbox,
+    profile_dir: Option<&Path>,
+) -> Result<ChromeProcess, String> {
     let options = LaunchOptions {
         webmcp: false,
         sandbox,
+        profile: profile_dir.map(|path| path.to_string_lossy().into_owned()),
         args: vec![
             "--remote-debugging-address=127.0.0.1".to_string(),
             "--disable-dev-shm-usage".to_string(),

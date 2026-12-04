@@ -26,6 +26,20 @@ pub fn launch_chrome(
     crate::native::cdp::chrome::launch_agena_chrome(executable, timeout, sandbox)
 }
 
+pub fn launch_chrome_with_profile(
+    executable: &Path,
+    timeout: Duration,
+    sandbox: ChromeSandbox,
+    profile_dir: Option<&Path>,
+) -> Result<ChromeProcess, String> {
+    crate::native::cdp::chrome::launch_agena_chrome_with_profile(
+        executable,
+        timeout,
+        sandbox,
+        profile_dir,
+    )
+}
+
 pub struct PageEngine {
     state: DaemonState,
     document_revision: u64,

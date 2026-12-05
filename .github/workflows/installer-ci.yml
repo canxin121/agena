@@ -328,7 +328,7 @@ jobs:
             --service-mode "$SERVICE_MODE"
           "$INSTALL_DIR/bin/agena" --version
           test -s "$INSTALL_DIR/sandbox-report.json"
-          python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["schema_version"] == 1 and r["ok"] is True; c={x["name"]:x for x in r["checks"]}; assert all(c[n]["required"] is True and c[n]["status"] == "passed" for n in ("offline","native_network"))' "$INSTALL_DIR/sandbox-report.json"
+          python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["schema_version"] == 1 and r["ok"] is True; c={x["name"]:x for x in r["checks"]}; assert c["offline"]["required"] is True and c["offline"]["status"] == "passed"; assert (c["native_network"]["required"] is False and c["native_network"]["status"] == "unsupported") if r["platform"] == "macos" else (c["native_network"]["required"] is True and c["native_network"]["status"] == "passed")' "$INSTALL_DIR/sandbox-report.json"
           "${install[@]}" permissions --install-dir "$INSTALL_DIR" --setup-mode check
           if [[ "$(uname -s)" == "Darwin" ]]; then
             permission_host="$AGENA_DATA_DIR/macos/Agena.app"

@@ -697,6 +697,10 @@ fn reload_and_start(path: &Path) -> Result<()> {
     let _ = Command::new("launchctl")
         .args(["bootout", domain.as_str()])
         .arg(path)
+        // Best-effort unload of any prior registration before bootstrapping;
+        // launchctl prints `Boot-out failed: 5` when no job is loaded yet.
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .status();
     run_command(
         Command::new("launchctl")
@@ -718,6 +722,8 @@ fn start_service(path: &Path) -> Result<()> {
     let bootstrap = Command::new("launchctl")
         .args(["bootstrap", domain.as_str()])
         .arg(path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .status();
     if bootstrap.as_ref().is_err() || bootstrap.is_ok_and(|status| !status.success()) {
         run_command(
@@ -731,13 +737,21 @@ fn start_service(path: &Path) -> Result<()> {
 #[cfg(target_os = "macos")]
 fn stop_service(path: &Path) -> Result<()> {
     let domain = launchd_domain();
-    let status = Command::new("launchctl")
+    let output = Command::new("launchctl")
         .args(["bootout", domain.as_str()])
         .arg(path)
-        .status()
+        .output()
         .context("failed to execute launchctl bootout")?;
-    if !status.success() && super::server_record::record_path().exists() {
-        bail!("launchctl bootout failed with status {status}");
+    if !output.status.success() && super::server_record::record_path().exists() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr.trim();
+        if detail.is_empty() {
+            bail!("launchctl bootout failed with status {}", output.status);
+        }
+        bail!(
+            "launchctl bootout failed with status {}: {detail}",
+            output.status
+        );
     }
     Ok(())
 }

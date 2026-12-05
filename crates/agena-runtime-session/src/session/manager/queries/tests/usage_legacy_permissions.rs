@@ -221,7 +221,11 @@ async fn usage_stats_preserves_legacy_permission_history_and_subagent_filters() 
             .await
             .unwrap_err()
             .to_string();
-        assert!(error.contains("move ask/auto"), "{error}");
+        assert!(
+            error
+                .contains("filesystem permissions must be the string readonly, readwrite, or deny"),
+            "{error}"
+        );
         history.push((session, scale, is_subagent, encoded));
     }
 

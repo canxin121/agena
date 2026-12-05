@@ -3152,12 +3152,8 @@ fn config_sources_from_layer_responses(
             .get("value")
             .cloned()
             .unwrap_or(serde_json::Value::Null),
-        // The old protocol exposed built-in defaults as global inherited
-        // metadata. Only use it when the new key is absent: present null
-        // explicitly means the default projection is unavailable.
         defaults: global
             .get("default_value")
-            .or_else(|| global.get("inherited_value"))
             .cloned()
             .unwrap_or(serde_json::Value::Null),
         global_resolved: global
@@ -3168,7 +3164,6 @@ fn config_sources_from_layer_responses(
             .get("layer_value")
             .cloned()
             .unwrap_or(serde_json::Value::Null),
-        global_inherited: serde_json::Value::Null,
         workspace_inherited: workspace
             .get("inherited_value")
             .cloned()
@@ -3294,7 +3289,6 @@ mod config_sources_tests {
         );
         assert_eq!(sources.file, json!({"sandbox":false}));
         assert_eq!(sources.defaults, json!({"sandbox":true}));
-        assert!(sources.global_inherited.is_null());
         assert_eq!(sources.global_resolved, sources.workspace_inherited);
         assert_eq!(
             sources.workspace_resolved,
@@ -3304,31 +3298,6 @@ mod config_sources_tests {
             sources.effective,
             json!({"sandbox":true,"resource_guard":false})
         );
-    }
-
-    #[test]
-    fn config_sources_only_use_legacy_default_metadata_when_new_key_is_absent() {
-        let global = json!({"value":{},"inherited_value":{"sandbox":false}});
-        let legacy = config_sources_from_layer_responses(
-            global.clone(),
-            json!({}),
-            json!({"sandbox":true}),
-            vec![],
-        );
-        assert_eq!(legacy.defaults, json!({"sandbox":false}));
-        assert!(legacy.global_inherited.is_null());
-        assert!(legacy.global_resolved.is_null());
-        let mut unavailable = global;
-        unavailable["default_value"] = serde_json::Value::Null;
-        unavailable["layer_value"] = serde_json::Value::Null;
-        let sources = config_sources_from_layer_responses(
-            unavailable,
-            json!({}),
-            json!({"sandbox":true}),
-            vec![],
-        );
-        assert!(sources.defaults.is_null());
-        assert!(sources.global_resolved.is_null());
     }
 
     #[test]

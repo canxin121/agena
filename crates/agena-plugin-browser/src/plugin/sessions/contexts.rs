@@ -273,10 +273,9 @@ impl BrowserSessions {
         name: &Option<String>,
     ) -> Option<Arc<BrowserContext>> {
         let root = self.root.lock().await;
-        let context =
-            root.as_ref()?.contexts.values().find(|context| {
-                context.active() && &context.owner == owner && &context.name() == name
-            })?;
+        let context = root.as_ref()?.contexts.values().find(|context| {
+            context.active() && &context.owner == owner && &context.name() == name
+        })?;
         context.touch();
         Some(context.clone())
     }
@@ -440,13 +439,14 @@ impl BrowserSessions {
     ) -> SdkResult<Arc<BrowserContext>> {
         let (chrome, start_lock) = {
             let mut persistent = self.persistent.lock().await;
-            let entry = persistent
-                .entry(record.id.clone())
-                .or_insert_with(|| PersistentRuntimeEntry {
-                    chrome: ChromeRuntime::default(),
-                    start_lock: Arc::new(Mutex::new(())),
-                    context: None,
-                });
+            let entry =
+                persistent
+                    .entry(record.id.clone())
+                    .or_insert_with(|| PersistentRuntimeEntry {
+                        chrome: ChromeRuntime::default(),
+                        start_lock: Arc::new(Mutex::new(())),
+                        context: None,
+                    });
             if let Some(context) = entry.context.as_ref().filter(|ctx| ctx.active()) {
                 context.touch();
                 return Ok(context.clone());
@@ -1122,6 +1122,57 @@ impl BrowserPlugin {
     }
 }
 
+async fn resolve_host_sandbox_network(
+    host: &Arc<dyn HostClient>,
+) -> Option<agena_process::sandbox::SandboxNetwork> {
+    if !agena_process::sandbox_browser::is_supported() {
+        return None;
+    }
+    let prepared = host
+        .prepare_worker_sandbox(agena_plugin_host::sdk::host_api::HostProcessResources::default())
+        .await
+        .ok()?;
+    let policy: agena_process::sandbox::SandboxPolicy =
+        serde_json::from_value(prepared.policy).ok()?;
+    if policy.disabled {
+        return None;
+    }
+    Some(policy.network)
+}
+
+async fn resolve_global_sandbox_network(
+    override_policy: Option<agena_domain::NetworkPermissionConfig>,
+    host: &Arc<dyn HostClient>,
+) -> Option<agena_process::sandbox::SandboxNetwork> {
+    if !agena_process::sandbox_browser::is_supported() {
+        return None;
+    }
+    if let Some(policy) = override_policy {
+        return Some(agena_process::sandbox::SandboxNetwork::Native {
+            policy: policy.resolved(),
+        });
+    }
+    // Check whether global sandbox is enabled and read global permission.network
+    // directly so a global context never inherits whichever session woke it up.
+    if let Ok(val) = host.read_config(Some("sandbox".to_owned())).await
+        && val.as_bool() == Some(false)
+    {
+        return None;
+    }
+    if let Ok(val) = host
+        .read_config(Some("permission.network".to_owned()))
+        .await
+        && let Ok(policy) = serde_json::from_value::<agena_domain::NetworkPermissionConfig>(val)
+    {
+        return Some(agena_process::sandbox::SandboxNetwork::Native {
+            policy: policy.resolved(),
+        });
+    }
+    Some(agena_process::sandbox::SandboxNetwork::Native {
+        policy: agena_domain::NetworkPermissionConfig::default().resolved(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1243,55 +1294,4 @@ mod tests {
             }).await.expect("interception cleanup completes while the takeover guard is held");
         }
     }
-}
-
-async fn resolve_host_sandbox_network(
-    host: &Arc<dyn HostClient>,
-) -> Option<agena_process::sandbox::SandboxNetwork> {
-    if !agena_process::sandbox_browser::is_supported() {
-        return None;
-    }
-    let prepared = host
-        .prepare_worker_sandbox(agena_plugin_host::sdk::host_api::HostProcessResources::default())
-        .await
-        .ok()?;
-    let policy: agena_process::sandbox::SandboxPolicy =
-        serde_json::from_value(prepared.policy).ok()?;
-    if policy.disabled {
-        return None;
-    }
-    Some(policy.network)
-}
-
-async fn resolve_global_sandbox_network(
-    override_policy: Option<agena_domain::NetworkPermissionConfig>,
-    host: &Arc<dyn HostClient>,
-) -> Option<agena_process::sandbox::SandboxNetwork> {
-    if !agena_process::sandbox_browser::is_supported() {
-        return None;
-    }
-    if let Some(policy) = override_policy {
-        return Some(agena_process::sandbox::SandboxNetwork::Native {
-            policy: policy.resolved(),
-        });
-    }
-    // Check whether global sandbox is enabled and read global permission.network
-    // directly so a global context never inherits whichever session woke it up.
-    if let Ok(val) = host.read_config(Some("sandbox".to_owned())).await
-        && val.as_bool() == Some(false)
-    {
-        return None;
-    }
-    if let Ok(val) = host
-        .read_config(Some("permission.network".to_owned()))
-        .await
-        && let Ok(policy) = serde_json::from_value::<agena_domain::NetworkPermissionConfig>(val)
-    {
-        return Some(agena_process::sandbox::SandboxNetwork::Native {
-            policy: policy.resolved(),
-        });
-    }
-    Some(agena_process::sandbox::SandboxNetwork::Native {
-        policy: agena_domain::NetworkPermissionConfig::default().resolved(),
-    })
 }

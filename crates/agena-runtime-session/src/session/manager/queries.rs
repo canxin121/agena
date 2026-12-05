@@ -288,9 +288,7 @@ impl SessionManager {
             permission_ceiling_layers,
             channel_authority: configuration.channel_authority.clone(),
             channel_verifier: self.channel_verifier.get().cloned(),
-            capability_denied_tool_names: super::agents::delegation_capability_denials(
-                configuration,
-            ),
+            capability_denied_tool_names: configuration.capability_denied_tool_names.clone(),
             effective_workspace_root: self
                 .execution_workspace_root(
                     metadata.workspace_id,
@@ -655,11 +653,6 @@ impl SessionManager {
         let Some(authority) = context.channel_authority.as_ref() else {
             return;
         };
-        for fragment in &mut context.prompts.inline {
-            if fragment.body == super::session_prompt::LEGACY_CHANNEL_SYSTEM_PROMPT {
-                fragment.body = super::session_prompt::CHANNEL_SYSTEM_PROMPT.into();
-            }
-        }
         if named_session_permission {
             context
                 .permission_ceiling_layers
@@ -871,9 +864,7 @@ impl SessionManager {
             permission_ceiling_layers,
             channel_authority: authority,
             channel_verifier: self.channel_verifier.get().cloned(),
-            capability_denied_tool_names: super::agents::delegation_capability_denials(
-                &configuration,
-            ),
+            capability_denied_tool_names: configuration.capability_denied_tool_names.clone(),
             effective_workspace_root: self
                 .execution_workspace_root(
                     metadata.workspace_id,

@@ -621,12 +621,16 @@ mod tests {
     }
 
     #[test]
-    fn empty_network_json_is_an_explicit_offline_policy() {
+    fn explicit_offline_network_json_is_preserved() {
         let mut permission = PermissionConfig {
             network: Some(agena_domain::NetworkPermissionConfig::allow_all()),
             ..PermissionConfig::default()
         };
-        apply_permission_studio_network_input(&mut permission, "{}").unwrap();
+        apply_permission_studio_network_input(
+            &mut permission,
+            r#"{"version":2,"default":"deny","inbound":"deny","hostLoopback":"deny","allow":[],"deny":[]}"#,
+        )
+        .unwrap();
         normalize_permission_config(&mut permission);
         assert_eq!(
             permission.network,

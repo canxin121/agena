@@ -193,7 +193,6 @@ mod tests {
             defaults: json!({"enabled":true,"limit":0,"name":""}),
             global_resolved: JsonValue::Null,
             workspace_resolved: JsonValue::Null,
-            global_inherited: JsonValue::Null,
             workspace_inherited: json!({"enabled":false,"limit":0,"name":""}),
             file: global,
             project_file: workspace,
@@ -357,7 +356,6 @@ mod tests {
     fn settings_layer_projection_does_not_treat_legacy_parent_as_a_known_new_default() {
         let mut state = sources(json!({}), json!({}));
         state.defaults = JsonValue::Null;
-        state.global_inherited = json!({"enabled":false});
         state.effective = json!({"enabled":true});
         let global = SettingsFieldProjection::at_path(&state, "enabled", false);
         assert_eq!(global.default_value, None);

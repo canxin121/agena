@@ -11,11 +11,11 @@ describe('permission policy presentation', () => {
       {
         path: { rules: { '/docs': 'readonly' } },
         network: { allow: [{ to: '192.0.2.10', ports: [443] }], deny: [{ to: '198.51.100.9' }] },
-        tools: { names: { 'agena.fs.read': 'ask' }, rules: { 'agena.shell.exec': { 'git status': 'allow' } } },
+        tools: { names: { 'agena.fs.read': 'ask' }, rules: { 'shell.*': { 'git status': 'allow' } } },
       },
       {
         path: { rules: { '<state>': 'readwrite' } },
-        tools: { names: { 'agena.fs.write': 'deny' }, rules: { 'agena.shell.spawn': { 'npm test': 'ask' } } },
+        tools: { names: { 'agena.fs.write': 'deny' }, rules: { 'shell.*': { 'npm test': 'ask' } } },
       },
     )
     expect(panel.ruleGroups.value.map((group: { kind: string }) => group.kind)).toEqual([
@@ -40,7 +40,7 @@ describe('permission policy presentation', () => {
   test('selection and bulk actions remain isolated when different rule groups are selected together', async () => {
     const { panel } = await createPermissionEditor({
       path: { rules: { '/docs': 'readwrite' } },
-      tools: { names: { 'agena.fs.read': 'ask' }, rules: { 'agena.shell.exec': { 'git status': 'allow' } } },
+      tools: { names: { 'agena.fs.read': 'ask' }, rules: { 'shell.*': { 'git status': 'allow' } } },
     })
     const groups = panel.ruleRowsByKind.value
     panel.selectVisibleRuleRows('filesystem', [...groups.filesystem, ...groups['tool-name']], true)
@@ -126,13 +126,13 @@ describe('permission policy presentation', () => {
       {
         tools: {
           names: { 'shell.exec': 'ask' },
-          rules: { agena_shell_exec: { 'git status': 'allow', ROUTINE: 'auto' } },
+          rules: { 'shell.*': { 'git status': 'allow', routine: 'auto' } },
         },
       },
       {
         tools: {
           names: { 'agena.shell.exec': 'allow' },
-          rules: { 'agena.shell.exec': { dangerous: 'deny' }, 'monitor.start': { 'npm test': 'ask' } },
+          rules: { 'shell.*': { dangerous: 'deny', 'npm test': 'ask' } },
         },
       },
     )
@@ -159,7 +159,7 @@ describe('permission policy presentation', () => {
       {},
       {
         tools: {
-          rules: { 'shell.exec': { 'git *': 'ask', 'git status': 'allow' }, agena_shell_watch: { 'npm *': 'deny' } },
+          rules: { 'shell.*': { 'git *': 'ask', 'git status': 'allow', 'npm *': 'deny' } },
         },
       },
     )
@@ -180,7 +180,7 @@ describe('permission policy presentation', () => {
     const { panel } = await createPermissionEditor({
       tools: {
         names: { 'shell.exec': 'ask' },
-        rules: { agena_shell_exec: { 'git status': 'allow', 'git push *': 'deny' } },
+        rules: { 'shell.*': { 'git status': 'allow', 'git push *': 'deny' } },
       },
     })
     panel.newToolName.value = 'agena.shell.exec'
@@ -489,7 +489,7 @@ describe('permission policy presentation', () => {
         path: { rules: { '/docs': 'readonly' } },
         tools: {
           names: { 'agena.fs.read': 'deny' },
-          rules: { 'agena.shell.exec': { 'git status': 'allow' } },
+          rules: { 'shell.*': { 'git status': 'allow' } },
         },
       },
       {
@@ -497,8 +497,7 @@ describe('permission policy presentation', () => {
         tools: {
           names: { 'agena.fs.read': 'allow', 'agena.fs.write': 'ask' },
           rules: {
-            'agena.shell.exec': { routine: 'auto', 'git push *': 'ask' },
-            'agena.shell.spawn': { dangerous: 'deny', 'npm test': 'allow' },
+            'shell.*': { routine: 'auto', 'git push *': 'ask', dangerous: 'deny', 'npm test': 'allow' },
             '*': { 'read-only': 'allow' },
           },
         },
@@ -518,7 +517,7 @@ describe('permission policy presentation', () => {
     const { panel, writes } = await createPermissionEditor(
       {},
       {
-        tools: { rules: { 'agena.shell.exec': parentRules } },
+        tools: { rules: { 'shell.*': parentRules } },
       },
     )
     panel.setCommandMode('git status', 'deny')
@@ -538,7 +537,7 @@ describe('permission policy presentation', () => {
     const { panel } = await createPermissionEditor(
       {},
       {
-        tools: { rules: { 'agena.shell.exec': { 'git push *': 'deny', routine: 'auto' }, 'agena.shell.spawn': 'ask' } },
+        tools: { rules: { 'shell.*': { 'git push *': 'deny', routine: 'auto' } } },
       },
     )
     panel.setCommandMode('routine', 'allow')

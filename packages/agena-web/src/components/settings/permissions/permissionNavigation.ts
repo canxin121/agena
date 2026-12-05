@@ -26,16 +26,7 @@ export function isPermissionAccessView(value: unknown): boolean {
   const view = String(value || '')
     .trim()
     .toLowerCase()
-  return view === PERMISSION_ACCESS_VIEW || view === 'overview' || Boolean(permissionAccessSection(view))
-}
-
-export function legacyPermissionAccessScope(view: unknown, scope: unknown): 'effective' | 'global' | undefined {
-  const normalized = String(view || '')
-    .trim()
-    .toLowerCase()
-  if (normalized === 'overview') return 'effective'
-  if ((normalized === 'sandbox' || normalized === 'safeguards') && !scope) return 'global'
-  return undefined
+  return view === PERMISSION_ACCESS_VIEW || Boolean(permissionAccessSection(view))
 }
 
 export function permissionAccessHash(section: unknown): string {

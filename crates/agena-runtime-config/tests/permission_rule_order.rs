@@ -34,10 +34,8 @@ fn persisted_permission(path: &std::path::Path) -> PermissionConfig {
 
 #[test]
 fn both_save_services_preserve_command_order_and_persist_order_only_updates() {
-    let deny_last =
-        r#"{"tools":{"rules":{"agena.shell.exec":{"git status":"allow","git *":"deny"}}}}"#;
-    let allow_last =
-        r#"{"tools":{"rules":{"agena.shell.exec":{"git *":"deny","git status":"allow"}}}}"#;
+    let deny_last = r#"{"tools":{"rules":{"shell.*":{"git status":"allow","git *":"deny"}}}}"#;
+    let allow_last = r#"{"tools":{"rules":{"shell.*":{"git *":"deny","git status":"allow"}}}}"#;
     for layered in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("global.json");

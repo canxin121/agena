@@ -133,7 +133,11 @@ mod tests {
             &overrides,
         ));
         assert!(!is_stateless_mcp_tool_exposed_with_overrides(
-            metadata("browser.request_takeover", "agena.browser", McpExposure::Hidden),
+            metadata(
+                "browser.request_takeover",
+                "agena.browser",
+                McpExposure::Hidden
+            ),
             &overrides,
         ));
     }

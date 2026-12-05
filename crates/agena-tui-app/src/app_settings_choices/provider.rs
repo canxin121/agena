@@ -358,7 +358,6 @@ mod tests {
             defaults: json!({}),
             global_resolved: global.clone(),
             workspace_resolved: workspace,
-            global_inherited: JsonValue::Null,
             workspace_inherited: global,
             effective: json!({
                 "providers":{"default_selection":{"provider":"runtime","model":"later"}},

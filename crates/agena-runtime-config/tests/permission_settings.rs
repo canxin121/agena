@@ -166,29 +166,25 @@ fn partial_permission_overlay_keeps_unset_resource_defaults() {
 #[test]
 fn project_overrides_preserve_explicit_parent_readonly_deny_and_offline_rules() {
     for mode in ["readonly", "deny"] {
-        for network in [
-            json!({}),
-            json!({"version":2,"default":"deny","allow":[],"deny":[],"inbound":"deny","hostLoopback":"deny"}),
-        ] {
-            let mut global = serde_json::from_value::<RawConfig>(json!({"permission":{
-                "path":{"workspace":mode},
-                "network":network
-            }}))
-            .unwrap();
-            let project = serde_json::from_value::<RawConfig>(json!({"permission":{
-                "tools":{"default":"ask"}
-            }}))
-            .unwrap();
-            global.merge_project_from_with_keys(project, Default::default());
-            let permission = serde_json::to_value(global.resolve().unwrap().permission).unwrap();
-            assert_eq!(permission["path"]["workspace"], mode);
-            assert_eq!(permission["path"]["external"], "readonly");
-            assert_eq!(
-                permission["network"],
-                json!({"version":2,"default":"deny","allow":[],"deny":[],"inbound":"deny","hostLoopback":"deny"})
-            );
-            assert_eq!(permission["tools"]["default"], "ask");
-        }
+        let network = json!({"version":2,"default":"deny","allow":[],"deny":[],"inbound":"deny","hostLoopback":"deny"});
+        let mut global = serde_json::from_value::<RawConfig>(json!({"permission":{
+            "path":{"workspace":mode},
+            "network":network
+        }}))
+        .unwrap();
+        let project = serde_json::from_value::<RawConfig>(json!({"permission":{
+            "tools":{"default":"ask"}
+        }}))
+        .unwrap();
+        global.merge_project_from_with_keys(project, Default::default());
+        let permission = serde_json::to_value(global.resolve().unwrap().permission).unwrap();
+        assert_eq!(permission["path"]["workspace"], mode);
+        assert_eq!(permission["path"]["external"], "readonly");
+        assert_eq!(
+            permission["network"],
+            json!({"version":2,"default":"deny","allow":[],"deny":[],"inbound":"deny","hostLoopback":"deny"})
+        );
+        assert_eq!(permission["tools"]["default"], "ask");
     }
 }
 
@@ -339,7 +335,7 @@ fn explicit_empty_network_is_saved_and_replaces_the_complete_parent_policy() {
         &global,
         &workspace,
         ConfigSettingsLayer::Workspace,
-        input(json!({"network":{}})),
+        input(json!({"network":{"version":2,"default":"deny","allow":[],"deny":[],"inbound":"deny","hostLoopback":"deny"}})),
     )
     .unwrap();
     let saved: Value = serde_json::from_slice(&fs::read(&workspace).unwrap()).unwrap();
@@ -363,9 +359,8 @@ fn network_editor_reads_the_complete_parent_before_the_selected_layer() {
     let root = tempfile::tempdir().unwrap();
     let global = root.path().join("global.json");
     let workspace = root.path().join("workspace.json");
-    let parent = json!({"default":"allow","deny":[{"to":"192.0.2.0/24"}]});
-    let selected =
-        json!({"default":"deny","allow":[{"to":"198.51.100.10","protocol":"tcp","ports":[443]}]});
+    let parent = json!({"version":2,"default":"allow","allow":[],"deny":[{"to":"192.0.2.0/24"}],"inbound":"deny","hostLoopback":"deny"});
+    let selected = json!({"version":2,"default":"deny","allow":[{"to":"198.51.100.10","protocol":"tcp","ports":[443]}],"deny":[],"inbound":"deny","hostLoopback":"deny"});
     fs::write(
         &global,
         json!({"permission":{"network":parent}}).to_string(),
@@ -376,8 +371,6 @@ fn network_editor_reads_the_complete_parent_before_the_selected_layer() {
         json!({"permission":{"network":selected}}).to_string(),
     )
     .unwrap();
-    let parent = json!({"version":2,"default":"allow","allow":[],"deny":[{"to":"192.0.2.0/24"}],"inbound":"deny","hostLoopback":"deny"});
-    let selected = json!({"version":2,"default":"deny","allow":[{"to":"198.51.100.10","protocol":"tcp","ports":[443]}],"deny":[],"inbound":"deny","hostLoopback":"deny"});
     let mut query = agena_runtime_config::ConfigSettingsGetInput::default();
     query.target.path = Some("permission".into());
     let response = agena_runtime_config::read_runtime_layer_setting(
@@ -481,34 +474,6 @@ fn unsupported_native_backend_policy_cannot_be_saved() {
     let error = set_runtime_file_setting(&path, input(invalid), None).unwrap_err();
     assert!(error.diagnostic().contains("permission.network"), "{error}");
     assert_eq!(fs::read(&path).unwrap(), before);
-}
-
-#[test]
-fn safe_legacy_pairs_are_saved_as_canonical_direct_modes() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("agena.json");
-    let response = set_runtime_file_setting(
-        &path,
-        input(json!({"path":{
-            "workspace":{"read":"deny","write":"deny"},
-            "rules":{
-                "<workspace>/input":{"read":"allow","write":"deny"},
-                "<workspace>/input/**":{"read":"allow","write":"deny"},
-                "./output":"readwrite"
-            }
-        }})),
-        None,
-    )
-    .unwrap();
-    assert!(response.changed);
-    let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(
-        saved["permission"]["path"],
-        json!({
-            "workspace":"deny",
-            "rules":{"<workspace>/input":"readonly","<workspace>/output":"readwrite"}
-        })
-    );
 }
 
 #[test]

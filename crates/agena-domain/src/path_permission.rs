@@ -28,48 +28,14 @@ impl<'de> Deserialize<'de> for PathPermissionConfig {
         struct Input {
             workspace: Option<PathAccessModes>,
             external: Option<PathAccessModes>,
-            rules: IndexMap<String, serde_json::Value>,
+            rules: IndexMap<String, PathAccessModes>,
         }
 
         let input = Input::deserialize(deserializer)?;
-        let mut parsed = Vec::new();
-        for (path, raw) in input.rules {
-            let legacy = raw.is_object();
-            let modes: PathAccessModes = serde_json::from_value(raw).map_err(|error| {
-                serde::de::Error::custom(format!(
-                    "invalid permission.path.rules[{path:?}]: {error}"
-                ))
-            })?;
-            let canonical = canonical_permission_path(&path).map_err(|reason| {
-                serde::de::Error::custom(format!(
-                    "invalid permission.path.rules[{path:?}]: {reason}"
-                ))
-            })?;
-            let subtree = path.replace('\\', "/").ends_with("/**");
-            parsed.push((path, canonical, modes, legacy, subtree));
-        }
-        for (path, canonical, modes, legacy, subtree) in &parsed {
-            if !legacy || modes.sandbox_mode() == Ok(crate::PathPermissionMode::Deny) {
-                continue;
-            }
-            let paired = parsed
-                .iter()
-                .any(|(_, other, other_modes, _, other_subtree)| {
-                    canonical == other && subtree != other_subtree && modes == other_modes
-                });
-            if !paired {
-                return Err(serde::de::Error::custom(format!(
-                    "legacy permission.path.rules[{path:?}] cannot be migrated without changing its scope; a directory rule now includes descendants. Explicitly replace it with readonly or readwrite after reviewing the path, or provide matching directory and directory/** legacy rules"
-                )));
-            }
-        }
         let mut config = Self {
             workspace: input.workspace,
             external: input.external,
-            rules: parsed
-                .into_iter()
-                .map(|(path, _, modes, _, _)| (path, modes))
-                .collect(),
+            rules: input.rules,
         };
         config.normalize_rules().map_err(serde::de::Error::custom)?;
         Ok(config)
@@ -258,7 +224,7 @@ mod tests {
         let value: PathPermissionConfig = serde_json::from_value(serde_json::json!({
             "rules": {
                 "<workspace>/input": "readonly",
-                "<workspace>/input/**": {"read":"allow","write":"deny"}
+                "<workspace>/input/**": "readonly"
             }
         }))
         .unwrap();
@@ -266,43 +232,6 @@ mod tests {
         assert_eq!(
             serde_json::to_value(value).unwrap(),
             serde_json::json!({"rules":{"<workspace>/input":"readonly"}})
-        );
-    }
-
-    #[test]
-    fn legacy_grants_require_explicit_confirmation_of_recursive_scope() {
-        for path in [
-            "<workspace>/input",
-            "<workspace>/input/**",
-            "<workspace>/result.txt",
-        ] {
-            let error = serde_json::from_value::<PathPermissionConfig>(serde_json::json!({
-                "rules": {path: {"read":"allow","write":"deny"}}
-            }))
-            .unwrap_err()
-            .to_string();
-            assert!(error.contains("without changing its scope"), "{error}");
-        }
-        let modes = serde_json::json!({"read":"allow","write":"allow"});
-        let value: PathPermissionConfig = serde_json::from_value(serde_json::json!({
-            "workspace":{"read":"allow","write":"deny"},
-            "rules": {
-                "<workspace>/output": modes,
-                "<workspace>/output/**": modes
-            }
-        }))
-        .unwrap();
-        assert_eq!(
-            serde_json::to_value(value).unwrap(),
-            serde_json::json!({"workspace":"readonly","rules":{"<workspace>/output":"readwrite"}})
-        );
-        let denied: PathPermissionConfig = serde_json::from_value(serde_json::json!({
-            "rules":{"<home>/.ssh":{"read":"deny","write":"deny"}}
-        }))
-        .unwrap();
-        assert_eq!(
-            serde_json::to_value(denied).unwrap(),
-            serde_json::json!({"rules":{"<home>/.ssh":"deny"}})
         );
     }
 

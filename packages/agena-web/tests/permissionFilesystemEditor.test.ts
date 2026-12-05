@@ -34,7 +34,10 @@ describe('filesystem permission editor persistence', () => {
 
   test('resetting explicit restrictions returns to the server-provided defaults', async () => {
     const { panel, writes } = await createPermissionEditor(
-      { path: { workspace: 'readonly', external: 'deny' }, network: {} },
+      {
+        path: { workspace: 'readonly', external: 'deny' },
+        network: { version: 2, default: 'deny', inbound: 'deny', hostLoopback: 'deny', allow: [], deny: [] },
+      },
       undefined,
       { section: 'filesystem' },
     )
@@ -240,7 +243,7 @@ describe('filesystem permission editor persistence', () => {
     await panel.save()
     expect(writes[0]?.value).toEqual({
       ...original,
-      network: { version: 2, inbound: 'deny', hostLoopback: 'deny', deny: [], ...original.network },
+      network: { version: 2, ...original.network },
       path: { workspace: 'readwrite', external: 'readonly' },
     })
   })
@@ -295,7 +298,7 @@ describe('filesystem permission editor persistence', () => {
         path: 'permission',
         value: {
           path: { rules },
-          network: { version: 2, default: 'deny', inbound: 'deny', hostLoopback: 'deny', allow: [], deny: [] },
+          network: { version: 2, default: 'deny' },
           approval_model: approvalModel,
         },
         dry_run: false,

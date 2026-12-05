@@ -126,9 +126,8 @@ pub fn parse_plugin_impl_config(attr: proc_macro2::TokenStream) -> Result<Plugin
                                 "declare `mcp_exposure = ...` once",
                             ));
                         }
-                        mcp_exposure = Some(
-                            crate::plugin_tool_config::parse_mcp_exposure(&value.value)?,
-                        );
+                        mcp_exposure =
+                            Some(crate::plugin_tool_config::parse_mcp_exposure(&value.value)?);
                     }
                     other => {
                         return Err(syn::Error::new_spanned(

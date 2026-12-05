@@ -74,25 +74,6 @@ struct AttentionState {
 }
 
 impl AttentionState {
-    fn migrate_pending(&mut self) {
-        self.recent.retain(|notification| {
-            let event = attention(notification);
-            if event.kind.is_request()
-                && !event.resolved
-                && let Some(session) = notification
-                    .session_id
-                    .and_then(|id| SessionId::try_from(id).ok())
-            {
-                self.pending
-                    .entry(session)
-                    .or_default()
-                    .insert(event.id.clone(), notification.clone());
-                return false;
-            }
-            true
-        });
-    }
-
     fn seed_new_host(&mut self) {
         let now = now_ms();
         for notification in self
@@ -202,11 +183,10 @@ struct SessionChanges {
 
 impl Observer {
     async fn load(source: NotificationSource, host: Arc<dyn HostClient>) -> Result<Self> {
-        let mut state: AttentionState = match source.state.get_payload(STATE_KEY).await? {
+        let state: AttentionState = match source.state.get_payload(STATE_KEY).await? {
             Some(payload) => serde_json::from_str(&payload)?,
             None => AttentionState::default(),
         };
-        state.migrate_pending();
         Ok(Self {
             source,
             state,

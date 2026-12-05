@@ -215,8 +215,11 @@ impl McpServerBackend for ServerMcpBackend {
                     .collect::<std::collections::BTreeMap<_, _>>()
             })
             .unwrap_or_default();
-        let catalog =
-            OperatorToolResource::stateless_mcp_catalog_with_overrides(tools, plugins, &plugin_overrides);
+        let catalog = OperatorToolResource::stateless_mcp_catalog_with_overrides(
+            tools,
+            plugins,
+            &plugin_overrides,
+        );
         let request = match dispatch_tool_api(&catalog, params)? {
             ToolApiAction::Respond(response) => {
                 return Ok(agena_mcp_server::text_result(response.output_text));

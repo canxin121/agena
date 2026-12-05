@@ -410,14 +410,13 @@ pub(in crate::session) struct ProjectedTool {
 
 pub(in crate::session) fn model_invocation(
     result: &Value,
-    call: &ToolStart,
+    _call: &ToolStart,
 ) -> Result<Option<ToolInvocation>> {
-    Ok(result
+    result
         .get("invocation")
         .map(ToolInvocation::deserialize)
         .transpose()
-        .map_err(|error| invalid(format!("invalid execution invocation: {error}")))?
-        .or_else(|| legacy_invocation(call)))
+        .map_err(|error| invalid(format!("invalid execution invocation: {error}")))
 }
 
 pub(in crate::session) fn shell_result(result: &Value, call: &ToolStart) -> bool {
@@ -775,30 +774,6 @@ pub(in crate::session) fn protocol_source<'a>(
         .iter()
         .copied()
         .find(|head| head.kind == ContentKind::Text && content.is_none_or(|id| head.id == id))
-}
-
-fn legacy_invocation(call: &ToolStart) -> Option<ToolInvocation> {
-    let function = agena_domain::ToolApiFunction::from_function_name(&call.name);
-    let arguments = agena_domain::StructuredObject::try_from(call.input.clone()).ok()?;
-    match function {
-        Some(agena_domain::ToolApiFunction::Call) => {
-            let call = agena_domain::ToolApiCall {
-                function: agena_domain::ToolApiFunction::Call,
-                arguments,
-            };
-            match agena_tool_api::ToolApiCatalog::default()
-                .dispatch(&call)
-                .ok()?
-            {
-                agena_tool_api::ToolApiAction::Execute(request) => {
-                    Some(ToolInvocation::new(request.tool, request.input))
-                }
-                _ => None,
-            }
-        }
-        None => Some(ToolInvocation::new(call.name.clone(), arguments)),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

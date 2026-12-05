@@ -181,7 +181,14 @@ describe('global permissions edit values and restore defaults', () => {
     expect(panel.dirty.value).toBe(false)
     await panel.save()
     expect(writes).toHaveLength(0)
-    panel.networkJson.value = '{}'
+    panel.networkJson.value = JSON.stringify({
+      version: 2,
+      default: 'deny',
+      inbound: 'deny',
+      hostLoopback: 'deny',
+      allow: [],
+      deny: [],
+    })
     await panel.save()
     expect(writes.at(-1)?.value).toEqual({
       network: { version: 2, default: 'deny', inbound: 'deny', hostLoopback: 'deny', allow: [], deny: [] },

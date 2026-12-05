@@ -5,7 +5,6 @@ import { buildSettingsSubpages, SETTINGS_DEFAULT_SUBPAGE } from '../src/componen
 import { buildSettingsScopes } from '../src/components/settings/settingsScopeCatalog'
 import { resolveSettingsSubpage } from '../src/components/settings/workbench/settingsSectionNavigation'
 import {
-  legacyPermissionAccessScope,
   permissionAccessHash,
   permissionSectionFromHash,
 } from '../src/components/settings/permissions/permissionNavigation'
@@ -35,10 +34,6 @@ describe('current plugin settings route contract', () => {
 
 test('sandbox and saved approval links resolve inside unified access with editable scopes first', () => {
   const pages = buildSettingsSubpages('permissions')
-  expect(legacyPermissionAccessScope('sandbox', undefined)).toBe('global')
-  expect(legacyPermissionAccessScope('safeguards', undefined)).toBe('global')
-  expect(legacyPermissionAccessScope('sandbox', 'workspace')).toBeUndefined()
-  expect(legacyPermissionAccessScope('overview', 'global')).toBe('effective')
   expect(permissionAccessHash('sandbox')).toBe('#permission-sandbox')
   expect(permissionAccessHash('safeguards')).toBe('#permission-sandbox')
   expect(permissionAccessHash('saved-rules')).toBe('#permission-saved-rules')
@@ -57,7 +52,7 @@ test('access is the default editor and permission sections resolve with editable
   const ids = pages.map((page) => page.id)
   expect(ids).toEqual(['access', 'profiles', 'assignments'])
   expect(SETTINGS_DEFAULT_SUBPAGE.permissions).toBe('access')
-  for (const view of ['filesystem', 'network', 'tools', 'plugins', 'sandbox', 'saved-rules', 'overview']) {
+  for (const view of ['filesystem', 'network', 'tools', 'plugins', 'sandbox', 'saved-rules']) {
     expect(resolveSettingsSubpage(view, '', pages, 'access')).toBe('access')
     expect(resolveSettingsSubpage('', view, pages, 'access')).toBe('access')
     expect(buildSettingsScopes('permissions', view).map((scope) => scope.id)).toEqual([
@@ -66,7 +61,7 @@ test('access is the default editor and permission sections resolve with editable
       'session',
       'effective',
     ])
-    expect(permissionSectionFromHash(permissionAccessHash(view))).toBe(view === 'overview' ? undefined : view)
+    expect(permissionSectionFromHash(permissionAccessHash(view))).toBe(view)
   }
   expect(permissionAccessHash('plugins')).toBe('#permission-plugins')
   expect(permissionSectionFromHash('#permission-plugins')).toBe('plugins')

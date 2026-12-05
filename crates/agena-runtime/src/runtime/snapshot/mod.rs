@@ -46,52 +46,8 @@ type SnapshotState = agena_runtime::RuntimeSnapshotState<Arc<ResolvedConfig>, Ru
 fn resolve_bundled_plugins(
     configured: agena_plugin_host::PluginsConfig,
 ) -> Result<agena_plugin_host::PluginsConfig, AppError> {
-    const RETIRED_MONITOR: &str = "agena.monitor";
-    let mut bundled = agena_bundled_plugins::plugins::sources::bundled_plugin_entries();
-    // Older profiles may patch, disable, or remove the former bundled default.
-    if configured
-        .profiles
-        .values()
-        .any(|profile| profile.plugins.contains_key(RETIRED_MONITOR))
-    {
-        bundled.insert(
-            RETIRED_MONITOR.to_owned(),
-            agena_plugin_host::ConfiguredPlugin::static_default(),
-        );
-    }
-    let mut plugins = agena_runtime::merge_bundled_plugin_config(configured, bundled)
-        .map_err(AppError::Config)?;
-    plugins.list.retain(|id, plugin| {
-        id != RETIRED_MONITOR
-            || !matches!(plugin.package, agena_plugin_host::PluginPackage::Static {})
-    });
-    // Resolve the former interactive-only setting before validating the two manifests.
-    let legacy_capture_console = plugins
-        .list
-        .get_mut(agena_bundled_plugins::tool::web_plugin_id())
-        .filter(|web| matches!(web.package, agena_plugin_host::PluginPackage::Static {}))
-        .and_then(|web| web.settings.get_mut("browser"))
-        .and_then(serde_json::Value::as_object_mut)
-        .and_then(|rendering| {
-            rendering.remove("interaction_backend");
-            rendering.remove("capture_console_text")
-        });
-    if let Some(capture_console) = legacy_capture_console
-        && let Some(browser) = plugins
-            .list
-            .get_mut(agena_bundled_plugins::tool::browser_plugin_id())
-        && matches!(browser.package, agena_plugin_host::PluginPackage::Static {})
-    {
-        if browser.settings.is_null() {
-            browser.settings = serde_json::json!({});
-        }
-        if let Some(settings) = browser.settings.as_object_mut() {
-            settings
-                .entry("capture_console_text")
-                .or_insert(capture_console);
-        }
-    }
-    Ok(plugins)
+    let bundled = agena_bundled_plugins::plugins::sources::bundled_plugin_entries();
+    agena_runtime::merge_bundled_plugin_config(configured, bundled).map_err(AppError::Config)
 }
 
 fn use_instance_chrome_settings(project: &mut ResolvedConfig, instance: &ResolvedConfig) {
@@ -1092,57 +1048,6 @@ impl fmt::Debug for RuntimeSnapshot {
 mod global_plugin_tests {
     use super::*;
     use agena_plugin_host::sdk::host_api::HostClient;
-
-    #[test]
-    fn legacy_monitor_profiles_resolve_without_loading_the_retired_plugin() {
-        let configured = serde_json::from_value(serde_json::json!({
-            "active_profiles": ["legacy-monitor"],
-            "profiles": {
-                "legacy-monitor": {
-                    "plugins": {"agena.monitor": {"action": "patch", "enabled": true}}
-                }
-            }
-        }))
-        .unwrap();
-
-        let plugins = resolve_bundled_plugins(configured).unwrap();
-        assert!(!plugins.list.contains_key("agena.monitor"));
-        assert!(plugins.list.contains_key("agena.shell"));
-    }
-
-    #[test]
-    fn legacy_browser_profile_keeps_supported_settings() {
-        let configured = serde_json::from_value(serde_json::json!({
-            "active_profiles": ["legacy-browser"],
-            "profiles": {
-                "legacy-browser": {
-                    "plugins": {
-                        "agena.web": {
-                            "action": "patch",
-                            "settings_patch": {
-                                "browser": {
-                                    "interaction_backend": "playwright",
-                                    "enabled": true,
-                                    "capture_console_text": true
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }))
-        .unwrap();
-
-        let plugins = resolve_bundled_plugins(configured).unwrap();
-        assert_eq!(
-            plugins.list["agena.web"].settings,
-            serde_json::json!({"browser": {"enabled": true}}),
-        );
-        assert_eq!(
-            plugins.list["agena.browser"].settings,
-            serde_json::json!({"capture_console_text": true}),
-        );
-    }
 
     #[tokio::test]
     async fn global_and_project_plugin_hosts_and_mcp_config_are_isolated() {

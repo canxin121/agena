@@ -1,27 +1,9 @@
 [
   {
-    "name": "empty object is offline",
-    "selective": false,
-    "network": {},
-    "checks": [
-      {
-        "ip": "192.0.2.10",
-        "protocol": "tcp",
-        "port": 443,
-        "allowed": false
-      },
-      {
-        "ip": "2001:db8::10",
-        "protocol": "udp",
-        "port": 53,
-        "allowed": false
-      }
-    ]
-  },
-  {
     "name": "explicit offline defaults",
     "selective": false,
     "network": {
+      "version": 2,
       "default": "deny",
       "allow": [],
       "deny": [],
@@ -41,7 +23,12 @@
     "name": "unrestricted outbound retains host loopback denial",
     "selective": false,
     "network": {
-      "default": "allow"
+      "version": 2,
+      "default": "allow",
+      "allow": [],
+      "deny": [],
+      "inbound": "deny",
+      "hostLoopback": "deny"
     },
     "checks": [
       {
@@ -68,14 +55,20 @@
     "name": "one TCP HTTPS destination",
     "selective": true,
     "network": {
+      "version": 2,
       "default": "deny",
       "allow": [
         {
           "to": "192.0.2.10",
           "protocol": "tcp",
-          "ports": [443]
+          "ports": [
+            443
+          ]
         }
-      ]
+      ],
+      "deny": [],
+      "inbound": "deny",
+      "hostLoopback": "deny"
     },
     "checks": [
       {
@@ -102,13 +95,20 @@
     "name": "UDP DNS destination",
     "selective": true,
     "network": {
+      "version": 2,
+      "default": "deny",
       "allow": [
         {
           "to": "192.0.2.53",
           "protocol": "udp",
-          "ports": [53]
+          "ports": [
+            53
+          ]
         }
-      ]
+      ],
+      "deny": [],
+      "inbound": "deny",
+      "hostLoopback": "deny"
     },
     "checks": [
       {
@@ -129,6 +129,8 @@
     "name": "ICMP for IPv4 and IPv6 subnets",
     "selective": true,
     "network": {
+      "version": 2,
+      "default": "deny",
       "allow": [
         {
           "to": "192.0.2.0/24",
@@ -138,7 +140,10 @@
           "to": "2001:db8::/32",
           "protocol": "icmp"
         }
-      ]
+      ],
+      "deny": [],
+      "inbound": "deny",
+      "hostLoopback": "deny"
     },
     "checks": [
       {
@@ -165,14 +170,24 @@
     "name": "IPv4 CIDR exclusion and UDP port range",
     "selective": true,
     "network": {
+      "version": 2,
+      "default": "deny",
       "allow": [
         {
           "to": "10.20.0.0/16",
-          "except": ["10.20.10.0/24"],
+          "except": [
+            "10.20.10.0/24"
+          ],
           "protocol": "udp",
-          "ports": [53, "8000-8099"]
+          "ports": [
+            53,
+            "8000-8099"
+          ]
         }
-      ]
+      ],
+      "deny": [],
+      "inbound": "deny",
+      "hostLoopback": "deny"
     },
     "checks": [
       {
@@ -205,14 +220,24 @@
     "name": "IPv6 CIDR exclusion and TCP port range",
     "selective": true,
     "network": {
+      "version": 2,
+      "default": "deny",
       "allow": [
         {
           "to": "2001:db8::/32",
-          "except": ["2001:db8:ffff::/48"],
+          "except": [
+            "2001:db8:ffff::/48"
+          ],
           "protocol": "tcp",
-          "ports": [443, "8443-8445"]
+          "ports": [
+            443,
+            "8443-8445"
+          ]
         }
-      ]
+      ],
+      "deny": [],
+      "inbound": "deny",
+      "hostLoopback": "deny"
     },
     "checks": [
       {
@@ -239,13 +264,22 @@
     "name": "any protocol port selectors cover TCP and UDP in both IP families",
     "selective": true,
     "network": {
+      "version": 2,
+      "default": "deny",
       "allow": [
         {
           "to": "*",
           "protocol": "any",
-          "ports": [1, 443, "65534-65535"]
+          "ports": [
+            1,
+            443,
+            "65534-65535"
+          ]
         }
-      ]
+      ],
+      "deny": [],
+      "inbound": "deny",
+      "hostLoopback": "deny"
     },
     "checks": [
       {
@@ -278,19 +312,27 @@
     "name": "deny overrides an allow and except reopens only that deny subtree",
     "selective": true,
     "network": {
+      "version": 2,
+      "default": "deny",
       "allow": [
         {
           "to": "10.0.0.0/8",
           "protocol": "tcp",
-          "ports": [443]
+          "ports": [
+            443
+          ]
         }
       ],
       "deny": [
         {
           "to": "10.20.0.0/16",
-          "except": ["10.20.1.0/24"]
+          "except": [
+            "10.20.1.0/24"
+          ]
         }
-      ]
+      ],
+      "inbound": "deny",
+      "hostLoopback": "deny"
     },
     "checks": [
       {
@@ -323,7 +365,9 @@
     "name": "default allow with specific destination and service denies",
     "selective": true,
     "network": {
+      "version": 2,
       "default": "allow",
+      "allow": [],
       "deny": [
         {
           "to": "169.254.169.254"
@@ -331,9 +375,14 @@
         {
           "to": "*",
           "protocol": "tcp",
-          "ports": [25, 465]
+          "ports": [
+            25,
+            465
+          ]
         }
-      ]
+      ],
+      "inbound": "deny",
+      "hostLoopback": "deny"
     },
     "checks": [
       {
@@ -366,13 +415,20 @@
     "name": "IPv4 mapped IPv6 literal retains its effective IPv4 identity",
     "selective": true,
     "network": {
+      "version": 2,
+      "default": "deny",
       "allow": [
         {
           "to": "::ffff:192.0.2.10",
           "protocol": "tcp",
-          "ports": [443]
+          "ports": [
+            443
+          ]
         }
-      ]
+      ],
+      "deny": [],
+      "inbound": "deny",
+      "hostLoopback": "deny"
     },
     "checks": [
       {
@@ -399,14 +455,20 @@
     "name": "default allow ignores redundant narrow grants",
     "selective": false,
     "network": {
+      "version": 2,
       "default": "allow",
       "allow": [
         {
           "to": "192.0.2.0/24",
           "protocol": "tcp",
-          "ports": [443]
+          "ports": [
+            443
+          ]
         }
-      ]
+      ],
+      "deny": [],
+      "inbound": "deny",
+      "hostLoopback": "deny"
     },
     "checks": [
       {
@@ -433,14 +495,20 @@
     "name": "default deny without grants ignores redundant denies",
     "selective": false,
     "network": {
+      "version": 2,
       "default": "deny",
+      "allow": [],
       "deny": [
         {
           "to": "192.0.2.0/24",
           "protocol": "udp",
-          "ports": [53]
+          "ports": [
+            53
+          ]
         }
-      ]
+      ],
+      "inbound": "deny",
+      "hostLoopback": "deny"
     },
     "checks": [
       {
@@ -467,12 +535,16 @@
     "name": "unconditional wildcard grant lowers to outbound allow",
     "selective": false,
     "network": {
+      "version": 2,
       "default": "deny",
       "allow": [
         {
           "to": "*"
         }
-      ]
+      ],
+      "deny": [],
+      "inbound": "deny",
+      "hostLoopback": "deny"
     },
     "checks": [
       {
@@ -499,18 +571,23 @@
     "name": "unconditional wildcard deny overrides allow default and grants",
     "selective": false,
     "network": {
+      "version": 2,
       "default": "allow",
       "allow": [
         {
           "to": "192.0.2.10",
-          "ports": [443]
+          "ports": [
+            443
+          ]
         }
       ],
       "deny": [
         {
           "to": "*"
         }
-      ]
+      ],
+      "inbound": "deny",
+      "hostLoopback": "deny"
     },
     "checks": [
       {
@@ -537,6 +614,8 @@
     "name": "unconditional deny wins when both lists grant every endpoint",
     "selective": false,
     "network": {
+      "version": 2,
+      "default": "deny",
       "allow": [
         {
           "to": "*"
@@ -546,7 +625,9 @@
         {
           "to": "*"
         }
-      ]
+      ],
+      "inbound": "deny",
+      "hostLoopback": "deny"
     },
     "checks": [
       {
@@ -567,6 +648,8 @@
     "name": "wildcard grant retains concrete deny and its exclusions",
     "selective": true,
     "network": {
+      "version": 2,
+      "default": "deny",
       "allow": [
         {
           "to": "*"
@@ -575,11 +658,17 @@
       "deny": [
         {
           "to": "192.0.2.0/24",
-          "except": ["192.0.2.64/26"],
+          "except": [
+            "192.0.2.64/26"
+          ],
           "protocol": "tcp",
-          "ports": [443]
+          "ports": [
+            443
+          ]
         }
-      ]
+      ],
+      "inbound": "deny",
+      "hostLoopback": "deny"
     },
     "checks": [
       {

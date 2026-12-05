@@ -58,7 +58,7 @@ describe('shared native network examples in the Web editor', () => {
     }
   })
 
-  test('legacy JSON replaces all five fields and resetting them restores the parent policy', async () => {
+  test('explicit v2 JSON replaces all five fields and resetting them restores the parent policy', async () => {
     const parent = { network: { default: 'allow' as const, deny: [{ to: '192.0.2.99' }] } }
     const { panel, requests } = await createPermissionEditor({}, parent, {
       section: 'network',
@@ -66,7 +66,14 @@ describe('shared native network examples in the Web editor', () => {
       useRuntimeTransport: true,
     })
     for (const field of ['default', 'inbound', 'hostLoopback', 'allow', 'deny']) panel.setNetworkSource(field, 'local')
-    const replacement = { default: 'deny', allow: [{ to: '192.0.2.99', protocol: 'tcp', ports: [443] }] }
+    const replacement = {
+      version: 2,
+      default: 'deny',
+      inbound: 'deny',
+      hostLoopback: 'deny',
+      allow: [{ to: '192.0.2.99', protocol: 'tcp', ports: [443] }],
+      deny: [],
+    }
     panel.networkJson.value = JSON.stringify(replacement)
     await panel.save()
     const canonical = parseNetworkPermissionConfig(replacement)

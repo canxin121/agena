@@ -159,7 +159,6 @@ mod tests {
             defaults: json!({"sandbox":true,"resource_guard":true}),
             global_resolved: JsonValue::Null,
             workspace_resolved: JsonValue::Null,
-            global_inherited: JsonValue::Null,
             workspace_inherited: json!({
                 "sandbox": global.get("sandbox").and_then(JsonValue::as_bool).unwrap_or(true),
                 "resource_guard": global.get("resource_guard").and_then(JsonValue::as_bool).unwrap_or(true),

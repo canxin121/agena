@@ -855,10 +855,8 @@ impl McpServerState {
                     .get(&plugin_id)
                     .copied()
                     .unwrap_or(counts.default_enabled);
-                let (display_name, summary) = plugin_meta
-                    .get(&plugin_id)
-                    .cloned()
-                    .unwrap_or((None, None));
+                let (display_name, summary) =
+                    plugin_meta.get(&plugin_id).cloned().unwrap_or((None, None));
                 McpServerPluginControl {
                     plugin_id,
                     display_name,

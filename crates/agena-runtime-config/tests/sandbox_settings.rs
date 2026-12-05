@@ -77,31 +77,6 @@ fn sandbox_booleans_round_trip_and_false_overrides_the_parent() {
 }
 
 #[test]
-fn legacy_sandbox_layers_without_enabled_preserve_inheritance() {
-    for value in [
-        Value::Null,
-        json!({}),
-        json!({"resource_checks":false}),
-        json!({"command_hints":false}),
-        json!({"resource_checks":true,"command_hints":false}),
-    ] {
-        let overlay = raw(json!({"sandbox":value}));
-        assert!(overlay.sandbox.is_none());
-        assert!(
-            serde_json::to_value(&overlay)
-                .unwrap()
-                .get("sandbox")
-                .is_none()
-        );
-        for inherited in [false, true] {
-            let mut parent = raw(json!({"sandbox":inherited}));
-            parent.merge_project_from_with_keys(overlay.clone(), Default::default());
-            assert_eq!(parent.resolve().unwrap().sandbox, inherited);
-        }
-    }
-}
-
-#[test]
 fn sandbox_and_resource_guard_inherit_independently_and_false_is_an_override() {
     let mut global = raw(json!({"sandbox":false, "resource_guard":false}));
     global.merge_project_from_with_keys(raw(json!({"sandbox":true})), Default::default());

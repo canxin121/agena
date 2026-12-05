@@ -175,7 +175,7 @@ test('built-in prompt overlays honor disabled fragments, order changes and expli
   expect(merged.main!.prompts!.inline!.map((fragment) => fragment.body)).toEqual(['Custom', 'New two'])
   expect(merged.main!.permission).toEqual({
     path: { workspace: 'readonly', rules: { '/old': 'deny', '/new': 'readonly' } },
-    network: { version: 2, default: 'allow', inbound: 'deny', hostLoopback: 'deny', allow: [], deny: [] },
+    network: { version: 2, default: 'allow' },
     tools: { names: { 'agena.shell.exec': 'ask' } },
   })
   const replaced = withBuiltinAgentProfiles(builtins, { main: { prompts: { mode: 'replace' } } })

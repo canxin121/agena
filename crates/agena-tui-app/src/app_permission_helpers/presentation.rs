@@ -376,12 +376,12 @@ mod tests {
         dialog.inherited_permission.merge_from(serde_json::from_value(json!({
             "path": {"rules": {"/tmp/inherited": "readonly", "/tmp/local": "readonly"}},
             "tools": {"default": "deny", "names": {"custom.inherited": "ask", "custom.local": "ask"},
-                "rules": {"agena.shell.exec": {"git status": "allow", "git push": "deny"}}}
+                "rules": {"shell.*": {"git status": "allow", "git push": "deny"}}}
         })).unwrap());
         dialog.permission = serde_json::from_value(json!({
             "path": {"workspace": "readonly", "rules": {"/tmp/local": "deny"}},
-            "network": {},
-            "tools": {"names": {"custom.local": "allow"}, "rules": {"agena.shell.exec": {"git log": "allow"}}}
+            "network": {"version": 2, "default": "deny", "inbound": "deny", "hostLoopback": "deny", "allow": [], "deny": []},
+            "tools": {"names": {"custom.local": "allow"}, "rules": {"shell.*": {"git log": "allow"}}}
         })).unwrap();
         let projection = PermissionStudioProjection::new(&dialog);
         let mut expected = canonical_permission(&dialog.inherited_permission);
@@ -526,11 +526,14 @@ mod tests {
     fn permission_inherited_pattern_edit_copies_the_whole_group() {
         let i18n = I18n::english();
         let mut dialog = dialog();
-        dialog.inherited_permission.merge_from(serde_json::from_value(json!({
-            "tools": {"rules": {"agena.shell.exec": {"git status": "allow", "git push": "deny"}}}
-        })).unwrap());
+        dialog.inherited_permission.merge_from(
+            serde_json::from_value(json!({
+                "tools": {"rules": {"shell.*": {"git status": "allow", "git push": "deny"}}}
+            }))
+            .unwrap(),
+        );
         dialog.permission = serde_json::from_value(json!({
-            "path": {"external": "readonly"}, "network": {}, "tools": {"names": {"custom.tool": "ask"}}
+            "path": {"external": "readonly"}, "network": {"version": 2, "default": "deny"}, "tools": {"names": {"custom.tool": "ask"}}
         })).unwrap();
         dialog.permission.approval_model =
             Some(agena_domain::ApprovalModelSelection::from_model_ref(
@@ -571,7 +574,7 @@ mod tests {
         let tools = dialog.permission.tools.get_or_insert_with(Default::default);
         tools.names.insert("shell.exec".into(), PermissionMode::Ask);
         tools.rules.insert(
-            "shell.exec".into(),
+            "shell.*".into(),
             ToolPermissionRules::Ordered(indexmap::IndexMap::from([(
                 "git status".into(),
                 PermissionMode::Deny,
@@ -593,7 +596,6 @@ mod tests {
         let mut edited = permission_studio_mode_edit_config(&dialog, &target, false);
         crate::apply_permission_studio_mode_input(&i18n, &mut edited, &target, "allow").unwrap();
         let tools = edited.tools.unwrap();
-        assert!(!tools.rules.contains_key("shell.exec"));
         assert!(!tools.names.contains_key("shell.exec"));
         assert_eq!(tools.names["agena.shell.exec"], PermissionMode::Ask);
         let ToolPermissionRules::Ordered(entries) = &tools.rules["shell.*"] else {

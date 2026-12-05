@@ -3,11 +3,13 @@ use serde_json::{Value, json};
 
 // Grouped native fixtures exercise the authority-intersection algorithm.
 fn policy(egress: Value) -> NetworkPermissionConfig {
-    let config: NetworkPermissionConfig = NetworkPermissionConfig::from_legacy_value(json!({
-        "egress": egress,
-        "ingress": {"default": "deny", "hostLoopback": "deny"}
-    }))
-    .unwrap();
+    let config = NetworkPermissionConfig {
+        egress: Some(serde_json::from_value(egress).unwrap()),
+        ingress: Some(agena_domain::NetworkIngressConfig {
+            default: Some(NetworkAction::Deny),
+            host_loopback: Some(NetworkAction::Deny),
+        }),
+    };
     config.validate().unwrap();
     config
 }
@@ -166,9 +168,13 @@ fn full_native_request_includes_ingress_and_host_loopback_capabilities() {
         ("allow", "allow", true),
         ("deny", "allow", false),
     ] {
-        let config: NetworkPermissionConfig = NetworkPermissionConfig::from_legacy_value(json!({
-            "egress": {"default": "deny", "allow": [], "deny": []},
-            "ingress": {"default": inbound, "hostLoopback": host_loopback}
+        let config: NetworkPermissionConfig = serde_json::from_value(json!({
+            "version": 2,
+            "default": "deny",
+            "allow": [],
+            "deny": [],
+            "inbound": inbound,
+            "hostLoopback": host_loopback
         }))
         .unwrap();
         assert!(matches!(
@@ -203,9 +209,11 @@ fn full_native_request_includes_ingress_and_host_loopback_capabilities() {
 
 #[test]
 fn full_native_request_preserves_ingress_authority_ceilings() {
-    let inbound: NetworkPermissionConfig = NetworkPermissionConfig::from_legacy_value(json!({
-        "egress": {"default": "deny"},
-        "ingress": {"default": "allow", "hostLoopback": "allow"}
+    let inbound: NetworkPermissionConfig = serde_json::from_value(json!({
+        "version": 2,
+        "default": "deny",
+        "inbound": "allow",
+        "hostLoopback": "allow"
     }))
     .unwrap();
     let any = "*".parse().unwrap();
@@ -220,9 +228,11 @@ fn full_native_request_preserves_ingress_authority_ceilings() {
         ));
         combined.validate_for_platform("linux").unwrap();
     }
-    let ingress_only: NetworkPermissionConfig = NetworkPermissionConfig::from_legacy_value(json!({
-        "egress": {"default": "deny"},
-        "ingress": {"default": "allow", "hostLoopback": "deny"}
+    let ingress_only: NetworkPermissionConfig = serde_json::from_value(json!({
+        "version": 2,
+        "default": "deny",
+        "inbound": "allow",
+        "hostLoopback": "deny"
     }))
     .unwrap();
     let combined = intersect_policies(&[inbound, ingress_only]).unwrap();
@@ -609,14 +619,18 @@ fn any_with_ports_matches_tcp_and_udp_but_not_icmp() {
 
 #[test]
 fn intersected_ingress_actions_require_every_authority_to_allow() {
-    let left = NetworkPermissionConfig::from_legacy_value(json!({
-        "egress": {"default": "allow"},
-        "ingress": {"default": "allow", "hostLoopback": "allow"}
+    let left: NetworkPermissionConfig = serde_json::from_value(json!({
+        "version": 2,
+        "default": "allow",
+        "inbound": "allow",
+        "hostLoopback": "allow"
     }))
     .unwrap();
-    let right = NetworkPermissionConfig::from_legacy_value(json!({
-        "egress": {"default": "allow"},
-        "ingress": {"default": "deny", "hostLoopback": "allow"}
+    let right: NetworkPermissionConfig = serde_json::from_value(json!({
+        "version": 2,
+        "default": "allow",
+        "inbound": "deny",
+        "hostLoopback": "allow"
     }))
     .unwrap();
     let result = intersect_policies(&[left, right, NetworkPermissionConfig::allow_all()]).unwrap();

@@ -376,7 +376,10 @@ mod tests {
             json!({})
         );
         for mode in ["readonly", "deny"] {
-            for network in [json!({}), json!({"default":"deny"})] {
+            for network in [
+                serde_json::to_value(NetworkPermissionConfig::offline()).unwrap(),
+                json!({"default":"deny"}),
+            ] {
                 let overlay: PermissionConfig = serde_json::from_value(json!({
                     "path":{"workspace":mode},
                     "network":network

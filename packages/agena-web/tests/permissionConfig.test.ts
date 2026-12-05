@@ -14,7 +14,7 @@ describe('sandbox-compatible permission configuration', () => {
   test('renaming a command rule preserves later restrictions', () => {
     const commands: Record<string, PermissionMode> = { 'git *': 'allow', 'git push *': 'deny' }
     const config = parsePermissionConfig({
-      tools: { rules: { 'agena.shell.exec': renamePermissionRule(commands, 'git *', 'git p*') } },
+      tools: { rules: { 'shell.*': renamePermissionRule(commands, 'git *', 'git p*') } },
     })
     expect(Object.entries(config.tools!.rules!['shell.*']!)).toEqual([
       ['git p*', 'allow'],
@@ -39,47 +39,6 @@ describe('sandbox-compatible permission configuration', () => {
     }
     expect(parsePermissionConfig(config)).toEqual(config)
   })
-
-  test('normalizes deterministic legacy defaults and matched root/subtree pairs', () => {
-    expect(
-      parsePermissionConfig({
-        path: {
-          workspace: { read: 'allow', write: 'deny' },
-          external: { read: 'deny', write: 'deny' },
-          rules: {
-            '<workspace>/input': { read: 'allow', write: 'deny' },
-            '<workspace>/input/**': { read: 'allow', write: 'deny' },
-          },
-        },
-      }),
-    ).toEqual({
-      path: {
-        workspace: 'readonly',
-        external: 'deny',
-        rules: { '<workspace>/input': 'readonly' },
-      },
-    })
-  })
-
-  test.each([
-    { read: 'allow', write: 'ask' },
-    { read: 'auto', write: 'auto' },
-    { read: 'deny', write: 'allow' },
-    { read: 'allow' },
-    { write: 'deny' },
-  ])('does not silently broaden legacy approval or incomplete modes %p', (mode) => {
-    expect(() => parsePermissionConfig({ path: { workspace: mode } })).toThrow('explicit choice')
-  })
-
-  test.each(['<workspace>/folder', '<workspace>/folder/**', '<workspace>/file.txt'])(
-    'requires explicit confirmation for an unpaired legacy rule %s',
-    (path) => {
-      const config = { path: { rules: { [path]: { read: 'allow', write: 'deny' } } } }
-      const original = JSON.stringify(config)
-      expect(() => parsePermissionConfig(config)).toThrow('explicit mode choice')
-      expect(JSON.stringify(config)).toBe(original)
-    },
-  )
 
   test('rejects legacy pair collisions instead of selecting an order', () => {
     expect(() =>
@@ -195,14 +154,6 @@ describe('sandbox-compatible permission configuration', () => {
     (path) => expect(() => canonicalPermissionPath(path)).toThrow(),
   )
 
-  test('allows legacy deny migration because it only tightens access', () => {
-    expect(
-      parsePermissionConfig({
-        path: { rules: { '<workspace>/secrets': { read: 'deny', write: 'deny' } } },
-      }).path?.rules,
-    ).toEqual({ '<workspace>/secrets': 'deny' })
-  })
-
   test('accepts nested readonly/readwrite grants independently of input order', () => {
     for (const [parent, child] of [
       ['readonly', 'readwrite'],
@@ -276,17 +227,6 @@ describe('flat MXC network configuration', () => {
     expect(parseNetworkPermissionConfig(network)).toEqual({ version: 2, ...network })
   })
 
-  test('legacy empty and partial objects retain their complete offline defaults', () => {
-    expect(parsePermissionConfig({ network: {} })).toEqual({ network: offline })
-    expect(parsePermissionConfig({})).toEqual({})
-    expect(parseNetworkPermissionConfig({ default: 'deny' })).toEqual(offline)
-    expect(parseNetworkPermissionConfig({ allow: [], deny: [] })).toEqual(offline)
-    expect(parseNetworkPermissionConfig({ allow: [{ to: '*', except: [] }] })).toEqual({
-      ...offline,
-      allow: [{ to: '*', except: [] }],
-    })
-  })
-
   test('version 2 retains omitted fields and explicit deny or empty list values', () => {
     expect(parseNetworkPermissionConfig({ version: 2 })).toEqual({ version: 2 })
     expect(parsePermissionConfig({ network: { version: 2, inbound: 'deny' } })).toEqual({
@@ -340,18 +280,6 @@ describe('flat MXC network configuration', () => {
     expect(merged?.allow).not.toBe(local.allow)
   })
 
-  test('merging legacy layers materializes their complete policy before applying sparse overrides', () => {
-    expect(mergeNetworkPermissionConfig({ default: 'allow', deny: [{ to: '192.0.2.1' }] }, {})).toEqual(offline)
-    expect(mergeNetworkPermissionConfig({}, { version: 2, default: 'allow' })).toEqual({
-      ...offline,
-      default: 'allow',
-    })
-    expect(mergeNetworkPermissionConfig({ version: 2, inbound: 'allow' }, { default: 'allow' })).toEqual({
-      ...offline,
-      default: 'allow',
-    })
-  })
-
   test('missing layers remain unknown while a sparse known layer stays sparse', () => {
     expect(mergeNetworkPermissionConfig(null, undefined)).toBeNull()
     expect(mergeNetworkPermissionConfig(undefined, null)).toBeNull()
@@ -360,7 +288,7 @@ describe('flat MXC network configuration', () => {
       version: 2,
       inbound: 'deny',
     })
-    expect(mergeNetworkPermissionConfig(null, {})).toEqual(offline)
+    expect(mergeNetworkPermissionConfig(null, offline)).toEqual(offline)
   })
 
   test.each([

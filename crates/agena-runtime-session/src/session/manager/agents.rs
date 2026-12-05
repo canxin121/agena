@@ -1358,25 +1358,6 @@ fn agent_tool_names(name: &str) -> [String; 3] {
     ]
 }
 
-pub(super) fn delegation_capability_denials(
-    configuration: &SessionConfiguration,
-) -> std::collections::BTreeSet<String> {
-    let mut denials = configuration.capability_denied_tool_names.clone();
-    // Older sessions persisted this exact bundle as a blanket runtime rule.
-    // User policy and channel authority are applied as independent ceilings.
-    let legacy = ["spawn", "followup", "cancel"]
-        .into_iter()
-        .flat_map(agent_tool_names);
-    if configuration.relation_kind.is_subagent()
-        && legacy.clone().all(|name| denials.contains(&name))
-    {
-        for name in legacy {
-            denials.remove(&name);
-        }
-    }
-    denials
-}
-
 fn resolve_subagent_profile_name(
     config: &RuntimeSessionManagerConfig,
     requested: Option<&str>,

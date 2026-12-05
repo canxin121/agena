@@ -4,11 +4,11 @@ mod actions;
 mod contexts;
 mod observation;
 pub(super) use observation::default_return_snapshot;
+#[cfg(test)]
+mod e2e_tests;
 pub(super) mod handoff;
 mod popups;
 mod store;
-#[cfg(test)]
-mod e2e_tests;
 
 use super::*;
 use crate::driver::{
@@ -289,10 +289,10 @@ impl BrowserSessions {
                 ctx.root.close_browser().await;
                 ctx.root.disconnect();
             }
-            if let Err(error) = entry.chrome.shutdown().await {
-                if stopped.is_ok() {
-                    stopped = Err(error);
-                }
+            if let Err(error) = entry.chrome.shutdown().await
+                && stopped.is_ok()
+            {
+                stopped = Err(error);
             }
         }
         for page in pages.values() {
@@ -773,7 +773,8 @@ impl BrowserPlugin {
         };
         let _lease = browser_context.lease()?;
         let _context = browser_context.access()?;
-        let mut opening = OpeningTarget::create(&browser_context.root, browser_context.cdp_context_id()).await?;
+        let mut opening =
+            OpeningTarget::create(&browser_context.root, browser_context.cdp_context_id()).await?;
         let id = opening.target.clone().expect("newly opened target");
         let (events, event_rx) = mpsc::channel(512);
         let capture_console = self.config()?.capture_console_text;
@@ -868,9 +869,7 @@ impl BrowserPlugin {
                     .get(page_id)
                     .filter(|page| {
                         !page.driver.is_closed()
-                            && visible
-                                .iter()
-                                .any(|ctx| Arc::ptr_eq(ctx, &page.context))
+                            && visible.iter().any(|ctx| Arc::ptr_eq(ctx, &page.context))
                     })
                     .cloned()
                     .ok_or_else(|| {
@@ -893,13 +892,14 @@ impl BrowserPlugin {
             (None, Some(context_id)) => {
                 let visible = self.visible_contexts(&owner, None).await?;
                 let is_live_visible = visible.iter().any(|ctx| ctx.id == context_id);
-                let is_persisted_visible = self
-                    .browser_state
-                    .persisted_records()
-                    .into_iter()
-                    .any(|record| {
-                        record.id == context_id && record.owner.to_context_owner().visible(&owner, None)
-                    });
+                let is_persisted_visible =
+                    self.browser_state
+                        .persisted_records()
+                        .into_iter()
+                        .any(|record| {
+                            record.id == context_id
+                                && record.owner.to_context_owner().visible(&owner, None)
+                        });
                 if !is_live_visible && !is_persisted_visible {
                     return Err(PluginError::invalid_params(
                         "Browser context was not found. Use browser.contexts to inspect available contexts.",

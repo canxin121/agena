@@ -505,10 +505,6 @@ pub struct ConfigJsonSources {
     pub global_resolved: serde_json::Value,
     #[serde(default)]
     pub workspace_resolved: serde_json::Value,
-    /// Deprecated compatibility field. Global settings have no parent and this
-    /// is always null; use `defaults` for the built-in default reference.
-    #[serde(default)]
-    pub global_inherited: serde_json::Value,
     /// Actual parent of the workspace layer, excluding later overrides.
     /// Null if the global document cannot be resolved.
     #[serde(default)]

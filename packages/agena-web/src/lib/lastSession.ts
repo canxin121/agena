@@ -21,10 +21,6 @@ import { isAcpSessionId } from './acpSession'
 import { getLocalJson, setLocalJson } from './persist'
 import { localStorageKeys } from './persistence/storageKeys'
 
-// Pre-namespaced spelling written by earlier builds; read once so an existing
-// user keeps their conversation instead of starting over.
-const LEGACY_KEY = 'agena.chat.selected-session-id'
-
 function normalizeSessionId(value: unknown): string {
   const raw = Array.isArray(value) ? value.find((item) => typeof item === 'string') : value
   const id = String(raw ?? '').trim()
@@ -38,13 +34,7 @@ export function normalizeLastSessionId(value: unknown): string {
 }
 
 function readStored(): string {
-  const stored = normalizeSessionId(getLocalJson<unknown>(localStorageKeys.chat.lastSessionId, ''))
-  if (stored) return stored
-  const legacy = normalizeSessionId(getLocalJson<unknown>(LEGACY_KEY, ''))
-  if (!legacy) return ''
-  // Adopt the legacy value under the current key so the fallback is read once.
-  persist(legacy)
-  return legacy
+  return normalizeSessionId(getLocalJson<unknown>(localStorageKeys.chat.lastSessionId, ''))
 }
 
 function persist(id: string): void {

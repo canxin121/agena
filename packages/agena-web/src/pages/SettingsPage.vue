@@ -41,10 +41,6 @@ import {
   settingsQueryForDestination,
 } from '@/components/settings/settingsDestination'
 import { pluginTabForSettingsView } from '@/components/settings/pluginSettingsNavigation'
-import {
-  legacyPermissionAccessScope,
-  permissionAccessHash,
-} from '@/components/settings/permissions/permissionNavigation'
 import { settingsSessionId, useSettingsSessionTarget } from '@/components/settings/settingsSessionScope'
 import SettingsSectionWorkbench from '@/components/settings/workbench/SettingsSectionWorkbench.vue'
 import {
@@ -166,10 +162,6 @@ const scopeStorageKey = computed(() =>
   ),
 )
 const activeScope = computed(() => {
-  if (activeSection.value === 'permissions') {
-    const legacyScope = legacyPermissionAccessScope(requestedView.value, route.query.scope)
-    if (legacyScope) return legacyScope
-  }
   if (
     (activeView.value === 'session-behavior' && requestedView.value === 'compaction') ||
     (activeView.value === 'agent-profiles' && isAgentProfileDefaultsHash(route.hash))
@@ -202,36 +194,6 @@ watch(
   { flush: 'post' },
 )
 
-function legacyViewAnchor(): string {
-  if (activeSection.value === 'permissions') return permissionAccessHash(requestedView.value)
-  if (activeSection.value === 'models-providers' && activeView.value === 'default-models') {
-    if (requestedView.value === 'provider-studio') return '#settings-providers'
-    if (requestedView.value === 'approval-model' && activeScope.value !== 'session') return APPROVAL_MODEL_HASH
-  }
-  if (
-    activeSection.value === 'runtime-session' &&
-    activeView.value === 'session-behavior' &&
-    requestedView.value === 'compaction'
-  ) {
-    return '#settings-context-management'
-  }
-  if (activeSection.value === 'interface' && activeView.value === 'conversation') {
-    if (requestedView.value === 'notifications') return '#settings-notifications'
-    if (requestedView.value === 'shortcuts') return SHORTCUTS_SETTINGS_HASH
-  }
-  if (activeSection.value === 'interface' && activeView.value === 'web-appearance' && requestedView.value === 'tui') {
-    return '#settings-tui'
-  }
-  if (
-    activeSection.value === 'diagnostics' &&
-    activeView.value === 'memories' &&
-    requestedView.value === 'memory-settings'
-  ) {
-    return '#settings-memory-settings'
-  }
-  return ''
-}
-
 watch(
   () =>
     [
@@ -261,7 +223,7 @@ watch(
         ? ''
         : activeView.value === 'agent-profiles' && isAgentProfileDefaultsHash(route.hash)
           ? AGENT_PROFILE_DEFAULTS_HASH
-          : route.hash || legacyViewAnchor()
+          : route.hash
     if (
       requestedSection.value === activeSection.value &&
       query.view === activeView.value &&

@@ -1604,7 +1604,11 @@ async fn mcp_declarative_exposure_and_per_plugin_toggles() -> TestResult {
                     "{default_on} should expose tools by default"
                 );
             }
-            assert_eq!(by_id.len(), 8, "unexpected MCP-capable plugin list: {by_id:?}");
+            assert_eq!(
+                by_id.len(),
+                8,
+                "unexpected MCP-capable plugin list: {by_id:?}"
+            );
             for hidden_only in [
                 "agena.inline_ui",
                 "agena.agent",
@@ -1741,13 +1745,30 @@ async fn mcp_declarative_exposure_and_per_plugin_toggles() -> TestResult {
                 json!({"plugin": "agena.browser", "limit": 50}),
             )
             .await?;
-            ensure!(!toggled_plugins.contains("agena.memory"), "{toggled_plugins}");
-            ensure!(!toggled_plugins.contains("agena.browser"), "{toggled_plugins}");
-            ensure!(!disabled_memory_tools.contains("memory."), "{disabled_memory_tools}");
-            ensure!(!disabled_browser_tools.contains("browser.open"), "{disabled_browser_tools}");
+            ensure!(
+                !toggled_plugins.contains("agena.memory"),
+                "{toggled_plugins}"
+            );
+            ensure!(
+                !toggled_plugins.contains("agena.browser"),
+                "{toggled_plugins}"
+            );
+            ensure!(
+                !disabled_memory_tools.contains("memory."),
+                "{disabled_memory_tools}"
+            );
+            ensure!(
+                !disabled_browser_tools.contains("browser.open"),
+                "{disabled_browser_tools}"
+            );
 
             // 4. Hidden-only plugins cannot be force-enabled.
-            for forbidden in ["agena.inline_ui", "agena.session", "agena.settings", "agena.cron"] {
+            for forbidden in [
+                "agena.inline_ui",
+                "agena.session",
+                "agena.settings",
+                "agena.cron",
+            ] {
                 let rejected = http
                     .send_json(
                         Method::PUT,
@@ -1951,7 +1972,10 @@ async fn mcp_permissions_forbid_ask_enforce_deny_and_evaluate_auto() -> TestResu
                         .declares_function("approve_action")
                         .streaming(false),
                 )
-                .reply(Reply::block("mcp-test-block", "Classifier rejected MCP write."));
+                .reply(Reply::block(
+                    "mcp-test-block",
+                    "Classifier rejected MCP write.",
+                ));
 
             let auto_blocked_target = case.workspace().join("mcp-auto-blocked.txt");
             let blocked_reply = mcp_call_raw(

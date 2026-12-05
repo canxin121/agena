@@ -59,7 +59,6 @@ mod tests {
             defaults: inherited.clone(),
             global_resolved: JsonValue::Null,
             workspace_resolved: JsonValue::Null,
-            global_inherited: JsonValue::Null,
             workspace_inherited: inherited,
             effective: json!({"sandbox":true,"runtime":{"limit":99},"ui":{"tui":{"prompt":"later"}}}),
             applied_layers: vec![],

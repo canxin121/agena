@@ -140,17 +140,6 @@ function knownFields(value: Record<string, unknown>, keys: string[], field: stri
 
 function accessMode(value: unknown, field: string): PathPermissionMode {
   if (isPathPermissionMode(value)) return value
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const legacy = value as Record<string, unknown>
-    knownFields(legacy, ['read', 'write'], field)
-    if (legacy.read === 'allow' && legacy.write === 'deny') return 'readonly'
-    if (legacy.read === 'allow' && legacy.write === 'allow') return 'readwrite'
-    if (legacy.read === 'deny' && legacy.write === 'deny') return 'deny'
-    throw new PermissionConfigError(
-      'Legacy path permission at {field} needs an explicit choice of readonly, readwrite, or deny. Move ask/auto to tool approval.',
-      { field },
-    )
-  }
   throw new PermissionConfigError('Invalid permission value at {field}: expected {expected}.', {
     field,
     expected: 'readonly | readwrite | deny',
@@ -221,60 +210,6 @@ function modeMap(value: unknown, field: string): Record<string, PermissionMode> 
       permissionMode(mode, `${field}[${JSON.stringify(key)}]`),
     ]),
   )
-}
-
-const legacyCommandTools = new Set([
-  'agena.shell.exec',
-  'agena.shell.spawn',
-  'agena.shell.watch',
-  'agena.shell.open',
-  'agena.shell.write',
-])
-const commandRulePriority: Record<PermissionMode, number> = { allow: 0, auto: 1, ask: 2, deny: 3 }
-
-function commandClassKeyword(pattern: string): string | undefined {
-  const keyword = pattern.replace(/[A-Z]/g, (letter) => letter.toLowerCase()).replaceAll('_', '-')
-  if (keyword === 'noop') return 'no-op'
-  if (['no-op', 'routine', 'dangerous'].includes(keyword)) return keyword
-}
-
-function shareLegacyCommandRules(rules: NonNullable<NonNullable<PermissionConfig['tools']>['rules']>) {
-  const seen = new Map<string, PermissionMode | Record<string, PermissionMode>>()
-  const groups = new Map<string, Record<string, PermissionMode>>()
-  for (const name of Object.keys(rules).sort()) {
-    const tool = canonicalPermissionToolName(name)
-    const entries = rules[name]!
-    if (!legacyCommandTools.has(tool)) continue
-    const previous = seen.get(tool)
-    if (previous && JSON.stringify(previous) !== JSON.stringify(entries))
-      throw new PermissionConfigError('Conflicting command rules for {tool}.', { tool })
-    seen.set(tool, entries)
-    if (typeof entries === 'object') {
-      groups.set(tool, entries)
-      delete rules[name]
-    }
-  }
-  if (!groups.size || Object.hasOwn(rules, SHELL_COMMAND_RULE_GROUP)) return
-
-  const merged = new Map<string, PermissionMode>()
-  const patternLists = new Set<string>()
-  for (const tool of [...groups.keys()].sort()) {
-    const entries = Object.entries(groups.get(tool)!)
-    const patterns = entries.filter(([pattern]) => !commandClassKeyword(pattern))
-    if (patterns.length) patternLists.add(JSON.stringify(patterns))
-    const normalized = new Map(entries.map(([pattern, mode]) => [commandClassKeyword(pattern) || pattern, mode]))
-    for (const [pattern, mode] of normalized) {
-      const previous = merged.get(pattern)
-      if (!previous || commandRulePriority[previous] < commandRulePriority[mode]) merged.set(pattern, mode)
-    }
-  }
-  const entries = [...merged]
-  if (patternLists.size > 1) {
-    const priority = ([pattern, mode]: [string, PermissionMode]) =>
-      commandClassKeyword(pattern) ? 0 : 1 + commandRulePriority[mode]
-    entries.sort((left, right) => priority(left) - priority(right))
-  }
-  rules[SHELL_COMMAND_RULE_GROUP] = Object.fromEntries(entries)
 }
 
 function networkAction(value: unknown, field: string): NetworkAction {
@@ -416,13 +351,12 @@ function networkRules(value: unknown, field: string): NetworkRule[] {
   })
 }
 
-/** Legacy policies are complete; version 2 preserves omitted fields for per-field inheritance. */
+/** Version 2 preserves omitted fields for per-field inheritance. */
 export function parseNetworkPermissionConfig(value: unknown): NetworkPermissionConfig {
   const field = 'permission.network'
   const raw = objectAt(value, field)
   knownFields(raw, ['version', 'default', 'allow', 'deny', 'inbound', 'hostLoopback'], field)
-  const legacy = raw.version === undefined
-  if (!legacy && raw.version !== 2)
+  if (raw.version !== undefined && raw.version !== 2)
     throw new PermissionConfigError('Invalid permission value at {field}: expected {expected}.', {
       field: field + '.version',
       expected: '2',
@@ -430,11 +364,9 @@ export function parseNetworkPermissionConfig(value: unknown): NetworkPermissionC
   const result: NetworkPermissionConfig = { version: 2 }
   for (const action of ['default', 'inbound', 'hostLoopback'] as const) {
     if (raw[action] !== undefined) result[action] = networkAction(raw[action], field + '.' + action)
-    else if (legacy) result[action] = 'deny'
   }
   for (const action of ['allow', 'deny'] as const) {
     if (raw[action] !== undefined) result[action] = networkRules(raw[action], field + '.' + action)
-    else if (legacy) result[action] = []
   }
   return result
 }
@@ -452,7 +384,7 @@ export function mergeNetworkPermissionConfig(
   }
 }
 
-/** Normalize deterministic legacy values, then validate before replacing a draft or submitting it. */
+/** Validate and canonicalize permission config before replacing a draft or submitting it. */
 export function parsePermissionConfig(value: unknown): PermissionConfig {
   const raw = objectAt(value, 'permission')
   knownFields(raw, ['path', 'network', 'tools', 'plugins', 'approval_model'], 'permission')
@@ -469,22 +401,9 @@ export function parsePermissionConfig(value: unknown): PermissionConfig {
         original,
         key: canonicalPermissionPath(original),
         mode: accessMode(value, `permission.path.rules[${JSON.stringify(original)}]`),
-        legacy: !isPathPermissionMode(value),
-        subtree: original.trim().replace(/\\/g, '/').endsWith('/**'),
       }))
       const rules = new Map<string, PathPermissionMode>()
       for (const entry of entries) {
-        if (
-          entry.legacy &&
-          entry.mode !== 'deny' &&
-          !entries.some(
-            (other) => other.key === entry.key && other.mode === entry.mode && other.subtree !== entry.subtree,
-          )
-        )
-          throw new PermissionConfigError(
-            'Legacy path rule {path} needs an explicit mode choice because directory rules now include descendants.',
-            { path: entry.original },
-          )
         if (rules.has(entry.key) && rules.get(entry.key) !== entry.mode)
           throw new PermissionConfigError('Path rule {path} has conflicting modes after normalization.', {
             path: entry.key,
@@ -531,7 +450,6 @@ export function parsePermissionConfig(value: unknown): PermissionConfig {
             : modeMap(rules, `permission.tools.rules[${JSON.stringify(tool)}]`),
         ]),
       )
-      shareLegacyCommandRules(result.tools.rules)
     }
   }
   if (raw.approval_model != null) result.approval_model = raw.approval_model as JsonValue

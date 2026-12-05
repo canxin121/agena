@@ -40,7 +40,6 @@ import SettingsSourceControl from './SettingsSourceControl.vue'
 import { approvalModelSettingsDestination } from './settingsDestination'
 import {
   isPermissionAccessView,
-  legacyPermissionAccessScope,
   PERMISSION_ACCESS_VIEW,
   permissionAccessHash,
   permissionSectionFromHash,
@@ -2119,9 +2118,7 @@ useSettingsDraftGuard({
     return (
       to.params.section === 'permissions' &&
       isPermissionAccessView(to.query.view || PERMISSION_ACCESS_VIEW) &&
-      normalizePermissionSource(
-        legacyPermissionAccessScope(to.query.view, to.query.scope) || to.query.scope || source,
-      ) === source &&
+      normalizePermissionSource(to.query.scope || source) === source &&
       (source !== 'workspace' ||
         permissionWorkspaceTarget(to.query.targetWorkspaceId) ===
           permissionWorkspaceTarget(sourceRoute.query.targetWorkspaceId)) &&

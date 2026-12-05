@@ -321,9 +321,6 @@ pub struct ExternalAgentRewind {
 pub struct ExternalAgentState {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub antigravity_legacy_history: bool,
-    /// Legacy field accepted when decoding snapshots from the former ACP tool guard.
-    #[serde(skip_serializing)]
-    pub history_read_only: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor_tail: Option<ExternalAgentCursorEntity>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]

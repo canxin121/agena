@@ -191,7 +191,9 @@ impl PersistentContextStore {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let Some(owner) = records.get(id).map(|record| record.owner.clone()) else {
-            return Err(PluginError::invalid_params("Browser context was not found."));
+            return Err(PluginError::invalid_params(
+                "Browser context was not found.",
+            ));
         };
         if records
             .values()
@@ -201,9 +203,7 @@ impl PersistentContextStore {
                 "A browser context with that name already exists in this scope.",
             ));
         }
-        let record = records
-            .get_mut(id)
-            .expect("persisted record checked above");
+        let record = records.get_mut(id).expect("persisted record checked above");
         record.name = name;
         let updated = record.clone();
         self.save_locked(&records)?;
@@ -384,8 +384,10 @@ mod tests {
         assert!(removed.is_some());
         reloaded.delete_profile_dir(&record.id);
         assert!(!profile.exists());
-        assert!(PersistentContextStore::open(dir.path().to_path_buf())
-            .list()
-            .is_empty());
+        assert!(
+            PersistentContextStore::open(dir.path().to_path_buf())
+                .list()
+                .is_empty()
+        );
     }
 }

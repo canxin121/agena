@@ -574,14 +574,10 @@ mod intersecting_ceiling_tests {
     }
     #[test]
     fn later_workspace_allow_cannot_erase_parent_path_deny() {
-        let deny: PermissionConfig = serde_json::from_value(
-            serde_json::json!({"path":{"workspace":{"read":"allow","write":"deny"}}}),
-        )
-        .unwrap();
-        let allow: PermissionConfig = serde_json::from_value(
-            serde_json::json!({"path":{"workspace":{"read":"allow","write":"allow"}}}),
-        )
-        .unwrap();
+        let deny: PermissionConfig =
+            serde_json::from_value(serde_json::json!({"path":{"workspace":"readonly"}})).unwrap();
+        let allow: PermissionConfig =
+            serde_json::from_value(serde_json::json!({"path":{"workspace":"readwrite"}})).unwrap();
         let principal = ExecutionPrincipal::new(
             PermissionPolicy::allow_all(),
             ToolPermissionPolicy::allow_all(),

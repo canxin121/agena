@@ -7,8 +7,6 @@ use sha2::{Digest, Sha256};
 
 use crate::{ChannelGrant, ChannelIdentity, PermissionConfig};
 
-mod legacy;
-
 /// Reserved outside the existing user-defined ID grammar.
 pub const DEFAULT_PERMISSION_PROFILE_ID: &str = "@default";
 
@@ -21,7 +19,7 @@ static DEFAULT_PERMISSION_PROFILE: LazyLock<PermissionProfile> =
     });
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "legacy::StoredAccessControl")]
+#[serde(default, deny_unknown_fields)]
 pub struct AccessControlConfig {
     pub profiles: BTreeMap<String, PermissionProfile>,
     pub users: Vec<PermissionUserBinding>,
@@ -42,10 +40,37 @@ pub struct PermissionProfile {
     /// Optional replacement for the channel's resource scope.
     #[serde(
         skip_serializing_if = "Option::is_none",
-        serialize_with = "legacy::serialize_profile_grant",
-        deserialize_with = "legacy::deserialize_profile_grant"
+        serialize_with = "serialize_profile_grant",
+        deserialize_with = "deserialize_profile_grant"
     )]
     pub grant: Option<ChannelGrant>,
+}
+
+fn deserialize_profile_grant<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ChannelGrant>, D::Error> {
+    Ok(
+        Option::<ChannelGrant>::deserialize(deserializer)?.map(|mut grant| {
+            grant.tools.clear();
+            grant
+        }),
+    )
+}
+
+fn serialize_profile_grant<S: serde::Serializer>(
+    grant: &Option<ChannelGrant>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let Some(grant) = grant else {
+        return serializer.serialize_none();
+    };
+    use serde::ser::SerializeStruct;
+    let mut value = serializer.serialize_struct("ChannelResourceScope", 4)?;
+    value.serialize_field("mcp_tools", &grant.mcp_tools)?;
+    value.serialize_field("private_memory", &grant.private_memory)?;
+    value.serialize_field("source_workspace", &grant.source_workspace)?;
+    value.serialize_field("network_hosts", &grant.network_hosts)?;
+    value.end()
 }
 
 impl Default for PermissionProfile {
@@ -370,47 +395,6 @@ mod tests {
         let mut config = catalog();
         config.profiles.remove("member");
         assert!(config.validate().unwrap_err().contains("still referenced"));
-    }
-
-    #[test]
-    fn migrates_old_groups_and_account_rules_to_visible_room_assignments() {
-        let config: AccessControlConfig = serde_json::from_value(json!({
-            "profiles": {
-                "room": {"name":"Room","permission":{"path":{"workspace":"readonly"}}},
-                "developer": {"name":"Developer","permission":{"path":{"workspace":"readwrite"}},
-                    "grant":{"source_workspace":true}},
-                "personal": {"name":"Personal","permission":{"network":{"default":"deny"}}}
-            },
-            "groups": {"developers":{"name":"Developers","priority":10,"profile_id":"developer"}},
-            "users": [
-                {"platform":"agena.telegram","tenant":"telegram","account":"bot","actor":"alice",
-                    "group_ids":["developers"]},
-                {"platform":"agena.telegram","tenant":"telegram","account":"bot","resource":"room-1","actor":"alice",
-                    "profile_id":"personal", "overrides":{"path":{"workspace":"readonly"}}}
-            ],
-            "conversations": [{"platform":"agena.telegram","tenant":"telegram","account":"bot",
-                "resource":"room-1","default_profile_id":"room"}]
-        })).unwrap();
-        assert_eq!(config.users.len(), 1);
-        let alice = resolve(&config, "alice", "bot", "room-1");
-        assert_eq!(alice.profile_ids, [config.users[0].profile_id.clone()]);
-        assert_eq!(
-            serde_json::to_value(&alice.permission).unwrap()["path"]["workspace"],
-            "readonly"
-        );
-        assert!(alice.grant.source_workspace);
-        assert!(
-            resolve(&config, "alice", "bot", "room-2")
-                .profile_ids
-                .is_empty()
-        );
-        let json = serde_json::to_value(&config).unwrap();
-        assert!(json.get("groups").is_none());
-        assert!(json["users"][0].get("overrides").is_none());
-        assert_eq!(
-            serde_json::from_value::<AccessControlConfig>(json).unwrap(),
-            config
-        );
     }
 
     #[test]

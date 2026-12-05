@@ -959,7 +959,6 @@ impl Application {
             defaults: file.default_value.unwrap_or_default(),
             global_resolved: file.layer_value.unwrap_or_default(),
             workspace_resolved: project_file.layer_value.unwrap_or_default(),
-            global_inherited: serde_json::Value::Null,
             workspace_inherited: project_file.inherited_value.unwrap_or_default(),
             effective,
         })

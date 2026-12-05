@@ -282,7 +282,8 @@ impl ChromeRuntime {
             .browser
             .as_ref()
             .expect("Chrome initialized")
-            .ws_url().to_owned())
+            .ws_url()
+            .to_owned())
     }
 
     pub async fn running(&self) -> SdkResult<bool> {

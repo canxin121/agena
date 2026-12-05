@@ -64,29 +64,6 @@ fn each_authored_network_field_overrides_only_itself() {
 }
 
 #[test]
-fn legacy_partial_blocks_pin_all_historical_defaults_before_layering() {
-    let parent = network(
-        json!({"default":"allow","inbound":"allow","hostLoopback":"allow","allow":[{"to":"*"}],"deny":[{"to":"10.0.0.0/8"}]}),
-    );
-    for legacy in [json!({}), json!({"inbound":"allow"}), json!({"allow":[]})] {
-        let overlay = network(legacy.clone());
-        let canonical = serde_json::to_value(&overlay).unwrap();
-        assert_eq!(canonical["version"], 2);
-        assert_eq!(canonical["default"], "deny");
-        assert_eq!(canonical["allow"], json!([]));
-        assert_eq!(canonical["deny"], json!([]));
-        assert_eq!(
-            canonical["inbound"],
-            legacy.get("inbound").cloned().unwrap_or(json!("deny"))
-        );
-        assert_eq!(canonical["hostLoopback"], "deny");
-        let mut merged = parent.clone();
-        merged.merge_from(overlay.clone());
-        assert_eq!(merged, overlay);
-    }
-}
-
-#[test]
 fn aggregate_permission_merging_resolves_v2_before_execution_defaults() {
     let mut base = crate::PermissionConfig::global_default();
     base.merge_from(

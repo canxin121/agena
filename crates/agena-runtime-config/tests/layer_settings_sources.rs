@@ -145,7 +145,7 @@ fn resolved_layer_uses_atomic_rule_groups_and_keeps_explicit_preference_clears()
             "ui":{"tui":{"theme":"dark","width":40}},
             "permission":{
                 "network":{"version":2,"default":"deny","inbound":"deny"},
-                "tools":{"rules":{"agena.shell.exec":{"routine":"ask"}}}
+                "tools":{"rules":{"shell.*":{"routine":"ask"}}}
             }
         })
         .to_string(),
@@ -157,7 +157,7 @@ fn resolved_layer_uses_atomic_rule_groups_and_keeps_explicit_preference_clears()
             "ui":{"tui":{"theme":null}},
             "permission":{
                 "network":{"version":2,"default":"allow"},
-                "tools":{"rules":{"agena.shell.exec":{"dangerous":"ask"}}}
+                "tools":{"rules":{"shell.*":{"dangerous":"ask"}}}
             }
         })
         .to_string(),
@@ -386,7 +386,7 @@ fn inherited_permission_uses_domain_group_replacement() {
     let workspace = root.path().join("workspace.json");
     fs::write(
         &global,
-        json!({"permission":{"network":{},"tools":{"rules":{"*":{}}}}}).to_string(),
+        json!({"permission":{"network":{"version":2,"default":"deny","allow":[],"deny":[],"inbound":"deny","hostLoopback":"deny"},"tools":{"rules":{"*":{}}}}}).to_string(),
     )
     .unwrap();
     fs::write(
@@ -400,10 +400,7 @@ fn inherited_permission_uses_domain_group_replacement() {
         ConfigSettingsLayer::Workspace,
         Some("permission"),
     );
-    assert_eq!(
-        selected.value["network"],
-        json!({"version":2,"default":"allow","allow":[],"deny":[],"inbound":"deny","hostLoopback":"deny"})
-    );
+    assert_eq!(selected.value["network"], json!({"default":"allow"}));
     let parent = selected.inherited_value.unwrap();
     assert_eq!(
         parent["network"],

@@ -275,7 +275,8 @@ async fn transfer(
                 ));
             }
             if let Some(guid) = &state.guid
-                && let Err(error) = cancel_download(&root, mode.context.cdp_context_id(), guid).await
+                && let Err(error) =
+                    cancel_download(&root, mode.context.cdp_context_id(), guid).await
             {
                 state.warnings.push(error.failure.user.fallback);
             }
@@ -453,11 +454,7 @@ async fn cancel_download(root: &BrowserDriver, context: Option<&str>, guid: &str
         params["browserContextId"] = json!(context);
     }
     match root
-        .command_with_timeout(
-            "Browser.cancelDownload",
-            params,
-            Duration::from_secs(2),
-        )
+        .command_with_timeout("Browser.cancelDownload", params, Duration::from_secs(2))
         .await
     {
         Ok(_) => Ok(()),

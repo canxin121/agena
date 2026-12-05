@@ -491,7 +491,7 @@ fn ensure_object_path<'a>(
     };
     let segments = parse_settings_path(path)?;
     let mut cursor = root;
-    for (index, segment) in segments.iter().enumerate() {
+    for segment in &segments {
         let object = cursor.as_object_mut().ok_or_else(|| {
             ConfigError::Validation(format!(
                 "settings path `{path}` crosses non-object segment `{segment}`"
@@ -508,10 +508,6 @@ fn ensure_object_path<'a>(
                 "settings path `{path}` crosses non-object segment"
             )));
         }
-        crate::network_config_migration::initialize_network_field_object(
-            child,
-            &segments[..=index],
-        );
         cursor = child;
     }
     cursor

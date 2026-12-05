@@ -538,39 +538,40 @@ impl BrowserSessions {
                     return Err(control_denied());
                 }
                 let network = network.ok_or_else(control_denied)?;
-                let browser_context = if let Ok(live) = self.live_context(&context_id).await {
-                    live
-                } else if let Some(record) = self.persisted_record(&context_id) {
-                    let sandbox_network = if matches!(record.owner.to_context_owner(), ContextOwner::Global)
-                        && let Some(override_policy) = self.global_network_override()
-                    {
-                        Some(agena_process::sandbox::SandboxNetwork::Native {
-                            policy: override_policy.resolved(),
-                        })
+                let browser_context =
+                    if let Ok(live) = self.live_context(&context_id).await {
+                        live
+                    } else if let Some(record) = self.persisted_record(&context_id) {
+                        let sandbox_network =
+                            if matches!(record.owner.to_context_owner(), ContextOwner::Global)
+                                && let Some(override_policy) = self.global_network_override()
+                            {
+                                Some(agena_process::sandbox::SandboxNetwork::Native {
+                                    policy: override_policy.resolved(),
+                                })
+                            } else {
+                                network.sandbox_network_policy().await.ok().flatten().map(
+                                    |policy| agena_process::sandbox::SandboxNetwork::Native {
+                                        policy,
+                                    },
+                                )
+                            };
+                        self.ensure_persistent_context_live(&record, host.clone(), sandbox_network)
+                            .await?
                     } else {
-                        network
-                            .sandbox_network_policy()
-                            .await
-                            .ok()
-                            .flatten()
-                            .map(|policy| agena_process::sandbox::SandboxNetwork::Native { policy })
+                        return Err(PluginError::invalid_params(
+                            "Browser context was not found.",
+                        ));
                     };
-                    self.ensure_persistent_context_live(&record, host.clone(), sandbox_network)
-                        .await?
-                } else {
-                    return Err(PluginError::invalid_params("Browser context was not found."));
-                };
                 let _lease = browser_context.lease()?;
                 let _context_guard = browser_context.access()?;
                 let normalized_url = match url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     Some(raw) => Some(normalize_operator_url(raw)?),
                     None => None,
                 };
-                let mut opening = OpeningTarget::create(
-                    &browser_context.root,
-                    browser_context.cdp_context_id(),
-                )
-                .await?;
+                let mut opening =
+                    OpeningTarget::create(&browser_context.root, browser_context.cdp_context_id())
+                        .await?;
                 let id = opening.target.clone().expect("newly opened target");
                 let (events, event_rx) = mpsc::channel(512);
                 let driver = browser_context
@@ -1093,7 +1094,9 @@ fn operator_policy(
                     .await;
             }
             #[cfg(test)]
-            if fake_ip_ranges.iter().any(|r| r == "__test_allow_loopback__")
+            if fake_ip_ranges
+                .iter()
+                .any(|r| r == "__test_allow_loopback__")
                 && url.host_str() == Some("127.0.0.1")
             {
                 return network.require(url.as_str(), &[]).await;

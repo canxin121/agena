@@ -147,7 +147,9 @@ pub fn try_run_worker() -> Option<i32> {
 
 /// Launch Chrome inside an MXC sandbox and return a handle with a host-local
 /// `ws://127.0.0.1:<port>/devtools/browser/...` endpoint.
-pub fn launch_sandboxed_chrome(launch: SandboxedChromeLaunch) -> io::Result<SandboxedChromeProcess> {
+pub fn launch_sandboxed_chrome(
+    launch: SandboxedChromeLaunch,
+) -> io::Result<SandboxedChromeProcess> {
     #[cfg(unix)]
     {
         unix_impl::launch_sandboxed_chrome(launch)
@@ -237,8 +239,8 @@ mod unix_impl {
 
         let canonical_profile = std::fs::canonicalize(&launch.profile_dir)
             .unwrap_or_else(|_| launch.profile_dir.clone());
-        let canonical_ipc = std::fs::canonicalize(ipc_dir.path())
-            .unwrap_or_else(|_| ipc_dir.path().to_path_buf());
+        let canonical_ipc =
+            std::fs::canonicalize(ipc_dir.path()).unwrap_or_else(|_| ipc_dir.path().to_path_buf());
         let canonical_sock = canonical_ipc.join("cdp.sock");
 
         let network = sanitize_network_for_mxc_browser(&launch.network);
@@ -274,9 +276,10 @@ mod unix_impl {
 
         let mut child = cmd.spawn()?;
         let stdin = child.stdin.take();
-        let stdout = child.stdout.take().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::Other, "MXC browser bridge stdout unavailable")
-        })?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("MXC browser bridge stdout unavailable"))?;
         let stderr = child.stderr.take();
 
         // Drain stderr in background so the bridge/MXC launcher never blocks.
@@ -310,10 +313,12 @@ mod unix_impl {
             let res = loop {
                 line.clear();
                 match reader.read_line(&mut line) {
-                    Ok(0) => break Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "MXC browser bridge exited before becoming ready",
-                    )),
+                    Ok(0) => {
+                        break Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "MXC browser bridge exited before becoming ready",
+                        ));
+                    }
                     Ok(_) => {
                         let trimmed = line.trim();
                         if trimmed.starts_with("READY ") {
@@ -529,10 +534,9 @@ mod unix_impl {
                     .lock()
                     .map(|s| s.trim().to_owned())
                     .unwrap_or_default();
-                return Err(io::Error::new(
-                    io::ErrorKind::Other,
-                    format!("Chrome exited early ({status}): {diag}"),
-                ));
+                return Err(io::Error::other(format!(
+                    "Chrome exited early ({status}): {diag}"
+                )));
             }
             if Instant::now() >= deadline {
                 unsafe {

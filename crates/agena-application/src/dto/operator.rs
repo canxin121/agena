@@ -3,9 +3,7 @@ use std::collections::BTreeMap;
 use super::{Deserialize, Serialize};
 use agena_api::resource::PluginListItem;
 use agena_domain::McpExposure;
-use agena_mcp_server::{
-    StatelessMcpToolMetadata, is_stateless_mcp_tool_exposed_with_overrides,
-};
+use agena_mcp_server::{StatelessMcpToolMetadata, is_stateless_mcp_tool_exposed_with_overrides};
 use agena_runtime_tools::tool::definition::{schema_example_texts, schema_usage_text};
 use agena_tool_api::{CatalogPlugin, CatalogTool, ToolApiCatalog};
 

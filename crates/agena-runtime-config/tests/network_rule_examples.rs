@@ -6,8 +6,6 @@ use agena_runtime_config::{
     ConfigEnvironment, ConfigLoader, ConfigSettingsEditOptions, ConfigSettingsLayer,
     ConfigSettingsSetInput, LoadConfigRequest, project_config_path, set_layered_file_setting,
 };
-#[cfg(not(target_os = "macos"))]
-use agena_runtime_config::{ConfigSettingsDeleteInput, delete_layered_file_setting};
 use agena_runtime_contracts::permission::NetworkPermissionPolicy;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -170,87 +168,6 @@ fn network_capability_checks_follow_the_native_backends_for_each_default_combina
             assert!(error.contains("macOS Seatbelt"), "{error}");
         }
     }
-}
-
-#[cfg(not(target_os = "macos"))]
-#[test]
-fn legacy_workspace_network_replaces_parent_rules_and_empty_offline_can_restore_inheritance() {
-    let root = tempfile::tempdir().unwrap();
-    let global = root.path().join("global.json");
-    let workspace_root = root.path().join("workspace");
-    fs::create_dir_all(&workspace_root).unwrap();
-    let workspace = project_config_path(&workspace_root);
-    let parent =
-        json!({"default":"allow","deny":[{"to":"192.0.2.99"}],"allow":[{"to":"198.51.100.5"}]});
-    set_layered_file_setting(
-        &global,
-        &workspace,
-        ConfigSettingsLayer::Global,
-        update("permission.network", parent.clone()),
-    )
-    .unwrap();
-    let parent_bytes = fs::read(&global).unwrap();
-    let custom =
-        json!({"default":"deny","allow":[{"to":"192.0.2.99","protocol":"tcp","ports":[443]}]});
-    set_layered_file_setting(
-        &global,
-        &workspace,
-        ConfigSettingsLayer::Workspace,
-        update("permission.network", custom.clone()),
-    )
-    .unwrap();
-    assert_eq!(
-        load_network(&global, &workspace_root),
-        serde_json::from_value::<NetworkPermissionConfig>(custom).unwrap()
-    );
-    let policy =
-        NetworkPermissionPolicy::from_config(&load_network(&global, &workspace_root)).unwrap();
-    assert!(matches!(
-        policy.check_endpoint(
-            "192.0.2.99".parse().unwrap(),
-            NetworkProtocol::Tcp,
-            Some(443)
-        ),
-        PermissionDecision::Allow
-    ));
-    assert!(!matches!(
-        policy.check_endpoint(
-            "198.51.100.5".parse().unwrap(),
-            NetworkProtocol::Tcp,
-            Some(443)
-        ),
-        PermissionDecision::Allow
-    ));
-    set_layered_file_setting(
-        &global,
-        &workspace,
-        ConfigSettingsLayer::Workspace,
-        update("permission.network", json!({})),
-    )
-    .unwrap();
-    assert_eq!(
-        load_network(&global, &workspace_root),
-        NetworkPermissionConfig::offline()
-    );
-    delete_layered_file_setting(
-        &global,
-        &workspace,
-        ConfigSettingsLayer::Workspace,
-        ConfigSettingsDeleteInput {
-            path: "permission.network".into(),
-            options: ConfigSettingsEditOptions {
-                validate: true,
-                reload: false,
-                ..Default::default()
-            },
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        load_network(&global, &workspace_root),
-        serde_json::from_value::<NetworkPermissionConfig>(parent).unwrap()
-    );
-    assert_eq!(fs::read(&global).unwrap(), parent_bytes);
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

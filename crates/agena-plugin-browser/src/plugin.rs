@@ -126,7 +126,10 @@ impl BrowserNetworkConfig {
             let mut out = Vec::with_capacity(rules.len());
             for rule in rules {
                 let mut item = serde_json::Map::new();
-                item.insert("to".to_string(), serde_json::Value::String(rule.to.trim().to_string()));
+                item.insert(
+                    "to".to_string(),
+                    serde_json::Value::String(rule.to.trim().to_string()),
+                );
                 if rule.protocol != BrowserNetworkProtocol::Any {
                     item.insert(
                         "protocol".to_string(),
@@ -508,8 +511,10 @@ impl BrowserPlugin {
         host: Arc<dyn HostClient>,
     ) -> SdkResult<agena_plugin_host::sdk::InitOutcome> {
         let config = BrowserConfig::parse(ctx.settings)?;
-        self.browser_state.set_chrome_options(config.chrome_options());
-        self.browser_state.set_global_network_override(config.network_policy()?);
+        self.browser_state
+            .set_chrome_options(config.chrome_options());
+        self.browser_state
+            .set_global_network_override(config.network_policy()?);
         let state = BrowserPluginState {
             config,
             workspace_root: ctx.workspace_root,
@@ -713,9 +718,10 @@ impl BrowserPlugin {
         name = "keep_alive",
         summary = "Enable or disable idle auto-close protection (keep-alive) for a browser tab or context.",
         help = "Supply exactly one of session_id (a tab from browser.open/browser.list) or context_id (a context from browser.contexts), together with keep_alive: true/false. When keep_alive is true, the tab or context holds a browser lease so idle timeout will not automatically close it. Set keep_alive: false to allow normal idle shutdown.",
-        translations(
-            locale("zh-CN", summary = "为浏览器标签页或上下文开启/关闭防空闲自动关闭（常驻保护）。")
-        )
+        translations(locale(
+            "zh-CN",
+            summary = "为浏览器标签页或上下文开启/关闭防空闲自动关闭（常驻保护）。"
+        ))
     )]
     async fn browser_keep_alive(
         &self,
@@ -1693,7 +1699,10 @@ mod manifest_validation_tests {
                 other => panic!("expected root object settings contract, got {other:?}"),
             };
             assert!(
-                matches!(network_node.kind, agena_plugin_host::sdk::SettingsNodeKind::Object { .. }),
+                matches!(
+                    network_node.kind,
+                    agena_plugin_host::sdk::SettingsNodeKind::Object { .. }
+                ),
                 "network setting must be a structured Object form, not raw JSON: {:?}",
                 network_node.kind
             );
@@ -1711,11 +1720,12 @@ mod manifest_validation_tests {
                     }
                 }),
             ] {
-                settings
-                    .validate_value(&sample)
-                    .unwrap_or_else(|err| panic!("settings {sample} failed contract validation: {err}"));
-                BrowserConfig::parse(sample.clone())
-                    .unwrap_or_else(|err| panic!("BrowserConfig::parse failed for {sample}: {err}"));
+                settings.validate_value(&sample).unwrap_or_else(|err| {
+                    panic!("settings {sample} failed contract validation: {err}")
+                });
+                BrowserConfig::parse(sample.clone()).unwrap_or_else(|err| {
+                    panic!("BrowserConfig::parse failed for {sample}: {err}")
+                });
             }
         }
         let serialized = serde_json::to_value(&manifest).expect("serialize manifest");

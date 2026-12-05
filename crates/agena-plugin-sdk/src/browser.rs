@@ -90,7 +90,9 @@ pub trait BrowserNetworkAuthority: Send + Sync + 'static {
     /// Return the active native MXC network policy for isolating Chrome when
     /// launching a managed browser process. Returns `Ok(None)` when MXC
     /// sandboxing is unavailable or disabled.
-    async fn sandbox_network_policy(&self) -> Result<Option<agena_domain::NetworkPermissionConfig>> {
+    async fn sandbox_network_policy(
+        &self,
+    ) -> Result<Option<agena_domain::NetworkPermissionConfig>> {
         Ok(None)
     }
 }

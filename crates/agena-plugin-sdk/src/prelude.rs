@@ -48,12 +48,12 @@ pub use crate::manifest::{
     TransportKind, normalize_tool_tag_name,
 };
 pub use crate::plugin::{InitContext, InitOutcome, Plugin, PluginSettings, ToolStreamSink};
-pub use agena_domain::McpExposure;
 pub use crate::service_client::{
     PluginServiceClient, PluginServiceEndpoint, PluginServiceEndpointClient,
     PluginServiceInvokeExt, PluginServiceResponse, encode_service_output,
 };
 pub use crate::settings_contract::{bounded_json_schema, decorate_settings_contract};
+pub use agena_domain::McpExposure;
 pub use agena_macros::{ToolInput, agena_plugin};
 
 #[cfg(feature = "cdylib")]

@@ -49,7 +49,19 @@ fn principal(mut value: serde_json::Value) -> ExecutionPrincipal {
         .as_object_mut()
         .unwrap()
         .remove("network")
-        .map(|value| NetworkPermissionConfig::from_legacy_value(value).unwrap());
+        .map(|value| {
+            #[derive(Default, serde::Deserialize)]
+            #[serde(default, rename_all = "camelCase")]
+            struct NativeNetworkFixture {
+                egress: Option<agena_domain::NetworkEgressConfig>,
+                ingress: Option<agena_domain::NetworkIngressConfig>,
+            }
+            let fixture: NativeNetworkFixture = serde_json::from_value(value).unwrap();
+            NetworkPermissionConfig {
+                egress: fixture.egress,
+                ingress: fixture.ingress,
+            }
+        });
     let mut config: PermissionConfig = serde_json::from_value(value).unwrap();
     config.network = network;
     ExecutionPrincipal::new(policy, ToolPermissionPolicy::allow_all())
@@ -140,7 +152,7 @@ fn serialization_preserves_all_ceiling_layers_and_network_rules() {
     }))
     .unwrap();
     let later: PermissionConfig = serde_json::from_value(serde_json::json!({
-        "path":{"workspace":{"read":"allow","write":"allow"}},
+        "path":{"workspace":"readwrite"},
         "network":{"default":"allow"}
     }))
     .unwrap();

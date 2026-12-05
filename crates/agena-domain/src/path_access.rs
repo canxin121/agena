@@ -85,13 +85,6 @@ impl<'de> Deserialize<'de> for PathAccessModes {
     where
         D: Deserializer<'de>,
     {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Legacy {
-            read: Option<PermissionMode>,
-            write: Option<PermissionMode>,
-        }
-
         let value = serde_json::Value::deserialize(deserializer)?;
         match value {
             serde_json::Value::String(value) => {
@@ -106,16 +99,6 @@ impl<'de> Deserialize<'de> for PathAccessModes {
                     }
                 };
                 Ok(Self::from_mode(mode))
-            }
-            value @ serde_json::Value::Object(_) => {
-                let value: Legacy =
-                    serde_json::from_value(value).map_err(serde::de::Error::custom)?;
-                let modes = Self {
-                    read: value.read,
-                    write: value.write,
-                };
-                modes.sandbox_mode().map_err(serde::de::Error::custom)?;
-                Ok(modes)
             }
             _ => Err(serde::de::Error::custom(
                 "filesystem permissions must be the string readonly, readwrite, or deny",
@@ -142,26 +125,9 @@ mod tests {
     }
 
     #[test]
-    fn complete_legacy_permissions_migrate_without_expanding_access() {
-        for (value, expected) in [
-            (
-                serde_json::json!({"read":"allow","write":"deny"}),
-                "readonly",
-            ),
-            (
-                serde_json::json!({"read":"allow","write":"allow"}),
-                "readwrite",
-            ),
-            (serde_json::json!({"read":"deny","write":"deny"}), "deny"),
-        ] {
-            let modes: PathAccessModes = serde_json::from_value(value).unwrap();
-            assert_eq!(serde_json::to_value(modes).unwrap(), expected);
-        }
-    }
-
-    #[test]
-    fn unsupported_legacy_permissions_are_rejected_with_migration_guidance() {
+    fn invalid_path_permissions_are_rejected() {
         for value in [
+            serde_json::json!({"read":"allow","write":"deny"}),
             serde_json::json!({"read":"allow","write":"ask"}),
             serde_json::json!({"read":"auto","write":"auto"}),
             serde_json::json!({"read":"allow"}),
@@ -169,12 +135,6 @@ mod tests {
         ] {
             assert!(serde_json::from_value::<PathAccessModes>(value).is_err());
         }
-        let error = serde_json::from_value::<PathAccessModes>(
-            serde_json::json!({"read":"allow","write":"ask"}),
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(error.contains("move ask/auto"), "{error}");
         for value in ["allow", "ask", "auto", "write", ""] {
             assert!(serde_json::from_value::<PathAccessModes>(value.into()).is_err());
         }

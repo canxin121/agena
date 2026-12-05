@@ -42,7 +42,7 @@ fn command_rules_keep_document_order_including_the_catch_all() {
         PermissionDecision::Allow
     ));
     let later_broad = shell_policy(json!({"tools": {"rules": {
-        "agena.shell.exec": {"git status": "allow", "git *": "deny"}
+        "shell.*": {"git status": "allow", "git *": "deny"}
     }}}));
     assert!(matches!(
         later_broad.check_tool("agena.shell.exec", Some("git status"), &[ToolTag::Shell]),
@@ -54,7 +54,7 @@ fn command_rules_keep_document_order_including_the_catch_all() {
 fn a_named_allow_cannot_swallow_an_explicit_command_deny() {
     let policy = shell_policy(json!({"tools": {
         "names": {"agena.shell.exec": "allow"},
-        "rules": {"agena.shell.exec": {"git push *": "deny"}}
+        "rules": {"shell.*": {"git push *": "deny"}}
     }}));
     assert!(matches!(
         policy.check_tool(
@@ -71,7 +71,7 @@ fn named_decisions_override_class_defaults() {
     let policy = shell_policy(json!({"tools": {
         "names": {"agena.shell.exec": "ask", "agena.fs.read": "deny"},
         "rules": {
-            "agena.shell.exec": {"routine": "allow"},
+            "shell.*": {"routine": "allow"},
             "*": {"read-only": "allow"}
         }
     }}));
@@ -99,30 +99,6 @@ fn command_allows_do_not_approve_arbitrary_persistent_terminal_input() {
         ),
         PermissionDecision::Ask { .. }
     ));
-}
-
-#[test]
-fn legacy_command_lists_share_restrictions_across_terminal_tools() {
-    let policy = shell_policy(json!({"tools": {"rules": {
-        "shell.exec": {"git push *": "deny", "routine": "allow"},
-        "agena_shell_spawn": {"git *": "allow", "ROUTINE": "ask"},
-        "agena.shell.watch": {"git status": "ask"},
-    }}}));
-    for tool in [
-        "agena.shell.exec",
-        "agena.shell.spawn",
-        "agena.shell.open",
-        "agena.shell.write",
-    ] {
-        assert!(matches!(
-            policy.check_tool(tool, Some("git push origin main"), &[ToolTag::Shell]),
-            PermissionDecision::Deny { .. }
-        ));
-        assert!(matches!(
-            policy.check_tool(tool, Some("git status"), &[ToolTag::Shell]),
-            PermissionDecision::Ask { .. }
-        ));
-    }
 }
 
 #[test]
@@ -171,7 +147,7 @@ fn complete_network_overrides_replace_defaults_and_both_rule_lists() {
         original.check_connect(&"192.0.2.13:443".parse().unwrap()),
         PermissionDecision::Deny { .. }
     ));
-    let overlay = config(json!({"network":{"allow":[{"to":"198.51.100.0/24"}]}}));
+    let overlay = config(json!({"network":{"allow":[{"to":"198.51.100.0/24"}],"deny":[]}}));
     let effective = base.merged_with(&overlay);
     let policy =
         apply_to_network_permission_policy(&effective, NetworkPermissionPolicy::allow_all())
@@ -189,7 +165,9 @@ fn complete_network_overrides_replace_defaults_and_both_rule_lists() {
         Some(vec![])
     );
 
-    let offline = base.merged_with(&config(json!({"network":{}})));
+    let offline = base.merged_with(&config(json!({"network":{
+        "version":2,"default":"deny","allow":[],"deny":[],"inbound":"deny","hostLoopback":"deny"
+    }})));
     let policy =
         apply_to_network_permission_policy(&offline, NetworkPermissionPolicy::allow_all()).unwrap();
     assert!(matches!(

@@ -947,7 +947,7 @@ mod tests {
             if raw.get("network") == Some(&json!({})) {
                 let network: agena_domain::NetworkPermissionConfig =
                     serde_json::from_value(draft).unwrap();
-                assert_eq!(network, agena_domain::NetworkPermissionConfig::offline());
+                assert_eq!(network, agena_domain::NetworkPermissionConfig::default());
             }
             assert_eq!(
                 page.permission, permission,
@@ -1313,7 +1313,7 @@ mod tests {
         let mut page = inherited_dialog();
         page.inherited_permission.merge_from(serde_json::from_value(json!({
             "path": {"rules": {"/tmp/inherited": "readonly"}},
-            "tools": {"names": {"custom.tool": "ask"}, "rules": {"agena.shell.exec": {"git status": "allow"}}}
+            "tools": {"names": {"custom.tool": "ask"}, "rules": {"shell.*": {"git status": "allow"}}}
         })).unwrap());
         for section in [
             Section::PathRules,
@@ -1837,7 +1837,7 @@ mod tests {
         dialog.inherited_permission = PermissionConfig::global_default();
         dialog.permission = serde_json::from_value(json!({
             "path": {"workspace": "readonly", "external": "deny"},
-            "network": {}
+            "network": {"version": 2, "default": "deny", "inbound": "deny", "hostLoopback": "deny", "allow": [], "deny": []}
         }))
         .unwrap();
         let sections = crate::permission_studio_sections(&i18n, &dialog);

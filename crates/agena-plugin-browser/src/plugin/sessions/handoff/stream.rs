@@ -38,9 +38,7 @@ fn origin_from_url(url: &str) -> String {
 }
 
 fn dialog_key(dialog: &Option<BrowserDialog>) -> Option<(String, String)> {
-    dialog
-        .as_ref()
-        .map(|d| (d.kind.clone(), d.message.clone()))
+    dialog.as_ref().map(|d| (d.kind.clone(), d.message.clone()))
 }
 
 async fn stop_screencast(page: &BrowserPage) {

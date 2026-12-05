@@ -188,7 +188,6 @@ mod tests {
             defaults: JsonValue::Null,
             global_resolved: JsonValue::Null,
             workspace_resolved: JsonValue::Null,
-            global_inherited: JsonValue::Null,
             workspace_inherited: JsonValue::Null,
             file: json!({"permission":{"network":{"version":2,"allow":[]}},"sandbox":false}),
             project_file: json!({"permission":{"tools":{"default":"ask"}},"session":{"compaction":{"auto":false}}}),

@@ -43,7 +43,8 @@ fn find_chrome() -> PathBuf {
 
 fn local_non_loopback_ipv4() -> Ipv4Addr {
     let sock = UdpSocket::bind("0.0.0.0:0").expect("bind udp");
-    sock.connect("192.0.2.1:80").expect("connect udp route probe");
+    sock.connect("192.0.2.1:80")
+        .expect("connect udp route probe");
     match sock.local_addr().expect("local addr").ip() {
         IpAddr::V4(ip) if !ip.is_loopback() => ip,
         other => panic!("Expected non-loopback IPv4 interface, got {other}"),
@@ -111,7 +112,9 @@ impl MiniWs {
         let (host_port, path) = rest.split_once('/').expect("host/path");
         let path = format!("/{path}");
         let mut stream = TcpStream::connect(host_port).expect("connect ws relay");
-        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
         let req = format!(
             "GET {path} HTTP/1.1\r\nHost: {host_port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
         );
@@ -242,7 +245,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "Unexpected Browser.getVersion: {ver}"
         );
         proc.terminate_gracefully(Duration::from_secs(5));
-        assert!(prof.path().exists(), "Persistent profile dir must be preserved");
+        assert!(
+            prof.path().exists(),
+            "Persistent profile dir must be preserved"
+        );
         println!("PASS [1/2]: Offline MXC Chrome booted ({product}) & shut down gracefully");
     }
 
@@ -314,8 +320,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             serde_json::json!({"expression": allow_expr, "awaitPromise": true, "returnByValue": true}),
             Some(sid),
         );
-        let allow_val = allow_res["result"]["result"]["value"].as_str().unwrap_or("");
-        assert_eq!(allow_val, "ALLOWED_OK", "Allowed port should succeed: {allow_res}");
+        let allow_val = allow_res["result"]["result"]["value"]
+            .as_str()
+            .unwrap_or("");
+        assert_eq!(
+            allow_val, "ALLOWED_OK",
+            "Allowed port should succeed: {allow_res}"
+        );
 
         // Fetch DENIED port from inside Chrome (must be blocked by MXC nftables!)
         let deny_expr = format!(

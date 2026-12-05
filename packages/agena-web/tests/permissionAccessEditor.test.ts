@@ -262,7 +262,11 @@ describe('unified access permission editor', () => {
 
   test('effective access distinguishes a missing policy and explicit offline mode', async () => {
     const missing = await createPermissionEditor({}, undefined, { scope: 'effective' })
-    const offline = await createPermissionEditor({ network: {} }, undefined, { scope: 'effective' })
+    const offline = await createPermissionEditor(
+      { network: { version: 2, default: 'deny', inbound: 'deny', hostLoopback: 'deny', allow: [], deny: [] } },
+      undefined,
+      { scope: 'effective' },
+    )
     const fields = ['default', 'inbound', 'hostLoopback']
     expect(fields.map(missing.panel.networkMode)).toEqual([undefined, undefined, undefined])
     expect(fields.map(offline.panel.networkMode)).toEqual(['deny', 'deny', 'deny'])

@@ -53,8 +53,16 @@ pub(super) async fn enable_page_domains(
         ),
         ("Page.enable", json!({}), false),
         ("Runtime.enable", json!({}), false),
-        ("Network.setBypassServiceWorker", json!({"bypass": true}), true),
-        ("Network.setCacheDisabled", json!({"cacheDisabled": true}), true),
+        (
+            "Network.setBypassServiceWorker",
+            json!({"bypass": true}),
+            true,
+        ),
+        (
+            "Network.setCacheDisabled",
+            json!({"cacheDisabled": true}),
+            true,
+        ),
     ] {
         if let Err(error) = client
             .send_command(method, Some(params), Some(session))
@@ -67,13 +75,12 @@ pub(super) async fn enable_page_domains(
             return Err(error);
         }
     }
-    if diagnostics {
-        if let Err(error) = client.send_command("Log.enable", None, Some(session)).await {
-            if !is_unsupported_cdp_method_error(&error) {
-                return Err(error);
-            }
-            tracing::debug!(session, %error, "ignoring unsupported Log.enable on frame");
+    if diagnostics && let Err(error) = client.send_command("Log.enable", None, Some(session)).await
+    {
+        if !is_unsupported_cdp_method_error(&error) {
+            return Err(error);
         }
+        tracing::debug!(session, %error, "ignoring unsupported Log.enable on frame");
     }
     Ok(())
 }
@@ -302,14 +309,14 @@ pub(super) async fn run_page_events(
                             )
                         {
                             let mut contexts = state.frame_contexts.write().await;
-                            if contexts.len() >= 256 && !contexts.contains_key(frame) {
-                                if let Some(evict_key) = contexts
+                            if contexts.len() >= 256
+                                && !contexts.contains_key(frame)
+                                && let Some(evict_key) = contexts
                                     .keys()
                                     .find(|key| key.as_str() != state.main_frame.as_str())
                                     .cloned()
-                                {
-                                    contexts.remove(&evict_key);
-                                }
+                            {
+                                contexts.remove(&evict_key);
                             }
                             contexts.insert(frame.to_owned(), FrameContext {
                                 session: session.to_owned(), unique_id: unique.to_owned(), id,
@@ -634,5 +641,4 @@ mod tests {
             "Browser CDP event buffer overflow"
         ));
     }
-
 }

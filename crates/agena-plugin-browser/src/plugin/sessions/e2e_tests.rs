@@ -3,11 +3,7 @@
 //! rapid clicking + text input, WebSocket screencast streaming, takeover/handback,
 //! and keep-alive toggles.
 
-use std::{
-    net::SocketAddr,
-    sync::Arc,
-    time::Duration,
-};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use agena_plugin_host::{
     PluginError,
@@ -122,11 +118,7 @@ async fn spawn_test_http_server() -> (SocketAddr, tokio::task::JoinHandle<()>) {
 </html>"#,
                     )
                 } else if path.starts_with("/blocked") {
-                    (
-                        "200 OK",
-                        "text/plain",
-                        "should-be-blocked-by-policy",
-                    )
+                    ("200 OK", "text/plain", "should-be-blocked-by-policy")
                 } else if path.starts_with("/stress") {
                     (
                         "200 OK",
@@ -275,11 +267,13 @@ async fn real_chrome_e2e_worker_clicks_typing_streaming_chrome_error_and_handbac
         .await
         .expect("overview after create context");
     let context_id = match overview {
-        BrowserControlResult::Overview { contexts, .. } => contexts
-            .into_iter()
-            .find(|ctx| ctx.name.as_deref() == Some("E2E Context"))
-            .expect("created context must appear in overview")
-            .context_id,
+        BrowserControlResult::Overview { contexts, .. } => {
+            contexts
+                .into_iter()
+                .find(|ctx| ctx.name.as_deref() == Some("E2E Context"))
+                .expect("created context must appear in overview")
+                .context_id
+        }
         other => panic!(
             "expected Overview result, got {}",
             serde_json::to_string(&other).unwrap_or_default()
@@ -301,7 +295,10 @@ async fn real_chrome_e2e_worker_clicks_typing_streaming_chrome_error_and_handbac
         .expect("open tab on page with worker + broken iframe");
     let page_id = match opened {
         BrowserControlResult::TabOpened { page_id, .. } => page_id,
-        other => panic!("expected TabOpened result, got {}", serde_json::to_string(&other).unwrap_or_default()),
+        other => panic!(
+            "expected TabOpened result, got {}",
+            serde_json::to_string(&other).unwrap_or_default()
+        ),
     };
 
     // Wait briefly for initial page scripts, workers, and broken iframe to settle.
@@ -322,13 +319,17 @@ async fn real_chrome_e2e_worker_clicks_typing_streaming_chrome_error_and_handbac
         .expect("take control with chrome-error iframe must not fail");
     let control_id = match taken {
         BrowserControlResult::Control { control_id, .. } => control_id,
-        other => panic!("expected Control result, got {}", serde_json::to_string(&other).unwrap_or_default()),
+        other => panic!(
+            "expected Control result, got {}",
+            serde_json::to_string(&other).unwrap_or_default()
+        ),
     };
 
     // 3. Open WebSocket operator stream, subscribe, receive real JPEG frame, resize, and send rapid clicks + typing!
-    let mut stream = sessions
-        .clone()
-        .open_operator_stream(0, Some(network.clone()), fake_ip_ranges.clone());
+    let mut stream =
+        sessions
+            .clone()
+            .open_operator_stream(0, Some(network.clone()), fake_ip_ranges.clone());
 
     stream
         .tx
@@ -349,7 +350,12 @@ async fn real_chrome_e2e_worker_clicks_typing_streaming_chrome_error_and_handbac
     let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
     while tokio::time::Instant::now() < deadline && !(got_frame && got_meta) {
         match tokio::time::timeout(Duration::from_secs(2), stream.rx.recv()).await {
-            Ok(Some(BrowserStreamServerEvent::Frame { jpeg_bytes, width, height, .. })) => {
+            Ok(Some(BrowserStreamServerEvent::Frame {
+                jpeg_bytes,
+                width,
+                height,
+                ..
+            })) => {
                 assert!(!jpeg_bytes.is_empty(), "frame JPEG must be non-empty");
                 assert!(width > 0 && height > 0);
                 got_frame = true;
@@ -526,9 +532,16 @@ async fn real_chrome_e2e_worker_clicks_typing_streaming_chrome_error_and_handbac
                 "tab URL must be preserved after return_control, got {:?}",
                 tab.url
             );
-            assert!(!tab.title.is_empty(), "tab title must be non-empty, got {:?}", tab.title);
+            assert!(
+                !tab.title.is_empty(),
+                "tab title must be non-empty, got {:?}",
+                tab.title
+            );
         }
-        other => panic!("expected Overview, got {}", serde_json::to_string(&other).unwrap_or_default()),
+        other => panic!(
+            "expected Overview, got {}",
+            serde_json::to_string(&other).unwrap_or_default()
+        ),
     }
 
     // 6. Toggle tab keep_alive and verify in ListAll.
@@ -577,7 +590,10 @@ async fn real_chrome_e2e_worker_clicks_typing_streaming_chrome_error_and_handbac
         .expect("take control on chrome-error:// main document must succeed");
     let control_id2 = match taken2 {
         BrowserControlResult::Control { control_id, .. } => control_id,
-        other => panic!("expected Control result, got {}", serde_json::to_string(&other).unwrap_or_default()),
+        other => panic!(
+            "expected Control result, got {}",
+            serde_json::to_string(&other).unwrap_or_default()
+        ),
     };
 
     sessions
@@ -639,7 +655,6 @@ async fn real_chrome_e2e_worker_clicks_typing_streaming_chrome_error_and_handbac
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
-
 struct BlockPathNetwork {
     blocked_substr: &'static str,
 }
@@ -699,11 +714,13 @@ async fn create_e2e_context(
         .await
         .expect("list all contexts");
     match overview {
-        BrowserControlResult::Overview { contexts, .. } => contexts
-            .into_iter()
-            .find(|ctx| ctx.name.as_deref() == Some(name))
-            .expect("created context must appear in overview")
-            .context_id,
+        BrowserControlResult::Overview { contexts, .. } => {
+            contexts
+                .into_iter()
+                .find(|ctx| ctx.name.as_deref() == Some(name))
+                .expect("created context must appear in overview")
+                .context_id
+        }
         other => panic!(
             "expected Overview, got {}",
             serde_json::to_string(&other).unwrap_or_default()
@@ -735,8 +752,14 @@ async fn real_chrome_e2e_multi_tab_stream_switch_blocked_subresource_and_input_b
     let _lease = sessions.attach_plugin().await;
     let fake_ip_ranges = vec!["__test_allow_loopback__".to_owned()];
 
-    let context_id =
-        create_e2e_context(&sessions, "Stress Context", &network, &host, &fake_ip_ranges).await;
+    let context_id = create_e2e_context(
+        &sessions,
+        "Stress Context",
+        &network,
+        &host,
+        &fake_ip_ranges,
+    )
+    .await;
 
     // Open two tabs in the same context: tab1 on /stress (fires blocked + aborted fetches), tab2 on /page2.
     let tab1 = match sessions
@@ -754,7 +777,10 @@ async fn real_chrome_e2e_multi_tab_stream_switch_blocked_subresource_and_input_b
         .expect("open tab1")
     {
         BrowserControlResult::TabOpened { page_id, .. } => page_id,
-        other => panic!("expected TabOpened, got {}", serde_json::to_string(&other).unwrap_or_default()),
+        other => panic!(
+            "expected TabOpened, got {}",
+            serde_json::to_string(&other).unwrap_or_default()
+        ),
     };
     let tab2 = match sessions
         .operator_command(
@@ -771,7 +797,10 @@ async fn real_chrome_e2e_multi_tab_stream_switch_blocked_subresource_and_input_b
         .expect("open tab2")
     {
         BrowserControlResult::TabOpened { page_id, .. } => page_id,
-        other => panic!("expected TabOpened, got {}", serde_json::to_string(&other).unwrap_or_default()),
+        other => panic!(
+            "expected TabOpened, got {}",
+            serde_json::to_string(&other).unwrap_or_default()
+        ),
     };
     tokio::time::sleep(Duration::from_millis(600)).await;
 
@@ -789,14 +818,16 @@ async fn real_chrome_e2e_multi_tab_stream_switch_blocked_subresource_and_input_b
         .expect("take control with srcdoc + chrome-error iframe")
     {
         BrowserControlResult::Control { control_id } => control_id,
-        other => panic!("expected Control, got {}", serde_json::to_string(&other).unwrap_or_default()),
+        other => panic!(
+            "expected Control, got {}",
+            serde_json::to_string(&other).unwrap_or_default()
+        ),
     };
 
-    let mut stream = sessions.clone().open_operator_stream(
-        0,
-        Some(network.clone()),
-        fake_ip_ranges.clone(),
-    );
+    let mut stream =
+        sessions
+            .clone()
+            .open_operator_stream(0, Some(network.clone()), fake_ip_ranges.clone());
     stream
         .tx
         .send(BrowserStreamClientMessage::Subscribe {
@@ -814,10 +845,9 @@ async fn real_chrome_e2e_multi_tab_stream_switch_blocked_subresource_and_input_b
     while tokio::time::Instant::now() < tab1_deadline && !got_tab1_meta {
         if let Ok(Some(BrowserStreamServerEvent::Meta { page_id, .. })) =
             tokio::time::timeout(Duration::from_secs(2), stream.rx.recv()).await
+            && page_id == tab1
         {
-            if page_id == tab1 {
-                got_tab1_meta = true;
-            }
+            got_tab1_meta = true;
         }
     }
     assert!(got_tab1_meta, "must receive Meta for tab1 before input");
@@ -961,9 +991,7 @@ async fn real_chrome_e2e_multi_tab_stream_switch_blocked_subresource_and_input_b
     let mut got_tab2_frame = false;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
     while tokio::time::Instant::now() < deadline && !(got_tab2_meta && got_tab2_frame) {
-        if let Ok(Some(ev)) =
-            tokio::time::timeout(Duration::from_secs(2), stream.rx.recv()).await
-        {
+        if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(2), stream.rx.recv()).await {
             match ev {
                 BrowserStreamServerEvent::Meta { page_id, .. } if page_id == tab2 => {
                     got_tab2_meta = true;
@@ -980,8 +1008,14 @@ async fn real_chrome_e2e_multi_tab_stream_switch_blocked_subresource_and_input_b
             }
         }
     }
-    assert!(got_tab2_meta, "must receive Meta for tab2 after stream switch");
-    assert!(got_tab2_frame, "must receive Frame for tab2 after stream switch");
+    assert!(
+        got_tab2_meta,
+        "must receive Meta for tab2 after stream switch"
+    );
+    assert!(
+        got_tab2_frame,
+        "must receive Frame for tab2 after stream switch"
+    );
     drop(stream);
 
     sessions
@@ -1035,8 +1069,14 @@ async fn real_chrome_e2e_js_dialog_and_history_navigation_with_chrome_error() {
     let _lease = sessions.attach_plugin().await;
     let fake_ip_ranges = vec!["__test_allow_loopback__".to_owned()];
 
-    let context_id =
-        create_e2e_context(&sessions, "Dialog Context", &network, &host, &fake_ip_ranges).await;
+    let context_id = create_e2e_context(
+        &sessions,
+        "Dialog Context",
+        &network,
+        &host,
+        &fake_ip_ranges,
+    )
+    .await;
 
     let page_id = match sessions
         .operator_command(
@@ -1053,7 +1093,10 @@ async fn real_chrome_e2e_js_dialog_and_history_navigation_with_chrome_error() {
         .expect("open dialog tab")
     {
         BrowserControlResult::TabOpened { page_id, .. } => page_id,
-        other => panic!("expected TabOpened, got {}", serde_json::to_string(&other).unwrap_or_default()),
+        other => panic!(
+            "expected TabOpened, got {}",
+            serde_json::to_string(&other).unwrap_or_default()
+        ),
     };
     tokio::time::sleep(Duration::from_millis(400)).await;
 
@@ -1071,14 +1114,16 @@ async fn real_chrome_e2e_js_dialog_and_history_navigation_with_chrome_error() {
         .expect("take control on dialog page")
     {
         BrowserControlResult::Control { control_id } => control_id,
-        other => panic!("expected Control, got {}", serde_json::to_string(&other).unwrap_or_default()),
+        other => panic!(
+            "expected Control, got {}",
+            serde_json::to_string(&other).unwrap_or_default()
+        ),
     };
 
-    let mut stream = sessions.clone().open_operator_stream(
-        0,
-        Some(network.clone()),
-        fake_ip_ranges.clone(),
-    );
+    let mut stream =
+        sessions
+            .clone()
+            .open_operator_stream(0, Some(network.clone()), fake_ip_ranges.clone());
     stream
         .tx
         .send(BrowserStreamClientMessage::Subscribe {
@@ -1140,7 +1185,10 @@ async fn real_chrome_e2e_js_dialog_and_history_navigation_with_chrome_error() {
             dialog: Some(dlg), ..
         })) = tokio::time::timeout(Duration::from_millis(800), stream.rx.recv()).await
         {
-            assert!(dlg.message.contains("Proceed with E2E?"), "unexpected dialog: {dlg:?}");
+            assert!(
+                dlg.message.contains("Proceed with E2E?"),
+                "unexpected dialog: {dlg:?}"
+            );
             saw_dialog = true;
         }
     }
@@ -1207,8 +1255,16 @@ async fn real_chrome_e2e_js_dialog_and_history_navigation_with_chrome_error() {
         .await
         .expect("navigate back");
     tokio::time::sleep(Duration::from_millis(400)).await;
-    let url_after_back = page.driver.document(None).await.expect("doc after back").url;
-    assert!(url_after_back.ends_with("/dialog"), "expected /dialog after Back, got {url_after_back}");
+    let url_after_back = page
+        .driver
+        .document(None)
+        .await
+        .expect("doc after back")
+        .url;
+    assert!(
+        url_after_back.ends_with("/dialog"),
+        "expected /dialog after Back, got {url_after_back}"
+    );
 
     sessions
         .operator_command(
@@ -1224,8 +1280,16 @@ async fn real_chrome_e2e_js_dialog_and_history_navigation_with_chrome_error() {
         .await
         .expect("navigate forward");
     tokio::time::sleep(Duration::from_millis(400)).await;
-    let url_after_fwd = page.driver.document(None).await.expect("doc after forward").url;
-    assert!(url_after_fwd.ends_with("/page2"), "expected /page2 after Forward, got {url_after_fwd}");
+    let url_after_fwd = page
+        .driver
+        .document(None)
+        .await
+        .expect("doc after forward")
+        .url;
+    assert!(
+        url_after_fwd.ends_with("/page2"),
+        "expected /page2 after Forward, got {url_after_fwd}"
+    );
 
     sessions
         .operator_command(

@@ -133,7 +133,7 @@ mod tests {
                 let mut authored = json!({"default":default});
                 authored[kind] = json!([rule]);
                 let config = policy(authored);
-                assert_eq!(config.simplified_for_sandbox().unwrap(), config);
+                assert_eq!(config.simplified_for_sandbox().unwrap(), config.resolved());
                 assert!(config.validate_for_platform("macos").is_err());
             }
         }

@@ -483,7 +483,8 @@ impl SessionManager {
                                     reason: format!(
                                         "{reason} Automatic approval classifier was unavailable or could not reach a decision; failing closed because MCP has no interactive approval prompt."
                                     ),
-                                    source: agena_domain::CapabilitySourceKind::RuntimeConfiguration,
+                                    source:
+                                        agena_domain::CapabilitySourceKind::RuntimeConfiguration,
                                     retryable: true,
                                 },
                             )));

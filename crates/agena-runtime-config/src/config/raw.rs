@@ -392,72 +392,26 @@ pub struct RawConfig {
     pub providers: RawProvidersConfig,
 }
 
-/// Normalize execution switches to top-level booleans, accepting legacy objects.
-/// This changes only the in-memory document; readers retain the original revision.
-pub fn normalize_execution_settings_document(document: &mut Value) -> Result<(), String> {
-    let Some(root) = document.as_object_mut() else {
-        return Ok(());
-    };
-    let resource_guard = root
-        .get("resource_guard")
-        .map(|value| {
-            value
-                .as_bool()
-                .ok_or_else(|| "resource_guard must be a boolean".to_owned())
-        })
-        .transpose()?;
-    let mut legacy_guard = None;
-    let sandbox = match root.get("sandbox") {
-        None | Some(Value::Null) => None,
-        Some(Value::Bool(enabled)) => Some(*enabled),
-        Some(Value::Object(legacy)) => {
-            for (name, value) in legacy {
-                if !matches!(
-                    name.as_str(),
-                    "enabled" | "resource_checks" | "command_hints"
-                ) {
-                    return Err(format!(
-                        "unknown legacy sandbox setting {name:?}; use the sandbox and resource_guard booleans"
-                    ));
-                }
-                if !value.is_boolean() {
-                    return Err(format!("sandbox.{name} must be a boolean"));
-                }
-            }
-            legacy_guard = legacy.get("resource_checks").and_then(Value::as_bool);
-            legacy.get("enabled").and_then(Value::as_bool)
-        }
-        Some(_) => {
-            return Err(
-                "sandbox must be a boolean; legacy objects are accepted only for migration".into(),
-            );
-        }
-    };
-    if resource_guard
-        .zip(legacy_guard)
-        .is_some_and(|(current, legacy)| current != legacy)
-    {
-        return Err("resource_guard conflicts with legacy sandbox.resource_checks; keep only resource_guard".into());
-    }
-    if let Some(legacy) = legacy_guard {
-        root.insert("resource_guard".into(), Value::Bool(legacy));
-    }
-    match sandbox {
-        Some(enabled) => {
-            root.insert("sandbox".into(), Value::Bool(enabled));
-        }
-        None => {
-            root.remove("sandbox");
-        }
-    }
-    Ok(())
-}
-
 /// Shared read/edit projection. Revisions are captured before normalization;
 /// writes persist canonical policies only when an authored edit is committed.
 pub fn normalize_settings_document(document: &mut Value) -> Result<(), String> {
-    normalize_execution_settings_document(document)?;
-    crate::network_config_migration::normalize_network_settings_document(document);
+    if let Some(root) = document.as_object_mut() {
+        if let Some(value) = root.get("resource_guard")
+            && !value.is_boolean()
+        {
+            return Err("resource_guard must be a boolean".to_owned());
+        }
+        match root.get("sandbox") {
+            None => {}
+            Some(Value::Null) => {
+                root.remove("sandbox");
+            }
+            Some(Value::Bool(_)) => {}
+            Some(_) => {
+                return Err("sandbox must be a boolean".to_owned());
+            }
+        }
+    }
     if let Some(tools) = document.pointer_mut("/permission/tools")
         && let Ok(config) =
             serde_json::from_value::<agena_domain::ToolPermissionConfig>(tools.clone())

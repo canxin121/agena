@@ -2,7 +2,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 /// Access policy applied to an additional working directory attached to a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -51,7 +51,8 @@ impl FromStr for SessionWorkingDirectoryAccess {
 }
 
 /// One additional working directory registered for a session along with its access mode.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SessionWorkingDirectory {
     pub path: PathBuf,
     #[serde(default)]
@@ -61,39 +62,6 @@ pub struct SessionWorkingDirectory {
 impl SessionWorkingDirectory {
     pub fn new(path: PathBuf, access: SessionWorkingDirectoryAccess) -> Self {
         Self { path, access }
-    }
-}
-
-impl<'de> Deserialize<'de> for SessionWorkingDirectory {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Entry {
-            path: PathBuf,
-            #[serde(default)]
-            access: SessionWorkingDirectoryAccess,
-        }
-
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Raw {
-            Path(PathBuf),
-            Entry(Entry),
-        }
-
-        match Raw::deserialize(deserializer)? {
-            Raw::Path(path) => Ok(Self {
-                path,
-                access: SessionWorkingDirectoryAccess::Inherit,
-            }),
-            Raw::Entry(entry) => Ok(Self {
-                path: entry.path,
-                access: entry.access,
-            }),
-        }
     }
 }
 
@@ -152,29 +120,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn deserializes_legacy_paths_and_structured_entries() {
-        let legacy: Vec<SessionWorkingDirectory> =
-            serde_json::from_str(r#"["/tmp/a","/tmp/b"]"#).unwrap();
-        assert_eq!(
-            legacy,
-            vec![
-                SessionWorkingDirectory::new(
-                    "/tmp/a".into(),
-                    SessionWorkingDirectoryAccess::Inherit
-                ),
-                SessionWorkingDirectory::new(
-                    "/tmp/b".into(),
-                    SessionWorkingDirectoryAccess::Inherit
-                ),
-            ]
-        );
-
-        let mixed: Vec<SessionWorkingDirectory> = serde_json::from_str(
-            r#"["/tmp/a",{"path":"/tmp/b","access":"readonly"},{"path":"/tmp/c","access":"readwrite"}]"#,
+    fn deserializes_structured_entries() {
+        let entries: Vec<SessionWorkingDirectory> = serde_json::from_str(
+            r#"[{"path":"/tmp/a"},{"path":"/tmp/b","access":"readonly"},{"path":"/tmp/c","access":"readwrite"}]"#,
         )
         .unwrap();
-        assert_eq!(mixed[0].access, SessionWorkingDirectoryAccess::Inherit);
-        assert_eq!(mixed[1].access, SessionWorkingDirectoryAccess::ReadOnly);
-        assert_eq!(mixed[2].access, SessionWorkingDirectoryAccess::ReadWrite);
+        assert_eq!(entries[0].access, SessionWorkingDirectoryAccess::Inherit);
+        assert_eq!(entries[1].access, SessionWorkingDirectoryAccess::ReadOnly);
+        assert_eq!(entries[2].access, SessionWorkingDirectoryAccess::ReadWrite);
+        assert!(serde_json::from_str::<SessionWorkingDirectory>(r#""/tmp/a""#).is_err());
     }
 }

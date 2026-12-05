@@ -46,13 +46,6 @@ describe('last used conversation', () => {
     expect(readLastSessionId()).toBe('42')
   })
 
-  test('adopts the pre-namespaced key written by earlier builds', () => {
-    localStorage.setItem('agena.chat.selected-session-id', JSON.stringify('7'))
-    reloadLastSessionId()
-    expect(readLastSessionId()).toBe('7')
-    expect(JSON.parse(localStorage.getItem(localStorageKeys.chat.lastSessionId) || '""')).toBe('7')
-  })
-
   test('clearing removes the record so a new client starts empty', () => {
     writeLastSessionId('9')
     clearLastSessionId()

@@ -94,31 +94,8 @@ describe('flat network permission editor', () => {
     expect(writes).toHaveLength(0)
     expect(panel.saveError.value).toContain('Seatbelt')
     expect(JSON.parse(panel.networkJson.value)).toEqual(candidate)
-    expect(panel.savedConfig.value.network).toEqual(offline)
+    expect(panel.savedConfig.value.network).toEqual({ version: 2, default: 'deny' })
     expect(panel.dirty.value).toBe(true)
-  })
-
-  test('legacy empty JSON is persisted as an explicit offline policy', async () => {
-    const { panel, writes } = await editor({ network: { default: 'allow' } })
-    panel.networkJson.value = '{}'
-    await panel.save()
-    expect(writes).toEqual([{ path: 'permission', value: { network: offline }, scope: 'global' }])
-    expect(panel.networkCustom.value).toBe(true)
-    expect(panel.networkMode('default')).toBe('deny')
-    expect(panel.networkMode('inbound')).toBe('deny')
-    expect(panel.networkMode('hostLoopback')).toBe('deny')
-    expect(panel.dirty.value).toBe(false)
-  })
-
-  test('loading legacy empty network keeps all five offline settings local', async () => {
-    const { panel, writes } = await editor({ network: {} }, { network: builtIn }, { scope: 'workspace' })
-    expect(panel.config.value.network).toEqual(offline)
-    expect(panel.networkMode('default')).toBe('deny')
-    for (const field of networkFields) expect(panel.networkSource(field)).toBe('local')
-    expect(writes).toHaveLength(0)
-    panel.setNetworkMode('default', 'allow')
-    await panel.save()
-    expect(writes[0]?.value).toEqual({ network: builtIn })
   })
 
   test('a version-only policy inherits every field', async () => {

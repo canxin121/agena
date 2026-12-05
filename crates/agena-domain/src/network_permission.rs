@@ -244,29 +244,6 @@ impl NetworkPermissionConfig {
 
     /// Apply only authored fields. Lists replace their own list, including [].
     pub fn merge_from(&mut self, overlay: Self) {
-        self.merge_legacy_from(overlay);
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.egress
-            .as_ref()
-            .is_none_or(NetworkEgressConfig::is_empty)
-            && self
-                .ingress
-                .as_ref()
-                .is_none_or(NetworkIngressConfig::is_empty)
-    }
-
-    /// Decode the retired nested shape at an explicit file-migration boundary.
-    /// Ordinary settings/API deserialization accepts only the flat format.
-    pub fn from_legacy_value(value: serde_json::Value) -> Result<Self, String> {
-        serde_path_to_error::deserialize::<_, flat::LegacyNetworkDocument>(value)
-            .map(flat::LegacyNetworkDocument::into_native)
-            .map_err(|error| format!("permission.network.{}: {}", error.path(), error.inner()))
-    }
-
-    /// Apply directional fields before converting a historical nested policy.
-    pub fn merge_legacy_from(&mut self, overlay: Self) {
         if let Some(overlay) = overlay.egress {
             let current = self.egress.get_or_insert_with(Default::default);
             if overlay.default.is_some() {
@@ -288,6 +265,16 @@ impl NetworkPermissionConfig {
                 current.host_loopback = overlay.host_loopback;
             }
         }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.egress
+            .as_ref()
+            .is_none_or(NetworkEgressConfig::is_empty)
+            && self
+                .ingress
+                .as_ref()
+                .is_none_or(NetworkIngressConfig::is_empty)
     }
 
     /// Validate the shared native contract. Backend capability checks are separate.
@@ -603,20 +590,42 @@ mod tests {
     #[test]
     fn native_product_keeps_identity_after_flat_transport() {
         use std::hash::{Hash, Hasher};
-        let policy = NetworkPermissionConfig::from_legacy_value(json!({
-            "egress":{"default":"deny","allow":[{
-                "to":[
-                    {"cidr":"10.20.0.0/16","except":["10.20.10.0/24"]},
-                    {"cidr":"2001:db8::10/128"}
-                ],
-                "ports":[
-                    {"protocol":"tcp","port":443},
-                    {"protocol":"tcp","port":8000,"endPort":8099},
-                    {"protocol":"udp","port":53}
-                ]
-            }]}
-        }))
-        .unwrap();
+        let policy = NetworkPermissionConfig {
+            egress: Some(NetworkEgressConfig {
+                default: Some(NetworkAction::Deny),
+                allow: Some(vec![NetworkRuleConfig {
+                    to: Some(vec![
+                        NetworkPeerConfig {
+                            cidr: "10.20.0.0/16".into(),
+                            except: vec!["10.20.10.0/24".into()],
+                        },
+                        NetworkPeerConfig {
+                            cidr: "2001:db8::10/128".into(),
+                            except: vec![],
+                        },
+                    ]),
+                    ports: Some(vec![
+                        NetworkPortConfig {
+                            protocol: Some(NetworkProtocol::Tcp),
+                            port: Some(443),
+                            end_port: None,
+                        },
+                        NetworkPortConfig {
+                            protocol: Some(NetworkProtocol::Tcp),
+                            port: Some(8000),
+                            end_port: Some(8099),
+                        },
+                        NetworkPortConfig {
+                            protocol: Some(NetworkProtocol::Udp),
+                            port: Some(53),
+                            end_port: None,
+                        },
+                    ]),
+                }]),
+                deny: None,
+            }),
+            ingress: None,
+        };
         let flat = serde_json::to_value(&policy).unwrap();
         assert_eq!(flat["allow"].as_array().unwrap().len(), 4);
         assert_eq!(flat["allow"][0]["ports"], json!([443, "8000-8099"]));
@@ -672,39 +681,6 @@ mod tests {
     }
 
     #[test]
-    fn unversioned_network_blocks_keep_historical_complete_policy_semantics() {
-        let original: crate::PermissionConfig = serde_json::from_value(json!({
-            "network":{
-                "default":"allow",
-                "allow":[{"to":"192.0.2.0/24"}],
-                "deny":[{"to":"192.0.2.128/25"}]
-            }
-        }))
-        .unwrap();
-        let mut inherited = original.clone();
-        inherited.merge_from(serde_json::from_value(json!({})).unwrap());
-        assert_eq!(inherited, original);
-        for network in [json!({}), json!({"default":"deny"}), json!({"allow":[]})] {
-            let overlay: crate::PermissionConfig =
-                serde_json::from_value(json!({"network":network})).unwrap();
-            assert!(!overlay.is_empty());
-            let mut merged = original.clone();
-            merged.merge_from(overlay);
-            assert_eq!(merged.network.unwrap(), NetworkPermissionConfig::offline());
-        }
-        let mut replaced = original;
-        replaced.merge_from(
-            serde_json::from_value(json!({"network":{"allow":[{"to":"198.51.100.7"}]}})).unwrap(),
-        );
-        assert_eq!(
-            serde_json::to_value(replaced).unwrap(),
-            json!({
-                "network":{"version":2,"default":"deny","allow":[{"to":"198.51.100.7"}],"deny":[],"inbound":"deny","hostLoopback":"deny"}
-            })
-        );
-    }
-
-    #[test]
     fn explicit_wildcard_and_omitted_selectors_match_native_any() {
         let config: NetworkPermissionConfig =
             serde_json::from_value(json!({"allow":[{"to":"*"}]})).unwrap();
@@ -718,7 +694,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(empty_except).unwrap(),
             json!({
-                "version":2,"default":"deny","allow":[{"to":"*"}],"deny":[],"inbound":"deny","hostLoopback":"deny"
+                "version":2,"allow":[{"to":"*"}]
             })
         );
         assert!(serde_json::from_value::<NetworkPermissionConfig>(json!({"allow":[{}]})).is_err());
@@ -777,25 +753,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_layers_are_resolved_explicitly_before_flat_migration() {
-        let mut policy = NetworkPermissionConfig::from_legacy_value(json!({
-            "egress":{"default":"allow","deny":[{"to":[{"cidr":"10.0.0.0/8"}]}]}
-        }))
-        .unwrap();
-        let overlay = NetworkPermissionConfig::from_legacy_value(json!({
-            "egress":{"allow":[{"to":[{"cidr":"192.0.2.10/32"}]}]}
-        }))
-        .unwrap();
-        policy.merge_legacy_from(overlay);
-        assert_eq!(
-            serde_json::to_value(&policy).unwrap(),
-            json!({
-                "version":2,"default":"allow","allow":[{"to":"192.0.2.10"}],"deny":[{"to":"10.0.0.0/8"}]
-            })
-        );
-    }
-
-    #[test]
     fn obsolete_network_schema_and_approval_modes_are_rejected() {
         for value in [
             json!({"internet":"allow"}),
@@ -831,12 +788,15 @@ mod tests {
             json!({"ports":[{"protocol":"udp","port":9000,"endPort":8000}]}),
             json!({"ports":[{"protocol":"icmp","port":53}]}),
         ] {
-            let policy: NetworkPermissionConfig =
-                NetworkPermissionConfig::from_legacy_value(json!({
-                    "egress":{"allow":[rule.clone()]}
-                }))
-                .unwrap();
-            assert!(policy.validate().is_err(), "{rule}");
+            let rule: NetworkRuleConfig = serde_json::from_value(rule.clone()).unwrap();
+            let policy = NetworkPermissionConfig {
+                egress: Some(NetworkEgressConfig {
+                    allow: Some(vec![rule.clone()]),
+                    ..Default::default()
+                }),
+                ingress: None,
+            };
+            assert!(policy.validate().is_err(), "{rule:?}");
         }
     }
 
@@ -861,8 +821,9 @@ mod tests {
                 .step_by(2)
                 .map(|offset| format!("{}/32", std::net::Ipv4Addr::from(base + offset)))
                 .collect::<Vec<_>>();
-            let policy: NetworkPermissionConfig = NetworkPermissionConfig::from_legacy_value(json!({
-                "egress":{"allow":[{"to":[{"cidr":format!("10.0.0.0/{prefix}"),"except":except}]}]}
+            let policy: NetworkPermissionConfig = serde_json::from_value(json!({
+                "version": 2,
+                "allow": [{"to": format!("10.0.0.0/{prefix}"), "except": except}]
             }))
             .unwrap();
             let result = policy.validate_for_platform("linux");
@@ -939,11 +900,11 @@ mod tests {
     #[test]
     fn linux_rejects_ipv6_ranges_straddling_mapped_addresses() {
         for cidr in ["::/0", "::/80", "::fffe:0:0/95"] {
-            let policy: NetworkPermissionConfig =
-                NetworkPermissionConfig::from_legacy_value(json!({
-                    "egress":{"allow":[{"to":[{"cidr":cidr}]}]}
-                }))
-                .unwrap();
+            let policy: NetworkPermissionConfig = serde_json::from_value(json!({
+                "version": 2,
+                "allow": [{"to": cidr}]
+            }))
+            .unwrap();
             assert!(policy.validate().is_ok());
             assert!(
                 policy
@@ -954,15 +915,16 @@ mod tests {
             );
         }
         for cidr in ["2001:db8::/32", "fd00::/8", "::ffff:192.0.2.0/120"] {
-            let policy: NetworkPermissionConfig =
-                NetworkPermissionConfig::from_legacy_value(json!({
-                    "egress":{"allow":[{"to":[{"cidr":cidr}]}]}
-                }))
-                .unwrap();
+            let policy: NetworkPermissionConfig = serde_json::from_value(json!({
+                "version": 2,
+                "allow": [{"to": cidr}]
+            }))
+            .unwrap();
             policy.validate_for_platform("linux").unwrap();
         }
-        let all: NetworkPermissionConfig = NetworkPermissionConfig::from_legacy_value(json!({
-            "egress":{"allow":[{}]}
+        let all: NetworkPermissionConfig = serde_json::from_value(json!({
+            "version": 2,
+            "allow": [{"to": "*"}]
         }))
         .unwrap();
         all.validate_for_platform("linux").unwrap();
@@ -970,11 +932,11 @@ mod tests {
 
     #[test]
     fn platform_validation_matches_native_backend_capabilities() {
-        let fine_grained: NetworkPermissionConfig =
-            NetworkPermissionConfig::from_legacy_value(json!({
-                "egress":{"allow":[{"to":[{"cidr":"192.0.2.1/32"}]}]}
-            }))
-            .unwrap();
+        let fine_grained: NetworkPermissionConfig = serde_json::from_value(json!({
+            "version": 2,
+            "allow": [{"to": "192.0.2.1/32"}]
+        }))
+        .unwrap();
         assert!(fine_grained.validate_for_platform("linux").is_ok());
         assert!(fine_grained.validate_for_platform("windows").is_ok());
         assert!(
@@ -984,24 +946,25 @@ mod tests {
                 .contains("network.allow")
         );
         for value in [
-            json!({"ingress":{"default":"allow"}}),
-            json!({"ingress":{"hostLoopback":"allow"}}),
+            json!({"version": 2, "inbound": "allow"}),
+            json!({"version": 2, "hostLoopback": "allow"}),
         ] {
-            let policy: NetworkPermissionConfig =
-                NetworkPermissionConfig::from_legacy_value(value).unwrap();
+            let policy: NetworkPermissionConfig = serde_json::from_value(value).unwrap();
             assert!(policy.validate_for_platform("linux").is_err());
             assert!(policy.validate_for_platform("windows").is_ok());
         }
-        let loopback: NetworkPermissionConfig = NetworkPermissionConfig::from_legacy_value(json!({
-            "ingress":{"hostLoopback":"allow"}
+        let loopback: NetworkPermissionConfig = serde_json::from_value(json!({
+            "version": 2,
+            "hostLoopback": "allow"
         }))
         .unwrap();
         assert!(loopback.validate_for_platform("macos").is_err());
-        let bidirectional: NetworkPermissionConfig =
-            NetworkPermissionConfig::from_legacy_value(json!({
-                "ingress":{"default":"allow","hostLoopback":"allow"}
-            }))
-            .unwrap();
+        let bidirectional: NetworkPermissionConfig = serde_json::from_value(json!({
+            "version": 2,
+            "inbound": "allow",
+            "hostLoopback": "allow"
+        }))
+        .unwrap();
         assert!(bidirectional.validate_for_platform("macos").is_ok());
         for platform in ["linux", "macos", "windows"] {
             NetworkPermissionConfig::offline()

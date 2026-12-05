@@ -78,18 +78,13 @@ fn is_any(value: &NetworkProtocol) -> bool {
 
 impl NetworkDocument {
     pub(super) fn into_native(self) -> Result<NetworkPermissionConfig, String> {
-        // Unversioned flat policies historically replaced the whole block.
-        // Materialize their omitted denies/empty lists so upgrading never
-        // reopens a permission through a newly inherited parent value.
-        let legacy = match self.version {
-            None => true,
-            Some(2) => false,
-            Some(version) => {
-                return Err(format!(
-                    "permission.network.version {version} is unsupported; expected 2"
-                ));
-            }
-        };
+        if let Some(version) = self.version
+            && version != 2
+        {
+            return Err(format!(
+                "permission.network.version {version} is unsupported; expected 2"
+            ));
+        }
         let rules = |rules: Vec<RuleDocument>, kind| {
             rules
                 .into_iter()
@@ -100,27 +95,13 @@ impl NetworkDocument {
                 .collect::<Result<Vec<_>, String>>()
         };
         let egress = NetworkEgressConfig {
-            default: self
-                .default
-                .or_else(|| legacy.then_some(NetworkAction::Deny)),
-            allow: self
-                .allow
-                .map(|value| rules(value, "allow"))
-                .transpose()?
-                .or_else(|| legacy.then(Vec::new)),
-            deny: self
-                .deny
-                .map(|value| rules(value, "deny"))
-                .transpose()?
-                .or_else(|| legacy.then(Vec::new)),
+            default: self.default,
+            allow: self.allow.map(|value| rules(value, "allow")).transpose()?,
+            deny: self.deny.map(|value| rules(value, "deny")).transpose()?,
         };
         let ingress = NetworkIngressConfig {
-            default: self
-                .inbound
-                .or_else(|| legacy.then_some(NetworkAction::Deny)),
-            host_loopback: self
-                .host_loopback
-                .or_else(|| legacy.then_some(NetworkAction::Deny)),
+            default: self.inbound,
+            host_loopback: self.host_loopback,
         };
         Ok(NetworkPermissionConfig {
             egress: (!egress.is_empty()).then_some(egress),
@@ -324,25 +305,5 @@ impl PortDocument {
             port: Some(start),
             end_port: end.filter(|end| *end != start),
         })
-    }
-}
-
-// The retired nested shape is read only by the explicit migration boundary.
-// Keeping it separate prevents ordinary settings/API writes from accepting it.
-#[derive(Default, Deserialize)]
-#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct LegacyNetworkDocument {
-    #[serde(default, deserialize_with = "deserialize_present")]
-    egress: Option<NetworkEgressConfig>,
-    #[serde(default, deserialize_with = "deserialize_present")]
-    ingress: Option<NetworkIngressConfig>,
-}
-
-impl LegacyNetworkDocument {
-    pub(super) fn into_native(self) -> NetworkPermissionConfig {
-        NetworkPermissionConfig {
-            egress: self.egress,
-            ingress: self.ingress,
-        }
     }
 }

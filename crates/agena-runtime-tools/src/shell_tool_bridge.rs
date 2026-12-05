@@ -317,7 +317,7 @@ impl ActiveShellToolBridge {
             use std::os::unix::fs::PermissionsExt;
 
             let mut builder = tempfile::Builder::new();
-            builder.prefix("ag-tb-");
+            builder.prefix("agena-sandbox-tb-");
             let temp_dir = std::env::temp_dir();
             let dir = if temp_dir.as_os_str().len() > 64 && std::path::Path::new("/tmp").is_dir() {
                 builder.tempdir_in("/tmp").or_else(|_| builder.tempdir())

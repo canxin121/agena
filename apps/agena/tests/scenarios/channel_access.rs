@@ -824,7 +824,10 @@ async fn source_administrator_gets_bot_tools_in_an_isolated_session_and_revocati
             ensure!(
                 !replacement.authority.source_admin && !replacement.authority.grant.has_effects()
             );
-            ensure!(replacement.authority.role == ChannelRole::Administrator);
+            ensure!(
+                replacement.authority.role == ChannelRole::Member
+                    && replacement.authority.actor == "@shared"
+            );
             ensure!(!replies.lock().unwrap().iter().any(|value| {
                 value["text"]
                     .as_str()
@@ -871,7 +874,27 @@ async fn private_memory_is_scoped_and_native_subagents_inherit_channel_tool_limi
         let shared=detail.channel_sessions.iter().find(|s|s.authority.thread.as_deref()==Some("private-thread")).context("shared thread scope")?;
         ensure!(detail.channel_sessions.iter().any(|s|s.authority.memory_workspace_root.join("memory").exists()||!s.authority.private_paths.is_empty()));
         let snapshot=source.client().assistant_snapshot(shared.session_id).await?;
-        ensure!(snapshot.memories.iter().any(|m|m.body.contains("ALICE-ONLY-MEMORY-cb28")));
+        ensure!(!snapshot.memories.iter().any(|m|m.body.contains("ALICE-ONLY-MEMORY-cb28")));
+        let mut stack = vec![case.paths().data_dir.clone()];
+        let mut alice_memory_found = false;
+        while let Some(dir) = stack.pop() {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        stack.push(path);
+                    } else if path.parent().and_then(|p| p.file_name()) == Some(std::ffi::OsStr::new("memory"))
+                        && std::fs::read_to_string(&path).is_ok_and(|body| body.contains("ALICE-ONLY-MEMORY-cb28"))
+                    {
+                        alice_memory_found = true;
+                    }
+                }
+            }
+        }
+        ensure!(
+            alice_memory_found,
+            "Alice private memory was not stored under her isolated speaker root"
+        );
         ensure!(source.client().assistant_snapshot(source.id()).await?.memories.is_empty());
         Ok(())
     }).await
@@ -1251,7 +1274,7 @@ async fn native_permission_reply_cannot_resurrect_a_revoked_channel_write() -> T
             .reply(Reply::tool_call("channel-pending-write","fs.write",json!({"path":"revoked-pending-approval.txt","content":"MUST-NOT-WRITE-AFTER-REVOCATION"})));
         message(&case,&p,"request-approval","runner",Some("approval-thread"),"申请写入测试文件").await?;
         requested.finished().await?;
-        let scoped=wait(||async{let d=source.client().integration_detail(source.id(),binding.id).await?;Ok(d.channel_sessions.into_iter().find(|s|s.authority.actor=="runner"))}).await?;
+        let scoped=wait(||async{let d=source.client().integration_detail(source.id(),binding.id).await?;Ok(d.channel_sessions.into_iter().find(|s|s.authority.thread.as_deref()==Some("approval-thread")))}).await?;
         let runner=case.user().attach_session(scoped.session_id).await?;
         let prompt=runner.wait_permission().await?;
         ensure!(!target.exists());

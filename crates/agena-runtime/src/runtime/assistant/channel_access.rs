@@ -100,7 +100,8 @@ fn channel_scope_keys(
         .channel_policy
         .as_ref()
         .ok_or(Error::Invalid("channel policy required"))?;
-    let speaker = (session_mode == ChannelSessionMode::PerActor).then_some(actor);
+    let speaker =
+        (session_mode == ChannelSessionMode::PerActor || actor == "@service").then_some(actor);
     let mut privacy = json!({"binding":binding.id,"provider":binding.spec.provider,"identity":policy.identity,"kind":kind,"resource":resource,"thread":thread,"speaker":speaker});
     if source_admin {
         privacy["source_admin"] = json!(true);

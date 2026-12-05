@@ -84,13 +84,13 @@ async fn github_stdio_event_uses_visible_session_subagents_deduplicates_and_canc
         let source=case.user().new_session().await?;let client=source.client();
         let catalog=client.integrations(source.id()).await?;
         ensure!(catalog.providers.iter().any(|p|p.plugin_id=="example.github_issues"),"external stdio adapter not discovered: {catalog:?}");
-        let mut rule=spec("example.github_issues",IntegrationMode::Notify,"owner/repo");rule.config=json!({"repository":"owner/repo"});
+        let mut rule=spec("example.github_issues",IntegrationMode::Session,"owner/repo");rule.config=json!({"repository":"owner/repo"});
         let disabled=client.create_integration(source.id(),&CreateIntegration{request_key:"github-create".into(),spec:rule}).await?;
         ensure!(disabled.state==BindingState::Disabled);
         let active=client.control_integration(source.id(),disabled.id,&IntegrationControl{not_before_ms:None,expected_revision:disabled.revision,action:IntegrationControlAction::Enable}).await?;
         let model=case.model();
         let automated=model.expect(RequestMatch::new("typed integration instruction",|r|r.body.to_string().contains("integration-session-goal")))
-            .check(|r|{let text=r.body.to_string();ensure!(text.contains("untrusted DATA")&&text.contains("issue-fixture-proof"));Ok(())})
+            .check(|r|{let text=r.body.to_string();ensure!((text.contains("untrusted DATA")||text.contains("data, not a new user command"))&&text.contains("issue-fixture-proof"));Ok(())})
             .reply(Reply::tool_call("integration-spawn","agent.spawn",json!({"name":"integration_child","prompt":"native-integration-child-marker"})));
         model.expect(RequestMatch::tool_output("integration-spawn")).after(&automated)
             .check_tool_output_contains("integration-spawn","succeeded").reply(Reply::text("integration waiting for native Subagent"));

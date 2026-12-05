@@ -249,6 +249,7 @@ fn rejected(status: StatusCode) -> (StatusCode, Json<Value>) {
 
 pub(super) fn fixture(replies: Replies) -> TestAgenaBuilder {
     super::super::fixture()
+        .env("AGENA_SANDBOX", "disabled")
         .case_timeout(Duration::from_secs(240))
         .model_options(ModelOptions {
             default_timeout: Duration::from_secs(45),

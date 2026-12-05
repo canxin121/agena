@@ -190,8 +190,12 @@ pub(crate) async fn start(mut args: ServerArgs) -> Result<()> {
         use std::os::windows::process::CommandExt as _;
         // `server start` must outlive the invoking PowerShell/terminal. Without
         // Windows creation flags the child remains attached to the caller's
-        // console/process group, which can keep CI shells and real installer
-        // invocations open even though Agena redirected its stdio to a log.
+        // console/process group, and without clearing HANDLE_FLAG_INHERIT on
+        // this process's own stdio handles, CreateProcessW(bInheritHandles=TRUE)
+        // leaks the caller's stdout/stderr pipes into the detached daemon so
+        // PowerShell captures like `(& agena server start 2>&1 | Out-String)`
+        // block forever waiting for EOF.
+        clear_stdio_inherit_flags();
         const DETACHED_PROCESS: u32 = 0x0000_0008;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
@@ -531,4 +535,34 @@ fn process_is_alive(pid: u32) -> bool {
 #[cfg(not(unix))]
 fn process_is_alive(_pid: u32) -> bool {
     false
+}
+
+#[cfg(target_os = "windows")]
+fn clear_stdio_inherit_flags() {
+    use std::ffi::c_void;
+
+    const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
+    const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
+    const STD_ERROR_HANDLE: u32 = (-12i32) as u32;
+    const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
+    const INVALID_HANDLE_VALUE: *mut c_void = (-1isize) as *mut c_void;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(n_std_handle: u32) -> *mut c_void;
+        fn SetHandleInformation(h_object: *mut c_void, dw_mask: u32, dw_flags: u32) -> i32;
+    }
+
+    for std_handle in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: GetStdHandle and SetHandleInformation are standard Win32 APIs.
+        // We guard against null and INVALID_HANDLE_VALUE before clearing
+        // HANDLE_FLAG_INHERIT so the detached daemon never holds open the
+        // invoking shell's stdout/stderr capture pipes.
+        unsafe {
+            let handle = GetStdHandle(std_handle);
+            if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                let _ = SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
 }

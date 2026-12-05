@@ -175,10 +175,17 @@ jobs:
           & $installer -Action Start -InstallDir $env:INSTALL_DIR
           Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$env:TEST_PORT/api/v1/health" -TimeoutSec 15 | Out-Null
 
-          Write-Host '[remote-release] reinstall the recorded release'
-          & $installer -Action Reinstall -InstallDir $env:INSTALL_DIR -NoPathUpdate
-          & $installer -Action Status -InstallDir $env:INSTALL_DIR
-          Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$env:TEST_PORT/api/v1/health" -TimeoutSec 15 | Out-Null
+          $remoteActions = (Get-Command $installer).Parameters['Action'].Attributes |
+            Where-Object { $_ -is [System.Management.Automation.ValidateSetAttribute] } |
+            ForEach-Object { $_.ValidValues }
+          if ($remoteActions -contains 'Reinstall') {
+            Write-Host '[remote-release] reinstall the recorded release'
+            & $installer -Action Reinstall -InstallDir $env:INSTALL_DIR -NoPathUpdate
+            & $installer -Action Status -InstallDir $env:INSTALL_DIR
+            Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$env:TEST_PORT/api/v1/health" -TimeoutSec 15 | Out-Null
+          } else {
+            Write-Host '[remote-release] skip reinstall: published release installer does not support Reinstall'
+          }
 
           Write-Host '[remote-release] uninstall'
           & $installer -Action Uninstall -InstallDir $env:INSTALL_DIR -NoPathUpdate

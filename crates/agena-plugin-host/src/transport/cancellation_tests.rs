@@ -325,17 +325,20 @@ while True:
 
 #[cfg(unix)]
 async fn stdio_probe() -> Arc<super::stdio::StdioTransport> {
-    Arc::new(
-        super::stdio::StdioTransport::spawn(
-            "python3",
-            &["-u".into(), "-c".into(), STDIO_PROBE.into()],
-            &std::collections::HashMap::new(),
-            None,
-            None,
+    agena_process::sandbox::scope_enabled(false, async {
+        Arc::new(
+            super::stdio::StdioTransport::spawn(
+                "python3",
+                &["-u".into(), "-c".into(), STDIO_PROBE.into()],
+                &std::collections::HashMap::new(),
+                None,
+                None,
+            )
+            .await
+            .unwrap(),
         )
-        .await
-        .unwrap(),
-    )
+    })
+    .await
 }
 
 #[cfg(unix)]

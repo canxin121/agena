@@ -448,6 +448,7 @@ while line := sys.stdin.buffer.readline():
 #[cfg(unix)]
 #[tokio::test]
 async fn scoped_stdio_dispatches_sessionless_auth_on_bootstrap_and_origin_scoped_processes() {
+    agena_process::sandbox::scope_enabled(false, async {
     use crate::config::{PluginPackage, RestartPolicy};
 
     let workspace = tempfile::tempdir().unwrap();
@@ -535,4 +536,6 @@ async fn scoped_stdio_dispatches_sessionless_auth_on_bootstrap_and_origin_scoped
     );
     let shutdown = host.shutdown_report().await;
     assert!(shutdown.failures.is_empty(), "{:?}", shutdown.failures);
+    })
+    .await;
 }

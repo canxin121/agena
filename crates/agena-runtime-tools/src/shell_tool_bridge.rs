@@ -363,7 +363,7 @@ impl ActiveShellToolBridge {
                 })?;
             let bin_dir = executable_path
                 .as_ref()
-                .and_then(|exe| exe.parent().map(Path::to_path_buf));
+                .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf));
             (bin_dir, name.clone(), Listener::Pipe { name, server })
         };
 

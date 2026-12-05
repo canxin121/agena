@@ -338,14 +338,17 @@ function Set-EnvFromVsDevCmd {
   } elseif (-not (Test-Path $Compiler)) {
     throw "MSVC target compiler missing for host=$HostArch target=${Arch}: $Compiler"
   }
-  if (Test-Path $TargetBin) {
-    $env:PATH = "$TargetBin;$env:PATH"
-  }
   # link.exe is a host tool even when it links ARM COFF.  Keep it available
-  # explicitly when the ARM compiler directory is absent from the VS image.
+  # explicitly when the ARM compiler directory is absent from the VS image,
+  # but always place $TargetBin ahead of it so build scripts that invoke
+  # cl.exe via PATH (such as openssl-src's nmake) pick the target compiler
+  # rather than the host x64 compiler.
   $HostLinkBin = Join-Path $VCToolsRoot "bin\$HostToolArch\x64"
   if (Test-Path $HostLinkBin) {
     $env:PATH = "$HostLinkBin;$env:PATH"
+  }
+  if (Test-Path $TargetBin) {
+    $env:PATH = "$TargetBin;$env:PATH"
   }
   $env:VCToolsInstallDir = "$VCToolsRoot\"
 

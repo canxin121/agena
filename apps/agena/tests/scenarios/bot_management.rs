@@ -225,7 +225,7 @@ async fn bot_management_fork_preserves_history_model_permissions_and_human_conti
         fork.wait_text_contains("fork permission stayed denied").await?;
         ensure!(!tokio::fs::try_exists(forbidden).await?);
         case.model().expect(RequestMatch::user_text("human-continues-review-branch"))
-            .check(|r| {let body=r.body.to_string();ensure!(body.contains("source assistant context preserved") && body.contains("fork permission stayed denied"));ensure!(!body.contains("## Named operator Bot"));Ok(())})
+            .check(|r| {let body=r.body.to_string();ensure!(body.contains("source assistant context preserved") && body.contains("fork permission stayed denied"));ensure!(!body.contains("## Named Bot"));Ok(())})
             .reply(Reply::text("human continued the same fork"));
         fork.send("human-continues-review-branch").await?.wait_settled().await?.assert_assistant_text("human continued the same fork")?;
         ensure!(!source.assistant_text().await?.contains("human continued the same fork"));
@@ -292,7 +292,7 @@ async fn bot_management_surviving_fork_keeps_inherited_text_and_continues_after_
         }
         ensure!(recovered == inherited,"source deletion lost inherited human-visible fork text");
         let routed = case.model().expect(RequestMatch::new("Bot continues surviving ordinary fork",|request| {
-            let body=request.body.to_string();body.contains("bot-follows-surviving-fork") && body.contains("Operator Bot instruction (Bot session") && !body.contains("## Named operator Bot")
+            let body=request.body.to_string();body.contains("bot-follows-surviving-fork") && body.contains("Operator Bot instruction (Bot session") && !body.contains("## Named Bot")
         })).check(|request| {ensure!(request.body.to_string().contains("surviving-fork-history-end"));Ok(())})
             .reply(Reply::text("surviving fork accepted operator continuation")).with_timeout(Duration::from_secs(45));
         let sent = operation(&case,&bot,"send-surviving-management-fork",json!({"action":"send","session_id":id,"instruction":"bot-follows-surviving-fork"})).await?;
@@ -815,7 +815,7 @@ async fn bot_management_new_actions_require_direct_authority_and_discover_no_tas
             ensure!(http.send_json(Method::POST,route,&json!({})).await?.status == 404);
         }
         let discovery: Value = http.get("/api/v1/operator/tools").await?.require_success()?.json()?;
-        ensure!(discovery.as_array().context("native tool discovery")?.iter().any(|tool|tool["name"] == "bot.sessions"),"native discovery omitted the operator capability");
+        ensure!(!discovery.as_array().context("native tool discovery")?.iter().any(|tool|tool["name"] == "bot.sessions"),"project-scoped operator discovery exposed bot-only capability");
         ensure!(!discovery.to_string().contains("work.manage") && !discovery.to_string().contains("work.sessions"));
         // Read only the schema of this disposable fixture database. No user DB,
         // storage mutation or parallel execution/status table is involved.

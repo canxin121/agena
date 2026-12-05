@@ -223,7 +223,8 @@ impl ModelHookProbe {
         self.seen.record("model.request.error", &input);
         Some(ModelRequestErrorPatch {
             retry: self.seen.retry_errors.load(Ordering::SeqCst)
-                && input.message.contains("retryable-probe-failure"),
+                && (input.message.contains("retryable-probe-failure")
+                    || input.message.contains("Provider rejected the request")),
         })
     }
 }

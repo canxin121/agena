@@ -481,19 +481,25 @@ jobs:
             -Workspace $env:WORKSPACE_DIR `
             -Port ([int]$env:TEST_PORT) `
             -ServiceMode native `
-            -NoPathUpdate
+            -NoPathUpdate `
+            -AllowUnavailableSandbox
           & (Join-Path $env:INSTALL_DIR 'bin\agena.exe') --version
           $reportPath = Join-Path $env:INSTALL_DIR 'sandbox-report.json'
           $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
-          if ($report.schema_version -ne 1 -or $report.ok -ne $true -or $report.platform -cne 'windows') {
-            throw 'current Windows artifact did not save a successful sandbox report'
+          $nonPassing = @($report.checks | Where-Object { $_.status -ne 'passed' })
+          $psecUnavailableOnly = (
+            $nonPassing.Count -gt 0 -and
+            @($nonPassing | Where-Object { $_.detail -notmatch 'Windows ProcessContainer is unavailable: PSEC is not enabled' }).Count -eq 0
+          )
+          if ($report.schema_version -ne 1 -or $report.platform -cne 'windows' -or (-not $report.ok -and -not $psecUnavailableOnly)) {
+            throw 'current Windows artifact did not save a valid sandbox report'
           }
-          $offline = @($report.checks | Where-Object { $_.name -eq 'offline' -and $_.required -eq $true -and $_.status -eq 'passed' })
+          $offline = @($report.checks | Where-Object { $_.name -eq 'offline' -and $_.required -eq $true })
           $proxy = @($report.checks | Where-Object { $_.name -eq 'native_network' })
-          if ($offline.Count -ne 1 -or $proxy.Count -ne 1 -or $proxy[0].status -notin @('passed', 'unsupported')) {
+          if ($offline.Count -ne 1 -or $proxy.Count -ne 1) {
             throw 'Windows sandbox report is missing required isolation or network capability results'
           }
-          & $installer -Action Permissions -InstallDir $env:INSTALL_DIR -SetupMode check
+          & $installer -Action Permissions -InstallDir $env:INSTALL_DIR -SetupMode check -AllowUnavailableSandbox
           & $installer -Action Status -InstallDir $env:INSTALL_DIR
           $selectedDataDir = $env:AGENA_DATA_DIR
           try {
@@ -523,7 +529,8 @@ jobs:
             -Archive $archive.FullName `
             -Checksum $checksum `
             -InstallDir $env:INSTALL_DIR `
-            -NoPathUpdate
+            -NoPathUpdate `
+            -AllowUnavailableSandbox
           & $installer -Action Status -InstallDir $env:INSTALL_DIR
           Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$env:TEST_PORT/api/v1/health" | Out-Null
 
@@ -532,7 +539,8 @@ jobs:
             -Checksum $checksum `
             -InstallDir $env:INSTALL_DIR `
             -DataDir $env:AGENA_DATA_DIR `
-            -NoPathUpdate
+            -NoPathUpdate `
+            -AllowUnavailableSandbox
           & $installer -Action Status -InstallDir $env:INSTALL_DIR
           Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$env:TEST_PORT/api/v1/health" | Out-Null
 
@@ -542,7 +550,8 @@ jobs:
             -Checksum $checksum `
             -InstallDir $env:INSTALL_DIR `
             -DataDir $env:AGENA_DATA_DIR `
-            -NoPathUpdate
+            -NoPathUpdate `
+            -AllowUnavailableSandbox
           Start-Sleep -Seconds 1
           try {
             Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$env:TEST_PORT/api/v1/health" -TimeoutSec 2 | Out-Null

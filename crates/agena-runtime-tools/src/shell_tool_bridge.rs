@@ -316,14 +316,17 @@ impl ActiveShellToolBridge {
         let (dir, private_dir, bin_dir, socket_address, listener) = {
             use std::os::unix::fs::PermissionsExt;
 
-            let dir = tempfile::Builder::new()
-                .prefix("agena-sandbox-tool-bridge-")
-                .tempdir()
-                .map_err(|error| {
-                    ToolError::plugin(format!("create shell tool bridge dir: {error}"))
-                })?;
+            let mut builder = tempfile::Builder::new();
+            builder.prefix("ag-tb-");
+            let temp_dir = std::env::temp_dir();
+            let dir = if temp_dir.as_os_str().len() > 64 && std::path::Path::new("/tmp").is_dir() {
+                builder.tempdir_in("/tmp").or_else(|_| builder.tempdir())
+            } else {
+                builder.tempdir()
+            }
+            .map_err(|error| ToolError::plugin(format!("create shell tool bridge dir: {error}")))?;
             let _ = std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700));
-            let socket_path = dir.path().join("tool.sock");
+            let socket_path = dir.path().join("t.sock");
             let listener = tokio::net::UnixListener::bind(&socket_path).map_err(|error| {
                 ToolError::plugin(format!("bind shell tool bridge socket: {error}"))
             })?;

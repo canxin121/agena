@@ -517,6 +517,16 @@ impl PluginTransport for ScopedStdioTransport {
                     self.process(origins).await?.dispatch(method, params).await
                 }
             }
+            method::SERVICE_INVOKE
+                if params.get("service").and_then(serde_json::Value::as_str)
+                    == Some(crate::sdk::integration::INTEGRATION_SERVICE)
+                    && current_host_callback_context().is_some_and(|context| {
+                        context.authority_token.is_some() && context.session_id.is_none()
+                    }) =>
+            {
+                self.inner.ensure_bootstrap_scope().await?;
+                self.inner.bootstrap.dispatch(method, params).await
+            }
             _ => self.process(None).await?.dispatch(method, params).await,
         }
     }

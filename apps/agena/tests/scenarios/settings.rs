@@ -106,7 +106,7 @@ async fn flat_network_editor_reads_parent_and_keeps_explicit_offline_until_delet
         .configure_global(|config| {
             config["permission"]["network"] = json!({"default":"allow"});
         })
-        .workspace_config(json!({"permission":{"network":{}}}))
+        .workspace_config(json!({"permission":{"network":{"version":2,"default":"deny","allow":[],"deny":[],"inbound":"deny","hostLoopback":"deny"}}}))
         .run(|case| async move {
             let settings = case.settings();
             let before: Value = settings
@@ -573,6 +573,22 @@ async fn failed_reload_keeps_loaded_settings_and_old_receipts_reject_a_new_serve
         .run(|case| async move {
             let settings = case.settings();
             let original = tokio::fs::read(&case.paths().global_config).await?;
+            // Wait for any startup model-catalog refresh to settle before
+            // capturing `before.generation`, since a catalog refresh publishes
+            // a new runtime generation when it completes.
+            let startup_client = case.client().await;
+            let startup_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+            loop {
+                let status = startup_client.runtime_status().await?;
+                let catalog_active = status.background_tasks.iter().any(|task| {
+                    task.kind == agena_api::resource::RuntimeBackgroundTaskKind::ModelCatalogRefresh
+                        && task.finished_at.is_none()
+                });
+                if !catalog_active || tokio::time::Instant::now() >= startup_deadline {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
             let before = settings.snapshot().await?;
             case.write_config(
                 SettingsLayer::Global,
@@ -587,7 +603,13 @@ async fn failed_reload_keeps_loaded_settings_and_old_receipts_reject_a_new_serve
             );
             let client = case.client().await;
             let status = client.runtime_status().await?;
-            ensure!(status.generation == before.generation);
+            ensure!(
+                status.generation == before.generation,
+                "gen {} != {}, tasks: {:?}",
+                status.generation,
+                before.generation,
+                status.background_tasks
+            );
             let task = status
                 .background_tasks
                 .iter()

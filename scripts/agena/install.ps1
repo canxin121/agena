@@ -20,7 +20,8 @@ Param(
   [ValidateSet("auto", "check")]
   [string]$SetupMode = "auto",
   [switch]$NoPathUpdate,
-  [switch]$PurgeData
+  [switch]$PurgeData,
+  [switch]$AllowUnavailableSandbox
 )
 
 $ErrorActionPreference = "Stop"
@@ -716,8 +717,19 @@ function Test-InstalledSandbox {
   }
   $failed = @($checks | Where-Object { $_.required -eq $true -and $_.status -ne "passed" })
   if ($result.ExitCode -ne 0 -or -not $report.ok -or $offline.Count -ne 1 -or $nativeNetwork.Count -ne 1 -or $failed.Count -ne 0) {
-    $details = ($checks | Where-Object { $_.status -ne "passed" } | ForEach-Object { "$($_.name): $($_.detail)" }) -join "; "
-    throw "Required sandbox verification failed (exit $($result.ExitCode)). $details"
+    $nonPassing = @($checks | Where-Object { $_.status -ne "passed" })
+    $details = ($nonPassing | ForEach-Object { "$($_.name): $($_.detail)" }) -join "; "
+    $psecUnavailableOnly = (
+      $AllowUnavailableSandbox -and
+      $offline.Count -eq 1 -and
+      $nonPassing.Count -gt 0 -and
+      @($nonPassing | Where-Object { $_.detail -notmatch 'Windows ProcessContainer is unavailable: PSEC is not enabled' }).Count -eq 0
+    )
+    if ($psecUnavailableOnly) {
+      Write-Warning "Continuing with unavailable Windows PSEC sandbox (-AllowUnavailableSandbox): $details"
+    } else {
+      throw "Required sandbox verification failed (exit $($result.ExitCode)). $details"
+    }
   }
   $script:SandboxReport = $report
 }

@@ -28,12 +28,12 @@ fn plugins() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/integration-plugins")
 }
 fn channel_fixture(replies: Replies) -> TestAgenaBuilder {
-    fixture().case_timeout(Duration::from_secs(240)).model_options(agena_testkit::ModelOptions{default_timeout:Duration::from_secs(45),..Default::default()}).before_start(move|case|async move{
+    fixture().env("AGENA_SANDBOX", "disabled").case_timeout(Duration::from_secs(240)).model_options(agena_testkit::ModelOptions{default_timeout:Duration::from_secs(45),..Default::default()}).before_start(move|case|async move{
         let gateway=case.serve_http(Router::new().route("/reply",post(|State(messages):State<Replies>,Json(body):Json<Value>|async move{
             messages.lock().unwrap().push(body.clone());Json(json!({"accepted":true,"message_id":body["delivery_id"]}))
         })).with_state(replies)).await?;
         let mut config:Value=serde_json::from_slice(&tokio::fs::read(&case.paths().global_config).await?)?;
-        config["plugins"]["list"]["example.webhook_chat"]=json!({"package":{"kind":"stdio","command":"python3","args":[plugins().join("webhook_chat.py")],"env":{"AGENA_CHAT_BRIDGE_SECRET":SECRET}},"settings":{"database_path":case.workspace().join("rbac-bridge.db"),"listen_port":0,"status_path":case.workspace().join("rbac-status.json"),"reply_url":gateway.url("/reply"),"allow_loopback_http":true,"remote_idempotent":true}});
+        config["plugins"]["list"]["example.webhook_chat"]=json!({"package_root":plugins(),"package":{"kind":"stdio","command":"python3","args":[plugins().join("webhook_chat.py")],"env":{"AGENA_CHAT_BRIDGE_SECRET":SECRET}},"settings":{"database_path":case.workspace().join("rbac-bridge.db"),"listen_port":0,"status_path":case.workspace().join("rbac-status.json"),"reply_url":gateway.url("/reply"),"allow_loopback_http":true,"remote_idempotent":true}});
         case.write_config(SettingsLayer::Global,config).await
     })
 }

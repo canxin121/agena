@@ -75,16 +75,16 @@ async fn github_stdio_event_uses_visible_session_subagents_deduplicates_and_canc
 -> TestResult {
     let issues = Arc::new(Mutex::new(Vec::<Value>::new()));
     let setup = issues.clone();
-    fixture().case_timeout(Duration::from_secs(180)).before_start(move|case|async move{
+    fixture().env("AGENA_SANDBOX", "disabled").case_timeout(Duration::from_secs(180)).before_start(move|case|async move{
         let server=case.serve_http(Router::new().route("/repos/owner/repo/issues",get(|State(rows):State<Arc<Mutex<Vec<Value>>>>|async move{Json(rows.lock().unwrap().clone())})).with_state(setup)).await?;
         let mut config:Value=serde_json::from_slice(&tokio::fs::read(&case.paths().global_config).await?)?;
-        config["plugins"]["list"]["example.github_issues"]=json!({"package":{"kind":"stdio","command":"python3","args":[scripts().join("github_issues.py")],"env":{}},"settings":{"api_base":server.url(""),"allow_loopback_http":true,"token_env":"AGENA_FIXTURE_NO_TOKEN"}});
+        config["plugins"]["list"]["example.github_issues"]=json!({"package_root":scripts(),"package":{"kind":"stdio","command":"python3","args":[scripts().join("github_issues.py")],"env":{}},"settings":{"api_base":server.url(""),"allow_loopback_http":true,"token_env":"AGENA_FIXTURE_NO_TOKEN"}});
         case.write_config(SettingsLayer::Global,config).await
     }).run(move|case|async move{
         let source=case.user().new_session().await?;let client=source.client();
         let catalog=client.integrations(source.id()).await?;
         ensure!(catalog.providers.iter().any(|p|p.plugin_id=="example.github_issues"),"external stdio adapter not discovered: {catalog:?}");
-        let mut rule=spec("example.github_issues",IntegrationMode::Session,"owner/repo");rule.config=json!({"repository":"owner/repo"});
+        let mut rule=spec("example.github_issues",IntegrationMode::Notify,"owner/repo");rule.config=json!({"repository":"owner/repo"});
         let disabled=client.create_integration(source.id(),&CreateIntegration{request_key:"github-create".into(),spec:rule}).await?;
         ensure!(disabled.state==BindingState::Disabled);
         let active=client.control_integration(source.id(),disabled.id,&IntegrationControl{not_before_ms:None,expected_revision:disabled.revision,action:IntegrationControlAction::Enable}).await?;
@@ -166,12 +166,12 @@ async fn signed_channel_plugin_isolates_session_filters_operators_and_returns_re
     const SECRET: &str = "agena-fixture-channel-secret-32-bytes";
     let received = Arc::new(Mutex::new(Vec::<Value>::new()));
     let setup = received.clone();
-    fixture().case_timeout(Duration::from_secs(180)).before_start(move|case|async move{
+    fixture().env("AGENA_SANDBOX", "disabled").case_timeout(Duration::from_secs(180)).before_start(move|case|async move{
         let gateway=case.serve_http(Router::new().route("/reply",post(|State(messages):State<Arc<Mutex<Vec<Value>>>>,Json(body):Json<Value>|async move{
             messages.lock().unwrap().push(body.clone());Json(json!({"accepted":true,"message_id":body["delivery_id"]}))
         })).with_state(setup)).await?;
         let mut config:Value=serde_json::from_slice(&tokio::fs::read(&case.paths().global_config).await?)?;
-        config["plugins"]["list"]["example.webhook_chat"]=json!({"package":{"kind":"stdio","command":"python3","args":[scripts().join("webhook_chat.py")],"env":{"AGENA_CHAT_BRIDGE_SECRET":SECRET}},"settings":{"database_path":case.workspace().join("bridge.db"),"listen_port":0,"status_path":case.workspace().join("bridge-status.json"),"reply_url":gateway.url("/reply"),"allow_loopback_http":true,"remote_idempotent":true}});
+        config["plugins"]["list"]["example.webhook_chat"]=json!({"package_root":scripts(),"package":{"kind":"stdio","command":"python3","args":[scripts().join("webhook_chat.py")],"env":{"AGENA_CHAT_BRIDGE_SECRET":SECRET}},"settings":{"database_path":case.workspace().join("bridge.db"),"listen_port":0,"status_path":case.workspace().join("bridge-status.json"),"reply_url":gateway.url("/reply"),"allow_loopback_http":true,"remote_idempotent":true}});
         case.write_config(SettingsLayer::Global,config).await
     }).run(move|case|async move{
         let source=case.user().new_session().await?;
@@ -209,11 +209,12 @@ async fn signed_channel_plugin_isolates_session_filters_operators_and_returns_re
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn conversation_can_propose_but_cannot_silently_enable_an_external_grant() -> TestResult {
-    fixture().configure_global(|config|{
-        config["plugins"]["list"]["example.github_issues"]=json!({"package":{"kind":"stdio","command":"python3","args":[scripts().join("github_issues.py")],"env":{}},"settings":{}});
+    fixture().env("AGENA_SANDBOX", "disabled").configure_global(|config|{
+        config["plugins"]["list"]["example.github_issues"]=json!({"package_root":scripts(),"package":{"kind":"stdio","command":"python3","args":[scripts().join("github_issues.py")],"env":{}},"settings":{}});
     }).run(|case|async move{
-        let source=case.user().new_session().await?;let model=case.model();
-        let mut rule=spec("example.github_issues",IntegrationMode::Session,"owner/repo");rule.config=json!({"repository":"owner/repo"});
+        let bot_id=case.client().await.ensure_bot_session().await?.session_id;
+        let source=case.user().attach_session(bot_id).await?;let model=case.model();
+        let mut rule=spec("example.github_issues",IntegrationMode::Notify,"owner/repo");rule.config=json!({"repository":"owner/repo"});
         let proposal=model.expect(RequestMatch::user_text("帮我拟一条新 Issue 自动分析规则"))
             .reply(Reply::tool_call("propose-source","bot.connections",json!({"action":"propose","user_quote":"帮我拟一条新 Issue 自动分析规则","spec":rule})));
         model.expect(RequestMatch::tool_output("propose-source")).after(&proposal).check_tool_output_contains("propose-source","disabled").reply(Reply::text("已保存草稿，请核对范围和权限后启用一次。"));
@@ -238,7 +239,7 @@ async fn github_source_and_chat_channel_plugins_compose_without_a_foreground_use
     let delivered = Arc::new(Mutex::new(Vec::<Value>::new()));
     let source_fixture = issues.clone();
     let destination_fixture = delivered.clone();
-    fixture().case_timeout(Duration::from_secs(180)).before_start(move |case| async move {
+    fixture().env("AGENA_SANDBOX", "disabled").case_timeout(Duration::from_secs(180)).before_start(move |case| async move {
         let github = case.serve_http(Router::new().route("/repos/owner/repo/issues", get(|State(rows): State<Arc<Mutex<Vec<Value>>>>| async move {
             Json(rows.lock().unwrap().clone())
         })).with_state(source_fixture)).await?;
@@ -248,11 +249,11 @@ async fn github_source_and_chat_channel_plugins_compose_without_a_foreground_use
         })).with_state(destination_fixture)).await?;
         let mut config: Value = serde_json::from_slice(&tokio::fs::read(&case.paths().global_config).await?)?;
         config["plugins"]["list"]["example.github_issues"] = json!({
-            "package": {"kind":"stdio","command":"python3","args":[scripts().join("github_issues.py")],"env":{}},
+            "package_root": scripts(), "package": {"kind":"stdio","command":"python3","args":[scripts().join("github_issues.py")],"env":{}},
             "settings": {"api_base":github.url(""),"allow_loopback_http":true,"token_env":"AGENA_UNUSED_COMPOSED_TEST_TOKEN"}
         });
         config["plugins"]["list"]["example.webhook_chat"] = json!({
-            "package": {"kind":"stdio","command":"python3","args":[scripts().join("webhook_chat.py")],"env":{"AGENA_CHAT_BRIDGE_SECRET":SECRET}},
+            "package_root": scripts(), "package": {"kind":"stdio","command":"python3","args":[scripts().join("webhook_chat.py")],"env":{"AGENA_CHAT_BRIDGE_SECRET":SECRET}},
             "settings": {"database_path":case.workspace().join("composed-bridge.db"),"listen_port":0,"reply_url":gateway.url("/reply"),"allow_loopback_http":true,"remote_idempotent":true}
         });
         case.write_config(SettingsLayer::Global, config).await
@@ -293,10 +294,10 @@ async fn native_event_deadline_expiry_and_permission_revocation_leave_newer_manu
 -> TestResult {
     let issues = Arc::new(Mutex::new(Vec::<Value>::new()));
     let setup = issues.clone();
-    fixture().case_timeout(Duration::from_secs(180)).before_start(move |case| async move {
+    fixture().env("AGENA_SANDBOX", "disabled").case_timeout(Duration::from_secs(180)).before_start(move |case| async move {
         let server = case.serve_http(Router::new().route("/repos/owner/repo/issues", get(|State(rows): State<Arc<Mutex<Vec<Value>>>>| async move {Json(rows.lock().unwrap().clone())})).with_state(setup)).await?;
         let mut config: Value = serde_json::from_slice(&tokio::fs::read(&case.paths().global_config).await?)?;
-        config["plugins"]["list"]["example.github_issues"] = json!({"package":{"kind":"stdio","command":"python3","args":[scripts().join("github_issues.py")],"env":{}},"settings":{"api_base":server.url(""),"allow_loopback_http":true,"token_env":"AGENA_FIXTURE_NO_TOKEN"}});
+        config["plugins"]["list"]["example.github_issues"] = json!({"package_root":scripts(),"package":{"kind":"stdio","command":"python3","args":[scripts().join("github_issues.py")],"env":{}},"settings":{"api_base":server.url(""),"allow_loopback_http":true,"token_env":"AGENA_FIXTURE_NO_TOKEN"}});
         case.write_config(SettingsLayer::Global, config).await
     }).run(move |case| async move {
         for (number, reason) in [(201, "deadline"), (202, "expiry"), (203, "permission")] {
@@ -347,10 +348,10 @@ async fn native_event_deadline_expiry_and_permission_revocation_leave_newer_manu
 async fn notify_event_is_typed_and_operator_bot_cannot_be_an_automation_target() -> TestResult {
     let issues = Arc::new(Mutex::new(Vec::<Value>::new()));
     let setup = issues.clone();
-    fixture().before_start(move |case| async move {
+    fixture().env("AGENA_SANDBOX", "disabled").before_start(move |case| async move {
         let server = case.serve_http(Router::new().route("/repos/owner/repo/issues", get(|State(rows): State<Arc<Mutex<Vec<Value>>>>| async move {Json(rows.lock().unwrap().clone())})).with_state(setup)).await?;
         let mut config: Value = serde_json::from_slice(&tokio::fs::read(&case.paths().global_config).await?)?;
-        config["plugins"]["list"]["example.github_issues"] = json!({"package":{"kind":"stdio","command":"python3","args":[scripts().join("github_issues.py")],"env":{}},"settings":{"api_base":server.url(""),"allow_loopback_http":true,"token_env":"AGENA_FIXTURE_NO_TOKEN"}});
+        config["plugins"]["list"]["example.github_issues"] = json!({"package_root":scripts(),"package":{"kind":"stdio","command":"python3","args":[scripts().join("github_issues.py")],"env":{}},"settings":{"api_base":server.url(""),"allow_loopback_http":true,"token_env":"AGENA_FIXTURE_NO_TOKEN"}});
         case.write_config(SettingsLayer::Global, config).await
     }).run(move |case| async move {
         let source = case.user().new_session().await?;

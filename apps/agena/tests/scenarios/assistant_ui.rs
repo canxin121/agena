@@ -24,7 +24,7 @@ async fn terminal_assistant_memory_and_proactive_contact() -> TestResult {
 }
 
 async fn assistant_ui(terminal: bool) -> TestResult {
-    fixture().without_password().case_timeout(Duration::from_secs(300))
+    fixture().env("AGENA_SANDBOX", "disabled").without_password().case_timeout(Duration::from_secs(300))
         .model_options(agena_testkit::ModelOptions { default_timeout: Duration::from_secs(120), ..Default::default() })
         .run(move |case| async move {
             use serde_json::json;
@@ -76,11 +76,11 @@ async fn terminal_plugin_integrations_authorization_workflow() -> TestResult {
 }
 
 async fn integration_ui(terminal: bool) -> TestResult {
-    fixture().without_password().case_timeout(Duration::from_secs(180)).before_start(|case|async move{
+    fixture().env("AGENA_SANDBOX", "disabled").without_password().case_timeout(Duration::from_secs(180)).before_start(|case|async move{
         use axum::{Json,Router,routing::get};use serde_json::{Value,json};
         let peer=case.serve_http(Router::new().route("/repos/owner/repository/issues",get(||async{Json(json!([]))}))).await?;
         let mut config:Value=serde_json::from_slice(&tokio::fs::read(&case.paths().global_config).await?)?;
-        config["plugins"]["list"]["example.github_issues"]=json!({"package":{"kind":"stdio","command":"python3","args":[repository().join("examples/integration-plugins/github_issues.py")],"env":{}},"settings":{"api_base":peer.url(""),"allow_loopback_http":true,"token_env":"AGENA_UNUSED_FIXTURE_CREDENTIAL"}});
+        config["plugins"]["list"]["example.github_issues"]=json!({"package_root":repository().join("examples/integration-plugins"),"package":{"kind":"stdio","command":"python3","args":[repository().join("examples/integration-plugins/github_issues.py")],"env":{}},"settings":{"api_base":peer.url(""),"allow_loopback_http":true,"token_env":"AGENA_UNUSED_FIXTURE_CREDENTIAL"}});
         case.write_config(agena_testkit::SettingsLayer::Global,config).await
     }).run(move|case|async move{
         let source=case.user().new_session().await?;let http=case.http().await;
@@ -108,10 +108,10 @@ async fn terminal_channel_access_policy_editor_and_conflict() -> TestResult {
 }
 
 async fn channel_access_ui(terminal: bool) -> TestResult {
-    fixture().without_password().case_timeout(Duration::from_secs(180)).before_start(|case|async move{
+    fixture().env("AGENA_SANDBOX", "disabled").without_password().case_timeout(Duration::from_secs(180)).before_start(|case|async move{
         use serde_json::{Value,json};
         let mut config:Value=serde_json::from_slice(&tokio::fs::read(&case.paths().global_config).await?)?;
-        config["plugins"]["list"]["example.webhook_chat"]=json!({"package":{"kind":"stdio","command":"python3","args":[repository().join("examples/integration-plugins/webhook_chat.py")],"env":{"AGENA_CHAT_BRIDGE_SECRET":"channel-access-ui-local-fixture-secret-32"}},"settings":{"database_path":case.workspace().join("access-ui-bridge.db"),"listen_port":0,"spool_only":true}});
+        config["plugins"]["list"]["example.webhook_chat"]=json!({"package_root":repository().join("examples/integration-plugins"),"package":{"kind":"stdio","command":"python3","args":[repository().join("examples/integration-plugins/webhook_chat.py")],"env":{"AGENA_CHAT_BRIDGE_SECRET":"channel-access-ui-local-fixture-secret-32"}},"settings":{"database_path":case.workspace().join("access-ui-bridge.db"),"listen_port":0,"spool_only":true}});
         case.write_config(agena_testkit::SettingsLayer::Global,config).await
     }).run(move|case|async move{
         use agena_api::integrations::*;use serde_json::json;

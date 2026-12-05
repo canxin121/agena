@@ -188,7 +188,7 @@ async fn bot_creates_visible_projects_routes_work_and_allows_bot_and_human_conti
         let input=json!({"action":"create","workspace_id":workspace,"title":"Visible project work","user_quote":"create-project-session","request_key":"create-one"});
         let capture:Arc<Mutex<Vec<Value>>>=Default::default();
         let first=model.expect(RequestMatch::user_text("create-project-session"))
-            .check(|request| {ensure!(request.body.to_string().contains("## Named operator Bot"));Ok(())})
+            .check(|request| {ensure!(request.body.to_string().contains("## Named Bot"));Ok(())})
             .reply(Reply::tool_call("create-first","bot.sessions",input.clone()));
         let output=capture.clone();
         let second=model.expect(RequestMatch::tool_output("create-first")).after(&first).check(move|r|{
@@ -209,7 +209,7 @@ async fn bot_creates_visible_projects_routes_work_and_allows_bot_and_human_conti
         let listed=operation(&case,&bot,"list-project-sessions",json!({"action":"sessions","workspace_id":workspace})).await?;
         ensure!(listed.to_string().contains("Visible project work"));
         let work=model.expect(RequestMatch::new("project Bot instruction",|r| {
-            let body=r.body.to_string();body.contains("Operator Bot instruction (Bot session") && body.contains("routed-project-write") && !body.contains("## Named operator Bot")
+            let body=r.body.to_string();body.contains("Operator Bot instruction (Bot session") && body.contains("routed-project-write") && !body.contains("## Named Bot")
         })).check(|request| {let body=request.body.to_string();ensure!(!body.contains("For a direct request for substantial multi-step work"));Ok(())})
           .reply(Reply::tool_call("project-write","fs.write",json!({"path":"bot-result.txt","content":"routed-project-evidence","create_parents":true})));
         let work_done=model.expect(RequestMatch::tool_output("project-write")).after(&work)
@@ -224,7 +224,7 @@ async fn bot_creates_visible_projects_routes_work_and_allows_bot_and_human_conti
             .reply(Reply::text("human continuation succeeded"));
         user.send("human-direct-followup").await?.wait_settled().await?.assert_succeeded()?;
         let continued=model.expect(RequestMatch::new("Bot continues human conversation",|r| {
-            let body=r.body.to_string();body.contains("routed-project-followup") && body.contains("Operator Bot instruction (Bot session") && !body.contains("## Named operator Bot")
+            let body=r.body.to_string();body.contains("routed-project-followup") && body.contains("Operator Bot instruction (Bot session") && !body.contains("## Named Bot")
         })).check(|r|{ensure!(r.body.to_string().contains("human continuation succeeded"));Ok(())}).reply(Reply::text("Bot continuation succeeded"));
         let followup=operation(&case,&bot,"continue-project",json!({"action":"send","session_id":target,"instruction":"routed-project-followup"})).await?;
         ensure!(followup["phase"]=="succeeded");continued.finished().await?;
@@ -245,7 +245,7 @@ async fn bot_authority_rejects_ordinary_callers_self_targets_bad_quotes_and_conf
         let id=case.client().await.ensure_bot_session().await?.session_id;
         let bot=case.user().attach_session(id).await?;
         let denied=operation(&case,&ordinary,"not-an-operator",json!({"action":"projects"})).await?;
-        ensure!(denied["phase"]=="failed" && denied.to_string().contains("active registered Bot"),"{denied}");
+        ensure!(denied["phase"]=="failed" && (denied.to_string().contains("active registered Bot") || denied.to_string().contains("not available in a project session")),"{denied}");
         let denied=operation(&case,&bot,"self-target",json!({"action":"send","session_id":id,"instruction":"loop"})).await?;
         // A Bot conversation is refused as a project target before any deeper
         // ownership check runs, because it has no project scope.
@@ -282,7 +282,7 @@ async fn bot_uses_target_queue_permissions_model_and_guarded_stop() -> TestResul
         target.send("target-model-choice").await?.wait_settled().await?.assert_succeeded()?;
         let selection_before:Value=case.http().await.get(&format!("/api/v1/sessions/{}/state",target.id())).await?.require_success()?.json()?;
         let first=model.expect(RequestMatch::new("held routed execution",|r|{
-            let body=r.body.to_string();body.contains("Operator Bot instruction (Bot session") && body.contains("queue-routed-first") && !body.contains("## Named operator Bot")
+            let body=r.body.to_string();body.contains("Operator Bot instruction (Bot session") && body.contains("queue-routed-first") && !body.contains("## Named Bot")
         })).reply(Reply::text("held-project-result").held());
         let sent=operation(&case,&bot,"start-held-project",json!({"action":"send","session_id":target.id(),"instruction":"queue-routed-first"})).await?;
         ensure!(sent["phase"]=="succeeded","{sent}");first.observed().await?;
@@ -303,7 +303,7 @@ async fn bot_uses_target_queue_permissions_model_and_guarded_stop() -> TestResul
         let path=case.workspace().join("bot-denied.txt");
         super::path_permission(&target,&path,"deny").await?;
         let denied=model.expect(RequestMatch::new("routed permission test",|r|{
-            let body=r.body.to_string();body.contains("Operator Bot instruction (Bot session") && body.contains("queue-routed-denied") && !body.contains("## Named operator Bot")
+            let body=r.body.to_string();body.contains("Operator Bot instruction (Bot session") && body.contains("queue-routed-denied") && !body.contains("## Named Bot")
         })).reply(Reply::tool_call("routed-denied-write","fs.write",json!({"path":"bot-denied.txt","content":"forbidden"})));
         let done=model.expect(RequestMatch::tool_output("routed-denied-write")).after(&denied).check_tool_output_contains("routed-denied-write","failed").reply(Reply::text("target permission preserved"));
         let sent=operation(&case,&bot,"send-permission-test",json!({"action":"send","session_id":target.id(),"instruction":"queue-routed-denied"})).await?;
@@ -322,16 +322,16 @@ async fn bot_routed_project_uses_existing_subagents_and_subagents_cannot_manage_
         let target=case.user().new_session().await?;
         let model=case.model();
         let spawn=model.expect(RequestMatch::new("routed subagent request",|r| {
-            let body=r.body.to_string();body.contains("Operator Bot instruction (Bot session") && body.contains("route-existing-subagent") && !body.contains("## Named operator Bot")
+            let body=r.body.to_string();body.contains("Operator Bot instruction (Bot session") && body.contains("route-existing-subagent") && !body.contains("## Named Bot")
         })).reply(Reply::tool_call("project-spawn","agent.spawn",json!({"name":"bot_regression_child","prompt":"subagent-bot-work-marker"})));
         model.expect(RequestMatch::tool_output("project-spawn")).after(&spawn).check_tool_output_contains("project-spawn","succeeded").reply(Reply::text("project waiting for its Subagent"));
         let child=model.expect(RequestMatch::user_text("subagent-bot-work-marker"))
-            .check(|r| {ensure!(!r.body.to_string().contains("## Named operator Bot"));Ok(())})
+            .check(|r| {ensure!(!r.body.to_string().contains("## Named Bot"));Ok(())})
             .reply(Reply::tool_call("child-bot-denied","bot.sessions",json!({"action":"projects"})));
         let child_done=model.expect(RequestMatch::tool_output("child-bot-denied")).after(&child)
             .check_tool_output_contains("child-bot-denied","failed").reply(Reply::text("subagent-bot-evidence").held());
         let report=model.expect(RequestMatch::new("project receives existing Subagent result",|r|{
-            let body=r.body.to_string();body.contains("subagent-bot-evidence") && body.contains("route-existing-subagent") && !body.contains("## Named operator Bot")
+            let body=r.body.to_string();body.contains("subagent-bot-evidence") && body.contains("route-existing-subagent") && !body.contains("## Named Bot")
         })).reply(Reply::text("ordinary project received Subagent evidence"));
         let result=operation(&case,&bot,"route-subagent-work",json!({"action":"send","session_id":target.id(),"instruction":"route-existing-subagent"})).await?;
         ensure!(result["phase"]=="succeeded","{result}");

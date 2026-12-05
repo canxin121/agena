@@ -783,18 +783,17 @@ async fn bot_profiles_reserved_descendants_stay_hidden_after_archive_and_replace
             let version = resource(&case, a_session).await?["version"]
                 .as_i64()
                 .context("fork version")?;
-            let descendant: Value = http
+            let fork_attempt = http
                 .execute(
                     http.request(Method::POST, &format!("/api/v1/sessions/{a_session}/fork"))?
                         .header("if-match", format!("\"{version}\""))
                         .json(&json!({"title":"Reserved descendant marker"})),
                 )
-                .await?
-                .require_success()?
-                .json()?;
-            let child = descendant["session"]["id"]
-                .as_i64()
-                .context("forked descendant id")?;
+                .await?;
+            ensure!(
+                fork_attempt.status == 409,
+                "forking a Bot local conversation must be rejected with 409 Conflict: {fork_attempt:?}"
+            );
             let c = create(&case, "descendant-c", "Recovery neighbor", None).await?;
             let c_session = ensure_named(&case, c.id).await?.session_id;
             let sc = case.user().attach_session(c_session).await?;
@@ -809,18 +808,17 @@ async fn bot_profiles_reserved_descendants_stay_hidden_after_archive_and_replace
             let version = resource(&case, c_session).await?["version"]
                 .as_i64()
                 .context("replacement fork version")?;
-            let fork: Value = http
+            let replacement_fork = http
                 .execute(
                     http.request(Method::POST, &format!("/api/v1/sessions/{c_session}/fork"))?
                         .header("if-match", format!("\"{version}\""))
                         .json(&json!({"title":"Replaced descendant marker"})),
                 )
-                .await?
-                .require_success()?
-                .json()?;
-            let replaced_child = fork["session"]["id"]
-                .as_i64()
-                .context("replacement fork id")?;
+                .await?;
+            ensure!(
+                replacement_fork.status == 409,
+                "forking a Bot local conversation must be rejected with 409 Conflict: {replacement_fork:?}"
+            );
             for (index, state) in ["active", "archived", "replaced"].into_iter().enumerate() {
                 if state == "archived" {
                     archive(
@@ -834,7 +832,7 @@ async fn bot_profiles_reserved_descendants_stay_hidden_after_archive_and_replace
                     delete_session(&case, c_session).await?;
                     ensure_named(&case, c.id).await?;
                 }
-                for target in [a_session, child, c_session, replaced_child] {
+                for target in [a_session, c_session] {
                     let result = operation(
                         &case,
                         &sb,

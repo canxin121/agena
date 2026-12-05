@@ -14,6 +14,7 @@ use super::{
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bot_global_registry_does_not_register_or_inherit_project() -> TestResult {
     fixture()
+        .env("AGENA_SANDBOX", "disabled")
         .case_timeout(Duration::from_secs(120))
         .seed_file("workspace/AGENTS.md", b"PROJECT-GUIDANCE-ONLY-785".to_vec())
         .seed_file("workspace/scope.txt", b"project-relative-marker".to_vec())

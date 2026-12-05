@@ -741,8 +741,7 @@ function Save-SandboxReport {
   try {
     $json = ($script:SandboxReport | ConvertTo-Json -Depth 8 -Compress) + [Environment]::NewLine
     [IO.File]::WriteAllText($temporary, $json, (New-Object Text.UTF8Encoding $false))
-    if (Test-Path -LiteralPath $path) { [IO.File]::Replace($temporary, $path, $null) }
-    else { Move-Item -LiteralPath $temporary -Destination $path }
+    Move-Item -LiteralPath $temporary -Destination $path -Force
   }
   finally {
     if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }

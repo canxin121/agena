@@ -155,6 +155,8 @@ jobs:
           Move-Item -LiteralPath $download -Destination $installer
           New-Item -ItemType Directory -Force -Path $env:WORKSPACE_DIR | Out-Null
 
+          $remoteParams = (Get-Command $installer).Parameters.Keys
+          $sandboxArgs = if ($remoteParams -contains 'AllowUnavailableSandbox') { @('-AllowUnavailableSandbox') } else { @() }
           Write-Host "[remote-release] install matching installer and binary from $($release.tag_name)"
           & $installer -Action Install `
             -Repo $env:GITHUB_REPOSITORY `
@@ -164,7 +166,8 @@ jobs:
             -Workspace $env:WORKSPACE_DIR `
             -Port ([int]$env:TEST_PORT) `
             -ServiceMode native `
-            -NoPathUpdate
+            -NoPathUpdate `
+            @sandboxArgs
 
           Write-Host '[remote-release] status + health'
           & $installer -Action Status -InstallDir $env:INSTALL_DIR
@@ -180,7 +183,7 @@ jobs:
             ForEach-Object { $_.ValidValues }
           if ($remoteActions -contains 'Reinstall') {
             Write-Host '[remote-release] reinstall the recorded release'
-            & $installer -Action Reinstall -InstallDir $env:INSTALL_DIR -NoPathUpdate
+            & $installer -Action Reinstall -InstallDir $env:INSTALL_DIR -NoPathUpdate @sandboxArgs
             & $installer -Action Status -InstallDir $env:INSTALL_DIR
             Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$env:TEST_PORT/api/v1/health" -TimeoutSec 15 | Out-Null
           } else {

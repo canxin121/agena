@@ -21,7 +21,7 @@ pub(super) fn validate(config: &PermissionConfig) -> Result<(), PermissionConfig
                 .values()
                 .any(|modes| modes.sandbox_mode() == Ok(PathPermissionMode::Deny));
             if has_explicit_deny
-                && !mxc_sdk::process_container_common::base_container_runner::supports_native_denied_paths()
+                && !mxc_sdk::process_container_common::base_container_runner::BaseContainerRunner::supports_native_denied_paths()
             {
                 return Err(PermissionConfigError::UnsupportedSandbox {
                     field: "permission.path.rules".into(),

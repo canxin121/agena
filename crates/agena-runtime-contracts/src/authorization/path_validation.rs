@@ -502,7 +502,7 @@ mod tests {
         assert!(error.contains("original.txt"), "{error}");
         assert!(error.contains("alias.txt"), "{error}");
 
-        if mxc_sdk::process_container_common::base_container_runner::supports_native_denied_paths()
+        if mxc_sdk::process_container_common::base_container_runner::BaseContainerRunner::supports_native_denied_paths()
         {
             let error = validate_permission_config_for_workspace(
                 &config(serde_json::json!({

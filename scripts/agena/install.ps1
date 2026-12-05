@@ -108,7 +108,7 @@ function Assert-StoragePaths([switch]$InstallOnly) {
     }
     $ancestor = $path
     while ($ancestor) {
-      if ((Test-Path -LiteralPath $ancestor) -and ((Get-Item -LiteralPath $ancestor).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      if ((Test-Path -LiteralPath $ancestor) -and ((Get-Item -LiteralPath $ancestor -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw "Agena storage directories must not traverse links or junctions: $ancestor"
       }
       $ancestor = [IO.Path]::GetDirectoryName($ancestor)

@@ -2,7 +2,7 @@
 
 > Generated from the bundled plugin manifests. Regenerate with the `generate_tools_reference` Cargo example or `agena inspect --tools-reference`.
 
-The compiled catalog contains **31 plugins and 236 execution tools**. Open a plugin to browse its declarations and tools. Each tool lists its canonical ID, applicable session types, and declared input and output contracts.
+The compiled catalog contains **31 plugins and 237 execution tools**. Open a plugin to browse its declarations and tools. Each tool lists its canonical ID, applicable session types, and declared input and output contracts.
 
 For a running instance, use `agena plugin status` and `agena plugin inspect <plugin-id>`. Within a session, `plugins_list` and `tools_list` discover its live catalog. Pass the tool ID to `tools_help` before using `tools_call`. Output schemas describe the business payload. Some tools also return text, metadata, or attachments through the tool protocol.
 
@@ -12,7 +12,7 @@ For a running instance, use `agena plugin status` and `agena plugin inspect <plu
 | --- | --- | ---: | ---: | --- |
 | [`agena.agent`](#plugin-agena.agent) | Agents | 5 | 0 | Agent communication and delegation. |
 | [`agena.bot`](#plugin-agena.bot) | AI Bots | 3 | 0 | Named Bot profiles, project conversations and integration grants. |
-| [`agena.browser`](#plugin-agena.browser) | Browser | 21 | 0 | Interact with managed Chrome pages and workspace previews. |
+| [`agena.browser`](#plugin-agena.browser) | Browser | 22 | 0 | Interact with managed Chrome pages and workspace previews. |
 | [`agena.chatgpt`](#plugin-agena.chatgpt) | OpenAI | 27 | 0 | Model-based tools default to the current session model. Use an OpenAI model that supports the requested operation; if the current model is from another vendor or lacks that capability, explicitly pass model. Uses the current session’s provider connection. OpenAI cloud inference, files, knowledge stores, images, audio, realtime voice, batches and agent APIs. Inputs leave this computer; no local execution fallback. |
 | [`agena.claude`](#plugin-agena.claude) | Claude | 15 | 0 | Model-based tools default to the current session model. Use an Anthropic Claude model that supports the requested operation; if the current model is from another vendor or lacks that capability, explicitly pass model. Uses the current session’s provider connection. Anthropic cloud inference, search, code execution, files, Skills, batches and managed-agent APIs. Inputs leave this computer; no local execution fallback. |
 | [`agena.commands`](#plugin-agena.commands) | Commands | 0 | 43 | Declare the built-in slash commands shared by Agena clients. |
@@ -2083,7 +2083,7 @@ Manage ordinary project conversations as the active named Bot, locally or throug
 
 **Browser**
 
-**Version** `0.1.0` · **Tools** 21 · **Authors** canxin121 · **Tags** `network` `interactive`
+**Version** `0.1.0` · **Tools** 22 · **Authors** canxin121 · **Tags** `network` `interactive`
 
 Interact with managed Chrome pages and workspace previews.
 
@@ -2105,6 +2105,7 @@ Interact with managed Chrome pages and workspace previews.
 | [`evaluate`](#tool-agena.browser.evaluate) | Project, Bot | Execute JavaScript in an owned browser page or frame and return a bounded structured result. |
 | [`frames`](#tool-agena.browser.frames) | Project, Bot | List frames in an owned browser page, including frame IDs, ancestry, and URLs. |
 | [`inspect`](#tool-agena.browser.inspect) | Project, Bot | Read element properties and match count for a CSS selector or a snapshot ref. |
+| [`keep_alive`](#tool-agena.browser.keep_alive) | Project, Bot | Enable or disable idle auto-close protection (keep-alive) for a browser tab or context. |
 | [`list`](#tool-agena.browser.list) | Project, Bot | List available browser tabs and owned previews, optionally filtered by context. |
 | [`open`](#tool-agena.browser.open) | Project, Bot | Open a public page or an owned running preview in a managed interactive browser session. |
 | [`request_takeover`](#tool-agena.browser.request_takeover) | Project, Bot | Pause the browser task so the user can operate the current page in Agena Web. |
@@ -2128,6 +2129,27 @@ Settings for interactive Chrome pages.
 | `/fake_ip_ranges` | `list` | No | `[]` | Additional Fake-IP ranges owned by the local TUN proxy. |
 | `/fake_ip_ranges/*` | `text` | Yes | — | Fake IP Ranges Item |
 | `/idle_timeout_secs` | `integer` | No | `300` | Seconds of inactivity before Chrome closes. Zero disables idle shutdown.<br>Limits `{"minimum":0.0}` |
+| `/mxc_sandbox` | `boolean` | No | `true` | Isolate Chrome inside Agena's native MXC process and network sandbox on supported Linux hosts. |
+| `/network` | `object` | No | — | Optional network policy override for global browser contexts. Inherits the instance global network policy when omitted. |
+| `/network/allow` | `list` | No | — | Outbound destinations explicitly permitted for global browser contexts. |
+| `/network/allow/*` | `object` | Yes | — | Allowed destination CIDR/IP, protocol, ports, and optional exclusions. |
+| `/network/allow/*/except` | `list` | No | — | Optional subnet CIDRs excluded from the destination range. |
+| `/network/allow/*/except/*` | `text` | Yes | — | Except Item |
+| `/network/allow/*/ports` | `list` | No | — | Optional port numbers or ranges (e.g. 443 or 8000-8080). Omit to match all ports. |
+| `/network/allow/*/ports/*` | `text` | Yes | — | Ports Item |
+| `/network/allow/*/protocol` | `choice` | No | `"any"` | Transport protocol for this rule (any, tcp, udp, or icmp).<br>Values `"any"`, `"tcp"`, `"udp"`, `"icmp"` |
+| `/network/allow/*/to` | `text` | Yes | — | Target IP address, CIDR block (e.g. 10.0.0.0/8), or '*' for any destination. |
+| `/network/default` | `choice` | No | — | Default egress action when no allow or deny rule matches (allow or deny).<br>Values `"allow"`, `"deny"` |
+| `/network/deny` | `list` | No | — | Outbound destinations explicitly blocked (takes precedence over allowed destinations). |
+| `/network/deny/*` | `object` | Yes | — | Denied destination CIDR/IP, protocol, ports, and optional exclusions. |
+| `/network/deny/*/except` | `list` | No | — | Optional subnet CIDRs excluded from the destination range. |
+| `/network/deny/*/except/*` | `text` | Yes | — | Except Item |
+| `/network/deny/*/ports` | `list` | No | — | Optional port numbers or ranges (e.g. 443 or 8000-8080). Omit to match all ports. |
+| `/network/deny/*/ports/*` | `text` | Yes | — | Ports Item |
+| `/network/deny/*/protocol` | `choice` | No | `"any"` | Transport protocol for this rule (any, tcp, udp, or icmp).<br>Values `"any"`, `"tcp"`, `"udp"`, `"icmp"` |
+| `/network/deny/*/to` | `text` | Yes | — | Target IP address, CIDR block (e.g. 10.0.0.0/8), or '*' for any destination. |
+| `/network/hostLoopback` | `choice` | No | — | Whether global browser contexts can connect to host loopback (127.0.0.1 / ::1).<br>Values `"allow"`, `"deny"` |
+| `/network/inbound` | `choice` | No | — | Default ingress action for incoming connections (allow or deny).<br>Values `"allow"`, `"deny"` |
 | `/startup_timeout_secs` | `integer` | No | `10` | Maximum time to wait for Chrome to start.<br>Limits `{"minimum":1.0,"maximum":120.0}` |
 
 ### Hooks
@@ -3173,13 +3195,14 @@ Create a named Chrome context with independent cookies and website storage.
 
 #### Usage
 
-> Use scope session for this conversation, workspace for conversations in its workspace, bot for conversations owned by the current AI Bot, or global for all conversations in this instance. Eligible conversations can open, use, and close tabs in the context. A repeat with the same name and scope returns the existing context. Set keep_alive to retain the context during idle periods. Contexts last for the current Chrome process.
+> Use scope session for this conversation, workspace for conversations in its workspace, bot for conversations owned by the current AI Bot, or global for all conversations in this instance. Eligible conversations can open, use, and close tabs in the context. A repeat with the same name and scope returns the existing context. Persistent contexts (default) save cookies, logins, and website storage to disk across Agena restarts. Set persistent=false for a temporary in-memory context, and keep_alive to keep Chrome running during idle periods.
 
 #### Input parameters
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `name` | `string` | Yes | — | A name unique within the chosen scope. The same name and scope reuse the context. |
+| `persistent` | `boolean` | No | `true` | Persist cookies, logins, and website storage on disk across Agena restarts. |
 | `keep_alive` | `boolean` | No | `false` | Keep Chrome running while this context exists, even during inactivity. |
 | `scope` | `BrowserContextScope` | No | `"session"` |  |
 
@@ -3221,11 +3244,17 @@ Create a named Chrome context with independent cookies and website storage.
       "$ref": "#/$defs/BrowserContextScope",
       "default": "session"
     },
+    "persistent": {
+      "description": "Persist cookies, logins, and website storage on disk across Agena restarts.",
+      "type": "boolean",
+      "default": true,
+      "x-agena-order": "000002"
+    },
     "keep_alive": {
       "description": "Keep Chrome running while this context exists, even during inactivity.",
       "type": "boolean",
       "default": false,
-      "x-agena-order": "000002"
+      "x-agena-order": "000003"
     }
   },
   "additionalProperties": false,
@@ -4081,6 +4110,70 @@ Read element properties and match count for a CSS selector or a snapshot ref.
 
 </details>
 
+<a id="tool-agena.browser.keep_alive"></a>
+
+### keep_alive
+
+**Tool ID** `agena.browser.keep_alive`
+
+Enable or disable idle auto-close protection (keep-alive) for a browser tab or context.
+
+**Tags** `interactive` `mutate`
+
+**Output delivery** `buffered` · **Sessions** Project, Bot
+
+#### Usage
+
+> Supply exactly one of session_id (a tab from browser.open/browser.list) or context_id (a context from browser.contexts), together with keep_alive: true/false. When keep_alive is true, the tab or context holds a browser lease so idle timeout will not automatically close it. Set keep_alive: false to allow normal idle shutdown.
+
+#### Input parameters
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `session_id` | `string / null` | No | — | Page ID returned by browser.open or browser.list. Supply exactly one of session_id or context_id. |
+| `context_id` | `string / null` | No | — | Context ID returned by browser.contexts. Supply exactly one of session_id or context_id. |
+| `keep_alive` | `boolean` | Yes | — | True to keep the tab/context alive and prevent idle auto-close; false to allow normal idle auto-close. |
+
+<details>
+<summary>Input JSON Schema</summary>
+
+```json
+{
+  "required": [
+    "keep_alive"
+  ],
+  "additionalProperties": false,
+  "type": "object",
+  "properties": {
+    "session_id": {
+      "description": "Page ID returned by browser.open or browser.list. Supply exactly one of session_id or context_id.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "x-agena-order": "000000",
+      "maxLength": 128
+    },
+    "context_id": {
+      "description": "Context ID returned by browser.contexts. Supply exactly one of session_id or context_id.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "x-agena-order": "000001",
+      "maxLength": 128
+    },
+    "keep_alive": {
+      "description": "True to keep the tab/context alive and prevent idle auto-close; false to allow normal idle auto-close.",
+      "type": "boolean",
+      "x-agena-order": "000002"
+    }
+  }
+}
+```
+
+</details>
+
 <a id="tool-agena.browser.list"></a>
 
 ### list
@@ -4154,6 +4247,7 @@ Open a public page or an owned running preview in a managed interactive browser 
 | `context_id` | `string / null` | No | — | Chrome context from browser.contexts. Defaults to this conversation's private context. |
 | `url` | `string / null` | No | — | Public HTTP(S) URL. Supply exactly one of url and preview_id. |
 | `preview_id` | `string / null` | No | — | Running preview owned by this workspace and Agena session. Use browser.list<br>to discover IDs. Private URLs are never accepted through the url field. |
+| `keep_alive` | `boolean` | No | `false` | Prevent idle auto-close for this tab by holding a keep-alive lease until disabled or the tab closes. |
 | `timeout_ms` | `integer` | No | `30000` |  |
 
 <details>
@@ -4206,13 +4300,19 @@ Open a public page or an owned running preview in a managed interactive browser 
         "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
       }
     },
+    "keep_alive": {
+      "description": "Prevent idle auto-close for this tab by holding a keep-alive lease until disabled or the tab closes.",
+      "type": "boolean",
+      "default": false,
+      "x-agena-order": "000003"
+    },
     "timeout_ms": {
       "type": "integer",
       "format": "uint64",
       "minimum": 1,
       "maximum": 120000,
       "default": 30000,
-      "x-agena-order": "000003"
+      "x-agena-order": "000004"
     }
   },
   "type": "object"

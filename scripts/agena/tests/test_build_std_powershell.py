@@ -30,7 +30,7 @@ class BuildStdPowerShellTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="agena-build-std-powershell-")
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.script = self.root / "prebuild-build-std.ps1"
         shutil.copy2(REPO / "scripts/ci/prebuild-build-std.ps1", self.script)
         self.target_dir = self.root / "shared target"

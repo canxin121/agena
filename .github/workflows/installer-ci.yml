@@ -321,7 +321,7 @@ jobs:
             --service-mode "$SERVICE_MODE"
           "$INSTALL_DIR/bin/agena" --version
           test -s "$INSTALL_DIR/sandbox-report.json"
-          python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["schema_version"] == 1 and r["ok"] is True; c={x["name"]:x for x in r["checks"]}; assert all(c[n]["required"] is True and c[n]["status"] == "passed" for n in ("offline","http_proxy"))' "$INSTALL_DIR/sandbox-report.json"
+          python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["schema_version"] == 1 and r["ok"] is True; c={x["name"]:x for x in r["checks"]}; assert all(c[n]["required"] is True and c[n]["status"] == "passed" for n in ("offline","native_network"))' "$INSTALL_DIR/sandbox-report.json"
           "${install[@]}" permissions --install-dir "$INSTALL_DIR" --setup-mode check
           if [[ "$(uname -s)" == "Darwin" ]]; then
             permission_host="$AGENA_DATA_DIR/macos/Agena.app"
@@ -482,7 +482,7 @@ jobs:
             throw 'current Windows artifact did not save a successful sandbox report'
           }
           $offline = @($report.checks | Where-Object { $_.name -eq 'offline' -and $_.required -eq $true -and $_.status -eq 'passed' })
-          $proxy = @($report.checks | Where-Object { $_.name -eq 'http_proxy' })
+          $proxy = @($report.checks | Where-Object { $_.name -eq 'native_network' })
           if ($offline.Count -ne 1 -or $proxy.Count -ne 1 -or $proxy[0].status -notin @('passed', 'unsupported')) {
             throw 'Windows sandbox report is missing required isolation or network capability results'
           }

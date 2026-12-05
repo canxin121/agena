@@ -3,7 +3,7 @@
   "snapshot_date": "2026-07-27",
   "counts": {
     "plugins": 31,
-    "tools": 236,
+    "tools": 237,
     "bundled_commands": 52
   },
   "plugins": [
@@ -196,8 +196,8 @@
             "interactive",
             "mutate"
           ],
-          "definition_identity": "fb572c669ef4c54896c61578f738de203b20022df5a32a9af11cb4e6057a708d",
-          "input_schema_sha256": "e8db3738d82d6cf8fa1199f6b1b1fd799b2d3b30d34f9ed3d00cb7ab1df93a7e",
+          "definition_identity": "7f4257b443aa3f5f596bd2f1f484cc9895b29da101df2c4c0937a0fa0c841558",
+          "input_schema_sha256": "03a38b6ab80d3da0010b6bfe9fbf49b4e7a909d6cf7128660b7be9189ac8d2b8",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
@@ -266,6 +266,17 @@
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {
+          "canonical_name": "agena.browser.keep_alive",
+          "conditional": null,
+          "tags": [
+            "interactive",
+            "mutate"
+          ],
+          "definition_identity": "7f8ff8eb10dd65e6616e1467af5f425eaf75701890eb911cfef9e4fe177b9eae",
+          "input_schema_sha256": "fc49c9c368663e31ad548eb28c486447ec2913c74333015290d71fa04c87db46",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
           "canonical_name": "agena.browser.list",
           "conditional": null,
           "tags": [
@@ -287,8 +298,8 @@
             "interactive",
             "mutate"
           ],
-          "definition_identity": "a4cbf7e17aa5b95c3db72f968fb2c6054cc42dbec4b5b8df4b929044f73b22bf",
-          "input_schema_sha256": "0c6c4805e4e6007af442127d3d32fe85a8e5d8e16ca3dca6f6d86a9a5b3fbc3d",
+          "definition_identity": "d7a92deadfbd84fe0196b5e4cdd009237d68e7520f17d8908930ea012940296f",
+          "input_schema_sha256": "192e4589923e61c2a07fcec0131c1b705d504a287667332a33f099eece8ecdfc",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {

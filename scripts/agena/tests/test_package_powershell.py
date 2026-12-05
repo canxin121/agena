@@ -91,7 +91,7 @@ class PowerShellPackageBuildTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="agena-powershell-package-")
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.checkout = self.root / "checkout with spaces"
         self.scripts = self.checkout / "scripts/agena"
         self.scripts.mkdir(parents=True)

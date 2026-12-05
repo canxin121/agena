@@ -49,6 +49,7 @@ fn partition(
         .cloned()
         .collect();
     check_temporary_grants(&grants, temporary_root, &policy.private_paths, true)?;
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut private_roots = shared_temporary_roots(temporary_root)?;
     // A host-wide bind must not replace MXC's isolated kernel views with the
     // host's /proc, devices, or service-control sockets.

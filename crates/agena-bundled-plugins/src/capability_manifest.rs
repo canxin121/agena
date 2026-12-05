@@ -174,7 +174,7 @@ mod registration_inventory_tests {
             .iter()
             .find(|plugin| plugin.id == crate::tool::browser_plugin_id())
             .unwrap();
-        assert_eq!(browser.tools.len(), 21);
+        assert_eq!(browser.tools.len(), 22);
         for name in [
             "agena.browser.open",
             "agena.browser.contexts",

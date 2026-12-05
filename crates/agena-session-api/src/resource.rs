@@ -1575,7 +1575,7 @@ mod permission_path_wire_tests {
                 "allow": [{"to":"192.0.2.0/24","except":["192.0.2.128/25"],"protocol":"tcp","ports":["443-444"]}]
             },
             "tools": {"rules": {
-                "agena.shell.exec": {"git push *": "deny", "git *": "ask"}
+                "shell.*": {"git push *": "deny", "git *": "ask"}
             }}
         }"#;
         let resource: PermissionConfigResource = serde_json::from_str(input).unwrap();
@@ -1616,8 +1616,10 @@ mod permission_path_wire_tests {
 
     #[test]
     fn session_api_keeps_explicit_offline_network_as_a_selected_permission() {
+        let offline =
+            serde_json::to_value(agena_domain::NetworkPermissionConfig::offline()).unwrap();
         let resource: PermissionConfigResource =
-            serde_json::from_value(json!({"network":{}})).unwrap();
+            serde_json::from_value(json!({"network": offline})).unwrap();
         assert!(!resource.is_empty());
         let domain: agena_domain::PermissionConfig = resource.into();
         assert!(!domain.is_empty());
@@ -1706,7 +1708,7 @@ mod permission_path_wire_tests {
     }
 
     #[test]
-    fn session_api_normalizes_complete_legacy_directory_rules() {
+    fn session_api_rejects_complete_legacy_directory_rules() {
         let value = json!({
             "path": {
                 "rules": {
@@ -1715,11 +1717,7 @@ mod permission_path_wire_tests {
                 }
             }
         });
-        let config: PermissionConfigResource = serde_json::from_value(value).unwrap();
-        assert_eq!(
-            serde_json::to_value(config).unwrap(),
-            json!({ "path": { "rules": { "<workspace>/input": "readonly" } } })
-        );
+        assert!(serde_json::from_value::<PermissionConfigResource>(value).is_err());
     }
 
     #[test]

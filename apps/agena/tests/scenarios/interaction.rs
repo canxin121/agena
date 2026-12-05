@@ -60,7 +60,6 @@ async fn automatic_permission_model_is_also_scripted_over_real_http() -> TestRes
                     "fs.write",
                     json!({"path": "auto-approved.txt", "content": "auto-approved-content"}),
                 ));
-            let review_target = target_rule.clone();
             let approval = model
                 .expect(
                     RequestMatch::any()
@@ -70,8 +69,9 @@ async fn automatic_permission_model_is_also_scripted_over_real_http() -> TestRes
                 .after(&call)
                 .check(move |request| {
                     ensure!(
-                        request.user_text().contains(&review_target),
-                        "approval request did not identify the case-owned file: {}",
+                        request.user_text().contains("fs.write")
+                            && request.user_text().contains("auto-approval-marker"),
+                        "approval request did not identify the proposed tool and transcript: {}",
                         request.body
                     );
                     Ok(())
@@ -86,9 +86,10 @@ async fn automatic_permission_model_is_also_scripted_over_real_http() -> TestRes
             // <tmp>/** allow rule precedes workspace defaults, so select this
             // exact file for review through the normal user permission API.
             user.client().set_session_permission(user.id(), serde_json::from_value(json!({
+                "tools": {"names": {"fs.write": "auto", "agena.fs.write": "auto"}},
                 "path": {
-                    "workspace": {"read": "allow", "write": "auto"},
-                    "rules": {(target_rule): {"read": "allow", "write": "auto"}}
+                    "workspace": "readwrite",
+                    "rules": {(target_rule): "readwrite"}
                 },
                 "approval_model": {
                     "provider": "testkit", "adapter": "openai_responses", "model": "fake-model"

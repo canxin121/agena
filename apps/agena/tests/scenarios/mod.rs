@@ -82,13 +82,17 @@ fn fixture() -> TestAgenaBuilder {
 }
 
 async fn workspace_permission(user: &UserSession, write: &str) -> Result<()> {
+    let config = match write {
+        "deny" => json!({"path": {"workspace": "readonly"}}),
+        "allow" => json!({"path": {"workspace": "readwrite"}}),
+        "ask" => json!({
+            "tools": {"names": {"fs.write": "ask", "agena.fs.write": "ask"}},
+            "path": {"workspace": "readwrite"}
+        }),
+        other => anyhow::bail!("unsupported workspace write policy: {other}"),
+    };
     user.client()
-        .set_session_permission(
-            user.id(),
-            serde_json::from_value(json!({
-                "path": {"workspace": {"read": "allow", "write": write}}
-            }))?,
-        )
+        .set_session_permission(user.id(), serde_json::from_value(config)?)
         .await?;
     Ok(())
 }
@@ -97,8 +101,24 @@ async fn path_permission(user: &UserSession, path: &std::path::Path, write: &str
     // Fixture files live in temp storage. Product <tmp>/** allow rules would
     // otherwise outrank the broad workspace mode. An exact rule exercises the
     // requested policy through the real evaluator.
-    user.client().set_session_permission(user.id(), serde_json::from_value(json!({
-        "path": {"rules": {(path.to_string_lossy().as_ref()): {"read": "allow", "write": write}}}
-    }))?).await?;
+    let key = path.to_string_lossy();
+    let config = match write {
+        "deny" => json!({
+            "tools": {"names": {"fs.write": "allow", "agena.fs.write": "allow"}},
+            "path": {"rules": {(key.as_ref()): "readonly"}}
+        }),
+        "allow" => json!({
+            "tools": {"names": {"fs.write": "allow", "agena.fs.write": "allow"}},
+            "path": {"rules": {(key.as_ref()): "readwrite"}}
+        }),
+        "ask" => json!({
+            "tools": {"names": {"fs.write": "ask", "agena.fs.write": "ask"}},
+            "path": {"rules": {(key.as_ref()): "readwrite"}}
+        }),
+        other => anyhow::bail!("unsupported path write policy: {other}"),
+    };
+    user.client()
+        .set_session_permission(user.id(), serde_json::from_value(config)?)
+        .await?;
     Ok(())
 }

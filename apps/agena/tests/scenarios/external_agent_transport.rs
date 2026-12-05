@@ -674,7 +674,7 @@ async fn v1_peer_uses_policy_scoped_file_and_terminal_callbacks() -> TestResult 
             serde_json::from_value(serde_json::json!({
                 "tools": {"default": "allow"},
                 "path": {
-                    "workspace": {"read": "allow", "write": "allow"},
+                    "workspace": "readwrite",
                     "rules": {(case.workspace().join("private.txt").to_string_lossy()): "deny"}
                 },
             }))?,

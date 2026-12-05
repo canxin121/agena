@@ -322,7 +322,7 @@ async fn acp_views_reload_native_history_and_leave_the_database_untouched() -> T
             }))?;
             client.set_session_prompts(first, Some(prompts)).await?;
             let permission = serde_json::from_value(json!({
-                "path": {"workspace": {"read": "allow", "write": "deny"}},
+                "path": {"workspace": "readonly"},
             }))?;
             let configured = client.set_session_permission(first, permission).await?;
             client.external_agent_session(first, SessionAction::SetDirectories { directories: vec!["extra".into()] }).await?;

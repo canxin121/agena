@@ -298,7 +298,7 @@ pub(crate) async fn stop() -> Result<()> {
     ensure_record_matches(&record, &identity)?;
     send_interrupt(identity.pid)?;
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let still_same = match AgenaClient::new(record.url.as_str())?
             .server_identity()
@@ -313,7 +313,7 @@ pub(crate) async fn stop() -> Result<()> {
                 false
             }
         };
-        if !still_same {
+        if !still_same && !process_is_alive(identity.pid) {
             remove_record_if_matches(&record)?;
             println!(
                 "Stopped Agena server pid {} (id {}).",
@@ -418,7 +418,7 @@ async fn wait_for_installed_service() -> Result<(ServerEndpointRecord, ServerIde
 }
 
 async fn wait_until_identity_stops(record: &ServerEndpointRecord) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let still_same = match AgenaClient::new(record.url.as_str())?
             .server_identity()
@@ -433,7 +433,7 @@ async fn wait_until_identity_stops(record: &ServerEndpointRecord) -> Result<()> 
                 false
             }
         };
-        if !still_same {
+        if !still_same && !process_is_alive(record.pid) {
             return Ok(());
         }
         if Instant::now() >= deadline {
@@ -512,4 +512,23 @@ fn send_interrupt(pid: u32) -> Result<()> {
 #[cfg(not(any(unix, target_os = "windows")))]
 fn send_interrupt(_pid: u32) -> Result<()> {
     bail!("`agena server stop` is not implemented on this platform")
+}
+
+#[cfg(unix)]
+fn process_is_alive(pid: u32) -> bool {
+    let Ok(pid) = i32::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: signal 0 probes process existence without delivering a signal.
+    let rc = unsafe { libc::kill(pid, 0) };
+    if rc == 0 {
+        true
+    } else {
+        std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+}
+
+#[cfg(not(unix))]
+fn process_is_alive(_pid: u32) -> bool {
+    false
 }

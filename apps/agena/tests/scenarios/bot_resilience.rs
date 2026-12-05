@@ -22,7 +22,8 @@ async fn bot_entry_reopens_while_a_project_permission_card_is_pending() -> TestR
                 .set_session_permission(
                     id,
                     serde_json::from_value(json!({
-                        "path": {"rules": {(directory.to_string_lossy().as_ref()): {"read":"ask", "write":"deny"}}}
+                        "tools": {"names": {"bot.sessions": "ask", "agena.bot.sessions": "ask"}},
+                        "path": {"rules": {(directory.to_string_lossy().as_ref()): "readonly"}}
                     }))?,
                 )
                 .await?;

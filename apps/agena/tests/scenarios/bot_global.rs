@@ -95,9 +95,9 @@ async fn bot_global_registry_does_not_register_or_inherit_project() -> TestResul
             missing_cwd.assert_failed()?;
             ensure!(!shell_target.exists(), "shell without cwd had an effect");
             bot.client().set_session_permission(bot.id(), serde_json::from_value(json!({
-                "tools":{"default":"allow"},
-                "path":{"external":{"read":"allow","write":"allow"},"rules":{
-                    (case.workspace().to_string_lossy().as_ref()):{"read":"ask","write":"allow"}
+                "tools":{"default":"allow","names":{"shell.exec":"ask","agena.shell.exec":"ask"}},
+                "path":{"external":"readwrite","rules":{
+                    (case.workspace().to_string_lossy().as_ref()):"readwrite"
                 }}
             }))?).await?;
             let bypass = bot.call_tool("fs.read", json!({"file_path":"scope.txt"})).await?;

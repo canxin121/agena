@@ -1041,9 +1041,9 @@ mod tests {
         )
         .with_permission_config(
             &serde_json::from_value(serde_json::json!({
-                "path": {"workspace": {"read": "allow", "write": "allow"}, "rules": {
-                    "<workspace>/output/locked": {"read": "allow", "write": "deny"},
-                    "<workspace>/output/locked/**": {"read": "allow", "write": "deny"}
+                "path": {"workspace": "readwrite", "rules": {
+                    "<workspace>/output/locked": "readonly",
+                    "<workspace>/output/locked/**": "readonly"
                 }}
             }))
             .unwrap(),

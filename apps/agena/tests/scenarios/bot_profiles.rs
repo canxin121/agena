@@ -678,7 +678,7 @@ async fn bot_profiles_archive_requires_idle_cas_revokes_authority_and_never_resu
         held.release();running.wait_settled().await?.assert_succeeded()?;
         // A native interactive request is another non-idle state.
         let directory=case.workspace().join("archive-pending-project");tokio::fs::create_dir(&directory).await?;
-        sa.client().set_session_permission(sa.id(),serde_json::from_value(json!({"path":{"rules":{(directory.to_string_lossy().as_ref()):{"read":"ask","write":"deny"}}}}))?).await?;
+        sa.client().set_session_permission(sa.id(),serde_json::from_value(json!({"tools":{"names":{"bot.sessions":"ask","agena.bot.sessions":"ask"}},"path":{"rules":{(directory.to_string_lossy().as_ref()):"readonly"}}}))?).await?;
         let model=case.model();
         let start=model.expect(RequestMatch::user_text("archive-pending-gate")).reply(Reply::tool_call("pending-archive-register","bot.sessions",json!({"action":"register_project","path":directory,"user_quote":"archive-pending-gate","request_key":"archive-pending-register"})));
         model.expect(RequestMatch::tool_output("pending-archive-register")).after(&start).reply(Reply::text("pending gate released"));

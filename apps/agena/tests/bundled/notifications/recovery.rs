@@ -120,8 +120,8 @@ async fn canonical_pending_requests_recover_without_browser_state_and_keep_resol
             // is loaded. Enabling it must recover the canonical pending request.
             let target = case.workspace().join("attention-denied.txt");
             client.set_session_permission(user.id(), serde_json::from_value(json!({
-                "tools": {"default": "allow", "names": {"fs.write": "allow", "agena.fs.write": "allow"}},
-                "path": {"rules": {(target.to_string_lossy().as_ref()): {"read": "allow", "write": "ask"}}}
+                "tools": {"default": "allow", "names": {"fs.write": "ask", "agena.fs.write": "ask"}},
+                "path": {"rules": {(target.to_string_lossy().as_ref()): "readwrite"}}
             }))?).await?;
             let write = user.start_tool("fs.write", json!({
                 "path": "attention-denied.txt", "content": "must-not-be-written"

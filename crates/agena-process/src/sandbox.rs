@@ -1855,10 +1855,24 @@ fn add_installation_libraries(directory: &Path, paths: &mut Vec<PathBuf>) {
     let Some(prefix) = directory.parent() else {
         return;
     };
+    add_prefix_library_directories(prefix, paths);
+}
+
+pub(crate) fn add_prefix_library_directories(prefix: &Path, paths: &mut Vec<PathBuf>) {
     for child in ["lib", "lib64", "libexec", "share", "include"] {
         let path = prefix.join(child);
         if path.exists() {
             paths.push(path);
+        }
+    }
+    // Homebrew links executables into `bin/` while storing kegs in `Cellar/`,
+    // versioned dylib symlinks in `opt/`, and macOS frameworks in `Frameworks/`.
+    if prefix.join("Cellar").is_dir() {
+        for child in ["Cellar", "opt", "Frameworks"] {
+            let path = prefix.join(child);
+            if path.exists() {
+                paths.push(path);
+            }
         }
     }
 }

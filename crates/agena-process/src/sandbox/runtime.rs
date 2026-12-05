@@ -868,11 +868,10 @@ fn add_prefix_runtimes(
         // System/package prefixes like `/opt/riscv`, `/nix/store/<pkg>`,
         // `/home/linuxbrew/.linuxbrew`.
         if is_package_manager_prefix(prefix) {
-            for child in ["lib", "lib64", "libexec", "share", "include"] {
-                let path = prefix.join(child);
-                if path.exists() {
-                    let _ = state.add_path_and_alias(&path)?;
-                }
+            let mut library_dirs = Vec::new();
+            add_prefix_library_directories(prefix, &mut library_dirs);
+            for path in library_dirs {
+                let _ = state.add_path_and_alias(&path)?;
             }
             add_cross_sysroots(prefix, state)?;
             continue;
@@ -1622,5 +1621,34 @@ mod tests {
             std::fs::read_link(scratch.path().join("cargo/registry")).unwrap(),
             cargo_registry
         );
+    }
+
+    #[test]
+    fn prefix_library_directories_include_homebrew_kegs_without_exposing_state_dirs() {
+        let fixture = tempfile::tempdir().unwrap();
+        let homebrew = fixture.path().join("homebrew");
+        for child in ["lib", "share", "Cellar", "opt", "Frameworks", "etc", "var"] {
+            std::fs::create_dir_all(homebrew.join(child)).unwrap();
+        }
+        let mut homebrew_paths = Vec::new();
+        add_prefix_library_directories(&homebrew, &mut homebrew_paths);
+        assert!(homebrew_paths.contains(&homebrew.join("lib")));
+        assert!(homebrew_paths.contains(&homebrew.join("share")));
+        assert!(homebrew_paths.contains(&homebrew.join("Cellar")));
+        assert!(homebrew_paths.contains(&homebrew.join("opt")));
+        assert!(homebrew_paths.contains(&homebrew.join("Frameworks")));
+        assert!(!homebrew_paths.contains(&homebrew.join("etc")));
+        assert!(!homebrew_paths.contains(&homebrew.join("var")));
+
+        let plain = fixture.path().join("usr-local");
+        for child in ["lib", "opt", "Frameworks", "etc"] {
+            std::fs::create_dir_all(plain.join(child)).unwrap();
+        }
+        let mut plain_paths = Vec::new();
+        add_prefix_library_directories(&plain, &mut plain_paths);
+        assert!(plain_paths.contains(&plain.join("lib")));
+        assert!(!plain_paths.contains(&plain.join("opt")));
+        assert!(!plain_paths.contains(&plain.join("Frameworks")));
+        assert!(!plain_paths.contains(&plain.join("etc")));
     }
 }

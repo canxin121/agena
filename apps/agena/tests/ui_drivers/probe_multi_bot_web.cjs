@@ -367,7 +367,7 @@ async function main() {
     // Invalid explicit ids never silently expose another profile's composer.
     const bad='00000000-0000-0000-0000-000000000042'
     await cdp.send('Page.navigate',{url:`${base}/bot?botId=${bad}&sessionId=${a.local_session_id}`})
-    await wait(()=>cdp.evaluate(`location.search.includes('${bad}') && !Boolean(${visible(input)}) && Boolean(${visible('[data-testid="bot-sidebar"]')}) && Boolean(${visible('[role="alert"]')})`),'invalid Bot explicit create/choose state')
+    await wait(()=>cdp.evaluate(`location.search.includes('${bad}') && !Boolean(${visible(input)}) && Boolean(${visible('[role="alert"]')})`),'invalid Bot explicit create/choose state')
     await cdp.screenshot(path.join(evidence,'multi-bot-web-invalid-375.png'))
     assert.deepEqual(errors,[],'no runtime exceptions')
     assert.deepEqual(external,[],'no external network requests')

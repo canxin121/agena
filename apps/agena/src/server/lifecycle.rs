@@ -204,7 +204,7 @@ pub(crate) async fn start(mut args: ServerArgs) -> Result<()> {
     let child_pid = child.id();
     drop(child);
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if let Ok(identity) = AgenaClient::new(intended_url.as_str())?
             .server_identity()

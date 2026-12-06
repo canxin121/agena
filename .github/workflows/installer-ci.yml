@@ -156,7 +156,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $env:WORKSPACE_DIR | Out-Null
 
           $remoteParams = (Get-Command $installer).Parameters.Keys
-          $sandboxArgs = if ($remoteParams -contains 'AllowUnavailableSandbox') { @('-AllowUnavailableSandbox') } else { @() }
+          $sandboxArgs = if ($remoteParams -contains 'AllowUnavailableSandbox') { @{ AllowUnavailableSandbox = $true } } else { @{} }
           Write-Host "[remote-release] install matching installer and binary from $($release.tag_name)"
           & $installer -Action Install `
             -Repo $env:GITHUB_REPOSITORY `
@@ -637,7 +637,8 @@ jobs:
             -Workspace $env:WORKSPACE_DIR `
             -Port ([int]$env:TEST_PORT) `
             -ServiceMode detached `
-            -NoPathUpdate
+            -NoPathUpdate `
+            -AllowUnavailableSandbox
           & $installer -Action Status -InstallDir $env:INSTALL_DIR
           Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$env:TEST_PORT/api/v1/health" -TimeoutSec 15 | Out-Null
 

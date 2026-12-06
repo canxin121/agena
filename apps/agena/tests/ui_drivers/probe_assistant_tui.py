@@ -127,7 +127,13 @@ def main() -> None:
                     with opener.open(f"{endpoint}/api/v1/sessions/{source}/integrations", timeout=10) as response:
                         return json.load(response)
                 command("/integrations")
-                wait(lambda: "example.github_issues" in capture(), "external provider in terminal")
+                wait(lambda: "Channels & automation" in capture() and "g provider" in capture(), "integrations panel opened")
+                def select_github_provider():
+                    if "example.github_issues" in capture():
+                        return True
+                    keys("g")
+                    return "example.github_issues" in capture()
+                wait(select_github_provider, "external provider in terminal")
                 keys("n")
                 wait(lambda: "owner/repository" in capture(), "generated integration draft")
                 keys("M-Enter")

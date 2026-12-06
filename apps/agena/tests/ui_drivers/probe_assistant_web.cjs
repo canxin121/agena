@@ -5,6 +5,7 @@ const fs = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
+const { pathToFileURL } = require('node:url')
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 async function wait(check, description, ms = 45000) {
@@ -119,7 +120,7 @@ async function main() {
   const errors = [],
     external = []
   try {
-    const { createServer } = await import('vite')
+    const { createServer } = await import(pathToFileURL(require.resolve('vite', { paths: [web] })).href)
     server = await createServer({
       root: web,
       server: {
@@ -216,7 +217,7 @@ async function main() {
       )
       await cdp.fill('[data-testid="channel-member-1"]', 'web-member')
       await cdp.click('[role="dialog"] details > summary')
-      await cdp.fill('[data-testid="channel-mcp-operator"]', '{"docs":["search"]}')
+      await cdp.fill('[data-testid="channel-mcp"]', '{"docs":["search"]}')
       await cdp.click('[data-testid="channel-access-save"]')
       const changed = await wait(async () => {
         const d = await detail()
@@ -224,7 +225,7 @@ async function main() {
       }, 'actual member policy saved')
       assert.equal(changed.binding.spec.channel_policy.members.find((m) => m.actor === 'web-member').role, 'member')
       assert.equal(changed.access_audit[0].actor, 'instance_operator')
-      assert.deepEqual(changed.binding.spec.channel_policy.grants.operator.mcp_tools, { docs: ['search'] })
+      assert.deepEqual(changed.binding.spec.channel_policy.grant.mcp_tools, { docs: ['search'] })
       await wait(() => cdp.evaluate(`!document.querySelector('[role="dialog"]')`), 'access modal closes')
       await wait(
         () =>

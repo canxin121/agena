@@ -116,7 +116,7 @@ async fn channel_access_ui(terminal: bool) -> TestResult {
     }).run(move|case|async move{
         use agena_api::integrations::*;use serde_json::json;
         let source=case.user().new_session().await?;
-        let policy:ChannelAccessPolicy=serde_json::from_value(json!({"identity":{"tenant":"ui-tenant","account":"ui-bot","kind":"group"},"members":[{"actor":"owner-user","role":"owner"}],"per_user_daily_limit":50}))?;
+        let policy:ChannelAccessPolicy=serde_json::from_value(json!({"identity":{"tenant":"ui-tenant","account":"ui-bot"},"members":[{"actor":"owner-user","role":"owner"}],"per_user_daily_limit":50}))?;
         source.client().create_integration(source.id(),&CreateIntegration{request_key:"access-ui".into(),spec:IntegrationSpec{
             title:"Channel access fixture".into(),provider:"example.webhook_chat".into(),mode:IntegrationMode::Channel,config:json!({"conversation":"ui-room"}),resource:"ui-room".into(),thread:None,event_types:vec!["message".into()],actors:vec![],instruction:String::new(),poll_seconds:1,expires_at_ms:chrono::Utc::now().timestamp_millis()+3600000,daily_limit:100,total_limit:200,max_execution_seconds:60,use_source_permissions:true,channel_policy:Some(policy)
         }}).await?;

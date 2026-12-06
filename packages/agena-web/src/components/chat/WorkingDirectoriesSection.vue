@@ -80,7 +80,8 @@ async function refresh() {
 
 watch(
   () => [props.sessionId, props.revision ?? 0] as const,
-  ([sid], [prevSid]) => {
+  ([sid], prev) => {
+    const prevSid = prev?.[0]
     if (sid !== prevSid) {
       view.value = null
       errorMessage.value = ''

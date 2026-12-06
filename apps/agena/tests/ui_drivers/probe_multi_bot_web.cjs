@@ -57,6 +57,20 @@ class Cdp {
       throw new Error(reply.exceptionDetails.exception?.description || JSON.stringify(reply.exceptionDetails))
     return reply.result?.value
   }
+  async hover(selector) {
+    const point = await wait(
+      () =>
+        this.evaluate(`(() => {
+      const node = Array.from(document.querySelectorAll(${JSON.stringify(selector)})).find(node => node.getClientRects().length);
+      if (!node) return null;
+      node.scrollIntoView({block:'center'});
+      node.querySelector('[data-oc-list-item-primary]')?.focus();
+      const r = node.getBoundingClientRect();
+      return {x:r.x+r.width/2,y:r.y+r.height/2}; })()`),
+      `hover ${selector}`,
+    )
+    await this.send('Input.dispatchMouseEvent', {type:'mouseMoved',x:point.x,y:point.y})
+  }
   async click(selector) {
     const point = await wait(
       () =>
@@ -238,10 +252,13 @@ async function main() {
     await navigate(a)
     await wait(()=>cdp.evaluate(`Boolean(${visible(test('bot-sidebar'))})`),'standalone Bot sidebar')
     // Row edit goes through the shared overflow menu and the Bot manager.
+    await cdp.hover(`[data-sidebar-bot-id="${b.id}"] [data-oc-list-item-frame]`)
     await cdp.click(`[data-sidebar-bot-id="${b.id}"] ${test('sidebar-bot-actions')}`)
     await cdp.clickText('[data-option-menu-item]', 'Edit Bot')
     await cdp.click(test('bot-add-instructions'))
+    await wait(()=>cdp.evaluate(`document.querySelector('${test('bot-edit-instructions')}')?.value==='B UI persona' && !document.querySelector('${test('bot-edit-instructions')}')?.disabled`),'B persona loaded into editor')
     await cdp.fill(test('bot-edit-instructions'),'Manager edited B personality persisted')
+    await wait(()=>cdp.evaluate(`document.querySelector('${test('bot-edit-instructions')}')?.value==='Manager edited B personality persisted'`),'B persona draft updated')
     await cdp.click(test('bot-save'))
     await wait(async()=>(await api(`/api/v1/bots/${b.id}`)).persona.instructions==='Manager edited B personality persisted','Bot edit persisted')
     assert.deepEqual(await api(`/api/v1/bots/${a.id}`),aBefore,'editing B leaves A unchanged')
@@ -250,6 +267,7 @@ async function main() {
     await cdp.click(test('bot-save'))
     const c=await wait(async()=>(await api('/api/v1/bots')).items.find(p=>p.name==='Browser created profile'),'sidebar-created durable Bot')
     await ready(c)
+    await cdp.hover(`[data-sidebar-bot-id="${c.id}"] [data-oc-list-item-frame]`)
     await cdp.click(`[data-sidebar-bot-id="${c.id}"] ${test('sidebar-bot-actions')}`)
     await cdp.clickText('[data-option-menu-item]', 'Archive Bot')
     await wait(()=>cdp.evaluate(`Boolean(${visible(test('bot-archive-confirm'))})`),'archive confirmation')
@@ -258,7 +276,9 @@ async function main() {
     await wait(async()=>(await api(`/api/v1/bots/${c.id}`)).archived,'archive retained registry record')
     assert(profileRequests.filter(r=>r.method!=='GET' && !r.path.endsWith('/session')).every(r=>r.body?.request_key),'profile mutations include idempotency keys')
     assert(profileRequests.filter(r=>r.method==='PUT' || r.path.endsWith('/archive')).every(r=>Number.isInteger(r.body?.expected_revision)),'profile updates use revision CAS')
-    await navigate(a,`&sessionId=${source}`)
+    await cdp.send('Page.navigate',{url:`${base}/bot?botId=${encodeURIComponent(a.id)}&sessionId=${source}`})
+    await wait(()=>bodyHas('The server returned an invalid Bot binding'),'forged project sessionId rejected on /bot',90000)
+    await navigate(a)
     await assertGlobal(a); await assertGlobal(b); await assertBotSidebar()
     await cdp.send('Page.navigate',{url:`${base}/chat?sessionId=${source}`})
     await wait(()=>cdp.evaluate(`location.pathname==='/chat' && Boolean(document.querySelector('.oc-chat-sidebar')?.getClientRects().length) && !Boolean(document.querySelector('[data-sidebar-bot-id]'))`),'explicit project link restores project UI')
@@ -316,8 +336,10 @@ async function main() {
     await cdp.screenshot(path.join(evidence,'multi-bot-web-chat-wide.png'))
     await choose(b)
     await wait(async()=>String(await draft()).includes('multi-b-unsent-draft'),'independent B draft restored')
-    // Explicit deep link wins browser last selection and ignores forged session.
-    await navigate(b,`&sessionId=${a.local_session_id}`)
+    // Explicit deep link rejects forged cross-Bot session and opens B cleanly.
+    await cdp.send('Page.navigate',{url:`${base}/bot?botId=${encodeURIComponent(b.id)}&sessionId=${a.local_session_id}`})
+    await wait(()=>bodyHas('The server returned an invalid Bot binding'),'forged cross-Bot sessionId rejected',90000)
+    await navigate(b)
     await wait(()=>bodyHas('multi-web-b-reply'),'B history from bookmarked identity')
     assert(!await bodyHas('multi-web-a-reply'))
     await cdp.send('Emulation.setDeviceMetricsOverride',{width:375,height:812,deviceScaleFactor:1,mobile:true})

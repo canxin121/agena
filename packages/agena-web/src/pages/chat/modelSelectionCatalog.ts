@@ -334,12 +334,17 @@ export function useModelSelectionCatalog() {
           summaryList.map(async (summary) => {
             const providerId = readString(summary.provider_id)
             if (!providerId) return null
-            const adapters = await catalogJson<ProviderAdapterModels[]>(
+            const configured = await catalogJson<{ adapters?: ProviderAdapterModels[] } | ProviderAdapterModels[]>(
               `/api/v1/providers/${encodeURIComponent(providerId)}/configured-models`,
               scope,
               generation,
               reuse,
             )
+            const adapters = Array.isArray(configured)
+              ? configured
+              : Array.isArray(configured?.adapters)
+                ? configured.adapters
+                : []
             const models: ProviderModel[] = []
             for (const adapter of adapters) {
               if (!Array.isArray(adapter.models)) {

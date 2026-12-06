@@ -164,9 +164,11 @@ async function main() {
     await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*'}]})
     await cdp.send('Emulation.setDeviceMetricsOverride',{width:1360,height:900,deviceScaleFactor:1,mobile:false})
 
-    // A direct entry works without first selecting a project. The query must not
-    // be able to substitute an ordinary project conversation for the Bot.
+    // The query must not be able to substitute an ordinary project conversation
+    // for the Bot, and direct /bot entry works without first selecting a project.
     await cdp.send('Page.navigate',{url:`${base}/bot?sessionId=${source}`})
+    await wait(() => bodyHas('This Bot link has an invalid ID'), 'reject project sessionId on /bot', 90000)
+    await cdp.send('Page.navigate',{url:`${base}/bot`})
     await ready()
     const bot = await canonical()
     assert.notEqual(bot, source)

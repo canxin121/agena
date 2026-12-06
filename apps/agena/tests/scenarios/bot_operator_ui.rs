@@ -12,6 +12,7 @@ use super::fixture;
 #[ignore = "requires Chrome, Node, Web dependencies and tmux; real Web/TUI Bot acceptance"]
 async fn bot_web_and_terminal_share_normal_conversation() -> TestResult {
     fixture()
+        .env("AGENA_SANDBOX", "disabled")
         .without_password()
         .case_timeout(Duration::from_secs(480))
         .run(|case| async move {

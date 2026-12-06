@@ -1219,24 +1219,26 @@ impl TerminalSession {
         Ok(())
     }
 
+    fn kill_pty_child(&self) -> Result<(), anyhow::Error> {
+        match recover_terminal_mutex(&self.killer, "PTY child killer").kill() {
+            Ok(()) => Ok(()),
+            Err(err) if is_process_already_gone(&err) => Ok(()),
+            Err(err) => Err(anyhow::Error::from(err)),
+        }
+    }
+
     pub fn kill(&self) -> Result<(), anyhow::Error> {
         if let Some(name) = self.tmux_session_name.as_deref() {
             tmux_kill_session(name)?;
         }
 
-        recover_terminal_mutex(&self.killer, "PTY child killer")
-            .kill()
-            .map_err(anyhow::Error::from)?;
-        Ok(())
+        self.kill_pty_child()
     }
 
     pub fn stop_runtime(&self) -> Result<(), anyhow::Error> {
         // Stop the attached runtime process. For tmux-backed sessions this terminates the
         // client while leaving the tmux session alive.
-        recover_terminal_mutex(&self.killer, "PTY child killer")
-            .kill()
-            .map_err(anyhow::Error::from)?;
-        Ok(())
+        self.kill_pty_child()
     }
 
     fn subscribe(&self) -> broadcast::Receiver<TerminalEvent> {
@@ -1906,4 +1908,15 @@ pub async fn terminal_restart(
         }
         Err(err) => Err(AppError::internal_error(&err)),
     }
+}
+
+fn is_process_already_gone(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        return true;
+    }
+    #[cfg(unix)]
+    if err.raw_os_error() == Some(3) {
+        return true;
+    }
+    false
 }

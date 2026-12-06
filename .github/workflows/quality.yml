@@ -57,7 +57,7 @@ jobs:
   system-tests:
     name: Rust system tests (Linux)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: always

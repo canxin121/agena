@@ -56,12 +56,25 @@ impl Listener {
     }
 }
 
-pub(super) async fn start(
-    scope: &Scope,
-    backend: Backend,
-    typed: bool,
-    relay_socket: Option<&std::path::Path>,
-) -> Result<Transport, AppError> {
+/// Long-lived local stdio MCP relay owned by a warm `AcpClient`.
+///
+/// Reusing the exact same relay address and auth token across warm-reclaimed
+/// turns prevents agents like `agy` (which uses ACP v1 stdio MCP rather than
+/// HTTP MCP) from seeing a colliding `"agena"` MCP server config on
+/// `session/resume`, while per-turn revocation clears `active` so idle tool
+/// calls are rejected.
+pub(in crate::session::manager::external_agent) struct PersistentStdio {
+    descriptor: Value,
+    active: ActiveBackendSlot,
+    shutdown: CancellationToken,
+    server: JoinHandle<std::io::Result<()>>,
+}
+
+impl PersistentStdio {
+    pub(super) async fn start(
+        typed: bool,
+        relay_socket: Option<&std::path::Path>,
+    ) -> Result<Self, AppError> {
     let command = std::env::current_exe()?
         .into_os_string()
         .into_string()
@@ -116,15 +129,53 @@ pub(super) async fn start(
     if typed {
         descriptor["type"] = json!("stdio");
     }
-    Ok(Transport::Local {
+    let shutdown = CancellationToken::new();
+    let active: ActiveBackendSlot = Arc::new(std::sync::RwLock::new(None));
+    let server = tokio::spawn(serve(
+        listener,
+        SwitchableBackend(active.clone()),
+        token,
+        shutdown.clone(),
+    ));
+    Ok(Self {
         descriptor,
-        server: tokio::spawn(serve(listener, backend, token, scope.closing.clone())),
+        active,
+        shutdown,
+        server,
     })
+    }
+
+    pub(super) fn attach(&self, backend: Backend) -> PersistentLease {
+        *self.active.write().unwrap_or_else(|e| e.into_inner()) = Some(backend);
+        PersistentLease {
+            descriptor: self.descriptor.clone(),
+            active: self.active.clone(),
+        }
+    }
+
+    pub(in crate::session::manager::external_agent) async fn close(mut self) {
+        *self.active.write().unwrap_or_else(|e| e.into_inner()) = None;
+        self.shutdown.cancel();
+        if tokio::time::timeout(Duration::from_millis(500), &mut self.server)
+            .await
+            .is_err()
+        {
+            self.server.abort();
+        }
+    }
+}
+
+impl Drop for PersistentStdio {
+    fn drop(&mut self) {
+        *self.active.write().unwrap_or_else(|e| e.into_inner()) = None;
+        self.shutdown.cancel();
+        self.server.abort();
+    }
 }
 
 async fn serve(
     mut listener: Listener,
-    backend: Backend,
+    backend: SwitchableBackend,
     token: String,
     closing: CancellationToken,
 ) -> std::io::Result<()> {
@@ -168,7 +219,7 @@ async fn serve(
 
 async fn connect<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     mut socket: T,
-    backend: Backend,
+    backend: SwitchableBackend,
     token: String,
     closing: CancellationToken,
 ) {

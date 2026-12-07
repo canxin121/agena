@@ -544,7 +544,11 @@ impl SessionManager {
             {
                 return Err(AppError::Config(busy_message.into()));
             }
-            self.close_idle_external_agent(*id).await;
+            if !(control_plane::supports_concurrent_control_plane(&spec)
+                && matches!(mutation, WorkspaceNativeMutation::SetTitle(_)))
+            {
+                self.close_idle_external_agent(*id).await;
+            }
             Some((submission, execution))
         } else {
             None

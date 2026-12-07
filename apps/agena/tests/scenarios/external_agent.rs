@@ -950,6 +950,198 @@ async fn external_agent_options_validate_model_and_thinking_before_the_first_pro
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_thought_level_switch_reuses_warm_peer_and_preserves_mcp_permissions()
+-> TestResult {
+    let (_bin, builder) = peers()?;
+    builder
+        .seed_file("workspace/.acp-antigravity-catalog", Vec::new())
+        .run(|case| async move {
+            let ordinary = case.user().new_session().await?;
+            let workspace_id = ordinary
+                .snapshot()
+                .await?
+                .session
+                .workspace_id
+                .context("workspace id")?;
+            let created = ordinary
+                .client()
+                .create_session_configured(CreateSessionParams {
+                    external_agent: Some(ExternalAgent::Antigravity),
+                    workspace_id,
+                    title: "Antigravity warm thought switch".into(),
+                    parent_id: None,
+                    auto_title: false,
+                    profile: None,
+                    prompts: None,
+                })
+                .await?;
+            let user = case.user().attach_session(created.id).await?;
+
+            // Turn 1: establishes the warm peer and persistent HTTP MCP bridge,
+            // auto-approving Agena MCP permissions without surfacing an input request.
+            let turn1 = user
+                .send("check warm agena mcp")
+                .await?
+                .wait_settled()
+                .await?;
+            turn1.assert_succeeded()?;
+            let reply1 = turn1.assistant_text;
+            ensure!(
+                reply1.contains("thinking=high"),
+                "expected initial thought_level=high in turn 1: {reply1}"
+            );
+
+            // Switch thought_level on the live warm peer.
+            let thought = ExternalAgentOptionKind::ThoughtLevel;
+            let updated = user
+                .client()
+                .external_agent_options(
+                    created.id,
+                    Some(ExternalAgentOptionChange {
+                        kind: thought.clone(),
+                        value: Some("low".into()),
+                    }),
+                )
+                .await?;
+            ensure!(
+                updated.selection.get(&thought).map(String::as_str) == Some("low"),
+                "expected thought_level selection to be low: {:?}",
+                updated.selection
+            );
+            ensure!(
+                updated
+                    .options
+                    .iter()
+                    .find(|option| option.kind == thought)
+                    .map(|option| option.current_value.as_str())
+                    == Some("low"),
+                "expected advertised thought_level current_value to be low: {:?}",
+                updated.options
+            );
+            // A second consecutive thought_level switch and a session title update
+            // must also keep the warm peer and persistent MCP bridge intact.
+            let updated_again = user
+                .client()
+                .external_agent_options(
+                    created.id,
+                    Some(ExternalAgentOptionChange {
+                        kind: thought.clone(),
+                        value: Some("xhigh".into()),
+                    }),
+                )
+                .await?;
+            ensure!(
+                updated_again.selection.get(&thought).map(String::as_str) == Some("xhigh"),
+                "expected second thought_level selection to be xhigh: {:?}",
+                updated_again.selection
+            );
+            // Switching model from xhigh to one that does not offer xhigh and back
+            // must clear the incompatible override while staying on the same warm peer.
+            let model = ExternalAgentOptionKind::Model;
+            let switched_model = user
+                .client()
+                .external_agent_options(
+                    created.id,
+                    Some(ExternalAgentOptionChange {
+                        kind: model.clone(),
+                        value: Some("claude-opus-5-5".into()),
+                    }),
+                )
+                .await?;
+            ensure!(
+                switched_model.selection.get(&model).map(String::as_str)
+                    == Some("claude-opus-5-5"),
+                "expected model selection to be claude-opus-5-5: {:?}",
+                switched_model.selection
+            );
+            ensure!(
+                !switched_model.selection.contains_key(&thought),
+                "expected incompatible thought_level override to be cleared on model switch: {:?}",
+                switched_model.selection
+            );
+            let restored_model = user
+                .client()
+                .external_agent_options(
+                    created.id,
+                    Some(ExternalAgentOptionChange {
+                        kind: model.clone(),
+                        value: Some("gemini-4-neon".into()),
+                    }),
+                )
+                .await?;
+            ensure!(
+                restored_model.selection.get(&model).map(String::as_str)
+                    == Some("gemini-4-neon"),
+                "expected model selection to be gemini-4-neon: {:?}",
+                restored_model.selection
+            );
+            let restored_thought = user
+                .client()
+                .external_agent_options(
+                    created.id,
+                    Some(ExternalAgentOptionChange {
+                        kind: thought.clone(),
+                        value: Some("low".into()),
+                    }),
+                )
+                .await?;
+            ensure!(
+                restored_thought.selection.get(&thought).map(String::as_str) == Some("low"),
+                "expected restored thought_level selection to be low: {:?}",
+                restored_thought.selection
+            );
+            // Unsupported SetTitle must also leave the warm peer intact.
+            ensure!(
+                user.client()
+                    .external_agent_session(
+                        created.id,
+                        agena_domain::ExternalAgentSessionAction::SetTitle {
+                            title: "Renamed warm Antigravity".into(),
+                        },
+                    )
+                    .await
+                    .is_err()
+            );
+            ensure!(
+                !case.workspace().join(".acp-empty-mcp-resumes").exists(),
+                "option changes and title updates on warm Antigravity peer must not resume with empty mcpServers on the control plane"
+            );
+
+            // Turn 2: must reclaim the exact same warm process and persistent MCP bridge,
+            // preserving Agena MCP permission auto-approval under the new thought_level.
+            let turn2 = user
+                .send("check warm agena mcp")
+                .await?
+                .wait_settled()
+                .await?;
+            turn2.assert_succeeded()?;
+            let reply2 = turn2.assistant_text;
+            let parse_field = |text: &str, key: &str| -> Option<String> {
+                text.split_whitespace()
+                    .find_map(|token| token.strip_prefix(key).map(str::to_owned))
+            };
+            ensure!(
+                parse_field(&reply1, "pid=") == parse_field(&reply2, "pid="),
+                "expected warm Antigravity peer PID to stay unchanged across thought_level switch: turn1={reply1} turn2={reply2}"
+            );
+            ensure!(
+                parse_field(&reply1, "url=") == parse_field(&reply2, "url="),
+                "expected persistent HTTP MCP URL to stay unchanged across thought_level switch: turn1={reply1} turn2={reply2}"
+            );
+            ensure!(
+                parse_field(&reply1, "auth=") == parse_field(&reply2, "auth="),
+                "expected persistent HTTP MCP token to stay unchanged across thought_level switch: turn1={reply1} turn2={reply2}"
+            );
+            ensure!(
+                reply2.contains("thinking=low"),
+                "expected turn 2 to run with thought_level=low: {reply2}"
+            );
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn antigravity_applies_cli_settings_default_model_on_new_sessions() -> TestResult {
     let (_bin, builder) = peers()?;
     builder
@@ -1108,6 +1300,122 @@ async fn antigravity_applies_cli_settings_default_model_on_new_sessions() -> Tes
             run.assert_assistant_text("model gemini-pro-orchestrator-neon")?;
 
             ensure!(case.model().requests().is_empty());
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_ephemeral_resume_preserves_extra_high_across_turns_and_clear() -> TestResult {
+    let (_bin, builder) = peers()?;
+    builder
+        .seed_file("workspace/.acp-antigravity-catalog", Vec::new())
+        .seed_file("workspace/.acp-ephemeral-options", Vec::new())
+        .seed_file(
+            "home/.gemini/antigravity-cli/settings.json",
+            br#"{"model":"Gemini 4 Neon (XHigh)"}"#.to_vec(),
+        )
+        .run(|case| async move {
+            let ordinary = case.user().new_session().await?;
+            let workspace_id = ordinary
+                .snapshot()
+                .await?
+                .session
+                .workspace_id
+                .context("workspace id")?;
+            let created = ordinary
+                .client()
+                .create_session_configured(CreateSessionParams {
+                    external_agent: Some(ExternalAgent::Antigravity),
+                    workspace_id,
+                    title: "Ephemeral resume ExtraHigh".into(),
+                    parent_id: None,
+                    auto_title: false,
+                    profile: None,
+                    prompts: None,
+                })
+                .await?;
+            let user = case.user().attach_session(created.id).await?;
+            let model_kind = ExternalAgentOptionKind::Model;
+            let thought_kind = ExternalAgentOptionKind::ThoughtLevel;
+            fn current<'a>(
+                options: &'a agena_domain::ExternalAgentOptions,
+                kind: &ExternalAgentOptionKind,
+            ) -> Option<&'a str> {
+                options
+                    .options
+                    .iter()
+                    .find(|option| &option.kind == kind)
+                    .map(|option| option.current_value.as_str())
+            }
+
+            // 1. Initial inspect links the native session on the control plane with
+            //    Neon ExtraHigh from CLI settings.json (selection remains empty).
+            let inspected = user
+                .client()
+                .external_agent_options(created.id, None)
+                .await?;
+            ensure!(inspected.selection.is_empty());
+            ensure!(current(&inspected, &model_kind) == Some("gemini-4-neon"));
+            ensure!(current(&inspected, &thought_kind) == Some("xhigh"));
+
+            // 2. Turn 1 opens a fresh turn peer and runs cross-process session/resume,
+            //    where real `agy` resets configOptions to `high`. Agena must restore
+            //    `xhigh` instead of silently downgrading to `high`.
+            let turn1 = user.send("check options").await?.wait_settled().await?;
+            turn1.assert_succeeded()?;
+            turn1.assert_assistant_text("model gemini-4-neon, thinking xhigh")?;
+            let snap1 = user
+                .snapshot()
+                .await?
+                .execution
+                .external_agent_options
+                .context("published options after turn 1")?;
+            ensure!(snap1.selection.is_empty());
+            ensure!(current(&snap1, &thought_kind) == Some("xhigh"));
+
+            // 3. Turn 2 on the warm peer stays on `xhigh`.
+            let turn2 = user.send("check options").await?.wait_settled().await?;
+            turn2.assert_succeeded()?;
+            turn2.assert_assistant_text("model gemini-4-neon, thinking xhigh")?;
+
+            // 4. Switch thought_level to `low`, then clear it back to default:
+            //    clearing must restore CLI default `xhigh` (not stale `low` or `high`).
+            let lowered = user
+                .client()
+                .external_agent_options(
+                    created.id,
+                    Some(ExternalAgentOptionChange {
+                        kind: thought_kind.clone(),
+                        value: Some("low".into()),
+                    }),
+                )
+                .await?;
+            ensure!(current(&lowered, &thought_kind) == Some("low"));
+            let cleared = user
+                .client()
+                .external_agent_options(
+                    created.id,
+                    Some(ExternalAgentOptionChange {
+                        kind: thought_kind.clone(),
+                        value: None,
+                    }),
+                )
+                .await?;
+            ensure!(!cleared.selection.contains_key(&thought_kind));
+            ensure!(
+                current(&cleared, &thought_kind) == Some("xhigh"),
+                "expected clearing thought_level to restore CLI default xhigh: {:?}",
+                cleared.options
+            );
+            ensure!(
+                !case.paths().workspace.join(".acp-empty-mcp-resumes").exists(),
+                "clearing thought_level on a warm Antigravity peer must not fall back to mcpServers: [] resume"
+            );
+            let turn3 = user.send("check options").await?.wait_settled().await?;
+            turn3.assert_succeeded()?;
+            turn3.assert_assistant_text("model gemini-4-neon, thinking xhigh")?;
+
             Ok(())
         })
         .await

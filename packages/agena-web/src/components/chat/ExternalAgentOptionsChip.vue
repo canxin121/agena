@@ -238,9 +238,10 @@ function pickerOptionsForRow(row: (typeof rows.value)[number]): PickerOption[] {
 }
 
 function emptyLabelForRow(row: (typeof rows.value)[number]): string {
-  const currentName = row.current_value
-    ? row.choices.find((choice) => choice.value === row.current_value)?.name || row.current_value
-    : ''
+  const currentName =
+    row.current_value && row.current_value !== row.selected
+      ? row.choices.find((choice) => choice.value === row.current_value)?.name || row.current_value
+      : ''
   return currentName
     ? `${t('chat.composer.picker.agentSettings')} · ${currentName}`
     : String(t('chat.composer.picker.agentSettings'))

@@ -191,6 +191,269 @@ impl AcpClient {
         }
         Ok(())
     }
+
+    /// `agy acp` does not persist session-level `model`, `thought_level`, or `mode`
+    /// across processes: a cross-process `session/resume` or `session/load` resets
+    /// `configOptions` to the backend's built-in defaults (`gemini-4-neon`, `high`,
+    /// `default`). Restore the session's last known options (or the user's CLI
+    /// default when no prior options exist or an option was explicitly cleared)
+    /// without overriding explicit Agena selections.
+    pub(super) async fn restore_resumed_native_options(
+        &mut self,
+        session: &mut OpenedSession,
+        response: &Value,
+        previous_state: &ExternalAgentState,
+        context: &SessionContext,
+        cancel: &CancellationToken,
+    ) -> Result<(), AppError> {
+        if self.agent != ExternalAgent::Antigravity {
+            return Ok(());
+        }
+        if previous_state.options.is_empty() {
+            return self
+                .apply_native_default_options(session, response, context, cancel)
+                .await;
+        }
+        let prev_value = |kind: &ExternalAgentOptionKind| {
+            previous_state
+                .options
+                .iter()
+                .find(|option| &option.kind == kind)
+                .map(|option| option.current_value.as_str())
+        };
+        let prev_model = prev_value(&ExternalAgentOptionKind::Model);
+        let mut applied_cli_default = false;
+        if !context.overrides_option(&ExternalAgentOptionKind::Model) {
+            if context
+                .cleared_option_kinds
+                .contains(&ExternalAgentOptionKind::Model)
+            {
+                self.apply_native_default_options(session, response, context, cancel)
+                    .await?;
+                applied_cli_default = true;
+            } else if let Some(model) = prev_model {
+                self.try_restore_option(
+                    session,
+                    &ExternalAgentOptionKind::Model,
+                    model,
+                    cancel,
+                )
+                .await?;
+            }
+        }
+        let model_switching_away = context.overrides_option(&ExternalAgentOptionKind::Model)
+            && context
+                .selected_options
+                .get(&ExternalAgentOptionKind::Model)
+                .map(String::as_str)
+                != prev_model;
+        if !applied_cli_default
+            && !model_switching_away
+            && !context.overrides_option(&ExternalAgentOptionKind::ThoughtLevel)
+        {
+            if context
+                .cleared_option_kinds
+                .contains(&ExternalAgentOptionKind::ThoughtLevel)
+            {
+                self.apply_antigravity_cli_default_thought_level(session, response, cancel)
+                    .await?;
+            } else if let Some(thought) = prev_value(&ExternalAgentOptionKind::ThoughtLevel) {
+                self.try_restore_option(
+                    session,
+                    &ExternalAgentOptionKind::ThoughtLevel,
+                    thought,
+                    cancel,
+                )
+                .await?;
+            }
+        }
+        for option in &previous_state.options {
+            if matches!(
+                option.kind,
+                ExternalAgentOptionKind::Model | ExternalAgentOptionKind::ThoughtLevel
+            ) || context.overrides_option(&option.kind)
+                || context.cleared_option_kinds.contains(&option.kind)
+            {
+                continue;
+            }
+            self.try_restore_option(session, &option.kind, &option.current_value, cancel)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Reset a cleared option on a live warm Antigravity peer without closing
+    /// the peer or falling back to a `mcpServers: []` control-plane resume.
+    /// Returns `Ok(true)` when the default was resolved and applied in-place.
+    pub(in crate::session::manager::external_agent) async fn reset_warm_option_to_default(
+        &mut self,
+        session: &mut OpenedSession,
+        kind: &ExternalAgentOptionKind,
+        cancel: &CancellationToken,
+    ) -> Result<bool, AppError> {
+        if self.agent != ExternalAgent::Antigravity {
+            return Ok(false);
+        }
+        match kind {
+            ExternalAgentOptionKind::Model => {
+                let Some(configured) = policy::antigravity_cli_default_model(&self.spec).await
+                else {
+                    return Ok(false);
+                };
+                let Some(target) =
+                    resolve_antigravity_cli_model(&configured, &Value::Null, &session.options)
+                else {
+                    return Ok(false);
+                };
+                if !session.offers(&ExternalAgentOptionKind::Model, &target.model) {
+                    return Ok(false);
+                }
+                self.set_option(
+                    session,
+                    &ExternalAgentOptionKind::Model,
+                    &target.model,
+                    cancel,
+                )
+                .await?;
+                if let Some(candidate_thought) = target.thought_level.as_deref()
+                    && let Some(thought_value) = session
+                        .options
+                        .iter()
+                        .find(|option| option.kind == ExternalAgentOptionKind::ThoughtLevel)
+                        .and_then(|option| resolve_thought_level_choice(option, candidate_thought))
+                {
+                    self.try_restore_option(
+                        session,
+                        &ExternalAgentOptionKind::ThoughtLevel,
+                        &thought_value,
+                        cancel,
+                    )
+                    .await?;
+                }
+                Ok(true)
+            }
+            ExternalAgentOptionKind::ThoughtLevel => {
+                if let Some(configured) = policy::antigravity_cli_default_model(&self.spec).await
+                    && let Some(target) =
+                        resolve_antigravity_cli_model(&configured, &Value::Null, &session.options)
+                {
+                    let current_model = session
+                        .options
+                        .iter()
+                        .find(|option| option.kind == ExternalAgentOptionKind::Model)
+                        .map(|option| option.current_value.as_str());
+                    if current_model == Some(target.model.as_str())
+                        && let Some(candidate_thought) = target.thought_level.as_deref()
+                        && let Some(thought_value) = session
+                            .options
+                            .iter()
+                            .find(|option| option.kind == ExternalAgentOptionKind::ThoughtLevel)
+                            .and_then(|option| {
+                                resolve_thought_level_choice(option, candidate_thought)
+                            })
+                    {
+                        self.set_option(
+                            session,
+                            &ExternalAgentOptionKind::ThoughtLevel,
+                            &thought_value,
+                            cancel,
+                        )
+                        .await?;
+                        return Ok(true);
+                    }
+                }
+                if session.offers(&ExternalAgentOptionKind::ThoughtLevel, "high") {
+                    self.set_option(
+                        session,
+                        &ExternalAgentOptionKind::ThoughtLevel,
+                        "high",
+                        cancel,
+                    )
+                    .await?;
+                    return Ok(true);
+                }
+                Ok(false)
+            }
+            ExternalAgentOptionKind::Mode => {
+                if session.offers(&ExternalAgentOptionKind::Mode, "default") {
+                    self.set_option(session, &ExternalAgentOptionKind::Mode, "default", cancel)
+                        .await?;
+                    return Ok(true);
+                }
+                Ok(false)
+            }
+            ExternalAgentOptionKind::Config(_) => Ok(false),
+        }
+    }
+
+    async fn apply_antigravity_cli_default_thought_level(
+        &mut self,
+        session: &mut OpenedSession,
+        response: &Value,
+        cancel: &CancellationToken,
+    ) -> Result<(), AppError> {
+        let Some(configured) = policy::antigravity_cli_default_model(&self.spec).await else {
+            return Ok(());
+        };
+        let Some(target) = resolve_antigravity_cli_model(&configured, response, &session.options)
+        else {
+            return Ok(());
+        };
+        let current_model = session
+            .options
+            .iter()
+            .find(|option| option.kind == ExternalAgentOptionKind::Model)
+            .map(|option| option.current_value.as_str());
+        if current_model != Some(target.model.as_str()) {
+            return Ok(());
+        }
+        let Some(candidate_thought) = target.thought_level.as_deref() else {
+            return Ok(());
+        };
+        let Some(thought_value) = session
+            .options
+            .iter()
+            .find(|option| option.kind == ExternalAgentOptionKind::ThoughtLevel)
+            .and_then(|option| resolve_thought_level_choice(option, candidate_thought))
+        else {
+            return Ok(());
+        };
+        self.try_restore_option(
+            session,
+            &ExternalAgentOptionKind::ThoughtLevel,
+            &thought_value,
+            cancel,
+        )
+        .await
+    }
+
+    async fn try_restore_option(
+        &mut self,
+        session: &mut OpenedSession,
+        kind: &ExternalAgentOptionKind,
+        value: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), AppError> {
+        if !session.offers(kind, value) {
+            return Ok(());
+        }
+        if let Err(error) = self.set_option(session, kind, value, cancel).await {
+            match error {
+                AppError::Config(message) => {
+                    tracing::debug!(
+                        option = kind.label(),
+                        value = %value,
+                        error = %message,
+                        "could not restore Antigravity session option over ACP"
+                    );
+                    Ok(())
+                }
+                other => Err(other),
+            }
+        } else {
+            Ok(())
+        }
+    }
 }
 
 fn match_choice<'a>(

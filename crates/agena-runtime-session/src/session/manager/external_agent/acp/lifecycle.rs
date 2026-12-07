@@ -61,6 +61,7 @@ pub(in crate::session::manager::external_agent) struct SessionContext {
     pub system_prompt: String,
     pub selected_options: std::collections::BTreeMap<ExternalAgentOptionKind, String>,
     pub overridden_option_kinds: BTreeSet<ExternalAgentOptionKind>,
+    pub cleared_option_kinds: BTreeSet<ExternalAgentOptionKind>,
 }
 
 impl SessionContext {

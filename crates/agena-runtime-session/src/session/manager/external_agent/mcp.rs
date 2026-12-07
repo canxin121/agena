@@ -27,6 +27,7 @@ use crate::session::kernel::{input::tool_result, run_read_budget};
 
 mod sse;
 mod stdio;
+pub(super) use stdio::PersistentStdio;
 
 #[derive(Clone)]
 struct Scope {
@@ -279,6 +280,7 @@ impl Bridge {
         kind: Kind,
         relay_socket: Option<&std::path::Path>,
         persistent_http: &mut Option<PersistentHttp>,
+        persistent_stdio: &mut Option<PersistentStdio>,
     ) -> Result<Self, AppError> {
         let catalog = super::super::tool_api::catalog(&turn.executor).await;
         let scope = Scope {
@@ -308,7 +310,17 @@ impl Bridge {
                 )
             }
             Kind::Sse => Self::http(&scope, backend, true).await?,
-            Kind::Stdio { typed } => stdio::start(&scope, backend, typed, relay_socket).await?,
+            Kind::Stdio { typed } => {
+                if persistent_stdio.is_none() {
+                    *persistent_stdio = Some(PersistentStdio::start(typed, relay_socket).await?);
+                }
+                Transport::PersistentLocal(
+                    persistent_stdio
+                        .as_ref()
+                        .expect("persistent stdio MCP relay started")
+                        .attach(backend),
+                )
+            }
         };
         Ok(Self {
             _guard: scope.closing.clone().drop_guard(),

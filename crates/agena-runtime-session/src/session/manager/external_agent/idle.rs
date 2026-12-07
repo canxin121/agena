@@ -14,6 +14,12 @@ const IDLE_PEER_TIMEOUT: Duration = Duration::from_secs(300);
 pub(in crate::session::manager) type IdlePeers =
     Arc<tokio::sync::Mutex<VecDeque<(SessionId, IdlePeer)>>>;
 
+pub(super) struct ReclaimedIdlePeer {
+    pub(super) client: acp::AcpClient,
+    pub(super) resume: ExternalAgentResume,
+    pub(super) state: ExternalAgentState,
+}
+
 pub(in crate::session::manager) struct IdlePeer {
     spec_fp: control_plane::AgentSpecFingerprint,
     cwd: PathBuf,
@@ -21,7 +27,7 @@ pub(in crate::session::manager) struct IdlePeer {
     stop: CancellationToken,
     reclaim: Arc<AtomicBool>,
     native_close: Arc<AtomicBool>,
-    task: Option<tokio::task::JoinHandle<Option<acp::AcpClient>>>,
+    task: Option<tokio::task::JoinHandle<Option<ReclaimedIdlePeer>>>,
 }
 
 impl IdlePeer {
@@ -30,13 +36,13 @@ impl IdlePeer {
         self.native_close.store(native_close, Ordering::Release);
         self.stop.cancel();
         if let Some(task) = self.task.take()
-            && let Ok(Some(client)) = task.await
+            && let Ok(Some(reclaimed)) = task.await
         {
-            client.close().await;
+            reclaimed.client.close().await;
         }
     }
 
-    async fn reclaim(mut self) -> Option<acp::AcpClient> {
+    async fn reclaim(mut self) -> Option<ReclaimedIdlePeer> {
         self.reclaim.store(true, Ordering::Release);
         self.stop.cancel();
         let task = self.task.take()?;
@@ -85,7 +91,7 @@ impl SessionManager {
         spec: &ResolvedExternalAgent,
         cwd: &Path,
         additional_directories: &[PathBuf],
-    ) -> Option<acp::AcpClient> {
+    ) -> Option<ReclaimedIdlePeer> {
         let peer = {
             let mut peers = self.external_idle_peers.lock().await;
             let index = peers.iter().position(|(id, _)| *id == session);
@@ -111,7 +117,7 @@ impl SessionManager {
         cwd: &Path,
         additional_directories: &[PathBuf],
         resume: ExternalAgentResume,
-        state: ExternalAgentState,
+        mut state: ExternalAgentState,
     ) {
         let session = resume.session;
         let stop = self.shutdown.child_token();
@@ -133,7 +139,7 @@ impl SessionManager {
                 .watch_idle(
                     &kernel,
                     &resume,
-                    state,
+                    &mut state,
                     &input,
                     Some(IDLE_PEER_TIMEOUT),
                     &monitor_stop,
@@ -151,7 +157,11 @@ impl SessionManager {
                 && !close_requested.load(Ordering::Acquire)
                 && client.can_reclaim_after_idle()
             {
-                return Some(client);
+                return Some(ReclaimedIdlePeer {
+                    client,
+                    resume,
+                    state,
+                });
             }
             if close_requested.load(Ordering::Acquire) {
                 client

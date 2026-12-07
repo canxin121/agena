@@ -197,6 +197,7 @@ pub(super) struct AcpClient {
     mcp: Option<mcp::AcpEndpoint>,
     mcp_activity: Option<mcp::ToolProgress>,
     persistent_http_mcp: Option<mcp::PersistentHttp>,
+    persistent_stdio_mcp: Option<mcp::PersistentStdio>,
     native_work: Option<cancellation::Connection>,
     opening_turn: Weak<ExternalTurn>,
     opening_replies: PeerReplies,
@@ -472,6 +473,21 @@ pub(super) struct PromptResult {
 }
 
 impl OpenedSession {
+    pub(super) fn from_reclaimed(id: String, state: ExternalAgentState) -> Self {
+        let options = state.options.clone();
+        Self {
+            id,
+            resumed: true,
+            missing_previous: false,
+            options,
+            state,
+            activity: ActivitySnapshot::default(),
+            replacements: OpeningMessages::default(),
+            close_supported: false,
+            delete_supported: false,
+        }
+    }
+
     pub(super) fn offers(&self, kind: &ExternalAgentOptionKind, value: &str) -> bool {
         self.options.iter().any(|option| {
             &option.kind == kind && option.choices.iter().any(|choice| choice.value == value)
@@ -759,6 +775,7 @@ impl AcpClient {
             mcp: None,
             mcp_activity: None,
             persistent_http_mcp: None,
+            persistent_stdio_mcp: None,
             native_work: None,
             opening_turn: Weak::new(),
             opening_replies: JoinSet::new(),
@@ -1137,7 +1154,7 @@ impl AcpClient {
             .isolation
             .as_ref()
             .map(isolation::Isolation::relay_socket);
-        let bridge = mcp::Bridge::start(turn, kind, relay, &mut self.persistent_http_mcp).await?;
+        let bridge = mcp::Bridge::start(turn, kind, relay, &mut self.persistent_http_mcp, &mut self.persistent_stdio_mcp).await?;
         self.mcp = bridge.acp_endpoint();
         self.mcp_activity = Some(bridge.tool_progress());
         Ok(Some(bridge))
@@ -1249,13 +1266,22 @@ impl AcpClient {
                                 );
                                 replay.complete = true;
                             }
-                            return Ok(opened(
+                            let mut session = opened(
                                 previous.to_owned(),
                                 true,
                                 &response,
                                 &mut states,
                                 replacements,
-                            ));
+                            );
+                            self.restore_resumed_native_options(
+                                &mut session,
+                                &response,
+                                state,
+                                context,
+                                cancel,
+                            )
+                            .await?;
+                            return Ok(session);
                         }
                         Err(AppError::Cancelled) => return Err(AppError::Cancelled),
                         Err(
@@ -2764,7 +2790,7 @@ impl AcpClient {
         &mut self,
         kernel: &agena_storage::backend::kernel::KernelPorts,
         resume: &agena_storage::kernel::ExternalAgentResume,
-        state: ExternalAgentState,
+        state: &mut ExternalAgentState,
         host: &input_requests::Host,
         idle_timeout: Option<Duration>,
         cancel: &CancellationToken,
@@ -2809,7 +2835,7 @@ impl AcpClient {
         &mut self,
         kernel: &agena_storage::backend::kernel::KernelPorts,
         resume: &agena_storage::kernel::ExternalAgentResume,
-        mut state: ExternalAgentState,
+        state: &mut ExternalAgentState,
         host: &input_requests::Host,
         idle_timeout: Option<Duration>,
         replies: &mut PeerReplies,
@@ -2905,7 +2931,7 @@ impl AcpClient {
                     continue;
                 }
                 if let Some(session) = params["sessionId"].as_str()
-                    && super::state::accepts_session(&state, &resume.native_id, session)
+                    && super::state::accepts_session(state, &resume.native_id, session)
                 {
                     let label = state
                         .details
@@ -2963,7 +2989,7 @@ impl AcpClient {
                         .is_some_and(|id| self.url_elicitations.remove(id).is_some()) =>
                 {
                     super::state::apply_update(
-                        &mut state,
+                        state,
                         &json!({
                             "sessionUpdate": "notice",
                             "severity": "info",
@@ -3015,12 +3041,12 @@ impl AcpClient {
                         }
                     }
                     super::state::apply_native_update(
-                        &mut state,
+                        state,
                         &resume.native_id,
                         session,
                         &update,
                     ) || (session == resume.native_id
-                        && super::state::record_idle_message(&mut state, &update))
+                        && super::state::record_idle_message(state, &update))
                 }
                 _ => false,
             };
@@ -3060,6 +3086,9 @@ impl AcpClient {
         self.live_auth = None;
         if let Some(http) = self.persistent_http_mcp.take() {
             http.close().await;
+        }
+        if let Some(stdio) = self.persistent_stdio_mcp.take() {
+            stdio.close().await;
         }
         self.abandon_request().await;
         while self.opening_replies.join_next().await.is_some() {}

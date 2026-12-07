@@ -197,9 +197,10 @@ const menuGroups = computed<OptionMenuGroup[]>(() => {
 
   const groups: OptionMenuGroup[] = []
   if (row.selected) {
-    const defaultName = row.current_value
-      ? row.choices.find((choice) => choice.value === row.current_value)?.name || row.current_value
-      : ''
+    const defaultName =
+      row.current_value && row.current_value !== row.selected
+        ? row.choices.find((choice) => choice.value === row.current_value)?.name || row.current_value
+        : ''
     const defaultLabel = String(t('chat.composer.picker.agentSettings'))
     if (!query || `${defaultLabel} ${defaultName} default`.toLowerCase().includes(query)) {
       groups.push({

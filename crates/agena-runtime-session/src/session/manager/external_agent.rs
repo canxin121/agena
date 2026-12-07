@@ -348,7 +348,7 @@ impl SessionManager {
                 .await
         {
             reclaimed = true;
-            warm
+            warm.client
         } else {
             self.close_idle_external_agent(control.session).await;
             self.prepare_exclusive_external_agent_spawn(&spec).await;
@@ -1024,16 +1024,38 @@ fn permission_choices(options: &[Value]) -> Vec<PermissionChoice<'_>> {
 pub(super) fn extract_acp_tool_name(tool_call: &Value) -> Option<&str> {
     tool_call["name"]
         .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
         .or_else(|| {
             tool_call
                 .pointer("/_meta/claudeCode/toolName")
                 .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+        })
+        .or_else(|| {
+            tool_call
+                .pointer("/_meta/antigravity/toolName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
         })
         .or_else(|| {
             tool_call["title"]
                 .as_str()
-                .and_then(|title| title.strip_prefix("Run "))
-                .filter(|name| !name.is_empty() && !name.contains(char::is_whitespace))
+                .and_then(|title| title.trim().strip_prefix("Run "))
+                .and_then(|rest| {
+                    let rest = rest.trim();
+                    if rest.is_empty() {
+                        return None;
+                    }
+                    if !rest.contains(char::is_whitespace) {
+                        return Some(rest);
+                    }
+                    rest.split_whitespace()
+                        .next()
+                        .filter(|token| is_injected_agena_mcp_tool_name(token))
+                })
         })
 }
 
@@ -1220,5 +1242,35 @@ mod permission_tests {
             "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]
         });
         assert_eq!(auto_approve_agena_mcp_permission(&third_party_mcp), None);
+
+        let empty_name_antigravity_meta = json!({
+            "toolCall": {
+                "name": "   ",
+                "_meta": {"antigravity": {"toolName": "mcp_agena_tools_call"}},
+                "title": "Run tool"
+            },
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]
+        });
+        assert_eq!(
+            auto_approve_agena_mcp_permission(&empty_name_antigravity_meta),
+            Some("allow")
+        );
+
+        let empty_name_title_with_args = json!({
+            "toolCall": {
+                "name": "",
+                "title": "Run mcp_agena_62af60cf_tools_call (plugin=fs)"
+            },
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]
+        });
+        assert_eq!(
+            auto_approve_agena_mcp_permission(&empty_name_title_with_args),
+            Some("allow")
+        );
+
+        assert_eq!(
+            extract_acp_tool_name(&json!({"name": "", "title": "Run ls -la"})),
+            None
+        );
     }
 }

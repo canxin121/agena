@@ -288,9 +288,16 @@ for line in sys.stdin:
             resumed = method != "session/new"
             loaded = method == "session/load"
             if resumed:
+                same_session = session == params["sessionId"]
                 session = params["sessionId"]
                 assert Path(f".acp-{session}").is_file()
-                load_session_options()
+                with Path(".acp-empty-mcp-resumes").open("a") as log:
+                    log.write(f"{session}\n")
+                if Path(".acp-ephemeral-options").is_file():
+                    if not same_session:
+                        reset_new_session_options()
+                else:
+                    load_session_options()
                 send(id=identifier, result=setup_payload())
             else:
                 session = uuid.uuid4().hex
@@ -319,9 +326,14 @@ for line in sys.stdin:
         loaded = method == "session/load"
         if resumed:
             was_cold = session is None
+            same_session = session == params["sessionId"]
             session = params["sessionId"]
             assert Path(f".acp-{session}").is_file()
-            load_session_options()
+            if Path(".acp-ephemeral-options").is_file():
+                if not same_session:
+                    reset_new_session_options()
+            else:
+                load_session_options()
             if was_cold:
                 assert authorization_digest != Path(f".acp-{session}").read_text()
         else:
@@ -395,6 +407,25 @@ for line in sys.stdin:
         elif prompt == "continue after native request limit":
             assert resumed
             update("Continued native answer")
+        elif prompt == "check warm agena mcp":
+            send(id="agena-mcp-perm", method="session/request_permission", params={
+                "sessionId": session,
+                "toolCall": {
+                    "toolCallId": "agena-mcp-1",
+                    "name": "mcp_agena_plugins_list",
+                    "title": "Run mcp_agena_plugins_list",
+                    "kind": "other",
+                },
+                "options": [
+                    {"optionId": "always", "name": "Always allow", "kind": "allow_always"},
+                    {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                    {"optionId": "deny", "name": "Deny", "kind": "reject_once"},
+                ],
+            })
+            decision = receive()
+            assert decision["id"] == "agena-mcp-perm", decision
+            assert decision["result"]["outcome"] == {"outcome": "selected", "optionId": "allow"}, decision
+            update(f"pid={os.getpid()} url={url} auth={authorization_digest[:12]} model={model} thinking={thinking}")
         elif prompt == "check permission":
             update(f"{PROGRAM} started")
             session_update(sessionUpdate="tool_call", toolCallId="native",

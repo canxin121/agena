@@ -332,7 +332,10 @@ impl SessionManager {
         };
         let (native_id, access) = native.expect("list handled above");
         if replay_context.additional_directories.is_empty() {
-            if let Some((id, _, _, _)) = &held {
+            if let Some((id, _, _, _)) = &held
+                && !(control_plane::supports_concurrent_control_plane(&spec)
+                    && matches!(access, HistoryAccess::Preview(_)))
+            {
                 // Browsing needs the connection slot. A session/close would
                 // also stop the native session's independent background work.
                 self.close_idle_external_agent(*id).await;
@@ -834,7 +837,9 @@ impl SessionManager {
                 }
                 ExternalAgentSessionAction::SetTitle { title } => {
                     let title = validated_title(title)?;
-                    self.close_idle_external_agent(session).await;
+                    if !control_plane::supports_concurrent_control_plane(&spec) {
+                        self.close_idle_external_agent(session).await;
+                    }
                     let saved = self
                         .external_control_plane
                         .set_native_title(
@@ -943,7 +948,9 @@ impl SessionManager {
                     fork_ctx
                         .selected_options
                         .clone_from(&configuration.external_agent_selection);
-                    self.close_idle_external_agent(session).await;
+                    if !control_plane::supports_concurrent_control_plane(&spec) {
+                        self.close_idle_external_agent(session).await;
+                    }
                     let (new_id, capabilities) = self
                         .external_control_plane
                         .fork_native(

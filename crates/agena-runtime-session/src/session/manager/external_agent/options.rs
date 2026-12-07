@@ -74,15 +74,125 @@ impl SessionManager {
                 }
             }
         }
+        let mut cleared_option_kinds = BTreeSet::new();
+        if let Some(change) = &change
+            && change.value.is_none()
+        {
+            cleared_option_kinds.insert(change.kind.clone());
+        }
         let model_changed = expected.get(&Kind::Model) != selection.get(&Kind::Model);
         if model_changed && !selection.contains_key(&Kind::Model) {
             selection.remove(&Kind::ThoughtLevel);
-        }
-        if !preview && previous.is_some() {
-            self.close_idle_external_agent(session).await;
+            cleared_option_kinds.insert(Kind::ThoughtLevel);
         }
         let cancel = self.shutdown.child_token();
-        let (options, preview_commands, new_link) = if additional_directories.is_empty() {
+        let warm_outcome = if !preview
+            && let Some(previous_id) = previous
+            && control_plane::supports_concurrent_control_plane(&spec)
+            && let Some(mut reclaimed) = self
+                .take_idle_external_agent(session, &spec, &cwd, &additional_directories)
+                .await
+        {
+            if reclaimed.resume.native_id == previous_id && !reclaimed.state.options.is_empty() {
+                let mut opened = acp::OpenedSession::from_reclaimed(
+                    reclaimed.resume.native_id.clone(),
+                    reclaimed.state,
+                );
+                let mut next_selection = selection.clone();
+                let mut can_finish_warm = true;
+                let mut apply_result = Ok(());
+                if let Some(cleared) = change.as_ref().filter(|change| change.value.is_none()) {
+                    match reclaimed
+                        .client
+                        .reset_warm_option_to_default(&mut opened, &cleared.kind, &cancel)
+                        .await
+                    {
+                        Ok(true) => {}
+                        Ok(false) => can_finish_warm = false,
+                        Err(error) => apply_result = Err(error),
+                    }
+                }
+                if can_finish_warm && apply_result.is_ok() {
+                for (kind, value) in selection.clone() {
+                    if !opened.offers(&kind, &value) {
+                        if change.is_none() {
+                            continue;
+                        }
+                        if kind == Kind::ThoughtLevel && model_changed {
+                            next_selection.remove(&kind);
+                            continue;
+                        }
+                    }
+                    if let Err(error) = reclaimed
+                        .client
+                        .set_option(&mut opened, &kind, &value, &cancel)
+                        .await
+                    {
+                        apply_result = Err(error);
+                        break;
+                    }
+                }
+                }
+                if !can_finish_warm && apply_result.is_ok() {
+                    reclaimed.client.close().await;
+                    None
+                } else {
+                match apply_result {
+                    Ok(()) => {
+                        selection = next_selection;
+                        let options = opened.options;
+                        self.park_external_agent(
+                            reclaimed.client,
+                            &spec,
+                            &cwd,
+                            &additional_directories,
+                            reclaimed.resume,
+                            opened.state,
+                        )
+                        .await;
+                        Some((options, Vec::new(), None))
+                    }
+                    Err(error @ AppError::Config(_)) => {
+                        self.park_external_agent(
+                            reclaimed.client,
+                            &spec,
+                            &cwd,
+                            &additional_directories,
+                            reclaimed.resume,
+                            opened.state,
+                        )
+                        .await;
+                        return Err(error);
+                    }
+                    Err(AppError::Cancelled) => {
+                        reclaimed.client.close().await;
+                        return Err(AppError::Cancelled);
+                    }
+                    Err(error) => {
+                        tracing::debug!(
+                            agent = agent.id(),
+                            %error,
+                            "reclaimed idle ACP peer failed in-place option update; falling back to control plane"
+                        );
+                        reclaimed.client.close().await;
+                        None
+                    }
+                }
+                }
+            } else {
+                reclaimed.client.close().await;
+                None
+            }
+        } else {
+            None
+        };
+        let (options, preview_commands, new_link) = if let Some(outcome) = warm_outcome {
+            outcome
+        } else {
+            if !preview && previous.is_some() {
+                self.close_idle_external_agent(session).await;
+            }
+            if additional_directories.is_empty() {
             let session_context = if preview {
                 None
             } else {
@@ -97,6 +207,7 @@ impl SessionManager {
                     )
                     .await;
                 session_context.overridden_option_kinds = selection.keys().cloned().collect();
+                session_context.cleared_option_kinds = cleared_option_kinds.clone();
                 Some(session_context)
             };
             let outcome = self
@@ -212,6 +323,7 @@ impl SessionManager {
                     )
                     .await;
                 session_context.overridden_option_kinds = selection.keys().cloned().collect();
+                session_context.cleared_option_kinds = cleared_option_kinds.clone();
                 let mut opened = client
                     .start_with_context(
                         &cwd,
@@ -264,6 +376,7 @@ impl SessionManager {
             self.record_external_agent_memo(&spec, &client);
             self.retire_external_agent_client(client).await;
             outcome?
+            }
         };
         if new_link.is_some() {
             self.invalidate_external_agent_control_plane(&agent, false)

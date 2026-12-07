@@ -84,7 +84,7 @@ async function requestUnset() {
 }
 
 watch(
-  () => props.modelValue,
+  () => (props.node.kind === 'json' ? props.modelValue : undefined),
   (value) => {
     if (props.node.kind !== 'json') return
     jsonDraft.value = JSON.stringify(value ?? null, null, 2)
@@ -339,10 +339,13 @@ function textInputType() {
         </div>
 
         <div v-else-if="hasHeaderControl" class="contract-control" :class="`contract-control-${node.kind}`">
-          <label v-if="node.kind === 'boolean'" class="inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-2">
+          <label
+            v-if="node.kind === 'boolean'"
+            class="relative inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-2"
+          >
             <input
               :id="fieldId"
-              class="peer sr-only"
+              class="peer absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
               type="checkbox"
               role="switch"
               :aria-label="node.title || node.id"
@@ -351,7 +354,7 @@ function textInputType() {
               @change="update(($event.target as HTMLInputElement).checked)"
             />
             <span
-              class="relative h-5 w-9 rounded-full border border-input bg-muted transition-colors peer-checked:border-primary peer-checked:bg-primary peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-background peer-disabled:opacity-50"
+              class="pointer-events-none relative h-5 w-9 rounded-full border border-input bg-muted transition-colors peer-checked:border-primary peer-checked:bg-primary peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-background peer-disabled:opacity-50"
               aria-hidden="true"
             >
               <span
@@ -359,7 +362,9 @@ function textInputType() {
                 :class="modelValue === true ? 'translate-x-4 bg-primary-foreground rtl:-translate-x-4' : ''"
               />
             </span>
-            <span class="text-xs text-muted-foreground">{{ modelValue === true ? $st('On') : $st('Off') }}</span>
+            <span class="pointer-events-none text-xs text-muted-foreground">{{
+              modelValue === true ? $st('On') : $st('Off')
+            }}</span>
           </label>
 
           <input
@@ -623,8 +628,12 @@ function textInputType() {
 @reference "../../style.css";
 
 .contract-editor {
-  container: plugin-field / inline-size;
   min-width: 0;
+}
+
+.contract-root > .contract-layout,
+.contract-branch > .contract-layout {
+  container: plugin-field / inline-size;
 }
 
 .contract-layout {

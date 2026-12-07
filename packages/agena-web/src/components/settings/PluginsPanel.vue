@@ -1051,7 +1051,7 @@ defineExpose({ refresh })
         </Button>
       </div>
       <div
-        class="settings-viewport-region flex flex-col overflow-clip rounded-lg border border-border/60"
+        class="settings-viewport-region flex flex-col overflow-hidden rounded-lg border border-border/60"
         data-plugin-detail
       >
         <template v-if="selectedStatus">

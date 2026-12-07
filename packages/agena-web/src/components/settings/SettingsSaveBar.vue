@@ -31,9 +31,9 @@ const emit = defineEmits<{
 
 <template>
   <div
-    class="settings-toolbar justify-between rounded-lg border px-2.5 py-1.5 backdrop-blur"
+    class="settings-toolbar justify-between rounded-lg border px-2.5 py-1.5"
     :class="[
-      dirty ? 'border-amber-500/35 bg-amber-500/[0.06]' : 'border-border/60 bg-background/90',
+      dirty ? 'border-amber-500/40 bg-background/95 shadow-sm' : 'border-border/60 bg-background/95',
       sticky ? 'sticky bottom-3 z-20' : '',
     ]"
   >

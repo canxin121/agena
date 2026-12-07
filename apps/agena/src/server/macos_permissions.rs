@@ -228,10 +228,16 @@ fn probe(bundle: &Path, request: bool) -> Result<PermissionProbe> {
     let status = probe_command(bundle, &std::env::current_exe()?, request, &report_path)
         .status()
         .context("failed to launch Agena.app through macOS LaunchServices")?;
-    ensure!(
-        status.success(),
-        "macOS LaunchServices could not run the privacy probe: {status}"
-    );
+    // `open -W` can exit with status 1 ("initial call to kevent() failed: No such process")
+    // when the fast probe app finishes and exits before `open` attaches its watcher.
+    // If the probe already published a complete, valid report inside our private temp dir,
+    // accept it; otherwise surface the LaunchServices failure.
+    if !status.success() {
+        if let Ok(report) = read_probe_report(&report_path) {
+            return Ok(report);
+        }
+        anyhow::bail!("macOS LaunchServices could not run the privacy probe: {status}");
+    }
     // open's exit status describes the launch, so the bounded child result is
     // mandatory even when LaunchServices reports success.
     read_probe_report(&report_path)

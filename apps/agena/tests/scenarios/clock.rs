@@ -80,6 +80,7 @@ async fn test_clock_advances_six_hours_and_orders_delete_before_same_deadline_ad
 -> TestResult {
     let baseline = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).single().unwrap();
     fixture()
+        .case_timeout(Duration::from_secs(120))
         .test_clock(baseline)
         .expect_plugin("agena.cron")
         .run(|case| async move {

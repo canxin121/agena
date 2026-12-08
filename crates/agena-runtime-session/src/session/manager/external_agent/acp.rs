@@ -1476,13 +1476,47 @@ impl AcpClient {
         replayed_users: Option<ReplayedUsers>,
         turn: &Arc<ExternalTurn>,
     ) -> Result<PromptResult, AppError> {
+        self.prompt_with_idempotency(session, prompt, activity, replayed_users, turn, None)
+            .await
+    }
+
+    pub(super) async fn prompt_followup(
+        &mut self,
+        session: &str,
+        prompt: Vec<Value>,
+        followup_index: usize,
+        turn: &Arc<ExternalTurn>,
+    ) -> Result<PromptResult, AppError> {
+        let key = format!("{}:stop:{followup_index}", turn.control.execution);
+        self.prompt_with_idempotency(
+            session,
+            prompt,
+            ActivitySnapshot::default(),
+            None,
+            turn,
+            Some(key),
+        )
+        .await
+    }
+
+    async fn prompt_with_idempotency(
+        &mut self,
+        session: &str,
+        prompt: Vec<Value>,
+        activity: ActivitySnapshot,
+        replayed_users: Option<ReplayedUsers>,
+        turn: &Arc<ExternalTurn>,
+        idempotency_key: Option<String>,
+    ) -> Result<PromptResult, AppError> {
         if let Some(work) = &self.native_work {
             work.set_root(Some(session));
         }
         let mut params = json!({"sessionId": session});
         params["prompt"] = Value::Array(prompt);
         if self.uses_v2() {
-            params["idempotencyKey"] = json!(turn.control.execution.to_string());
+            params["idempotencyKey"] = json!(
+                idempotency_key.unwrap_or_else(|| turn.control.execution.to_string())
+            );
         }
         let steering_method = if self.uses_v2() || self.agent == ExternalAgent::Antigravity {
             Some("session/prompt")

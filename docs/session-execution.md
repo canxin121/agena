@@ -152,7 +152,12 @@ agena sessions agent-sessions --workspace /path/to/project watch claude-code --w
 
 Agena 合成全局、工作区、匹配 ACP 路由的模型层、Profile 和会话提示词，并按配置加入项目指令和预加载技能。内置指引让 Agent 优先通过 `agena` MCP 处理项目文件、Shell 和网络操作，缺少合适的 MCP 工具时使用原生工具。单次请求的 `system` 可以替换配置提示词层，项目指令、预加载技能和内置指引仍会追加。ACP 的提示词预览显示将追加的正文。Agent 在握手中声明相应能力时，Agena 在新建、恢复或分叉时追加系统提示词。Claude Code 直接使用标准 ACP 的 `systemPrompt`（保留原生系统提示词快照与缓存），Antigravity 在 ACP v1 使用 `_meta.antigravity.systemPrompt.append`。[ACP 客户端系统提示词](https://agentclientprotocol.com/rfds/client-system-prompt)
 
-ACP 会话跳过 Agena 的会话、消息、命令、Shell 和工具 hooks，包括由这些 hooks 提供的自动记忆召回。Agena 按原始输入发送用户文本、附件和技能引用，并按用户输入路由 `/agent:` 命令。重新打开会话时，历史取自原生 Agent。
+ACP 会话按控制权边界分层触发 Agena 插件 hooks：
+
+- **完整生效**：`session.start` / `session.end`、`user.prompt.submit`、`pre.run` / `post.run`、`agent.cancel`、`agent.stop`（在同一条活跃 ACP 会话上续跑）、`permission.request`（插件否决时自动拒绝 ACP 权限请求）、`chat.system`（外部 Agent 支持附加系统提示词时生效）、`compaction.before`（手动 `/agent:compact` 时生效）与 `notification`。
+- **工具与 Shell hooks**：通过 Agena MCP 网关或 ACP `client_tools`（`fs/*`、`terminal/*`）执行的工具完整触发 `tool.before` / `tool.after` / `tool.failure` 与 `shell.*`；外部 Agent 内部原生工具在终态触发只读观测型 `tool.after` / `tool.failure`（事前门禁统一走 `permission.request`）。
+- **生命周期观测**：外部 Agent 完成压缩或子 Agent 收敛到终态时，分别广播 `compaction.after` 与 `subagent.stop`。
+- **协议边界跳过**：底层 LLM 请求层 hooks（`chat.message`、`chat.params`、`chat.headers`、`chat.messages`、`model.request.*`、`provider.list`）与守卫型 `subagent.start` 不适用于 ACP。重新打开会话时，历史仍取自原生 Agent。
 
 ```sh
 agena sessions agent-session <session-id> status

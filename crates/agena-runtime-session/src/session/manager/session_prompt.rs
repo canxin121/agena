@@ -327,7 +327,44 @@ impl SessionManager {
             "Agena MCP tools",
             &mcp_guidance,
         ));
-        PromptResolution::from_fragments(resolution.fragments, resolution.warnings)
+        let mut resolved =
+            PromptResolution::from_fragments(resolution.fragments, resolution.warnings);
+        if state
+            .executor
+            .plugin_manager()
+            .has_subscription(agena_plugin_host::HookSubscription::CHAT_SYSTEM_TRANSFORM)
+        {
+            const MAX_EXTERNAL_SYSTEM_HOOK_BYTES: usize = 256 * 1024;
+            match state
+                .executor
+                .plugin_manager()
+                .dispatch_chat_system_transform(agena_plugin_host::ChatSystemTransformInput {
+                    session_id: session.get(),
+                    current_system: resolved.text.clone(),
+                })
+                .await
+            {
+                Ok(updated) => {
+                    if updated.current_system.len() <= MAX_EXTERNAL_SYSTEM_HOOK_BYTES {
+                        resolved.text = updated.current_system;
+                    } else {
+                        tracing::warn!(
+                            session_id = session.get(),
+                            bytes = updated.current_system.len(),
+                            "external agent chat.system.transform exceeded byte budget; keeping original system prompt"
+                        );
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        session_id = session.get(),
+                        diagnostic = %error.diagnostic_message(),
+                        "external agent chat.system.transform hook failed; keeping original system prompt"
+                    );
+                }
+            }
+        }
+        resolved
     }
 }
 

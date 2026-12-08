@@ -398,8 +398,33 @@ impl SessionManager {
                 capabilities,
             )
             .await?;
+        let manual_compact = is_native_compact_turn(&blocks);
+        if manual_compact
+            && state
+                .executor
+                .plugin_manager()
+                .has_subscription(agena_plugin_host::HookSubscription::COMPACTION_BEFORE)
+        {
+            if let Err(error) = state
+                .executor
+                .plugin_manager()
+                .dispatch_compaction_before(agena_plugin_host::CompactionBeforeInput {
+                    session_id: control.session.get(),
+                    model: agent.run_identity().to_string(),
+                    automatic: false,
+                    estimated_tokens: None,
+                })
+                .await
+            {
+                let _ = self.flush_hook_runs(attempt, control.session, &state).await;
+                client.close().await;
+                return Err(AppError::Config(error.diagnostic_message().to_owned()));
+            }
+            self.flush_hook_runs(attempt, control.session, &state)
+                .await?;
+        }
         let preserve_native_cache_for_compact =
-            !had_previous_agena_turn && native_resume.is_some() && is_native_compact_turn(&blocks);
+            !had_previous_agena_turn && native_resume.is_some() && manual_compact;
         if preserve_native_cache_for_compact {
             // Keep the native agent's original system prompt and tool schema
             // intact during pre-takeover `/compact` so compaction hits the warm
@@ -619,9 +644,66 @@ impl SessionManager {
             }
             control.phase(agena_domain::ExecutionPhase::StreamingModel);
             turn.record_prompt_delivery(delivery).await?;
-            client_ref
+            let mut prompt_outcome = client_ref
                 .prompt(&link.native_id, blocks, activity, replayed_users, &turn)
-                .await
+                .await;
+            let mut accumulated_usage: Option<agena_provider::CompletionUsage> = None;
+            let mut stop_hook_count = 0usize;
+            let mut stop_hook_active = false;
+            let mut followup_index = 0usize;
+            loop {
+                match prompt_outcome {
+                    Ok(mut completed) => {
+                        if let Some(usage) = completed.usage.as_ref() {
+                            match accumulated_usage.as_mut() {
+                                Some(total) => total.add_assign(usage),
+                                None => accumulated_usage = Some(usage.clone()),
+                            }
+                        }
+                        if manual_compact || control.cancel.is_cancelled() {
+                            completed.usage = accumulated_usage;
+                            break Ok(completed);
+                        }
+                        let continuation = self
+                            .stop_hook_followup_message(
+                                attempt,
+                                &control,
+                                &state,
+                                &mut stop_hook_count,
+                                &mut stop_hook_active,
+                                None,
+                            )
+                            .await?;
+                        let Some(continuation) = continuation else {
+                            completed.usage = accumulated_usage;
+                            break Ok(completed);
+                        };
+                        followup_index += 1;
+                        control.phase(agena_domain::ExecutionPhase::StreamingModel);
+                        let followup_blocks = vec![json!({"type": "text", "text": continuation})];
+                        prompt_outcome = client_ref
+                            .prompt_followup(&link.native_id, followup_blocks, followup_index, &turn)
+                            .await;
+                    }
+                    Err(error) => {
+                        if !control.cancel.is_cancelled()
+                            && !matches!(error, AppError::Cancelled)
+                        {
+                            let _ = self
+                                .stop_hook_followup_message(
+                                    attempt,
+                                    &control,
+                                    &state,
+                                    &mut stop_hook_count,
+                                    &mut stop_hook_active,
+                                    Some(error.to_string()),
+                                )
+                                .await;
+                        }
+                        break Err(error);
+                    }
+                }
+            }
         }
         .await;
         drop(media_leases);
@@ -849,6 +931,79 @@ impl ExternalTurn {
         else {
             return Ok(cancelled());
         };
+        if self
+            .executor
+            .plugin_manager()
+            .has_subscription(agena_plugin_host::HookSubscription::PERMISSION_REQUEST)
+        {
+            let tool_name = extract_acp_tool_name(&params["toolCall"])
+                .unwrap_or(title.as_str())
+                .to_owned();
+            let notify_plugin = self.executor.plugin_manager().dispatch_permission_request(
+                agena_plugin_host::PermissionRequestInput {
+                    session_id: self.control.session.get(),
+                    tool_name,
+                    action: title.clone(),
+                    description: details.clone(),
+                },
+            );
+            let decision = tokio::select! {
+                biased;
+                _ = withdrawal.cancelled() => return Ok(cancelled()),
+                _ = self.control.cancel.cancelled() => return Ok(cancelled()),
+                result = notify_plugin => result,
+            };
+            let _ = self
+                .manager
+                .flush_executor_hook_runs(&self.attempt, self.control.session, &self.executor)
+                .await;
+            if let Err(error) = decision {
+                let deny_reason = error.diagnostic_message().to_owned();
+                let tool = self
+                    .begin_tool(
+                        "external_agent_permission".into(),
+                        json!({
+                            "agent": self.agent, "operation": title, "details": details,
+                        }),
+                    )
+                    .await?;
+                let outcome = ToolResult {
+                    phase: ToolPhase::Cancelled,
+                    value: json!({
+                        "title": title,
+                        "summary": format!("Permission denied by plugin: {deny_reason}"),
+                    }),
+                };
+                let command = RequestId::new();
+                persist(|| tool.complete(command, outcome.clone()))
+                    .await
+                    .map_err(kernel_error)?;
+                let reject = choices
+                    .iter()
+                    .find(|choice| choice.kind == "reject_once")
+                    .or_else(|| choices.iter().find(|choice| choice.kind == "reject_always"));
+                return Ok(reject.map_or_else(
+                    cancelled,
+                    |choice| json!({"outcome": {"outcome": "selected", "optionId": choice.id}}),
+                ));
+            }
+        }
+        if self
+            .executor
+            .plugin_manager()
+            .has_subscription(agena_plugin_host::HookSubscription::NOTIFICATION)
+        {
+            self.executor
+                .plugin_manager()
+                .broadcast_notification(agena_plugin_host::NotificationInput {
+                    kind: "external_agent_permission".into(),
+                    session_id: Some(self.control.session.get()),
+                    title: title.clone(),
+                    message: details.clone(),
+                    payload: json!({"agent": self.agent.id()}),
+                })
+                .await;
+        }
         let tool = self
             .begin_tool(
                 "external_agent_permission".into(),

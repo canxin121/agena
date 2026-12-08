@@ -441,6 +441,7 @@ impl SessionManager {
         Ok(document)
     }
 
+    /// Continues an existing session run to completion using the provided execution request.
     pub fn continue_session(
         &self,
         request: SessionExecutionRequest,
@@ -456,6 +457,7 @@ impl SessionManager {
         self.start_continue_session(request).await?;
         self.get_session(id).await
     }
+    /// Starts continuing an existing session asynchronously and returns an accepted/completed outcome.
     pub fn start_continue_session(
         &self,
         request: SessionExecutionRequest,
@@ -470,6 +472,7 @@ impl SessionManager {
     ) -> Result<crate::SessionExecutionCommandOutcome, AppError> {
         self.start_existing(request, false).await
     }
+    /// Runs context compaction on a session to completion.
     pub fn compact_session(
         &self,
         request: SessionExecutionRequest,
@@ -486,6 +489,7 @@ impl SessionManager {
         self.wait_session_idle(session).await;
         self.get_session(session).await
     }
+    /// Starts context compaction on a session asynchronously and returns an accepted/completed outcome.
     pub fn start_compact_session(
         &self,
         request: SessionExecutionRequest,
@@ -1495,6 +1499,21 @@ impl SessionManager {
         stop_hook_active: &mut bool,
         error: Option<String>,
     ) -> Result<bool, AppError> {
+        Ok(self
+            .stop_hook_followup_message(attempt, control, state, count, stop_hook_active, error)
+            .await?
+            .is_some())
+    }
+
+    pub(super) async fn stop_hook_followup_message(
+        &self,
+        attempt: &AttemptHandle,
+        control: &RunControl,
+        state: &ExecutionState,
+        count: &mut usize,
+        stop_hook_active: &mut bool,
+        error: Option<String>,
+    ) -> Result<Option<String>, AppError> {
         if control.cancel.is_cancelled() {
             return Err(AppError::Cancelled);
         }
@@ -1523,15 +1542,15 @@ impl SessionManager {
                     return Err(AppError::Cancelled);
                 }
                 tracing::warn!(%error,"agent.stop hook failed");
-                return Ok(false);
+                return Ok(None);
             }
         };
         self.flush_hook_runs(attempt, control.session, state)
             .await?;
         let plan_autorun = dispatch.patch.reason.as_deref() == Some("workflow plan autorun");
-        if dispatch.patch.continue_with_message.is_none() {
-            return Ok(false);
-        }
+        let Some(continuation) = dispatch.patch.continue_with_message else {
+            return Ok(None);
+        };
         // Plan autorun is bounded by the model-turn budget instead: it is
         // expected to continue across multiple steps, while other stop hooks
         // keep the tighter guard against repeatedly vetoing a stop.
@@ -1548,7 +1567,7 @@ impl SessionManager {
         // continuation in its `message` field. The next prompt projects that
         // message from the hook part, so writing a second plain-text notice
         // here would duplicate the continuation and surface it as text.
-        Ok(true)
+        Ok(Some(continuation))
     }
     pub(super) async fn wait_interaction(
         &self,
@@ -1992,6 +2011,7 @@ fn mode_request_override_for_adapter(
 }
 
 impl SessionManager {
+    /// Returns the current compaction eligibility and token-budget status for a session.
     pub fn compaction_status(
         &self,
         id: i64,

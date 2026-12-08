@@ -39,6 +39,7 @@ impl SessionManager {
         Ok(conditions)
     }
 
+    /// Delivers a triggered scheduled cron job into its target session.
     pub fn deliver_scheduled_job(
         &self,
         id: i64,
@@ -137,6 +138,7 @@ impl SessionManager {
         }
         Ok(consumed)
     }
+    /// Recovers and resumes any unfinished background deliveries persisted before restart.
     pub fn recover_background_deliveries(
         &self,
         limit: usize,
@@ -431,10 +433,17 @@ impl SessionManager {
         session: SessionId,
         state: &ExecutionState,
     ) -> Result<(), AppError> {
-        let runs = state
-            .executor
-            .plugin_manager()
-            .drain_hook_runs(session.get());
+        self.flush_executor_hook_runs(attempt, session, &state.executor)
+            .await
+    }
+
+    pub(super) async fn flush_executor_hook_runs(
+        &self,
+        attempt: &AttemptHandle,
+        session: SessionId,
+        executor: &ToolExecutor,
+    ) -> Result<(), AppError> {
+        let runs = executor.plugin_manager().drain_hook_runs(session.get());
         // One hook run is one transcript activity. Encoding each run as its
         // own marker notice keeps the hook identity, status, summary, detail
         // and continuation attached to the same part instead of flattening a

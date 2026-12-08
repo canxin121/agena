@@ -5,10 +5,29 @@ Agena hooks belong to the runtime phase that produces their input. The
 dispatch all refer to the same typed event contracts. A plugin declares only
 the events it handles; the host dispatches only subscribed events.
 
-ACP sessions skip Agena's session-scoped hooks, including those for tools
-called through the Agena MCP server. Plugin tool handlers still run with
-Agena's tool permissions and approvals. The connected agent runs its own
-native hooks.
+In ACP sessions (such as Antigravity and Claude Code), Agena dispatches hooks
+along the client/host control boundary:
+
+- **Full lifecycle & guard/transform hooks**: `session.start`, `session.end`,
+  `user.prompt.submit`, `pre.run`, `post.run`, `agent.cancel`, `agent.stop`
+  (continuing on the same warm ACP session), `permission.request` (veto mapped
+  to ACP rejection), `chat.system` (when the agent advertises appended system
+  prompt support), `compaction.before` (on manual `/agent:compact`), and
+  `notification`.
+- **Tool & shell hooks**: Agena MCP tools (`mcp__agena__*`) and ACP client
+  tools (`fs/*`, `terminal/*`) run full `tool.before`, `tool.after`,
+  `tool.failure`, `shell.before`, `shell.after`, and `shell.env` hooks.
+  External agent native tools fire read-only `tool.after` and `tool.failure`
+  observations on completion (and are gated pre-execution by
+  `permission.request`).
+- **Observation-only lifecycle hooks**: `compaction.after` and `subagent.stop`
+  fire when the external agent reports settled compactions or subagents.
+- **Skipped by protocol boundary**: wire-level LLM hooks (`chat.message`,
+  `chat.params`, `chat.headers`, `chat.messages`, `model.request.*`,
+  `provider.list`, `tool.definition` for external native tools) and guard-only
+  `subagent.start` do not run because LLM inference and native subagent spawns
+  occur inside the external agent process. The connected agent also continues
+  to run its own native hooks.
 
 ## Describe your hooks
 

@@ -103,8 +103,56 @@ impl Transcript {
         if !self.accepts_session(root, source) {
             return Ok(());
         }
+        let previous_active_subagents = if turn
+            .executor
+            .plugin_manager()
+            .has_subscription(agena_plugin_host::HookSubscription::SUBAGENT_STOP)
+            && matches!(
+                update["sessionUpdate"].as_str(),
+                Some("subagent_update" | "subagent_state_update" | "subagent_removed")
+            )
+        {
+            Some(
+                self.state
+                    .details
+                    .subagents
+                    .iter()
+                    .filter(|(_, child)| {
+                        matches!(child.state.as_deref(), Some("running" | "requires_action"))
+                    })
+                    .map(|(id, child)| (id.clone(), child.title.clone()))
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            None
+        };
         if super::state::apply_native_update(&mut self.state, root, source, update) {
             self.persist_state(&turn.round).await?;
+            if let Some(previous_active) = previous_active_subagents {
+                for (id, prev_title) in previous_active {
+                    let next = self.state.details.subagents.get(&id);
+                    let settled_status = match next.and_then(|child| child.state.as_deref()) {
+                        Some("running" | "requires_action") => None,
+                        Some(status) => Some(status.to_owned()),
+                        None => Some("completed".to_owned()),
+                    };
+                    if let Some(status) = settled_status {
+                        let name = next
+                            .and_then(|child| child.title.clone())
+                            .or(prev_title)
+                            .unwrap_or_else(|| id.clone());
+                        turn.executor
+                            .plugin_manager()
+                            .broadcast_subagent_stop(agena_plugin_host::SubagentStopInput {
+                                session_id: turn.control.session.get(),
+                                child_session_id: 0,
+                                name,
+                                status,
+                            })
+                            .await;
+                    }
+                }
+            }
             match update["sessionUpdate"].as_str() {
                 Some("terminal_update" | "terminal_output_chunk") => {
                     if let Some(id) = update["terminalId"].as_str() {
@@ -527,6 +575,24 @@ impl Transcript {
             .await
             .map_err(kernel_error)?;
         self.emitted_visible_output = true;
+        if turn
+            .executor
+            .plugin_manager()
+            .has_subscription(agena_plugin_host::HookSubscription::COMPACTION_AFTER)
+        {
+            turn.executor
+                .plugin_manager()
+                .broadcast_compaction_after(agena_plugin_host::CompactionAfterInput {
+                    session_id: turn.control.session.get(),
+                    model: turn.agent.run_identity().to_string(),
+                    automatic: self
+                        .routed_command
+                        .as_deref()
+                        .is_none_or(|cmd| !cmd.eq_ignore_ascii_case("compact")),
+                    status: compaction.status.clone(),
+                })
+                .await;
+        }
         Ok(())
     }
 
@@ -549,6 +615,21 @@ impl Transcript {
                 .await
                 .map_err(kernel_error)?;
             self.emitted_visible_output = true;
+            if turn
+                .executor
+                .plugin_manager()
+                .has_subscription(agena_plugin_host::HookSubscription::COMPACTION_AFTER)
+            {
+                turn.executor
+                    .plugin_manager()
+                    .broadcast_compaction_after(agena_plugin_host::CompactionAfterInput {
+                        session_id: turn.control.session.get(),
+                        model: turn.agent.run_identity().to_string(),
+                        automatic: false,
+                        status: "completed".into(),
+                    })
+                    .await;
+            }
             return Ok(());
         }
 
@@ -712,11 +793,13 @@ impl NativeTool {
         let media = std::mem::take(&mut self.native.media);
         let (attachments, blobs) = materialize_media(turn, media).await?;
         let raw = self.raw_output(turn, details, attachments).await;
+        let raw_input = self.native.input.clone();
+        let tool_title = self.native.title.clone();
         let input = StructuredObject::try_from(self.native.input).map_err(AppError::Internal)?;
         let invocation = ToolInvocation::new(self.native.title, input);
         let outcome = ToolResult {
             phase,
-            value: json!({"raw_output":raw, "invocation":invocation}),
+            value: json!({"raw_output": raw.clone(), "invocation": invocation}),
         };
         let command = RequestId::new();
         persist(|| {
@@ -725,6 +808,7 @@ impl NativeTool {
         })
         .await
         .map_err(kernel_error)?;
+        notify_external_native_tool_hooks(turn, &tool_title, raw_input, &raw, phase).await;
         Ok(())
     }
 }
@@ -1671,5 +1755,139 @@ mod tests {
         assert!(is_terminal_compaction_status("skipped"));
         assert!(!is_terminal_compaction_status("in_progress"));
         assert!(!is_terminal_compaction_status("started"));
+    }
+}
+
+fn external_native_tool_key(agent_id: &str, tool_title: &str) -> Option<agena_plugin_host::ToolKey> {
+    let sanitize = |raw: &str, fallback: &str| -> String {
+        let mut out = String::new();
+        let mut last_sep = true;
+        for ch in raw.chars() {
+            if ch.is_ascii_alphanumeric() {
+                out.push(ch.to_ascii_lowercase());
+                last_sep = false;
+            } else if matches!(ch, '_' | '-' | '.' | ' ' | '/' | ':') && !last_sep {
+                out.push('_');
+                last_sep = true;
+            }
+        }
+        let trimmed = out.trim_matches('_').to_owned();
+        if trimmed.is_empty() {
+            fallback.to_owned()
+        } else {
+            trimmed.chars().take(64).collect()
+        }
+    };
+    let plugin = agena_plugin_host::PluginKey::new("acp", sanitize(agent_id, "external")).ok()?;
+    agena_plugin_host::ToolKey::new(plugin, sanitize(tool_title, "tool")).ok()
+}
+
+async fn notify_external_native_tool_hooks(
+    turn: &ExternalTurn,
+    tool_title: &str,
+    raw_input: Value,
+    raw_output: &agena_domain::RawOutput,
+    phase: ToolPhase,
+) {
+    // Injected Agena MCP tools already run full tool.before/tool.after/tool.failure
+    // hooks inside ToolExecutor; never double-fire them here.
+    if super::is_injected_agena_mcp_tool_name(tool_title) {
+        return;
+    }
+    let plugins = turn.executor.plugin_manager();
+    match phase {
+        ToolPhase::Succeeded => {
+            if !plugins.has_subscription(agena_plugin_host::HookSubscription::TOOL_AFTER) {
+                return;
+            }
+            let Some(tool_key) = external_native_tool_key(turn.agent.id(), tool_title) else {
+                return;
+            };
+            let mut metadata = std::collections::BTreeMap::new();
+            metadata.insert("external_agent".into(), turn.agent.id().to_owned());
+            metadata.insert("external_native_tool".into(), "true".into());
+            let output_text = raw_output
+                .payload
+                .as_ref()
+                .map(|payload| payload.to_string())
+                .unwrap_or_default();
+            let _ = plugins
+                .dispatch_tool_after(
+                    agena_plugin_host::ToolAfterInput {
+                        tool: tool_key,
+                        session_id: turn.control.session.get(),
+                        call_id: 0,
+                        workspace_root: turn
+                            .executor
+                            .workspace_root()
+                            .to_string_lossy()
+                            .into_owned(),
+                        title: tool_title.to_owned(),
+                        summary: format!("{} tool completed", turn.agent.label()),
+                        output_text,
+                        payload: raw_output.payload.clone(),
+                        metadata,
+                    },
+                    Some(turn.control.cancel.clone()),
+                )
+                .await;
+        }
+        ToolPhase::Failed => {
+            if !plugins.has_subscription(agena_plugin_host::HookSubscription::TOOL_FAILURE) {
+                return;
+            }
+            let Some(tool_key) = external_native_tool_key(turn.agent.id(), tool_title) else {
+                return;
+            };
+            let failure = agena_failure::Failure::new(
+                agena_failure::FailureCode::new("external_agent.tool_failed"),
+                agena_failure::FailureCategory::DependencyUnavailable,
+                agena_failure::FailureResponsibility::Dependency,
+                agena_failure::RetryDirective::Never,
+                agena_failure::RecoveryDirective::None,
+                agena_failure::FailureImpact::OperationFailed,
+                agena_failure::UserPresentation::validated_with_context(
+                    "external_agent.tool_failed",
+                    &format!("{} tool `{tool_title}` failed.", turn.agent.label()),
+                ),
+            );
+            plugins
+                .broadcast_tool_failure(agena_plugin_host::ToolFailureInput {
+                    tool: tool_key,
+                    session_id: turn.control.session.get(),
+                    call_id: 0,
+                    workspace_root: turn
+                        .executor
+                        .workspace_root()
+                        .to_string_lossy()
+                        .into_owned(),
+                    input: raw_input,
+                    failure: (&failure).into(),
+                })
+                .await;
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod external_hook_tests {
+    use super::*;
+
+    #[test]
+    fn external_native_tool_key_sanitizes_agent_and_tool_names() {
+        let agy_key = external_native_tool_key("antigravity", "run_command").unwrap();
+        assert_eq!(agy_key.plugin().namespace(), "acp");
+        assert_eq!(agy_key.plugin().name(), "antigravity");
+        assert_eq!(agy_key.name(), "run_command");
+
+        let claude_key = external_native_tool_key("claude-code", "Bash: git status").unwrap();
+        assert_eq!(claude_key.plugin().namespace(), "acp");
+        assert_eq!(claude_key.plugin().name(), "claude_code");
+        assert_eq!(claude_key.name(), "bash_git_status");
+
+        let empty_key = external_native_tool_key("!!!", "///").unwrap();
+        assert_eq!(empty_key.plugin().name(), "external");
+        assert_eq!(empty_key.name(), "tool");
     }
 }
